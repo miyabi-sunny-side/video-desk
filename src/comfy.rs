@@ -109,6 +109,35 @@ pub fn running(queue: &Value, id: &str) -> bool {
         .any(|item| item[1] == id)
 }
 
+/// Whether `GET /queue` shows prompt `id`, running or waiting.
+#[must_use]
+pub fn queued(queue: &Value, id: &str) -> bool {
+    entries(queue).any(|entry| entry[1] == id)
+}
+
+/// The prompts `GET /queue` shows: the running ones, then the waiting ones.
+fn entries(queue: &Value) -> impl Iterator<Item = &Value> {
+    ["queue_running", "queue_pending"]
+        .into_iter()
+        .flat_map(|key| queue[key].as_array().into_iter().flatten())
+}
+
+/// The prompts in `GET /queue`, running or waiting, whose graph saves its files under `prefix`.
+#[must_use]
+pub fn saving_under(queue: &Value, prefix: &str) -> Vec<String> {
+    let saves = |graph: &Value| {
+        graph
+            .as_object()
+            .into_iter()
+            .flat_map(|nodes| nodes.values())
+            .any(|node| node["inputs"]["filename_prefix"] == prefix)
+    };
+    entries(queue)
+        .filter(|entry| saves(&entry[2]))
+        .filter_map(|entry| entry[1].as_str().map(str::to_owned))
+        .collect()
+}
+
 #[derive(Clone)]
 pub struct Comfy {
     http: reqwest::Client,
@@ -116,6 +145,10 @@ pub struct Comfy {
 }
 
 const QUICK: Duration = Duration::from_secs(30);
+/// How long a stopped prompt is given to leave the queue: it leaves between two steps.
+const LEAVING: Duration = Duration::from_mins(1);
+/// How often the queue is read while a prompt is leaving it.
+const LOOK: Duration = Duration::from_millis(500);
 
 impl Comfy {
     #[must_use]
@@ -190,6 +223,38 @@ impl Comfy {
         Ok(progress(&history, id))
     }
 
+    /// `GET /queue`, or `None` when ComfyUI does not answer.
+    async fn queue(&self) -> Option<Value> {
+        let response = self
+            .http
+            .get(format!("{}/queue", self.base))
+            .timeout(QUICK)
+            .send()
+            .await
+            .ok()?;
+        response.json().await.ok()
+    }
+
+    /// Waits until ComfyUI neither runs nor queues prompt `id`. A prompt that was stopped
+    /// enters the history only then. Gives up when ComfyUI does not answer, or after a while.
+    pub async fn left(&self, id: &str) {
+        let deadline = tokio::time::Instant::now() + LEAVING;
+        while let Some(queue) = self.queue().await {
+            if !queued(&queue, id) || tokio::time::Instant::now() >= deadline {
+                return;
+            }
+            tokio::time::sleep(LOOK).await;
+        }
+    }
+
+    /// The prompts ComfyUI runs or queues that save their files under `prefix`.
+    pub async fn saving_under(&self, prefix: &str) -> Vec<String> {
+        self.queue()
+            .await
+            .map(|queue| saving_under(&queue, prefix))
+            .unwrap_or_default()
+    }
+
     /// Takes prompt `id`, with the graph and the prompt it held, out of ComfyUI's history.
     pub async fn forget(&self, id: &str) {
         let _ = self
@@ -210,14 +275,7 @@ impl Comfy {
             .timeout(QUICK)
             .send()
             .await;
-        let queue = self
-            .http
-            .get(format!("{}/queue", self.base))
-            .timeout(QUICK)
-            .send()
-            .await;
-        let Ok(queue) = queue else { return };
-        let Ok(queue) = queue.json::<Value>().await else {
+        let Some(queue) = self.queue().await else {
             return;
         };
         if running(&queue, id) {
@@ -288,6 +346,34 @@ mod tests {
         );
         assert_eq!(rejection("gateway timeout"), "gateway timeout");
         assert_eq!(rejection("{}"), "{}");
+    }
+
+    #[test]
+    fn a_prompt_is_in_the_queue_while_it_runs_or_waits() {
+        let queue = json!({"queue_running": [[3, "p1", {}, {}, []]], "queue_pending": [[4, "p2", {}, {}, []]]});
+        assert!(queued(&queue, "p1"), "p1 runs");
+        assert!(queued(&queue, "p2"), "p2 waits");
+        assert!(!queued(&queue, "p3"), "p3 has ended");
+        assert!(!queued(&json!({}), "p1"), "an empty answer");
+    }
+
+    #[test]
+    fn the_prompts_of_a_job_are_found_by_where_they_save() {
+        let graph = |prefix: &str| {
+            json!({"7": {"class_type": "KSampler", "inputs": {"seed": 1}},
+            "92": {"class_type": "SaveVideo", "inputs": {"filename_prefix": prefix}}})
+        };
+        let queue = json!({
+            "queue_running": [[3, "p1", graph("video/desk/j1"), {}, []]],
+            "queue_pending": [[4, "p2", graph("video/desk/j10"), {}, []], [5, "p3", graph("video/desk/j1"), {}, []]],
+        });
+        assert_eq!(saving_under(&queue, "video/desk/j1"), ["p1", "p3"]);
+        assert_eq!(saving_under(&queue, "video/desk/j10"), ["p2"]);
+        assert!(saving_under(&queue, "video/desk/j2").is_empty(), "none");
+        assert!(
+            saving_under(&json!({}), "video/desk/j1").is_empty(),
+            "an empty answer"
+        );
     }
 
     #[test]

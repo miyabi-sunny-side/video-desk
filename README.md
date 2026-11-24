@@ -195,15 +195,22 @@ A label marked R18 is a zone, for videos that must not turn up among the others:
 - Their files lie apart, under `r18/` in the state directory: `r18/jobs/<job>/` holds the
   job's record, its pictures and its video (`video.mp4`). The jobs of the other labels are
   in `jobs/<job>/`, and their videos stay in ComfyUI's output directory.
-- What video-desk put into ComfyUI for them is taken back when the job ends. The video is
-  moved out of the output directory, where tools such as depot-server would list it. The
-  pictures uploaded for the job are written over with an empty picture, because ComfyUI has
-  no way to delete them, and the job's entry is taken out of ComfyUI's history.
-  ["Limits"](#limits) says what this does not reach.
+- What video-desk put into ComfyUI for them is taken back when the job ends, whether it was
+  made, failed or was stopped. The video is moved out of the output directory, where tools
+  such as depot-server would list it. The pictures uploaded for the job are written over
+  with an empty picture, because ComfyUI has no way to delete them, and the job's entry is
+  taken out of ComfyUI's history. ["Limits"](#limits) says what this does not reach.
+- On the page, what you write into the form under an R18 tab stays with the R18 tabs: under
+  the other tabs the form holds what you wrote there.
+- The log names a job of an R18 label by its id and does not say why it failed. The reason
+  is on the job.
 
 Putting a job under an R18 label, or marking its label R18, moves its files and its video
-into the zone at once. Taking it out again moves the files back; the video then stays with
-the job (`jobs/<job>/video.mp4`) and is not put back into ComfyUI's output directory.
+into the zone at once, and what the job left in ComfyUI is taken back as above. Taking it
+out again moves the files back; the video then stays with the job (`jobs/<job>/video.mp4`)
+and is not put back into ComfyUI's output directory. A job that is found in the zone
+without an R18 label when video-desk starts, as after a power cut in the middle of a move,
+is kept in the zone, under an R18 label made for such jobs.
 A label is deleted only when no job is under it, so the jobs of an R18 label never spill
 into the default label.
 
@@ -290,11 +297,15 @@ marking the default label R18 or deleting it (`default_label`).
 - The video of a job under an R18 label is in ComfyUI's output directory while it is made
   and for about a second after, until video-desk moves it. A tool that reads that directory
   at that moment sees it, and may keep a copy or a thumbnail of its own.
-- A job that was made outside the R18 labels and put under one later takes its video along,
-  but the pictures it uploaded stay in ComfyUI's input directory: they are written over
-  only for jobs that are under an R18 label when they are made.
-- The id of a job reaches its video and its pictures whatever label it is under. The ids of
-  the jobs of an R18 label are told only by the list of that label.
+- Taking a job back out of ComfyUI needs ComfyUI to answer. When it does not, as for a job
+  that was made earlier and is put under an R18 label while ComfyUI is not running, the
+  pictures it uploaded stay in ComfyUI's input directory. A video that ComfyUI saves after
+  it could not be reached is removed the next time video-desk has nothing to make, or starts.
+- A job of an R18 label that is stopped holds the next job back until ComfyUI has let go of
+  it, for up to a minute: its entry can be taken out of the history only then.
+- The id of a job reaches its video and its pictures whatever label it is under. Among the
+  answers of the API, only the list of an R18 label tells the ids of its jobs; the log names
+  them too.
 - video-desk takes back what it put into ComfyUI through ComfyUI's API. What ComfyUI keeps
   on its own, such as its log and its caches, is out of its reach.
 - The settings name one model. To use another, change the file and restart.

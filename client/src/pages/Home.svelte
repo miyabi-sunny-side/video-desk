@@ -51,6 +51,13 @@
   let jobs = $state<Job[] | null>(null);
   let failed = $state(false);
   let draft = $state<Draft | null>(null);
+  /** What the form held on the other side: the R18 tabs and the others each keep their own, so that words and pictures written for an R18 label never show under another tab. */
+  let shelved: Draft | null = null;
+  /** The tab the form was last shown under, and whether its label was R18. */
+  let formOf: { id: string; r18: boolean } | null = null;
+  /** Counts the readings of the list, and names the newest one whose answer was shown. */
+  let reading = 0;
+  let shown = 0;
   let sending = $state(false);
   let problem = $state<string | null>(null);
   let now = $state(Date.now() / 1000);
@@ -70,26 +77,54 @@
   let words = $state<HTMLTextAreaElement | undefined>();
 
   async function load() {
+    const mine = ++reading;
     try {
       info ??= await fetchInfo();
       draft ??= emptyDraft(info);
       await refreshLabels();
       const label = shelf.current;
       const list = await fetchJobs(label);
-      // the answer for a tab that was left in the meantime is not shown
-      if (label === shelf.current) {
+      // not shown: the answer for a tab that was left in the meantime, and one that is
+      // older than what is on screen
+      if (label === shelf.current && mine > shown) {
+        shown = mine;
         jobs = list;
         failed = false;
       }
     } catch {
-      failed = true;
+      if (mine > shown) {
+        failed = true;
+      }
     }
   }
+
+  /** The list was changed here: answers that are still on their way show it as it was. */
+  function outdate() {
+    shown = reading;
+  }
+
+  // The form follows the tab between labels of one kind. Between an R18 label and another
+  // one it is put aside, and what was put aside on that side comes back.
+  $effect(() => {
+    const id = shelf.current;
+    const label = shelf.labels?.find((label) => label.id === id);
+    if (!label) {
+      return;
+    }
+    untrack(() => {
+      if (info && formOf && formOf.id !== id && formOf.r18 !== label.r18) {
+        [draft, shelved] = [shelved ?? emptyDraft(info), draft];
+        problem = null;
+      }
+      formOf = { id, r18: label.r18 };
+    });
+  });
 
   // Another tab: its jobs are read, and the ones on screen go at once.
   $effect(() => {
     void shelf.current;
     untrack(() => {
+      outdate();
       jobs = null;
       failed = false;
       void load();
@@ -226,6 +261,7 @@
     try {
       const job = await postOrder(orderForm(ordered, shelf.current));
       if (job.label === shelf.current) {
+        outdate();
         jobs = [job, ...(jobs ?? [])];
       }
     } catch (error) {
@@ -266,12 +302,14 @@
 
   async function cancel(job: Job) {
     await cancelJob(job.id).catch(() => undefined);
+    outdate();
     await load();
   }
 
   async function remove(job: Job) {
     deleting = null;
     await deleteJob(job.id).catch(() => undefined);
+    outdate();
     await load();
   }
 
@@ -299,6 +337,7 @@
       return;
     }
     moving = null;
+    outdate();
     jobs = (jobs ?? []).filter((other) => other.id !== job.id);
     await load();
   }

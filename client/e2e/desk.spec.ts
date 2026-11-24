@@ -530,9 +530,12 @@ test("a list that cannot be read offers to try again", async ({ page }) => {
   await page.route("**/api/jobs?*", (route) => route.abort());
   await page.goto("/");
   await expect(page.getByText("読み込みに失敗しました")).toBeVisible();
+  // the form is there all the same: an order can still be written
+  await expect(words(page)).toBeVisible();
   await page.unroute("**/api/jobs?*");
   await page.getByRole("button", { name: "再試行" }).click();
-  await expect(words(page)).toBeVisible();
+  await expect(page.getByText("読み込みに失敗しました")).toBeHidden();
+  await expect(page.getByRole("button", { name: "再試行" })).toHaveCount(0);
 });
 
 test("the form is worked with the keyboard alone", async ({ page }) => {
@@ -611,6 +614,33 @@ test("the videos of an R18 label show under its tab and nowhere else", async ({
     ["未分類", false, 1],
     ["別室", true, 1],
   ]);
+});
+
+test("what is written under an R18 tab does not show under the other tabs", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await addLabel(page, "別室", "R18");
+  await words(page).fill("犬が庭を走る");
+  await slot(page, "最初の絵").getByRole("button").click();
+  await page.getByRole("button", { name: "執務室" }).click();
+  await expect(slot(page, "最初の絵").locator("img")).toBeVisible();
+
+  // each side keeps what was written for it
+  await tab(page, "未分類").click();
+  await expect(words(page)).toHaveValue("");
+  await expect(slot(page, "最初の絵").locator("img")).toHaveCount(0);
+  await words(page).fill("猫が窓の外を見る");
+  await tab(page, "別室 R18").click();
+  await expect(words(page)).toHaveValue("犬が庭を走る");
+  await expect(slot(page, "最初の絵").locator("img")).toBeVisible();
+  await tab(page, "未分類").click();
+  await expect(words(page)).toHaveValue("猫が窓の外を見る");
+
+  // between two ordinary tabs the form goes along
+  await addLabel(page, "解説");
+  await expect(tab(page, "解説")).toHaveAttribute("aria-selected", "true");
+  await expect(words(page)).toHaveValue("猫が窓の外を見る");
 });
 
 test("a video is put under another label from its card", async ({ page }) => {

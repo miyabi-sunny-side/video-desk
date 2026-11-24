@@ -49,6 +49,8 @@ struct Rig {
     fakes: Child,
     server: Option<Child>,
     port: u16,
+    /// The port of the stand-in for ComfyUI.
+    comfy: u16,
     http: reqwest::Client,
 }
 
@@ -107,6 +109,7 @@ impl Rig {
             fakes,
             server: None,
             port: free_port(),
+            comfy: ports[0],
             http,
         };
         rig.start_server().await;
@@ -273,6 +276,18 @@ impl Rig {
             }
         }
         Value::Null
+    }
+
+    /// What ComfyUI's history holds for a prompt: `{}` when there is nothing.
+    async fn history(&self, prompt: &str) -> Value {
+        self.http
+            .get(format!("http://127.0.0.1:{}/history/{prompt}", self.comfy))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap()
     }
 
     /// The files ComfyUI's output directory holds for the desk.
@@ -1386,4 +1401,157 @@ async fn a_job_in_the_r18_place_whose_label_is_gone_stays_in_an_r18_label() {
         json!({"id": zone, "name": "R18", "r18": true, "jobs": 1})
     );
     assert_eq!(rig.listed(Some(&zone)).await, [id]);
+}
+
+#[tokio::test]
+async fn a_video_comfyui_has_just_saved_is_not_lost_when_its_job_goes_into_the_zone() {
+    let rig = Rig::new().await;
+    let zone = rig.label("夜", true).await;
+    rig.set("hold", "");
+    let id = rig.ordered(words("猫が振り向く")).await;
+    rig.reaches(&id, "generating").await;
+    // ComfyUI has saved the video; the desk has not asked yet
+    std::fs::create_dir_all(rig.path("output/video/desk")).unwrap();
+    let saved = rig.path(&format!("output/video/desk/{id}_00001_.mp4"));
+    std::fs::copy(format!("{SUPPORT}/sample.mp4"), &saved).unwrap();
+
+    assert_eq!(rig.relabel(&id, &zone).await.0, 200);
+    assert!(
+        saved.is_file(),
+        "the video of a job under way is left for the job to take in"
+    );
+    rig.clear("hold");
+    let job = rig.reaches(&id, "done").await;
+    assert_eq!(job["video"], "video.mp4");
+    assert!(
+        rig.path(&format!("state/r18/jobs/{id}/video.mp4"))
+            .is_file()
+    );
+    assert!(rig.saved().is_empty(), "{:?}", rig.saved());
+    let video = rig
+        .http
+        .get(rig.url(&format!("/api/jobs/{id}/video")))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(video.status(), 200);
+}
+
+#[tokio::test]
+async fn a_stopped_job_of_an_r18_label_leaves_no_entry_in_comfyuis_history() {
+    let rig = Rig::new().await;
+    let zone = rig.label("夜", true).await;
+    rig.set("hold", "");
+    let id = rig
+        .ordered(words("猫が振り向く").text("label", zone.clone()))
+        .await;
+    rig.reaches(&id, "generating").await;
+    let cancelled = rig
+        .http
+        .post(rig.url(&format!("/api/jobs/{id}/cancel")))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cancelled.status(), 200);
+    rig.reaches(&id, "cancelled").await;
+
+    // ComfyUI writes the stopped prompt into its history a moment after it was told to stop:
+    // the entry is taken out once it is there
+    let forgotten = rig.posted("comfyui", "/history").await;
+    assert_eq!(forgotten, [json!({"delete": ["p1"]})]);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(rig.history("p1").await, json!({}));
+}
+
+#[tokio::test]
+async fn a_finished_job_put_under_an_r18_label_is_taken_out_of_comfyui_too() {
+    let rig = Rig::new().await;
+    let zone = rig.label("夜", true).await;
+    let id = rig
+        .ordered(words("猫が振り向く").part("first", file(png(64, 36), "a.png")))
+        .await;
+    rig.reaches(&id, "done").await;
+    assert!(rig.uploaded()[0].1 >= 100, "the picture as it was uploaded");
+    assert!(
+        rig.posts("comfyui", "/history").is_empty(),
+        "kept in the history"
+    );
+
+    assert_eq!(rig.relabel(&id, &zone).await.0, 200);
+    assert_eq!(
+        rig.posted("comfyui", "/history").await,
+        [json!({"delete": ["p1"]})]
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while rig.uploaded()[0].1 >= 100 {
+        assert!(
+            Instant::now() < deadline,
+            "the picture stays: {:?}",
+            rig.uploaded()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_job_in_the_r18_place_under_an_ordinary_label_stays_in_the_zone() {
+    let mut rig = Rig::new().await;
+    let zone = rig.label("夜", true).await;
+    let id = rig
+        .ordered(words("犬が走る").text("label", zone.clone()))
+        .await;
+    rig.reaches(&id, "done").await;
+    rig.stop_server();
+    // the move into the zone was kept, the label was not: the record names the default label
+    let record = rig.path(&format!("state/r18/jobs/{id}/job.json"));
+    let mut job: Value = serde_json::from_str(&std::fs::read_to_string(&record).unwrap()).unwrap();
+    job["label"] = json!("default");
+    std::fs::write(&record, job.to_string()).unwrap();
+    rig.start_server().await;
+
+    assert!(
+        rig.listed(None).await.is_empty(),
+        "not listed without a label"
+    );
+    assert!(
+        rig.listed(Some("default")).await.is_empty(),
+        "not under the default label"
+    );
+    assert!(
+        rig.path(&format!("state/r18/jobs/{id}/video.mp4"))
+            .is_file()
+    );
+    let labels = rig.labels().await;
+    let kept = labels
+        .iter()
+        .find(|label| label["jobs"] == 1)
+        .expect("a label holds it");
+    assert_eq!(kept["r18"], true, "{kept}");
+    assert_eq!(rig.listed(kept["id"].as_str()).await, [id.as_str()]);
+}
+
+#[tokio::test]
+async fn a_video_that_was_taken_in_is_found_again_when_the_record_was_not_kept() {
+    let mut rig = Rig::new().await;
+    let zone = rig.label("夜", true).await;
+    let id = rig
+        .ordered(words("犬が走る").text("label", zone.clone()))
+        .await;
+    rig.reaches(&id, "done").await;
+    rig.stop_server();
+    // the server stopped after the video was moved and before the record said so
+    let record = rig.path(&format!("state/r18/jobs/{id}/job.json"));
+    let mut job: Value = serde_json::from_str(&std::fs::read_to_string(&record).unwrap()).unwrap();
+    job["video"] = json!(format!("video/desk/{id}_00001_.mp4"));
+    std::fs::write(&record, job.to_string()).unwrap();
+    rig.start_server().await;
+
+    assert_eq!(rig.job(&id).await["video"], "video.mp4");
+    let video = rig
+        .http
+        .get(rig.url(&format!("/api/jobs/{id}/video")))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(video.status(), 200, "served from where it is");
 }

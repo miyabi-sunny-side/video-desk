@@ -212,28 +212,35 @@ impl Shelf {
         Ok(())
     }
 
-    /// The label for a job that was found in the R18 place under `id`, a label that is gone:
-    /// an R18 label is made for it, so that the job stays in the zone. Answers with its id.
+    /// The label for a job that was found in the R18 place under `id`, a label that is gone
+    /// or is not R18: an R18 label takes it, made for it when there is none, so that the job
+    /// stays in the zone. Answers with the label's id.
     pub fn recover(&mut self, id: &str) -> String {
-        let id = if job::is_id(id) && id != DEFAULT {
-            id
-        } else {
-            RECOVERED
-        };
-        if self.get(id).is_none() {
+        // the label the job names, else one kept for such jobs: never one that is not R18
+        let named = (job::is_id(id) && id != DEFAULT).then(|| id.to_owned());
+        let kept = (1..).map(|n| match n {
+            1 => RECOVERED.to_owned(),
+            n => format!("{RECOVERED}-{n}"),
+        });
+        let id = named
+            .into_iter()
+            .chain(kept)
+            .find(|id| self.get(id).is_none_or(|label| label.r18))
+            .unwrap_or_else(|| RECOVERED.to_owned());
+        if self.get(&id).is_none() {
             let mut name = RECOVERED_NAME.to_owned();
             let mut n = 1;
-            while self.taken(&name, id) {
+            while self.taken(&name, &id) {
                 n += 1;
                 name = format!("{RECOVERED_NAME} {n}");
             }
             self.0.push(Label {
-                id: id.to_owned(),
+                id: id.clone(),
                 name,
                 r18: true,
             });
         }
-        id.to_owned()
+        id
     }
 }
 
@@ -422,5 +429,25 @@ mod tests {
         assert_eq!(shelf.recover(".."), id, "one label for all of those");
         assert_eq!(shelf.recover(DEFAULT), id, "never the default label");
         assert_eq!(shelf.all().len(), 6);
+    }
+
+    #[test]
+    fn the_label_a_job_is_recovered_under_is_always_r18() {
+        let mut shelf = shelf();
+        // a label that is there but is not R18 does not take the job: it would leave the zone
+        let id = shelf.recover("work");
+        assert_ne!(id, "work");
+        assert!(shelf.r18(&id), "{id}");
+        assert!(!shelf.r18("work"), "the ordinary label stays as it was");
+        // nor does the label for such jobs, once someone has made it an ordinary one
+        shelf.change(&id, None, Some(false)).expect("made ordinary");
+        let other = shelf.recover("work");
+        assert_ne!(other, id);
+        assert!(shelf.r18(&other) && job::is_id(&other), "{other}");
+        assert_eq!(
+            shelf.recover("night"),
+            "night",
+            "an R18 label that is there"
+        );
     }
 }

@@ -3,7 +3,8 @@
 usage: fakes.py DIR COMFY_PORT SWITCH_PORT LLM_PORT DEPOT_PORT
 
 ComfyUI (COMFY_PORT). Videos are "saved" as copies of sample.mp4 under DIR/output, uploaded
-pictures are kept under DIR/input.
+pictures are kept under DIR/input. A prompt that is interrupted leaves the queue a moment
+later, as the real one does between two steps, and is in the history only from then on.
   hold          while present, queued prompts stay unfinished
   comfy_reject  while present, POST /prompt answers 400 with a node error
   comfy_error   while present, a prompt ends with an execution error
@@ -29,6 +30,7 @@ import re
 import shutil
 import sys
 import threading
+import time
 import urllib.parse
 
 d, ports = sys.argv[1], [int(p) for p in sys.argv[2:6]]
@@ -36,6 +38,9 @@ SAMPLE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sample.mp4")
 lock = threading.Lock()
 prompts = {}  # id -> filename_prefix
 queued = [0]  # how many prompts were queued so far
+graphs = {}  # id -> the graph it was queued with
+stopped = {}  # id -> when the interrupted prompt leaves the queue and enters the history
+LEAVES_AFTER = 0.3
 
 
 REF_NAMES = {f"ref_images.ref_image_{n}" for n in range(9)}
@@ -87,7 +92,14 @@ class Comfy(Base):
             return self.answer({}, 503)
         if self.path.startswith("/history/"):
             pid = self.path.rsplit("/", 1)[1]
-            if pid not in prompts or flag("hold"):
+            if pid not in prompts:
+                return self.answer({})
+            if pid in stopped:
+                if time.time() < stopped[pid]:
+                    return self.answer({})
+                messages = [["execution_start", {}], ["execution_interrupted", {}]]
+                return self.answer({pid: {"status": {"status_str": "error", "completed": False, "messages": messages}, "outputs": {}}})
+            if flag("hold"):
                 return self.answer({})
             if flag("comfy_error"):
                 messages = [["execution_start", {}], ["execution_error", {"node_type": "SamplerCustomAdvanced", "exception_message": "CUDA out of memory\n"}]]
@@ -102,7 +114,8 @@ class Comfy(Base):
             outputs = {"92": {"images": [{"filename": name + "_00001_.mp4", "subfolder": folder, "type": "output"}], "animated": [True]}}
             return self.answer({pid: {"status": {"status_str": "success", "completed": True, "messages": []}, "outputs": outputs}})
         if self.path == "/queue":
-            running = [[n, pid, {}, {}, []] for n, pid in enumerate(prompts)] if flag("hold") else []
+            left = [pid for pid, at in stopped.items() if time.time() >= at]
+            running = [[n, pid, graphs.get(pid, {}), {}, []] for n, pid in enumerate(prompts) if pid not in left] if flag("hold") else []
             return self.answer({"queue_running": running, "queue_pending": []})
         self.answer({}, 404)
 
@@ -133,7 +146,14 @@ class Comfy(Base):
         if self.path == "/history":
             with lock:
                 for pid in data.get("delete", []):
-                    prompts.pop(pid, None)
+                    # a prompt that is still leaving the queue has no entry to delete yet
+                    if pid not in stopped or time.time() >= stopped[pid]:
+                        prompts.pop(pid, None)
+            return self.answer({})
+        if self.path == "/interrupt":
+            with lock:
+                if data.get("prompt_id") in prompts:
+                    stopped.setdefault(data["prompt_id"], time.time() + LEAVES_AFTER)
             return self.answer({})
         if self.path == "/prompt":
             if flag("comfy_reject"):
@@ -143,6 +163,7 @@ class Comfy(Base):
                 queued[0] += 1
                 pid = f"p{queued[0]}"
                 prompts[pid] = data["prompt"]["92"]["inputs"]["filename_prefix"]
+                graphs[pid] = data["prompt"]
                 # like the real node, which takes ref_image_0 to ref_image_8 and fails on any other name
                 for node in data["prompt"].values():
                     if node["class_type"] == "MiniMaxH3ReferenceToVideo":
