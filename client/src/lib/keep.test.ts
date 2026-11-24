@@ -32,17 +32,17 @@ describe("keeper", () => {
     const kept = keeper(send, (key, value, ok) => {
       settled.push([key, value, ok]);
     });
-    expect(kept.idle()).toBe(true);
+    expect(kept.waiting("a")).toBeUndefined();
     kept.put("a", 1);
     kept.put("b", 2);
     expect(asked.map((request) => request.key)).toEqual(["a"]);
-    expect(kept.has("a") && kept.has("b")).toBe(true);
-    expect(kept.idle()).toBe(false);
+    expect([kept.waiting("a"), kept.waiting("b")]).toEqual([1, 2]);
 
     asked[0].answer();
     await turn();
     expect(asked.map((request) => request.key)).toEqual(["a", "b"]);
-    expect(kept.has("a")).toBe(false);
+    expect(kept.waiting("a"), "kept: it waits no more").toBeUndefined();
+    expect(kept.waiting("b")).toBe(2);
     expect(settled).toEqual([["a", 1, true]]);
 
     asked[1].answer();
@@ -51,7 +51,7 @@ describe("keeper", () => {
       ["a", 1, true],
       ["b", 2, true],
     ]);
-    expect(kept.idle()).toBe(true);
+    expect(kept.waiting("b")).toBeUndefined();
   });
 
   it("sends only the newest change of a thing that changed again meanwhile", async () => {
@@ -68,11 +68,11 @@ describe("keeper", () => {
     await turn();
     expect(settled).toEqual([]);
     expect(asked.map((request) => request.value)).toEqual([1, 3]);
-    expect(kept.has("a")).toBe(true);
+    expect(kept.waiting("a"), "the newest one").toBe(3);
     asked[1].answer();
     await turn();
     expect(settled).toEqual([["a", 3, true]]);
-    expect(kept.idle()).toBe(true);
+    expect(kept.waiting("a")).toBeUndefined();
   });
 
   it("does not send again what was taken back and asked for once more", async () => {
@@ -101,6 +101,9 @@ describe("keeper", () => {
     asked[0].fail();
     await turn();
     expect(settled).toEqual([["a", 1, false]]);
+    expect(kept.waiting("a"), "given up: what the server has counts").toBe(
+      undefined,
+    );
     asked[1].answer();
     await turn();
     expect(settled).toEqual([
@@ -129,7 +132,7 @@ describe("keeper", () => {
     await turn();
     follow();
     await turn();
-    expect(kept.idle()).toBe(true);
+    expect(kept.waiting("b")).toBeUndefined();
     kept.put("c", 3);
     expect(asked.map((request) => request.key)).toEqual(["a", "b", "c"]);
   });

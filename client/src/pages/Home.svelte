@@ -111,15 +111,18 @@
         fetchExport(label),
       ]);
       // not shown: the answer for a tab that was left in the meantime, one that is older
-      // than what is on screen, and one from before a change to the list was kept
+      // than what is on screen, and one from before a new order of the list was kept
       if (
         label === shelf.current &&
         mine > shown &&
-        !orders.has(label) &&
-        pauses.idle()
+        orders.waiting(label) === undefined
       ) {
         shown = mine;
-        jobs = list.jobs;
+        // a pause that is still to be kept shows as it was asked for
+        jobs = list.jobs.map((job) => ({
+          ...job,
+          pause: pauses.waiting(job.id) ?? job.pause,
+        }));
         videos = list.videos;
         exported = last;
         failed = false;
@@ -404,7 +407,7 @@
     },
   );
 
-  /** The pauses that are still to be kept, by job. */
+  /** The pauses that are still to be kept, by job: until the server has one, the list shows it as it was asked for. */
   const pauses = keeper<boolean>(pauseJob, async (id, _pause, kept) => {
     if (!jobs?.some((job) => job.id === id)) {
       return;

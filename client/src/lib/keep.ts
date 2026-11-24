@@ -5,10 +5,8 @@
 export interface Keeper<V> {
   /** Asks for `value` to be kept for the thing `key` names. A change of that thing that still waits is given up for it. */
   put(key: string, value: V): void;
-  /** Whether a change of `key` is still to be kept. */
-  has(key: string): boolean;
-  /** Whether nothing is to be kept any more. */
-  idle(): boolean;
+  /** The change of `key` that is still to be kept: what the page shows until the server has it. `undefined` when none is. */
+  waiting(key: string): V | undefined;
 }
 
 /**
@@ -56,7 +54,6 @@ export function keeper<V>(
         void work();
       }
     },
-    has: (key) => waiting.has(key),
-    idle: () => waiting.size === 0,
+    waiting: (key) => waiting.get(key),
   };
 }

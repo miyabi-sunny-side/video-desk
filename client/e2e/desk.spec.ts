@@ -1184,7 +1184,9 @@ test("a pause that was not kept is said, and the mark is as the server has it", 
 
 test("pauses switched in quick succession reach the server one after the other", async ({
   page,
+  request,
 }) => {
+  await request.post("/api/labels", { data: { name: "解説" } });
   await page.goto("/");
   await order(page, "一本目");
   await order(page, "二本目");
@@ -1215,6 +1217,20 @@ test("pauses switched in quick succession reach the server one after the other",
   await read;
   await expect(pauseMark(page, 0)).toHaveAttribute("aria-pressed", "false");
   await expect(pauseMark(page, 1)).toHaveAttribute("aria-pressed", "false");
+  // another tab is read meanwhile, and so is this one when it is opened again: neither
+  // waits for the pauses, and the marks are as they were asked for
+  await tab(page, "解説").click();
+  await expect(page.getByRole("tabpanel", { name: "解説" })).toHaveAttribute(
+    "data-state",
+    "success",
+  );
+  await tab(page, "未分類").click();
+  await expect(pauseMark(page, 0)).toHaveAttribute("aria-pressed", "false");
+  await expect(pauseMark(page, 1)).toHaveAttribute("aria-pressed", "false");
+  expect(await pausing(page), "the server has none of it yet").toEqual([
+    "一本目",
+    "二本目",
+  ]);
   expect(sent, "the others wait for the first").toHaveLength(1);
   free();
   await expect.poll(() => pausing(page)).toEqual([]);
