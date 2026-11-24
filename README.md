@@ -19,10 +19,14 @@ It has no authentication: run it on a home network you trust and do not publish 
 ## Requirements
 
 - ComfyUI with the MiniMax H3 nodes (`MiniMaxH3ImageToVideo`, `MiniMaxH3ReferenceToVideo`,
-  `MiniMaxH3AddGuide`) and the model files you name in the settings file
+  `MiniMaxH3AddGuide`; they are part of ComfyUI itself) and four model files in its `models`
+  directory: the video model as `.safetensors` in `diffusion_models`, the text encoder in
+  `text_encoders`, and the video and audio VAE in `vae`. The text encoder and the VAEs are in
+  [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3). If ComfyUI's own H3
+  workflow makes a video with these files, video-desk can use them
 - ComfyUI's output directory readable from the machine video-desk runs on (the videos are served from it)
-- An OpenAI-compatible chat API that takes pictures and JSON schemas, for example llama.cpp's
-  server with a vision model
+- An OpenAI-compatible chat API that takes pictures (`image_url` parts) and a JSON schema
+  (`response_format`). It is used with llama.cpp's server and Gemma 4
 - Optional: gpu-switch, when ComfyUI shares its GPU with other work; depot-server, to pick pictures from
 - To build: Rust 1.96 (selected by `rust-toolchain.toml` through `rustup`) and Node.js 24
 
@@ -36,7 +40,9 @@ npm --prefix client run build
 cargo build --locked --release
 ```
 
-Write a `desk.yaml` (all keys are in ["The settings file"](#the-settings-file)):
+Write a `desk.yaml` (all keys are in ["The settings file"](#the-settings-file)). Replace
+`unet` with the name of your video model as ComfyUI's `UNETLoader` node lists it, and the other
+URLs and names with yours:
 
 ```yaml
 comfyui: http://127.0.0.1:8188
@@ -44,7 +50,7 @@ output_dir: ~/ComfyUI/output
 llm:
   url: http://127.0.0.1:8000/v1
 model:
-  unet: minimax_h3_model.safetensors
+  unet: your_h3_video_model.safetensors
   text_encoder: qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors
   video_vae: minimax_h3_video_vae_fp16.safetensors
   audio_vae: minimax_h3_audio_vae_fp32.safetensors
@@ -58,7 +64,7 @@ target/release/video-desk --check desk.yaml   # reads the file and reports mista
 target/release/video-desk desk.yaml
 ```
 
-Open <http://127.0.0.1:5018/>.
+Open <http://127.0.0.1:5018/>. The labels of the page are in Japanese.
 
 - Write what the video should show and press 作る ("make"). Ctrl+Enter does the same.
 - The three kinds of picture are optional. 最初の絵 becomes the first frame, 最後の絵 the last
@@ -68,6 +74,12 @@ Open <http://127.0.0.1:5018/>.
 - Each job shows its state, then the video. 詳しく opens the written prompt and, for a failure, the reason.
   The three icons order the same thing once more, put the job back into the form to change it, and delete it.
 - Under 詳しい設定 you can have your words used as the prompt as they are, and fix the seed.
+  With the LLM down, this is the way to still make a video: write the English prompt yourself.
+
+A job first shows "prompt を書いています" (the LLM writes, about ten seconds), then
+"生成中" with the time so far. With an 8-step H3 model on a 16 GB card, a 5-second video of
+864x480 took about three minutes. A job that fails says which step failed; 詳しく shows the
+message of the LLM, gpu-switch or ComfyUI.
 
 ```text
 usage: video-desk <DESK.yaml> [--state DIR]
@@ -96,8 +108,8 @@ llm:
 
 depot: http://127.0.0.1:5015         # optional: depot-server, to pick pictures from
 
-model:                               # file names as ComfyUI lists them
-  unet: minimax_h3_model.safetensors
+model:                               # file names as ComfyUI's loader nodes list them
+  unet: your_h3_video_model.safetensors
   text_encoder: qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors
   video_vae: minimax_h3_video_vae_fp16.safetensors
   audio_vae: minimax_h3_audio_vae_fp32.safetensors
@@ -179,6 +191,8 @@ says where it stopped in `failure.at` (`llm`, `gpu`, `comfyui` or `interrupted`)
 - A restart of video-desk marks the job under way as interrupted. ComfyUI still finishes it and
   saves the file, and the GPU stays with the tenant until someone gives it back.
 - The settings name one model. To use another, change the file and restart.
+- The video model is loaded with `UNETLoader`. GGUF files, which need a different loader node,
+  are not supported.
 - Pictures given to jobs are kept until the job is deleted.
 
 ## Verify changes
