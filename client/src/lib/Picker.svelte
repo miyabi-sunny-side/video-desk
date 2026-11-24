@@ -55,7 +55,7 @@
   }
 </script>
 
-<Modal {title} {onclose}>
+<Modal {title} {onclose} wide>
   <div class="bar">
     <button class="btn" type="button" data-autofocus onclick={onfiles}>
       ファイルから
@@ -123,7 +123,7 @@
     display: grid
     grid-template-columns: repeat(auto-fill, minmax(104px, 1fr))
     gap: var(--sp-2)
-    max-height: 60vh
+    max-height: calc(80dvh - 150px)
     margin: 0
     padding: 2px
     overflow-y: auto

@@ -245,7 +245,7 @@ SVG は 24×24、currentColor の 2px 線、丸い端と角、サイズは 1.2em
 - 通常ボタンは surface-raised、1px 枠、6px 角丸、上下 8px・左右 14px。ホバーは hover-1、無効は不透明度 50%。
 - 主ボタンは accent の面に surface の字。画面に 1 つだけ置く。
 - 入力欄は surface-raised、1px 枠、8px 角丸。placeholder は muted。
-- モーダルは中央、12px 角丸、16px 余白と scrim。閉じるボタン・Esc・scrim で閉じる。
+- モーダルは中央、12px 角丸、16px 余白と scrim。幅は 360px まで、絵の格子を持つ物だけ 720px まで。閉じるボタン・Esc・scrim で閉じる。
 - 動きは 150ms 以下の変化とスピナーに限る。`prefers-reduced-motion: reduce` では止める。
 
 ## Verification
