@@ -33,6 +33,11 @@ lock = threading.Lock()
 prompts = {}  # id -> filename_prefix
 
 
+REF_NAMES = {f"ref_images.ref_image_{n}" for n in range(9)}
+# prompt id -> an input the reference node does not have
+unknown = {}
+
+
 def path(name):
     return os.path.join(d, name)
 
@@ -82,6 +87,9 @@ class Comfy(Base):
             if flag("comfy_error"):
                 messages = [["execution_start", {}], ["execution_error", {"node_type": "SamplerCustomAdvanced", "exception_message": "CUDA out of memory\n"}]]
                 return self.answer({pid: {"status": {"status_str": "error", "completed": False, "messages": messages}, "outputs": {}}})
+            if pid in unknown:
+                messages = [["execution_start", {}], ["execution_error", {"node_type": "MiniMaxH3ReferenceToVideo", "exception_message": f"MiniMaxH3ReferenceToVideo.execute() got an unexpected keyword argument '{unknown[pid]}'\n"}]]
+                return self.answer({pid: {"status": {"status_str": "error", "completed": False, "messages": messages}, "outputs": {}}})
             prefix = prompts[pid]
             folder, name = os.path.split(prefix)
             os.makedirs(path(os.path.join("output", folder)), exist_ok=True)
@@ -109,6 +117,12 @@ class Comfy(Base):
             with lock:
                 pid = f"p{len(prompts) + 1}"
                 prompts[pid] = data["prompt"]["92"]["inputs"]["filename_prefix"]
+                # like the real node, which takes ref_image_0 to ref_image_8 and fails on any other name
+                for node in data["prompt"].values():
+                    if node["class_type"] == "MiniMaxH3ReferenceToVideo":
+                        for name in node["inputs"]:
+                            if name.startswith("ref_images.") and name not in REF_NAMES:
+                                unknown[pid] = name
             return self.answer({"prompt_id": pid})
         self.answer({})
 
@@ -153,7 +167,8 @@ class Llm(Base):
             reply = open(path("llm_reply")).read()
         else:
             request = texts[-1].split("\n", 1)[1]
-            reply = json.dumps({"prompt": f"A video of: {request}\n\nTimeline:\n- [0s-5s] It happens.", "gist": f"「{request}」の動画です。"}, ensure_ascii=False)
+            shows = [f"the thing {n}" for n in range(1, 1 + sum(text.startswith("Reference image") for text in texts))]
+            reply = json.dumps({"pictures": shows, "prompt": f"A video of: {request}\n\nTimeline:\n- [0s-5s] It happens.", "gist": f"「{request}」の動画です。"}, ensure_ascii=False)
         self.answer({"choices": [{"message": {"content": reply}, "finish_reason": "stop"}]})
 
 

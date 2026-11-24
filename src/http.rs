@@ -91,6 +91,7 @@ async fn info(State(desk): State<Arc<Desk>>) -> Json<Value> {
         "seconds": video.seconds,
         "default_seconds": video.default_seconds,
         "max_refs": video.max_refs,
+        "fps": crate::shot::FPS,
         "depot": desk.config.depot.is_some(),
     }))
 }

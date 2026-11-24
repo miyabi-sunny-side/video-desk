@@ -15,8 +15,10 @@
   import Picker from "../lib/Picker.svelte";
   import Slot from "../lib/Slot.svelte";
   import {
+    addRefs,
     draftFrom,
     emptyDraft,
+    leftText,
     orderForm,
     refusalText,
     unfinished,
@@ -108,31 +110,85 @@
     return { kind: "file", file, url: URL.createObjectURL(file) };
   }
 
+  /** Puts reference pictures after the ones already there, as many as one video takes. */
+  function addMany(picks: Pick[]) {
+    if (!draft || !info || picks.length === 0) {
+      return;
+    }
+    const { refs, left } = addRefs(draft.refs, picks, info.max_refs);
+    draft.refs = refs;
+    left.forEach(release);
+    problem = left.length > 0 ? leftText(left.length, info.max_refs) : null;
+  }
+
+  /** How many pictures the slot takes at once: every free place for a new reference picture, else one. */
+  function room(target: Target | null): number {
+    if (!draft || !info || target === null || typeof target === "string") {
+      return 1;
+    }
+    return target.ref < draft.refs.length
+      ? 1
+      : info.max_refs - draft.refs.length;
+  }
+
+  /** Opens the file dialog for the slot being chosen for. */
+  function openFiles() {
+    if (fileInput) {
+      // set here and not in the markup: the dialog opens before the markup would follow
+      fileInput.multiple = room(choosing) > 1;
+      fileInput.click();
+    }
+  }
+
   function choose(target: Target) {
     choosing = target;
     if (info?.depot) {
       pickerOpen = true;
     } else {
-      fileInput?.click();
+      openFiles();
     }
   }
 
-  function chosen(pick: Pick) {
-    if (choosing !== null) {
-      put(choosing, pick);
+  /** The user turns from the depot to files: the pictures marked so far go in first. */
+  function filesInstead(marked: Pick[]) {
+    pickerOpen = false;
+    if (draft && info && room(choosing) > 1) {
+      addMany(marked);
+      if (draft.refs.length >= info.max_refs) {
+        choosing = null;
+        return;
+      }
+      choosing = { ref: draft.refs.length };
+    }
+    openFiles();
+  }
+
+  function chosen(picks: Pick[]) {
+    if (choosing !== null && room(choosing) > 1) {
+      addMany(picks);
+    } else if (choosing !== null && picks.length > 0) {
+      put(choosing, picks[0]);
     }
     pickerOpen = false;
     choosing = null;
   }
 
   function onfilechange() {
-    const file = fileInput?.files?.[0];
-    if (file) {
-      chosen(fromFile(file));
-    }
+    chosen(Array.from(fileInput?.files ?? []).map(fromFile));
     if (fileInput) {
       fileInput.value = "";
     }
+  }
+
+  /** A frame cut out of a job's video becomes one end of the next video, in the same shape. */
+  function useFrame(job: Job, end: "first" | "last", file: File) {
+    if (!draft) {
+      return;
+    }
+    put(end, fromFile(file));
+    draft.shape = job.shape;
+    problem = null;
+    window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
   async function order(ordered: Draft) {
@@ -232,7 +288,7 @@
           hint="動画の最初のコマになります"
           pick={draft.first}
           onchoose={() => choose("first")}
-          onfile={(file) => put("first", fromFile(file))}
+          onfiles={(files) => put("first", fromFile(files[0]))}
           onclear={() => put("first", null)}
         />
         <Slot
@@ -240,7 +296,7 @@
           hint="動画の最後のコマになります"
           pick={draft.last}
           onchoose={() => choose("last")}
-          onfile={(file) => put("last", fromFile(file))}
+          onfiles={(files) => put("last", fromFile(files[0]))}
           onclear={() => put("last", null)}
         />
         {#each draft.refs as pick, n (n)}
@@ -249,7 +305,7 @@
             hint="人物や場所の見た目を伝えます。動画のコマにはなりません"
             {pick}
             onchoose={() => choose({ ref: n })}
-            onfile={(file) => put({ ref: n }, fromFile(file))}
+            onfiles={(files) => put({ ref: n }, fromFile(files[0]))}
             onclear={() => put({ ref: n }, null)}
           />
         {/each}
@@ -259,9 +315,9 @@
             hint="人物や場所の見た目を伝えます。動画のコマにはなりません"
             pick={null}
             onchoose={() => choose({ ref: draft?.refs.length ?? 0 })}
-            onfile={(file) =>
-              put({ ref: draft?.refs.length ?? 0 }, fromFile(file))}
+            onfiles={(files) => addMany(files.map(fromFile))}
             onclear={() => undefined}
+            many
           />
         {/if}
       </div>
@@ -344,6 +400,8 @@
             {job}
             {now}
             usual={usual(jobs, job.seconds)}
+            fps={info.fps}
+            onframe={(end, file) => useFrame(job, end, file)}
             onagain={() => void order(draftFrom(job, "instruction"))}
             onedit={(from) => edit(job, from)}
             oncancel={() => void cancel(job)}
@@ -358,10 +416,8 @@
 {#if pickerOpen}
   <Picker
     title={pickerTitle(choosing)}
-    onfiles={() => {
-      pickerOpen = false;
-      fileInput?.click();
-    }}
+    room={room(choosing)}
+    onfiles={filesInstead}
     onpick={chosen}
     onclose={() => {
       pickerOpen = false;

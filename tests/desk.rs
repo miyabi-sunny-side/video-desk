@@ -69,7 +69,7 @@ impl Rig {
             String::new()
         };
         let yaml = format!(
-            "comfyui: http://127.0.0.1:{comfy}\noutput_dir: {output}\n{gpu}llm:\n  url: http://127.0.0.1:{llm}/v1\ndepot: http://127.0.0.1:{depot}\nmodel:\n  unet: unet.safetensors\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n  steps: 8\n  sampler: euler\n  scheduler: simple\nvideo:\n  max_refs: 2\n",
+            "comfyui: http://127.0.0.1:{comfy}\noutput_dir: {output}\n{gpu}llm:\n  url: http://127.0.0.1:{llm}/v1\ndepot: http://127.0.0.1:{depot}\nmodel:\n  unet: unet.safetensors\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n  steps: 8\n  sampler: euler\n  scheduler: simple\n",
             comfy = ports[0],
             output = dir.path().join("output").display(),
             llm = ports[2],
@@ -399,8 +399,8 @@ async fn pictures_reach_the_llm_and_comfyui() {
         job["prompt"]
             .as_str()
             .unwrap()
-            .starts_with("The look of the subject follows <Picture 1>.\n\n"),
-        "the tag the LLM forgot is added: {}",
+            .starts_with("The thing 1 looks as shown in <Picture 1>.\n\n"),
+        "the tag the LLM forgot is added, by what it said the picture shows: {}",
         job["prompt"]
     );
 
@@ -533,10 +533,9 @@ async fn orders_that_cannot_be_made_are_refused_with_the_reason() {
         (words("   "), "instruction_empty"),
         (words("猫").text("seconds", "4"), "seconds_not_offered"),
         (
-            words("猫")
-                .part("ref", file(png(4, 4), "1.png"))
-                .part("ref", file(png(4, 4), "2.png"))
-                .part("ref", file(png(4, 4), "3.png")),
+            (0..10).fold(words("猫"), |form, n| {
+                form.part("ref", file(png(4, 4), &format!("{n}.png")))
+            }),
             "too_many_refs",
         ),
         (words("猫").text("shape", "round"), "invalid"),
@@ -717,4 +716,38 @@ async fn a_restart_keeps_the_jobs_and_fails_the_one_under_way() {
         .await
         .unwrap();
     assert_eq!(video.status(), 200, "still served");
+}
+
+#[tokio::test]
+async fn the_page_is_told_what_can_be_ordered() {
+    let rig = Rig::new().await;
+    let info: Value = reqwest::get(rig.url("/api/info"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        info,
+        json!({"seconds": [3, 5, 8], "default_seconds": 5, "max_refs": 9, "fps": 24, "depot": true})
+    );
+}
+
+#[tokio::test]
+async fn nine_reference_pictures_are_as_many_as_the_model_takes() {
+    let rig = Rig::new().await;
+    let form = (1..=9).fold(words("彼女が振り向く"), |form, n| {
+        form.part("ref", file(png(8 + n, 8), &format!("{n}.png")))
+    });
+    let id = rig.ordered(form).await;
+    let job = rig.reaches(&id, "done").await;
+    assert_eq!(job["pictures"]["refs"].as_array().unwrap().len(), 9);
+    let prompt = job["prompt"].as_str().unwrap();
+    assert!(
+        prompt.contains("<Picture 1>") && prompt.contains("<Picture 9>"),
+        "{prompt}"
+    );
+    let take = &rig.graph()["133"]["inputs"];
+    assert!(take.get("ref_images.ref_image_0").is_some(), "{take}");
+    assert!(take.get("ref_images.ref_image_8").is_some(), "{take}");
 }

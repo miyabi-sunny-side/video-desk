@@ -70,7 +70,7 @@ impl Default for Video {
             megapixels: 0.4,
             seconds: vec![3, 5, 8],
             default_seconds: 5,
-            max_refs: 4,
+            max_refs: MAX_REFS,
         }
     }
 }

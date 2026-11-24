@@ -26,7 +26,8 @@ const make = (page: Page) =>
   page.getByRole("button", { name: "作る", exact: true });
 const cards = (page: Page) =>
   page.getByRole("list", { name: "作った動画" }).getByRole("listitem");
-const slot = (page: Page, name: string) => page.getByRole("group", { name });
+const slot = (page: Page, name: string, options: { exact?: boolean } = {}) =>
+  page.getByRole("group", { name, ...options });
 
 function set(flag: string) {
   writeFileSync(join(ROOT, flag), "");
@@ -73,6 +74,7 @@ test.beforeEach(async ({ request }) => {
   clear("calls");
   mkdirSync(join(ROOT, "depot/threejs"), { recursive: true });
   writeFileSync(join(ROOT, "depot/threejs/office.png"), PNG);
+  writeFileSync(join(ROOT, "depot/threejs/other.png"), PNG);
   writeFileSync(
     join(ROOT, "depot.json"),
     JSON.stringify({
@@ -178,12 +180,13 @@ test("pictures are chosen from files and from the depot, and go with the order",
   await expect(refs.getByRole("listitem")).toHaveCount(1);
   await shot(page, "picker-dark");
   await refs.getByRole("button", { name: "執務室" }).click();
+  await refs.getByRole("button", { name: "1 枚を入れる" }).click();
   await expect(
     slot(page, "設定画")
       .first()
       .getByRole("button", { name: "設定画を替える" }),
   ).toBeVisible();
-  // A second reference can be added, up to the two this server allows.
+  // More references can be added: an empty slot follows the filled one.
   await expect(slot(page, "設定画")).toHaveCount(2);
 
   await page.getByText("8 秒").click();
@@ -214,6 +217,156 @@ test("pictures are chosen from files and from the depot, and go with the order",
   await expect(
     slot(page, "最初の絵").getByRole("button", { name: "最初の絵を替える" }),
   ).toHaveCount(0);
+});
+
+test("several reference pictures go in at once, from the depot and from files", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await words(page).fill("彼女が執務室で振り向く");
+
+  // Two from the depot, marked in the order they will be numbered.
+  await slot(page, "設定画").getByRole("button").click();
+  const picker = page.getByRole("dialog", { name: "設定画を選ぶ" });
+  const put = picker.getByRole("button", { name: /枚を入れる$/ });
+  await expect(put).toBeDisabled();
+  const office = picker.getByRole("button", { name: "執務室" });
+  const other = picker.getByRole("button", { name: "threejs/other.png" });
+  await other.click();
+  await office.click();
+  await expect(other).toHaveText("1");
+  await expect(office).toHaveText("2");
+  await office.click();
+  await expect(office).toHaveAttribute("aria-pressed", "false");
+  await office.click();
+  await expect(put).toHaveText("2 枚を入れる");
+  await put.click();
+  await expect(picker).toHaveCount(0);
+  await expect(slot(page, "設定画 1")).toBeVisible();
+  await expect(slot(page, "設定画 2")).toBeVisible();
+
+  // One is taken off; then three files are handed in where two fit.
+  await slot(page, "設定画 2")
+    .getByRole("button", { name: "設定画 2を外す" })
+    .click();
+  await slot(page, "設定画", { exact: true })
+    .last()
+    .getByRole("button")
+    .click();
+  const chooser = page.waitForEvent("filechooser");
+  await picker.getByRole("button", { name: "ファイルから" }).click();
+  const dialog = await chooser;
+  expect(dialog.isMultiple()).toBe(true);
+  await dialog.setFiles(
+    ["a.png", "b.png", "c.png"].map((name) => ({
+      name,
+      mimeType: "image/png",
+      buffer: PNG,
+    })),
+  );
+  await expect(slot(page, "設定画 3")).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveText(
+    "設定画は 3 枚までです（1 枚は入れませんでした）",
+  );
+  // No place is left, so no empty slot is offered.
+  await expect(page.getByRole("group", { name: /^設定画/ })).toHaveCount(3);
+
+  // A filled slot is replaced by one picture, not added to.
+  await slot(page, "設定画 1")
+    .getByRole("button", { name: "設定画 1を替える" })
+    .click();
+  await expect(put).toHaveCount(0);
+  await office.click();
+  await expect(picker).toHaveCount(0);
+  await expect(page.getByRole("group", { name: /^設定画/ })).toHaveCount(3);
+
+  await make(page).click();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  const card = cards(page).first();
+  await expect(card.locator("video")).toBeVisible();
+  for (const name of ["設定画 1", "設定画 2", "設定画 3"]) {
+    await expect(card.getByAltText(name)).toBeVisible();
+  }
+  const asked = calls("llm", "/v1/chat/completions")[0].body as {
+    texts: string[];
+  };
+  expect(asked.texts.slice(1, 4)).toEqual([
+    "Reference image <Picture 1>:",
+    "Reference image <Picture 2>:",
+    "Reference image <Picture 3>:",
+  ]);
+  // Every picture is named in the prompt, by what the LLM said it shows.
+  await card.getByText("詳しく").click();
+  await expect(card).toContainText(
+    "The thing 1 looks as shown in <Picture 1>. The thing 2 looks as shown in <Picture 2>. The thing 3 looks as shown in <Picture 3>.",
+  );
+});
+
+test("a frame of a finished video becomes the first or the last picture of the next one", async ({
+  page,
+  request,
+}) => {
+  await page.goto("/");
+  await words(page).fill("一本目");
+  await page.getByText("縦", { exact: true }).click();
+  await make(page).click();
+  const card = cards(page).first();
+  await expect(card.locator("video")).toBeVisible();
+  await page.getByText("横", { exact: true }).click();
+
+  await card.getByRole("button", { name: "コマを切り出す" }).click();
+  const cut = card.getByRole("group", { name: "コマを切り出す" });
+  const at = cut.getByRole("status", { name: "コマ" });
+  await expect(at).toHaveText("1 / 24");
+  await expect(cut.getByRole("button", { name: "前のコマ" })).toBeDisabled();
+  for (let step = 0; step < 3; step += 1) {
+    await cut.getByRole("button", { name: "次のコマ" }).click();
+  }
+  await expect(at).toHaveText("4 / 24");
+  await cut.getByRole("button", { name: "前のコマ" }).click();
+  await expect(at).toHaveText("3 / 24");
+  await shot(page, "cut-dark");
+  await cut.getByRole("button", { name: "最初の絵にする" }).click();
+  await expect(
+    slot(page, "最初の絵").getByRole("button", { name: "最初の絵を替える" }),
+  ).toBeVisible();
+  // The next video takes the shape of the one the frame came from.
+  await expect(page.getByRole("radio", { name: "縦" })).toBeChecked();
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+
+  // The scrubber is dragged to the end; the last frame becomes the last picture.
+  await card
+    .locator("video")
+    .evaluate(
+      (video: HTMLVideoElement) => (video.currentTime = video.duration),
+    );
+  await expect(at).toHaveText("24 / 24");
+  await expect(cut.getByRole("button", { name: "次のコマ" })).toBeDisabled();
+  await cut.getByRole("button", { name: "最後の絵にする" }).click();
+  await expect(
+    slot(page, "最後の絵").getByRole("button", { name: "最後の絵を替える" }),
+  ).toBeVisible();
+
+  await words(page).fill("二本目");
+  await make(page).click();
+  await expect(cards(page)).toHaveCount(2);
+  await expect(cards(page).first().locator("video")).toBeVisible();
+  const list = (await (await request.get("/api/jobs")).json()) as {
+    jobs: {
+      id: string;
+      instruction: string;
+      pictures: Record<"first" | "last", { width: number; height: number }>;
+    }[];
+  };
+  const next = list.jobs.find((job) => job.instruction === "二本目");
+  // The pictures are frames of the video, at its size, and not the same frame.
+  expect(next?.pictures.first).toMatchObject({ width: 160, height: 96 });
+  expect(next?.pictures.last).toMatchObject({ width: 160, height: 96 });
+  const bytes = async (file: string) =>
+    (await request.get(`/api/jobs/${next?.id}/pictures/${file}`)).body();
+  const [first, last] = [await bytes("first.png"), await bytes("last.png")];
+  expect(first.length).toBeGreaterThan(500);
+  expect(first.equals(last)).toBe(false);
 });
 
 test("a video in the making shows where it stands and can be stopped", async ({
@@ -371,9 +524,21 @@ for (const theme of ["dark", "light"] as const) {
       await slot(page, "最初の絵").getByRole("button").click();
       await page.getByRole("button", { name: "執務室" }).click();
       await slot(page, "設定画").getByRole("button").click();
-      await page.getByRole("button", { name: "執務室" }).click();
+      const refs = page.getByRole("dialog", { name: "設定画を選ぶ" });
+      await refs.getByRole("button", { name: "執務室" }).click();
+      await refs.getByRole("button", { name: "threejs/other.png" }).click();
+      expect(await overflow(page)).toBeLessThanOrEqual(0);
+      await shot(page, `picker-many-${theme}-${width}`);
+      await refs.getByRole("button", { name: "2 枚を入れる" }).click();
       await make(page).click();
       await expect(cards(page).first().locator("video")).toBeVisible();
+      await cards(page)
+        .first()
+        .getByRole("button", { name: "コマを切り出す" })
+        .click();
+      await expect(
+        cards(page).first().getByRole("group", { name: "コマを切り出す" }),
+      ).toBeVisible();
       set("comfy_error");
       await make(page).click();
       await expect(cards(page).first().getByRole("status")).toHaveText(

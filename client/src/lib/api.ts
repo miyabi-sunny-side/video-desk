@@ -42,6 +42,8 @@ export interface Info {
   seconds: number[];
   default_seconds: number;
   max_refs: number;
+  /** Frames per second of the videos. */
+  fps: number;
   depot: boolean;
 }
 

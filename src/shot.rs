@@ -169,7 +169,8 @@ fn take(g: &mut Map<String, Value>, shot: &Shot) -> Value {
     for (n, image) in shot.refs.iter().enumerate() {
         let load = format!("load_ref{}", n + 1);
         node(g, &load, "LoadImage", json!({"image": image}));
-        take[format!("ref_images.ref_image_{}", n + 1)] = link(&load, 0);
+        // the node names its pictures from 0 (ref_image_0 is <Picture 1>)
+        take[format!("ref_images.ref_image_{n}")] = link(&load, 0);
     }
     take["ref_image_size"] = json!("match");
     node(g, TAKE, "MiniMaxH3ReferenceToVideo", take);
@@ -371,8 +372,10 @@ mod tests {
         let g = graph(&model(), &shot(Some("a.png"), Some("b.png"), &refs));
         assert_eq!(g[TAKE]["class_type"], "MiniMaxH3ReferenceToVideo");
         let take = &g[TAKE]["inputs"];
-        assert_eq!(take["ref_images.ref_image_1"], json!(["load_ref1", 0]));
-        assert_eq!(take["ref_images.ref_image_2"], json!(["load_ref2", 0]));
+        // the node counts its pictures from 0; the prompt calls the first one <Picture 1>
+        assert_eq!(take["ref_images.ref_image_0"], json!(["load_ref1", 0]));
+        assert_eq!(take["ref_images.ref_image_1"], json!(["load_ref2", 0]));
+        assert!(take.get("ref_images.ref_image_2").is_none(), "{take}");
         assert_eq!(g["load_ref2"]["inputs"]["image"], "room.png");
         assert_eq!(take["ref_image_size"], "match");
         assert!(take.get("first_frame").is_none(), "the ends are guides");

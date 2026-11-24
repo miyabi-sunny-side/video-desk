@@ -1,12 +1,22 @@
 <script lang="ts">
   import type { Job } from "./api";
   import Icon from "./Icon.svelte";
-  import { status, thumbName, when } from "./view";
+  import {
+    frameAt,
+    frameCount,
+    frameName,
+    frameTime,
+    status,
+    thumbName,
+    when,
+  } from "./view";
 
   let {
     job,
     now,
     usual,
+    fps,
+    onframe,
     onagain,
     onedit,
     oncancel,
@@ -17,6 +27,10 @@
     now: number;
     /** How long a video of this length usually takes to generate. */
     usual: number | null;
+    /** Frames per second of the video. */
+    fps: number;
+    /** The frame the video shows was cut out, to be one end of the next video. */
+    onframe: (end: "first" | "last", file: File) => void;
     /** Order the same thing once more. */
     onagain: () => void;
     /** Put the job's words (or its written prompt) back into the form. */
@@ -25,7 +39,7 @@
     ondelete: () => void;
   } = $props();
 
-  const state = $derived(status(job, now, usual));
+  const standing = $derived(status(job, now, usual));
   const finished = $derived(
     ["done", "failed", "cancelled"].includes(job.phase),
   );
@@ -42,6 +56,65 @@
       })),
     ].filter((picture) => picture !== null),
   );
+
+  let video = $state<HTMLVideoElement | undefined>();
+  let cutting = $state(false);
+  let time = $state(0);
+  let duration = $state(0);
+  const total = $derived(frameCount(duration, fps));
+  const frame = $derived(frameAt(time, fps, total));
+
+  /** Stops the video on `to` (a frame, from 1). The seek also loads the frame when only the header was read. */
+  function show(to: number) {
+    if (video) {
+      video.pause();
+      video.currentTime = frameTime(Math.min(Math.max(to, 1), total), fps);
+    }
+  }
+
+  function toggleCut() {
+    cutting = !cutting;
+    if (cutting) {
+      show(frame);
+    }
+  }
+
+  /** Resolves once the frame the video stopped on is there to be drawn. */
+  function settled(element: HTMLVideoElement): Promise<void> {
+    const there = () => !element.seeking && element.readyState >= 2;
+    if (there()) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      const events = ["seeked", "loadeddata", "canplay"];
+      const check = () => {
+        if (there()) {
+          events.forEach((name) => element.removeEventListener(name, check));
+          resolve();
+        }
+      };
+      events.forEach((name) => element.addEventListener(name, check));
+    });
+  }
+
+  /** Cuts the frame on screen out as a PNG, at the size the video was made in. */
+  async function cut(end: "first" | "last") {
+    if (!video) {
+      return;
+    }
+    video.pause();
+    await settled(video);
+    const canvas = document.createElement("canvas");
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    canvas.getContext("2d")?.drawImage(video, 0, 0);
+    const name = frameName(job.id, frame);
+    canvas.toBlob((blob) => {
+      if (blob) {
+        onframe(end, new File([blob], name, { type: "image/png" }));
+      }
+    }, "image/png");
+  }
 </script>
 
 <li class="job" data-phase={job.phase}>
@@ -54,23 +127,59 @@
       loop
       playsinline
       preload="metadata"
+      bind:this={video}
+      bind:currentTime={time}
+      bind:duration
     ></video>
+    {#if cutting}
+      <div class="cut" role="group" aria-label="コマを切り出す">
+        <button
+          class="icon-btn"
+          type="button"
+          aria-label="前のコマ"
+          title="前のコマ"
+          disabled={frame <= 1}
+          onclick={() => show(frame - 1)}
+        >
+          <Icon name="chevron-left" />
+        </button>
+        <output class="at" aria-label="コマ">{frame} / {total}</output>
+        <button
+          class="icon-btn"
+          type="button"
+          aria-label="次のコマ"
+          title="次のコマ"
+          disabled={frame >= total}
+          onclick={() => show(frame + 1)}
+        >
+          <Icon name="chevron-right" />
+        </button>
+        <span class="ends">
+          <button class="btn" type="button" onclick={() => void cut("first")}>
+            最初の絵にする
+          </button>
+          <button class="btn" type="button" onclick={() => void cut("last")}>
+            最後の絵にする
+          </button>
+        </span>
+      </div>
+    {/if}
   {/if}
 
   <div class="body">
-    {#if state.text}
+    {#if standing.text}
       <p
         class="state-line"
-        class:danger={state.tone === "danger"}
-        class:busy={state.tone === "busy"}
+        class:danger={standing.tone === "danger"}
+        class:busy={standing.tone === "busy"}
         role="status"
       >
-        {#if state.tone === "busy"}
+        {#if standing.tone === "busy"}
           <span class="spinner" aria-hidden="true"></span>
-        {:else if state.tone === "danger"}
+        {:else if standing.tone === "danger"}
           <Icon name="alert-triangle" />
         {/if}
-        <span>{state.text}</span>
+        <span>{standing.text}</span>
       </p>
     {/if}
 
@@ -92,6 +201,18 @@
         />
       {/each}
       <span class="actions">
+        {#if job.phase === "done"}
+          <button
+            class="icon-btn"
+            type="button"
+            aria-label="コマを切り出す"
+            title="コマを切り出す"
+            aria-expanded={cutting}
+            onclick={toggleCut}
+          >
+            <Icon name="scissors" />
+          </button>
+        {/if}
         {#if finished}
           <button
             class="icon-btn"
@@ -176,6 +297,27 @@
 
     &.square
       aspect-ratio: 1
+
+  .cut
+    display: flex
+    flex-wrap: wrap
+    align-items: center
+    gap: var(--sp-1)
+    padding: var(--sp-2) var(--sp-3)
+    border-bottom: 1px solid var(--c-border)
+
+    .at
+      min-width: 5.5em
+      color: var(--c-muted)
+      font-size: var(--fs-sm)
+      font-variant-numeric: tabular-nums
+      text-align: center
+
+    .ends
+      display: flex
+      flex-wrap: wrap
+      gap: var(--sp-2)
+      margin-left: auto
 
   .body
     display: flex

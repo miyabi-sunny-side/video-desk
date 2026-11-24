@@ -562,7 +562,8 @@ impl Desk {
         } else {
             let started = Instant::now();
             let written = self.write(job, &dir).await.map_err(failure(Stage::Llm))?;
-            let prompt = rewrite::with_tags(&written.prompt, job.pictures.refs.len());
+            let prompt =
+                rewrite::with_tags(&written.prompt, job.pictures.refs.len(), &written.shows);
             self.update(&job.id, |job| {
                 job.gist = Some(written.gist).filter(|gist| !gist.is_empty());
                 job.took.writing = Some(started.elapsed().as_secs_f64());

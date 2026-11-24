@@ -26,6 +26,6 @@ model:
   sampler: euler
   scheduler: simple
 video:
-  max_refs: 2
+  max_refs: 3
 YAML
 PORT=$PORT LOG_LEVEL=warn exec cargo run -q --manifest-path "$HERE/../../Cargo.toml" -- "$ROOT/desk.yaml" --state "$ROOT/state"

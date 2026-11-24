@@ -49,6 +49,43 @@ export function draftFrom(job: Job, words: "instruction" | "prompt"): Draft {
   };
 }
 
+/** Adds reference pictures after the ones already chosen, up to `max`. `left` did not fit. */
+export function addRefs(
+  refs: Pick[],
+  picks: Pick[],
+  max: number,
+): { refs: Pick[]; left: Pick[] } {
+  const room = Math.max(0, max - refs.length);
+  return { refs: [...refs, ...picks.slice(0, room)], left: picks.slice(room) };
+}
+
+/** What to tell the user when more reference pictures were handed in than one video takes. */
+export function leftText(left: number, max: number): string {
+  return `設定画は ${max} 枚までです（${left} 枚は入れませんでした）`;
+}
+
+/** How many frames a video of `duration` seconds has. */
+export function frameCount(duration: number, fps: number): number {
+  return Math.max(1, Math.round(duration * fps) || 1);
+}
+
+/** The frame (from 1) a video of `total` frames shows at `time`. */
+export function frameAt(time: number, fps: number, total: number): number {
+  // the small amount keeps a time that is a frame's exact start from rounding down
+  const frame = Math.floor(time * fps + 1e-6) + 1;
+  return Math.min(Math.max(frame, 1), total);
+}
+
+/** The time in the middle of `frame` (from 1): a seek there shows that frame, whatever the rounding. */
+export function frameTime(frame: number, fps: number): number {
+  return (frame - 0.5) / fps;
+}
+
+/** The file name of a frame cut out of a job's video. */
+export function frameName(jobId: string, frame: number): string {
+  return `${jobId}-${String(frame).padStart(3, "0")}.png`;
+}
+
 /** The name of the small copy the server keeps for a job's picture. */
 export function thumbName(file: string): string {
   const dot = file.lastIndexOf(".");

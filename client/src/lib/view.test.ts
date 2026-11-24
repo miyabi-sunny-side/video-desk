@@ -2,10 +2,16 @@ import { describe, expect, it } from "vitest";
 
 import type { Job } from "./api";
 import {
+  addRefs,
   clock,
   draftFrom,
   emptyDraft,
   failureText,
+  frameAt,
+  frameCount,
+  frameName,
+  frameTime,
+  leftText,
   orderForm,
   pickThumb,
   refusalText,
@@ -14,6 +20,7 @@ import {
   usual,
   when,
   type Draft,
+  type Pick,
 } from "./view";
 
 function job(patch: Partial<Job> = {}): Job {
@@ -42,6 +49,7 @@ const INFO = {
   seconds: [3, 5, 8],
   default_seconds: 5,
   max_refs: 4,
+  fps: 24,
   depot: true,
 };
 
@@ -271,5 +279,71 @@ describe("orderForm", () => {
     expect(form.has("seed")).toBe(false);
     expect(form.has("first")).toBe(false);
     expect(form.getAll("ref")).toEqual([]);
+  });
+});
+
+describe("addRefs", () => {
+  const depot = (path: string): Pick => ({ kind: "depot", source: "a", path });
+
+  it("puts new pictures after the ones already there", () => {
+    expect(addRefs([depot("1")], [depot("2"), depot("3")], 9)).toEqual({
+      refs: [depot("1"), depot("2"), depot("3")],
+      left: [],
+    });
+  });
+
+  it("stops at the most one video takes and hands back the rest", () => {
+    expect(
+      addRefs([depot("1")], [depot("2"), depot("3"), depot("4")], 2),
+    ).toEqual({
+      refs: [depot("1"), depot("2")],
+      left: [depot("3"), depot("4")],
+    });
+    expect(addRefs([depot("1"), depot("2")], [depot("3")], 2)).toEqual({
+      refs: [depot("1"), depot("2")],
+      left: [depot("3")],
+    });
+  });
+});
+
+describe("leftText", () => {
+  it("says how many pictures fit and how many were left out", () => {
+    expect(leftText(2, 9)).toBe(
+      "設定画は 9 枚までです（2 枚は入れませんでした）",
+    );
+  });
+});
+
+describe("frames", () => {
+  it("are counted from the length of the video", () => {
+    expect(frameCount(124 / 24, 24)).toBe(124);
+    expect(frameCount(5.166667, 24)).toBe(124);
+    expect(frameCount(0, 24)).toBe(1);
+    expect(frameCount(Number.NaN, 24)).toBe(1);
+  });
+
+  it("are numbered from 1 by the time the video is at", () => {
+    expect(frameAt(0, 24, 124)).toBe(1);
+    expect(frameAt(1 / 24, 24, 124)).toBe(2);
+    expect(frameAt(4 / 24, 24, 124)).toBe(5);
+    expect(frameAt(0.99 / 24, 24, 124)).toBe(1);
+    expect(frameAt(124 / 24, 24, 124)).toBe(124);
+    expect(frameAt(-1, 24, 124)).toBe(1);
+  });
+
+  it("are reached at their middle, so that a step never lands between two", () => {
+    expect(frameTime(1, 24)).toBeCloseTo(0.5 / 24);
+    for (let frame = 1; frame <= 124; frame += 1) {
+      expect(frameAt(frameTime(frame, 24), 24, 124)).toBe(frame);
+    }
+  });
+
+  it("give their picture the name of the job and their number", () => {
+    expect(frameName("20261124-153012-2abc", 7)).toBe(
+      "20261124-153012-2abc-007.png",
+    );
+    expect(frameName("20261124-153012-2abc", 124)).toBe(
+      "20261124-153012-2abc-124.png",
+    );
   });
 });

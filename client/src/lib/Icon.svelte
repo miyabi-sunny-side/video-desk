@@ -23,6 +23,8 @@
     "external-link",
     "alert-triangle",
     "plus",
+    "chevron-right",
+    "scissors",
   ] as const;
 </script>
 
@@ -122,6 +124,14 @@
   {:else if name === "plus"}
     <line x1="12" y1="5" x2="12" y2="19" />
     <line x1="5" y1="12" x2="19" y2="12" />
+  {:else if name === "chevron-right"}
+    <polyline points="9 18 15 12 9 6" />
+  {:else if name === "scissors"}
+    <circle cx="6" cy="6" r="3" />
+    <path d="M8.12 8.12 12 12" />
+    <path d="M20 4 8.12 15.88" />
+    <circle cx="6" cy="18" r="3" />
+    <path d="M14.8 14.8 20 20" />
   {/if}
 </svg>
 

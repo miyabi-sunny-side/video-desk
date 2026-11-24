@@ -7,8 +7,9 @@
     hint,
     pick,
     onchoose,
-    onfile,
+    onfiles,
     onclear,
+    many = false,
   }: {
     label: string;
     /** What the picture does to the video, shown on hover. */
@@ -16,25 +17,28 @@
     pick: Pick | null;
     /** The user wants to choose a picture for this slot. */
     onchoose: () => void;
-    /** A file was dropped or pasted onto the slot. */
-    onfile: (file: File) => void;
+    /** Pictures were dropped or pasted onto the slot: one, or all of them when the slot takes `many`. */
+    onfiles: (files: File[]) => void;
     onclear: () => void;
+    /** The slot takes every picture handed to it at once. */
+    many?: boolean;
   } = $props();
 
   let over = $state(false);
 
-  function image(list: DataTransfer | null): File | undefined {
-    return Array.from(list?.files ?? []).find((file) =>
+  function images(list: DataTransfer | null): File[] {
+    const files = Array.from(list?.files ?? []).filter((file) =>
       file.type.startsWith("image/"),
     );
+    return many ? files : files.slice(0, 1);
   }
 
   function ondrop(event: DragEvent) {
     event.preventDefault();
     over = false;
-    const file = image(event.dataTransfer);
-    if (file) {
-      onfile(file);
+    const files = images(event.dataTransfer);
+    if (files.length > 0) {
+      onfiles(files);
     }
   }
 
@@ -44,10 +48,10 @@
   }
 
   function onpaste(event: ClipboardEvent) {
-    const file = image(event.clipboardData);
-    if (file) {
+    const files = images(event.clipboardData);
+    if (files.length > 0) {
       event.preventDefault();
-      onfile(file);
+      onfiles(files);
     }
   }
 </script>

@@ -68,6 +68,11 @@ pub fn body(model: Option<&str>, ask: &Ask) -> Value {
         "type": "text",
         "text": format!("The request:\n{}", ask.instruction),
     }));
+    let refs = ask
+        .sights
+        .iter()
+        .filter(|sight| matches!(sight.role, Role::Reference(_)))
+        .count();
     let mut body = json!({
         "messages": [
             {"role": "system", "content": SYSTEM},
@@ -85,8 +90,19 @@ pub fn body(model: Option<&str>, ask: &Ask) -> Value {
                 "strict": true,
                 "schema": {
                     "type": "object",
-                    "properties": {"prompt": {"type": "string"}, "gist": {"type": "string"}},
-                    "required": ["prompt", "gist"],
+                    // "pictures" comes first: the LLM says what each reference shows before it
+                    // writes the prompt that has to use them
+                    "properties": {
+                        "pictures": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "minItems": refs,
+                            "maxItems": refs,
+                        },
+                        "prompt": {"type": "string"},
+                        "gist": {"type": "string"},
+                    },
+                    "required": ["pictures", "prompt", "gist"],
                     "additionalProperties": false,
                 },
             },
@@ -104,6 +120,8 @@ pub struct Written {
     pub prompt: String,
     /// What will happen in the video, in the user's language.
     pub gist: String,
+    /// What the video takes from each reference picture, in their order: "the girl", "the office".
+    pub shows: Vec<String>,
 }
 
 /// Reads a reply. A reply without a prompt is refused: an empty prompt would make a video of nothing.
@@ -127,7 +145,23 @@ pub fn read(reply: &Value) -> Result<Written, String> {
     Ok(Written {
         prompt: prompt.to_owned(),
         gist: data["gist"].as_str().unwrap_or("").trim().to_owned(),
+        shows: data["pictures"]
+            .as_array()
+            .map(|shows| shows.iter().map(shown).collect())
+            .unwrap_or_default(),
     })
+}
+
+/// What a reference picture shows, without the tag the LLM sometimes repeats after it.
+fn shown(entry: &Value) -> String {
+    let text = entry.as_str().unwrap_or("");
+    let name = text.split("<Picture").next().unwrap_or("").trim();
+    ["as shown in", "shown in", "in"]
+        .iter()
+        .find_map(|tail| name.strip_suffix(tail))
+        .unwrap_or(name)
+        .trim()
+        .to_owned()
 }
 
 fn brief(what: &str, text: &str) -> String {
@@ -136,21 +170,28 @@ fn brief(what: &str, text: &str) -> String {
 }
 
 /// Makes sure the prompt names every reference picture: one that is never named is ignored by
-/// the video model. A missing tag is introduced in a sentence at the top.
+/// the video model. A missing tag is introduced in a sentence at the top, by what the LLM said
+/// its picture shows (`shows`, in the pictures' order).
 #[must_use]
-pub fn with_tags(prompt: &str, refs: usize) -> String {
-    let missing: Vec<String> = (1..=refs)
-        .map(tag)
-        .filter(|tag| !prompt.contains(tag.as_str()))
+pub fn with_tags(prompt: &str, refs: usize, shows: &[String]) -> String {
+    let lines: Vec<String> = (1..=refs)
+        .filter(|&n| !prompt.contains(tag(n).as_str()))
+        .map(|n| match shows.get(n - 1).filter(|name| !name.is_empty()) {
+            Some(name) => format!("{} looks as shown in {}.", capitalized(name), tag(n)),
+            None => format!("The look of the subject follows {}.", tag(n)),
+        })
         .collect();
-    if missing.is_empty() {
+    if lines.is_empty() {
         return prompt.to_owned();
     }
-    let lines: Vec<String> = missing
-        .iter()
-        .map(|tag| format!("The look of the subject follows {tag}."))
-        .collect();
     format!("{}\n\n{prompt}", lines.join(" "))
+}
+
+fn capitalized(text: &str) -> String {
+    let mut letters = text.chars();
+    letters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(letters).collect()
+    })
 }
 
 #[cfg(test)]
@@ -185,10 +226,10 @@ mod tests {
         assert_eq!(content.len(), 2, "no picture");
         assert_eq!(body["seed"], 11);
         assert_eq!(body["chat_template_kwargs"]["enable_thinking"], false);
-        assert_eq!(
-            body["response_format"]["json_schema"]["schema"]["required"],
-            json!(["prompt", "gist"])
-        );
+        let schema = &body["response_format"]["json_schema"]["schema"];
+        assert_eq!(schema["required"], json!(["pictures", "prompt", "gist"]));
+        assert_eq!(schema["properties"]["pictures"]["minItems"], 0);
+        assert_eq!(schema["properties"]["pictures"]["maxItems"], 0);
         assert!(body.get("model").is_none(), "no model unless one is set");
     }
 
@@ -228,6 +269,28 @@ mod tests {
         assert_eq!(content[2]["image_url"]["url"], "data:a", "after its line");
         assert_eq!(content[8]["image_url"]["url"], "data:d");
         assert_eq!(content[9]["text"], "The request:\n猫が振り向く", "last");
+        let pictures = &body["response_format"]["json_schema"]["schema"]["properties"]["pictures"];
+        assert_eq!(pictures["minItems"], 2, "one entry for each reference");
+        assert_eq!(pictures["maxItems"], 2);
+    }
+
+    #[test]
+    fn what_each_reference_shows_is_read_without_its_tag() {
+        let written = read(&reply(
+            r#"{"pictures": ["the girl", " the office shown in <Picture 2> ", "the taxi in <Picture 3>", "<Picture 4>", 5], "prompt": "A cat.", "gist": ""}"#,
+        ))
+        .expect("readable");
+        assert_eq!(
+            written.shows,
+            ["the girl", "the office", "the taxi", "", ""]
+        );
+        assert!(
+            read(&reply(r#"{"prompt": "A cat."}"#))
+                .expect("readable")
+                .shows
+                .is_empty(),
+            "none given"
+        );
     }
 
     #[test]
@@ -250,7 +313,8 @@ mod tests {
             written,
             Written {
                 prompt: "A cat.".into(),
-                gist: String::new()
+                gist: String::new(),
+                shows: Vec::new()
             }
         );
     }
@@ -275,19 +339,20 @@ mod tests {
 
     #[test]
     fn reference_pictures_the_prompt_forgot_are_introduced_at_the_top() {
-        assert_eq!(with_tags("A cat.", 0), "A cat.");
+        let shows = ["the girl".to_owned(), "the office".to_owned()];
+        assert_eq!(with_tags("A cat.", 0, &[]), "A cat.");
         let named = "The girl is the character shown in <Picture 1>.";
-        assert_eq!(with_tags(named, 1), named, "already named");
+        assert_eq!(with_tags(named, 1, &shows), named, "already named");
         assert_eq!(
-            with_tags(named, 2),
-            format!("The look of the subject follows <Picture 2>.\n\n{named}")
+            with_tags(named, 2, &shows),
+            format!("The office looks as shown in <Picture 2>.\n\n{named}"),
+            "by what the picture shows"
         );
-        assert!(
-            with_tags("A cat.", 2).starts_with(
-                "The look of the subject follows <Picture 1>. The look of the subject follows <Picture 2>.\n\n"
-            ),
-            "{}",
-            with_tags("A cat.", 2)
+        assert_eq!(
+            with_tags("A cat.", 3, &["the girl".to_owned(), String::new()]),
+            "The girl looks as shown in <Picture 1>. The look of the subject follows <Picture 2>. \
+             The look of the subject follows <Picture 3>.\n\nA cat.",
+            "a picture the LLM did not describe"
         );
     }
 }

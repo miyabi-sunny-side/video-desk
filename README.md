@@ -70,9 +70,15 @@ Open <http://127.0.0.1:5018/>. The labels of the page are in Japanese.
 - The three kinds of picture are optional. 最初の絵 becomes the first frame, 最後の絵 the last
   frame. 設定画 (a reference picture) tells how a person or a place looks and is not a frame.
   Click a slot to choose a file or a picture from the depot, or drop or paste a file onto it.
+  A video takes up to nine 設定画: the empty 設定画 slot takes several at once (mark them in the
+  depot and press "N 枚を入れる", or choose or drop several files). They are numbered in the
+  order they go in.
 - 長さ is the length in seconds, 向き the shape of the frame (横 16:9, 縦 9:16, 正方形 1:1).
 - Each job shows its state, then the video. 詳しく opens the written prompt and, for a failure, the reason.
-  The three icons order the same thing once more, put the job back into the form to change it, and delete it.
+  The icons order the same thing once more, put the job back into the form to change it, and delete it.
+- The scissors under a finished video cut a frame out of it. Stop the video where you want, step
+  frame by frame with the two arrows, and press 最初の絵にする or 最後の絵にする: the frame on
+  screen becomes the first or the last picture of the next video, which takes the same shape.
 - Under 詳しい設定 you can have your words used as the prompt as they are, and fix the seed.
   With the LLM down, this is the way to still make a video: write the English prompt yourself.
 
@@ -121,7 +127,7 @@ video:                               # optional; these are the defaults
   megapixels: 0.4                    # the size of a frame; 0.4 is 864x480 in 16:9
   seconds: [3, 5, 8]                 # the lengths the page offers (1 to 15)
   default_seconds: 5
-  max_refs: 4                        # reference pictures per video (up to 9)
+  max_refs: 9                        # reference pictures per video (H3 takes up to 9)
 ```
 
 Unknown keys are refused. The file is read once, at start.
@@ -132,10 +138,11 @@ Unknown keys are refused. The file is read once, at start.
    state directory, together with a small copy for the page.
 2. **Prompt.** The LLM gets your words, the length, the shape and the pictures (at most 1024 px
    on the longer side), each announced as the first frame, the last frame or reference picture
-   `<Picture N>`. It answers with the prompt and a one-line account of the video in your
-   language, which the page shows while the video is made. A reference picture the prompt does
-   not name is introduced in a sentence at the top, because the model ignores a picture that is
-   never named. With "use my words as the prompt" this step is skipped.
+   `<Picture N>`. It answers with what each reference picture shows ("the girl", "the office"),
+   the prompt, and a one-line account of the video in your language, which the page shows while
+   the video is made. A reference picture the prompt does not name is introduced in a sentence
+   at the top ("The office looks as shown in `<Picture 2>`."), because the model ignores a
+   picture that is never named. With "use my words as the prompt" this step is skipped.
 3. **GPU.** With `gpu` set, gpu-switch is asked for the GPU. While another tenant is in the
    middle of a job the page says which one, and the request is repeated until it is granted.
 4. **Video.** The pictures are uploaded to ComfyUI and a graph is queued. Without reference
@@ -154,7 +161,7 @@ Deleting a job removes its pictures and its video.
 
 | Request | Meaning |
 | --- | --- |
-| `GET /api/info` | The lengths on offer, the number of reference pictures allowed, whether a depot is set |
+| `GET /api/info` | The lengths on offer, the number of reference pictures allowed, the frames per second of the videos, whether a depot is set |
 | `GET /api/jobs` | Every job, newest first |
 | `POST /api/jobs` | Orders a video (multipart form, below). `201` with the job |
 | `POST /api/jobs/{id}/cancel` | Stops a job that waits or runs |
@@ -194,6 +201,11 @@ says where it stopped in `failure.at` (`llm`, `gpu`, `comfyui` or `interrupted`)
 - The video model is loaded with `UNETLoader`. GGUF files, which need a different loader node,
   are not supported.
 - Pictures given to jobs are kept until the job is deleted.
+- Reference pictures ride through every step of the sampling, so each one makes the video slower
+  to make. They are handed over at the size of the video (`ref_image_size: match`); a larger
+  picture gains nothing.
+- A frame is cut out in the browser, from the video as it plays there: it has the size of the
+  video and carries the traces of its compression.
 
 ## Verify changes
 

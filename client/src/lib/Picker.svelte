@@ -5,20 +5,48 @@
 
   let {
     title,
+    room = 1,
     onfiles,
     onpick,
     onclose,
   }: {
     title: string;
-    /** The user wants a file from this computer instead. */
-    onfiles: () => void;
-    onpick: (pick: Pick) => void;
+    /** How many pictures can be taken. With more than one, several are marked and then put in together. */
+    room?: number;
+    /** The user wants files from this computer instead; `picks` are the pictures marked so far. */
+    onfiles: (picks: Pick[]) => void;
+    onpick: (picks: Pick[]) => void;
     onclose: () => void;
   } = $props();
+
+  type DepotPick = Extract<Pick, { kind: "depot" }>;
 
   let pictures = $state<DepotPicture[] | null>(null);
   let failed = $state(false);
   let words = $state("");
+  /** The pictures marked so far, in the order they were marked. */
+  let marked = $state<DepotPick[]>([]);
+
+  const many = $derived(room > 1);
+
+  function place(pick: DepotPick): number {
+    return marked.findIndex(
+      (other) => other.source === pick.source && other.path === pick.path,
+    );
+  }
+
+  function choose(pick: DepotPick) {
+    if (!many) {
+      onpick([pick]);
+      return;
+    }
+    const at = place(pick);
+    if (at >= 0) {
+      marked.splice(at, 1);
+    } else if (marked.length < room) {
+      marked.push(pick);
+    }
+  }
 
   const shown = $derived(
     (pictures ?? []).filter((picture) => {
@@ -57,7 +85,12 @@
 
 <Modal {title} {onclose} wide>
   <div class="bar">
-    <button class="btn" type="button" data-autofocus onclick={onfiles}>
+    <button
+      class="btn"
+      type="button"
+      data-autofocus
+      onclick={() => onfiles(marked)}
+    >
       ファイルから
     </button>
     <input
@@ -66,6 +99,16 @@
       aria-label="depot の絵を絞る"
       bind:value={words}
     />
+    {#if many}
+      <button
+        class="btn put"
+        type="button"
+        disabled={marked.length === 0}
+        onclick={() => onpick(marked)}
+      >
+        {marked.length} 枚を入れる
+      </button>
+    {/if}
   </div>
   {#if failed}
     <div class="state-wrap">
@@ -88,14 +131,20 @@
           source: picture.source,
           path: picture.path,
         } satisfies Pick}
+        {@const at = place(pick)}
         <li>
           <button
             type="button"
             title={name(picture)}
             aria-label={name(picture)}
-            onclick={() => onpick(pick)}
+            aria-pressed={many ? at >= 0 : undefined}
+            disabled={many && at < 0 && marked.length >= room}
+            onclick={() => choose(pick)}
           >
             <img src={pickThumb(pick)} alt="" loading="lazy" />
+            {#if at >= 0}
+              <span class="order">{at + 1}</span>
+            {/if}
           </button>
         </li>
       {/each}
@@ -106,11 +155,16 @@
 <style lang="sass">
   .bar
     display: flex
+    flex-wrap: wrap
     gap: var(--sp-2)
     margin-bottom: var(--sp-3)
 
+    .put:not(:disabled)
+      border-color: var(--c-accent)
+      color: var(--c-accent)
+
     input
-      flex: 1
+      flex: 1 1 8em
       min-width: 0
       padding: var(--sp-2)
       border: 1px solid var(--c-border)
@@ -130,6 +184,7 @@
     list-style: none
 
     button
+      position: relative
       display: block
       width: 100%
       aspect-ratio: 16 / 10
@@ -140,8 +195,30 @@
       cursor: pointer
       overflow: hidden
 
-      &:hover
+      &:hover:not(:disabled)
         border-color: var(--c-accent)
+
+      &[aria-pressed="true"]
+        border-color: var(--c-accent)
+        outline: 2px solid var(--c-accent)
+
+      &:disabled
+        opacity: 0.4
+        cursor: default
+
+    .order
+      position: absolute
+      top: 2px
+      left: 2px
+      min-width: 20px
+      padding: 0 var(--sp-1)
+      border-radius: var(--radius-full)
+      background: var(--c-accent)
+      color: var(--c-surface)
+      font-size: var(--fs-xs)
+      font-weight: 600
+      line-height: 20px
+      text-align: center
 
     img
       width: 100%
