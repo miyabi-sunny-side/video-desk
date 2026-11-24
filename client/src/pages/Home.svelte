@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
 
   import {
     Refused,
@@ -11,6 +11,7 @@
     forgetExport,
     moveJob,
     postOrder,
+    putOrder,
     startExport,
     type Export,
     type Job,
@@ -23,7 +24,7 @@
     type ExportLine,
   } from "../lib/export";
   import Icon from "../lib/Icon.svelte";
-  import JobCard from "../lib/JobCard.svelte";
+  import JobList from "../lib/JobList.svelte";
   import { labelProblem } from "../lib/labels";
   import Modal from "../lib/Modal.svelte";
   import Picker from "../lib/Picker.svelte";
@@ -36,8 +37,8 @@
     leftText,
     orderForm,
     refusalText,
+    scrollToShow,
     unfinished,
-    usual,
     type Draft,
     type Pick,
   } from "../lib/view";
@@ -57,8 +58,17 @@
   type Target = "first" | "last" | { ref: number };
 
   const info = $derived(shelf.info);
-  /** The jobs under the open tab. `null` until they are read: another tab's are never shown in their place. */
+  /** The jobs under the open tab, in the order of its label. `null` until they are read: another tab's are never shown in their place. */
   let jobs = $state<Job[] | null>(null);
+  /** The ids of the jobs an export of the open tab's label joins, in the order it joins them. */
+  let videos = $state<string[]>([]);
+  /** The new orders that are still to be kept, by label: the newest one asked for each. Until the server has it, what it answers for the label is the order that was. */
+  const unsaved = new Map<string, { ids: string[]; moved: string }>();
+  /** One order at a time is on its way to the server, so that they arrive in the order they were made. */
+  let saving = false;
+  let list = $state<JobList | undefined>();
+  /** The new order of the list was not kept. */
+  let orderProblem = $state<string | null>(null);
   let failed = $state(false);
   /** The last export of the open tab's label: its videos, joined and written to the depot. */
   let exported = $state<Export | null>(null);
@@ -89,6 +99,7 @@
   );
   let fileInput = $state<HTMLInputElement | undefined>();
   let words = $state<HTMLTextAreaElement | undefined>();
+  let form = $state<HTMLFormElement | undefined>();
 
   async function load() {
     const mine = ++reading;
@@ -101,11 +112,12 @@
         fetchJobs(label),
         fetchExport(label),
       ]);
-      // not shown: the answer for a tab that was left in the meantime, and one that is
-      // older than what is on screen
-      if (label === shelf.current && mine > shown) {
+      // not shown: the answer for a tab that was left in the meantime, one that is older
+      // than what is on screen, and one from before a new order of the list was kept
+      if (label === shelf.current && mine > shown && !unsaved.has(label)) {
         shown = mine;
-        jobs = list;
+        jobs = list.jobs;
+        videos = list.videos;
         exported = last;
         failed = false;
       }
@@ -144,8 +156,10 @@
     untrack(() => {
       outdate();
       jobs = null;
+      videos = [];
       exported = null;
       exportProblem = null;
+      orderProblem = null;
       failed = false;
       void load();
     });
@@ -179,7 +193,17 @@
         void load();
       }
     }, POLL_MS);
-    return () => window.clearInterval(timer);
+    // back in sight: what another page did to the list meanwhile is read at once
+    const seen = () => {
+      if (!document.hidden) {
+        void load();
+      }
+    };
+    document.addEventListener("visibilitychange", seen);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", seen);
+    };
   });
 
   function release(pick: Pick | null | undefined) {
@@ -280,6 +304,24 @@
     }
   }
 
+  /** Brings the words of the form into sight where they are not: under the list on a narrow window the form may be far up, and a form taller than the window may be scrolled in itself. */
+  function showForm() {
+    if (!form || !words) {
+      return;
+    }
+    form.scrollTop = 0;
+    const header = document.querySelector("header")?.getBoundingClientRect();
+    const top = (header?.bottom ?? 0) + 16;
+    const by = scrollToShow(
+      words.getBoundingClientRect(),
+      top,
+      window.innerHeight,
+    );
+    if (by !== 0) {
+      window.scrollBy({ top: by, behavior: "smooth" });
+    }
+  }
+
   /** A frame cut out of a job's video becomes one end of the next video, in the same shape. */
   function useFrame(job: Job, end: "first" | "last", file: File) {
     if (!draft) {
@@ -288,7 +330,7 @@
     put(end, fromFile(file));
     draft.shape = job.shape;
     problem = null;
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    showForm();
   }
 
   async function order(ordered: Draft) {
@@ -298,7 +340,12 @@
       const job = await postOrder(orderForm(ordered, shelf.current));
       if (job.label === shelf.current) {
         outdate();
-        jobs = [job, ...(jobs ?? [])];
+        // a new job goes last: it is joined after the others
+        jobs = [...(jobs ?? []), job];
+        await tick();
+        document
+          .getElementById(`job-${job.id}`)
+          ?.scrollIntoView({ block: "nearest", behavior: "smooth" });
       }
     } catch (error) {
       problem =
@@ -332,8 +379,55 @@
     }
     draft = draftFrom(job, from);
     problem = null;
-    window.scrollTo({ top: 0 });
-    words?.focus();
+    showForm();
+    words?.focus({ preventScroll: true });
+  }
+
+  /** Puts the jobs of the open tab in another order, at once on the page and then on the server. `moved`: the job that changed its place. */
+  async function arrange(ids: string[], moved: string) {
+    const label = shelf.current;
+    const known = new Map((jobs ?? []).map((job) => [job.id, job]));
+    outdate();
+    jobs = ids.flatMap((id) => known.get(id) ?? []);
+    videos = ids.filter((id) => videos.includes(id));
+    orderProblem = null;
+    unsaved.set(label, { ids, moved });
+    if (!saving) {
+      saving = true;
+      await keepOrders();
+      saving = false;
+    }
+  }
+
+  /** Sends the orders that are to be kept, one after the other, until none is left. */
+  async function keepOrders() {
+    for (;;) {
+      const next = unsaved.entries().next();
+      if (next.done) {
+        return;
+      }
+      const [label, order] = next.value;
+      const kept = await putOrder(label, order.ids).then(
+        () => true,
+        () => false,
+      );
+      if (unsaved.get(label) !== order) {
+        // a newer order was asked for meanwhile: it carries the whole list, and goes next
+        continue;
+      }
+      unsaved.delete(label);
+      if (label === shelf.current) {
+        // the order the server has: the new one, or the one that was
+        outdate();
+        await load();
+        if (!kept) {
+          orderProblem =
+            "順番を保存できませんでした。もう一度入れ替えてください";
+          await tick();
+          list?.grasp(order.moved);
+        }
+      }
+    }
   }
 
   async function cancel(job: Job) {
@@ -455,7 +549,7 @@
 {/snippet}
 
 <div
-  class="content"
+  class="content desk"
   id="panel"
   role="tabpanel"
   aria-labelledby={`tab-${shelf.current}`}
@@ -464,7 +558,7 @@
   {#if !draft || !info}
     {@render unread()}
   {:else}
-    <form class="order" {onsubmit}>
+    <form class="order" bind:this={form} {onsubmit}>
       <textarea
         bind:this={words}
         bind:value={draft.instruction}
@@ -582,82 +676,85 @@
       onchange={onfilechange}
     />
 
-    {#if !jobs}
-      {@render unread()}
-    {:else}
-      {#if failed}
-        <p class="stale" role="status">最新の状態を読み込めていません</p>
-      {/if}
+    <div class="shelf">
+      {#if !jobs}
+        {@render unread()}
+      {:else}
+        {#if failed}
+          <p class="stale" role="status">最新の状態を読み込めていません</p>
+        {/if}
 
-      {#if exportShown}
-        {@const { line, reason } = exportShown}
-        <div class="export" role="group" aria-label="depot への書き出し">
-          <p class="export-line" class:danger={line.tone === "danger"}>
-            {#if line.tone === "busy"}
-              <span class="spinner" aria-hidden="true"></span>
-            {:else if line.tone === "danger"}
-              <Icon name="alert-triangle" />
-            {/if}
-            <span role="status">{line.text}</span>
-            {#if line.tone === "done" && exported?.page}
-              <a href={exported.page} target="_blank" rel="noreferrer">
-                depot で見る
-              </a>
-            {/if}
-          </p>
-          {#if line.tone !== "busy"}
-            <span class="export-actions">
-              {#if line.tone === "danger"}
+        {#if exportShown}
+          {@const { line, reason } = exportShown}
+          <div class="export" role="group" aria-label="depot への書き出し">
+            <p class="export-line" class:danger={line.tone === "danger"}>
+              {#if line.tone === "busy"}
+                <span class="spinner" aria-hidden="true"></span>
+              {:else if line.tone === "danger"}
+                <Icon name="alert-triangle" />
+              {/if}
+              <span role="status">{line.text}</span>
+              {#if line.tone === "done" && exported?.page}
+                <a href={exported.page} target="_blank" rel="noreferrer">
+                  depot で見る
+                </a>
+              {/if}
+            </p>
+            {#if line.tone !== "busy"}
+              <span class="export-actions">
+                {#if line.tone === "danger"}
+                  <button
+                    class="icon-btn"
+                    type="button"
+                    aria-label="もう一度書き出す"
+                    title="もう一度書き出す"
+                    onclick={() => void begin(shelf.current)}
+                  >
+                    <Icon name="refresh-cw" />
+                  </button>
+                {/if}
                 <button
                   class="icon-btn"
                   type="button"
-                  aria-label="もう一度書き出す"
-                  title="もう一度書き出す"
-                  onclick={() => void begin(shelf.current)}
+                  aria-label="閉じる"
+                  title="閉じる"
+                  onclick={() => void putAway()}
                 >
-                  <Icon name="refresh-cw" />
+                  <Icon name="x" />
                 </button>
-              {/if}
-              <button
-                class="icon-btn"
-                type="button"
-                aria-label="閉じる"
-                title="閉じる"
-                onclick={() => void putAway()}
-              >
-                <Icon name="x" />
-              </button>
-            </span>
-          {/if}
-          {#if reason}
-            <details>
-              <summary>詳しく</summary>
-              <p class="reason">{reason}</p>
-            </details>
-          {/if}
-        </div>
-      {/if}
+              </span>
+            {/if}
+            {#if reason}
+              <details>
+                <summary>詳しく</summary>
+                <p class="reason">{reason}</p>
+              </details>
+            {/if}
+          </div>
+        {/if}
 
-      {#if jobs.length > 0}
-        {@const list = jobs}
-        <ul class="jobs" aria-label="作った動画">
-          {#each list as job (job.id)}
-            <JobCard
-              {job}
-              {now}
-              usual={usual(list, job.seconds)}
-              fps={info.fps}
-              onframe={(end, file) => useFrame(job, end, file)}
-              onagain={() => void order(draftFrom(job, "instruction"))}
-              onedit={(from) => edit(job, from)}
-              oncancel={() => void cancel(job)}
-              ondelete={() => (deleting = job)}
-              onmove={() => askWhere(job)}
-            />
-          {/each}
-        </ul>
+        {#if orderProblem}
+          <p class="problem order-problem" role="alert">{orderProblem}</p>
+        {/if}
+
+        {#if jobs.length > 0}
+          <JobList
+            bind:this={list}
+            {jobs}
+            {videos}
+            {now}
+            fps={info.fps}
+            onarrange={(ids, moved) => void arrange(ids, moved)}
+            onframe={useFrame}
+            onagain={(job) => void order(draftFrom(job, "instruction"))}
+            onedit={edit}
+            oncancel={(job) => void cancel(job)}
+            ondelete={(job) => (deleting = job)}
+            onmove={askWhere}
+          />
+        {/if}
       {/if}
-    {/if}
+    </div>
   {/if}
 </div>
 
@@ -738,10 +835,54 @@
   .move-problem
     margin-top: var(--sp-3)
 
+  // One column on a narrow window: the form, then the videos. Two from 960px: the videos on
+  // the left, and the form on the right, where it stays in sight while the videos scroll.
+  .desk
+    display: grid
+    grid-template-columns: minmax(0, 1fr)
+    gap: var(--sp-5)
+
+  .shelf
+    display: flex
+    flex-direction: column
+    gap: var(--sp-3)
+    min-width: 0
+
   .order
     display: flex
     flex-direction: column
     gap: var(--sp-3)
+    min-width: 0
+
+    // a form that scrolls in itself keeps its parts as tall as they are
+    > *
+      flex-shrink: 0
+
+  @media (min-width: 960px)
+    .desk
+      grid-template-columns: minmax(0, 1fr) 420px
+      align-items: start
+      max-width: 1240px
+
+      // what is said before anything is read
+      > :global(.state), > :global(.state-wrap)
+        grid-column: 1 / -1
+
+    .shelf
+      grid-column: 1
+      grid-row: 1
+
+    .order
+      grid-column: 2
+      grid-row: 1
+      position: sticky
+      // a form taller than the window scrolls by itself; the 4px around it keep the outline
+      // of what is focused at its edges from being cut off
+      top: calc(var(--header-h) + var(--sp-5) - 4px)
+      max-height: calc(100dvh - var(--header-h) - 2 * var(--sp-5) + 8px)
+      margin: -4px
+      padding: 4px
+      overflow-y: auto
 
   textarea
     width: 100%
@@ -858,6 +999,12 @@
     color: var(--c-danger)
     font-size: var(--fs-sm)
 
+  // Told where the list is being read, however far down that is.
+  .order-problem
+    position: sticky
+    top: calc(var(--header-h) + var(--sp-2))
+    z-index: 1
+
   .file
     position: absolute
     width: 1px
@@ -866,7 +1013,7 @@
     pointer-events: none
 
   .stale
-    margin: var(--sp-3) 0 0
+    margin: 0
     color: var(--c-muted)
     font-size: var(--fs-sm)
 
@@ -876,7 +1023,6 @@
     flex-wrap: wrap
     align-items: center
     gap: 0 var(--sp-2)
-    margin: var(--sp-5) 0 0
     padding: var(--sp-1) var(--sp-1) var(--sp-1) var(--sp-3)
     border: 1px solid var(--c-border)
     border-radius: var(--radius-md)
@@ -919,17 +1065,6 @@
     display: flex
     flex-shrink: 0
     gap: var(--sp-1)
-
-  .jobs
-    display: flex
-    flex-direction: column
-    gap: var(--sp-3)
-    margin: var(--sp-5) 0 0
-    padding: 0
-    list-style: none
-
-  .export + .jobs
-    margin-top: var(--sp-3)
 
   .confirm
     margin: 0 0 var(--sp-4)

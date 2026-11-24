@@ -110,12 +110,26 @@ export async function fetchInfo(): Promise<Info> {
   return json<Info>(await fetch("/api/info"));
 }
 
+/** The jobs under one label, in the label's order, and which of them an export joins. */
+export interface Listing {
+  jobs: Job[];
+  /** The ids of the finished videos among them, in the order they are joined. */
+  videos: string[];
+}
+
 /** The jobs under one label. A list is always asked for by the label's name. */
-export async function fetchJobs(label: string): Promise<Job[]> {
-  const list = await json<{ jobs: Job[] }>(
+export async function fetchJobs(label: string): Promise<Listing> {
+  return json<Listing>(
     await fetch(`/api/jobs?label=${encodeURIComponent(label)}`),
   );
-  return list.jobs;
+}
+
+/** Puts the jobs under a label in the order of `jobs`, their ids. Answers with the order they have then. */
+export async function putOrder(
+  label: string,
+  jobs: string[],
+): Promise<{ jobs: string[]; videos: string[] }> {
+  return send("PUT", `/api/labels/${label}/order`, { jobs });
 }
 
 export async function fetchLabels(): Promise<Label[]> {

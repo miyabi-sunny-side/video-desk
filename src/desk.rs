@@ -14,9 +14,10 @@ use crate::{
     job::{self, Failure, Job, Phase, Picture, Pictures, Place, Slot, Stage},
     join,
     label::{self, Label, Shelf},
-    picture, rewrite,
+    order, picture, rewrite,
     shot::{self, Shape, Shot},
 };
+use serde::Serialize;
 use serde_json::Value;
 use std::{
     path::{Path, PathBuf},
@@ -128,6 +129,23 @@ pub enum Unchanged {
 impl From<label::Refusal> for Unchanged {
     fn from(refusal: label::Refusal) -> Self {
         Self::Label(refusal)
+    }
+}
+
+/// The order of a label: the ids of the jobs under it, first to last, and of those among
+/// them whose videos an export joins, in the order it joins them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Arrangement {
+    pub jobs: Vec<String>,
+    pub videos: Vec<String>,
+}
+
+/// The order `label` has among `jobs`.
+fn arrangement(jobs: &[Job], label: &str) -> Arrangement {
+    let ids = |jobs: Vec<&Job>| jobs.into_iter().map(|job| job.id.clone()).collect();
+    Arrangement {
+        jobs: ids(order::arranged(jobs, label)),
+        videos: ids(join::sequence(jobs, label)),
     }
 }
 
@@ -377,22 +395,68 @@ impl Desk {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// The jobs under `label`, newest first; `None` when there is no such label. Without a
-    /// label: the jobs outside the R18 labels.
+    /// The jobs outside the R18 labels, newest first: the list that names no label.
     #[must_use]
-    pub fn jobs(&self, label: Option<&str>) -> Option<Vec<Job>> {
+    pub fn jobs(&self) -> Vec<Job> {
         let book = self.lock();
-        if label.is_some_and(|label| book.shelf.get(label).is_none()) {
-            return None;
+        book.jobs
+            .iter()
+            .rev()
+            .filter(|job| book.shelf.shows(&job.label, None))
+            .cloned()
+            .collect()
+    }
+
+    /// The jobs under `label` in the order of the label, first to last, and that order;
+    /// `None` when there is no such label.
+    #[must_use]
+    pub fn under(&self, label: &str) -> Option<(Vec<Job>, Arrangement)> {
+        let book = self.lock();
+        book.shelf.get(label)?;
+        let jobs = order::arranged(&book.jobs, label);
+        Some((
+            jobs.into_iter().cloned().collect(),
+            arrangement(&book.jobs, label),
+        ))
+    }
+
+    /// Puts the jobs under a label in the order asked for, as far as it names them
+    /// ([`order::settled`]), and answers with the order they have then. The places are
+    /// written into the jobs' own records, so those of an R18 label stay in the zone.
+    pub fn rearrange(&self, label: &str, asked: &[String]) -> Result<Arrangement, Unchanged> {
+        let mut book = self.lock();
+        let Book { jobs, shelf } = &mut *book;
+        shelf.get(label).ok_or(label::Refusal::NoSuchLabel)?;
+        let before: Vec<(String, u64)> = order::arranged(jobs, label)
+            .into_iter()
+            .map(|job| (job.id.clone(), job.place))
+            .collect();
+        let current: Vec<&str> = before.iter().map(|(id, _)| id.as_str()).collect();
+        let wanted = order::settled(&current, asked);
+        let mut kept = Ok(());
+        for (id, place) in order::places(&wanted) {
+            let job = jobs.iter_mut().find(|job| job.id == id);
+            let Some(job) = job.filter(|job| job.place != place) else {
+                continue;
+            };
+            job.place = place;
+            kept = self.record(job);
+            if kept.is_err() {
+                break;
+            }
         }
-        Some(
-            book.jobs
-                .iter()
-                .rev()
-                .filter(|job| book.shelf.shows(&job.label, label))
-                .cloned()
-                .collect(),
-        )
+        if let Err(e) = kept {
+            // the order is as it was, here and in the records that were written
+            for (id, place) in &before {
+                let job = jobs.iter_mut().find(|job| job.id == *id);
+                if let Some(job) = job.filter(|job| job.place != *place) {
+                    job.place = *place;
+                    self.save(job);
+                }
+            }
+            return Err(Unchanged::Storage(e.to_string()));
+        }
+        Ok(arrangement(jobs, label))
     }
 
     /// How many jobs there are, under all the labels.
@@ -505,19 +569,22 @@ impl Desk {
         Ok(())
     }
 
-    /// Puts a job under another label. Its files follow.
+    /// Puts a job under another label, after the jobs that are under it. Its files follow.
     pub fn relabel(&self, id: &str, label: &str) -> Result<Job, Unchanged> {
         let mut book = self.lock();
         let Book { jobs, shelf } = &mut *book;
         let r18 = shelf.get(label).ok_or(label::Refusal::NoSuchLabel)?.r18;
+        let last = order::entering(jobs, label);
         let job = jobs
             .iter_mut()
             .find(|job| job.id == id)
             .ok_or(Unchanged::NoSuchJob)?;
-        let (from, was) = (job.label.clone(), shelf.r18(&job.label));
+        let (from, was, place) = (job.label.clone(), shelf.r18(&job.label), job.place);
         if from != label {
             // before a file is moved: an export that has joined this video is void
             self.stop_exports(|order| order.clips.iter().any(|(job, _)| job == id));
+            // it goes after the jobs that are under the label, as a new job does
+            job.place = last;
         }
         // As in `change_label`: into the zone the label goes first, out of it the files.
         let moved = if r18 {
@@ -531,6 +598,7 @@ impl Desk {
         };
         if let Err(e) = moved {
             job.label = from;
+            job.place = place;
             let _ = self.lodge(job, was);
             self.save(job);
             return Err(Unchanged::Storage(e.to_string()));
@@ -788,6 +856,7 @@ impl Desk {
             took: job::Took::default(),
             label,
             prompt_id: None,
+            place: 0,
             zoned,
         };
         self.admit(&mut job)?;
@@ -822,11 +891,13 @@ impl Desk {
         }
     }
 
-    /// Puts a new job at the end of the queue. Its label may have gone, or have become R18 or
-    /// not, while the pictures were kept: the job is refused, or its files follow.
+    /// Puts a new job at the end of the queue, and after the jobs that are under its label.
+    /// The label may have gone, or have become R18 or not, while the pictures were kept: the
+    /// job is refused, or its files follow.
     fn admit(&self, job: &mut Job) -> Result<(), Refusal> {
         let mut book = self.lock();
         let known = book.shelf.get(&job.label).map(|label| label.r18);
+        job.place = order::entering(&book.jobs, &job.label);
         self.save(job);
         let placed = match known {
             Some(r18) => self

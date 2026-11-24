@@ -16,8 +16,10 @@ and rewiring nodes for each combination of pictures is the work this page takes 
 
 The videos are sorted under labels, the tabs in the title row. A label can be marked R18:
 its videos are then shown and listed only under that label
-(["Labels and the R18 zone"](#labels-and-the-r18-zone)). The finished videos of a label can be
-joined into one video and written to [depot-server](https://github.com/miyabi-sunny-side/depot-server)
+(["Labels and the R18 zone"](#labels-and-the-r18-zone)). The videos of a label are listed in an
+order you can change (["The order of a label's videos"](#the-order-of-a-labels-videos)), and
+the finished ones can be joined in that order into one video and written to
+[depot-server](https://github.com/miyabi-sunny-side/depot-server)
 (["Joining a label's videos"](#joining-a-labels-videos)).
 
 It has no authentication: run it on a home network you trust and do not publish the port.
@@ -73,7 +75,9 @@ target/release/video-desk --check desk.yaml   # reads the file and reports mista
 target/release/video-desk desk.yaml
 ```
 
-Open <http://127.0.0.1:5018/>. The labels of the page are in Japanese.
+Open <http://127.0.0.1:5018/>. The labels of the page are in Japanese. On a window of 960 px
+or wider the videos are on the left and the form you order with on the right, where it stays
+in sight; on a narrower one the form comes first and the videos follow below it.
 
 - Write what the video should show and press 作る ("make"). Ctrl+Enter does the same.
 - The three kinds of picture are optional. 最初の絵 becomes the first frame, 最後の絵 the last
@@ -86,6 +90,10 @@ Open <http://127.0.0.1:5018/>. The labels of the page are in Japanese.
 - Each job shows its state and your steps said back in your language, then the video. 詳しく opens
   the written prompt and, for a failure, the reason.
   The icons order the same thing once more, put the job back into the form to change it, and delete it.
+- The videos of a tab are listed first to last, and a new one goes last. Take a video by the
+  grip at its left edge and drop it at another place, or put the focus on the grip and press
+  the up or the down arrow, to change the order
+  (["The order of a label's videos"](#the-order-of-a-labels-videos)).
 - The scissors under a finished video cut a frame out of it. Stop the video where you want, step
   frame by frame with the two arrows, and press 最初の絵にする or 最後の絵にする: the frame on
   screen becomes the first or the last picture of the next video, which takes the same shape.
@@ -226,13 +234,51 @@ coming across those videos by accident; it does not stop anyone who asks for the
 
 ### For AI agents
 
-- Do not name an R18 label in a request: not to list, read, order, move, delete or write
-  to the depot.
+- Do not name an R18 label in a request: not to list, read, order, move, delete, put in
+  order or write to the depot.
   Read `GET /api/labels` first and leave every label with `"r18": true` alone.
   `GET /api/jobs` without a label is the list that is yours to read.
 - Do not read, write or list files under `r18/` in the state directory.
 - To check a running video-desk, look at values that tell nothing of the content:
   `/api/health`, `--version`, the `jobs` counts of `GET /api/labels`.
+
+## The order of a label's videos
+
+The jobs under a label have an order: the tab lists them in it, the first on top, and an
+export joins their videos in it. Until you change it, it is the order they were ordered in.
+
+- **Changing it.** Each video has a grip at its left edge, as tall as the video. Take it with
+  the mouse or a finger: every video becomes a short row while you hold one, a line shows
+  where it would go, and letting go puts it there. Escape gives the drag up. With the
+  keyboard, put the focus on the grip and press the up or the down arrow.
+- **The numbers** on the grips count the videos an export joins, in the order it joins them.
+  A job without a finished video has a place in the list and no number.
+- **A new video goes last**, and so does a video that is put under the label from another
+  one. Deleting a video, or putting it under another label, leaves the others as they are.
+- The order is the order of the list and of the joined video. It does not change which
+  video is made next: the jobs that wait are made in the order they were ordered in.
+- **Where it is kept.** Each job's record (`job.json`) holds its `place` under its label, so
+  the order is the same on every device and after a restart, and the order of an R18 label
+  lies in `r18/` with its jobs. Jobs from before version 0.1.5 have no place: they stay in
+  the order they were ordered in, before any job that has one.
+
+`PUT /api/labels/{id}/order` takes the ids of the label's jobs in the order they shall have.
+It is forgiving of a list that is out of date: an id that is not under the label is passed
+over, and the jobs the list does not name follow in the order they have. The answer, and
+`GET` on the same path, tell the order that is kept.
+
+```sh
+curl -s -X PUT localhost:5018/api/labels/20261125-101500-2abc/order \
+  -H 'Content-Type: application/json' \
+  -d '{"jobs": ["20261125-102200-7def", "20261125-101800-1a2b"]}'
+# answers {"jobs":["20261125-102200-7def","20261125-101800-1a2b","20261125-103000-9c0d"],
+#   "videos":["20261125-102200-7def","20261125-101800-1a2b"]}
+```
+
+`jobs` is every job under the label, first to last. `videos` is the ones among them an export
+joins, in the order it joins them: the place to read which videos play one after the other.
+`GET /api/jobs?label={id}` lists the jobs themselves in the same order and carries the same
+`videos`.
 
 ## Joining a label's videos
 
@@ -241,7 +287,8 @@ into one video and writes it to depot-server. It needs `depot` in the settings f
 `ffmpeg` on the machine; without one of them the item cannot be chosen and says which is
 missing, as it does for a label without a finished video.
 
-1. **Which videos.** The jobs under the label that are done, in the order they were ordered.
+1. **Which videos.** The jobs under the label that are done, in
+   [the order of the label](#the-order-of-a-labels-videos): the order the tab lists them in.
    A job that failed, was stopped or is still under way has no part in it.
 2. **Joining.** When all the videos have one form (H.264 and AAC, the same size, frame rate and
    encoder settings, as the videos of one model and one shape have), their streams are copied
@@ -292,8 +339,10 @@ says so (`label`). Write the label out again once it is as you want it.
 | `POST /api/labels/{id}/export` | Begins to join the label's finished videos and to write them to the depot. `202` with `{"export": …}` |
 | `GET /api/labels/{id}/export` | Where the label's last export stands: `{"export": …}`, or `{"export": null}` when there was none |
 | `DELETE /api/labels/{id}/export` | Puts the result of the last export away. `409` while it is under way |
+| `GET /api/labels/{id}/order` | The order of the label: `{"jobs": […], "videos": […]}`, the ids of its jobs first to last, and of the videos an export joins |
+| `PUT /api/labels/{id}/order` | Puts the label's jobs in an order. JSON `{"jobs": ["<id>", …]}`. Answers as `GET` does |
 | `GET /api/jobs` | The jobs outside the R18 labels, newest first |
-| `GET /api/jobs?label={id}` | The jobs under one label, R18 or not, newest first. `404` for a label that does not exist |
+| `GET /api/jobs?label={id}` | The jobs under one label, R18 or not, in the order of the label, with `videos` as above. `404` for a label that does not exist |
 | `POST /api/jobs` | Orders a video (multipart form, below). `201` with the job |
 | `PATCH /api/jobs/{id}` | Puts a job under another label. JSON `{"label": "<id>"}` |
 | `POST /api/jobs/{id}/cancel` | Stops a job that waits or runs |
@@ -334,7 +383,8 @@ says where it stopped in `failure.at` (`llm`, `gpu`, `comfyui` or `interrupted`)
 `failure.message`. An order that is not taken answers `400` with `{"error", "message"}`, and
 `"slot"` when a picture is the reason. A job names its label in `label` and its video in
 `video`: the path under ComfyUI's output directory, or `video.mp4` when the video lies with
-the job.
+the job. `place` is where it stands under its label: the jobs are listed from the smallest
+to the largest, and 0 is a job from before the order could be changed.
 
 An export has a `phase`: `joining`, `sending`, and the ends `done` and `failed`. `videos` is
 the number of videos joined, `page` the page of the item in the depot once it is there, and
@@ -383,6 +433,16 @@ marking the default label R18 or deleting it (`default_label`).
 - Where an export stands is not kept across a restart of video-desk, and an export that was
   under way then is given up; what it had joined is removed at the start. An export cannot
   be stopped.
+- An export joins the videos in the order the label had when it began. Changing the order
+  while it is under way does not reach it.
+- The order is written into the record of every job that changes its place, one file after
+  the other. If video-desk is stopped in the middle of that, the order it finds when it
+  starts again is partly the new one.
+- On a touch screen a finger on a grip moves the video and does not scroll the page: scroll
+  beside the grip.
+- A new order replaces the whole order of the label. When two pages change the order of one
+  label at about the same time, the one that is kept last wins, with the order that page
+  showed.
 - Videos of different forms are encoded anew to be joined, which takes about as long as they
   play and loses a little of their quality; the frame is the first video's. They are all
   opened at once: at 864x480 that took about 13 MB of memory for each video.

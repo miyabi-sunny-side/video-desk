@@ -166,6 +166,11 @@ pub struct Job {
     /// The id ComfyUI queued the job under.
     #[serde(default)]
     pub prompt_id: Option<String>,
+    /// Where the job stands among the jobs under its label ([`crate::order`]): the page
+    /// lists them, and an export joins their videos, from the smallest to the largest. 0 in
+    /// the records from before the order could be changed.
+    #[serde(default)]
+    pub place: u64,
     /// The job's files are in the R18 place. Not written down: it is where the job was found.
     #[serde(skip)]
     pub zoned: bool,
@@ -287,6 +292,7 @@ pub(crate) fn sample(id: &str, phase: Phase) -> Job {
         took: Took::default(),
         label: label::DEFAULT.into(),
         prompt_id: None,
+        place: 0,
         zoned: false,
     }
 }
@@ -408,6 +414,7 @@ mod tests {
         assert_eq!(job.video, None);
         assert_eq!(job.label, label::DEFAULT, "a job from before the labels");
         assert_eq!(job.prompt_id, None);
+        assert_eq!(job.place, 0, "a job from before the order could be changed");
     }
 
     #[test]

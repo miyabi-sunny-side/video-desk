@@ -15,6 +15,7 @@ import {
   orderForm,
   pickThumb,
   refusalText,
+  scrollToShow,
   status,
   unfinished,
   usual,
@@ -351,5 +352,25 @@ describe("frames", () => {
     expect(frameName("20261124-153012-2abc", 124)).toBe(
       "20261124-153012-2abc-124.png",
     );
+  });
+});
+
+describe("scrollToShow", () => {
+  // what is in sight lies between the header (64, with a little room) and the window's end (500)
+  it("leaves the page where it is when the box is all in sight", () => {
+    expect(scrollToShow({ top: 64, bottom: 190 }, 64, 500)).toBe(0);
+    expect(scrollToShow({ top: 300, bottom: 500 }, 64, 500)).toBe(0);
+  });
+
+  it("brings the top of a box that is partly or wholly hidden to the top of what is in sight", () => {
+    // under the header
+    expect(scrollToShow({ top: -6, bottom: 120 }, 64, 500)).toBe(-70);
+    // far up the page
+    expect(scrollToShow({ top: -2000, bottom: -1874 }, 64, 500)).toBe(-2064);
+    // cut off by the end of the window
+    expect(scrollToShow({ top: 450, bottom: 576 }, 64, 500)).toBe(386);
+    // taller than what is in sight: its beginning is what is shown
+    expect(scrollToShow({ top: 64, bottom: 900 }, 64, 500)).toBe(0);
+    expect(scrollToShow({ top: 20, bottom: 900 }, 64, 500)).toBe(-44);
   });
 });

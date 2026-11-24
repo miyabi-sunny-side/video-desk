@@ -142,6 +142,21 @@ export function orderForm(draft: Draft, label: string): FormData {
   return form;
 }
 
+/**
+ * How far the page has to scroll for a box to be in sight between `top` and `bottom`: the
+ * top of a box that is partly or wholly hidden comes to `top`. 0 when all of it is in
+ * sight, or as much of it as there is room for.
+ */
+export function scrollToShow(
+  box: { top: number; bottom: number },
+  top: number,
+  bottom: number,
+): number {
+  const fits = box.bottom - box.top <= bottom - top;
+  const hidden = box.top < top || (fits && box.bottom > bottom);
+  return hidden ? box.top - top : 0;
+}
+
 /** Seconds as `m:ss`. */
 export function clock(seconds: number): string {
   const whole = Math.max(0, Math.floor(seconds));

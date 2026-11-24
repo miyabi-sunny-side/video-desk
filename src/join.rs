@@ -1,10 +1,14 @@
 //! Joining the videos of a label into one: which videos, in which order, and what `ffmpeg` is
 //! asked to do with them.
 //!
-//! [`sequence`] is the one place that decides which videos are joined and in which order.
+//! [`sequence`] is the one place that decides which videos are joined and in which order;
+//! the order itself is the label's, kept by [`order`].
 //! [`plan`] is the one place that decides how: [`copy_args`] when they all have one form,
 //! [`fit_args`] when they differ. Nothing here touches a file or starts a process.
-use crate::job::{Job, Phase};
+use crate::{
+    job::{Job, Phase},
+    order,
+};
 use serde_json::Value;
 use std::{
     ffi::OsString,
@@ -59,13 +63,14 @@ pub const PROBE: [&str; 8] = [
 ];
 
 /// The videos of `label` that are joined, in the order they are joined: the finished ones,
-/// oldest first. `jobs` is oldest first, as the desk keeps them, and that order is kept: it
-/// is the order the page shows them in. A job that failed, was stopped or is still under
-/// way has no part in it.
+/// in the order of the label ([`order::arranged`]), which is the order the page lists them
+/// in. `jobs` is oldest first, as the desk keeps them. A job that failed, was stopped or is
+/// still under way has no part in it.
 #[must_use]
 pub fn sequence<'a>(jobs: &'a [Job], label: &str) -> Vec<&'a Job> {
-    jobs.iter()
-        .filter(|job| job.label == label && job.phase == Phase::Done && job.video.is_some())
+    order::arranged(jobs, label)
+        .into_iter()
+        .filter(|job| job.phase == Phase::Done && job.video.is_some())
         .collect()
 }
 
@@ -377,6 +382,29 @@ mod tests {
         assert!(
             sequence(&jobs, "nobody").is_empty(),
             "a label without videos"
+        );
+    }
+
+    #[test]
+    fn the_videos_are_joined_in_the_order_the_label_was_put_in() {
+        let placed = |id: &str, created_unix: u64, place: u64| {
+            let mut job = made(id, created_unix, "study");
+            job.place = place;
+            job
+        };
+        let mut failed = placed("failed", 25, 1);
+        failed.phase = Phase::Failed;
+        failed.video = None;
+        let jobs = [
+            placed("made-first", 10, 3),
+            placed("made-second", 20, 2),
+            failed,
+            placed("made-last", 30, 4),
+        ];
+        assert_eq!(
+            ids(&sequence(&jobs, "study")),
+            ["made-second", "made-first", "made-last"],
+            "by their places, without the job that has no video"
         );
     }
 

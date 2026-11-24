@@ -1,6 +1,9 @@
 <script lang="ts">
+  import type { HTMLButtonAttributes } from "svelte/elements";
+
   import type { Job } from "./api";
   import Icon from "./Icon.svelte";
+  import { gripName } from "./order";
   import {
     frameAt,
     frameCount,
@@ -16,6 +19,11 @@
     now,
     usual,
     fps,
+    number,
+    grip,
+    fixed = false,
+    held = false,
+    small = false,
     onframe,
     onagain,
     onedit,
@@ -30,6 +38,16 @@
     usual: number | null;
     /** Frames per second of the video. */
     fps: number;
+    /** Which of the videos an export joins this is, from 1; `null` for a job that is none of them. */
+    number: number | null;
+    /** What the grip does when it is taken or a key is pressed on it: the list owns the order. */
+    grip: HTMLButtonAttributes;
+    /** There is no other job to change places with. */
+    fixed?: boolean;
+    /** This is the row that is being dragged. */
+    held?: boolean;
+    /** A row is being dragged: every job is one short row, so that the places are near each other. */
+    small?: boolean;
     /** The frame the video shows was cut out, to be one end of the next video. */
     onframe: (end: "first" | "last", file: File) => void;
     /** Order the same thing once more. */
@@ -120,13 +138,33 @@
   }
 </script>
 
-<li class="job" data-phase={job.phase}>
+<li
+  class="job"
+  class:held
+  class:small
+  id={`job-${job.id}`}
+  data-phase={job.phase}
+>
+  <button
+    class="grip"
+    type="button"
+    data-grip={job.id}
+    aria-label={gripName(number)}
+    title={fixed ? undefined : "つかんで動かす（上下の矢印キーでも動きます）"}
+    disabled={fixed}
+    {...grip}
+  >
+    {#if number !== null}
+      <span class="number">{number}</span>
+    {/if}
+    <Icon name="grip-vertical" />
+  </button>
   {#if job.phase === "done"}
     <!-- svelte-ignore a11y_media_has_caption -->
     <video
       class={job.shape}
       src={`/api/jobs/${job.id}/video`}
-      controls
+      controls={!small}
       loop
       playsinline
       preload="metadata"
@@ -134,7 +172,7 @@
       bind:currentTime={time}
       bind:duration
     ></video>
-    {#if cutting}
+    {#if cutting && !small}
       <div class="cut" role="group" aria-label="コマを切り出す">
         <button
           class="icon-btn"
@@ -289,11 +327,60 @@
 </li>
 
 <style lang="sass">
+  // The grip is the left edge of the job, over its whole height; the rest lies beside it.
   .job
+    display: grid
+    grid-template-columns: 36px minmax(0, 1fr)
     border: 1px solid var(--c-border)
     border-radius: var(--radius-md)
     background: var(--c-surface-raised)
     overflow: hidden
+    // a job that is brought into view is not left under the header
+    scroll-margin: calc(var(--header-h) + var(--sp-3)) 0 var(--sp-3)
+
+    > :not(.grip)
+      grid-column: 2
+
+    &.held
+      border-color: var(--c-accent)
+      background: var(--c-accent-subtle)
+
+  .grip
+    display: flex
+    flex-direction: column
+    align-items: center
+    gap: var(--sp-1)
+    grid-row: 1 / span 3
+    padding: var(--sp-2) 0
+    border: none
+    border-right: 1px solid var(--c-border)
+    background: transparent
+    color: var(--c-muted)
+    cursor: grab
+    // a finger on the grip moves the job, not the page
+    touch-action: none
+    user-select: none
+
+    &:hover:not(:disabled)
+      background: var(--c-hover-1)
+
+    &:focus-visible
+      outline-offset: -2px
+
+    &:disabled
+      cursor: default
+
+      :global(.icon)
+        opacity: 0.5
+
+  .held .grip
+    cursor: grabbing
+
+  .number
+    color: var(--c-on-surface)
+    font-size: var(--fs-xs)
+    font-variant-numeric: tabular-nums
+    line-height: 1.4
 
   video
     display: block
@@ -428,4 +515,36 @@
     justify-content: space-between
     gap: var(--sp-2)
     margin-top: var(--sp-2)
+
+  // While a row is dragged: the grip, a small picture of the video and one line of words.
+  .job.small
+    grid-template-columns: 36px auto minmax(0, 1fr)
+    align-items: center
+    height: 64px
+
+    .grip
+      grid-row: 1
+      align-self: stretch
+      justify-content: center
+      padding: 0
+
+    video
+      grid-column: 2
+      width: auto
+      height: 46px
+      margin-left: var(--sp-2)
+      border-radius: var(--radius-sm)
+
+    .body
+      grid-column: 3
+      gap: 0
+      padding: var(--sp-2) var(--sp-3)
+
+    .words, .state-line span
+      overflow: hidden
+      text-overflow: ellipsis
+      white-space: nowrap
+
+    .gist, .foot, details
+      display: none
 </style>

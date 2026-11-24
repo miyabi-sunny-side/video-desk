@@ -10,6 +10,7 @@ pub mod http;
 pub mod job;
 pub mod join;
 pub mod label;
+pub mod order;
 pub mod picture;
 pub mod rewrite;
 pub mod shot;

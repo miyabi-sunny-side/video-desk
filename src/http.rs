@@ -35,6 +35,7 @@ pub fn app(desk: Arc<Desk>) -> Router {
             "/labels/{id}/export",
             get(exported).post(export).delete(forget_export),
         )
+        .route("/labels/{id}/order", get(arranged).put(rearrange))
         .route("/jobs", get(jobs).post(order))
         .route("/jobs/{id}", patch(relabel).delete(delete))
         .route("/jobs/{id}/cancel", post(cancel))
@@ -281,10 +282,39 @@ struct Listing {
     label: Option<String>,
 }
 
+/// The list that names no label is newest first. The list of a label is in the label's
+/// order, and tells which of its jobs are the videos an export joins.
 async fn jobs(State(desk): State<Arc<Desk>>, Query(listing): Query<Listing>) -> Response {
-    match desk.jobs(listing.label.as_deref()) {
-        Some(jobs) => Json(json!({"jobs": jobs})).into_response(),
+    let Some(label) = listing.label else {
+        return Json(json!({"jobs": desk.jobs()})).into_response();
+    };
+    match desk.under(&label) {
+        Some((jobs, order)) => Json(json!({"jobs": jobs, "videos": order.videos})).into_response(),
         None => no_such_label(),
+    }
+}
+
+async fn arranged(State(desk): State<Arc<Desk>>, Path(id): Path<String>) -> Response {
+    match desk.under(&id) {
+        Some((_, order)) => Json(order).into_response(),
+        None => no_such_label(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewOrder {
+    jobs: Vec<String>,
+}
+
+async fn rearrange(
+    State(desk): State<Arc<Desk>>,
+    Path(id): Path<String>,
+    Json(new): Json<NewOrder>,
+) -> Response {
+    match desk.rearrange(&id, &new.jobs) {
+        Ok(order) => Json(order).into_response(),
+        Err(refused) => unchanged(refused, true),
     }
 }
 

@@ -366,6 +366,25 @@ impl Rig {
             .collect()
     }
 
+    /// Asks for the jobs of a label to be put in an order.
+    async fn reorder(&self, label: &str, jobs: &[&str]) -> (u16, Value) {
+        let path = format!("/api/labels/{label}/order");
+        self.send(reqwest::Method::PUT, &path, json!({"jobs": jobs}))
+            .await
+    }
+
+    /// The order of a label, as the desk tells it: the ids of its jobs, and those of the
+    /// videos an export joins.
+    async fn order_of(&self, label: &str) -> (Vec<String>, Vec<String>) {
+        let (status, order) = self.get(&format!("/api/labels/{label}/order")).await;
+        assert_eq!(status, 200, "{order}");
+        let ids = |key: &str| -> Vec<String> {
+            let list = order[key].as_array().unwrap().iter();
+            list.map(|id| id.as_str().unwrap().to_owned()).collect()
+        };
+        (ids("jobs"), ids("videos"))
+    }
+
     /// A job, whichever label it is under.
     async fn job(&self, id: &str) -> Value {
         for label in self.labels().await {
@@ -1626,7 +1645,8 @@ async fn a_restart_keeps_the_zone_and_stops_what_it_left_in_comfyui() {
     assert!(rig.listed(None).await.is_empty(), "still out of the list");
     assert_eq!(
         rig.listed(Some(&zone)).await,
-        [under_way.clone(), done.clone()]
+        [done.clone(), under_way.clone()],
+        "in the order of the label"
     );
     assert_eq!(rig.labels().await[1]["r18"], true, "the label is kept");
     let job = rig.job(&under_way).await;
@@ -2325,8 +2345,13 @@ async fn videos_ordered_in_one_second_keep_their_order_through_a_restart() {
         let form = words(&format!("猫 {n}")).text("label", study.clone());
         ordered.push(rig.ordered(form).await);
     }
-    ordered.reverse();
-    assert_eq!(rig.listed(Some(&study)).await, ordered, "newest first");
+    assert_eq!(rig.listed(Some(&study)).await, ordered, "oldest first");
+    let newest_first: Vec<String> = ordered.iter().rev().cloned().collect();
+    assert_eq!(
+        rig.listed(None).await,
+        newest_first,
+        "the list that names no label is newest first, as it was"
+    );
     rig.stop_server();
     rig.start_server().await;
     assert_eq!(
@@ -2348,5 +2373,339 @@ async fn what_a_stopped_server_left_of_an_export_is_removed_when_it_starts() {
     assert!(
         rig.files("state/exports").is_empty() && rig.files("state/r18/exports").is_empty(),
         "half-made files are gone"
+    );
+}
+
+/// Orders a video under a label and answers with the job's id, without waiting for it.
+async fn queued(rig: &Rig, text: &str, label: &str) -> String {
+    rig.ordered(words(text).text("label", label.to_owned()))
+        .await
+}
+
+/// Stops a job and deletes it.
+async fn removed(rig: &Rig, id: &str) {
+    let cancel = format!("/api/jobs/{id}/cancel");
+    let (status, _) = rig.send(reqwest::Method::POST, &cancel, Value::Null).await;
+    assert_eq!(status, 200, "stopped");
+    rig.reaches(id, "cancelled").await;
+    let delete = format!("/api/jobs/{id}");
+    let (status, _) = rig
+        .send(reqwest::Method::DELETE, &delete, Value::Null)
+        .await;
+    assert_eq!(status, 204, "deleted");
+}
+
+#[tokio::test]
+async fn the_jobs_of_a_label_are_put_in_an_order_that_is_kept_through_a_restart() {
+    let mut rig = Rig::new().await;
+    let study = rig.label("study", false).await;
+    rig.set("hold", "");
+    let cat_a = queued(&rig, "猫 a", &study).await;
+    let cat_a = cat_a.as_str();
+    let cat_b = queued(&rig, "猫 b", &study).await;
+    let cat_b = cat_b.as_str();
+    let cat_c = queued(&rig, "猫 c", &study).await;
+    let cat_c = cat_c.as_str();
+    assert_eq!(
+        rig.listed(Some(&study)).await,
+        [cat_a, cat_b, cat_c],
+        "as they were ordered, until they are put in another order"
+    );
+    let (jobs, videos) = rig.order_of(&study).await;
+    assert_eq!(jobs, [cat_a, cat_b, cat_c], "the same order");
+    assert!(videos.is_empty(), "no video is made yet: {videos:?}");
+
+    let (status, order) = rig.reorder(&study, &[cat_c, cat_a, cat_b]).await;
+    assert_eq!(status, 200, "{order}");
+    assert_eq!(order, json!({"jobs": [cat_c, cat_a, cat_b], "videos": []}));
+    assert_eq!(rig.listed(Some(&study)).await, [cat_c, cat_a, cat_b]);
+
+    let cat_d = queued(&rig, "猫 d", &study).await;
+    let cat_d = cat_d.as_str();
+    assert_eq!(
+        rig.listed(Some(&study)).await,
+        [cat_c, cat_a, cat_b, cat_d],
+        "a new job goes last"
+    );
+
+    rig.stop_server();
+    rig.start_server().await;
+    assert_eq!(
+        rig.listed(Some(&study)).await,
+        [cat_c, cat_a, cat_b, cat_d],
+        "kept through a restart"
+    );
+    assert_eq!(rig.order_of(&study).await.0, [cat_c, cat_a, cat_b, cat_d]);
+}
+
+#[tokio::test]
+async fn the_order_of_a_label_holds_when_jobs_are_moved_and_deleted() {
+    let rig = Rig::new().await;
+    let study = rig.label("study", false).await;
+    let other = rig.label("other", false).await;
+    rig.set("hold", "");
+    let cat_a = queued(&rig, "猫 a", &study).await;
+    let cat_a = cat_a.as_str();
+    let cat_b = queued(&rig, "猫 b", &study).await;
+    let cat_b = cat_b.as_str();
+    let cat_c = queued(&rig, "猫 c", &study).await;
+    let cat_c = cat_c.as_str();
+    let dog_x = queued(&rig, "犬 x", &other).await;
+    let dog_x = dog_x.as_str();
+    let dog_y = queued(&rig, "犬 y", &other).await;
+    let dog_y = dog_y.as_str();
+    let (status, _) = rig.reorder(&study, &[cat_c, cat_a, cat_b]).await;
+    assert_eq!(status, 200, "put in order");
+
+    let (status, _) = rig.relabel(dog_x, &study).await;
+    assert_eq!(status, 200, "moved in");
+    assert_eq!(
+        rig.listed(Some(&study)).await,
+        [cat_c, cat_a, cat_b, dog_x],
+        "a job that is put under the label goes last, like a new one"
+    );
+    let (status, _) = rig.relabel(cat_a, &other).await;
+    assert_eq!(status, 200, "moved out");
+    assert_eq!(rig.listed(Some(&study)).await, [cat_c, cat_b, dog_x]);
+    assert_eq!(
+        rig.listed(Some(&other)).await,
+        [dog_y, cat_a],
+        "last there too, though it was ordered before y"
+    );
+    removed(&rig, cat_b).await;
+    assert_eq!(rig.listed(Some(&study)).await, [cat_c, dog_x], "without b");
+
+    // a page that read the list before all this asks for an order of what it knows
+    let cat_e = queued(&rig, "猫 e", &study).await;
+    let cat_e = cat_e.as_str();
+    let (status, order) = rig
+        .reorder(
+            &study,
+            &[dog_x, cat_b, "20260101-000000-0000", dog_y, cat_c, dog_x],
+        )
+        .await;
+    assert_eq!(status, 200, "{order}");
+    assert_eq!(
+        order["jobs"],
+        json!([dog_x, cat_c, cat_e]),
+        "the deleted job, an unknown one and a job of another label are passed over; the new job stays last"
+    );
+    assert_eq!(rig.listed(Some(&study)).await, [dog_x, cat_c, cat_e]);
+    assert_eq!(
+        rig.listed(Some(&other)).await,
+        [dog_y, cat_a],
+        "the other label is as it was"
+    );
+    let (status, order) = rig.reorder(&study, &[cat_e]).await;
+    assert_eq!(
+        (status, &order["jobs"]),
+        (200, &json!([cat_e, dog_x, cat_c]))
+    );
+
+    for method in [reqwest::Method::GET, reqwest::Method::PUT] {
+        let (status, answer) = rig
+            .send(
+                method.clone(),
+                "/api/labels/nowhere/order",
+                json!({"jobs": []}),
+            )
+            .await;
+        assert_eq!(
+            (status, &answer["error"]),
+            (404, &json!("no_such_label")),
+            "{method}"
+        );
+    }
+    let (status, _) = rig
+        .send(
+            reqwest::Method::PUT,
+            &format!("/api/labels/{study}/order"),
+            json!({"jobs": "all of them"}),
+        )
+        .await;
+    assert!((400..500).contains(&status), "not a list: {status}");
+    assert_eq!(
+        rig.listed(Some(&study)).await,
+        [cat_e, dog_x, cat_c],
+        "nothing changed"
+    );
+}
+
+#[tokio::test]
+async fn an_export_joins_the_videos_in_the_order_of_the_label() {
+    let rig = Rig::new().await;
+    let made = Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-f", "lavfi", "-i"])
+        .args(["color=c=red:size=96x160:rate=24:duration=1.5", "-pix_fmt"])
+        .args(["yuv420p", "-c:v", "libx264"])
+        .arg(rig.path("tall.mp4"))
+        .status()
+        .unwrap();
+    assert!(made.success(), "a tall video without sound");
+    let mixed = rig.label("mixed", false).await;
+    let wide = rig.made(&mixed).await;
+    let wide = wide.as_str();
+    rig.set("comfy_error", "");
+    let failed = queued(&rig, "猫が跳ぶ", &mixed).await;
+    let failed = failed.as_str();
+    rig.reaches(failed, "failed").await;
+    rig.clear("comfy_error");
+    rig.set("sample", "tall.mp4");
+    let tall = rig.made(&mixed).await;
+    let tall = tall.as_str();
+    rig.clear("sample");
+    let (jobs, videos) = rig.order_of(&mixed).await;
+    assert_eq!(jobs, [wide, failed, tall], "as they were ordered");
+    assert_eq!(
+        videos,
+        [wide, tall],
+        "the videos are the finished jobs, in the order of the label"
+    );
+
+    let (status, order) = rig.reorder(&mixed, &[tall, failed, wide]).await;
+    assert_eq!(status, 200, "{order}");
+    assert_eq!(order["videos"], json!([tall, wide]));
+    let (_, list) = rig.get(&format!("/api/jobs?label={mixed}")).await;
+    assert_eq!(
+        list["videos"],
+        json!([tall, wide]),
+        "the list of the label tells them too"
+    );
+
+    let (status, started) = rig.export(&mixed).await;
+    assert_eq!(status, 202, "{started}");
+    let done = rig.exported(&mixed, "done").await;
+    assert_eq!(done["videos"], 2, "{done}");
+    let sent = rig.sent();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let (seconds, width, height) = probed(&sent[0]);
+    assert!((seconds - 2.5).abs() < 0.2, "1.5 + 1 seconds: {seconds}");
+    assert_eq!(
+        (width, height),
+        (96, 160),
+        "the frame is the first video's: the tall one was put first"
+    );
+}
+
+/// Every file under `dir` outside the R18 place that holds `text`.
+fn naming(dir: &std::path::Path, text: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            if path.file_name().unwrap() != "r18" {
+                found.extend(naming(&path, text));
+            }
+        } else if path.to_string_lossy().contains(text)
+            || String::from_utf8_lossy(&std::fs::read(&path).unwrap()).contains(text)
+        {
+            found.push(path);
+        }
+    }
+    found
+}
+
+#[tokio::test]
+async fn the_order_of_an_r18_label_is_told_to_its_name_and_kept_in_the_zone() {
+    let mut rig = Rig::new().await;
+    let late = rig.label("late", true).await;
+    rig.set("hold", "");
+    let cat_a = queued(&rig, "猫 a", &late).await;
+    let cat_a = cat_a.as_str();
+    let cat_b = queued(&rig, "猫 b", &late).await;
+    let cat_b = cat_b.as_str();
+    let plain = queued(&rig, "犬", "default").await;
+    let plain = plain.as_str();
+
+    let (status, order) = rig.reorder(&late, &[cat_b, cat_a]).await;
+    assert_eq!(
+        (status, &order["jobs"]),
+        (200, &json!([cat_b, cat_a])),
+        "{order}"
+    );
+    assert_eq!(rig.listed(Some(&late)).await, [cat_b, cat_a]);
+    assert_eq!(
+        rig.listed(None).await,
+        [plain],
+        "the list that names no label"
+    );
+    let (status, order) = rig.reorder("default", &[cat_a, cat_b, plain]).await;
+    assert_eq!(
+        (status, &order["jobs"]),
+        (200, &json!([plain])),
+        "the order of another label does not tell of them: {order}"
+    );
+
+    rig.stop_server();
+    for id in [cat_a, cat_b] {
+        assert_eq!(
+            naming(&rig.path("state"), id),
+            Vec::<PathBuf>::new(),
+            "nothing outside the R18 place names the job"
+        );
+        let kept = rig.path(&format!("state/r18/jobs/{id}/job.json"));
+        let kept: Value = serde_json::from_slice(&std::fs::read(kept).unwrap()).unwrap();
+        assert!(kept["place"].as_u64().unwrap() > 0, "its place: {kept}");
+    }
+    rig.start_server().await;
+    assert_eq!(rig.listed(Some(&late)).await, [cat_b, cat_a], "kept");
+}
+
+#[tokio::test]
+async fn jobs_from_before_the_order_could_be_changed_are_listed_as_they_were_ordered() {
+    let mut rig = Rig::new().await;
+    rig.stop_server();
+    // job.json as v0.1.4 wrote it, without a place; the ids are not in the order of the times
+    let old = [
+        ("20261124-101500-9fff", 1_795_000_000_u64, 5_u64),
+        ("20261124-101500-1aaa", 1_795_000_000, 9),
+        ("20261124-101400-5ccc", 1_795_000_060, 0),
+    ];
+    let mut written = Vec::new();
+    for (id, created_unix, created_micros) in old {
+        let dir = rig.path(&format!("state/jobs/{id}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let job = json!({
+            "id": id, "created_unix": created_unix, "created_micros": created_micros,
+            "instruction": "猫が振り向く", "raw": false, "seconds": 5, "shape": "wide", "seed": 7,
+            "pictures": {"first": null, "last": null, "refs": []},
+            "phase": "cancelled", "phase_since_unix": created_unix, "waiting_for": [],
+            "failure": null, "prompt": null, "gist": null, "video": null,
+            "took": {"writing": null, "waiting": null, "generating": null},
+            "label": "default", "prompt_id": null
+        });
+        let text = serde_json::to_string_pretty(&job).unwrap();
+        std::fs::write(dir.join("job.json"), &text).unwrap();
+        written.push((dir.join("job.json"), text));
+    }
+    rig.start_server().await;
+    let ids: Vec<&str> = old.iter().map(|(id, ..)| *id).collect();
+    assert_eq!(
+        rig.listed(Some("default")).await,
+        ids,
+        "oldest first, as an export joined them before"
+    );
+    for (file, text) in &written {
+        assert_eq!(
+            &std::fs::read_to_string(file).unwrap(),
+            text,
+            "a start does not rewrite the job"
+        );
+    }
+
+    // they are put in an order like any others, and a new job still goes last
+    let (status, order) = rig.reorder("default", &[ids[2], ids[0]]).await;
+    assert_eq!(
+        (status, &order["jobs"]),
+        (200, &json!([ids[2], ids[0], ids[1]]))
+    );
+    rig.set("hold", "");
+    let new = queued(&rig, "猫", "default").await;
+    let new = new.as_str();
+    rig.stop_server();
+    rig.start_server().await;
+    assert_eq!(
+        rig.listed(Some("default")).await,
+        [ids[2], ids[0], ids[1], new]
     );
 }

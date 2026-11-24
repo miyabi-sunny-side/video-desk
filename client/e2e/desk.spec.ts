@@ -56,6 +56,53 @@ interface Labels {
   labels: { id: string; name: string; r18: boolean; jobs: number }[];
 }
 
+/** The grip of the `n`th card (from 0): what its job is taken by to be put at another place. */
+const grip = (page: Page, n: number) =>
+  cards(page)
+    .nth(n)
+    .getByRole("button", { name: /順番を入れ替える$/ });
+/** The line that shows where a dragged card would go. */
+const mark = (page: Page) => page.locator(".mark");
+
+/** What the cards say, in their order: the words each was ordered with. */
+async function listed(page: Page): Promise<string[]> {
+  return cards(page).locator(".words").allTextContents();
+}
+
+/** The words of the jobs under a label, in the order the server keeps. */
+async function kept(page: Page, label = "default"): Promise<string[]> {
+  const list = await page.request.get(`/api/jobs?label=${label}`);
+  return ((await list.json()) as Listed).jobs.map((job) => job.instruction);
+}
+
+/**
+ * Takes the `n`th card by its grip and holds it, the mouse still down, with the top of the
+ * grip at height `y` of the window. The grip is taken `within` it: so far below its top,
+ * or, with a negative number, above its bottom. From here the rows are short.
+ */
+async function take(page: Page, n: number, y = 400, within = 12) {
+  const taken = grip(page, n);
+  await taken.evaluate((button, at) => {
+    window.scrollBy(0, button.getBoundingClientRect().top - at);
+  }, y);
+  const box = (await taken.boundingBox())!;
+  const at = {
+    x: box.x + box.width / 2,
+    y: box.y + (within < 0 ? box.height + within : within),
+  };
+  await page.mouse.move(at.x, at.y);
+  await page.mouse.down();
+  await page.mouse.move(at.x, at.y + 8, { steps: 2 });
+  await expect(cards(page).nth(n)).toHaveClass(/held/);
+}
+
+/** Moves the mouse, a card in hand, over the `n`th card: above its middle, or below it. */
+async function over(page: Page, n: number, half: "upper" | "lower") {
+  const box = (await cards(page).nth(n).boundingBox())!;
+  const y = box.y + box.height * (half === "upper" ? 0.25 : 0.75);
+  await page.mouse.move(box.x + 18, y, { steps: 4 });
+}
+
 /** Adds a label through the window the "+" opens. */
 async function addLabel(page: Page, name: string, kind = "普通") {
   await page.getByRole("button", { name: "ラベルを足す" }).click();
@@ -70,8 +117,8 @@ async function addLabel(page: Page, name: string, kind = "普通") {
 async function order(page: Page, text: string) {
   await words(page).fill(text);
   await make(page).click();
-  await expect(cards(page).first()).toContainText(text);
-  await expect(cards(page).first().locator("video")).toBeVisible();
+  await expect(cards(page).last()).toContainText(text);
+  await expect(cards(page).last().locator("video")).toBeVisible();
 }
 
 function set(flag: string) {
@@ -210,7 +257,7 @@ test("words become a video that plays on the page", async ({ page }) => {
   await words(page).fill("猫が窓の外を見て、こちらへ振り向く");
   await make(page).click();
 
-  const card = cards(page).first();
+  const card = cards(page).last();
   await expect(card).toContainText("猫が窓の外を見て、こちらへ振り向く");
   const video = card.locator("video");
   await expect(video).toBeVisible();
@@ -271,7 +318,7 @@ test("pictures are chosen from files and from the depot, and go with the order",
   await shot(page, "form-filled-dark");
   await make(page).click();
 
-  const card = cards(page).first();
+  const card = cards(page).last();
   await expect(card.locator("video")).toBeVisible();
   await expect(card.getByAltText("最初の絵")).toBeVisible();
   await expect(card.getByAltText("設定画 1")).toBeVisible();
@@ -359,7 +406,7 @@ test("several reference pictures go in at once, from the depot and from files", 
 
   await make(page).click();
   await expect(page.getByRole("alert")).toHaveCount(0);
-  const card = cards(page).first();
+  const card = cards(page).last();
   await expect(card.locator("video")).toBeVisible();
   for (const name of ["設定画 1", "設定画 2", "設定画 3"]) {
     await expect(card.getByAltText(name)).toBeVisible();
@@ -387,7 +434,7 @@ test("a frame of a finished video becomes the first or the last picture of the n
   await words(page).fill("一本目");
   await page.getByText("縦", { exact: true }).click();
   await make(page).click();
-  const card = cards(page).first();
+  const card = cards(page).last();
   await expect(card.locator("video")).toBeVisible();
   await page.getByText("横", { exact: true }).click();
 
@@ -427,7 +474,7 @@ test("a frame of a finished video becomes the first or the last picture of the n
   await words(page).fill("二本目");
   await make(page).click();
   await expect(cards(page)).toHaveCount(2);
-  await expect(cards(page).first().locator("video")).toBeVisible();
+  await expect(cards(page).last().locator("video")).toBeVisible();
   const list = (await (await request.get("/api/jobs")).json()) as {
     jobs: {
       id: string;
@@ -456,7 +503,7 @@ test("a video in the making shows where it stands and can be stopped", async ({
   await words(page).fill("二本目");
   await make(page).click();
 
-  const [second, first] = [cards(page).nth(0), cards(page).nth(1)];
+  const [first, second] = [cards(page).nth(0), cards(page).nth(1)];
   await expect(first.getByRole("status")).toContainText(/生成中 \d:\d\d/);
   await expect(first).toContainText("「一本目」の動画です。");
   await expect(second.getByRole("status")).toHaveText("順番待ち");
@@ -474,7 +521,7 @@ test("waiting for the GPU names who is busy", async ({ page }) => {
   await page.goto("/");
   await words(page).fill("猫");
   await make(page).click();
-  const card = cards(page).first();
+  const card = cards(page).last();
   await expect(card.getByRole("status")).toHaveText(
     "Render の仕事が終わるのを待っています",
   );
@@ -489,7 +536,7 @@ test("a failure says what went wrong, and the order can be made again", async ({
   await page.goto("/");
   await words(page).fill("猫が振り向く");
   await make(page).click();
-  const failed = cards(page).first();
+  const failed = cards(page).last();
   await expect(failed.getByRole("status")).toHaveText(
     "prompt を書けませんでした",
   );
@@ -500,7 +547,7 @@ test("a failure says what went wrong, and the order can be made again", async ({
   clear("llm_down");
   await failed.getByRole("button", { name: "同じ内容でもう一度作る" }).click();
   await expect(cards(page)).toHaveCount(2);
-  await expect(cards(page).first().locator("video")).toBeVisible();
+  await expect(cards(page).last().locator("video")).toBeVisible();
 });
 
 test("a job is put back into the form to be changed, with its prompt if wanted", async ({
@@ -511,7 +558,7 @@ test("a job is put back into the form to be changed, with its prompt if wanted",
   await slot(page, "最後の絵").getByRole("button").click();
   await page.getByRole("button", { name: "執務室" }).click();
   await make(page).click();
-  const card = cards(page).first();
+  const card = cards(page).last();
   await expect(card.locator("video")).toBeVisible();
 
   await words(page).fill("");
@@ -532,7 +579,7 @@ test("a job is put back into the form to be changed, with its prompt if wanted",
   await expect(page.getByRole("checkbox")).toBeChecked();
   await words(page).press("Control+Enter");
   await expect(cards(page)).toHaveCount(2);
-  await expect(cards(page).first().locator("video")).toBeVisible();
+  await expect(cards(page).last().locator("video")).toBeVisible();
   expect(calls("llm", "/v1/chat/completions")).toHaveLength(1);
 });
 
@@ -547,7 +594,7 @@ test("an order without words is refused, and a job is deleted after a question",
   await words(page).fill("猫");
   await make(page).click();
   await expect(page.getByRole("alert")).toHaveCount(0);
-  const card = cards(page).first();
+  const card = cards(page).last();
   await expect(card.locator("video")).toBeVisible();
 
   await card.getByRole("button", { name: "消す" }).click();
@@ -587,7 +634,7 @@ test("the form is worked with the keyboard alone", async ({ page }) => {
   await page.keyboard.press("Tab");
   await expect(make(page)).toBeFocused();
   await page.keyboard.press("Enter");
-  await expect(cards(page).first()).toContainText("3 秒");
+  await expect(cards(page).last()).toContainText("3 秒");
 });
 
 test("a label is a tab: its videos are listed under it and new ones go into it", async ({
@@ -598,7 +645,7 @@ test("a label is a tab: its videos are listed under it and new ones go into it",
   await order(page, "猫が窓の外を見る");
   // every video has the label icon; with one label it says there is nowhere to move to yet
   await cards(page)
-    .first()
+    .last()
     .getByRole("button", { name: "ラベルを移す" })
     .click();
   const nowhere = page.getByRole("dialog", { name: "ラベルを移す" });
@@ -617,14 +664,14 @@ test("a label is a tab: its videos are listed under it and new ones go into it",
 
   await tab(page, "未分類").click();
   await expect(cards(page)).toHaveCount(1);
-  await expect(cards(page).first()).toContainText("猫が窓の外を見る");
+  await expect(cards(page).last()).toContainText("猫が窓の外を見る");
 
   // the tab that was open is open again
   await tab(page, "解説").click();
-  await expect(cards(page).first()).toContainText("犬が庭を走る");
+  await expect(cards(page).last()).toContainText("犬が庭を走る");
   await page.reload();
   await expect(tab(page, "解説")).toHaveAttribute("aria-selected", "true");
-  await expect(cards(page).first()).toContainText("犬が庭を走る");
+  await expect(cards(page).last()).toContainText("犬が庭を走る");
   await expect(cards(page)).toHaveCount(1);
 });
 
@@ -642,7 +689,7 @@ test("the videos of an R18 label show under its tab and nowhere else", async ({
 
   await tab(page, "未分類").click();
   await expect(cards(page)).toHaveCount(1);
-  await expect(cards(page).first()).toContainText("猫が窓の外を見る");
+  await expect(cards(page).last()).toContainText("猫が窓の外を見る");
   const unnamed = (await (await request.get("/api/jobs")).json()) as Listed;
   expect(unnamed.jobs.map((job) => job.instruction)).toEqual([
     "猫が窓の外を見る",
@@ -691,7 +738,7 @@ test("a video is put under another label from its card", async ({ page }) => {
   await order(page, "猫が窓の外を見る");
 
   const label = cards(page)
-    .first()
+    .last()
     .getByRole("button", { name: "ラベルを移す" });
   await label.click();
   const dialog = page.getByRole("dialog", { name: "ラベルを移す" });
@@ -706,16 +753,367 @@ test("a video is put under another label from its card", async ({ page }) => {
   await expect(dialog).toBeHidden();
   await expect(cards(page)).toHaveCount(0);
   await tab(page, "別室 R18").click();
-  await expect(cards(page).first()).toContainText("猫が窓の外を見る");
-  await expect(cards(page).first().locator("video")).toBeVisible();
+  await expect(cards(page).last()).toContainText("猫が窓の外を見る");
+  await expect(cards(page).last().locator("video")).toBeVisible();
   await expect
     .poll(() =>
       cards(page)
-        .first()
+        .last()
         .locator("video")
         .evaluate((video: HTMLVideoElement) => video.readyState),
     )
     .toBeGreaterThanOrEqual(1);
+});
+
+test("the videos of a label are put in another order with the mouse, and stay so", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await order(page, "一本目");
+  await order(page, "二本目");
+  await order(page, "三本目");
+  expect(await listed(page)).toEqual(["一本目", "二本目", "三本目"]);
+  await expect(cards(page).last()).toBeInViewport();
+  // which is joined first can be read off the grips
+  for (const n of [0, 1, 2]) {
+    await expect(grip(page, n)).toHaveAccessibleName(
+      `${n + 1} 本目。順番を入れ替える`,
+    );
+    await expect(grip(page, n)).toHaveText(String(n + 1));
+  }
+
+  // the third is taken by its grip and dropped before the first
+  await take(page, 2);
+  await expect(cards(page).nth(0).locator("video")).not.toHaveAttribute(
+    "controls",
+  );
+  const heights = await cards(page).evaluateAll((rows) =>
+    rows.map((row) => row.getBoundingClientRect().height),
+  );
+  expect(Math.max(...heights), "the rows are short while one is held").toBe(64);
+  await expect(mark(page)).toBeHidden();
+  await over(page, 0, "upper");
+  await expect(mark(page)).toBeVisible();
+  const line = (await mark(page).boundingBox())!;
+  const first = (await cards(page).nth(0).boundingBox())!;
+  expect(line.y, "the line is before the first row").toBeLessThan(first.y);
+  await shot(page, "sorting", true);
+  const saved = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/labels/default/order") &&
+      response.request().method() === "PUT",
+  );
+  await page.mouse.up();
+  expect((await saved).status()).toBe(200);
+
+  await expect.poll(() => listed(page)).toEqual(["三本目", "一本目", "二本目"]);
+  await expect(grip(page, 0)).toHaveText("1");
+  await expect(cards(page).nth(0)).toContainText("三本目");
+  await expect(cards(page).nth(0)).toBeInViewport();
+  await expect(cards(page).nth(0).locator("video")).toHaveAttribute("controls");
+  expect(await kept(page)).toEqual(["三本目", "一本目", "二本目"]);
+  await shot(page, "sorted");
+
+  // a row dropped below the middle of another goes after it
+  await take(page, 0);
+  await over(page, 1, "lower");
+  await page.mouse.up();
+  await expect.poll(() => listed(page)).toEqual(["一本目", "三本目", "二本目"]);
+
+  // the page is as tall with a card in hand as without, wherever the grip is taken
+  const height = () =>
+    page.evaluate(() => document.documentElement.scrollHeight);
+  const tall = await height();
+  await take(page, 2, 100, -12);
+  expect(await height()).toBe(tall);
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await expect.poll(() => listed(page)).toEqual(["一本目", "三本目", "二本目"]);
+
+  await page.reload();
+  await expect.poll(() => listed(page)).toEqual(["一本目", "三本目", "二本目"]);
+  // a new video goes last
+  await order(page, "四本目");
+  expect(await listed(page)).toEqual(["一本目", "三本目", "二本目", "四本目"]);
+  await expect(grip(page, 3)).toHaveText("4");
+});
+
+test("a drag that is given up, or not kept, leaves the order as it was", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await order(page, "一本目");
+  await order(page, "二本目");
+
+  // Escape gives the drag up
+  await take(page, 1);
+  await over(page, 0, "upper");
+  await expect(mark(page)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(mark(page)).toBeHidden();
+  await expect(cards(page).nth(1)).not.toHaveClass(/held/);
+  await page.mouse.up();
+  expect(await listed(page)).toEqual(["一本目", "二本目"]);
+  // so does a drop where the row already is
+  await take(page, 1);
+  await page.mouse.up();
+  expect(await listed(page)).toEqual(["一本目", "二本目"]);
+  expect(await kept(page)).toEqual(["一本目", "二本目"]);
+
+  // the server does not take the new order: the page says so and shows the order that is kept
+  await page.route("**/api/labels/default/order", (route) => route.abort());
+  await take(page, 1);
+  await over(page, 0, "upper");
+  await page.mouse.up();
+  await expect(page.getByRole("alert")).toContainText(
+    "順番を保存できませんでした",
+  );
+  await expect.poll(() => listed(page)).toEqual(["一本目", "二本目"]);
+  // with the keyboard, far down the list: the word of it is in sight, and so is the grip
+  await grip(page, 1).focus();
+  await page.keyboard.press("ArrowUp");
+  await expect(page.getByRole("alert")).toBeInViewport();
+  await expect.poll(() => listed(page)).toEqual(["一本目", "二本目"]);
+  await expect(grip(page, 1)).toBeFocused();
+  await page.unroute("**/api/labels/default/order");
+  await take(page, 1);
+  await over(page, 0, "upper");
+  await page.mouse.up();
+  await expect.poll(() => listed(page)).toEqual(["二本目", "一本目"]);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("the order is changed with the keyboard", async ({ page }) => {
+  set("comfy_error");
+  await page.goto("/");
+  await words(page).fill("作れなかった物");
+  await make(page).click();
+  await expect(cards(page).last().getByRole("status")).toHaveText(
+    "ComfyUI で動画を作れませんでした",
+  );
+  clear("comfy_error");
+  await order(page, "一本目");
+  await order(page, "二本目");
+  // a job without a video has a grip and no number: it is not joined
+  await expect(grip(page, 0)).toHaveAccessibleName("順番を入れ替える");
+  await expect(grip(page, 1)).toHaveAccessibleName("1 本目。順番を入れ替える");
+
+  await grip(page, 2).focus();
+  await page.keyboard.press("ArrowUp");
+  await expect
+    .poll(() => listed(page))
+    .toEqual(["作れなかった物", "二本目", "一本目"]);
+  await expect(grip(page, 1)).toBeFocused();
+  await expect(grip(page, 1)).toHaveAccessibleName("1 本目。順番を入れ替える");
+  await expect(page.getByText("2 番目へ移しました（全 3 件）")).toBeAttached();
+  await page.keyboard.press("ArrowUp");
+  await expect(grip(page, 0)).toBeFocused();
+  await expect
+    .poll(() => listed(page))
+    .toEqual(["二本目", "作れなかった物", "一本目"]);
+  // at the top there is nowhere further to go
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await expect(grip(page, 2)).toBeFocused();
+  await expect
+    .poll(() => listed(page))
+    .toEqual(["作れなかった物", "一本目", "二本目"]);
+  await expect
+    .poll(() => kept(page))
+    .toEqual(["作れなかった物", "一本目", "二本目"]);
+
+  // the other things on a card are still reached by the keyboard, after the grip
+  await page.keyboard.press("Tab");
+  await expect(cards(page).nth(2).locator("video")).toBeFocused();
+});
+
+test("orders made in quick succession reach the server one after the other", async ({
+  page,
+  request,
+}) => {
+  await request.post("/api/labels", { data: { name: "解説" } });
+  await page.goto("/");
+  await order(page, "一本目");
+  await order(page, "二本目");
+  await order(page, "三本目");
+  // the first new order is held on its way; a second one is made meanwhile
+  let puts = 0;
+  let free = () => {};
+  const held = new Promise<void>((resolve) => (free = resolve));
+  await page.route("**/api/labels/default/order", async (route) => {
+    puts += 1;
+    if (puts === 1) {
+      await held;
+    }
+    await route.continue();
+  });
+  await grip(page, 2).focus();
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("ArrowUp");
+  await expect.poll(() => listed(page)).toEqual(["三本目", "一本目", "二本目"]);
+  // another tab is read meanwhile: it does not wait for the order
+  await tab(page, "解説").click();
+  await expect(page.getByRole("tabpanel", { name: "解説" })).toHaveAttribute(
+    "data-state",
+    "success",
+  );
+  free();
+  await expect.poll(() => kept(page)).toEqual(["三本目", "一本目", "二本目"]);
+  expect(puts, "the second order waited for the first").toBe(2);
+  await tab(page, "未分類").click();
+  await expect.poll(() => listed(page)).toEqual(["三本目", "一本目", "二本目"]);
+});
+
+test("a page that comes back into sight reads the order again at once", async ({
+  page,
+  request,
+}) => {
+  await page.goto("/");
+  await order(page, "一本目");
+  await order(page, "二本目");
+  // from here the page does not read the list by itself: its clock stands still
+  await page.clock.install();
+  const list = await request.get("/api/jobs?label=default");
+  const ids = ((await list.json()) as Listed).jobs.map((job) => job.id);
+  // another page puts the videos in another order
+  await request.put("/api/labels/default/order", {
+    data: { jobs: [ids[1], ids[0]] },
+  });
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event("visibilitychange")),
+  );
+  await expect.poll(() => listed(page)).toEqual(["二本目", "一本目"]);
+});
+
+test("a card held at the edge of the window scrolls the list, and no further than it reaches", async ({
+  page,
+  request,
+}) => {
+  set("hold");
+  const made: string[] = [];
+  for (let n = 1; n <= 14; n += 1) {
+    made.push(`${n} 本目`);
+    await request.post("/api/jobs", {
+      multipart: { instruction: `${n} 本目` },
+    });
+  }
+  await page.goto("/");
+  await expect(cards(page)).toHaveCount(14);
+  const header = (await page.locator("header").boundingBox())!;
+  const bottom = page.viewportSize()!.height;
+
+  // held at the lower edge: the list scrolls to its end, and stays in sight there
+  await take(page, 0, 200);
+  await expect(cards(page).last()).not.toBeInViewport();
+  await page.mouse.move(30, bottom - 10, { steps: 3 });
+  await expect(cards(page).last()).toBeInViewport();
+  await page.waitForTimeout(1500);
+  await expect(cards(page).last()).toBeInViewport({ ratio: 1 });
+  await expect(mark(page)).toBeInViewport();
+  await page.mouse.up();
+  await expect.poll(() => listed(page)).toEqual([...made.slice(1), made[0]]);
+
+  // and at the upper edge: the line before the first row is not under the header
+  await take(page, 13, 400);
+  await page.mouse.move(30, header.height + 10, { steps: 3 });
+  await expect(cards(page).first()).toBeInViewport();
+  await page.waitForTimeout(1500);
+  await expect(cards(page).first()).toBeInViewport({ ratio: 1 });
+  const line = (await mark(page).boundingBox())!;
+  expect(line.y).toBeGreaterThanOrEqual(header.height);
+  await page.mouse.up();
+  await expect.poll(() => listed(page)).toEqual(made);
+});
+
+test("on a low window the words of the form come into sight and keep their height", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 400, height: 500 });
+  await page.goto("/");
+  await order(page, "一本目");
+  await order(page, "二本目");
+  const header = (await page.locator("header").boundingBox())!;
+  const edit = (n: number) =>
+    cards(page).nth(n).getByRole("button", { name: "直して作る" });
+  /** Where the words begin and end, once the page has come to rest. */
+  const shown = async () => {
+    let last = -1;
+    await expect
+      .poll(async () => {
+        const y = (await words(page).boundingBox())!.y;
+        const still = y === last;
+        last = y;
+        return still;
+      })
+      .toBe(true);
+    const box = (await words(page).boundingBox())!;
+    return { top: box.y, bottom: box.y + box.height };
+  };
+
+  // one narrow column: the form is far up the page when a video down the list is put back
+  await edit(1).click();
+  await expect(words(page)).toBeFocused();
+  let at = await shown();
+  expect(at.top, "not under the header").toBeGreaterThanOrEqual(header.height);
+  expect(at.bottom).toBeLessThanOrEqual(500);
+
+  // two columns on a wide, low window: the form scrolls in itself, its words as tall as ever
+  const tall = at.bottom - at.top;
+  await page.setViewportSize({ width: 1280, height: 420 });
+  await page.getByText("詳しい設定").click();
+  at = await shown();
+  expect(at.bottom - at.top).toBe(tall);
+  await page
+    .locator("form")
+    .evaluate((form) => (form.scrollTop = form.scrollHeight));
+  await expect(words(page)).not.toBeInViewport({ ratio: 1 });
+  await edit(0).click();
+  at = await shown();
+  expect(at.top).toBeGreaterThanOrEqual(header.height);
+  expect(at.bottom).toBeLessThanOrEqual(420);
+  await make(page).scrollIntoViewIfNeeded();
+  await expect(make(page)).toBeInViewport({ ratio: 1 });
+});
+
+test.describe("with a finger", () => {
+  test.use({ hasTouch: true, viewport: { width: 400, height: 800 } });
+
+  test("a card is taken by its grip and dropped at another place", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    await order(page, "一本目");
+    await order(page, "二本目");
+    const taken = grip(page, 1);
+    await taken.evaluate((button) => {
+      window.scrollBy(0, button.getBoundingClientRect().top - 400);
+    });
+    const box = (await taken.boundingBox())!;
+    const finger = await page.context().newCDPSession(page);
+    const touch = (type: string, x: number, y: number) =>
+      finger.send("Input.dispatchTouchEvent", {
+        type: type as "touchStart",
+        touchPoints: type === "touchEnd" ? [] : [{ x, y }],
+      });
+    const x = box.x + box.width / 2;
+    const before = await page.evaluate(() => window.scrollY);
+    await touch("touchStart", x, box.y + 12);
+    await touch("touchMove", x, box.y + 20);
+    await touch("touchMove", x, box.y + 28);
+    await expect(cards(page).nth(1)).toHaveClass(/held/);
+    expect(
+      await page.evaluate(() => window.scrollY),
+      "the finger on the grip does not scroll the page",
+    ).toBe(before);
+    const first = (await cards(page).nth(0).boundingBox())!;
+    await touch("touchMove", x, first.y + 30);
+    await touch("touchMove", x, first.y + 10);
+    await expect(mark(page)).toBeVisible();
+    await touch("touchEnd", 0, 0);
+    await expect.poll(() => listed(page)).toEqual(["二本目", "一本目"]);
+    expect(await kept(page)).toEqual(["二本目", "一本目"]);
+  });
 });
 
 test("the menu of a tab renames the label, makes it R18 or not, and deletes it", async ({
@@ -782,7 +1180,7 @@ test("the menu of a tab renames the label, makes it R18 or not, and deletes it",
   await expect(tab(page, "講座")).toBeVisible();
 
   // emptied, it is deleted, and the default label takes its place
-  await cards(page).first().getByRole("button", { name: "消す" }).click();
+  await cards(page).last().getByRole("button", { name: "消す" }).click();
   await page
     .getByRole("dialog", { name: "動画を消す" })
     .getByRole("button", { name: "消す" })
@@ -1047,17 +1445,30 @@ for (const theme of ["dark", "light"] as const) {
       await shot(page, `picker-many-${theme}-${width}`);
       await refs.getByRole("button", { name: "2 枚を入れる" }).click();
       await make(page).click();
-      await expect(cards(page).first().locator("video")).toBeVisible();
+      await expect(cards(page).last().locator("video")).toBeVisible();
+      // two columns on a wide window, the videos on the left; one column on a narrow one
+      const form = (await page.locator("form").boundingBox())!;
+      const list = (await page
+        .getByRole("list", { name: "作った動画" })
+        .boundingBox())!;
+      if (width >= 960) {
+        expect(list.x + list.width).toBeLessThanOrEqual(form.x);
+        expect(Math.abs(list.y - form.y)).toBeLessThan(8);
+      } else {
+        expect(form.y + form.height).toBeLessThanOrEqual(list.y);
+        expect(list.x).toBeLessThan(16);
+        expect(list.width).toBeGreaterThan(width - 32);
+      }
       await cards(page)
-        .first()
+        .last()
         .getByRole("button", { name: "コマを切り出す" })
         .click();
       await expect(
-        cards(page).first().getByRole("group", { name: "コマを切り出す" }),
+        cards(page).last().getByRole("group", { name: "コマを切り出す" }),
       ).toBeVisible();
       set("comfy_error");
       await make(page).click();
-      await expect(cards(page).first().getByRole("status")).toHaveText(
+      await expect(cards(page).last().getByRole("status")).toHaveText(
         "ComfyUI で動画を作れませんでした",
       );
       clear("comfy_error");
@@ -1066,6 +1477,22 @@ for (const theme of ["dark", "light"] as const) {
       }
       expect(await overflow(page)).toBeLessThanOrEqual(0);
       await shot(page, `all-${theme}-${width}`);
+      // a card in hand: the rows are short and nothing spills
+      await take(page, 1, 300);
+      await over(page, 0, "upper");
+      await expect(mark(page)).toBeVisible();
+      expect(await overflow(page)).toBeLessThanOrEqual(0);
+      await shot(page, `sorting-${theme}-${width}`, true);
+      await page.keyboard.press("Escape");
+      await page.mouse.up();
+      if (width >= 960) {
+        // the form stays in sight while the videos scroll
+        await page.evaluate(() =>
+          window.scrollTo(0, document.body.scrollHeight),
+        );
+        await expect(make(page)).toBeInViewport();
+      }
+      await page.evaluate(() => window.scrollTo(0, 0));
       await slot(page, "最後の絵").getByRole("button").click();
       await expect(page.getByRole("dialog")).toBeVisible();
       expect(await overflow(page)).toBeLessThanOrEqual(0);
@@ -1073,7 +1500,7 @@ for (const theme of ["dark", "light"] as const) {
 
       // the tabs and what opens from them
       await cards(page)
-        .first()
+        .last()
         .getByRole("button", { name: "ラベルを移す" })
         .click();
       await expect(
