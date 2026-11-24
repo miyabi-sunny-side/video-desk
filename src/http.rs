@@ -1,0 +1,416 @@
+//! The JSON API and the compiled page.
+use crate::{
+    desk::{Desk, Missing, Order, Refusal, Source},
+    shot::Shape,
+};
+use axum::{
+    Json, Router,
+    extract::{DefaultBodyLimit, Multipart, Path, Request, State},
+    http::{StatusCode, Uri, header},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use serde_json::{Value, json};
+use std::{sync::Arc, time::Duration};
+use tower::ServiceExt;
+use tower_http::{services::ServeFile, trace::TraceLayer};
+
+static UI: include_dir::Dir<'_> = include_dir::include_dir!("$CARGO_MANIFEST_DIR/client/dist");
+
+/// The most one order may carry: a handful of pictures.
+const BODY_LIMIT: usize = 128 * 1024 * 1024;
+/// The most pictures of the depot the picker lists.
+const DEPOT_LIST: usize = 300;
+
+pub fn app(desk: Arc<Desk>) -> Router {
+    let api = Router::new()
+        .route("/health", get(api_health))
+        .route("/info", get(info))
+        .route("/jobs", get(jobs).post(order))
+        .route("/jobs/{id}", axum::routing::delete(delete))
+        .route("/jobs/{id}/cancel", post(cancel))
+        .route("/jobs/{id}/video", get(video))
+        .route("/jobs/{id}/pictures/{file}", get(picture))
+        .route("/depot/pictures", get(depot_pictures))
+        .route("/depot/thumb/{source}/{*path}", get(depot_thumb))
+        .fallback(api_not_found);
+
+    Router::new()
+        .route("/healthz", get(healthz))
+        .route("/api", axum::routing::any(api_not_found))
+        .route("/api/", axum::routing::any(api_not_found))
+        .nest("/api", api)
+        .fallback_service(get(ui))
+        .layer(DefaultBodyLimit::max(BODY_LIMIT))
+        .layer(TraceLayer::new_for_http())
+        .with_state(desk)
+}
+
+async fn ui(uri: Uri) -> Response {
+    let file = UI
+        .get_file(uri.path().trim_start_matches('/'))
+        .unwrap_or_else(|| {
+            UI.get_file("index.html")
+                .expect("build requires index.html")
+        });
+    let content_type = mime_guess::from_path(file.path()).first_or_octet_stream();
+    (
+        [(header::CONTENT_TYPE, content_type.as_ref())],
+        file.contents(),
+    )
+        .into_response()
+}
+
+async fn healthz() -> &'static str {
+    "ok\n"
+}
+
+async fn api_health() -> Json<Value> {
+    Json(json!({"status": "ok"}))
+}
+
+async fn api_not_found() -> impl IntoResponse {
+    (StatusCode::NOT_FOUND, "API route not found\n")
+}
+
+fn problem(status: StatusCode, error: &str, message: impl Into<String>) -> Response {
+    (
+        status,
+        Json(json!({"error": error, "message": message.into()})),
+    )
+        .into_response()
+}
+
+fn not_found() -> Response {
+    problem(StatusCode::NOT_FOUND, "not_found", "no such job")
+}
+
+async fn info(State(desk): State<Arc<Desk>>) -> Json<Value> {
+    let video = &desk.config.video;
+    Json(json!({
+        "seconds": video.seconds,
+        "default_seconds": video.default_seconds,
+        "max_refs": video.max_refs,
+        "depot": desk.config.depot.is_some(),
+    }))
+}
+
+async fn jobs(State(desk): State<Arc<Desk>>) -> Json<Value> {
+    Json(json!({"jobs": desk.jobs()}))
+}
+
+/// What a multipart form has been read into so far.
+#[derive(Default)]
+struct Form {
+    instruction: String,
+    raw: bool,
+    seconds: Option<u32>,
+    shape: Shape,
+    seed: Option<u64>,
+    first: Option<Source>,
+    last: Option<Source>,
+    refs: Vec<Source>,
+}
+
+/// Places one text field of the order form.
+fn field(form: &mut Form, name: &str, value: &str) -> Result<(), String> {
+    let bad = || format!("{name}: {value:?} is not understood");
+    match name {
+        "instruction" => value.clone_into(&mut form.instruction),
+        "raw" => form.raw = matches!(value, "true" | "1" | "on"),
+        "seconds" => form.seconds = Some(value.parse().map_err(|_| bad())?),
+        "shape" => form.shape = Shape::parse(value).ok_or_else(bad)?,
+        "seed" if value.trim().is_empty() => {}
+        "seed" => form.seed = Some(value.trim().parse().map_err(|_| bad())?),
+        "first" => form.first = Some(Source::parse(value).ok_or_else(bad)?),
+        "last" => form.last = Some(Source::parse(value).ok_or_else(bad)?),
+        "ref" => form.refs.push(Source::parse(value).ok_or_else(bad)?),
+        _ => return Err(format!("unknown field {name:?}")),
+    }
+    Ok(())
+}
+
+fn refusal(refusal: Refusal) -> Response {
+    let (error, message, slot) = match refusal {
+        Refusal::InstructionEmpty => (
+            "instruction_empty",
+            "say what the video should show".to_owned(),
+            None,
+        ),
+        Refusal::SecondsNotOffered(seconds) => (
+            "seconds_not_offered",
+            format!("{seconds} seconds is not on offer"),
+            None,
+        ),
+        Refusal::TooManyRefs(most) => (
+            "too_many_refs",
+            format!("at most {most} reference pictures"),
+            None,
+        ),
+        Refusal::Picture { slot, message } => ("picture_unusable", message, Some(slot)),
+        Refusal::Storage(message) => {
+            return problem(StatusCode::INTERNAL_SERVER_ERROR, "storage", message);
+        }
+    };
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({"error": error, "message": message, "slot": slot})),
+    )
+        .into_response()
+}
+
+async fn order(State(desk): State<Arc<Desk>>, mut multipart: Multipart) -> Response {
+    let invalid = |message: String| problem(StatusCode::BAD_REQUEST, "invalid", message);
+    let mut form = Form::default();
+    loop {
+        let part = match multipart.next_field().await {
+            Ok(Some(part)) => part,
+            Ok(None) => break,
+            Err(e) => return invalid(e.to_string()),
+        };
+        let name = part.name().unwrap_or("").to_owned();
+        if part.file_name().is_some() {
+            let bytes = match part.bytes().await {
+                Ok(bytes) => Source::Upload(bytes.to_vec()),
+                Err(e) => return invalid(e.to_string()),
+            };
+            match name.as_str() {
+                "first" => form.first = Some(bytes),
+                "last" => form.last = Some(bytes),
+                "ref" => form.refs.push(bytes),
+                _ => return invalid(format!("unknown file field {name:?}")),
+            }
+            continue;
+        }
+        let value = match part.text().await {
+            Ok(value) => value,
+            Err(e) => return invalid(e.to_string()),
+        };
+        if let Err(message) = field(&mut form, &name, &value) {
+            return invalid(message);
+        }
+    }
+    let order = Order {
+        instruction: form.instruction,
+        raw: form.raw,
+        seconds: form.seconds.unwrap_or(desk.config.video.default_seconds),
+        shape: form.shape,
+        seed: form.seed,
+        first: form.first,
+        last: form.last,
+        refs: form.refs,
+    };
+    match desk.order(order).await {
+        Ok(job) => (StatusCode::CREATED, Json(job)).into_response(),
+        Err(refused) => refusal(refused),
+    }
+}
+
+async fn cancel(State(desk): State<Arc<Desk>>, Path(id): Path<String>) -> Response {
+    match desk.cancel(&id) {
+        Some(job) => Json(job).into_response(),
+        None => not_found(),
+    }
+}
+
+async fn delete(State(desk): State<Arc<Desk>>, Path(id): Path<String>) -> Response {
+    match desk.delete(&id) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(Missing::NoSuchJob) => not_found(),
+        Err(Missing::Unfinished) => problem(
+            StatusCode::CONFLICT,
+            "unfinished",
+            "the job is still under way; cancel it first",
+        ),
+    }
+}
+
+async fn serve(path: std::path::PathBuf, request: Request) -> Response {
+    match ServeFile::new(path).oneshot(request).await {
+        Ok(response) => response.into_response(),
+        Err(e) => problem(StatusCode::INTERNAL_SERVER_ERROR, "storage", e.to_string()),
+    }
+}
+
+async fn video(
+    State(desk): State<Arc<Desk>>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    match desk.video(&id) {
+        Some(path) => serve(path, request).await,
+        None => not_found(),
+    }
+}
+
+async fn picture(
+    State(desk): State<Arc<Desk>>,
+    Path((id, file)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    match desk.picture(&id, &file) {
+        Some(path) => serve(path, request).await,
+        None => not_found(),
+    }
+}
+
+/// The pictures of the depot's list, newest first, with what the picker shows.
+#[must_use]
+pub fn pictures_of(items: &Value) -> Vec<Value> {
+    let mut pictures: Vec<&Value> = items["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| item["kind"] == "image" && item["trashed_ms"].is_null())
+        .collect();
+    pictures.sort_by_key(|item| std::cmp::Reverse(item["modified_ms"].as_u64().unwrap_or(0)));
+    pictures
+        .into_iter()
+        .take(DEPOT_LIST)
+        .map(|item| {
+            json!({
+                "source": item["source"],
+                "path": item["path"],
+                "title": item["title"],
+                "labels": item["labels"],
+                "width": item["width"],
+                "height": item["height"],
+            })
+        })
+        .collect()
+}
+
+async fn depot(desk: &Desk, segments: &[&str]) -> Result<reqwest::Response, Response> {
+    let unavailable =
+        |message: String| problem(StatusCode::BAD_GATEWAY, "depot_unavailable", message);
+    let base = desk
+        .config
+        .depot
+        .as_ref()
+        .ok_or_else(|| problem(StatusCode::NOT_FOUND, "no_depot", "no depot is set"))?;
+    let mut url = reqwest::Url::parse(base).map_err(|e| unavailable(e.to_string()))?;
+    url.path_segments_mut()
+        .map_err(|()| unavailable("the depot URL cannot hold a path".into()))?
+        .extend(segments);
+    let response = reqwest::Client::new()
+        .get(url)
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await
+        .map_err(|e| unavailable(e.to_string()))?;
+    if response.status().is_success() {
+        Ok(response)
+    } else {
+        Err(unavailable(format!("HTTP {}", response.status())))
+    }
+}
+
+async fn depot_pictures(State(desk): State<Arc<Desk>>) -> Response {
+    let response = match depot(&desk, &["api", "items"]).await {
+        Ok(response) => response,
+        Err(problem) => return problem,
+    };
+    match response.json::<Value>().await {
+        Ok(items) => Json(json!({"pictures": pictures_of(&items)})).into_response(),
+        Err(e) => problem(StatusCode::BAD_GATEWAY, "depot_unavailable", e.to_string()),
+    }
+}
+
+async fn depot_thumb(
+    State(desk): State<Arc<Desk>>,
+    Path((source, path)): Path<(String, String)>,
+) -> Response {
+    let mut segments = vec!["thumbs", source.as_str()];
+    segments.extend(path.split('/'));
+    if segments.iter().any(|part| matches!(*part, "" | "." | "..")) {
+        return not_found();
+    }
+    let response = match depot(&desk, &segments).await {
+        Ok(response) => response,
+        Err(problem) => return problem,
+    };
+    let content_type = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("image/jpeg")
+        .to_owned();
+    match response.bytes().await {
+        Ok(bytes) => (
+            [
+                (header::CONTENT_TYPE, content_type),
+                (header::CACHE_CONTROL, "private, max-age=3600".to_owned()),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(e) => problem(StatusCode::BAD_GATEWAY, "depot_unavailable", e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_text_fields_of_an_order_are_placed() {
+        let mut form = Form::default();
+        for (name, value) in [
+            ("instruction", "猫が振り向く"),
+            ("raw", "true"),
+            ("seconds", "8"),
+            ("shape", "tall"),
+            ("seed", " 42 "),
+            ("first", "job:20261124-153012-2abc/first.png"),
+            ("ref", "depot:comfyui/a.png"),
+            ("ref", "job:20261124-153012-2abc/ref1.png"),
+        ] {
+            field(&mut form, name, value).expect(name);
+        }
+        assert_eq!(form.instruction, "猫が振り向く");
+        assert!(form.raw, "raw");
+        assert_eq!(form.seconds, Some(8));
+        assert_eq!(form.shape, Shape::Tall);
+        assert_eq!(form.seed, Some(42));
+        assert!(form.first.is_some() && form.last.is_none(), "slots");
+        assert_eq!(form.refs.len(), 2, "in the order given");
+    }
+
+    #[test]
+    fn an_empty_seed_means_a_fresh_one_and_mistakes_are_named() {
+        let mut form = Form::default();
+        field(&mut form, "seed", "").expect("empty seed");
+        assert_eq!(form.seed, None);
+        field(&mut form, "raw", "false").expect("raw");
+        assert!(!form.raw, "not raw");
+        for (name, value) in [
+            ("seconds", "five"),
+            ("shape", "round"),
+            ("seed", "-1"),
+            ("first", "/etc/passwd"),
+            ("ref", "depot:x/../y.png"),
+            ("colour", "red"),
+        ] {
+            let error = field(&mut form, name, value).expect_err(name);
+            assert!(error.contains(name), "{error}");
+        }
+    }
+
+    #[test]
+    fn the_picker_lists_the_depots_pictures_newest_first() {
+        let items = json!({"items": [
+            {"kind": "video", "source": "comfyui", "path": "a.mp4", "modified_ms": 9, "trashed_ms": null},
+            {"kind": "image", "source": "comfyui", "path": "old.png", "modified_ms": 1, "trashed_ms": null, "title": null, "labels": [], "width": 4, "height": 2},
+            {"kind": "image", "source": "threejs", "path": "new.png", "modified_ms": 5, "trashed_ms": null, "title": "場面", "labels": ["moca"], "width": 8, "height": 6},
+            {"kind": "image", "source": "threejs", "path": "gone.png", "modified_ms": 7, "trashed_ms": 8},
+        ]});
+        let pictures = pictures_of(&items);
+        assert_eq!(pictures.len(), 2, "{pictures:?}");
+        assert_eq!(
+            pictures[0],
+            json!({"source": "threejs", "path": "new.png", "title": "場面", "labels": ["moca"], "width": 8, "height": 6})
+        );
+        assert_eq!(pictures[1]["path"], "old.png");
+        assert!(pictures_of(&json!({})).is_empty(), "an empty answer");
+    }
+}

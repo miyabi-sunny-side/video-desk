@@ -1,0 +1,255 @@
+---
+version: alpha
+name: Sumi / video-desk
+description: video-desk の画面の意匠。Sumi と Kinari を使う。
+colors:
+  primary: "#3f4bb0"
+  accent: "#3f4bb0"
+  accent-subtle: "rgba(63, 75, 176, 0.10)"
+  surface: "#faf6ef"
+  surface-raised: "#fffdf8"
+  on-surface: "#3a2f28"
+  muted: "#6f6257"
+  border: "#e3d9c9"
+  scrim: "rgba(58, 47, 40, 0.4)"
+  link: "#14506e"
+  danger: "#9c2b1d"
+  danger-subtle: "#f9e9e4"
+  wash-base: "#f6efe0"
+  wash-raised: "#faf4ea"
+  hover-1: "rgba(63, 75, 176, 0.10)"
+  hover-2: "rgba(63, 75, 176, 0.16)"
+typography:
+  title:
+    fontFamily: system-ui
+    fontSize: 17px
+    fontWeight: 600
+    lineHeight: 1.3
+  body:
+    fontFamily: system-ui
+    fontSize: 16px
+    fontWeight: 400
+    lineHeight: 1.6
+  body-sm:
+    fontFamily: system-ui
+    fontSize: 14px
+    fontWeight: 400
+    lineHeight: 1.5
+  label:
+    fontFamily: system-ui
+    fontSize: 15px
+    fontWeight: 500
+    lineHeight: 1.2
+  caption:
+    fontFamily: system-ui
+    fontSize: 12px
+    fontWeight: 400
+    lineHeight: 1.4
+rounded:
+  sm: 6px
+  md: 8px
+  lg: 12px
+  full: 9999px
+spacing:
+  sp-1: 4px
+  sp-2: 8px
+  sp-3: 12px
+  sp-4: 16px
+  sp-5: 24px
+components:
+  app-header:
+    backgroundColor: "{colors.wash-base}"
+    textColor: "{colors.on-surface}"
+    height: 48px
+  sub-header:
+    backgroundColor: "{colors.wash-raised}"
+    textColor: "{colors.on-surface}"
+    height: 40px
+  hairline:
+    backgroundColor: "{colors.border}"
+    height: 1px
+  card:
+    backgroundColor: "{colors.surface-raised}"
+    textColor: "{colors.on-surface}"
+    rounded: "{rounded.md}"
+    padding: 10px
+  button:
+    backgroundColor: "{colors.surface-raised}"
+    textColor: "{colors.on-surface}"
+    typography: "{typography.label}"
+    rounded: "{rounded.sm}"
+    padding: 8px
+  button-hover:
+    backgroundColor: "{colors.hover-1}"
+  button-pressed:
+    backgroundColor: "{colors.hover-2}"
+  button-primary:
+    backgroundColor: "{colors.primary}"
+    textColor: "{colors.surface-raised}"
+    typography: "{typography.label}"
+    rounded: "{rounded.sm}"
+    padding: 8px
+  button-quiet:
+    backgroundColor: "{colors.surface}"
+    textColor: "{colors.muted}"
+    rounded: "{rounded.sm}"
+  icon-button:
+    backgroundColor: "{colors.surface-raised}"
+    textColor: "{colors.on-surface}"
+    rounded: "{rounded.sm}"
+    size: 36px
+  input:
+    backgroundColor: "{colors.surface}"
+    textColor: "{colors.on-surface}"
+    typography: "{typography.body}"
+    rounded: "{rounded.sm}"
+    padding: 8px
+  modal:
+    backgroundColor: "{colors.surface-raised}"
+    textColor: "{colors.on-surface}"
+    rounded: "{rounded.lg}"
+    padding: 16px
+  modal-scrim:
+    backgroundColor: "{colors.scrim}"
+  radio-selected:
+    backgroundColor: "{colors.accent-subtle}"
+    rounded: "{rounded.sm}"
+  link:
+    backgroundColor: "{colors.surface}"
+    textColor: "{colors.link}"
+  error-banner:
+    backgroundColor: "{colors.danger-subtle}"
+    textColor: "{colors.danger}"
+    typography: "{typography.body-sm}"
+    rounded: "{rounded.sm}"
+    padding: 8px
+  spinner:
+    textColor: "{colors.accent}"
+    size: 18px
+  badge:
+    backgroundColor: "{colors.surface-raised}"
+    textColor: "{colors.muted}"
+    typography: "{typography.caption}"
+    rounded: "{rounded.full}"
+    padding: 4px
+---
+
+# video-desk
+
+## Overview
+
+言葉と絵から動画を頼み、出来た動画をその場で見る、1 画面の道具。主役は「頼む欄」と「出来た動画」で、
+頼む欄は上、動画は新しい順にその下へ並べる。使い方の説明文は常設せず、絵の役割は枠の名前で伝える。
+Sumi family の共通デザイン原本（rust-svelte-template、2026-11-24 参照）から、使う規則だけを取り込んだ。
+
+## Colors
+
+暗色は Sumi、明色は Kinari。Sumi から設計し、両方で確かめる。色は `client/src/global.sass` の CSS 変数を使う。
+frontmatter は Kinari の値を持つ。
+
+| 役割 | Kinari | Sumi |
+|---|---|---|
+| surface | #faf6ef | #191919 |
+| surface-raised | #fffdf8 | #232323 |
+| on-surface | #3a2f28 | #e6e6e6 |
+| muted | #6f6257 | #9a9a9a |
+| border | #e3d9c9 | #333333 |
+| accent / primary | #3f4bb0 | #9aa5ff |
+| accent-subtle | rgba(63,75,176,.10) | rgba(154,165,255,.15) |
+| link | #14506e | #7fdbff |
+| danger | #9c2b1d | #ff6b6b |
+| danger-subtle | #f9e9e4 | #3a1a1a |
+| scrim | rgba(58,47,40,.4) | rgba(0,0,0,.6) |
+| wash-base | #f6efe0 | #232323 |
+| wash-raised | #faf4ea | #191919 |
+| hover-1 | rgba(63,75,176,.10) | #333333 |
+| hover-2 | rgba(63,75,176,.16) | #3d3d3d |
+
+`primary` は lint 用に `accent` と同値を持つ。
+アクセントの面は、画面に 1 つの主ボタン（頼む操作）だけに使う。ほかは、選ばれている選択肢の縁と accent-subtle の地、
+フォーカス、処理中のスピナーに限る。
+danger は「失敗した理由」「受け付けなかった理由」「消す操作」に使い、色だけに頼らず短い状態名とアイコンを添える。
+絵と動画の上に重ねる札と操作は scrim の地に白い字で描き、絵の色に左右されないようにする。
+通常文字は両テーマで WCAG AA の 4.5:1 以上を保つ。
+
+### テーマの状態
+
+`:root` を Sumi の値と `color-scheme: dark` にする。`data-theme="light"` で Kinari、`data-theme="dark"` で Sumi を明示する。
+自動では属性と保存キー（`video-desk:theme`）を消し、OS の `prefers-color-scheme` に従う。
+設定は localStorage に保存し、初回描画の前に適用する。
+
+## Typography
+
+書体は system-ui で、Web フォントを足さない。サイズ・太さ・行高は frontmatter の 5 役割を使う。
+頼む欄の文は 16px、仕事の文は 15px、補足と時刻は 12px の muted、時間と数値は等幅の数字（tabular-nums）にする。
+書き直された prompt は等幅にせず、本文と同じ書体の 12px で、改行を保って折り返す。
+
+## Layout
+
+- app header は全幅・高さ 48px・sticky で、wash-base と 1px の下境界を使う。左にアプリ名、右に 36px のメニューボタンだけを置く。
+- 本文は中央の 1 列で最大 720px。左右の余白 12px、上下は狭幅 16px・広幅 24px（境は 768px）。
+- 上から、言葉の欄、絵の枠の並び、選択肢と主ボタン、閉じた詳しい設定、受け付けなかった理由、仕事の並びの順に置く。
+- 絵の枠は同じ大きさで横に並べ、入りきらなければ折り返す。枠の種類ごとに形を変えない。
+- 縦はページの通常スクロールだけを使う。幅 320px 以上でページを横にはみ出させない。長い文は欄と仕事の中で折り返す。
+- 余白は 4/8/12/16/24px。通常ボタンの横 14px、主ボタンの上下 10px・左右 24px は部品固有の値とする。
+- 通常時に、空の通知の場所や、仕事が無い時の説明を置かない。
+
+## Elevation & Depth
+
+階層は面の濃淡と 1px の境界で示す。影はメニューとモーダルの `0 8px 32px rgba(0,0,0,.25)` だけに使う。
+フォーカスは共通の `:focus-visible` に 2px の accent の輪郭と 2px の間隔を付ける。
+
+## Shapes
+
+角丸は小部品 6px、欄・絵の枠・仕事 8px、モーダルとメニュー 12px。9999px は選択肢の粒とスピナーだけに使う。
+
+## Components
+
+### 絵の枠
+
+- 空の枠は 1px の破線、足す印のアイコンと枠の名前。絵が入ると実線になり、絵を枠いっぱいに切らずに見せ、左下に名前の札、右上に外す操作を重ねる。
+- 枠を選ぶと絵を選ぶ窓が開く。file を枠へ落とす・貼る操作も同じ結果にする。落とせる間は accent の縁と accent-subtle の地で示す。
+- 枠の役割の説明は常設しない。hover の説明（title）に留める。
+
+### 選択肢
+
+長さや向きのように数個から 1 つを選ぶ物は、粒の並び（中身はラジオ）にする。選ばれた粒は accent の縁と accent-subtle の地。
+組の名前は左に muted の 14px で 1 度だけ書く。
+
+### 仕事
+
+- 1 つの仕事は surface-raised、1px の枠、8px の角丸の面。動画があれば面の上端いっぱいに置き、その下に状態・頼んだ文・時刻と使った絵・操作を並べる。
+- 進行中の状態はスピナーと短い文、失敗は danger の文とアイコン。出来た仕事には状態の文を出さない（動画が状態を示す）。
+- 定型の操作（もう一度・直す・消す）は 36px のアイコンボタンで右に寄せる。進行中の仕事を止める操作だけは短い動詞のボタンにする。
+- 書き直された prompt・失敗の詳しい理由・seed は、既定で閉じた開閉に入れる。
+- 消す操作はモーダルで確かめる。最初のフォーカスは消す側に置かず、取り消しは Esc と外側でもできる。
+
+### 絵を選ぶ窓
+
+モーダルの中に、file を選ぶ操作と絞り込みの欄を 1 行に置き、その下に絵を同じ大きさの格子で並べる。
+格子だけはモーダルの中で縦にスクロールしてよい。絵には名前を重ねず、hover の説明と accessible name に持たせる。
+
+### アイコン
+
+`client/src/lib/Icon.svelte` を辞書の正とする。絵文字や文字記号をアイコンの代わりに使わない。
+SVG は 24×24、currentColor の 2px 線、丸い端と角、サイズは 1.2em。
+
+### メニューとテーマ設定
+
+メニューは右上のボタンに接するドロップダウン。上端を header の下端、右端をボタンの右端にそろえる。
+最小幅 180px、1px の枠と 12px の角丸、背景は surface-raised。Esc と外側のクリックで閉じ、フォーカスをメニューボタンへ戻す。
+テーマ設定は中央のモーダルで、自動・ライト・ダークのラジオを選ぶと即時に反映する。
+
+### 入力と操作部品
+
+- 通常ボタンは surface-raised、1px 枠、6px 角丸、上下 8px・左右 14px。ホバーは hover-1、無効は不透明度 50%。
+- 主ボタンは accent の面に surface の字。画面に 1 つだけ置く。
+- 入力欄は surface-raised、1px 枠、8px 角丸。placeholder は muted。
+- モーダルは中央、12px 角丸、16px 余白と scrim。閉じるボタン・Esc・scrim で閉じる。
+- 動きは 150ms 以下の変化とスピナーに限る。`prefers-reduced-motion: reduce` では止める。
+
+## Verification
+
+`designmd lint` は形式を検査する。画面への適用は Chromium で確かめる（`npm --prefix client run test:e2e`）:
+明暗、幅 1280・400・320px で、長い文・絵・出来た仕事・失敗した仕事を並べてページの横のはみ出しが 0px であること、
+キーボードだけで頼めること。

@@ -1,0 +1,101 @@
+mod logging;
+mod port;
+
+use std::{error::Error, future::IntoFuture, net::SocketAddr, time::Duration};
+use tokio::net::TcpListener;
+use tracing::info;
+use video_desk::{cli, config, desk::Desk};
+
+/// How long requests in flight get to finish after a stop signal.
+const STOP_GRACE: Duration = Duration::from_secs(2);
+
+fn read(path: &std::path::Path) -> Result<config::Config, String> {
+    let yaml = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    config::parse(&yaml, std::env::var("HOME").ok().as_deref())
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn Error>> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let (config, state) = match cli::parse(&args) {
+        Ok(cli::Cli::Serve { config, state }) => (config, state),
+        Ok(cli::Cli::Check(path)) => match read(&path) {
+            Ok(_) => {
+                println!("{}: ok", path.display());
+                return Ok(());
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        },
+        Ok(cli::Cli::Version) => {
+            println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Ok(cli::Cli::Help) => {
+            println!("{}", cli::USAGE);
+            return Ok(());
+        }
+        Err(e) => {
+            eprintln!("{e}\n\n{}", cli::USAGE);
+            std::process::exit(2);
+        }
+    };
+    logging::init();
+    let port = port::from_env()?;
+    let state = state.unwrap_or_else(|| {
+        cli::default_state(
+            std::env::var("XDG_STATE_HOME").ok().as_deref(),
+            std::env::var("HOME").ok().as_deref(),
+        )
+    });
+    let desk = Desk::open(read(&config)?, &state)?;
+    info!(jobs = desk.jobs().len(), state = %state.display(), "the desk is open");
+    tokio::spawn(desk.clone().run());
+
+    let bind_addr = SocketAddr::from(([0, 0, 0, 0], port));
+    let listener = TcpListener::bind(bind_addr).await?;
+    info!(%bind_addr, "server listening");
+
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = axum::serve(listener, video_desk::app(desk))
+        .with_graceful_shutdown(async {
+            let _ = stopped.await;
+        })
+        .into_future();
+    tokio::pin!(server);
+    tokio::select! {
+        result = &mut server => result?,
+        () = shutdown_signal() => {
+            let _ = stop.send(());
+            // A page that is playing a video keeps its connection open.
+            if tokio::time::timeout(STOP_GRACE, &mut server).await.is_err() {
+                info!("closing the connections that stayed open");
+            }
+        }
+    }
+
+    info!("server stopped");
+    Ok(())
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        tokio::signal::ctrl_c()
+            .await
+            .expect("failed to install Ctrl-C handler");
+    };
+    let terminate = async {
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("failed to install SIGTERM handler")
+            .recv()
+            .await;
+    };
+    tokio::select! {
+        () = ctrl_c => {},
+        () = terminate => {},
+    }
+    info!("shutdown signal received");
+}

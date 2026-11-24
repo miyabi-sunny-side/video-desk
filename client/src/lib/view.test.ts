@@ -1,0 +1,275 @@
+import { describe, expect, it } from "vitest";
+
+import type { Job } from "./api";
+import {
+  clock,
+  draftFrom,
+  emptyDraft,
+  failureText,
+  orderForm,
+  pickThumb,
+  refusalText,
+  status,
+  unfinished,
+  usual,
+  when,
+  type Draft,
+} from "./view";
+
+function job(patch: Partial<Job> = {}): Job {
+  return {
+    id: "20261124-153012-2abc",
+    created_unix: 1000,
+    instruction: "猫が振り向く",
+    raw: false,
+    seconds: 5,
+    shape: "wide",
+    seed: 42,
+    pictures: { first: null, last: null, refs: [] },
+    phase: "done",
+    phase_since_unix: 1000,
+    waiting_for: [],
+    failure: null,
+    prompt: "A cat turns.",
+    gist: "猫が振り向きます。",
+    video: "video/desk/20261124-153012-2abc_00001_.mp4",
+    took: { writing: 8, waiting: 6, generating: 160 },
+    ...patch,
+  };
+}
+
+const INFO = {
+  seconds: [3, 5, 8],
+  default_seconds: 5,
+  max_refs: 4,
+  depot: true,
+};
+
+describe("clock", () => {
+  it("shows seconds as minutes and seconds", () => {
+    expect(clock(0)).toBe("0:00");
+    expect(clock(9.6)).toBe("0:09");
+    expect(clock(83)).toBe("1:23");
+    expect(clock(600)).toBe("10:00");
+    expect(clock(-3)).toBe("0:00");
+  });
+});
+
+describe("usual", () => {
+  it("is the median time of the finished videos of the same length", () => {
+    const jobs = [
+      job({ took: { writing: 1, waiting: 1, generating: 150 } }),
+      job({ took: { writing: 1, waiting: 1, generating: 170 } }),
+      job({ took: { writing: 1, waiting: 1, generating: 400 } }),
+      job({ seconds: 8, took: { writing: 1, waiting: 1, generating: 300 } }),
+      job({ phase: "failed", took: { writing: 1, waiting: 1, generating: 5 } }),
+    ];
+    expect(usual(jobs, 5)).toBe(170);
+    expect(usual(jobs, 8)).toBe(300);
+    expect(usual(jobs.slice(0, 2), 5)).toBe(160);
+  });
+
+  it("is unknown before a video of that length was made", () => {
+    expect(usual([], 5)).toBeNull();
+    expect(usual([job()], 3)).toBeNull();
+    expect(usual([job({ phase: "generating" })], 5)).toBeNull();
+  });
+});
+
+describe("status", () => {
+  it("says what a job is waiting for", () => {
+    expect(status(job({ phase: "queued" }), 1010, null)).toEqual({
+      text: "順番待ち",
+      tone: "muted",
+    });
+    expect(status(job({ phase: "writing" }), 1010, null)).toEqual({
+      text: "prompt を書いています",
+      tone: "busy",
+    });
+    expect(status(job({ phase: "waiting" }), 1010, null).text).toBe(
+      "GPU を切り替えています",
+    );
+    expect(
+      status(
+        job({ phase: "waiting", waiting_for: ["three-live", "画像"] }),
+        1010,
+        null,
+      ).text,
+    ).toBe("three-live・画像 の仕事が終わるのを待っています");
+  });
+
+  it("counts the time a video has been in the making, next to the usual time", () => {
+    const generating = job({ phase: "generating", phase_since_unix: 1000 });
+    expect(status(generating, 1083, null)).toEqual({
+      text: "生成中 1:23",
+      tone: "busy",
+    });
+    expect(status(generating, 1083, 160).text).toBe(
+      "生成中 1:23（いつもは約 2:40）",
+    );
+    expect(status(generating, 990, null).text).toBe("生成中 0:00");
+  });
+
+  it("names the end a job came to", () => {
+    expect(status(job(), 2000, null)).toEqual({ text: "", tone: "done" });
+    expect(status(job({ phase: "cancelled" }), 2000, null)).toEqual({
+      text: "止めました",
+      tone: "muted",
+    });
+    expect(
+      status(
+        job({ phase: "failed", failure: { at: "comfyui", message: "CUDA" } }),
+        2000,
+        null,
+      ),
+    ).toEqual({ text: "ComfyUI で動画を作れませんでした", tone: "danger" });
+  });
+
+  it("has words for every place a job can fail", () => {
+    expect(failureText("llm")).toBe("prompt を書けませんでした");
+    expect(failureText("gpu")).toBe("GPU を切り替えられませんでした");
+    expect(failureText("interrupted")).toBe(
+      "サーバーが止まったため中断しました",
+    );
+  });
+});
+
+describe("unfinished", () => {
+  it("is true while any job is under way", () => {
+    expect(unfinished([job(), job({ phase: "failed" })])).toBe(false);
+    expect(unfinished([job(), job({ phase: "queued" })])).toBe(true);
+    expect(unfinished([])).toBe(false);
+  });
+});
+
+describe("refusalText", () => {
+  it("tells the user what to change", () => {
+    expect(refusalText("instruction_empty", null, "x")).toBe(
+      "どんな動画にするかを書いてください",
+    );
+    expect(refusalText("picture_unusable", "first", "x")).toBe(
+      "最初の絵を読めません（PNG・JPEG・WebP の絵を選んでください）",
+    );
+    expect(refusalText("picture_unusable", "ref2", "x")).toBe(
+      "設定画 2 を読めません（PNG・JPEG・WebP の絵を選んでください）",
+    );
+    expect(refusalText("too_many_refs", null, "x")).toBe("設定画が多すぎます");
+    expect(refusalText("storage", null, "disk full")).toBe("disk full");
+  });
+});
+
+describe("when", () => {
+  const now = new Date(2026, 10, 24, 15, 30);
+  const unix = (date: Date) => date.getTime() / 1000;
+
+  it("shows the time for today and adds the date for other days", () => {
+    expect(when(unix(new Date(2026, 10, 24, 9, 5)), now)).toBe("9:05");
+    expect(when(unix(new Date(2026, 10, 23, 23, 59)), now)).toBe("11/23 23:59");
+  });
+});
+
+describe("drafts", () => {
+  it("start from the defaults the server offers", () => {
+    expect(emptyDraft(INFO)).toEqual({
+      instruction: "",
+      raw: false,
+      seconds: 5,
+      shape: "wide",
+      seed: "",
+      first: null,
+      last: null,
+      refs: [],
+    });
+  });
+
+  it("take over the words, the pictures and the settings of a job, with a fresh seed", () => {
+    const made = job({
+      seconds: 8,
+      shape: "tall",
+      pictures: {
+        first: { file: "first.png", width: 1, height: 1 },
+        last: null,
+        refs: [{ file: "ref1.jpg", width: 1, height: 1 }],
+      },
+    });
+    expect(draftFrom(made, "instruction")).toEqual({
+      instruction: "猫が振り向く",
+      raw: false,
+      seconds: 8,
+      shape: "tall",
+      seed: "",
+      first: { kind: "job", id: made.id, file: "first.png" },
+      last: null,
+      refs: [{ kind: "job", id: made.id, file: "ref1.jpg" }],
+    });
+  });
+
+  it("can take over the written prompt instead, to be used as it is", () => {
+    const draft = draftFrom(job(), "prompt");
+    expect(draft.instruction).toBe("A cat turns.");
+    expect(draft.raw).toBe(true);
+    const unwritten = draftFrom(job({ prompt: null }), "prompt");
+    expect(unwritten.instruction).toBe("猫が振り向く");
+    expect(unwritten.raw).toBe(false);
+  });
+
+  it("keep a raw job raw", () => {
+    expect(draftFrom(job({ raw: true }), "instruction").raw).toBe(true);
+  });
+});
+
+describe("pickThumb", () => {
+  it("points at the small copy of each kind of picture", () => {
+    expect(pickThumb({ kind: "job", id: "j1", file: "first.png" })).toBe(
+      "/api/jobs/j1/pictures/first.thumb.jpg",
+    );
+    expect(
+      pickThumb({
+        kind: "depot",
+        source: "comfyui",
+        path: "sub dir/絵 #1.png",
+      }),
+    ).toBe("/api/depot/thumb/comfyui/sub%20dir/%E7%B5%B5%20%231.png");
+    const file = new File(["x"], "a.png");
+    expect(pickThumb({ kind: "file", file, url: "blob:1" })).toBe("blob:1");
+  });
+});
+
+describe("orderForm", () => {
+  it("carries the words, the settings and each picture in its slot", () => {
+    const file = new File(["x"], "a.png", { type: "image/png" });
+    const draft: Draft = {
+      instruction: "猫が振り向く",
+      raw: true,
+      seconds: 8,
+      shape: "square",
+      seed: " 7 ",
+      first: { kind: "file", file, url: "blob:1" },
+      last: { kind: "job", id: "j1", file: "last.png" },
+      refs: [
+        { kind: "depot", source: "comfyui", path: "a/b.png" },
+        { kind: "job", id: "j1", file: "ref1.png" },
+      ],
+    };
+    const form = orderForm(draft);
+    expect(form.get("instruction")).toBe("猫が振り向く");
+    expect(form.get("raw")).toBe("true");
+    expect(form.get("seconds")).toBe("8");
+    expect(form.get("shape")).toBe("square");
+    expect(form.get("seed")).toBe("7");
+    expect((form.get("first") as File).name).toBe("a.png");
+    expect(form.get("last")).toBe("job:j1/last.png");
+    expect(form.getAll("ref")).toEqual([
+      "depot:comfyui/a/b.png",
+      "job:j1/ref1.png",
+    ]);
+  });
+
+  it("leaves out what was not given", () => {
+    const form = orderForm(emptyDraft(INFO));
+    expect(form.get("raw")).toBe("false");
+    expect(form.has("seed")).toBe(false);
+    expect(form.has("first")).toBe(false);
+    expect(form.getAll("ref")).toEqual([]);
+  });
+});

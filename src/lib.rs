@@ -1,0 +1,14 @@
+#![allow(clippy::missing_errors_doc, clippy::missing_panics_doc)]
+
+pub mod cli;
+pub mod comfy;
+pub mod config;
+pub mod desk;
+pub mod gpu;
+pub mod http;
+pub mod job;
+pub mod picture;
+pub mod rewrite;
+pub mod shot;
+
+pub use http::app;

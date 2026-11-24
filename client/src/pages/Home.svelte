@@ -1,0 +1,544 @@
+<script lang="ts">
+  import {
+    Refused,
+    cancelJob,
+    deleteJob,
+    fetchInfo,
+    fetchJobs,
+    postOrder,
+    type Info,
+    type Job,
+    type Shape,
+  } from "../lib/api";
+  import JobCard from "../lib/JobCard.svelte";
+  import Modal from "../lib/Modal.svelte";
+  import Picker from "../lib/Picker.svelte";
+  import Slot from "../lib/Slot.svelte";
+  import {
+    draftFrom,
+    emptyDraft,
+    orderForm,
+    refusalText,
+    unfinished,
+    usual,
+    type Draft,
+    type Pick,
+  } from "../lib/view";
+
+  /** How often the list is read while a video is in the making. */
+  const POLL_MS = 1500;
+  /** Every how many polls it is read while nothing is under way. */
+  const IDLE_EVERY = 4;
+
+  const SHAPES: { value: Shape; label: string }[] = [
+    { value: "wide", label: "横" },
+    { value: "tall", label: "縦" },
+    { value: "square", label: "正方形" },
+  ];
+
+  /** A place a picture can go: one of the two ends, or reference picture `ref` (from 0). */
+  type Target = "first" | "last" | { ref: number };
+
+  let info = $state<Info | null>(null);
+  let jobs = $state<Job[] | null>(null);
+  let failed = $state(false);
+  let draft = $state<Draft | null>(null);
+  let sending = $state(false);
+  let problem = $state<string | null>(null);
+  let now = $state(Date.now() / 1000);
+  /** The slot a picture is being chosen for. */
+  let choosing = $state<Target | null>(null);
+  let pickerOpen = $state(false);
+  let deleting = $state<Job | null>(null);
+  let fileInput = $state<HTMLInputElement | undefined>();
+  let words = $state<HTMLTextAreaElement | undefined>();
+
+  async function load() {
+    try {
+      info ??= await fetchInfo();
+      draft ??= emptyDraft(info);
+      jobs = await fetchJobs();
+      failed = false;
+    } catch {
+      failed = true;
+    }
+  }
+
+  $effect(() => {
+    void load();
+    let polls = 0;
+    const timer = window.setInterval(() => {
+      now = Date.now() / 1000;
+      polls += 1;
+      if (document.hidden) {
+        return;
+      }
+      if (!jobs || unfinished(jobs) || polls % IDLE_EVERY === 0) {
+        void load();
+      }
+    }, POLL_MS);
+    return () => window.clearInterval(timer);
+  });
+
+  function release(pick: Pick | null | undefined) {
+    if (pick?.kind === "file") {
+      URL.revokeObjectURL(pick.url);
+    }
+  }
+
+  function put(target: Target, pick: Pick | null) {
+    if (!draft) {
+      return;
+    }
+    if (target === "first" || target === "last") {
+      release(draft[target]);
+      draft[target] = pick;
+    } else if (pick === null) {
+      release(draft.refs[target.ref]);
+      draft.refs.splice(target.ref, 1);
+    } else if (target.ref < draft.refs.length) {
+      release(draft.refs[target.ref]);
+      draft.refs[target.ref] = pick;
+    } else {
+      draft.refs.push(pick);
+    }
+  }
+
+  function fromFile(file: File): Pick {
+    return { kind: "file", file, url: URL.createObjectURL(file) };
+  }
+
+  function choose(target: Target) {
+    choosing = target;
+    if (info?.depot) {
+      pickerOpen = true;
+    } else {
+      fileInput?.click();
+    }
+  }
+
+  function chosen(pick: Pick) {
+    if (choosing !== null) {
+      put(choosing, pick);
+    }
+    pickerOpen = false;
+    choosing = null;
+  }
+
+  function onfilechange() {
+    const file = fileInput?.files?.[0];
+    if (file) {
+      chosen(fromFile(file));
+    }
+    if (fileInput) {
+      fileInput.value = "";
+    }
+  }
+
+  async function order(ordered: Draft) {
+    sending = true;
+    problem = null;
+    try {
+      const job = await postOrder(orderForm(ordered));
+      jobs = [job, ...(jobs ?? [])];
+    } catch (error) {
+      problem =
+        error instanceof Refused
+          ? refusalText(error.error, error.slot, error.message)
+          : "送れませんでした。もう一度試してください";
+    } finally {
+      sending = false;
+    }
+  }
+
+  function onsubmit(event: SubmitEvent) {
+    event.preventDefault();
+    if (draft && !sending) {
+      void order(draft);
+    }
+  }
+
+  function onkeydown(event: KeyboardEvent) {
+    if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      if (draft && !sending) {
+        void order(draft);
+      }
+    }
+  }
+
+  function edit(job: Job, from: "instruction" | "prompt") {
+    if (draft) {
+      [draft.first, draft.last, ...draft.refs].forEach(release);
+    }
+    draft = draftFrom(job, from);
+    problem = null;
+    window.scrollTo({ top: 0 });
+    words?.focus();
+  }
+
+  async function cancel(job: Job) {
+    await cancelJob(job.id).catch(() => undefined);
+    await load();
+  }
+
+  async function remove(job: Job) {
+    deleting = null;
+    await deleteJob(job.id).catch(() => undefined);
+    await load();
+  }
+
+  function pickerTitle(target: Target | null): string {
+    if (target === "first") {
+      return "最初の絵を選ぶ";
+    }
+    if (target === "last") {
+      return "最後の絵を選ぶ";
+    }
+    return "設定画を選ぶ";
+  }
+</script>
+
+<section
+  class="content"
+  data-state={jobs && draft ? "success" : failed ? "error" : "loading"}
+>
+  {#if (!jobs || !draft || !info) && failed}
+    <div class="state-wrap">
+      <p class="state error">読み込みに失敗しました</p>
+      <button class="btn" type="button" onclick={() => void load()}>
+        再試行
+      </button>
+    </div>
+  {:else if !jobs || !draft || !info}
+    <p class="state">
+      <span class="spinner" aria-hidden="true"></span>読み込み中…
+    </p>
+  {:else}
+    <form class="order" {onsubmit}>
+      <textarea
+        bind:this={words}
+        bind:value={draft.instruction}
+        rows="4"
+        aria-label="どんな動画にするか"
+        placeholder={draft.raw
+          ? "動画の prompt（このまま使われます）"
+          : "どんな動画にしますか（日本語で書けます）"}
+        {onkeydown}></textarea>
+
+      <div class="slots">
+        <Slot
+          label="最初の絵"
+          hint="動画の最初のコマになります"
+          pick={draft.first}
+          onchoose={() => choose("first")}
+          onfile={(file) => put("first", fromFile(file))}
+          onclear={() => put("first", null)}
+        />
+        <Slot
+          label="最後の絵"
+          hint="動画の最後のコマになります"
+          pick={draft.last}
+          onchoose={() => choose("last")}
+          onfile={(file) => put("last", fromFile(file))}
+          onclear={() => put("last", null)}
+        />
+        {#each draft.refs as pick, n (n)}
+          <Slot
+            label={draft.refs.length > 1 ? `設定画 ${n + 1}` : "設定画"}
+            hint="人物や場所の見た目を伝えます。動画のコマにはなりません"
+            {pick}
+            onchoose={() => choose({ ref: n })}
+            onfile={(file) => put({ ref: n }, fromFile(file))}
+            onclear={() => put({ ref: n }, null)}
+          />
+        {/each}
+        {#if draft.refs.length < info.max_refs}
+          <Slot
+            label="設定画"
+            hint="人物や場所の見た目を伝えます。動画のコマにはなりません"
+            pick={null}
+            onchoose={() => choose({ ref: draft?.refs.length ?? 0 })}
+            onfile={(file) =>
+              put({ ref: draft?.refs.length ?? 0 }, fromFile(file))}
+            onclear={() => undefined}
+          />
+        {/if}
+      </div>
+
+      <div class="options">
+        <fieldset>
+          <legend>長さ</legend>
+          {#each info.seconds as seconds (seconds)}
+            <label>
+              <input
+                type="radio"
+                name="seconds"
+                value={seconds}
+                bind:group={draft.seconds}
+              />
+              <span>{seconds} 秒</span>
+            </label>
+          {/each}
+        </fieldset>
+        <fieldset>
+          <legend>向き</legend>
+          {#each SHAPES as shape (shape.value)}
+            <label>
+              <input
+                type="radio"
+                name="shape"
+                value={shape.value}
+                bind:group={draft.shape}
+              />
+              <span>{shape.label}</span>
+            </label>
+          {/each}
+        </fieldset>
+        <button class="btn primary" type="submit" disabled={sending}>
+          作る
+        </button>
+      </div>
+
+      <details class="more">
+        <summary>詳しい設定</summary>
+        <label class="check">
+          <input type="checkbox" bind:checked={draft.raw} />
+          書いた文をそのまま prompt にする（Gemma に書き直させない）
+        </label>
+        <label class="seed">
+          seed
+          <input
+            type="text"
+            inputmode="numeric"
+            pattern="[0-9]*"
+            placeholder="毎回変える"
+            bind:value={draft.seed}
+          />
+        </label>
+      </details>
+
+      {#if problem}
+        <p class="problem" role="alert">{problem}</p>
+      {/if}
+    </form>
+
+    <input
+      class="file"
+      type="file"
+      accept="image/png,image/jpeg,image/webp"
+      aria-label="絵のファイル"
+      tabindex="-1"
+      bind:this={fileInput}
+      onchange={onfilechange}
+    />
+
+    {#if failed}
+      <p class="stale" role="status">最新の状態を読み込めていません</p>
+    {/if}
+
+    {#if jobs.length > 0}
+      <ul class="jobs" aria-label="作った動画">
+        {#each jobs as job (job.id)}
+          <JobCard
+            {job}
+            {now}
+            usual={usual(jobs, job.seconds)}
+            onagain={() => void order(draftFrom(job, "instruction"))}
+            onedit={(from) => edit(job, from)}
+            oncancel={() => void cancel(job)}
+            ondelete={() => (deleting = job)}
+          />
+        {/each}
+      </ul>
+    {/if}
+  {/if}
+</section>
+
+{#if pickerOpen}
+  <Picker
+    title={pickerTitle(choosing)}
+    onfiles={() => {
+      pickerOpen = false;
+      fileInput?.click();
+    }}
+    onpick={chosen}
+    onclose={() => {
+      pickerOpen = false;
+      choosing = null;
+    }}
+  />
+{/if}
+
+{#if deleting}
+  {@const job = deleting}
+  <Modal title="動画を消す" onclose={() => (deleting = null)}>
+    <p class="confirm">
+      {job.video ? "この動画と、渡した絵を消します。" : "この記録を消します。"}
+    </p>
+    <div class="actions">
+      <button
+        class="btn"
+        type="button"
+        data-autofocus
+        onclick={() => (deleting = null)}
+      >
+        やめる
+      </button>
+      <button class="btn danger" type="button" onclick={() => void remove(job)}>
+        消す
+      </button>
+    </div>
+  </Modal>
+{/if}
+
+<style lang="sass">
+  .order
+    display: flex
+    flex-direction: column
+    gap: var(--sp-3)
+
+  textarea
+    width: 100%
+    padding: var(--sp-3)
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-md)
+    background: var(--c-surface-raised)
+    color: var(--c-on-surface)
+    font: inherit
+    font-size: var(--fs-lg)
+    line-height: 1.6
+    resize: vertical
+
+    &::placeholder
+      color: var(--c-muted)
+
+  .slots
+    display: grid
+    grid-template-columns: repeat(auto-fill, minmax(132px, 1fr))
+    gap: var(--sp-2)
+
+  .options
+    display: flex
+    flex-wrap: wrap
+    align-items: center
+    gap: var(--sp-2) var(--sp-4)
+
+  fieldset
+    display: flex
+    align-items: center
+    gap: var(--sp-1)
+    min-width: 0
+    margin: 0
+    padding: 0
+    border: none
+
+  legend
+    float: left
+    margin-right: var(--sp-2)
+    padding: 0
+    color: var(--c-muted)
+    font-size: var(--fs-sm)
+
+  fieldset label
+    cursor: pointer
+
+    input
+      position: absolute
+      opacity: 0
+      pointer-events: none
+
+    span
+      display: block
+      padding: var(--sp-1) var(--sp-3)
+      border: 1px solid var(--c-border)
+      border-radius: var(--radius-full)
+      font-size: var(--fs-sm)
+      line-height: 1.6
+      white-space: nowrap
+
+    &:hover span
+      background: var(--c-hover-1)
+
+    input:checked + span
+      border-color: var(--c-accent)
+      background: var(--c-accent-subtle)
+
+    input:focus-visible + span
+      outline: 2px solid var(--c-accent)
+      outline-offset: 2px
+
+  .primary
+    margin-left: auto
+    padding: 10px var(--sp-5)
+    border-color: var(--c-accent)
+    background: var(--c-accent)
+    color: var(--c-surface)
+    font-size: var(--fs-lg)
+    font-weight: 600
+
+    &:hover:not(:disabled)
+      background: var(--c-accent)
+      filter: brightness(1.1)
+
+  .more
+    color: var(--c-muted)
+    font-size: var(--fs-sm)
+
+    summary
+      width: fit-content
+      cursor: pointer
+
+    label
+      display: flex
+      align-items: center
+      gap: var(--sp-2)
+      margin-top: var(--sp-2)
+      color: var(--c-on-surface)
+
+    .seed input
+      width: 12em
+      padding: var(--sp-1) var(--sp-2)
+      border: 1px solid var(--c-border)
+      border-radius: var(--radius-sm)
+      background: var(--c-surface-raised)
+      color: var(--c-on-surface)
+      font-size: var(--fs-sm)
+
+  .problem
+    margin: 0
+    padding: var(--sp-2)
+    border-radius: var(--radius-sm)
+    background: var(--c-danger-subtle)
+    color: var(--c-danger)
+    font-size: var(--fs-sm)
+
+  .file
+    position: absolute
+    width: 1px
+    height: 1px
+    opacity: 0
+    pointer-events: none
+
+  .stale
+    margin: var(--sp-3) 0 0
+    color: var(--c-muted)
+    font-size: var(--fs-sm)
+
+  .jobs
+    display: flex
+    flex-direction: column
+    gap: var(--sp-3)
+    margin: var(--sp-5) 0 0
+    padding: 0
+    list-style: none
+
+  .confirm
+    margin: 0 0 var(--sp-4)
+    font-size: var(--fs-sm)
+
+  .actions
+    display: flex
+    justify-content: flex-end
+    gap: var(--sp-2)
+</style>
