@@ -7,7 +7,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Route } from "@playwright/test";
 
 import { ROOT } from "../playwright.config";
 
@@ -1116,8 +1116,9 @@ test("the mark at the end of a video says whether the joined video pauses there,
   const at = (await pauseMark(page, 0).boundingBox())!;
   expect(at.x).toBe(rail.x);
   expect(at.y).toBeGreaterThanOrEqual(rail.y + rail.height);
-  expect(at.width, "as wide as the grip").toBe(rail.width);
-  expect(at.height).toBeGreaterThanOrEqual(36);
+  expect([rail.width, at.width, at.height], "36px, like the grip").toEqual([
+    36, 36, 36,
+  ]);
 
   await pauseMark(page, 0).click();
   await expect(pauseMark(page, 0)).toHaveAttribute("aria-pressed", "false");
@@ -1180,6 +1181,79 @@ test("a pause that was not kept is said, and the mark is as the server has it", 
   await expect(pauseMark(page, 0)).toHaveAttribute("aria-pressed", "false");
   await expect(page.getByRole("alert")).toHaveCount(0);
   await expect.poll(() => pausing(page)).toEqual([]);
+});
+
+test("a change that fails after its tab was left is still said", async ({
+  page,
+  request,
+}) => {
+  await request.post("/api/labels", { data: { name: "解説" } });
+  await page.goto("/");
+  await order(page, "一本目");
+  await order(page, "二本目");
+  // the server does not answer until the other tab is open, and then fails
+  let free = () => {};
+  const held = new Promise<void>((resolve) => (free = resolve));
+  const fail = async (route: Route, method: string) => {
+    if (route.request().method() !== method) {
+      return route.continue();
+    }
+    await held;
+    return route.abort();
+  };
+  await page.route("**/api/jobs/*", (route) => fail(route, "PATCH"));
+  await page.route("**/api/labels/default/order", (route) =>
+    fail(route, "PUT"),
+  );
+  await pauseMark(page, 0).click();
+  await grip(page, 1).focus();
+  await page.keyboard.press("ArrowUp");
+  await tab(page, "解説").click();
+  await expect(page.getByRole("tabpanel", { name: "解説" })).toHaveAttribute(
+    "data-state",
+    "success",
+  );
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  free();
+  const alert = page.getByRole("alert");
+  await expect(alert).toContainText("順番を保存できませんでした");
+  await expect(alert).toContainText("止める設定を保存できませんでした");
+  // back under the first tab the list is as the server has it
+  await tab(page, "未分類").click();
+  await expect.poll(() => listed(page)).toEqual(["一本目", "二本目"]);
+  await expect(pauseMark(page, 0)).toHaveAttribute("aria-pressed", "true");
+});
+
+test("an order and a pause that were both not kept are both said", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await order(page, "一本目");
+  await order(page, "二本目");
+  await page.route("**/api/jobs/*", (route) =>
+    route.request().method() === "PATCH" ? route.abort() : route.continue(),
+  );
+  await page.route("**/api/labels/default/order", (route) =>
+    route.request().method() === "PUT" ? route.abort() : route.continue(),
+  );
+  await pauseMark(page, 0).click();
+  await grip(page, 1).focus();
+  await page.keyboard.press("ArrowUp");
+  const alert = page.getByRole("alert");
+  await expect(alert).toContainText("順番を保存できませんでした");
+  await expect(alert).toContainText("止める設定を保存できませんでした");
+  await expect.poll(() => listed(page)).toEqual(["一本目", "二本目"]);
+  await expect(pauseMark(page, 0)).toHaveAttribute("aria-pressed", "true");
+  expect(await overflow(page)).toBeLessThanOrEqual(0);
+  await shot(page, "not-kept-both", true);
+
+  // one of the two is done again and kept: only what is still not kept stays said
+  await page.unroute("**/api/jobs/*");
+  await pauseMark(page, 0).click();
+  await expect(pauseMark(page, 0)).toHaveAttribute("aria-pressed", "false");
+  await expect(alert).toHaveText(
+    "順番を保存できませんでした。もう一度入れ替えてください",
+  );
 });
 
 test("pauses switched in quick succession reach the server one after the other", async ({

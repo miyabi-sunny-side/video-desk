@@ -475,8 +475,11 @@ marking the default label R18 or deleting it (`default_label`).
   be stopped.
 - An export joins the videos in the order the label had when it began, with the pauses they
   had then. Changing the order or a pause while it is under way does not reach it.
-- A pause is one second long; its length cannot be chosen. The video stands still on the
-  last picture the video holds, whatever that shows.
+- A pause is one second long; its length cannot be chosen. The video stands still on its
+  last picture as the joined video shows it, whatever that shows. A video whose frame rate
+  differs from the first one's is brought to that rate, which can leave its very last
+  picture out, with a pause or without. Sound that goes on after a video's last picture is
+  played to its end first; the second of silence follows it.
 - The order is written into the record of every job that changes its place, one file after
   the other. If video-desk is stopped in the middle of that, the order it finds when it
   starts again is partly the new one.
@@ -486,7 +489,8 @@ marking the default label R18 or deleting it (`default_label`).
   label at about the same time, the one that is kept last wins, with the order that page
   showed.
 - Videos of different forms, and videos the joined one pauses after, are encoded anew to be
-  joined, which takes about as long as they play and loses a little of their quality; the
+  joined, which loses a little of their quality and takes longer than copying them: 20
+  videos of 5 seconds at 864x480, with a pause after each, took 5 seconds on 12 cores. The
   frame is the first video's. They are all opened at once: at 864x480 that took about 13 MB
   of memory for each video. Every video is paused after until that is switched off, so this
   is what an export does unless every pause of the label is switched off.

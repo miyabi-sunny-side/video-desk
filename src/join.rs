@@ -275,7 +275,7 @@ pub fn copy_args(list: &Path, out: &Path) -> Vec<OsString> {
 /// The picture is scaled to fit and the rest of the frame is filled with black; the sound is
 /// brought to one form, and a clip without sound gets silence of its own length. Where the
 /// joined video pauses after a clip, the clip's last picture is repeated for [`PAUSE`]
-/// seconds, and its sound is followed by as much silence.
+/// seconds, and its sound is followed by silence to the end of the pause.
 #[must_use]
 pub fn graph(clips: &[Clip], frame: &Frame) -> String {
     let Frame {
@@ -300,18 +300,20 @@ pub fn graph(clips: &[Clip], frame: &Frame) -> String {
         let Some((sample_rate, layout)) = sound else {
             continue;
         };
-        chains.push(if facts.sound.is_some() {
-            let silence = if *pause {
-                format!(",apad=pad_dur={PAUSE}")
-            } else {
-                String::new()
-            };
-            format!(
-                "[{n}:a:0]aresample={sample_rate},aformat=sample_fmts=fltp:channel_layouts={layout}{silence}[a{n}]"
-            )
-        } else {
-            let seconds = facts.seconds + if *pause { PAUSE } else { 0.0 };
-            format!("anullsrc=r={sample_rate}:cl={layout},atrim=duration={seconds:.6}[a{n}]")
+        // the sound of a clip that pauses lasts to the end of the pause, like its picture:
+        // whatever sound there is, then silence
+        let whole = facts.seconds + PAUSE;
+        chains.push(match (facts.sound.is_some(), *pause) {
+            (true, true) => format!(
+                "[{n}:a:0]aresample={sample_rate},aformat=sample_fmts=fltp:channel_layouts={layout},apad=whole_dur={whole:.6}[a{n}]"
+            ),
+            (true, false) => format!(
+                "[{n}:a:0]aresample={sample_rate},aformat=sample_fmts=fltp:channel_layouts={layout}[a{n}]"
+            ),
+            (false, pause) => {
+                let seconds = if pause { whole } else { facts.seconds };
+                format!("anullsrc=r={sample_rate}:cl={layout},atrim=duration={seconds:.6}[a{n}]")
+            }
         });
         joined.push(format!("[a{n}]"));
     }

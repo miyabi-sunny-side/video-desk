@@ -370,7 +370,11 @@
     display: flex
     flex-direction: column
     grid-row: 1 / span 3
-    border-right: 1px solid var(--c-border)
+
+    // the line between the rail and the rest belongs to its buttons: each is 36px wide
+    > button
+      border: none
+      border-right: 1px solid var(--c-border)
 
   .grip
     display: flex
@@ -379,7 +383,6 @@
     align-items: center
     gap: var(--sp-1)
     padding: var(--sp-2) 0
-    border: none
     background: transparent
     color: var(--c-muted)
     cursor: grab
@@ -411,7 +414,6 @@
     justify-content: center
     height: 36px
     padding: 0
-    border: none
     background: transparent
     color: var(--c-on-surface)
     cursor: pointer

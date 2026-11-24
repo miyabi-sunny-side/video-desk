@@ -65,8 +65,10 @@
   /** The ids of the jobs an export of the open tab's label joins, in the order it joins them. */
   let videos = $state<string[]>([]);
   let list = $state<JobList | undefined>();
-  /** A change to the list, its order or a pause, was not kept. */
-  let listProblem = $state<string | null>(null);
+  /** The new order of the list was not kept. */
+  let orderProblem = $state<string | null>(null);
+  /** A pause was not kept. */
+  let pauseProblem = $state<string | null>(null);
   let failed = $state(false);
   /** The last export of the open tab's label: its videos, joined and written to the depot. */
   let exported = $state<Export | null>(null);
@@ -165,7 +167,8 @@
       videos = [];
       exported = null;
       exportProblem = null;
-      listProblem = null;
+      orderProblem = null;
+      pauseProblem = null;
       failed = false;
       void load();
     });
@@ -393,6 +396,10 @@
   const orders = keeper<{ ids: string[]; moved: string }>(
     (label, order) => putOrder(label, order.ids),
     async (label, order, kept) => {
+      if (!kept) {
+        // said under whichever tab is open by now: the order goes back without a word otherwise
+        orderProblem = "順番を保存できませんでした。もう一度入れ替えてください";
+      }
       if (label !== shelf.current) {
         return;
       }
@@ -400,7 +407,6 @@
       outdate();
       await load();
       if (!kept) {
-        listProblem = "順番を保存できませんでした。もう一度入れ替えてください";
         await tick();
         list?.grasp(order.moved);
       }
@@ -409,14 +415,13 @@
 
   /** The pauses that are still to be kept, by job: until the server has one, the list shows it as it was asked for. */
   const pauses = keeper<boolean>(pauseJob, async (id, _pause, kept) => {
-    if (!jobs?.some((job) => job.id === id)) {
-      return;
-    }
-    // what the server has: the pause as it was asked for, or as it was
-    outdate();
-    await load();
     if (!kept) {
-      listProblem = "止める設定を保存できませんでした。もう一度押してください";
+      pauseProblem = "止める設定を保存できませんでした。もう一度押してください";
+    }
+    if (jobs?.some((job) => job.id === id)) {
+      // what the server has: the pause as it was asked for, or as it was
+      outdate();
+      await load();
     }
   });
 
@@ -426,7 +431,7 @@
     outdate();
     jobs = ids.flatMap((id) => known.get(id) ?? []);
     videos = ids.filter((id) => videos.includes(id));
-    listProblem = null;
+    orderProblem = null;
     orders.put(shelf.current, { ids, moved });
   }
 
@@ -436,7 +441,7 @@
     jobs = (jobs ?? []).map((other) =>
       other.id === job.id ? { ...other, pause: on } : other,
     );
-    listProblem = null;
+    pauseProblem = null;
     pauses.put(job.id, on);
   }
 
@@ -743,8 +748,14 @@
           </div>
         {/if}
 
-        {#if listProblem}
-          <p class="problem list-problem" role="alert">{listProblem}</p>
+        {#if orderProblem || pauseProblem}
+          <div class="problem list-problem" role="alert">
+            {#each [orderProblem, pauseProblem] as said (said)}
+              {#if said}
+                <p>{said}</p>
+              {/if}
+            {/each}
+          </div>
         {/if}
 
         {#if jobs.length > 0}
@@ -1013,9 +1024,15 @@
 
   // Told where the list is being read, however far down that is.
   .list-problem
+    display: flex
+    flex-direction: column
+    gap: var(--sp-1)
     position: sticky
     top: calc(var(--header-h) + var(--sp-2))
     z-index: 1
+
+    p
+      margin: 0
 
   .file
     position: absolute
