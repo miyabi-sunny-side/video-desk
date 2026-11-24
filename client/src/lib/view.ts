@@ -119,9 +119,10 @@ function pickValue(pick: Pick): File | string {
   }
 }
 
-/** The body of `POST /api/jobs`. */
-export function orderForm(draft: Draft): FormData {
+/** The body of `POST /api/jobs`, for a job under `label`. */
+export function orderForm(draft: Draft, label: string): FormData {
   const form = new FormData();
+  form.set("label", label);
   form.set("instruction", draft.instruction);
   form.set("raw", String(draft.raw));
   form.set("seconds", String(draft.seconds));
@@ -247,6 +248,8 @@ export function refusalText(
       return "その長さは選べません";
     case "too_many_refs":
       return "設定画が多すぎます";
+    case "no_such_label":
+      return "このラベルはもうありません。ほかのタブを開いてください";
     case "picture_unusable":
       return `${slotName(slot)}を読めません（PNG・JPEG・WebP の絵を選んでください）`;
     default:

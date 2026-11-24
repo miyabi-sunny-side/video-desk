@@ -1,5 +1,5 @@
 //! One request for a video and where it stands.
-use crate::shot::Shape;
+use crate::{label, shot::Shape};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,11 +151,20 @@ pub struct Job {
     /// The LLM's account of the video, in the user's language.
     #[serde(default)]
     pub gist: Option<String>,
-    /// The video, relative to ComfyUI's output directory.
+    /// The video: relative to ComfyUI's output directory, or [`KEPT`] when it lies with the job.
     #[serde(default)]
     pub video: Option<String>,
     #[serde(default)]
     pub took: Took,
+    /// The label the job is under.
+    #[serde(default = "label::default_id")]
+    pub label: String,
+    /// The id ComfyUI queued the job under.
+    #[serde(default)]
+    pub prompt_id: Option<String>,
+    /// The job's files are in the R18 place. Not written down: it is where the job was found.
+    #[serde(skip)]
+    pub zoned: bool,
 }
 
 impl Job {
@@ -220,6 +229,38 @@ pub fn owns(video: &str) -> bool {
     inside && !video.contains('\\') && video.starts_with("video/desk/")
 }
 
+/// The name of a video that lies with its job, in the job's directory.
+pub const KEPT: &str = "video.mp4";
+
+/// Where a job's video lies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// In ComfyUI's output directory, where ComfyUI saved it.
+    Output,
+    /// In the job's directory.
+    Kept,
+}
+
+/// Where the video a job names lies. `None` for a name this desk never gives.
+#[must_use]
+pub fn place(video: &str) -> Option<Place> {
+    if video == KEPT {
+        Some(Place::Kept)
+    } else {
+        owns(video).then_some(Place::Output)
+    }
+}
+
+/// Whether `file`, a name in the directory ComfyUI saves this desk's videos to, was saved for job `id`.
+#[must_use]
+pub fn saved_for(id: &str, file: &str) -> bool {
+    // ids hold no underscore, so the id of one job is never the start of another's file
+    is_id(id)
+        && file
+            .strip_prefix(id)
+            .is_some_and(|rest| rest.starts_with('_'))
+}
+
 #[cfg(test)]
 pub(crate) fn sample(id: &str, phase: Phase) -> Job {
     Job {
@@ -239,6 +280,9 @@ pub(crate) fn sample(id: &str, phase: Phase) -> Job {
         gist: None,
         video: None,
         took: Took::default(),
+        label: label::DEFAULT.into(),
+        prompt_id: None,
+        zoned: false,
     }
 }
 
@@ -357,5 +401,44 @@ mod tests {
         assert_eq!(job.shape, Shape::Tall);
         assert_eq!(job.took, Took::default());
         assert_eq!(job.video, None);
+        assert_eq!(job.label, label::DEFAULT, "a job from before the labels");
+        assert_eq!(job.prompt_id, None);
+    }
+
+    #[test]
+    fn a_video_lies_in_comfyuis_output_or_with_its_job() {
+        assert_eq!(place("video/desk/j1_00001_.mp4"), Some(Place::Output));
+        assert_eq!(place(KEPT), Some(Place::Kept));
+        for other in ["", "video/other/a.mp4", "../video.mp4", "jobs/video.mp4"] {
+            assert_eq!(place(other), None, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn the_files_comfyui_saved_for_a_job_are_told_by_their_name() {
+        assert!(saved_for(
+            "20261124-153012-2abc",
+            "20261124-153012-2abc_00001_.mp4"
+        ));
+        assert!(saved_for("j1", "j1_00002_.mp4"), "a second file");
+        for (id, file) in [
+            ("j1", "j10_00001_.mp4"),
+            ("j1", "j1.mp4"),
+            ("j1", "xj1_00001_.mp4"),
+            ("", "_00001_.mp4"),
+        ] {
+            assert!(!saved_for(id, file), "{id:?} {file:?}");
+        }
+    }
+
+    #[test]
+    fn where_the_files_are_is_not_written_into_the_job() {
+        let mut job = sample("a", Phase::Done);
+        job.zoned = true;
+        let kept = serde_json::to_value(&job).expect("a job is JSON");
+        assert!(kept.get("zoned").is_none(), "{kept}");
+        assert_eq!(kept["label"], label::DEFAULT);
+        let read: Job = serde_json::from_value(kept).expect("readable");
+        assert!(!read.zoned, "found again by its place");
     }
 }

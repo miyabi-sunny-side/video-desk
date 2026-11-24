@@ -5,8 +5,8 @@ pub const USAGE: &str = "usage: video-desk <DESK.yaml> [--state DIR]
        video-desk --check <DESK.yaml>
 
   <DESK.yaml>     where ComfyUI, the LLM and the models are (see the README)
-  --state DIR     where the jobs and their pictures are kept (default: $XDG_STATE_HOME/video-desk,
-                  or ~/.local/state/video-desk)
+  --state DIR     where the jobs, their pictures and the labels are kept (default:
+                  $XDG_STATE_HOME/video-desk, or ~/.local/state/video-desk)
   --check         read the file, report mistakes and exit
 
 Environment:

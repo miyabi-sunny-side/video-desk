@@ -41,6 +41,7 @@ function job(patch: Partial<Job> = {}): Job {
     gist: "猫が振り向きます。",
     video: "video/desk/20261124-153012-2abc_00001_.mp4",
     took: { writing: 8, waiting: 6, generating: 160 },
+    label: "default",
     ...patch,
   };
 }
@@ -162,6 +163,9 @@ describe("refusalText", () => {
       "設定画 2 を読めません（PNG・JPEG・WebP の絵を選んでください）",
     );
     expect(refusalText("too_many_refs", null, "x")).toBe("設定画が多すぎます");
+    expect(refusalText("no_such_label", null, "x")).toBe(
+      "このラベルはもうありません。ほかのタブを開いてください",
+    );
     expect(refusalText("storage", null, "disk full")).toBe("disk full");
   });
 });
@@ -259,7 +263,8 @@ describe("orderForm", () => {
         { kind: "job", id: "j1", file: "ref1.png" },
       ],
     };
-    const form = orderForm(draft);
+    const form = orderForm(draft, "20261125-101500-2abc");
+    expect(form.get("label")).toBe("20261125-101500-2abc");
     expect(form.get("instruction")).toBe("猫が振り向く");
     expect(form.get("raw")).toBe("true");
     expect(form.get("seconds")).toBe("8");
@@ -274,7 +279,7 @@ describe("orderForm", () => {
   });
 
   it("leaves out what was not given", () => {
-    const form = orderForm(emptyDraft(INFO));
+    const form = orderForm(emptyDraft(INFO), "default");
     expect(form.get("raw")).toBe("false");
     expect(form.has("seed")).toBe(false);
     expect(form.has("first")).toBe(false);

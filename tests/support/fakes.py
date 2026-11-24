@@ -2,7 +2,8 @@
 
 usage: fakes.py DIR COMFY_PORT SWITCH_PORT LLM_PORT DEPOT_PORT
 
-ComfyUI (COMFY_PORT). Videos are "saved" as copies of sample.mp4 under DIR/output.
+ComfyUI (COMFY_PORT). Videos are "saved" as copies of sample.mp4 under DIR/output, uploaded
+pictures are kept under DIR/input.
   hold          while present, queued prompts stay unfinished
   comfy_reject  while present, POST /prompt answers 400 with a node error
   comfy_error   while present, a prompt ends with an execution error
@@ -34,6 +35,7 @@ d, ports = sys.argv[1], [int(p) for p in sys.argv[2:6]]
 SAMPLE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sample.mp4")
 lock = threading.Lock()
 prompts = {}  # id -> filename_prefix
+queued = [0]  # how many prompts were queued so far
 
 
 REF_NAMES = {f"ref_images.ref_image_{n}" for n in range(9)}
@@ -110,15 +112,36 @@ class Comfy(Base):
         if self.path == "/upload/image":
             raw = self.body()
             name = re.search(rb'filename="([^"]+)"', raw).group(1).decode()
+            boundary = b"--" + self.headers["Content-Type"].split("boundary=")[1].encode()
+            fields = {}
+            for part in raw.split(boundary)[1:-1]:
+                head, _, content = part.partition(b"\r\n\r\n")
+                fields[re.search(rb'name="([^"]+)"', head).group(1).decode()] = content[:-2]
+            # like the real one: a name that is taken is written over only when asked to
+            overwrite = fields.get("overwrite") in (b"true", b"1")
+            stem, ext = os.path.splitext(name)
+            n = 0
+            while not overwrite and os.path.exists(path(os.path.join("input", name))):
+                n += 1
+                name = f"{stem} ({n}){ext}"
+            os.makedirs(path("input"), exist_ok=True)
+            with open(path(os.path.join("input", name)), "wb") as f:
+                f.write(fields["image"])
             note(self.service, "POST", self.path, {"filename": name, "bytes": len(raw)})
             return self.answer({"name": name, "subfolder": "", "type": "input"})
         data = self.json()
+        if self.path == "/history":
+            with lock:
+                for pid in data.get("delete", []):
+                    prompts.pop(pid, None)
+            return self.answer({})
         if self.path == "/prompt":
             if flag("comfy_reject"):
                 return self.answer({"error": {"type": "prompt_outputs_failed_validation", "message": "Prompt outputs failed validation"},
                                     "node_errors": {"136": {"class_type": "UNETLoader", "errors": [{"message": "Value not in list", "details": "unet_name"}]}}}, 400)
             with lock:
-                pid = f"p{len(prompts) + 1}"
+                queued[0] += 1
+                pid = f"p{queued[0]}"
                 prompts[pid] = data["prompt"]["92"]["inputs"]["filename_prefix"]
                 # like the real node, which takes ref_image_0 to ref_image_8 and fails on any other name
                 for node in data["prompt"].values():

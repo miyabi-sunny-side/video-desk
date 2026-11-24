@@ -14,6 +14,10 @@ It was made for [MiniMax H3](https://huggingface.co/MiniMaxAI/MiniMax-H3) and mo
 from it, whose ComfyUI workflows are a screen of nodes: writing a long English prompt by hand
 and rewiring nodes for each combination of pictures is the work this page takes over.
 
+The videos are sorted under labels, the tabs in the title row. A label can be marked R18:
+its videos are then shown and listed only under that label
+(["Labels and the R18 zone"](#labels-and-the-r18-zone)).
+
 It has no authentication: run it on a home network you trust and do not publish the port.
 
 ## Requirements
@@ -82,6 +86,11 @@ Open <http://127.0.0.1:5018/>. The labels of the page are in Japanese.
   screen becomes the first or the last picture of the next video, which takes the same shape.
 - Under 詳しい設定 you can have your words used as the prompt as they are, and fix the seed.
   With the LLM down, this is the way to still make a video: write the English prompt yourself.
+- The tabs in the title row are the labels. A tab lists its videos, and a new video goes under
+  the tab that is open. The + after the tabs adds a label: a name, and 普通 (ordinary) or R18.
+  The tag icon on a video puts it under another label (the icon is there once there is a
+  second label). A right click on a tab, a long press, or Shift+F10 opens its menu: rename
+  it, make it R18 or ordinary, delete it.
 
 A job first shows "prompt を書いています" (the LLM writes, about ten seconds), then
 "生成中" with the time so far. With an 8-step H3 model on a 16 GB card, a 5-second video of
@@ -97,7 +106,7 @@ usage: video-desk <DESK.yaml> [--state DIR]
 | --- | --- | --- |
 | `PORT` | HTTP port | `5018` |
 | `LOG_LEVEL` | `off`, `error`, `warn`, `info`, `debug` or `trace` | `info` |
-| `--state DIR` | Where the jobs and the pictures given to them are kept | `$XDG_STATE_HOME/video-desk`, or `~/.local/state/video-desk` |
+| `--state DIR` | Where the jobs, the pictures given to them and the labels are kept | `$XDG_STATE_HOME/video-desk`, or `~/.local/state/video-desk` |
 
 ## The settings file
 
@@ -161,7 +170,8 @@ Unknown keys are refused. The file is read once, at start.
    pictures the first and last pictures go to `MiniMaxH3ImageToVideo`; with them
    `MiniMaxH3ReferenceToVideo` takes the references and the two ends are pinned to frame 0 and
    frame -1 with `MiniMaxH3AddGuide`. The video is saved as `video/desk/<job>_00001_.mp4` in
-   ComfyUI's output directory.
+   ComfyUI's output directory. Under an R18 label it is taken out of there as soon as it is
+   made ([below](#labels-and-the-r18-zone)).
 5. **Giving back.** Jobs run one at a time, oldest first. When the queue is empty, the GPU is
    given back — unless the tenant owned it before the first job asked, which means someone is
    using ComfyUI by hand.
@@ -169,13 +179,60 @@ Unknown keys are refused. The file is read once, at start.
 Stopping a job takes its prompt out of ComfyUI's queue and interrupts it when it is running.
 Deleting a job removes its pictures and its video.
 
+## Labels and the R18 zone
+
+Every job is under one label. One label is always there: its id is `default`, the page calls
+it 未分類 until you rename it, and a job that names no label goes under it, as do the jobs
+made before there were labels. It cannot be deleted and cannot be R18.
+
+A label marked R18 is a zone, for videos that must not turn up among the others:
+
+- **Its jobs are answered only to a request that names the label.** `GET /api/jobs?label=<id>`
+  lists them; `GET /api/jobs` without a label leaves them out. On the page they show under
+  their tab and under no other.
+- `GET /api/labels` does list the R18 labels, with their names and `"r18": true`, so that a
+  program can tell which labels to leave alone without looking inside.
+- Their files lie apart, under `r18/` in the state directory: `r18/jobs/<job>/` holds the
+  job's record, its pictures and its video (`video.mp4`). The jobs of the other labels are
+  in `jobs/<job>/`, and their videos stay in ComfyUI's output directory.
+- What video-desk put into ComfyUI for them is taken back when the job ends. The video is
+  moved out of the output directory, where tools such as depot-server would list it. The
+  pictures uploaded for the job are written over with an empty picture, because ComfyUI has
+  no way to delete them, and the job's entry is taken out of ComfyUI's history.
+  ["Limits"](#limits) says what this does not reach.
+
+Putting a job under an R18 label, or marking its label R18, moves its files and its video
+into the zone at once. Taking it out again moves the files back; the video then stays with
+the job (`jobs/<job>/video.mp4`) and is not put back into ComfyUI's output directory.
+A label is deleted only when no job is under it, so the jobs of an R18 label never spill
+into the default label.
+
+**The zone is not access control.** There is no authentication, and a request that names an
+R18 label, or a job in it by its id, is answered. The zone keeps people and programs from
+coming across those videos by accident; it does not stop anyone who asks for them.
+
+### For AI agents
+
+- Do not name an R18 label in a request: not to list, read, order, move or delete.
+  Read `GET /api/labels` first and leave every label with `"r18": true` alone.
+  `GET /api/jobs` without a label is the list that is yours to read.
+- Do not read, write or list files under `r18/` in the state directory.
+- To check a running video-desk, look at values that tell nothing of the content:
+  `/api/health`, `--version`, the `jobs` counts of `GET /api/labels`.
+
 ## HTTP API
 
 | Request | Meaning |
 | --- | --- |
 | `GET /api/info` | The lengths on offer, the number of reference pictures allowed, the frames per second of the videos, whether a depot is set |
-| `GET /api/jobs` | Every job, newest first |
+| `GET /api/labels` | Every label, in the order of the tabs: `id`, `name`, `r18` and `jobs`, the number of jobs under it |
+| `POST /api/labels` | Adds a label. JSON `{"name", "r18"}`; `r18` is `false` when left out. `201` with the label |
+| `PATCH /api/labels/{id}` | Renames a label or marks it R18 or not. JSON with `name`, `r18` or both |
+| `DELETE /api/labels/{id}` | Deletes a label no job is under. `409` while jobs are under it |
+| `GET /api/jobs` | The jobs outside the R18 labels, newest first |
+| `GET /api/jobs?label={id}` | The jobs under one label, R18 or not, newest first. `404` for a label that does not exist |
 | `POST /api/jobs` | Orders a video (multipart form, below). `201` with the job |
+| `PATCH /api/jobs/{id}` | Puts a job under another label. JSON `{"label": "<id>"}` |
 | `POST /api/jobs/{id}/cancel` | Stops a job that waits or runs |
 | `DELETE /api/jobs/{id}` | Deletes a finished job. `409` while it is under way |
 | `GET /api/jobs/{id}/video` | The video, with range requests |
@@ -191,24 +248,55 @@ Fields of `POST /api/jobs`:
 | `raw` | `true` to use `instruction` as the prompt as it is |
 | `seconds`, `shape` | One of the lengths on offer; `wide`, `tall` or `square` |
 | `seed` | A number; left out for a fresh one |
+| `label` | The id of the label the job goes under; left out for `default` |
 | `first`, `last`, `ref` (repeatable) | A file, or `job:<id>/<file>` for a picture of an earlier job, or `depot:<source>/<path>` |
 
 ```sh
 curl -s localhost:5018/api/jobs -F instruction='猫が窓の外を見て、こちらへ振り向く' -F first=@cat.png
 ```
 
+Labels, and a job under one of them:
+
+```sh
+curl -s localhost:5018/api/labels
+curl -s localhost:5018/api/labels -H 'Content-Type: application/json' -d '{"name": "study"}'
+# answers {"id":"20261125-101500-2abc","jobs":0,"name":"study","r18":false}
+curl -s localhost:5018/api/jobs -F instruction='猫が振り向く' -F label=20261125-101500-2abc
+curl -s 'localhost:5018/api/jobs?label=20261125-101500-2abc'
+```
+
 A job has a `phase`: `queued`, `writing` (the prompt), `waiting` (for the GPU; `waiting_for`
 names who is busy), `generating`, and the ends `done`, `failed` and `cancelled`. A failed job
 says where it stopped in `failure.at` (`llm`, `gpu`, `comfyui` or `interrupted`) and why in
 `failure.message`. An order that is not taken answers `400` with `{"error", "message"}`, and
-`"slot"` when a picture is the reason.
+`"slot"` when a picture is the reason. A job names its label in `label` and its video in
+`video`: the path under ComfyUI's output directory, or `video.mp4` when the video lies with
+the job.
+
+A change to the labels that is not made answers with `{"error", "message"}` too: `400` for a
+name that is empty or longer than 24 characters (`name_empty`, `name_too_long`) and for a
+label that does not exist in the body of a request (`no_such_label`), `409` for a name
+another label has (`name_taken`), for a label jobs are still under (`not_empty`) and for
+marking the default label R18 or deleting it (`default_label`).
 
 ## Limits
 
 - One video is made at a time. Work queued in ComfyUI by other means runs before or after it;
   a job waits behind it and counts that time as generating.
 - A restart of video-desk marks the job under way as interrupted. ComfyUI still finishes it and
-  saves the file, and the GPU stays with the tenant until someone gives it back.
+  saves the file, and the GPU stays with the tenant until someone gives it back. A job of an
+  R18 label is stopped in ComfyUI when video-desk starts again, and what ComfyUI saved for it
+  is removed.
+- The video of a job under an R18 label is in ComfyUI's output directory while it is made
+  and for about a second after, until video-desk moves it. A tool that reads that directory
+  at that moment sees it, and may keep a copy or a thumbnail of its own.
+- A job that was made outside the R18 labels and put under one later takes its video along,
+  but the pictures it uploaded stay in ComfyUI's input directory: they are written over
+  only for jobs that are under an R18 label when they are made.
+- The id of a job reaches its video and its pictures whatever label it is under. The ids of
+  the jobs of an R18 label are told only by the list of that label.
+- video-desk takes back what it put into ComfyUI through ComfyUI's API. What ComfyUI keeps
+  on its own, such as its log and its caches, is out of its reach.
 - The settings name one model. To use another, change the file and restart.
 - The video model is loaded with `UNETLoader`. GGUF files, which need a different loader node,
   are not supported.

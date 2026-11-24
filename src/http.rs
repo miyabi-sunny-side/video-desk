@@ -1,15 +1,17 @@
 //! The JSON API and the compiled page.
 use crate::{
-    desk::{Desk, Missing, Order, Refusal, Source},
+    desk::{Desk, Missing, Order, Refusal, Source, Unchanged},
+    label::{self, Label},
     shot::Shape,
 };
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Multipart, Path, Request, State},
+    extract::{DefaultBodyLimit, Multipart, Path, Query, Request, State},
     http::{StatusCode, Uri, header},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, patch, post},
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 use tower::ServiceExt;
@@ -26,8 +28,10 @@ pub fn app(desk: Arc<Desk>) -> Router {
     let api = Router::new()
         .route("/health", get(api_health))
         .route("/info", get(info))
+        .route("/labels", get(labels).post(add_label))
+        .route("/labels/{id}", patch(change_label).delete(remove_label))
         .route("/jobs", get(jobs).post(order))
-        .route("/jobs/{id}", axum::routing::delete(delete))
+        .route("/jobs/{id}", patch(relabel).delete(delete))
         .route("/jobs/{id}/cancel", post(cancel))
         .route("/jobs/{id}/video", get(video))
         .route("/jobs/{id}/pictures/{file}", get(picture))
@@ -96,8 +100,135 @@ async fn info(State(desk): State<Arc<Desk>>) -> Json<Value> {
     }))
 }
 
-async fn jobs(State(desk): State<Arc<Desk>>) -> Json<Value> {
-    Json(json!({"jobs": desk.jobs()}))
+fn no_such_label() -> Response {
+    problem(StatusCode::NOT_FOUND, "no_such_label", "no such label")
+}
+
+/// A label as the API shows it, with the number of jobs under it.
+fn shown(label: &Label, jobs: usize) -> Value {
+    json!({"id": label.id, "name": label.name, "r18": label.r18, "jobs": jobs})
+}
+
+/// The answer to a change that was not made. `named`: the request named the label in its path.
+fn unchanged(unchanged: Unchanged, named: bool) -> Response {
+    use label::Refusal as R;
+    let (status, error, message) = match unchanged {
+        Unchanged::NoSuchJob => return not_found(),
+        Unchanged::Storage(message) => {
+            return problem(StatusCode::INTERNAL_SERVER_ERROR, "storage", message);
+        }
+        Unchanged::Label(R::NoSuchLabel) if named => return no_such_label(),
+        Unchanged::Label(R::NoSuchLabel) => {
+            (StatusCode::BAD_REQUEST, "no_such_label", "no such label")
+        }
+        Unchanged::Label(R::NameEmpty) => (
+            StatusCode::BAD_REQUEST,
+            "name_empty",
+            "give the label a name",
+        ),
+        Unchanged::Label(R::NameTooLong) => (
+            StatusCode::BAD_REQUEST,
+            "name_too_long",
+            "the name is too long",
+        ),
+        Unchanged::Label(R::NameTaken) => (
+            StatusCode::CONFLICT,
+            "name_taken",
+            "another label has that name",
+        ),
+        Unchanged::Label(R::DefaultLabel) => (
+            StatusCode::CONFLICT,
+            "default_label",
+            "the default label is never R18 and is never removed",
+        ),
+        Unchanged::Label(R::NotEmpty) => (
+            StatusCode::CONFLICT,
+            "not_empty",
+            "jobs are still under the label; move or delete them first",
+        ),
+    };
+    problem(status, error, message)
+}
+
+async fn labels(State(desk): State<Arc<Desk>>) -> Json<Value> {
+    let labels: Vec<Value> = desk
+        .labels()
+        .iter()
+        .map(|(label, jobs)| shown(label, *jobs))
+        .collect();
+    Json(json!({"labels": labels}))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewLabel {
+    name: String,
+    #[serde(default)]
+    r18: bool,
+}
+
+async fn add_label(State(desk): State<Arc<Desk>>, Json(new): Json<NewLabel>) -> Response {
+    match desk.add_label(&new.name, new.r18) {
+        Ok(label) => (StatusCode::CREATED, Json(shown(&label, 0))).into_response(),
+        Err(refused) => unchanged(refused, false),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LabelChange {
+    name: Option<String>,
+    r18: Option<bool>,
+}
+
+async fn change_label(
+    State(desk): State<Arc<Desk>>,
+    Path(id): Path<String>,
+    Json(change): Json<LabelChange>,
+) -> Response {
+    match desk.change_label(&id, change.name.as_deref(), change.r18) {
+        Ok(label) => {
+            let jobs = desk.jobs(Some(&label.id)).map_or(0, |jobs| jobs.len());
+            Json(shown(&label, jobs)).into_response()
+        }
+        Err(refused) => unchanged(refused, true),
+    }
+}
+
+async fn remove_label(State(desk): State<Arc<Desk>>, Path(id): Path<String>) -> Response {
+    match desk.remove_label(&id) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(refused) => unchanged(refused, true),
+    }
+}
+
+#[derive(Deserialize)]
+struct Listing {
+    label: Option<String>,
+}
+
+async fn jobs(State(desk): State<Arc<Desk>>, Query(listing): Query<Listing>) -> Response {
+    match desk.jobs(listing.label.as_deref()) {
+        Some(jobs) => Json(json!({"jobs": jobs})).into_response(),
+        None => no_such_label(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JobChange {
+    label: String,
+}
+
+async fn relabel(
+    State(desk): State<Arc<Desk>>,
+    Path(id): Path<String>,
+    Json(change): Json<JobChange>,
+) -> Response {
+    match desk.relabel(&id, &change.label) {
+        Ok(job) => Json(job).into_response(),
+        Err(refused) => unchanged(refused, false),
+    }
 }
 
 /// What a multipart form has been read into so far.
@@ -111,6 +242,7 @@ struct Form {
     first: Option<Source>,
     last: Option<Source>,
     refs: Vec<Source>,
+    label: Option<String>,
 }
 
 /// Places one text field of the order form.
@@ -126,6 +258,7 @@ fn field(form: &mut Form, name: &str, value: &str) -> Result<(), String> {
         "first" => form.first = Some(Source::parse(value).ok_or_else(bad)?),
         "last" => form.last = Some(Source::parse(value).ok_or_else(bad)?),
         "ref" => form.refs.push(Source::parse(value).ok_or_else(bad)?),
+        "label" => form.label = Some(value.to_owned()),
         _ => return Err(format!("unknown field {name:?}")),
     }
     Ok(())
@@ -149,6 +282,7 @@ fn refusal(refusal: Refusal) -> Response {
             None,
         ),
         Refusal::Picture { slot, message } => ("picture_unusable", message, Some(slot)),
+        Refusal::NoSuchLabel => ("no_such_label", "no such label".to_owned(), None),
         Refusal::Storage(message) => {
             return problem(StatusCode::INTERNAL_SERVER_ERROR, "storage", message);
         }
@@ -200,6 +334,7 @@ async fn order(State(desk): State<Arc<Desk>>, mut multipart: Multipart) -> Respo
         first: form.first,
         last: form.last,
         refs: form.refs,
+        label: form.label,
     };
     match desk.order(order).await {
         Ok(job) => (StatusCode::CREATED, Json(job)).into_response(),
@@ -365,9 +500,11 @@ mod tests {
             ("first", "job:20261124-153012-2abc/first.png"),
             ("ref", "depot:comfyui/a.png"),
             ("ref", "job:20261124-153012-2abc/ref1.png"),
+            ("label", "20261125-101500-2abc"),
         ] {
             field(&mut form, name, value).expect(name);
         }
+        assert_eq!(form.label.as_deref(), Some("20261125-101500-2abc"));
         assert_eq!(form.instruction, "猫が振り向く");
         assert!(form.raw, "raw");
         assert_eq!(form.seconds, Some(8));

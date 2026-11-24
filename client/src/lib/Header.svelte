@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
+  import LabelTabs from "./LabelTabs.svelte";
   import ThemeModal from "./ThemeModal.svelte";
 
   let menuOpen = $state(false);
@@ -33,6 +34,7 @@
 
 <header>
   <a class="title" href="/">video-desk</a>
+  <LabelTabs />
   <div class="menu-wrapper">
     <button
       class="icon-btn"
@@ -72,59 +74,33 @@
     z-index: 10
     display: flex
     align-items: center
-    justify-content: space-between
+    gap: var(--sp-2)
     height: var(--header-h)
     padding: 0 var(--sp-3)
     background: var(--c-wash-base)
     border-bottom: 1px solid var(--c-border)
 
   .title
+    flex-shrink: 0
     font-size: var(--fs-md)
     font-weight: 500
     color: var(--c-on-surface)
     text-decoration: none
 
+  // On a narrow window the row belongs to the tabs.
+  @media (max-width: 479px)
+    .title
+      display: none
+
   .menu-wrapper
     position: relative
+    flex-shrink: 0
     display: flex
     align-items: center
     align-self: stretch
-
-  .menu-overlay
-    position: fixed
-    inset: 0
-    z-index: 19
-    padding: 0
-    border: none
-    background: transparent
-    cursor: default
 
   .menu
     position: absolute
     top: 100%
     right: 0
-    z-index: 20
-    display: flex
-    flex-direction: column
-    min-width: 180px
-    overflow: hidden
-    border: 1px solid var(--c-border)
-    border-radius: var(--radius-lg)
-    background: var(--c-surface-raised)
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.25)
-
-  .menu-item
-    display: block
-    width: 100%
-    padding: var(--sp-2) var(--sp-3)
-    border: none
-    background: transparent
-    color: var(--c-on-surface)
-    font-size: var(--fs-md)
-    font-weight: 500
-    text-align: left
-    cursor: pointer
-
-    &:hover
-      background: var(--c-hover-1)
 </style>

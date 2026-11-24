@@ -52,7 +52,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         )
     });
     let desk = Desk::open(read(&config)?, &state)?;
-    info!(jobs = desk.jobs().len(), state = %state.display(), "the desk is open");
+    info!(jobs = desk.count(), state = %state.display(), "the desk is open");
     tokio::spawn(desk.clone().run());
 
     let bind_addr = SocketAddr::from(([0, 0, 0, 0], port));

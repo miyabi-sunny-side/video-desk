@@ -83,9 +83,51 @@ pub fn upload_name(bytes: &[u8], ext: &str) -> String {
     format!("{name}.{ext}")
 }
 
+/// The extension a kept picture has; uploads carry it on.
+#[must_use]
+pub fn ext(file: &str) -> &str {
+    file.rsplit_once('.').map_or("png", |(_, ext)| ext)
+}
+
+/// A picture that shows nothing: one transparent pixel, as a PNG. It is written over a
+/// picture that has to go from a place where files cannot be removed.
+#[must_use]
+pub fn blank() -> Vec<u8> {
+    let mut out = Vec::new();
+    image::RgbaImage::new(1, 1)
+        .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
+        .expect("one pixel is a PNG");
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_upload_carries_the_extension_of_the_kept_picture() {
+        assert_eq!(ext("first.png"), "png");
+        assert_eq!(ext("ref2.webp"), "webp");
+        assert_eq!(ext("last.thumb.jpg"), "jpg");
+        assert_eq!(ext("first"), "png", "the kind most pictures are");
+    }
+
+    #[test]
+    fn the_empty_picture_is_one_pixel_that_shows_nothing() {
+        let blank = blank();
+        assert_eq!(
+            inspect(&blank),
+            Ok(Kind {
+                ext: "png",
+                width: 1,
+                height: 1
+            })
+        );
+        let pixel = image::load_from_memory(&blank)
+            .expect("a picture")
+            .to_rgba8();
+        assert_eq!(pixel.get_pixel(0, 0).0, [0, 0, 0, 0]);
+    }
 
     fn png(width: u32, height: u32) -> Vec<u8> {
         let mut out = Vec::new();

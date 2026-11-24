@@ -133,6 +133,88 @@ a
 .icon-btn:hover
   background: var(--c-hover-1)
 
+// Dropdowns and context menus: the look. Each one places itself.
+.menu
+  z-index: 20
+  display: flex
+  flex-direction: column
+  min-width: 180px
+  overflow: hidden
+  border: 1px solid var(--c-border)
+  border-radius: var(--radius-lg)
+  background: var(--c-surface-raised)
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.25)
+
+.menu-item
+  display: block
+  width: 100%
+  padding: var(--sp-2) var(--sp-3)
+  border: none
+  background: transparent
+  color: var(--c-on-surface)
+  font-size: var(--fs-md)
+  font-weight: 500
+  text-align: left
+  cursor: pointer
+
+.menu-item:hover
+  background: var(--c-hover-1)
+
+.menu-item[aria-disabled="true"]
+  color: var(--c-muted)
+  cursor: default
+
+.menu-item[aria-disabled="true"]:hover
+  background: transparent
+
+.menu-overlay
+  position: fixed
+  inset: 0
+  z-index: 19
+  padding: 0
+  border: none
+  background: transparent
+  cursor: default
+
+// A short list to choose one from, inside a modal.
+.choices
+  display: flex
+  flex-direction: column
+  gap: var(--sp-2)
+
+.choice
+  display: flex
+  align-items: center
+  gap: var(--sp-2)
+  min-height: 44px
+  padding: var(--sp-2) var(--sp-3)
+  border: 1px solid var(--c-border)
+  border-radius: var(--radius-sm)
+  background: var(--c-surface-raised)
+  color: var(--c-on-surface)
+  font-size: var(--fs-md)
+  font-weight: 500
+  text-align: left
+  cursor: pointer
+
+.choice:hover
+  background: var(--c-hover-1)
+
+.choice.selected
+  border-color: var(--c-accent)
+  background: var(--c-accent-subtle)
+
+// The mark of an R18 label: said in letters, not by a colour.
+.r18-mark
+  flex-shrink: 0
+  padding: 0 6px
+  border: 1px solid var(--c-border)
+  border-radius: var(--radius-full)
+  color: var(--c-muted)
+  font-size: var(--fs-xs)
+  font-weight: 600
+  line-height: 1.5
+
 .state-wrap
   text-align: center
 

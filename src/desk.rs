@@ -1,9 +1,14 @@
-//! The desk: the jobs, their files, and the one worker that makes the videos in turn.
+//! The desk: the jobs, the labels they are under, their files, and the one worker that makes
+//! the videos in turn.
+//!
+//! The jobs of an R18 label lie apart from the others, under [`ZONE`], with their videos: a
+//! tool that reads files can leave that directory alone without opening it.
 use crate::{
     comfy::{Comfy, Progress},
     config::Config,
     gpu::{Asked, Switch},
-    job::{self, Failure, Job, Phase, Picture, Pictures, Slot, Stage},
+    job::{self, Failure, Job, Phase, Picture, Pictures, Place, Slot, Stage},
+    label::{self, Label, Shelf},
     picture, rewrite,
     shot::{self, Shape, Shot},
 };
@@ -27,6 +32,10 @@ const ASK_AGAIN: Duration = Duration::from_secs(3);
 const MISSES: u32 = 20;
 /// How long the LLM may take to write a prompt.
 const WRITING: Duration = Duration::from_mins(3);
+/// The directory, under the state directory, that holds the jobs of the R18 labels.
+pub const ZONE: &str = "r18";
+/// The file, under the state directory, the labels are kept in.
+const LABELS: &str = "labels.json";
 
 /// Where a picture comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,6 +86,8 @@ pub struct Order {
     pub first: Option<Source>,
     pub last: Option<Source>,
     pub refs: Vec<Source>,
+    /// The label the job goes under; the default label when none is named.
+    pub label: Option<String>,
 }
 
 /// Why an order was not taken.
@@ -90,6 +101,7 @@ pub enum Refusal {
         slot: String,
         message: String,
     },
+    NoSuchLabel,
     Storage(String),
 }
 
@@ -100,16 +112,50 @@ pub enum Missing {
     Unfinished,
 }
 
+/// Why a label was not changed, or a job not put under another one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unchanged {
+    NoSuchJob,
+    Label(label::Refusal),
+    Storage(String),
+}
+
+impl From<label::Refusal> for Unchanged {
+    fn from(refusal: label::Refusal) -> Self {
+        Self::Label(refusal)
+    }
+}
+
 struct Running {
     id: String,
     cancel: Arc<Notify>,
 }
 
+/// What a job has put into ComfyUI so far.
+#[derive(Default)]
+struct Ran {
+    /// The names its pictures were uploaded under.
+    uploads: Vec<String>,
+    /// The id it was queued under.
+    prompt: Option<String>,
+}
+
+/// What the desk knows.
+struct Book {
+    /// Oldest first.
+    jobs: Vec<Job>,
+    shelf: Shelf,
+}
+
 pub struct Desk {
     pub config: Config,
     jobs_dir: PathBuf,
-    /// Oldest first.
-    jobs: Mutex<Vec<Job>>,
+    /// Where the jobs of the R18 labels lie.
+    zone_dir: PathBuf,
+    labels_file: PathBuf,
+    book: Mutex<Book>,
+    /// Jobs of R18 labels that a stopped server left in ComfyUI.
+    stranded: Mutex<Vec<String>>,
     wake: Notify,
     running: Mutex<Option<Running>>,
     http: reqwest::Client,
@@ -139,22 +185,70 @@ fn fresh_seed() -> u64 {
     mixed >> 11
 }
 
+fn stamp() -> String {
+    chrono::Local::now().format("%Y%m%d-%H%M%S").to_string()
+}
+
+fn noise() -> u32 {
+    std::process::id() ^ u32::try_from(fresh_seed() & 0xffff_ffff).unwrap_or(0)
+}
+
+/// Copies `from` to `to` and removes `from`: a move that also crosses filesystems.
+fn copy_over(from: &Path, to: &Path) -> std::io::Result<()> {
+    let unfinished = to.with_extension("part");
+    std::fs::copy(from, &unfinished)?;
+    std::fs::rename(&unfinished, to)?;
+    std::fs::remove_file(from)
+}
+
+/// Moves a file.
+fn carry(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::rename(from, to).or_else(|_| copy_over(from, to))
+}
+
+/// The jobs kept in `dir`. One that cannot be read is left out, and said.
+fn kept(dir: &Path, zoned: bool) -> std::io::Result<Vec<Job>> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut jobs = Vec::new();
+    for entry in entries {
+        let file = entry?.path().join("job.json");
+        let Ok(text) = std::fs::read_to_string(&file) else {
+            continue;
+        };
+        match serde_json::from_str::<Job>(&text) {
+            Ok(mut job) => {
+                job.zoned = zoned;
+                jobs.push(job);
+            }
+            Err(e) => warn!(file = %file.display(), "unreadable job: {e}"),
+        }
+    }
+    Ok(jobs)
+}
+
 impl Desk {
     /// Reads the jobs kept under `state`. What a stopped server left under way is marked as failed.
     pub fn open(config: Config, state: &Path) -> std::io::Result<Arc<Self>> {
         let jobs_dir = state.join("jobs");
+        let zone_dir = state.join(ZONE).join("jobs");
+        let labels_file = state.join(LABELS);
         std::fs::create_dir_all(&jobs_dir)?;
-        let mut jobs = Vec::new();
-        for entry in std::fs::read_dir(&jobs_dir)? {
-            let file = entry?.path().join("job.json");
-            let Ok(text) = std::fs::read_to_string(&file) else {
-                continue;
-            };
-            match serde_json::from_str::<Job>(&text) {
-                Ok(job) => jobs.push(job),
-                Err(e) => warn!(file = %file.display(), "unreadable job: {e}"),
-            }
-        }
+        let shelf = match std::fs::read_to_string(&labels_file) {
+            Ok(text) => Shelf::read(&text).map_err(|e| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("{}: {e}", labels_file.display()),
+                )
+            })?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Shelf::new(),
+            Err(e) => return Err(e),
+        };
+        let mut jobs = kept(&jobs_dir, false)?;
+        jobs.extend(kept(&zone_dir, true)?);
         jobs.sort_by(|a, b| (a.created_unix, &a.id).cmp(&(b.created_unix, &b.id)));
         let http = reqwest::Client::new();
         let desk = Self {
@@ -162,45 +256,259 @@ impl Desk {
             switch: config.gpu.clone().map(|gpu| Switch::new(http.clone(), gpu)),
             config,
             jobs_dir,
-            jobs: Mutex::new(jobs),
+            zone_dir,
+            labels_file,
+            book: Mutex::new(Book { jobs, shelf }),
+            stranded: Mutex::new(Vec::new()),
             wake: Notify::new(),
             running: Mutex::new(None),
             http,
             borrowed: AtomicBool::new(false),
         };
-        let unfinished: Vec<String> = desk
-            .lock()
-            .iter()
-            .filter(|job| !job.phase.finished())
-            .map(|job| job.id.clone())
-            .collect();
-        for id in unfinished {
-            desk.update(&id, |job| job::interrupt(job, now()));
-        }
+        desk.tidy()?;
         Ok(Arc::new(desk))
     }
 
-    fn lock(&self) -> MutexGuard<'_, Vec<Job>> {
-        self.jobs
+    /// Puts in order what a stopped server left: a job under way has failed, a job under a
+    /// label that is gone gets one, and every job's files lie where its label says.
+    fn tidy(&self) -> std::io::Result<()> {
+        let mut book = self.lock();
+        let Book { jobs, shelf } = &mut *book;
+        let known = shelf.clone();
+        let mut stranded = Vec::new();
+        for job in jobs.iter_mut() {
+            let mut changed = false;
+            if shelf.get(&job.label).is_none() {
+                job.label = if job.zoned {
+                    shelf.recover(&job.label)
+                } else {
+                    label::default_id()
+                };
+                changed = true;
+            }
+            let r18 = shelf.r18(&job.label);
+            if !job.phase.finished() {
+                if r18 && job.phase == Phase::Generating {
+                    stranded.push(job.id.clone());
+                }
+                job::interrupt(job, now());
+                changed = true;
+            }
+            if changed {
+                self.save(job);
+            }
+            if (r18 || job.zoned)
+                && let Err(e) = self.lodge(job, r18)
+            {
+                warn!(job = %job.id, "the job's files are not where its label says: {e}");
+            }
+        }
+        if *shelf != known {
+            self.keep_shelf(shelf)?;
+        }
+        *self
+            .stranded
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = stranded;
+        Ok(())
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Book> {
+        self.book
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Every job, newest first.
+    /// The jobs under `label`, newest first; `None` when there is no such label. Without a
+    /// label: the jobs outside the R18 labels.
     #[must_use]
-    pub fn jobs(&self) -> Vec<Job> {
-        let mut jobs = self.lock().clone();
-        jobs.reverse();
-        jobs
+    pub fn jobs(&self, label: Option<&str>) -> Option<Vec<Job>> {
+        let book = self.lock();
+        if label.is_some_and(|label| book.shelf.get(label).is_none()) {
+            return None;
+        }
+        Some(
+            book.jobs
+                .iter()
+                .rev()
+                .filter(|job| book.shelf.shows(&job.label, label))
+                .cloned()
+                .collect(),
+        )
+    }
+
+    /// How many jobs there are, under all the labels.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.lock().jobs.len()
     }
 
     #[must_use]
     pub fn job(&self, id: &str) -> Option<Job> {
-        self.lock().iter().find(|job| job.id == id).cloned()
+        self.lock().jobs.iter().find(|job| job.id == id).cloned()
+    }
+
+    /// Every label with the number of jobs under it, in the order of the tabs.
+    #[must_use]
+    pub fn labels(&self) -> Vec<(Label, usize)> {
+        let book = self.lock();
+        book.shelf
+            .all()
+            .iter()
+            .map(|label| {
+                let jobs = book.jobs.iter().filter(|job| job.label == label.id).count();
+                (label.clone(), jobs)
+            })
+            .collect()
+    }
+
+    fn keep_shelf(&self, labels: &Shelf) -> std::io::Result<()> {
+        let unfinished = self.labels_file.with_extension("json.tmp");
+        std::fs::write(&unfinished, labels.json())?;
+        std::fs::rename(&unfinished, &self.labels_file)
+    }
+
+    pub fn add_label(&self, name: &str, r18: bool) -> Result<Label, Unchanged> {
+        let mut book = self.lock();
+        let id = book.shelf.fresh_id(&stamp(), noise());
+        let label = book.shelf.add(id, name, r18)?;
+        if let Err(e) = self.keep_shelf(&book.shelf) {
+            let _ = book.shelf.remove(&label.id, 0);
+            return Err(Unchanged::Storage(e.to_string()));
+        }
+        Ok(label)
+    }
+
+    /// Gives a label another name, or makes it R18 or not. The files of its jobs follow.
+    pub fn change_label(
+        &self,
+        id: &str,
+        name: Option<&str>,
+        r18: Option<bool>,
+    ) -> Result<Label, Unchanged> {
+        let mut book = self.lock();
+        let Book { jobs, shelf } = &mut *book;
+        let before = shelf.clone();
+        let label = shelf.change(id, name, r18)?;
+        let was = before.r18(id);
+        let moved = jobs
+            .iter_mut()
+            .filter(|job| job.label == id && label.r18 != was)
+            .try_for_each(|job| self.lodge(job, label.r18))
+            .and_then(|()| self.keep_shelf(shelf));
+        if let Err(e) = moved {
+            *shelf = before;
+            for job in jobs.iter_mut().filter(|job| job.label == id) {
+                let _ = self.lodge(job, was);
+            }
+            return Err(Unchanged::Storage(e.to_string()));
+        }
+        Ok(label)
+    }
+
+    /// Removes a label no job is under.
+    pub fn remove_label(&self, id: &str) -> Result<(), Unchanged> {
+        let mut book = self.lock();
+        let Book { jobs, shelf } = &mut *book;
+        let before = shelf.clone();
+        shelf.remove(id, jobs.iter().filter(|job| job.label == id).count())?;
+        if let Err(e) = self.keep_shelf(shelf) {
+            *shelf = before;
+            return Err(Unchanged::Storage(e.to_string()));
+        }
+        Ok(())
+    }
+
+    /// Puts a job under another label. Its files follow.
+    pub fn relabel(&self, id: &str, label: &str) -> Result<Job, Unchanged> {
+        let mut book = self.lock();
+        let Book { jobs, shelf } = &mut *book;
+        let r18 = shelf.get(label).ok_or(label::Refusal::NoSuchLabel)?.r18;
+        let job = jobs
+            .iter_mut()
+            .find(|job| job.id == id)
+            .ok_or(Unchanged::NoSuchJob)?;
+        self.lodge(job, r18)
+            .map_err(|e| Unchanged::Storage(e.to_string()))?;
+        label.clone_into(&mut job.label);
+        self.save(job);
+        Ok(job.clone())
+    }
+
+    /// Where a job's files are.
+    fn dir(&self, job: &Job) -> PathBuf {
+        let home = if job.zoned {
+            &self.zone_dir
+        } else {
+            &self.jobs_dir
+        };
+        home.join(&job.id)
+    }
+
+    /// Removes what ComfyUI saved for these jobs and the desk did not take in.
+    fn sweep(&self, ids: &[&str]) {
+        let saved = self.config.output_dir.join(job::prefix(""));
+        for entry in std::fs::read_dir(&saved).into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if ids.iter().any(|id| job::saved_for(id, &name)) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+
+    /// Puts a job's files where a label that is R18, or is not, has them: in the R18 place
+    /// together with the video, so that nothing of the job is left in ComfyUI's output
+    /// directory, or back among the other jobs. A video that was taken in stays with its job.
+    fn lodge(&self, job: &mut Job, r18: bool) -> std::io::Result<()> {
+        if r18 {
+            let saved = job
+                .video
+                .clone()
+                .filter(|video| job::place(video) == Some(Place::Output));
+            if let Some(video) = saved {
+                let from = self.config.output_dir.join(video);
+                match carry(&from, &self.dir(job).join(job::KEPT)) {
+                    Ok(()) => {
+                        job.video = Some(job::KEPT.into());
+                        self.save(job);
+                    }
+                    // nothing to take in: someone removed the video
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            self.sweep(&[&job.id]);
+        }
+        if job.zoned != r18 {
+            let from = self.dir(job);
+            job.zoned = r18;
+            let to = self.dir(job);
+            let moved = to
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::rename(&from, &to));
+            if let Err(e) = moved {
+                job.zoned = !r18;
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads one of a job's files, wherever the job lies at the moment.
+    fn read(&self, id: &str, file: &str) -> std::io::Result<Vec<u8>> {
+        let book = self.lock();
+        let job = book
+            .jobs
+            .iter()
+            .find(|job| job.id == id)
+            .ok_or(std::io::ErrorKind::NotFound)?;
+        std::fs::read(self.dir(job).join(file))
     }
 
     fn save(&self, job: &Job) {
-        let dir = self.jobs_dir.join(&job.id);
+        let dir = self.dir(job);
         let write = || -> std::io::Result<()> {
             let text = serde_json::to_string_pretty(job)?;
             std::fs::write(dir.join("job.json.tmp"), text)?;
@@ -212,8 +520,8 @@ impl Desk {
     }
 
     fn update(&self, id: &str, change: impl FnOnce(&mut Job)) -> Option<Job> {
-        let mut jobs = self.lock();
-        let job = jobs.iter_mut().find(|job| job.id == id)?;
+        let mut book = self.lock();
+        let job = book.jobs.iter_mut().find(|job| job.id == id)?;
         change(job);
         self.save(job);
         Some(job.clone())
@@ -223,16 +531,18 @@ impl Desk {
     #[must_use]
     pub fn picture(&self, id: &str, file: &str) -> Option<PathBuf> {
         let job = self.job(id)?;
-        job.pictures
-            .has(file)
-            .then(|| self.jobs_dir.join(id).join(file))
+        job.pictures.has(file).then(|| self.dir(&job).join(file))
     }
 
     /// The file of a job's video.
     #[must_use]
     pub fn video(&self, id: &str) -> Option<PathBuf> {
-        let video = self.job(id)?.video?;
-        job::owns(&video).then(|| self.config.output_dir.join(video))
+        let job = self.job(id)?;
+        let video = job.video.as_deref()?;
+        Some(match job::place(video)? {
+            Place::Output => self.config.output_dir.join(video),
+            Place::Kept => self.dir(&job).join(job::KEPT),
+        })
     }
 
     async fn bytes(&self, source: Source) -> Result<Vec<u8>, String> {
@@ -245,9 +555,7 @@ impl Desk {
                 if !known {
                     return Err("that picture is gone".into());
                 }
-                tokio::fs::read(self.jobs_dir.join(id).join(file))
-                    .await
-                    .map_err(|e| e.to_string())
+                self.read(&id, &file).map_err(|e| e.to_string())
             }
             Source::Depot { source, path } => {
                 let depot = self.config.depot.as_ref().ok_or("no depot is set")?;
@@ -308,20 +616,15 @@ impl Desk {
         if order.refs.len() > self.config.video.max_refs {
             return Err(Refusal::TooManyRefs(self.config.video.max_refs));
         }
-        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+        let label = order.label.unwrap_or_else(label::default_id);
+        let zoned = self
+            .lock()
+            .shelf
+            .get(&label)
+            .ok_or(Refusal::NoSuchLabel)?
+            .r18;
         let storage = |e: std::io::Error| Refusal::Storage(e.to_string());
-        let mut noise = std::process::id() ^ u32::try_from(fresh_seed() & 0xffff_ffff).unwrap_or(0);
-        let (id, dir) = loop {
-            let id = job::id(&stamp, noise);
-            let dir = self.jobs_dir.join(&id);
-            match std::fs::create_dir(&dir) {
-                Ok(()) => break (id, dir),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    noise = noise.wrapping_add(1);
-                }
-                Err(e) => return Err(storage(e)),
-            }
-        };
+        let (id, dir) = self.room(zoned).map_err(storage)?;
         let kept = async {
             let mut pictures = Pictures::default();
             if let Some(source) = order.first {
@@ -345,7 +648,7 @@ impl Desk {
                 return Err(refusal);
             }
         };
-        let job = Job {
+        let mut job = Job {
             id,
             created_unix: now(),
             instruction,
@@ -362,11 +665,60 @@ impl Desk {
             gist: None,
             video: None,
             took: job::Took::default(),
+            label,
+            prompt_id: None,
+            zoned,
         };
-        self.save(&job);
-        self.lock().push(job.clone());
+        self.admit(&mut job)?;
         self.wake.notify_one();
         Ok(job)
+    }
+
+    /// Makes the directory of a new job, among the others or in the R18 place, and answers
+    /// with the job's id.
+    fn room(&self, zoned: bool) -> std::io::Result<(String, PathBuf)> {
+        let home = if zoned {
+            &self.zone_dir
+        } else {
+            &self.jobs_dir
+        };
+        std::fs::create_dir_all(home)?;
+        let stamp = stamp();
+        let mut noise = noise();
+        loop {
+            let id = job::id(&stamp, noise);
+            let dir = home.join(&id);
+            // an id names one job, whichever of the two places it lies in
+            let taken = self.jobs_dir.join(&id).exists() || self.zone_dir.join(&id).exists();
+            match (!taken).then(|| std::fs::create_dir(&dir)) {
+                Some(Ok(())) => return Ok((id, dir)),
+                None => noise = noise.wrapping_add(1),
+                Some(Err(e)) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    noise = noise.wrapping_add(1);
+                }
+                Some(Err(e)) => return Err(e),
+            }
+        }
+    }
+
+    /// Puts a new job at the end of the queue. Its label may have gone, or have become R18 or
+    /// not, while the pictures were kept: the job is refused, or its files follow.
+    fn admit(&self, job: &mut Job) -> Result<(), Refusal> {
+        let mut book = self.lock();
+        let known = book.shelf.get(&job.label).map(|label| label.r18);
+        self.save(job);
+        let placed = match known {
+            Some(r18) => self
+                .lodge(job, r18)
+                .map_err(|e| Refusal::Storage(e.to_string())),
+            None => Err(Refusal::NoSuchLabel),
+        };
+        if let Err(refusal) = placed {
+            let _ = std::fs::remove_dir_all(self.dir(job));
+            return Err(refusal);
+        }
+        book.jobs.push(job.clone());
+        Ok(())
     }
 
     /// Stops a job. One that waits in the queue ends at once; the one under way ends when the worker lets go.
@@ -389,19 +741,25 @@ impl Desk {
     /// Forgets a finished job, with its pictures and its video.
     pub fn delete(&self, id: &str) -> Result<(), Missing> {
         let job = {
-            let mut jobs = self.lock();
-            let at = jobs
+            let mut book = self.lock();
+            let at = book
+                .jobs
                 .iter()
                 .position(|job| job.id == id)
                 .ok_or(Missing::NoSuchJob)?;
-            if !jobs[at].phase.finished() {
+            if !book.jobs[at].phase.finished() {
                 return Err(Missing::Unfinished);
             }
-            jobs.remove(at)
+            book.jobs.remove(at)
         };
-        let _ = std::fs::remove_dir_all(self.jobs_dir.join(&job.id));
-        if let Some(video) = job.video.filter(|video| job::owns(video)) {
+        let _ = std::fs::remove_dir_all(self.dir(&job));
+        if let Some(video) = &job.video
+            && job::place(video) == Some(Place::Output)
+        {
             let _ = std::fs::remove_file(self.config.output_dir.join(video));
+        }
+        if job.zoned {
+            self.sweep(&[&job.id]);
         }
         Ok(())
     }
@@ -412,7 +770,7 @@ impl Desk {
             .running
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let id = job::next(&self.lock())?.id.clone();
+        let id = job::next(&self.lock().jobs)?.id.clone();
         let cancel = Arc::new(Notify::new());
         *running = Some(Running {
             id: id.clone(),
@@ -434,6 +792,7 @@ impl Desk {
 
     /// The worker: makes the queued videos one at a time, for as long as the server runs.
     pub async fn run(self: Arc<Self>) {
+        self.recover().await;
         loop {
             let Some((job, cancel)) = self.claim() else {
                 self.settle().await;
@@ -441,18 +800,18 @@ impl Desk {
                 continue;
             };
             info!(job = %job.id, "started");
-            let queued = Mutex::new(None::<String>);
+            let ran = Mutex::new(Ran::default());
             let outcome = tokio::select! {
-                result = self.make(&job, &queued) => Some(result),
+                result = self.make(&job, &ran) => Some(result),
                 () = cancel.notified() => None,
             };
+            let ran = ran
+                .into_inner()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             match outcome {
                 Some(Ok(video)) => {
                     info!(job = %job.id, video, "done");
-                    self.update(&job.id, |job| {
-                        job.video = Some(video);
-                        job.enter(Phase::Done, now());
-                    });
+                    self.finish(&job.id, video);
                 }
                 Some(Err(failure)) => {
                     warn!(job = %job.id, at = ?failure.at, "failed: {}", failure.message);
@@ -461,21 +820,90 @@ impl Desk {
                     });
                 }
                 None => {
-                    let queued = queued
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .take();
-                    if let Some(prompt) = queued {
-                        self.comfy.stop(&prompt).await;
+                    if let Some(prompt) = &ran.prompt {
+                        self.comfy.stop(prompt).await;
                     }
                     info!(job = %job.id, "cancelled");
                     self.update(&job.id, |job| job.enter(Phase::Cancelled, now()));
                 }
             }
+            if self.in_zone(&job.id) {
+                self.wipe(&job.id, &ran).await;
+            }
             *self
                 .running
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        }
+    }
+
+    /// Whether the job is under an R18 label now.
+    fn in_zone(&self, id: &str) -> bool {
+        let book = self.lock();
+        book.jobs
+            .iter()
+            .any(|job| job.id == id && book.shelf.r18(&job.label))
+    }
+
+    /// The video is made: the job is done. Under an R18 label the video is taken out of
+    /// ComfyUI's output directory at once.
+    fn finish(&self, id: &str, video: String) {
+        let mut book = self.lock();
+        let Book { jobs, shelf } = &mut *book;
+        let Some(job) = jobs.iter_mut().find(|job| job.id == id) else {
+            return;
+        };
+        job.video = Some(video);
+        job.enter(Phase::Done, now());
+        self.save(job);
+        if shelf.r18(&job.label)
+            && let Err(e) = self.lodge(job, true)
+        {
+            warn!(job = %job.id, "the video stays in ComfyUI's output directory: {e}");
+        }
+    }
+
+    /// Leaves nothing of a job of an R18 label in ComfyUI: the pictures it uploaded are
+    /// written over with an empty one (ComfyUI has no way to remove them), its entry in the
+    /// history goes, and so does a video ComfyUI saved after the job had ended.
+    async fn wipe(&self, id: &str, ran: &Ran) {
+        for name in &ran.uploads {
+            if let Err(e) = self.comfy.upload(name, picture::blank()).await {
+                warn!(job = %id, "a picture stays in ComfyUI's input directory: {e}");
+            }
+        }
+        if let Some(prompt) = &ran.prompt {
+            self.comfy.forget(prompt).await;
+        }
+        self.sweep(&[id]);
+    }
+
+    /// Stops, in ComfyUI, the jobs of R18 labels that a stopped server left generating: their
+    /// videos would be saved with nobody to take them in.
+    async fn recover(&self) {
+        let stranded = std::mem::take(
+            &mut *self
+                .stranded
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for id in stranded {
+            let Some(job) = self.job(&id) else { continue };
+            let mut ran = Ran {
+                uploads: Vec::new(),
+                prompt: job.prompt_id.clone(),
+            };
+            for (_, kept) in job.pictures.all() {
+                if let Ok(bytes) = self.read(&id, &kept.file) {
+                    ran.uploads
+                        .push(picture::upload_name(&bytes, picture::ext(&kept.file)));
+                }
+            }
+            if let Some(prompt) = &ran.prompt {
+                self.comfy.stop(prompt).await;
+            }
+            self.wipe(&id, &ran).await;
+            info!(job = %id, "stopped in ComfyUI");
         }
     }
 
@@ -496,11 +924,11 @@ impl Desk {
     /// Asks the LLM for the parts of the prompt. An answer that leaves words of the instruction
     /// out is not taken at once: the LLM is asked again and told which. When it runs out of
     /// tries, the answer that left out the least is used, and the job says what is missing.
-    async fn write(&self, job: &Job, dir: &Path) -> Result<rewrite::Written, String> {
+    async fn write(&self, job: &Job) -> Result<rewrite::Written, String> {
         let mut sights = Vec::new();
         for (slot, kept) in job.pictures.all() {
-            let bytes = tokio::fs::read(dir.join(&kept.file))
-                .await
+            let bytes = self
+                .read(&job.id, &kept.file)
                 .map_err(|e| format!("{}: {e}", kept.file))?;
             let small =
                 tokio::task::spawn_blocking(move || picture::jpeg(&bytes, picture::SIGHT_EDGE))
@@ -569,13 +997,16 @@ impl Desk {
     }
 
     /// Makes one video and answers with its file, relative to ComfyUI's output directory.
-    async fn make(&self, job: &Job, queued: &Mutex<Option<String>>) -> Result<String, Failure> {
-        let dir = self.jobs_dir.join(&job.id);
+    async fn make(&self, job: &Job, ran: &Mutex<Ran>) -> Result<String, Failure> {
+        let ran = || {
+            ran.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
         let prompt = if job.raw {
             job.instruction.clone()
         } else {
             let started = Instant::now();
-            let written = self.write(job, &dir).await.map_err(failure(Stage::Llm))?;
+            let written = self.write(job).await.map_err(failure(Stage::Llm))?;
             let prompt = rewrite::with_tags(
                 &written.prompt(job.seconds),
                 job.pictures.refs.len(),
@@ -615,11 +1046,11 @@ impl Desk {
         let comfyui = failure(Stage::Comfyui);
         let mut names = Vec::new();
         for (_, kept) in job.pictures.all() {
-            let bytes = tokio::fs::read(dir.join(&kept.file))
-                .await
+            let bytes = self
+                .read(&job.id, &kept.file)
                 .map_err(|e| comfyui(format!("{}: {e}", kept.file)))?;
-            let ext = kept.file.rsplit_once('.').map_or("png", |(_, ext)| ext);
-            let name = picture::upload_name(&bytes, ext);
+            let name = picture::upload_name(&bytes, picture::ext(&kept.file));
+            ran().uploads.push(name.clone());
             names.push(self.comfy.upload(&name, bytes).await.map_err(&comfyui)?);
         }
         let mut names = names.into_iter();
@@ -642,9 +1073,8 @@ impl Desk {
             },
         );
         let id = self.comfy.submit(&graph).await.map_err(&comfyui)?;
-        *queued
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(id.clone());
+        ran().prompt = Some(id.clone());
+        self.update(&job.id, |job| job.prompt_id = Some(id.clone()));
         let mut misses = 0;
         let files = loop {
             tokio::time::sleep(POLL).await;
@@ -713,6 +1143,27 @@ mod tests {
         ] {
             assert_eq!(Source::parse(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_file_is_moved_across_filesystems_by_copying_it() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let (from, to) = (dir.path().join("saved.mp4"), dir.path().join("video.mp4"));
+        std::fs::write(&from, b"a video").expect("written");
+        std::fs::write(&to, b"an older one").expect("written");
+        copy_over(&from, &to).expect("moved");
+        assert_eq!(std::fs::read(&to).expect("there"), b"a video");
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .expect("listed")
+            .map(|entry| entry.expect("an entry").file_name())
+            .collect();
+        assert_eq!(
+            left,
+            ["video.mp4"],
+            "the source and the half-made copy are gone"
+        );
+        let gone = copy_over(&from, &to).expect_err("nothing to move");
+        assert_eq!(gone.kind(), std::io::ErrorKind::NotFound);
     }
 
     #[test]

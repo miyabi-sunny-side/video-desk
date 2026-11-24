@@ -36,6 +36,17 @@ export interface Job {
     waiting: number | null;
     generating: number | null;
   };
+  /** The id of the label the job is under. */
+  label: string;
+}
+
+/** A tab the jobs are sorted under. The jobs of an R18 label are listed only under its name. */
+export interface Label {
+  id: string;
+  name: string;
+  r18: boolean;
+  /** How many jobs are under it. */
+  jobs: number;
 }
 
 export interface Info {
@@ -56,7 +67,7 @@ export interface DepotPicture {
   height: number | null;
 }
 
-/** The order was not taken. `error` is the server's code; `slot` the picture it is about. */
+/** The request was not taken. `error` is the server's code; `slot` the picture it is about. */
 export class Refused extends Error {
   error: string;
   slot: string | null;
@@ -79,8 +90,61 @@ export async function fetchInfo(): Promise<Info> {
   return json<Info>(await fetch("/api/info"));
 }
 
-export async function fetchJobs(): Promise<Job[]> {
-  return (await json<{ jobs: Job[] }>(await fetch("/api/jobs"))).jobs;
+/** The jobs under one label. A list is always asked for by the label's name. */
+export async function fetchJobs(label: string): Promise<Job[]> {
+  const list = await json<{ jobs: Job[] }>(
+    await fetch(`/api/jobs?label=${encodeURIComponent(label)}`),
+  );
+  return list.jobs;
+}
+
+export async function fetchLabels(): Promise<Label[]> {
+  return (await json<{ labels: Label[] }>(await fetch("/api/labels"))).labels;
+}
+
+/** Sends JSON; an answer that is not a success is thrown as `Refused`. */
+async function send<T>(
+  method: string,
+  url: string,
+  body?: unknown,
+): Promise<T> {
+  const response = await fetch(url, {
+    method,
+    headers: body === undefined ? {} : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (response.ok) {
+    return (response.status === 204 ? undefined : await response.json()) as T;
+  }
+  const problem = (await response.json().catch(() => ({}))) as {
+    error?: string;
+    message?: string;
+  };
+  throw new Refused(
+    problem.error ?? "http",
+    problem.message ?? `HTTP ${response.status}`,
+    null,
+  );
+}
+
+export async function addLabel(name: string, r18: boolean): Promise<Label> {
+  return send<Label>("POST", "/api/labels", { name, r18 });
+}
+
+export async function changeLabel(
+  id: string,
+  change: { name?: string; r18?: boolean },
+): Promise<Label> {
+  return send<Label>("PATCH", `/api/labels/${id}`, change);
+}
+
+export async function removeLabel(id: string): Promise<void> {
+  await send<void>("DELETE", `/api/labels/${id}`);
+}
+
+/** Puts a job under another label. */
+export async function moveJob(id: string, label: string): Promise<Job> {
+  return send<Job>("PATCH", `/api/jobs/${id}`, { label });
 }
 
 export async function fetchDepot(): Promise<DepotPicture[]> {

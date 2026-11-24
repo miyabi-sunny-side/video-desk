@@ -25,6 +25,7 @@
     "plus",
     "chevron-right",
     "scissors",
+    "tag",
   ] as const;
 </script>
 
@@ -132,6 +133,11 @@
     <path d="M20 4 8.12 15.88" />
     <circle cx="6" cy="18" r="3" />
     <path d="M14.8 14.8 20 20" />
+  {:else if name === "tag"}
+    <path
+      d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"
+    />
+    <circle cx="7.5" cy="7.5" r=".5" fill="currentColor" />
   {/if}
 </svg>
 

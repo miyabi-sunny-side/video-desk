@@ -1,18 +1,23 @@
 <script lang="ts">
+  import { untrack } from "svelte";
+
   import {
     Refused,
     cancelJob,
     deleteJob,
     fetchInfo,
     fetchJobs,
+    moveJob,
     postOrder,
     type Info,
     type Job,
     type Shape,
   } from "../lib/api";
   import JobCard from "../lib/JobCard.svelte";
+  import { labelProblem } from "../lib/labels";
   import Modal from "../lib/Modal.svelte";
   import Picker from "../lib/Picker.svelte";
+  import { refreshLabels, shelf } from "../lib/shelf.svelte";
   import Slot from "../lib/Slot.svelte";
   import {
     addRefs,
@@ -42,6 +47,7 @@
   type Target = "first" | "last" | { ref: number };
 
   let info = $state<Info | null>(null);
+  /** The jobs under the open tab. `null` until they are read: another tab's are never shown in their place. */
   let jobs = $state<Job[] | null>(null);
   let failed = $state(false);
   let draft = $state<Draft | null>(null);
@@ -52,6 +58,14 @@
   let choosing = $state<Target | null>(null);
   let pickerOpen = $state(false);
   let deleting = $state<Job | null>(null);
+  /** The job that is being put under another label. */
+  let moving = $state<Job | null>(null);
+  let moveProblem = $state<string | null>(null);
+  /** Where the focus goes back to when the question about a label is closed. */
+  let moveBack: HTMLElement | null = null;
+  const others = $derived(
+    (shelf.labels ?? []).filter((label) => label.id !== shelf.current),
+  );
   let fileInput = $state<HTMLInputElement | undefined>();
   let words = $state<HTMLTextAreaElement | undefined>();
 
@@ -59,15 +73,30 @@
     try {
       info ??= await fetchInfo();
       draft ??= emptyDraft(info);
-      jobs = await fetchJobs();
-      failed = false;
+      await refreshLabels();
+      const label = shelf.current;
+      const list = await fetchJobs(label);
+      // the answer for a tab that was left in the meantime is not shown
+      if (label === shelf.current) {
+        jobs = list;
+        failed = false;
+      }
     } catch {
       failed = true;
     }
   }
 
+  // Another tab: its jobs are read, and the ones on screen go at once.
   $effect(() => {
-    void load();
+    void shelf.current;
+    untrack(() => {
+      jobs = null;
+      failed = false;
+      void load();
+    });
+  });
+
+  $effect(() => {
     let polls = 0;
     const timer = window.setInterval(() => {
       now = Date.now() / 1000;
@@ -195,8 +224,10 @@
     sending = true;
     problem = null;
     try {
-      const job = await postOrder(orderForm(ordered));
-      jobs = [job, ...(jobs ?? [])];
+      const job = await postOrder(orderForm(ordered, shelf.current));
+      if (job.label === shelf.current) {
+        jobs = [job, ...(jobs ?? [])];
+      }
     } catch (error) {
       problem =
         error instanceof Refused
@@ -244,6 +275,34 @@
     await load();
   }
 
+  function askWhere(job: Job) {
+    moveBack = document.activeElement as HTMLElement | null;
+    moveProblem = null;
+    moving = job;
+  }
+
+  function closeMove() {
+    moving = null;
+    moveBack?.focus();
+    moveBack = null;
+  }
+
+  async function move(job: Job, label: string) {
+    try {
+      await moveJob(job.id, label);
+    } catch (error) {
+      moveProblem =
+        error instanceof Refused
+          ? labelProblem(error.error, error.message)
+          : "移せませんでした。もう一度試してください";
+      await load();
+      return;
+    }
+    moving = null;
+    jobs = (jobs ?? []).filter((other) => other.id !== job.id);
+    await load();
+  }
+
   function pickerTitle(target: Target | null): string {
     if (target === "first") {
       return "最初の絵を選ぶ";
@@ -255,21 +314,30 @@
   }
 </script>
 
-<section
-  class="content"
-  data-state={jobs && draft ? "success" : failed ? "error" : "loading"}
->
-  {#if (!jobs || !draft || !info) && failed}
+{#snippet unread()}
+  {#if failed}
     <div class="state-wrap">
       <p class="state error">読み込みに失敗しました</p>
       <button class="btn" type="button" onclick={() => void load()}>
         再試行
       </button>
     </div>
-  {:else if !jobs || !draft || !info}
+  {:else}
     <p class="state">
       <span class="spinner" aria-hidden="true"></span>読み込み中…
     </p>
+  {/if}
+{/snippet}
+
+<div
+  class="content"
+  id="panel"
+  role="tabpanel"
+  aria-labelledby={`tab-${shelf.current}`}
+  data-state={jobs && draft ? "success" : failed ? "error" : "loading"}
+>
+  {#if !draft || !info}
+    {@render unread()}
   {:else}
     <form class="order" {onsubmit}>
       <textarea
@@ -389,29 +457,35 @@
       onchange={onfilechange}
     />
 
-    {#if failed}
-      <p class="stale" role="status">最新の状態を読み込めていません</p>
-    {/if}
+    {#if !jobs}
+      {@render unread()}
+    {:else}
+      {#if failed}
+        <p class="stale" role="status">最新の状態を読み込めていません</p>
+      {/if}
 
-    {#if jobs.length > 0}
-      <ul class="jobs" aria-label="作った動画">
-        {#each jobs as job (job.id)}
-          <JobCard
-            {job}
-            {now}
-            usual={usual(jobs, job.seconds)}
-            fps={info.fps}
-            onframe={(end, file) => useFrame(job, end, file)}
-            onagain={() => void order(draftFrom(job, "instruction"))}
-            onedit={(from) => edit(job, from)}
-            oncancel={() => void cancel(job)}
-            ondelete={() => (deleting = job)}
-          />
-        {/each}
-      </ul>
+      {#if jobs.length > 0}
+        {@const list = jobs}
+        <ul class="jobs" aria-label="作った動画">
+          {#each list as job (job.id)}
+            <JobCard
+              {job}
+              {now}
+              usual={usual(list, job.seconds)}
+              fps={info.fps}
+              onframe={(end, file) => useFrame(job, end, file)}
+              onagain={() => void order(draftFrom(job, "instruction"))}
+              onedit={(from) => edit(job, from)}
+              oncancel={() => void cancel(job)}
+              ondelete={() => (deleting = job)}
+              onmove={others.length > 0 ? () => askWhere(job) : undefined}
+            />
+          {/each}
+        </ul>
+      {/if}
     {/if}
   {/if}
-</section>
+</div>
 
 {#if pickerOpen}
   <Picker
@@ -448,7 +522,38 @@
   </Modal>
 {/if}
 
+{#if moving}
+  {@const job = moving}
+  <Modal title="ラベルを移す" onclose={closeMove}>
+    <div class="choices">
+      {#each others as label, n (label.id)}
+        <button
+          class="choice"
+          type="button"
+          data-autofocus={n === 0 ? "" : undefined}
+          onclick={() => void move(job, label.id)}
+        >
+          <span class="place">{label.name}</span>
+          {#if label.r18}
+            <span class="r18-mark">R18</span>
+          {/if}
+        </button>
+      {/each}
+    </div>
+    {#if moveProblem}
+      <p class="problem move-problem" role="alert">{moveProblem}</p>
+    {/if}
+  </Modal>
+{/if}
+
 <style lang="sass">
+  .place
+    min-width: 0
+    overflow-wrap: anywhere
+
+  .move-problem
+    margin-top: var(--sp-3)
+
   .order
     display: flex
     flex-direction: column

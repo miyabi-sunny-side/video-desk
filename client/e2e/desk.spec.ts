@@ -28,6 +28,36 @@ const cards = (page: Page) =>
   page.getByRole("list", { name: "作った動画" }).getByRole("listitem");
 const slot = (page: Page, name: string, options: { exact?: boolean } = {}) =>
   page.getByRole("group", { name, ...options });
+/** A tab by its whole name: an R18 label's ends in "R18". */
+const tab = (page: Page, name: string) =>
+  page.getByRole("tab", { name, exact: true });
+const menu = (page: Page) => page.getByRole("menu");
+
+interface Listed {
+  jobs: { id: string; phase: string; instruction: string }[];
+}
+
+interface Labels {
+  labels: { id: string; name: string; r18: boolean; jobs: number }[];
+}
+
+/** Adds a label through the window the "+" opens. */
+async function addLabel(page: Page, name: string, kind = "普通") {
+  await page.getByRole("button", { name: "ラベルを足す" }).click();
+  const dialog = page.getByRole("dialog", { name: "ラベルを足す" });
+  await dialog.getByRole("textbox", { name: "ラベルの名前" }).fill(name);
+  await dialog.getByRole("combobox", { name: "種類" }).selectOption(kind);
+  await dialog.getByRole("button", { name: "足す" }).click();
+  await expect(dialog).toBeHidden();
+}
+
+/** Orders a video under the open tab and waits until it plays. */
+async function order(page: Page, text: string) {
+  await words(page).fill(text);
+  await make(page).click();
+  await expect(cards(page).first()).toContainText(text);
+  await expect(cards(page).first().locator("video")).toBeVisible();
+}
 
 function set(flag: string) {
   writeFileSync(join(ROOT, flag), "");
@@ -53,12 +83,12 @@ function calls(service: string, path: string): { body: unknown }[] {
     .filter((call) => call.service === service && call.path === path);
 }
 
-/** Saves a picture for a person to look at when SHOTS names a directory. */
-async function shot(page: Page, name: string) {
+/** Saves a picture for a person to look at when SHOTS names a directory: the whole page, or the `window` alone, as it is for what opens over the page. */
+async function shot(page: Page, name: string, window = false) {
   if (process.env.SHOTS) {
     await page.screenshot({
       path: join(process.env.SHOTS, `${name}.png`),
-      fullPage: true,
+      fullPage: !window,
     });
   }
 }
@@ -104,24 +134,38 @@ test.beforeEach(async ({ request }) => {
       ],
     }),
   );
-  const list = (await (await request.get("/api/jobs")).json()) as {
-    jobs: { id: string; phase: string }[];
+  // every label is emptied by its name: the list that names none leaves the R18 ones out
+  const { labels } = (await (
+    await request.get("/api/labels")
+  ).json()) as Labels;
+  const all = async () => {
+    const jobs: Listed["jobs"] = [];
+    for (const label of labels) {
+      const list = await request.get(`/api/jobs?label=${label.id}`);
+      jobs.push(...((await list.json()) as Listed).jobs);
+    }
+    return jobs;
   };
-  for (const job of list.jobs) {
+  const jobs = await all();
+  for (const job of jobs) {
     await request.post(`/api/jobs/${job.id}/cancel`);
   }
   await expect
-    .poll(async () => {
-      const now = (await (await request.get("/api/jobs")).json()) as {
-        jobs: { id: string; phase: string }[];
-      };
-      return now.jobs.every((job) =>
+    .poll(async () =>
+      (await all()).every((job) =>
         ["done", "failed", "cancelled"].includes(job.phase),
-      );
-    })
+      ),
+    )
     .toBe(true);
-  for (const job of list.jobs) {
+  for (const job of jobs) {
     await request.delete(`/api/jobs/${job.id}`);
+  }
+  for (const label of labels) {
+    if (label.id === "default") {
+      await request.patch("/api/labels/default", { data: { name: "未分類" } });
+    } else {
+      await request.delete(`/api/labels/${label.id}`);
+    }
   }
 });
 
@@ -483,10 +527,10 @@ test("an order without words is refused, and a job is deleted after a question",
 });
 
 test("a list that cannot be read offers to try again", async ({ page }) => {
-  await page.route("**/api/jobs", (route) => route.abort());
+  await page.route("**/api/jobs?*", (route) => route.abort());
   await page.goto("/");
   await expect(page.getByText("読み込みに失敗しました")).toBeVisible();
-  await page.unroute("**/api/jobs");
+  await page.unroute("**/api/jobs?*");
   await page.getByRole("button", { name: "再試行" }).click();
   await expect(words(page)).toBeVisible();
 });
@@ -510,12 +554,270 @@ test("the form is worked with the keyboard alone", async ({ page }) => {
   await expect(cards(page).first()).toContainText("3 秒");
 });
 
+test("a label is a tab: its videos are listed under it and new ones go into it", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await expect(tab(page, "未分類")).toHaveAttribute("aria-selected", "true");
+  await order(page, "猫が窓の外を見る");
+  // with one label there is nowhere to move a video to
+  await expect(
+    cards(page).first().getByRole("button", { name: "ラベルを移す" }),
+  ).toHaveCount(0);
+
+  await addLabel(page, "解説");
+  await expect(tab(page, "解説")).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tabpanel", { name: "解説" })).toBeVisible();
+  await expect(cards(page)).toHaveCount(0);
+  await order(page, "犬が庭を走る");
+  await expect(cards(page)).toHaveCount(1);
+
+  await tab(page, "未分類").click();
+  await expect(cards(page)).toHaveCount(1);
+  await expect(cards(page).first()).toContainText("猫が窓の外を見る");
+
+  // the tab that was open is open again
+  await tab(page, "解説").click();
+  await expect(cards(page).first()).toContainText("犬が庭を走る");
+  await page.reload();
+  await expect(tab(page, "解説")).toHaveAttribute("aria-selected", "true");
+  await expect(cards(page).first()).toContainText("犬が庭を走る");
+  await expect(cards(page)).toHaveCount(1);
+});
+
+test("the videos of an R18 label show under its tab and nowhere else", async ({
+  page,
+  request,
+}) => {
+  await page.goto("/");
+  await order(page, "猫が窓の外を見る");
+  await addLabel(page, "別室", "R18");
+  // the mark is said in letters, not by a colour
+  await expect(tab(page, "別室 R18")).toHaveAttribute("aria-selected", "true");
+  await order(page, "犬が庭を走る");
+  await shot(page, "r18-tab");
+
+  await tab(page, "未分類").click();
+  await expect(cards(page)).toHaveCount(1);
+  await expect(cards(page).first()).toContainText("猫が窓の外を見る");
+  const unnamed = (await (await request.get("/api/jobs")).json()) as Listed;
+  expect(unnamed.jobs.map((job) => job.instruction)).toEqual([
+    "猫が窓の外を見る",
+  ]);
+  const { labels } = (await (
+    await request.get("/api/labels")
+  ).json()) as Labels;
+  expect(labels.map((label) => [label.name, label.r18, label.jobs])).toEqual([
+    ["未分類", false, 1],
+    ["別室", true, 1],
+  ]);
+});
+
+test("a video is put under another label from its card", async ({ page }) => {
+  await page.goto("/");
+  await addLabel(page, "解説");
+  await addLabel(page, "別室", "R18");
+  await tab(page, "未分類").click();
+  await order(page, "猫が窓の外を見る");
+
+  const label = cards(page)
+    .first()
+    .getByRole("button", { name: "ラベルを移す" });
+  await label.click();
+  const dialog = page.getByRole("dialog", { name: "ラベルを移す" });
+  await expect(dialog.getByRole("button")).toHaveText(["", "解説", "別室 R18"]);
+  await shot(page, "move", true);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(label).toBeFocused();
+
+  await label.click();
+  await dialog.getByRole("button", { name: "別室 R18" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(cards(page)).toHaveCount(0);
+  await tab(page, "別室 R18").click();
+  await expect(cards(page).first()).toContainText("猫が窓の外を見る");
+  await expect(cards(page).first().locator("video")).toBeVisible();
+  await expect
+    .poll(() =>
+      cards(page)
+        .first()
+        .locator("video")
+        .evaluate((video: HTMLVideoElement) => video.readyState),
+    )
+    .toBeGreaterThanOrEqual(1);
+});
+
+test("the menu of a tab renames the label, makes it R18 or not, and deletes it", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await addLabel(page, "解説");
+  await order(page, "猫が窓の外を見る");
+
+  // right click: another name
+  await tab(page, "解説").click({ button: "right" });
+  await expect(menu(page).getByRole("menuitem")).toHaveText([
+    "名前を変える",
+    "R18 にする",
+    /^消す/,
+  ]);
+  await shot(page, "menu", true);
+  await menu(page).getByRole("menuitem", { name: "名前を変える" }).click();
+  const rename = page.getByRole("dialog", { name: "名前を変える" });
+  await expect(rename.getByRole("textbox")).toHaveValue("解説");
+  await rename.getByRole("textbox").fill("未分類");
+  await rename.getByRole("button", { name: "変える" }).click();
+  await expect(rename.getByRole("alert")).toHaveText(
+    "同じ名前のラベルがあります",
+  );
+  await rename.getByRole("textbox").fill("講座");
+  await page.keyboard.press("Enter");
+  await expect(rename).toBeHidden();
+  await expect(tab(page, "講座")).toBeFocused();
+
+  // the keyboard: R18, at once
+  await page.keyboard.press("Shift+F10");
+  await expect(menu(page).getByRole("menuitem").first()).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(
+    menu(page).getByRole("menuitem", { name: "R18 にする" }),
+  ).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(tab(page, "講座 R18")).toBeFocused();
+
+  // a label with videos is not deleted, and the menu says why
+  await page.keyboard.press("ContextMenu");
+  const remove = menu(page).getByRole("menuitem", { name: "消す" });
+  await expect(remove).toHaveAttribute("aria-disabled", "true");
+  await expect(remove).toContainText("動画が残っています");
+  // pressing it all the same does nothing
+  await remove.click({ force: true });
+  await expect(menu(page)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(menu(page)).toBeHidden();
+  await expect(tab(page, "講座 R18")).toBeFocused();
+
+  // back to an ordinary label: asked first, because its videos show everywhere again
+  await tab(page, "講座 R18").click({ button: "right" });
+  await menu(page)
+    .getByRole("menuitem", { name: "普通のラベルにする" })
+    .click();
+  const open = page.getByRole("dialog", { name: "普通のラベルにする" });
+  await expect(open.getByRole("button", { name: "やめる" })).toBeFocused();
+  await open.getByRole("button", { name: "普通にする" }).click();
+  await expect(open).toBeHidden();
+  await expect(tab(page, "講座")).toBeVisible();
+
+  // emptied, it is deleted, and the default label takes its place
+  await cards(page).first().getByRole("button", { name: "消す" }).click();
+  await page
+    .getByRole("dialog", { name: "動画を消す" })
+    .getByRole("button", { name: "消す" })
+    .click();
+  await expect(cards(page)).toHaveCount(0);
+  await tab(page, "講座").click({ button: "right" });
+  await menu(page).getByRole("menuitem", { name: "消す" }).click();
+  await expect(tab(page, "講座")).toHaveCount(0);
+  await expect(tab(page, "未分類")).toHaveAttribute("aria-selected", "true");
+
+  // the default label is renamed, and nothing else
+  await tab(page, "未分類").click({ button: "right" });
+  await expect(menu(page).getByRole("menuitem")).toHaveText(["名前を変える"]);
+});
+
+test("the tabs are worked with the keyboard and with a long press", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await addLabel(page, "解説");
+  await addLabel(page, "別室", "R18");
+  await tab(page, "未分類").click();
+
+  // arrows move along the tabs without opening them; Enter opens
+  await page.keyboard.press("ArrowRight");
+  await expect(tab(page, "解説")).toBeFocused();
+  await page.keyboard.press("End");
+  await expect(tab(page, "別室 R18")).toBeFocused();
+  await expect(tab(page, "未分類")).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("ArrowRight");
+  await expect(tab(page, "未分類")).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("Enter");
+  await expect(tab(page, "別室 R18")).toHaveAttribute("aria-selected", "true");
+
+  // a finger that rests on a tab opens its menu and does not open the tab
+  const rested = tab(page, "解説");
+  const box = (await rested.boundingBox()) ?? { x: 0, y: 0 };
+  const finger = {
+    pointerType: "touch",
+    clientX: box.x + 8,
+    clientY: box.y + 8,
+    bubbles: true,
+  };
+  await rested.dispatchEvent("pointerdown", finger);
+  await expect(menu(page)).toBeVisible();
+  await rested.dispatchEvent("pointerup", finger);
+  await rested.dispatchEvent("click");
+  await expect(menu(page).getByRole("menuitem").first()).toHaveText(
+    "名前を変える",
+  );
+  await page.keyboard.press("Escape");
+  await expect(rested).toHaveAttribute("aria-selected", "false");
+
+  // one that moves on is scrolling the tabs
+  await rested.dispatchEvent("pointerdown", finger);
+  await rested.dispatchEvent("pointermove", { ...finger, clientX: box.x + 60 });
+  await page.waitForTimeout(700);
+  await expect(menu(page)).toBeHidden();
+});
+
+test("tabs that were moved by hand stay where they were put", async ({
+  page,
+  request,
+}) => {
+  for (const name of ["解説", "下書き", "保管", "資料", "練習"]) {
+    await request.post("/api/labels", { data: { name } });
+  }
+  await page.clock.install();
+  await page.setViewportSize({ width: 320, height: 800 });
+  await page.goto("/");
+  const strip = page.getByRole("tablist", { name: "ラベル" });
+  // opening the last tab brings it into sight
+  await tab(page, "練習").click();
+  await expect
+    .poll(() => strip.evaluate((row) => row.scrollLeft))
+    .toBeGreaterThan(0);
+  // the user looks back at the first tabs; the list is read again and again meanwhile
+  await strip.evaluate((row) => (row.scrollLeft = 0));
+  const read = page.waitForResponse("**/api/labels");
+  await page.clock.runFor(7000);
+  await read;
+  await expect(cards(page)).toHaveCount(0);
+  expect(await strip.evaluate((row) => row.scrollLeft)).toBe(0);
+  await expect(tab(page, "練習")).toHaveAttribute("aria-selected", "true");
+});
+
 for (const theme of ["dark", "light"] as const) {
   for (const width of [1280, 400, 320]) {
-    test(`nothing spills sideways: ${theme}, ${width}px`, async ({ page }) => {
+    test(`nothing spills sideways: ${theme}, ${width}px`, async ({
+      page,
+      request,
+    }) => {
+      for (const [name, r18] of [
+        ["解説", false],
+        ["長い名前のラベルを横に並べて確かめる", false],
+        ["別室", true],
+        ["下書き", false],
+        ["保管", false],
+      ] as const) {
+        await request.post("/api/labels", { data: { name, r18 } });
+      }
       await page.emulateMedia({ colorScheme: theme });
       await page.setViewportSize({ width, height: 800 });
       await page.goto("/");
+      await expect(tab(page, "保管")).toBeVisible();
+      expect(await overflow(page)).toBeLessThanOrEqual(0);
       await words(page).fill(
         "キーボードを打っていた彼女が、足先で床を軽く蹴って椅子ごと20cmほど下がり、もう一度蹴って椅子を回してこちらへ向き直り、控えめに微笑んで「お疲れ様です」と言う".repeat(
           2,
@@ -553,6 +855,34 @@ for (const theme of ["dark", "light"] as const) {
       await slot(page, "最後の絵").getByRole("button").click();
       await expect(page.getByRole("dialog")).toBeVisible();
       expect(await overflow(page)).toBeLessThanOrEqual(0);
+      await page.keyboard.press("Escape");
+
+      // the tabs and what opens from them
+      await cards(page)
+        .first()
+        .getByRole("button", { name: "ラベルを移す" })
+        .click();
+      await expect(
+        page.getByRole("dialog", { name: "ラベルを移す" }),
+      ).toBeVisible();
+      expect(await overflow(page)).toBeLessThanOrEqual(0);
+      await shot(page, `move-${theme}-${width}`, true);
+      await page.keyboard.press("Escape");
+      await page.getByRole("button", { name: "ラベルを足す" }).click();
+      await expect(
+        page.getByRole("dialog", { name: "ラベルを足す" }),
+      ).toBeVisible();
+      expect(await overflow(page)).toBeLessThanOrEqual(0);
+      await shot(page, `add-${theme}-${width}`, true);
+      await page.keyboard.press("Escape");
+      // the last tab is brought into view when it is open; its menu stays inside the window
+      await tab(page, "保管").click();
+      await tab(page, "保管").click({ button: "right" });
+      const box = await menu(page).boundingBox();
+      expect(box?.x).toBeGreaterThanOrEqual(0);
+      expect((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(width);
+      expect(await overflow(page)).toBeLessThanOrEqual(0);
+      await shot(page, `tabs-${theme}-${width}`, true);
     });
   }
 }

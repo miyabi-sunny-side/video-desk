@@ -7,6 +7,7 @@ pub mod desk;
 pub mod gpu;
 pub mod http;
 pub mod job;
+pub mod label;
 pub mod picture;
 pub mod rewrite;
 pub mod shot;
