@@ -43,6 +43,7 @@ function job(patch: Partial<Job> = {}): Job {
     video: "video/desk/20261124-153012-2abc_00001_.mp4",
     took: { writing: 8, waiting: 6, generating: 160 },
     label: "default",
+    pause: true,
     ...patch,
   };
 }
@@ -54,6 +55,7 @@ const INFO = {
   fps: 24,
   depot: true,
   ffmpeg: true,
+  pause_seconds: 1,
 };
 
 describe("clock", () => {

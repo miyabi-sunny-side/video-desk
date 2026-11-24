@@ -1,7 +1,8 @@
 //! Writing the videos of a label to depot-server as one video.
 //!
 //! [`join::sequence`] says which videos and in which order, [`join::plan`] how `ffmpeg`
-//! joins them, and [`depot`] how the result is named and sent. This file runs those steps
+//! joins them, with a pause after the videos that ask for one, and [`depot`] how the result
+//! is named and sent. This file runs those steps
 //! and keeps, for each label, where its last export stands.
 //!
 //! What comes from an R18 label stays in the zone on the way: the joined file is made under
@@ -12,7 +13,7 @@ use super::{Desk, ZONE, now, stamp};
 use crate::{
     depot,
     job::Phase,
-    join::{self, Facts, Plan},
+    join::{self, Clip, Facts, Plan},
 };
 use reqwest::header;
 use serde::Serialize;
@@ -100,15 +101,31 @@ pub enum Unstarted {
     Running,
 }
 
+/// One of the videos an export joins.
+struct Part {
+    /// The id of the job.
+    job: String,
+    file: PathBuf,
+    /// The joined video pauses after it.
+    pause: bool,
+}
+
 /// What an export was begun with.
 pub(super) struct Order {
     /// The id of the label.
     pub(super) label: String,
     name: String,
     r18: bool,
-    /// The jobs whose videos are joined, in order, with the files.
-    pub(super) clips: Vec<(String, PathBuf)>,
+    /// The videos that are joined, in order, as the jobs were when the export began.
+    parts: Vec<Part>,
     depot: String,
+}
+
+impl Order {
+    /// Whether the video of job `id` is one of those that are joined.
+    pub(super) fn joins(&self, id: &str) -> bool {
+        self.parts.iter().any(|part| part.job == id)
+    }
 }
 
 /// An export under way.
@@ -259,11 +276,17 @@ impl Desk {
         if !self.ffmpeg {
             return Err(Unstarted::NoFfmpeg);
         }
-        let clips: Vec<(String, PathBuf)> = join::sequence(&book.jobs, label)
+        let parts: Vec<Part> = join::sequence(&book.jobs, label)
             .into_iter()
-            .filter_map(|job| Some((job.id.clone(), self.video_of(job)?)))
+            .filter_map(|job| {
+                Some(Part {
+                    job: job.id.clone(),
+                    file: self.video_of(job)?,
+                    pause: job.pause,
+                })
+            })
             .collect();
-        if clips.is_empty() {
+        if parts.is_empty() {
             return Err(Unstarted::NoVideos);
         }
         let home = if kept.r18 {
@@ -279,13 +302,13 @@ impl Desk {
                 label: kept.id.clone(),
                 name: kept.name.clone(),
                 r18: kept.r18,
-                clips,
+                parts,
                 depot,
             },
         });
         let export = Export {
             phase: Step::Joining,
-            videos: run.order.clips.len(),
+            videos: run.order.parts.len(),
             started_unix: now(),
             page: None,
             failure: None,
@@ -403,14 +426,15 @@ impl Desk {
                     .map_err(|e| join(e.to_string()))?;
             }
             let mut clips = Vec::new();
-            for (id, file) in &order.clips {
+            for Part { job, file, pause } in &order.parts {
                 let facts = probe(file)
                     .await
-                    .map_err(|e| join(format!("the video of job {id}: {e}")))?;
-                clips.push((file.clone(), facts));
+                    .map_err(|e| join(format!("the video of job {job}: {e}")))?;
+                let pause = *pause;
+                clips.push((file.clone(), Clip { facts, pause }));
             }
-            let facts: Vec<Facts> = clips.iter().map(|(_, facts)| facts.clone()).collect();
-            let args = match join::plan(&facts) {
+            let parts: Vec<Clip> = clips.iter().map(|(_, clip)| clip.clone()).collect();
+            let args = match join::plan(&parts) {
                 Plan::Copy => {
                     let files: Vec<PathBuf> = clips.iter().map(|(file, _)| file.clone()).collect();
                     tokio::fs::write(list, join::list(&files))
@@ -455,9 +479,9 @@ impl Desk {
         book.shelf
             .get(&order.label)
             .is_some_and(|label| label.r18 == order.r18 && label.name == order.name)
-            && order.clips.iter().all(|(id, _)| {
+            && order.parts.iter().all(|part| {
                 book.jobs.iter().any(|job| {
-                    job.id == *id && job.label == order.label && job.phase == Phase::Done
+                    job.id == part.job && job.label == order.label && job.phase == Phase::Done
                 })
             })
     }

@@ -171,6 +171,11 @@ pub struct Job {
     /// the records from before the order could be changed.
     #[serde(default)]
     pub place: u64,
+    /// The video joined from the label pauses after this job's video: its last picture stands
+    /// still for a second ([`crate::join::PAUSE`]). On for a new job, and in the records
+    /// from before it could be switched off.
+    #[serde(default = "paused")]
+    pub pause: bool,
     /// The job's files are in the R18 place. Not written down: it is where the job was found.
     #[serde(skip)]
     pub zoned: bool,
@@ -190,6 +195,11 @@ impl Job {
             message: message.into(),
         });
     }
+}
+
+/// A job is paused after until that is switched off.
+const fn paused() -> bool {
+    true
 }
 
 /// Whether `text` can be a job's id. Ids become directory and file names.
@@ -293,6 +303,7 @@ pub(crate) fn sample(id: &str, phase: Phase) -> Job {
         label: label::DEFAULT.into(),
         prompt_id: None,
         place: 0,
+        pause: true,
         zoned: false,
     }
 }
@@ -415,6 +426,18 @@ mod tests {
         assert_eq!(job.label, label::DEFAULT, "a job from before the labels");
         assert_eq!(job.prompt_id, None);
         assert_eq!(job.place, 0, "a job from before the order could be changed");
+        assert!(job.pause, "a job from before the pauses is paused after");
+    }
+
+    #[test]
+    fn a_pause_that_was_switched_off_is_written_down_and_read_again() {
+        let mut job = sample("a", Phase::Done);
+        assert!(job.pause, "a new job is paused after");
+        job.pause = false;
+        let kept = serde_json::to_value(&job).expect("a job is JSON");
+        assert_eq!(kept["pause"], false, "{kept}");
+        let read: Job = serde_json::from_value(kept).expect("readable");
+        assert!(!read.pause);
     }
 
     #[test]

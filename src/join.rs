@@ -4,7 +4,8 @@
 //! [`sequence`] is the one place that decides which videos are joined and in which order;
 //! the order itself is the label's, kept by [`order`].
 //! [`plan`] is the one place that decides how: [`copy_args`] when they all have one form,
-//! [`fit_args`] when they differ. Nothing here touches a file or starts a process.
+//! [`fit_args`] when they differ, or when the joined video pauses after one of them
+//! ([`Clip::pause`]). Nothing here touches a file or starts a process.
 use crate::{
     job::{Job, Phase},
     order,
@@ -48,6 +49,19 @@ pub struct Facts {
     pub seconds: f64,
     /// The kinds of all its tracks, in their order: `video`, `audio`, and whatever else.
     pub tracks: Vec<String>,
+}
+
+/// How long the last picture of a video stands still where the joined video pauses, in
+/// seconds.
+pub const PAUSE: f64 = 1.0;
+
+/// One of the videos that are joined.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Clip {
+    pub facts: Facts,
+    /// The joined video pauses after it: its last picture stands still for [`PAUSE`]
+    /// seconds, without sound, before the next video begins or the joined one ends.
+    pub pause: bool,
 }
 
 /// What `ffprobe` is asked for one video; the file's name follows.
@@ -175,11 +189,12 @@ pub enum Plan {
     Fit(Frame),
 }
 
-/// Decides how `clips` are joined. The frame is the first video's; the sound is that of the
-/// first video that has any.
+/// Decides how `clips` are joined: copied as they are when they all have one form and the
+/// joined video pauses after none of them, fitted and encoded anew otherwise. The frame is
+/// the first video's; the sound is that of the first video that has any.
 #[must_use]
-pub fn plan(clips: &[Facts]) -> Plan {
-    let Some(first) = clips.first() else {
+pub fn plan(clips: &[Clip]) -> Plan {
+    let Some(first) = clips.first().map(|clip| &clip.facts) else {
         return Plan::Copy;
     };
     // the copy takes the tracks by their place: a picture track, then at most a sound track
@@ -198,7 +213,9 @@ pub fn plan(clips: &[Facts]) -> Plan {
             .sound
             .as_ref()
             .is_none_or(|sound| sound.codec == "aac")
-        && clips.iter().all(|clip| {
+        // a pause is made of pictures no video holds: nothing is copied then
+        && clips.iter().all(|clip| !clip.pause)
+        && clips.iter().map(|clip| &clip.facts).all(|clip| {
             clip.frames == first.frames && clip.sound == first.sound && clip.tracks == first.tracks
         });
     if copies {
@@ -212,7 +229,7 @@ pub fn plan(clips: &[Facts]) -> Plan {
         rate: first.frames.rate.clone(),
         sound: clips
             .iter()
-            .find_map(|clip| clip.sound.as_ref())
+            .find_map(|clip| clip.facts.sound.as_ref())
             .map(|sound| (sound.sample_rate, sound.layout.clone())),
     })
 }
@@ -256,9 +273,11 @@ pub fn copy_args(list: &Path, out: &Path) -> Vec<OsString> {
 
 /// The filter graph that fits every clip into `frame` and puts them one after the other.
 /// The picture is scaled to fit and the rest of the frame is filled with black; the sound is
-/// brought to one form, and a clip without sound gets silence of its own length.
+/// brought to one form, and a clip without sound gets silence of its own length. Where the
+/// joined video pauses after a clip, the clip's last picture is repeated for [`PAUSE`]
+/// seconds, and its sound is followed by as much silence.
 #[must_use]
-pub fn graph(clips: &[Facts], frame: &Frame) -> String {
+pub fn graph(clips: &[Clip], frame: &Frame) -> String {
     let Frame {
         width,
         height,
@@ -267,23 +286,32 @@ pub fn graph(clips: &[Facts], frame: &Frame) -> String {
     } = frame;
     let mut chains = Vec::new();
     let mut joined = Vec::new();
-    for (n, clip) in clips.iter().enumerate() {
+    for (n, Clip { facts, pause }) in clips.iter().enumerate() {
+        // after `fps`: the pictures that are added come at the rate of the joined video
+        let still = if *pause {
+            format!(",tpad=stop_mode=clone:stop_duration={PAUSE}")
+        } else {
+            String::new()
+        };
         chains.push(format!(
-            "[{n}:v:0]scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={rate},format=yuv420p[v{n}]"
+            "[{n}:v:0]scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={rate},format=yuv420p{still}[v{n}]"
         ));
         joined.push(format!("[v{n}]"));
         let Some((sample_rate, layout)) = sound else {
             continue;
         };
-        chains.push(if clip.sound.is_some() {
+        chains.push(if facts.sound.is_some() {
+            let silence = if *pause {
+                format!(",apad=pad_dur={PAUSE}")
+            } else {
+                String::new()
+            };
             format!(
-                "[{n}:a:0]aresample={sample_rate},aformat=sample_fmts=fltp:channel_layouts={layout}[a{n}]"
+                "[{n}:a:0]aresample={sample_rate},aformat=sample_fmts=fltp:channel_layouts={layout}{silence}[a{n}]"
             )
         } else {
-            format!(
-                "anullsrc=r={sample_rate}:cl={layout},atrim=duration={:.6}[a{n}]",
-                clip.seconds
-            )
+            let seconds = facts.seconds + if *pause { PAUSE } else { 0.0 };
+            format!("anullsrc=r={sample_rate}:cl={layout},atrim=duration={seconds:.6}[a{n}]")
         });
         joined.push(format!("[a{n}]"));
     }
@@ -302,15 +330,15 @@ pub fn graph(clips: &[Facts], frame: &Frame) -> String {
 
 /// What `ffmpeg` is told to fit `clips` into `frame` and join them into `out`.
 #[must_use]
-pub fn fit_args(clips: &[(PathBuf, Facts)], frame: &Frame, out: &Path) -> Vec<OsString> {
+pub fn fit_args(clips: &[(PathBuf, Clip)], frame: &Frame, out: &Path) -> Vec<OsString> {
     let mut args = words(&["-nostdin", "-v", "error", "-y"]);
     for (file, _) in clips {
         args.push("-i".into());
         args.push(file.into());
     }
-    let facts: Vec<Facts> = clips.iter().map(|(_, facts)| facts.clone()).collect();
+    let clips: Vec<Clip> = clips.iter().map(|(_, clip)| clip.clone()).collect();
     args.push("-filter_complex".into());
-    args.push(graph(&facts, frame).into());
+    args.push(graph(&clips, frame).into());
     args.extend(words(&[
         "-map", "[v]", "-c:v", "libx264", "-preset", "medium", "-crf", "18",
     ]));
@@ -427,6 +455,15 @@ mod tests {
         facts(&probed(width, height, sound)).expect("facts")
     }
 
+    /// Videos the joined video does not pause after.
+    fn plain(clips: &[Facts]) -> Vec<Clip> {
+        let plain = |facts: &Facts| Clip {
+            facts: facts.clone(),
+            pause: false,
+        };
+        clips.iter().map(plain).collect()
+    }
+
     #[test]
     fn the_answer_of_ffprobe_is_read() {
         let with_sound = clip(864, 480, Some(("stereo", 2)));
@@ -485,19 +522,47 @@ mod tests {
     #[test]
     fn videos_of_one_form_are_copied() {
         let same = vec![clip(864, 480, Some(("mono", 1))); 3];
-        assert_eq!(plan(&same), Plan::Copy);
+        assert_eq!(plan(&plain(&same)), Plan::Copy);
         assert_eq!(
-            plan(&[clip(864, 480, None), clip(864, 480, None)]),
+            plan(&plain(&[clip(864, 480, None), clip(864, 480, None)])),
             Plan::Copy
         );
-        assert_eq!(plan(&[clip(864, 480, None)]), Plan::Copy, "one alone");
+        assert_eq!(
+            plan(&plain(&[clip(864, 480, None)])),
+            Plan::Copy,
+            "one alone"
+        );
+    }
+
+    #[test]
+    fn videos_the_joined_one_pauses_after_are_encoded_anew() {
+        let same = vec![clip(864, 480, Some(("mono", 1))); 3];
+        for pausing in 0..same.len() {
+            let mut clips = plain(&same);
+            clips[pausing].pause = true;
+            let Plan::Fit(frame) = plan(&clips) else {
+                panic!("a pause after video {pausing} is made of new pictures");
+            };
+            assert_eq!(
+                (frame.width, frame.height, frame.rate.as_str()),
+                (864, 480, "24/1"),
+                "in the form the videos have"
+            );
+            assert_eq!(frame.sound, Some((44100, "mono".to_owned())));
+        }
+        let mut alone = plain(&[clip(864, 480, None)]);
+        alone[0].pause = true;
+        assert!(
+            matches!(plan(&alone), Plan::Fit(_)),
+            "one video alone, with a pause at its end"
+        );
     }
 
     #[test]
     fn videos_that_differ_are_fitted_into_the_frame_of_the_first() {
         let wide = clip(864, 480, None);
         let tall = clip(480, 864, Some(("stereo", 2)));
-        let Plan::Fit(frame) = plan(&[wide.clone(), tall.clone()]) else {
+        let Plan::Fit(frame) = plan(&plain(&[wide.clone(), tall.clone()])) else {
             panic!("another shape is fitted");
         };
         assert_eq!((frame.width, frame.height), (864, 480), "the first's");
@@ -507,17 +572,17 @@ mod tests {
             Some((44100, "stereo".to_owned())),
             "the sound of the first video that has any"
         );
-        let Plan::Fit(mute) = plan(&[tall.clone(), wide.clone()]) else {
+        let Plan::Fit(mute) = plan(&plain(&[tall.clone(), wide.clone()])) else {
             panic!("a video without sound among ones with sound is fitted");
         };
         assert_eq!((mute.width, mute.height), (480, 864));
-        let Plan::Fit(silent) = plan(&[wide.clone(), clip(480, 864, None)]) else {
+        let Plan::Fit(silent) = plan(&plain(&[wide.clone(), clip(480, 864, None)])) else {
             panic!("another shape is fitted");
         };
         assert_eq!(silent.sound, None, "no video has sound");
         let with = clip(864, 480, Some(("mono", 1)));
         assert!(
-            matches!(plan(&[wide, with]), Plan::Fit(_)),
+            matches!(plan(&plain(&[wide, with])), Plan::Fit(_)),
             "the same shape, with and without sound"
         );
     }
@@ -551,7 +616,7 @@ mod tests {
             let mut other = first.clone();
             change(&mut other);
             assert!(
-                matches!(plan(&[first.clone(), other]), Plan::Fit(_)),
+                matches!(plan(&plain(&[first.clone(), other])), Plan::Fit(_)),
                 "{what} differs"
             );
         }
@@ -566,23 +631,29 @@ mod tests {
             .push(json!({"codec_type": "data", "codec_name": "bin_data"}));
         let extra = facts(&probe).expect("facts");
         assert_eq!(extra.tracks, ["video", "audio", "data"]);
-        assert!(matches!(plan(&[extra.clone(), extra]), Plan::Fit(_)));
+        assert!(matches!(
+            plan(&plain(&[extra.clone(), extra])),
+            Plan::Fit(_)
+        ));
     }
 
     #[test]
     fn what_cannot_be_copied_into_an_mp4_is_encoded_anew() {
         let mut other = clip(864, 480, None);
         other.frames.codec = "vp9".into();
-        assert!(matches!(plan(&[other.clone(), other]), Plan::Fit(_)));
+        assert!(matches!(
+            plan(&plain(&[other.clone(), other])),
+            Plan::Fit(_)
+        ));
         let mut sung = clip(864, 480, Some(("stereo", 2)));
         sung.sound.as_mut().expect("sound").codec = "opus".into();
         assert!(
-            matches!(plan(&[sung.clone(), sung]), Plan::Fit(_)),
+            matches!(plan(&plain(&[sung.clone(), sung])), Plan::Fit(_)),
             "the same sound in every video, but not AAC"
         );
         let mut odd = clip(865, 481, None);
         odd.frames.codec = "vp9".into();
-        let Plan::Fit(frame) = plan(&[odd]) else {
+        let Plan::Fit(frame) = plan(&plain(&[odd])) else {
             panic!("fitted");
         };
         assert_eq!((frame.width, frame.height), (864, 480), "even sizes");

@@ -132,20 +132,24 @@ impl From<label::Refusal> for Unchanged {
     }
 }
 
-/// The order of a label: the ids of the jobs under it, first to last, and of those among
-/// them whose videos an export joins, in the order it joins them.
+/// The order of a label: the ids of the jobs under it, first to last, of those among them
+/// whose videos an export joins, in the order it joins them, and of those among the videos
+/// the joined video pauses after.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Arrangement {
     pub jobs: Vec<String>,
     pub videos: Vec<String>,
+    pub pauses: Vec<String>,
 }
 
 /// The order `label` has among `jobs`.
 fn arrangement(jobs: &[Job], label: &str) -> Arrangement {
     let ids = |jobs: Vec<&Job>| jobs.into_iter().map(|job| job.id.clone()).collect();
+    let videos = join::sequence(jobs, label);
     Arrangement {
         jobs: ids(order::arranged(jobs, label)),
-        videos: ids(join::sequence(jobs, label)),
+        pauses: ids(videos.iter().copied().filter(|job| job.pause).collect()),
+        videos: ids(videos),
     }
 }
 
@@ -582,7 +586,7 @@ impl Desk {
         let (from, was, place) = (job.label.clone(), shelf.r18(&job.label), job.place);
         if from != label {
             // before a file is moved: an export that has joined this video is void
-            self.stop_exports(|order| order.clips.iter().any(|(job, _)| job == id));
+            self.stop_exports(|order| order.joins(id));
             // it goes after the jobs that are under the label, as a new job does
             job.place = last;
         }
@@ -605,6 +609,24 @@ impl Desk {
         }
         if r18 && !was {
             self.owe_if_made(job);
+        }
+        Ok(job.clone())
+    }
+
+    /// Has the video joined from a job's label pause after the job's video, or not. The
+    /// pause is written into the job's own record, like its place: it goes with the job
+    /// under another label, and that of an R18 label stays in the zone. An export under way
+    /// keeps the pauses it began with.
+    pub fn pause(&self, id: &str, pause: bool) -> Result<Job, Unchanged> {
+        let mut book = self.lock();
+        let job = book.jobs.iter_mut().find(|job| job.id == id);
+        let job = job.ok_or(Unchanged::NoSuchJob)?;
+        if job.pause != pause {
+            job.pause = pause;
+            if let Err(e) = self.record(job) {
+                job.pause = !pause;
+                return Err(Unchanged::Storage(e.to_string()));
+            }
         }
         Ok(job.clone())
     }
@@ -857,6 +879,7 @@ impl Desk {
             label,
             prompt_id: None,
             place: 0,
+            pause: true,
             zoned,
         };
         self.admit(&mut job)?;
@@ -942,7 +965,7 @@ impl Desk {
             if !book.jobs[at].phase.finished() {
                 return Err(Missing::Unfinished);
             }
-            self.stop_exports(|order| order.clips.iter().any(|(job, _)| job == id));
+            self.stop_exports(|order| order.joins(id));
             book.jobs.remove(at)
         };
         let _ = std::fs::remove_dir_all(self.dir(&job));

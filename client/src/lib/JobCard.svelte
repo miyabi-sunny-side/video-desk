@@ -3,7 +3,7 @@
 
   import type { Job } from "./api";
   import Icon from "./Icon.svelte";
-  import { gripName } from "./order";
+  import { gripName, pauseHint, pauseName } from "./order";
   import {
     frameAt,
     frameCount,
@@ -24,6 +24,8 @@
     fixed = false,
     held = false,
     small = false,
+    pauseSeconds,
+    onpause,
     onframe,
     onagain,
     onedit,
@@ -48,6 +50,10 @@
     held?: boolean;
     /** A row is being dragged: every job is one short row, so that the places are near each other. */
     small?: boolean;
+    /** How long the joined video pauses after a video that asks for it, in seconds. */
+    pauseSeconds: number;
+    /** The joined video is to pause after this video, or not to. */
+    onpause: (pause: boolean) => void;
     /** The frame the video shows was cut out, to be one end of the next video. */
     onframe: (end: "first" | "last", file: File) => void;
     /** Order the same thing once more. */
@@ -145,20 +151,34 @@
   id={`job-${job.id}`}
   data-phase={job.phase}
 >
-  <button
-    class="grip"
-    type="button"
-    data-grip={job.id}
-    aria-label={gripName(number)}
-    title={fixed ? undefined : "つかんで動かす（上下の矢印キーでも動きます）"}
-    disabled={fixed}
-    {...grip}
-  >
-    {#if number !== null}
-      <span class="number">{number}</span>
+  <div class="rail">
+    <button
+      class="grip"
+      type="button"
+      data-grip={job.id}
+      aria-label={gripName(number)}
+      title={fixed ? undefined : "つかんで動かす（上下の矢印キーでも動きます）"}
+      disabled={fixed}
+      {...grip}
+    >
+      {#if number !== null}
+        <span class="number">{number}</span>
+      {/if}
+      <Icon name="grip-vertical" />
+    </button>
+    {#if number !== null && !small}
+      <button
+        class="pause"
+        type="button"
+        aria-pressed={job.pause}
+        aria-label={pauseName(pauseSeconds)}
+        title={pauseHint(job.pause, pauseSeconds)}
+        onclick={() => onpause(!job.pause)}
+      >
+        <Icon name={job.pause ? "pause" : "chevrons-down"} />
+      </button>
     {/if}
-    <Icon name="grip-vertical" />
-  </button>
+  </div>
   {#if job.phase === "done"}
     <!-- svelte-ignore a11y_media_has_caption -->
     <video
@@ -327,7 +347,8 @@
 </li>
 
 <style lang="sass">
-  // The grip is the left edge of the job, over its whole height; the rest lies beside it.
+  // The left edge of the job, over its whole height, is its rail: the grip, and under it
+  // what the joined video does where this video ends. The rest lies beside it.
   .job
     display: grid
     grid-template-columns: 36px minmax(0, 1fr)
@@ -338,22 +359,27 @@
     // a job that is brought into view is not left under the header
     scroll-margin: calc(var(--header-h) + var(--sp-3)) 0 var(--sp-3)
 
-    > :not(.grip)
+    > :not(.rail)
       grid-column: 2
 
     &.held
       border-color: var(--c-accent)
       background: var(--c-accent-subtle)
 
+  .rail
+    display: flex
+    flex-direction: column
+    grid-row: 1 / span 3
+    border-right: 1px solid var(--c-border)
+
   .grip
     display: flex
+    flex: 1
     flex-direction: column
     align-items: center
     gap: var(--sp-1)
-    grid-row: 1 / span 3
     padding: var(--sp-2) 0
     border: none
-    border-right: 1px solid var(--c-border)
     background: transparent
     color: var(--c-muted)
     cursor: grab
@@ -375,6 +401,29 @@
 
   .held .grip
     cursor: grabbing
+
+  // Where the video ends: whether the joined video pauses there, or goes straight on. Told
+  // by the icon; the one that goes on is fainter as well.
+  .pause
+    display: flex
+    flex-shrink: 0
+    align-items: center
+    justify-content: center
+    height: 36px
+    padding: 0
+    border: none
+    background: transparent
+    color: var(--c-on-surface)
+    cursor: pointer
+
+    &[aria-pressed="false"]
+      color: var(--c-muted)
+
+    &:hover
+      background: var(--c-hover-1)
+
+    &:focus-visible
+      outline-offset: -2px
 
   .number
     color: var(--c-on-surface)
@@ -522,9 +571,11 @@
     align-items: center
     height: 64px
 
-    .grip
+    .rail
       grid-row: 1
       align-self: stretch
+
+    .grip
       justify-content: center
       padding: 0
 

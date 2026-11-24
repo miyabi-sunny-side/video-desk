@@ -2,6 +2,7 @@
 use crate::{
     depot,
     desk::{Desk, Export, Missing, Order, Refusal, Source, Unchanged, Unstarted},
+    join,
     label::{self, Label},
     shot::Shape,
 };
@@ -37,7 +38,7 @@ pub fn app(desk: Arc<Desk>) -> Router {
         )
         .route("/labels/{id}/order", get(arranged).put(rearrange))
         .route("/jobs", get(jobs).post(order))
-        .route("/jobs/{id}", patch(relabel).delete(delete))
+        .route("/jobs/{id}", patch(change_job).delete(delete))
         .route("/jobs/{id}/cancel", post(cancel))
         .route("/jobs/{id}/video", get(video))
         .route("/jobs/{id}/pictures/{file}", get(picture))
@@ -104,6 +105,7 @@ async fn info(State(desk): State<Arc<Desk>>) -> Json<Value> {
         "fps": crate::shot::FPS,
         "depot": desk.config.depot.is_some(),
         "ffmpeg": desk.joins(),
+        "pause_seconds": join::PAUSE,
     }))
 }
 
@@ -283,13 +285,17 @@ struct Listing {
 }
 
 /// The list that names no label is newest first. The list of a label is in the label's
-/// order, and tells which of its jobs are the videos an export joins.
+/// order, and tells which of its jobs are the videos an export joins, and which of those
+/// the joined video pauses after.
 async fn jobs(State(desk): State<Arc<Desk>>, Query(listing): Query<Listing>) -> Response {
     let Some(label) = listing.label else {
         return Json(json!({"jobs": desk.jobs()})).into_response();
     };
     match desk.under(&label) {
-        Some((jobs, order)) => Json(json!({"jobs": jobs, "videos": order.videos})).into_response(),
+        Some((jobs, order)) => Json(json!({
+            "jobs": jobs, "videos": order.videos, "pauses": order.pauses
+        }))
+        .into_response(),
         None => no_such_label(),
     }
 }
@@ -318,18 +324,29 @@ async fn rearrange(
     }
 }
 
+/// What is changed about a job: what is left out stays as it is.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct JobChange {
-    label: String,
+    /// The id of the label it is put under.
+    label: Option<String>,
+    /// Whether the joined video pauses after its video.
+    pause: Option<bool>,
 }
 
-async fn relabel(
+async fn change_job(
     State(desk): State<Arc<Desk>>,
     Path(id): Path<String>,
     Json(change): Json<JobChange>,
 ) -> Response {
-    match desk.relabel(&id, &change.label) {
+    let mut changed = desk.job(&id).ok_or(Unchanged::NoSuchJob);
+    if let Some(label) = &change.label {
+        changed = changed.and_then(|_| desk.relabel(&id, label));
+    }
+    if let Some(pause) = change.pause {
+        changed = changed.and_then(|_| desk.pause(&id, pause));
+    }
+    match changed {
         Ok(job) => Json(job).into_response(),
         Err(refused) => unchanged(refused, false),
     }

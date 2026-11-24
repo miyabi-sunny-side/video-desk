@@ -27,6 +27,8 @@
     "scissors",
     "tag",
     "grip-vertical",
+    "pause",
+    "chevrons-down",
   ] as const;
 </script>
 
@@ -146,6 +148,12 @@
     <circle cx="15" cy="12" r="1" />
     <circle cx="15" cy="5" r="1" />
     <circle cx="15" cy="19" r="1" />
+  {:else if name === "pause"}
+    <rect x="14" y="4" width="4" height="16" rx="1" />
+    <rect x="6" y="4" width="4" height="16" rx="1" />
+  {:else if name === "chevrons-down"}
+    <path d="m7 6 5 5 5-5" />
+    <path d="m7 13 5 5 5-5" />
   {/if}
 </svg>
 

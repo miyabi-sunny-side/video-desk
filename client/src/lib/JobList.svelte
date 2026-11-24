@@ -21,7 +21,9 @@
     videos,
     now,
     fps,
+    pauseSeconds,
     onarrange,
+    onpause,
     onframe,
     onagain,
     onedit,
@@ -37,8 +39,12 @@
     now: number;
     /** Frames per second of the videos. */
     fps: number;
+    /** How long the joined video pauses after a video that asks for it, in seconds. */
+    pauseSeconds: number;
     /** The jobs were put in another order: their ids, first to last, and the one that was moved. */
     onarrange: (ids: string[], moved: string) => void;
+    /** The joined video is to pause after a job's video, or not to. */
+    onpause: (job: Job, pause: boolean) => void;
     onframe: (job: Job, end: "first" | "last", file: File) => void;
     onagain: (job: Job) => void;
     onedit: (job: Job, words: "instruction" | "prompt") => void;
@@ -275,6 +281,8 @@
         fixed={jobs.length < 2}
         held={drag?.id === job.id}
         small={drag !== null}
+        {pauseSeconds}
+        onpause={(pause) => onpause(job, pause)}
         onframe={(end, file) => onframe(job, end, file)}
         onagain={() => onagain(job)}
         onedit={(words) => onedit(job, words)}

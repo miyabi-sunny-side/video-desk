@@ -10,6 +10,7 @@
     fetchJobs,
     forgetExport,
     moveJob,
+    pauseJob,
     postOrder,
     putOrder,
     startExport,
@@ -25,6 +26,7 @@
   } from "../lib/export";
   import Icon from "../lib/Icon.svelte";
   import JobList from "../lib/JobList.svelte";
+  import { keeper } from "../lib/keep";
   import { labelProblem } from "../lib/labels";
   import Modal from "../lib/Modal.svelte";
   import Picker from "../lib/Picker.svelte";
@@ -62,13 +64,9 @@
   let jobs = $state<Job[] | null>(null);
   /** The ids of the jobs an export of the open tab's label joins, in the order it joins them. */
   let videos = $state<string[]>([]);
-  /** The new orders that are still to be kept, by label: the newest one asked for each. Until the server has it, what it answers for the label is the order that was. */
-  const unsaved = new Map<string, { ids: string[]; moved: string }>();
-  /** One order at a time is on its way to the server, so that they arrive in the order they were made. */
-  let saving = false;
   let list = $state<JobList | undefined>();
-  /** The new order of the list was not kept. */
-  let orderProblem = $state<string | null>(null);
+  /** A change to the list, its order or a pause, was not kept. */
+  let listProblem = $state<string | null>(null);
   let failed = $state(false);
   /** The last export of the open tab's label: its videos, joined and written to the depot. */
   let exported = $state<Export | null>(null);
@@ -113,8 +111,13 @@
         fetchExport(label),
       ]);
       // not shown: the answer for a tab that was left in the meantime, one that is older
-      // than what is on screen, and one from before a new order of the list was kept
-      if (label === shelf.current && mine > shown && !unsaved.has(label)) {
+      // than what is on screen, and one from before a change to the list was kept
+      if (
+        label === shelf.current &&
+        mine > shown &&
+        !orders.has(label) &&
+        pauses.idle()
+      ) {
         shown = mine;
         jobs = list.jobs;
         videos = list.videos;
@@ -159,7 +162,7 @@
       videos = [];
       exported = null;
       exportProblem = null;
-      orderProblem = null;
+      listProblem = null;
       failed = false;
       void load();
     });
@@ -383,51 +386,55 @@
     words?.focus({ preventScroll: true });
   }
 
+  /** The new orders that are still to be kept, by label: until the server has one, what it answers for the label is the order that was. */
+  const orders = keeper<{ ids: string[]; moved: string }>(
+    (label, order) => putOrder(label, order.ids),
+    async (label, order, kept) => {
+      if (label !== shelf.current) {
+        return;
+      }
+      // the order the server has: the new one, or the one that was
+      outdate();
+      await load();
+      if (!kept) {
+        listProblem = "順番を保存できませんでした。もう一度入れ替えてください";
+        await tick();
+        list?.grasp(order.moved);
+      }
+    },
+  );
+
+  /** The pauses that are still to be kept, by job. */
+  const pauses = keeper<boolean>(pauseJob, async (id, _pause, kept) => {
+    if (!jobs?.some((job) => job.id === id)) {
+      return;
+    }
+    // what the server has: the pause as it was asked for, or as it was
+    outdate();
+    await load();
+    if (!kept) {
+      listProblem = "止める設定を保存できませんでした。もう一度押してください";
+    }
+  });
+
   /** Puts the jobs of the open tab in another order, at once on the page and then on the server. `moved`: the job that changed its place. */
-  async function arrange(ids: string[], moved: string) {
-    const label = shelf.current;
+  function arrange(ids: string[], moved: string) {
     const known = new Map((jobs ?? []).map((job) => [job.id, job]));
     outdate();
     jobs = ids.flatMap((id) => known.get(id) ?? []);
     videos = ids.filter((id) => videos.includes(id));
-    orderProblem = null;
-    unsaved.set(label, { ids, moved });
-    if (!saving) {
-      saving = true;
-      await keepOrders();
-      saving = false;
-    }
+    listProblem = null;
+    orders.put(shelf.current, { ids, moved });
   }
 
-  /** Sends the orders that are to be kept, one after the other, until none is left. */
-  async function keepOrders() {
-    for (;;) {
-      const next = unsaved.entries().next();
-      if (next.done) {
-        return;
-      }
-      const [label, order] = next.value;
-      const kept = await putOrder(label, order.ids).then(
-        () => true,
-        () => false,
-      );
-      if (unsaved.get(label) !== order) {
-        // a newer order was asked for meanwhile: it carries the whole list, and goes next
-        continue;
-      }
-      unsaved.delete(label);
-      if (label === shelf.current) {
-        // the order the server has: the new one, or the one that was
-        outdate();
-        await load();
-        if (!kept) {
-          orderProblem =
-            "順番を保存できませんでした。もう一度入れ替えてください";
-          await tick();
-          list?.grasp(order.moved);
-        }
-      }
-    }
+  /** Has the joined video pause after a job's video, or not: at once on the page and then on the server. */
+  function pause(job: Job, on: boolean) {
+    outdate();
+    jobs = (jobs ?? []).map((other) =>
+      other.id === job.id ? { ...other, pause: on } : other,
+    );
+    listProblem = null;
+    pauses.put(job.id, on);
   }
 
   async function cancel(job: Job) {
@@ -733,8 +740,8 @@
           </div>
         {/if}
 
-        {#if orderProblem}
-          <p class="problem order-problem" role="alert">{orderProblem}</p>
+        {#if listProblem}
+          <p class="problem list-problem" role="alert">{listProblem}</p>
         {/if}
 
         {#if jobs.length > 0}
@@ -744,7 +751,9 @@
             {videos}
             {now}
             fps={info.fps}
-            onarrange={(ids, moved) => void arrange(ids, moved)}
+            pauseSeconds={info.pause_seconds}
+            onarrange={arrange}
+            onpause={pause}
             onframe={useFrame}
             onagain={(job) => void order(draftFrom(job, "instruction"))}
             onedit={edit}
@@ -1000,7 +1009,7 @@
     font-size: var(--fs-sm)
 
   // Told where the list is being read, however far down that is.
-  .order-problem
+  .list-problem
     position: sticky
     top: calc(var(--header-h) + var(--sp-2))
     z-index: 1

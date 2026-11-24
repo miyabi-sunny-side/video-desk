@@ -63,6 +63,16 @@ const grip = (page: Page, n: number) =>
     .getByRole("button", { name: /順番を入れ替える$/ });
 /** The line that shows where a dragged card would go. */
 const mark = (page: Page) => page.locator(".mark");
+/** The mark at the end of the `n`th card (from 0): whether the joined video pauses after its video. */
+const pauseMark = (page: Page, n: number) =>
+  cards(page).nth(n).getByRole("button", { name: "この動画の後で 1 秒止める" });
+
+/** The words of the videos the joined video of the default label pauses after, as the server keeps them. */
+async function pausing(page: Page): Promise<string[]> {
+  const list = await page.request.get("/api/jobs?label=default");
+  const { jobs, pauses } = (await list.json()) as Listed & { pauses: string[] };
+  return pauses.map((id) => jobs.find((job) => job.id === id)!.instruction);
+}
 
 /** What the cards say, in their order: the words each was ordered with. */
 async function listed(page: Page): Promise<string[]> {
@@ -925,6 +935,8 @@ test("the order is changed with the keyboard", async ({ page }) => {
 
   // the other things on a card are still reached by the keyboard, after the grip
   await page.keyboard.press("Tab");
+  await expect(pauseMark(page, 2)).toBeFocused();
+  await page.keyboard.press("Tab");
   await expect(cards(page).nth(2).locator("video")).toBeFocused();
 });
 
@@ -1075,6 +1087,181 @@ test("on a low window the words of the form come into sight and keep their heigh
   await make(page).scrollIntoViewIfNeeded();
   await expect(make(page)).toBeInViewport({ ratio: 1 });
 });
+
+test("the mark at the end of a video says whether the joined video pauses there, and switches it", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await order(page, "一本目");
+  await order(page, "二本目");
+  set("comfy_error");
+  await words(page).fill("作れなかった物");
+  await make(page).click();
+  await expect(cards(page).last().getByRole("status")).toHaveText(
+    "ComfyUI で動画を作れませんでした",
+  );
+  clear("comfy_error");
+
+  // after every video until it is switched off; a job without a video has no mark
+  await expect(pauseMark(page, 0)).toHaveAttribute("aria-pressed", "true");
+  await expect(pauseMark(page, 1)).toHaveAttribute("aria-pressed", "true");
+  await expect(pauseMark(page, 2)).toHaveCount(0);
+  expect(await pausing(page)).toEqual(["一本目", "二本目"]);
+  await expect(pauseMark(page, 0)).toHaveAttribute(
+    "title",
+    "つないだ動画は、この動画の後で 1 秒止まります",
+  );
+  // the mark lies at the end of the video's rail: under the grip, at the left edge
+  const rail = (await grip(page, 0).boundingBox())!;
+  const at = (await pauseMark(page, 0).boundingBox())!;
+  expect(at.x).toBe(rail.x);
+  expect(at.y).toBeGreaterThanOrEqual(rail.y + rail.height);
+  expect(at.width, "as wide as the grip").toBe(rail.width);
+  expect(at.height).toBeGreaterThanOrEqual(36);
+
+  await pauseMark(page, 0).click();
+  await expect(pauseMark(page, 0)).toHaveAttribute("aria-pressed", "false");
+  await expect(pauseMark(page, 0)).toHaveAttribute(
+    "title",
+    "つないだ動画は、この動画の後で止まりません",
+  );
+  await expect.poll(() => pausing(page)).toEqual(["二本目"]);
+  // told by the shape of the mark, not by its colour alone
+  const shape = (n: number) => pauseMark(page, n).locator("svg").innerHTML();
+  expect(await shape(0)).not.toBe(await shape(1));
+  await shot(page, "pauses");
+
+  // still so when the page is opened again
+  await page.reload();
+  await expect(pauseMark(page, 0)).toHaveAttribute("aria-pressed", "false");
+  await expect(pauseMark(page, 1)).toHaveAttribute("aria-pressed", "true");
+
+  // with the keyboard: the mark follows the grip, and Space and Enter switch it
+  await grip(page, 1).focus();
+  await page.keyboard.press("Tab");
+  await expect(pauseMark(page, 1)).toBeFocused();
+  await page.keyboard.press("Space");
+  await expect(pauseMark(page, 1)).toHaveAttribute("aria-pressed", "false");
+  await expect.poll(() => pausing(page)).toEqual([]);
+  await page.keyboard.press("Enter");
+  await expect(pauseMark(page, 1)).toHaveAttribute("aria-pressed", "true");
+  await expect(pauseMark(page, 1)).toBeFocused();
+  await expect.poll(() => pausing(page)).toEqual(["二本目"]);
+
+  // the pause goes with its video to another place
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("ArrowUp");
+  await expect
+    .poll(() => listed(page))
+    .toEqual(["二本目", "一本目", "作れなかった物"]);
+  await expect(pauseMark(page, 0)).toHaveAttribute("aria-pressed", "true");
+  await expect(pauseMark(page, 1)).toHaveAttribute("aria-pressed", "false");
+});
+
+test("a pause that was not kept is said, and the mark is as the server has it", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await order(page, "一本目");
+  await page.route("**/api/jobs/*", (route) =>
+    route.request().method() === "PATCH" ? route.abort() : route.continue(),
+  );
+  await pauseMark(page, 0).click();
+  await expect(page.getByRole("alert")).toHaveText(
+    "止める設定を保存できませんでした。もう一度押してください",
+  );
+  await expect(pauseMark(page, 0)).toHaveAttribute("aria-pressed", "true");
+  await expect(pauseMark(page, 0)).toBeFocused();
+  expect(await pausing(page)).toEqual(["一本目"]);
+
+  // pressed once more, with the server there again: kept, and the complaint goes
+  await page.unroute("**/api/jobs/*");
+  await page.keyboard.press("Enter");
+  await expect(pauseMark(page, 0)).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect.poll(() => pausing(page)).toEqual([]);
+});
+
+test("pauses switched in quick succession reach the server one after the other", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await order(page, "一本目");
+  await order(page, "二本目");
+  // the first change is held on its way; more are made meanwhile
+  const sent: string[] = [];
+  let free = () => {};
+  const held = new Promise<void>((resolve) => (free = resolve));
+  await page.route("**/api/jobs/*", async (route) => {
+    if (route.request().method() === "PATCH") {
+      sent.push(route.request().postData() ?? "");
+      if (sent.length === 1) {
+        await held;
+      }
+    }
+    await route.continue();
+  });
+  await pauseMark(page, 0).click();
+  await pauseMark(page, 1).click();
+  await pauseMark(page, 1).click();
+  await pauseMark(page, 1).click();
+  await expect(pauseMark(page, 0)).toHaveAttribute("aria-pressed", "false");
+  await expect(pauseMark(page, 1)).toHaveAttribute("aria-pressed", "false");
+  // the list is read meanwhile: what the server still has does not undo the marks
+  const read = page.waitForResponse("**/api/jobs?label=default");
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event("visibilitychange")),
+  );
+  await read;
+  await expect(pauseMark(page, 0)).toHaveAttribute("aria-pressed", "false");
+  await expect(pauseMark(page, 1)).toHaveAttribute("aria-pressed", "false");
+  expect(sent, "the others wait for the first").toHaveLength(1);
+  free();
+  await expect.poll(() => pausing(page)).toEqual([]);
+  expect(sent, "of the second video only the last change is sent").toEqual([
+    '{"pause":false}',
+    '{"pause":false}',
+  ]);
+  await expect(pauseMark(page, 0)).toHaveAttribute("aria-pressed", "false");
+  await expect(pauseMark(page, 1)).toHaveAttribute("aria-pressed", "false");
+});
+
+for (const theme of ["dark", "light"] as const) {
+  for (const width of [1280, 400, 320]) {
+    test(`the marks of the pauses fit: ${theme}, ${width}px`, async ({
+      page,
+    }) => {
+      await page.emulateMedia({ colorScheme: theme });
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto("/");
+      await order(page, "一本目");
+      await order(page, "二本目");
+      await order(page, "三本目");
+      await pauseMark(page, 1).click();
+      await expect(pauseMark(page, 1)).toHaveAttribute("aria-pressed", "false");
+      for (const n of [0, 1, 2]) {
+        const at = (await pauseMark(page, n).boundingBox())!;
+        expect(at.x).toBeGreaterThanOrEqual(0);
+        expect(at.x + at.width).toBeLessThanOrEqual(width);
+      }
+      expect(await overflow(page)).toBeLessThanOrEqual(0);
+      await shot(page, `pauses-${theme}-${width}`);
+      // the mark that is focused shows it
+      await pauseMark(page, 0).focus();
+      await page.keyboard.press("Shift+Tab");
+      await page.keyboard.press("Tab");
+      await expect(pauseMark(page, 0)).toBeFocused();
+      await shot(page, `pauses-focus-${theme}-${width}`, true);
+      // a card in hand: the rows are short, and carry no marks
+      await take(page, 1, 300);
+      await expect(pauseMark(page, 0)).toHaveCount(0);
+      expect(await overflow(page)).toBeLessThanOrEqual(0);
+      await page.keyboard.press("Escape");
+      await page.mouse.up();
+      await expect(pauseMark(page, 1)).toHaveAttribute("aria-pressed", "false");
+    });
+  }
+}
 
 test.describe("with a finger", () => {
   test.use({ hasTouch: true, viewport: { width: 400, height: 800 } });

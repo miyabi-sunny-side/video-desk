@@ -10,6 +10,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+use video::{MOVED, QUARTER, STILL, apart};
+
+#[path = "support/video.rs"]
+mod video;
+
 const SUPPORT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support");
 
 fn free_port() -> u16 {
@@ -383,6 +388,42 @@ impl Rig {
             list.map(|id| id.as_str().unwrap().to_owned()).collect()
         };
         (ids("jobs"), ids("videos"))
+    }
+
+    /// The ids of the videos the joined video of a label pauses after, as the desk tells
+    /// them.
+    async fn pauses_of(&self, label: &str) -> Vec<String> {
+        let (status, order) = self.get(&format!("/api/labels/{label}/order")).await;
+        assert_eq!(status, 200, "{order}");
+        let list = order["pauses"].as_array().unwrap().iter();
+        list.map(|id| id.as_str().unwrap().to_owned()).collect()
+    }
+
+    /// Asks for the joined video to pause after a job's video, or not to.
+    async fn pause(&self, id: &str, pause: bool) -> (u16, Value) {
+        self.send(
+            reqwest::Method::PATCH,
+            &format!("/api/jobs/{id}"),
+            json!({"pause": pause}),
+        )
+        .await
+    }
+
+    /// Writes the videos of a label to the depot and answers with the one file that lies
+    /// there then: its length in seconds, and its pictures.
+    async fn written(&self, label: &str) -> (f64, Vec<Vec<u8>>) {
+        let (status, started) = self.export(label).await;
+        assert_eq!(status, 202, "{started}");
+        let done = self.exported(label, "done").await;
+        assert_eq!(done["failure"], Value::Null, "{done}");
+        let sent = self.sent();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        let (seconds, width, height) = probed(&sent[0]);
+        let size = |n: u64| u32::try_from(n).unwrap();
+        (
+            seconds,
+            video::pictures(&sent[0], size(width), size(height)),
+        )
     }
 
     /// A job, whichever label it is under.
@@ -1205,7 +1246,7 @@ async fn the_page_is_told_what_can_be_ordered() {
         .unwrap();
     assert_eq!(
         info,
-        json!({"seconds": [3, 5, 8], "default_seconds": 5, "max_refs": 9, "fps": 24, "depot": true, "ffmpeg": true})
+        json!({"seconds": [3, 5, 8], "default_seconds": 5, "max_refs": 9, "fps": 24, "depot": true, "ffmpeg": true, "pause_seconds": 1.0})
     );
 }
 
@@ -1902,8 +1943,8 @@ async fn the_finished_videos_of_a_label_are_joined_and_written_to_the_depot() {
     assert_eq!(sent, [rig.path(&format!("depot_store/video-desk/{name}"))]);
     let (seconds, width, height) = probed(&sent[0]);
     assert!(
-        (seconds - 2.0).abs() < 0.2,
-        "two videos of a second each, not the failed and the unfinished: {seconds}"
+        (seconds - 4.0).abs() < 0.2,
+        "two videos of a second each and a pause of a second after each, not the failed and the unfinished: {seconds}"
     );
     assert_eq!((width, height), (160, 96));
     assert!(
@@ -1976,7 +2017,10 @@ async fn an_r18_label_is_marked_in_the_depot_before_its_videos_are_sent_into_the
     let sent = rig.sent();
     assert_eq!(sent.len(), 1, "{sent:?}");
     let (seconds, ..) = probed(&sent[0]);
-    assert!((seconds - 2.0).abs() < 0.2, "{seconds}");
+    assert!(
+        (seconds - 4.0).abs() < 0.2,
+        "two videos and two pauses: {seconds}"
+    );
     assert!(rig.files("state/r18/exports").is_empty(), "removed after");
 }
 
@@ -2030,8 +2074,8 @@ async fn videos_of_different_shapes_become_one_video() {
     assert_eq!(sent.len(), 1, "{sent:?}");
     let (seconds, width, height) = probed(&sent[0]);
     assert!(
-        (seconds - 3.5).abs() < 0.2,
-        "1 + 1.5 + 1 seconds: {seconds}"
+        (seconds - 6.5).abs() < 0.2,
+        "1 + 1.5 + 1 seconds, and a pause of a second after each: {seconds}"
     );
     assert_eq!((width, height), (160, 96), "the frame of the first video");
 }
@@ -2417,7 +2461,10 @@ async fn the_jobs_of_a_label_are_put_in_an_order_that_is_kept_through_a_restart(
 
     let (status, order) = rig.reorder(&study, &[cat_c, cat_a, cat_b]).await;
     assert_eq!(status, 200, "{order}");
-    assert_eq!(order, json!({"jobs": [cat_c, cat_a, cat_b], "videos": []}));
+    assert_eq!(
+        order,
+        json!({"jobs": [cat_c, cat_a, cat_b], "videos": [], "pauses": []})
+    );
     assert_eq!(rig.listed(Some(&study)).await, [cat_c, cat_a, cat_b]);
 
     let cat_d = queued(&rig, "猫 d", &study).await;
@@ -2579,7 +2626,10 @@ async fn an_export_joins_the_videos_in_the_order_of_the_label() {
     let sent = rig.sent();
     assert_eq!(sent.len(), 1, "{sent:?}");
     let (seconds, width, height) = probed(&sent[0]);
-    assert!((seconds - 2.5).abs() < 0.2, "1.5 + 1 seconds: {seconds}");
+    assert!(
+        (seconds - 4.5).abs() < 0.2,
+        "1.5 + 1 seconds, and a pause after each: {seconds}"
+    );
     assert_eq!(
         (width, height),
         (96, 160),
@@ -2708,4 +2758,215 @@ async fn jobs_from_before_the_order_could_be_changed_are_listed_as_they_were_ord
         rig.listed(Some("default")).await,
         [ids[2], ids[0], ids[1], new]
     );
+}
+
+#[tokio::test]
+async fn the_joined_video_pauses_for_a_second_after_each_video_it_is_not_told_otherwise() {
+    let mut rig = Rig::new().await;
+    let study = rig.label("study", false).await;
+    let first = rig.made(&study).await;
+    let first = first.as_str();
+    rig.set("comfy_error", "");
+    let failed = queued(&rig, "猫が跳ぶ", &study).await;
+    rig.reaches(&failed, "failed").await;
+    rig.clear("comfy_error");
+    let second = rig.made(&study).await;
+    let second = second.as_str();
+    let third = rig.made(&study).await;
+    let third = third.as_str();
+
+    let (_, info) = rig.get("/api/info").await;
+    assert_eq!(info["pause_seconds"], json!(1.0), "how long a pause is");
+    assert_eq!(
+        rig.pauses_of(&study).await,
+        [first, second, third],
+        "after every video, the last one too, and not after a job without a video"
+    );
+    let (_, list) = rig.get(&format!("/api/jobs?label={study}")).await;
+    assert_eq!(
+        list["pauses"],
+        json!([first, second, third]),
+        "the list of the label tells them too"
+    );
+    let told = list["jobs"].as_array().unwrap().iter();
+    assert!(told.clone().all(|job| job["pause"] == true), "{list}");
+
+    let (status, job) = rig.pause(second, false).await;
+    assert_eq!((status, &job["pause"]), (200, &json!(false)), "{job}");
+    assert_eq!(rig.pauses_of(&study).await, [first, third]);
+    // the pause goes with its video when the order is changed
+    let (status, order) = rig.reorder(&study, &[third, first, second]).await;
+    assert_eq!(status, 200, "{order}");
+    assert_eq!(order["pauses"], json!([third, first]));
+    rig.stop_server();
+    rig.start_server().await;
+    assert_eq!(
+        rig.pauses_of(&study).await,
+        [third, first],
+        "kept through a restart"
+    );
+    assert_eq!(rig.job(second).await["pause"], false);
+
+    // 24 pictures a second: the third video, its pause, the first, its pause, the second
+    let (seconds, shown) = rig.written(&study).await;
+    assert!(
+        (seconds - 5.0).abs() < 0.2,
+        "three videos of a second each and two pauses of a second: {seconds}"
+    );
+    assert_eq!(shown.len(), 120, "five seconds of pictures");
+    for pause in [24..48, 72..96] {
+        let end = &shown[pause.start - 1];
+        assert!(
+            apart(&shown[pause.start - 1 - QUARTER], end) > MOVED,
+            "the video moves until it ends at {}",
+            pause.start
+        );
+        for at in [pause.start, pause.end - 1] {
+            assert!(
+                apart(end, &shown[at]) < STILL,
+                "picture {at} is the last one of the video before it: {}",
+                apart(end, &shown[at])
+            );
+        }
+        assert!(
+            apart(end, &shown[pause.end]) > MOVED,
+            "after the pause the next video begins at {}",
+            pause.end
+        );
+    }
+    assert!(
+        apart(&shown[119 - QUARTER], &shown[119]) > MOVED,
+        "no pause after the last: it moves to the end of the joined video"
+    );
+}
+
+#[tokio::test]
+async fn videos_the_joined_one_does_not_pause_after_follow_each_other_at_once() {
+    let rig = Rig::new().await;
+    let study = rig.label("study", false).await;
+    for _ in 0..2 {
+        let id = rig.made(&study).await;
+        let (status, job) = rig.pause(&id, false).await;
+        assert_eq!((status, &job["pause"]), (200, &json!(false)), "{job}");
+    }
+    assert!(rig.pauses_of(&study).await.is_empty());
+
+    let (seconds, shown) = rig.written(&study).await;
+    assert!(
+        (seconds - 2.0).abs() < 0.2,
+        "two videos of a second each and nothing more: {seconds}"
+    );
+    assert_eq!(shown.len(), 48);
+    assert!(
+        apart(&shown[23], &shown[24]) > MOVED,
+        "the second video begins where the first ends"
+    );
+}
+
+#[tokio::test]
+async fn a_pause_is_kept_with_its_job_wherever_the_job_goes() {
+    let rig = Rig::new().await;
+    let study = rig.label("study", false).await;
+    let other = rig.label("other", false).await;
+    let late = rig.label("late", true).await;
+    let cat = rig.made(&study).await;
+    let cat = cat.as_str();
+    let dog = rig.made(&other).await;
+    let dog = dog.as_str();
+
+    // a change that is not understood changes nothing
+    let job = format!("/api/jobs/{cat}");
+    for body in [json!({"pause": "yes"}), json!({"still": true})] {
+        let (status, _) = rig.send(reqwest::Method::PATCH, &job, body.clone()).await;
+        assert!((400..500).contains(&status), "{body}: {status}");
+    }
+    let (status, same) = rig.send(reqwest::Method::PATCH, &job, json!({})).await;
+    assert_eq!((status, &same["pause"]), (200, &json!(true)), "{same}");
+    let (status, none) = rig.pause("20260101-000000-0000", false).await;
+    assert_eq!((status, &none["error"]), (404, &json!("not_found")));
+    assert_eq!(rig.pauses_of(&study).await, [cat], "as it was");
+
+    // with another label in one request, and under that label from then on
+    let change = json!({"label": other, "pause": false});
+    let (status, moved) = rig.send(reqwest::Method::PATCH, &job, change).await;
+    assert_eq!(status, 200, "{moved}");
+    assert_eq!(
+        (&moved["label"], &moved["pause"]),
+        (&json!(other), &json!(false))
+    );
+    assert!(rig.pauses_of(&study).await.is_empty());
+    assert_eq!(
+        rig.pauses_of(&other).await,
+        [dog],
+        "not after the one that came"
+    );
+    let (status, _) = rig.relabel(cat, &study).await;
+    assert_eq!(status, 200, "moved back");
+    assert!(rig.pauses_of(&study).await.is_empty(), "still switched off");
+
+    // under an R18 label it is told to the label's name only, and kept in the zone
+    let (status, _) = rig.relabel(cat, &late).await;
+    assert_eq!(status, 200, "into the zone");
+    let (status, on) = rig.pause(cat, true).await;
+    assert_eq!((status, &on["pause"]), (200, &json!(true)), "{on}");
+    assert_eq!(rig.pauses_of(&late).await, [cat]);
+    assert!(rig.pauses_of(&study).await.is_empty());
+    assert_eq!(
+        naming(&rig.path("state"), cat),
+        Vec::<PathBuf>::new(),
+        "nothing outside the R18 place names the job"
+    );
+    let kept = rig.path(&format!("state/r18/jobs/{cat}/job.json"));
+    let kept: Value = serde_json::from_slice(&std::fs::read(kept).unwrap()).unwrap();
+    assert_eq!(kept["pause"], true, "in the job's own record: {kept}");
+}
+
+#[tokio::test]
+async fn videos_from_before_the_pauses_are_read_as_they_are_and_paused_after() {
+    let mut rig = Rig::new().await;
+    rig.stop_server();
+    // job.json as v0.1.5 wrote it, without a pause, and the video where ComfyUI saved it
+    let id = "20261124-101500-9fff";
+    let video = format!("video/desk/{id}_00001_.mp4");
+    let saved = rig.path(&format!("output/{video}"));
+    std::fs::create_dir_all(saved.parent().unwrap()).unwrap();
+    std::fs::copy(format!("{SUPPORT}/sample.mp4"), saved).unwrap();
+    let job = json!({
+        "id": id, "created_unix": 1_795_000_000_u64, "created_micros": 5,
+        "instruction": "猫が振り向く", "raw": false, "seconds": 5, "shape": "wide", "seed": 7,
+        "pictures": {"first": null, "last": null, "refs": []},
+        "phase": "done", "phase_since_unix": 1_795_000_090_u64, "waiting_for": [],
+        "failure": null, "prompt": null, "gist": null, "video": video,
+        "took": {"writing": null, "waiting": null, "generating": 80.0},
+        "label": "default", "prompt_id": null, "place": 1
+    });
+    let dir = rig.path(&format!("state/jobs/{id}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let text = serde_json::to_string_pretty(&job).unwrap();
+    std::fs::write(dir.join("job.json"), &text).unwrap();
+    rig.start_server().await;
+
+    assert_eq!(
+        rig.job(id).await["pause"],
+        true,
+        "paused after, like a new one"
+    );
+    assert_eq!(rig.pauses_of("default").await, [id]);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("job.json")).unwrap(),
+        text,
+        "a start does not rewrite the job"
+    );
+    let (seconds, shown) = rig.written("default").await;
+    assert!(
+        (seconds - 2.0).abs() < 0.2,
+        "the video and a pause at its end: {seconds}"
+    );
+    assert!(apart(&shown[23], &shown[47]) < STILL, "its last picture");
+
+    let (status, off) = rig.pause(id, false).await;
+    assert_eq!((status, &off["pause"]), (200, &json!(false)), "{off}");
+    let kept: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("job.json")).unwrap()).unwrap();
+    assert_eq!(kept["pause"], false, "written down once it is changed");
 }

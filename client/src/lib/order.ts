@@ -1,5 +1,5 @@
 // Putting the rows of a list in another order: the arithmetic of a drag and of the arrow
-// keys. Nothing here touches the page.
+// keys, and what the marks on a row are called. Nothing here touches the page.
 
 /** Where a row lies on screen. */
 export interface Box {
@@ -94,4 +94,16 @@ export function gripName(number: number | null): string {
 /** What is said once a row was moved to `place` (from 0) among `total`. */
 export function movedText(place: number, total: number): string {
   return `${place + 1} 番目へ移しました（全 ${total} 件）`;
+}
+
+/** What the mark at the end of a row is called: it switches the pause of `seconds` the joined video makes after the row's video. */
+export function pauseName(seconds: number): string {
+  return `この動画の後で ${seconds} 秒止める`;
+}
+
+/** What the joined video does after a row's video, as the mark stands. */
+export function pauseHint(on: boolean, seconds: number): string {
+  return on
+    ? `つないだ動画は、この動画の後で ${seconds} 秒止まります`
+    : "つないだ動画は、この動画の後で止まりません";
 }
