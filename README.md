@@ -88,9 +88,8 @@ Open <http://127.0.0.1:5018/>. The labels of the page are in Japanese.
   With the LLM down, this is the way to still make a video: write the English prompt yourself.
 - The tabs in the title row are the labels. A tab lists its videos, and a new video goes under
   the tab that is open. The + after the tabs adds a label: a name, and 普通 (ordinary) or R18.
-  The tag icon on a video puts it under another label (the icon is there once there is a
-  second label). A right click on a tab, a long press, or Shift+F10 opens its menu: rename
-  it, make it R18 or ordinary, delete it.
+  The tag icon on a video puts it under another label. A right click on a tab, a long press,
+  or Shift+F10 opens its menu: rename it, make it R18 or ordinary, delete it.
 
 A job first shows "prompt を書いています" (the LLM writes, about ten seconds), then
 "生成中" with the time so far. With an 8-step H3 model on a 16 GB card, a 5-second video of

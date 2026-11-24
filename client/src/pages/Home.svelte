@@ -517,7 +517,7 @@
               onedit={(from) => edit(job, from)}
               oncancel={() => void cancel(job)}
               ondelete={() => (deleting = job)}
-              onmove={others.length > 0 ? () => askWhere(job) : undefined}
+              onmove={() => askWhere(job)}
             />
           {/each}
         </ul>
@@ -564,6 +564,11 @@
 {#if moving}
   {@const job = moving}
   <Modal title="ラベルを移す" onclose={closeMove}>
+    {#if others.length === 0}
+      <p class="nowhere">
+        移す先のラベルがまだありません。題の行の「+」でラベルを足せます。
+      </p>
+    {/if}
     <div class="choices">
       {#each others as label, n (label.id)}
         <button
@@ -589,6 +594,11 @@
   .place
     min-width: 0
     overflow-wrap: anywhere
+
+  .nowhere
+    margin: 0
+    color: var(--c-muted)
+    font-size: var(--fs-sm)
 
   .move-problem
     margin-top: var(--sp-3)

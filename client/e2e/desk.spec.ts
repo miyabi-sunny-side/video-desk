@@ -563,10 +563,17 @@ test("a label is a tab: its videos are listed under it and new ones go into it",
   await page.goto("/");
   await expect(tab(page, "未分類")).toHaveAttribute("aria-selected", "true");
   await order(page, "猫が窓の外を見る");
-  // with one label there is nowhere to move a video to
-  await expect(
-    cards(page).first().getByRole("button", { name: "ラベルを移す" }),
-  ).toHaveCount(0);
+  // every video has the label icon; with one label it says there is nowhere to move to yet
+  await cards(page)
+    .first()
+    .getByRole("button", { name: "ラベルを移す" })
+    .click();
+  const nowhere = page.getByRole("dialog", { name: "ラベルを移す" });
+  await expect(nowhere).toContainText("移す先のラベルがまだありません");
+  await expect(nowhere.getByRole("button")).toHaveCount(1);
+  await shot(page, "move-nowhere", true);
+  await page.keyboard.press("Escape");
+  await expect(nowhere).toBeHidden();
 
   await addLabel(page, "解説");
   await expect(tab(page, "解説")).toHaveAttribute("aria-selected", "true");

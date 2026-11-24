@@ -38,8 +38,8 @@
     onedit: (words: "instruction" | "prompt") => void;
     oncancel: () => void;
     ondelete: () => void;
-    /** Put the job under another label. Left out when there is no other label. */
-    onmove?: () => void;
+    /** Put the job under another label. */
+    onmove: () => void;
   } = $props();
 
   const standing = $derived(status(job, now, usual));
@@ -204,17 +204,15 @@
         />
       {/each}
       <span class="actions">
-        {#if onmove}
-          <button
-            class="icon-btn"
-            type="button"
-            aria-label="ラベルを移す"
-            title="ラベルを移す"
-            onclick={onmove}
-          >
-            <Icon name="tag" />
-          </button>
-        {/if}
+        <button
+          class="icon-btn"
+          type="button"
+          aria-label="ラベルを移す"
+          title="ラベルを移す"
+          onclick={onmove}
+        >
+          <Icon name="tag" />
+        </button>
         {#if job.phase === "done"}
           <button
             class="icon-btn"
