@@ -11,7 +11,10 @@ gpu-switch (SWITCH_PORT)
   owner         the current owner (absent: nobody)
   gpu_busy      while present, POST /api/switch answers 409 with the tenant "render" busy
 LLM (LLM_PORT)
-  llm_reply     the content of the next replies (absent: a prompt that quotes the request)
+  llm_reply     the content of the next replies (absent: the parts of a prompt, with the request
+                in the scene and handed whole to the first step)
+  llm_forgets   a part of the request that is handed to no step, until the LLM is told so
+  llm_deaf      while present, being told changes nothing
   llm_down      while present, answers 500
 depot (DEPOT_PORT)
   serves depot.json as /api/items and DIR/depot/ as /files/ and /thumbs/
@@ -166,9 +169,15 @@ class Llm(Base):
         if flag("llm_reply"):
             reply = open(path("llm_reply")).read()
         else:
-            request = texts[-1].split("\n", 1)[1]
-            shows = [f"the thing {n}" for n in range(1, 1 + sum(text.startswith("Reference image") for text in texts))]
-            reply = json.dumps({"pictures": shows, "prompt": f"A video of: {request}\n\nTimeline:\n- [0s-5s] It happens.", "gist": f"「{request}」の動画です。"}, ensure_ascii=False)
+            request = next(text for text in texts if text.startswith("The request:")).split("\n", 1)[1]
+            told = any(text.startswith("Your last answer left") for text in texts) and not flag("llm_deaf")
+            # the user's words each step carries: all of them, or what stands around the forgotten part
+            words = request.split(open(path("llm_forgets")).read(), 1) if flag("llm_forgets") and not told else [request]
+            shows = {f"<Picture {n}>": f"the thing {n}" for n in range(1, 1 + sum(text.startswith("Reference image") for text in texts))}
+            steps = [{"words": words[0], "does": "It begins.", "how": "Slowly.", "seconds": 2, "back": f"「{request}」の動画です。"},
+                     {"words": words[-1] if len(words) > 1 else "", "does": "It happens.", "how": "", "seconds": 3, "back": ""}]
+            reply = json.dumps({"pictures": shows, "setting": [], "scene": f"A video of: {request}", "steps": steps,
+                                "camera": "A static camera.", "keeps": "Everything else.", "sounds": "A soft thud. No speech."}, ensure_ascii=False)
         self.answer({"choices": [{"message": {"content": reply}, "finish_reason": "stop"}]})
 
 

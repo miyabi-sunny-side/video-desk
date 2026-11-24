@@ -1,12 +1,32 @@
-//! Asking the LLM to turn what the user wrote into a prompt for the video model.
+//! Asking the LLM to carry what the user wrote over into a prompt for the video model.
+//!
+//! The LLM does not write the prompt. It answers with the parts (the scene, the user's steps one
+//! by one, the camera, the sounds) and [`Written::prompt`] puts them together, so a part cannot be
+//! lost between what the LLM understood and what the video model reads. With each step the LLM
+//! copies the user's own words it carries, and [`left_out`] finds the words it copied nowhere.
 use crate::shot::Shape;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 /// What the LLM is told about its job.
 pub const SYSTEM: &str = include_str!("rewrite_system.txt");
 
 /// How many replies are read before giving up.
 pub const TRIES: u64 = 3;
+
+/// The line that rules background music out, in the words the video model was trained on
+/// (the prompt-writing guide of its maker: `N/A` when nothing but the scene itself is to be heard).
+pub const NO_MUSIC: &str = "non_diegetic_music: N/A";
+
+/// The camera of a video whose user asked for none.
+const STILL_CAMERA: &str = "One continuous shot with a static camera.";
+
+/// The least a step weighs when the video's length is shared out, in the LLM's seconds. A step
+/// the LLM gave no time would otherwise get a line of no length.
+const SHORTEST: f64 = 0.5;
+
+/// How many letters in a row have to be handed to no step before they count as left out. Fewer
+/// are what joins two parts (「てから」, "and").
+const LEAST_LEFT_OUT: usize = 4;
 
 /// A picture the LLM looks at, as a `data:` URL, and what it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +67,8 @@ pub struct Ask<'a> {
     pub shape: Shape,
     pub sights: &'a [Sight],
     pub seed: u64,
+    /// The parts of the instruction the last answer left out ([`Written::left_out`]).
+    pub missed: &'a [String],
 }
 
 /// The body for `POST /chat/completions`.
@@ -68,6 +90,16 @@ pub fn body(model: Option<&str>, ask: &Ask) -> Value {
         "type": "text",
         "text": format!("The request:\n{}", ask.instruction),
     }));
+    if !ask.missed.is_empty() {
+        content.push(json!({
+            "type": "text",
+            "text": format!(
+                "Your last answer left these parts of the request out of \"setting\" and of every \
+                 step's \"words\": {}. Hand them out too.",
+                quoted(ask.missed)
+            ),
+        }));
+    }
     let refs = ask
         .sights
         .iter()
@@ -79,7 +111,8 @@ pub fn body(model: Option<&str>, ask: &Ask) -> Value {
             {"role": "user", "content": content},
         ],
         "max_tokens": 2048,
-        "temperature": 0.7,
+        // low: the user's words are carried over, not retold
+        "temperature": 0.3,
         "seed": ask.seed,
         // llama.cpp hands this to the chat template: answer without thinking first
         "chat_template_kwargs": {"enable_thinking": false},
@@ -88,23 +121,7 @@ pub fn body(model: Option<&str>, ask: &Ask) -> Value {
             "json_schema": {
                 "name": "video_prompt",
                 "strict": true,
-                "schema": {
-                    "type": "object",
-                    // "pictures" comes first: the LLM says what each reference shows before it
-                    // writes the prompt that has to use them
-                    "properties": {
-                        "pictures": {
-                            "type": "array",
-                            "items": {"type": "string"},
-                            "minItems": refs,
-                            "maxItems": refs,
-                        },
-                        "prompt": {"type": "string"},
-                        "gist": {"type": "string"},
-                    },
-                    "required": ["pictures", "prompt", "gist"],
-                    "additionalProperties": false,
-                },
+                "schema": schema(refs),
             },
         },
     });
@@ -114,17 +131,308 @@ pub fn body(model: Option<&str>, ask: &Ask) -> Value {
     body
 }
 
-/// What the LLM wrote.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Written {
-    pub prompt: String,
-    /// What will happen in the video, in the user's language.
-    pub gist: String,
-    /// What the video takes from each reference picture, in their order: "the girl", "the office".
-    pub shows: Vec<String>,
+/// What the LLM answers with. The keys come in the order it has to think in: what each
+/// reference shows (under its own tag: in a plain list it loses count with many pictures), which
+/// of the user's words are not steps, the first moment, then the steps one by one, each from the
+/// user's own words to their translation and back.
+fn schema(refs: usize) -> Value {
+    let text = json!({"type": "string"});
+    let tags: Vec<String> = (1..=refs).map(tag).collect();
+    let pictures: Map<String, Value> = tags.iter().map(|tag| (tag.clone(), text.clone())).collect();
+    json!({
+        "type": "object",
+        "properties": {
+            "pictures": {
+                "type": "object",
+                "properties": pictures,
+                "required": tags,
+                "additionalProperties": false,
+            },
+            "setting": {"type": "array", "items": text},
+            "scene": text,
+            "steps": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "words": text,
+                        "does": text,
+                        "how": text,
+                        "seconds": {"type": "number"},
+                        "back": text,
+                    },
+                    "required": ["words", "does", "how", "seconds", "back"],
+                    "additionalProperties": false,
+                },
+            },
+            "camera": text,
+            "keeps": text,
+            "sounds": text,
+        },
+        "required": ["pictures", "setting", "scene", "steps", "camera", "keeps", "sounds"],
+        "additionalProperties": false,
+    })
 }
 
-/// Reads a reply. A reply without a prompt is refused: an empty prompt would make a video of nothing.
+/// One thing that happens in the video, carried over from the user's words.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Step {
+    /// The step itself, translated.
+    pub does: String,
+    /// How the body or the thing carries it out.
+    pub how: String,
+    /// How long the LLM thinks it takes.
+    pub seconds: f64,
+    /// The step said back in the user's language.
+    pub back: String,
+}
+
+/// What the LLM wrote: the parts of a prompt.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Written {
+    /// The first moment: the style, the place and who is in it.
+    pub scene: String,
+    /// What happens, in the user's order. Never empty.
+    pub steps: Vec<Step>,
+    pub camera: String,
+    /// What stays the same the whole time.
+    pub keeps: String,
+    pub sounds: String,
+    /// What the video takes from each reference picture, in their order: "the girl", "the office".
+    pub shows: Vec<String>,
+    /// The user's words as the LLM copied them: those that are not steps, then those of each step.
+    pub quoted: Vec<String>,
+}
+
+impl Written {
+    /// The prompt for a video of `seconds`: the scene, a timeline with a line for every step,
+    /// the constraints, and the line that rules background music out.
+    #[must_use]
+    pub fn prompt(&self, seconds: u32) -> String {
+        let times: Vec<f64> = self.steps.iter().map(|step| step.seconds).collect();
+        let timeline: Vec<String> = self
+            .steps
+            .iter()
+            .zip(spans(&times, seconds))
+            .map(|(step, (start, end))| {
+                let line = format!(
+                    "- [{}-{}] {}",
+                    clock(start),
+                    clock(end),
+                    sentence(&step.does)
+                );
+                if step.how.is_empty() {
+                    line
+                } else {
+                    format!("{line} {}", step.how)
+                }
+            })
+            .collect();
+        let camera = if self.camera.is_empty() {
+            STILL_CAMERA
+        } else {
+            &self.camera
+        };
+        let constraints: Vec<String> = [
+            ("Camera", camera),
+            ("Consistency", self.keeps.as_str()),
+            ("Audio", self.sounds.as_str()),
+        ]
+        .iter()
+        .filter(|(_, text)| !text.is_empty())
+        .map(|(label, text)| format!("- {label}: {text}"))
+        .collect();
+        let blocks = [
+            self.scene.clone(),
+            format!("Timeline:\n{}", timeline.join("\n")),
+            format!("Style & Constraints:\n{}", constraints.join("\n")),
+            NO_MUSIC.to_owned(),
+        ];
+        let filled: Vec<&str> = blocks
+            .iter()
+            .map(String::as_str)
+            .filter(|block| !block.is_empty())
+            .collect();
+        filled.join("\n\n")
+    }
+
+    /// The parts of `request` this answer carries nowhere.
+    #[must_use]
+    pub fn left_out(&self, request: &str) -> Vec<String> {
+        left_out(request, &self.quoted)
+    }
+
+    /// What the user reads to check the answer against their `request`: every step said back in
+    /// their language, and the parts of the request that reached no step.
+    #[must_use]
+    pub fn gist(&self, request: &str) -> String {
+        let said: String = self
+            .steps
+            .iter()
+            // a step cut out of the middle of a sentence is said back with its comma
+            .map(|step| step.back.trim_end_matches(['、', '，', ',', ' ']))
+            .filter(|back| !back.is_empty())
+            .map(|back| {
+                if back.ends_with(['。', '！', '？', '!', '?', '.']) {
+                    back.to_owned()
+                } else {
+                    format!("{back}。")
+                }
+            })
+            .collect();
+        let missed = self.left_out(request);
+        let note = if missed.is_empty() {
+            String::new()
+        } else {
+            format!("（prompt に入らなかった部分: {}）", quoted(&missed))
+        };
+        [said, note]
+            .iter()
+            .filter(|part| !part.is_empty())
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+/// `texts` in the brackets the user's language quotes with: 「a」「b」.
+fn quoted(texts: &[String]) -> String {
+    texts
+        .iter()
+        .fold(String::new(), |all, text| all + "「" + text + "」")
+}
+
+/// Whether `letter` is part of what a text says, and not a space or a mark around it.
+fn says(letter: char) -> bool {
+    !(letter.is_whitespace()
+        || letter.is_ascii_punctuation()
+        || "、。，．・：；？！「」『』（）［］【】〈〉《》…‥〜～“”‘’".contains(letter))
+}
+
+/// The parts of `request` that none of `quotes` holds: what the LLM handed to no step. Spaces
+/// and marks do not count, and neither do a few letters between two parts. A part is given as
+/// the user wrote it, with the brackets it stands in.
+#[must_use]
+pub fn left_out(request: &str, quotes: &[String]) -> Vec<String> {
+    // the letters that say something, and where each one stands in the request
+    let letters: Vec<(usize, char)> = request
+        .char_indices()
+        .filter(|&(_, letter)| says(letter))
+        .collect();
+    let mut held = vec![false; letters.len()];
+    for quote in quotes {
+        let quote: Vec<char> = quote.chars().filter(|&letter| says(letter)).collect();
+        if quote.len() < 2 || quote.len() > letters.len() {
+            continue;
+        }
+        for at in 0..=letters.len() - quote.len() {
+            if (0..quote.len()).all(|n| letters[at + n].1 == quote[n]) {
+                held[at..at + quote.len()].fill(true);
+            }
+        }
+    }
+    let (mut parts, mut at) = (Vec::new(), 0);
+    while at < letters.len() {
+        let run = held[at..].iter().take_while(|&&held| !held).count();
+        if run >= LEAST_LEFT_OUT {
+            let (first, last) = (letters[at].0, letters[at + run - 1]);
+            parts.push(within_brackets(request, first, last.0 + last.1.len_utf8()).to_owned());
+        }
+        at += run.max(1);
+    }
+    parts
+}
+
+/// `request[start..end]`, widened over the brackets and the closing marks right around it.
+fn within_brackets(request: &str, mut start: usize, mut end: usize) -> &str {
+    while let Some(before) = request[..start].chars().next_back() {
+        if !"「『（(\"“".contains(before) {
+            break;
+        }
+        start -= before.len_utf8();
+    }
+    while let Some(after) = request[end..].chars().next() {
+        if !"」』）)\"”！？!?".contains(after) {
+            break;
+        }
+        end += after.len_utf8();
+    }
+    &request[start..end]
+}
+
+/// When each step starts and ends, in tenths of a second. The steps share the whole length in
+/// proportion to the time the LLM gave them: its seconds seldom add up to the length.
+#[must_use]
+pub fn spans(seconds: &[f64], length: u32) -> Vec<(u32, u32)> {
+    let weights: Vec<f64> = seconds
+        .iter()
+        .map(|&time| {
+            if time.is_finite() {
+                time.max(SHORTEST)
+            } else {
+                SHORTEST
+            }
+        })
+        .collect();
+    let total: f64 = weights.iter().sum();
+    let whole = length * 10;
+    let (mut spans, mut start, mut passed) = (Vec::new(), 0, 0.0);
+    for (n, weight) in weights.iter().enumerate() {
+        passed += weight;
+        // every later step keeps at least a tenth of a second
+        let later = u32::try_from(weights.len() - n - 1).unwrap_or(u32::MAX);
+        let (earliest, latest) = (start + 1, whole.saturating_sub(later));
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        // why: between 0 and `whole`, as `passed` never exceeds `total`
+        let fair = (passed / total * f64::from(whole)).round() as u32;
+        let end = if later == 0 {
+            whole
+        } else if earliest <= latest {
+            fair.clamp(earliest, latest)
+        } else {
+            earliest.min(whole)
+        };
+        spans.push((start, end));
+        start = end;
+    }
+    spans
+}
+
+/// A time on the timeline: `0s`, `2.5s`.
+fn clock(tenths: u32) -> String {
+    if tenths.is_multiple_of(10) {
+        format!("{}s", tenths / 10)
+    } else {
+        format!("{}.{}s", tenths / 10, tenths % 10)
+    }
+}
+
+/// `text`, closed with a full stop when it ends in a letter or a digit.
+fn sentence(text: &str) -> String {
+    if text.ends_with(|last: char| last.is_ascii_alphanumeric()) {
+        format!("{text}.")
+    } else {
+        text.to_owned()
+    }
+}
+
+/// `text` on one line, with single spaces.
+fn one_line(text: Option<&str>) -> String {
+    text.unwrap_or("")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// English `text` on one line, with the quotes of English: the LLM now and then closes a spoken
+/// line with the bracket it stood in.
+fn english(text: Option<&str>) -> String {
+    one_line(text).replace(['「', '」'], "\"")
+}
+
+/// Reads a reply. A reply without a step is refused: it would make a video in which nothing
+/// the user asked for happens.
 pub fn read(reply: &Value) -> Result<Written, String> {
     let choice = &reply["choices"][0];
     let text = choice["message"]["content"].as_str().unwrap_or("").trim();
@@ -138,17 +446,46 @@ pub fn read(reply: &Value) -> Result<Written, String> {
     let end = text.rfind('}').ok_or_else(|| brief("no JSON in", text))?;
     let data: Value = serde_json::from_str(text.get(start..=end).unwrap_or(""))
         .map_err(|e| brief(&format!("unreadable JSON ({e}) in"), text))?;
-    let prompt = data["prompt"].as_str().unwrap_or("").trim();
-    if prompt.is_empty() {
-        return Err(brief("no prompt in", text));
+    let told: Vec<(String, Step)> = data["steps"]
+        .as_array()
+        .map(|steps| steps.iter().filter_map(step).collect())
+        .unwrap_or_default();
+    if told.is_empty() {
+        return Err(brief("no steps in", text));
     }
+    let setting = data["setting"].as_array().into_iter().flatten();
+    let quoted = setting
+        .filter_map(Value::as_str)
+        .chain(told.iter().map(|(words, _)| words.as_str()))
+        .map(str::trim)
+        .filter(|words| !words.is_empty())
+        .map(str::to_owned)
+        .collect();
     Ok(Written {
-        prompt: prompt.to_owned(),
-        gist: data["gist"].as_str().unwrap_or("").trim().to_owned(),
-        shows: data["pictures"]
-            .as_array()
-            .map(|shows| shows.iter().map(shown).collect())
-            .unwrap_or_default(),
+        scene: data["scene"].as_str().unwrap_or("").trim().to_owned(),
+        steps: told.into_iter().map(|(_, step)| step).collect(),
+        camera: english(data["camera"].as_str()),
+        keeps: english(data["keeps"].as_str()),
+        sounds: english(data["sounds"].as_str()),
+        shows: (1..)
+            .map_while(|n| data["pictures"].get(tag(n)))
+            .map(shown)
+            .collect(),
+        quoted,
+    })
+}
+
+/// A step of the reply with the user's words it carries, unless it says nothing.
+fn step(entry: &Value) -> Option<(String, Step)> {
+    let does = english(entry["does"].as_str());
+    (!does.is_empty()).then(|| {
+        let step = Step {
+            does,
+            how: english(entry["how"].as_str()),
+            seconds: entry["seconds"].as_f64().unwrap_or(0.0),
+            back: one_line(entry["back"].as_str()),
+        };
+        (entry["words"].as_str().unwrap_or("").to_owned(), step)
     })
 }
 
@@ -205,11 +542,57 @@ mod tests {
             shape: Shape::Wide,
             sights,
             seed: 11,
+            missed: &[],
         }
     }
 
     fn reply(content: &str) -> Value {
         json!({"choices": [{"message": {"content": content}, "finish_reason": "stop"}]})
+    }
+
+    /// A reply with one step, and `more` in place of or next to its other keys.
+    fn parts(more: &Value) -> Value {
+        let mut parts = json!({
+            "pictures": {},
+            "scene": "A cat on a sofa.",
+            "setting": ["ソファの上で"],
+            "steps": [{
+                "words": "猫が振り向く", "does": "The cat turns its head.",
+                "how": "Its ears follow.", "seconds": 5, "back": "猫が振り向きます。",
+            }],
+            "camera": "A static camera.",
+            "keeps": "The sofa.",
+            "sounds": "A soft purr. No speech.",
+        });
+        for (key, value) in more.as_object().expect("an object") {
+            parts[key] = value.clone();
+        }
+        reply(&parts.to_string())
+    }
+
+    fn step(does: &str, how: &str, seconds: f64) -> Step {
+        Step {
+            does: does.into(),
+            how: how.into(),
+            seconds,
+            back: String::new(),
+        }
+    }
+
+    fn written(steps: Vec<Step>) -> Written {
+        Written {
+            scene: String::new(),
+            steps,
+            camera: String::new(),
+            keeps: String::new(),
+            sounds: String::new(),
+            shows: Vec::new(),
+            quoted: Vec::new(),
+        }
+    }
+
+    fn strings(texts: &[&str]) -> Vec<String> {
+        texts.iter().map(|&text| text.to_owned()).collect()
     }
 
     #[test]
@@ -227,10 +610,48 @@ mod tests {
         assert_eq!(body["seed"], 11);
         assert_eq!(body["chat_template_kwargs"]["enable_thinking"], false);
         let schema = &body["response_format"]["json_schema"]["schema"];
-        assert_eq!(schema["required"], json!(["pictures", "prompt", "gist"]));
-        assert_eq!(schema["properties"]["pictures"]["minItems"], 0);
-        assert_eq!(schema["properties"]["pictures"]["maxItems"], 0);
+        assert_eq!(
+            schema["required"],
+            json!([
+                "pictures", "setting", "scene", "steps", "camera", "keeps", "sounds"
+            ]),
+            "the parts of a prompt, not a prompt"
+        );
+        assert_eq!(schema["properties"]["pictures"]["required"], json!([]));
+        let steps = &schema["properties"]["steps"];
+        assert_eq!(
+            steps["minItems"], 1,
+            "a video in which nothing happens is refused"
+        );
+        assert_eq!(
+            steps["items"]["required"],
+            json!(["words", "does", "how", "seconds", "back"]),
+            "the user's own words first, then their translation"
+        );
         assert!(body.get("model").is_none(), "no model unless one is set");
+    }
+
+    #[test]
+    fn words_the_last_answer_left_out_are_named_when_asking_again() {
+        let missed = strings(&["こちらを見ながら", "ゆっくり"]);
+        let again = Ask {
+            missed: &missed,
+            ..ask(&[])
+        };
+        let content = body(None, &again)["messages"][1]["content"].clone();
+        let texts: Vec<&str> = content
+            .as_array()
+            .expect("parts")
+            .iter()
+            .filter_map(|part| part["text"].as_str())
+            .collect();
+        assert_eq!(texts[1], "The request:\n猫が振り向く");
+        assert_eq!(
+            texts[2],
+            "Your last answer left these parts of the request out of \"setting\" and of every \
+             step's \"words\": 「こちらを見ながら」「ゆっくり」. Hand them out too."
+        );
+        assert_eq!(texts.len(), 3);
     }
 
     #[test]
@@ -270,63 +691,103 @@ mod tests {
         assert_eq!(content[8]["image_url"]["url"], "data:d");
         assert_eq!(content[9]["text"], "The request:\n猫が振り向く", "last");
         let pictures = &body["response_format"]["json_schema"]["schema"]["properties"]["pictures"];
-        assert_eq!(pictures["minItems"], 2, "one entry for each reference");
-        assert_eq!(pictures["maxItems"], 2);
+        assert_eq!(
+            pictures["required"],
+            json!(["<Picture 1>", "<Picture 2>"]),
+            "each reference is named under its own tag"
+        );
+        assert_eq!(pictures["additionalProperties"], false);
     }
 
     #[test]
     fn what_each_reference_shows_is_read_without_its_tag() {
-        let written = read(&reply(
-            r#"{"pictures": ["the girl", " the office shown in <Picture 2> ", "the taxi in <Picture 3>", "<Picture 4>", 5], "prompt": "A cat.", "gist": ""}"#,
-        ))
+        let written = read(&parts(&json!({
+            "pictures": {
+                "<Picture 2>": " the office shown in <Picture 2> ", "<Picture 1>": "the girl",
+                "<Picture 3>": "the taxi in <Picture 3>", "<Picture 4>": "<Picture 4>", "<Picture 5>": 5,
+                "<Picture 7>": "the one after a gap",
+            }
+        })))
         .expect("readable");
         assert_eq!(
             written.shows,
-            ["the girl", "the office", "the taxi", "", ""]
+            ["the girl", "the office", "the taxi", "", ""],
+            "in the pictures' order, up to the first one that is not named"
         );
+        let mut none = json!({"steps": [{"does": "It rains."}]});
         assert!(
-            read(&reply(r#"{"prompt": "A cat."}"#))
+            read(&reply(&none.to_string()))
                 .expect("readable")
                 .shows
                 .is_empty(),
             "none given"
         );
+        none["pictures"] = json!(["the girl"]);
+        assert!(
+            read(&reply(&none.to_string()))
+                .expect("readable")
+                .shows
+                .is_empty(),
+            "not under a tag"
+        );
     }
 
     #[test]
-    fn the_prompt_and_the_gist_are_read_from_the_reply() {
-        let written = read(&reply(
-            r#"{"prompt": " A cat turns.\n\nTimeline:\n- [0s-5s] It turns. ", "gist": "猫が振り向きます。"}"#,
-        ))
+    fn the_parts_are_read_from_the_reply() {
+        let written = read(&parts(&json!({
+            "scene": " A cat on\na sofa. ",
+            "steps": [
+                {"words": "猫が振り向き、", "does": " The cat\nturns its head. ", "how": " Its ears follow. ",
+                 "seconds": 2, "back": " 猫が振り向きます。 "},
+                {"words": "", "does": "", "how": "Nothing to do.", "seconds": 1, "back": "何もしません。"},
+                {"words": "「にゃあ」と鳴く", "does": "It says \"にゃあ」", "seconds": "soon"},
+            ],
+        })))
         .expect("readable");
         assert_eq!(
-            written.prompt,
-            "A cat turns.\n\nTimeline:\n- [0s-5s] It turns."
+            written.scene, "A cat on\na sofa.",
+            "the paragraph as written"
         );
-        assert_eq!(written.gist, "猫が振り向きます。");
-    }
-
-    #[test]
-    fn text_around_the_json_is_ignored_and_a_missing_gist_is_empty() {
-        let written = read(&reply("```json\n{\"prompt\": \"A cat.\"}\n```")).expect("readable");
         assert_eq!(
-            written,
-            Written {
-                prompt: "A cat.".into(),
-                gist: String::new(),
-                shows: Vec::new()
-            }
+            written.steps,
+            [
+                Step {
+                    back: "猫が振り向きます。".into(),
+                    ..step("The cat turns its head.", "Its ears follow.", 2.0)
+                },
+                step("It says \"にゃあ\"", "", 0.0),
+            ],
+            "on one line each, in English quotes; a step that says nothing is left out"
+        );
+        assert_eq!(written.camera, "A static camera.");
+        assert_eq!(written.keeps, "The sofa.");
+        assert_eq!(written.sounds, "A soft purr. No speech.");
+        assert_eq!(
+            written.quoted,
+            ["ソファの上で", "猫が振り向き、", "「にゃあ」と鳴く"],
+            "the user's words the LLM handed out, as it copied them"
         );
     }
 
     #[test]
-    fn a_reply_without_a_prompt_is_refused() {
+    fn text_around_the_json_is_ignored_and_missing_parts_are_empty() {
+        let written = read(&reply(
+            "```json\n{\"steps\": [{\"does\": \"It rains.\"}]}\n```",
+        ))
+        .expect("readable");
+        assert_eq!(written, self::written(vec![step("It rains.", "", 0.0)]));
+    }
+
+    #[test]
+    fn a_reply_without_a_step_is_refused() {
         for content in [
             "",
             "   ",
             "I cannot help",
-            "{\"prompt\": \"\"}",
-            "{\"gist\": \"x\"}",
+            "{\"scene\": \"A cat.\"}",
+            "{\"scene\": \"A cat.\", \"steps\": []}",
+            "{\"scene\": \"A cat.\", \"steps\": [{\"does\": \" \", \"how\": \"Slowly.\"}]}",
+            "{\"prompt\": \"A cat turns.\"}",
             "{broken",
         ] {
             assert!(read(&reply(content)).is_err(), "accepted {content:?}");
@@ -335,6 +796,185 @@ mod tests {
             read(&json!({"choices": [{"message": {"content": null}, "finish_reason": "length"}]}))
                 .expect_err("no text");
         assert!(error.contains("length"), "{error}");
+    }
+
+    #[test]
+    fn words_of_the_request_that_were_handed_to_no_step_are_found() {
+        let request = "こちらを見ながら右手を上げつつ、門に向かって5歩走る。\n立ち止まって「また明日」と言う。";
+        let all = strings(&[
+            "こちらを見ながら右手を上げつつ、",
+            "門に向かって5歩走る。",
+            "立ち止まって「また明日」と言う。",
+        ]);
+        assert!(left_out(request, &all).is_empty(), "everything handed out");
+        assert_eq!(
+            left_out(request, &all[1..]),
+            ["こちらを見ながら右手を上げつつ"],
+            "as the user wrote it, without the mark that follows"
+        );
+        assert_eq!(
+            left_out(
+                request,
+                &strings(&["右手を上げつつ、門に向かって5歩走る", "立ち止まって"])
+            ),
+            ["こちらを見ながら", "「また明日」と言う"],
+            "at the start, and at the end"
+        );
+        assert!(
+            left_out(
+                request,
+                &strings(&[
+                    "こちらを見ながら 右手を上げつつ 門に向かって5歩走る",
+                    "立ち止まって、また明日、と言う"
+                ])
+            )
+            .is_empty(),
+            "marks and spaces do not count"
+        );
+        assert!(
+            left_out(
+                "猫が、ゆっくり振り向いてから鳴く",
+                &strings(&["猫が、ゆっくり振り向い", "鳴く"])
+            )
+            .is_empty(),
+            "a few letters between two parts are not a part"
+        );
+        assert_eq!(
+            left_out(
+                "Walk to the door. Wave twice.",
+                &strings(&["Walk to the door."])
+            ),
+            ["Wave twice"]
+        );
+        assert_eq!(
+            left_out("猫が振り向く", &strings(&["The cat turns", "猫", ""])),
+            ["猫が振り向く"],
+            "words that are not the request's, and single letters, cover nothing"
+        );
+        assert!(left_out("", &all).is_empty());
+    }
+
+    #[test]
+    fn the_steps_are_said_back_and_what_was_left_out_is_told() {
+        let mut said = written(vec![
+            Step {
+                back: "猫が振り向きます。".into(),
+                ..step("The cat turns.", "", 1.0)
+            },
+            step("It waits.", "", 1.0),
+            Step {
+                back: "一度だけ鳴きます".into(),
+                ..step("It meows once.", "", 1.0)
+            },
+            Step {
+                back: "それから座り、".into(),
+                ..step("Then it sits down.", "", 1.0)
+            },
+        ]);
+        said.quoted = strings(&["猫が振り向く"]);
+        assert_eq!(
+            said.gist("猫が振り向く"),
+            "猫が振り向きます。一度だけ鳴きます。それから座り。"
+        );
+        said.quoted = strings(&["猫が振り向いて"]);
+        assert_eq!(
+            said.gist("ゆっくりと猫が振り向いて、一度だけ鳴く"),
+            "猫が振り向きます。一度だけ鳴きます。それから座り。\n（prompt に入らなかった部分: 「ゆっくりと」「一度だけ鳴く」）"
+        );
+        assert_eq!(written(vec![step("It rains.", "", 1.0)]).gist(""), "");
+    }
+
+    #[test]
+    fn the_prompt_is_put_together_from_the_parts_and_rules_music_out() {
+        let written = Written {
+            scene: "Anime style. A girl stands in an office.".into(),
+            camera: "One continuous shot.".into(),
+            keeps: "Her face and outfit.".into(),
+            sounds: "Footsteps. She says \"またね\".".into(),
+            ..written(vec![
+                step(
+                    "She walks three steps toward the camera.",
+                    "Her arms swing.",
+                    3.0,
+                ),
+                step("She says \"またね\"", "", 1.0),
+                step(
+                    "She waves until the door has closed",
+                    "Her hand swings.",
+                    4.0,
+                ),
+            ])
+        };
+        assert_eq!(
+            written.prompt(8),
+            "Anime style. A girl stands in an office.\n\
+             \n\
+             Timeline:\n\
+             - [0s-3s] She walks three steps toward the camera. Her arms swing.\n\
+             - [3s-4s] She says \"またね\"\n\
+             - [4s-8s] She waves until the door has closed. Her hand swings.\n\
+             \n\
+             Style & Constraints:\n\
+             - Camera: One continuous shot.\n\
+             - Consistency: Her face and outfit.\n\
+             - Audio: Footsteps. She says \"またね\".\n\
+             \n\
+             non_diegetic_music: N/A",
+            "every step in its own line, in the user's order, in the LLM's words"
+        );
+    }
+
+    #[test]
+    fn parts_the_llm_left_empty_do_not_leave_empty_lines() {
+        assert_eq!(
+            written(vec![step("It rains.", "", 0.0)]).prompt(5),
+            "Timeline:\n\
+             - [0s-5s] It rains.\n\
+             \n\
+             Style & Constraints:\n\
+             - Camera: One continuous shot with a static camera.\n\
+             \n\
+             non_diegetic_music: N/A"
+        );
+    }
+
+    #[test]
+    fn the_steps_share_the_whole_length_of_the_video() {
+        // tenths of a second
+        assert_eq!(spans(&[5.0], 5), [(0, 50)]);
+        assert_eq!(spans(&[3.0, 1.0, 4.0], 8), [(0, 30), (30, 40), (40, 80)]);
+        assert_eq!(
+            spans(&[1.0, 1.0, 2.0], 8),
+            [(0, 20), (20, 40), (40, 80)],
+            "stretched: the LLM's seconds ended before the video"
+        );
+        assert_eq!(
+            spans(&[6.0, 6.0], 3),
+            [(0, 15), (15, 30)],
+            "squeezed: they ran past its end"
+        );
+        assert_eq!(spans(&[1.0, 1.0, 1.0], 5), [(0, 17), (17, 33), (33, 50)]);
+        assert!(spans(&[], 5).is_empty());
+    }
+
+    #[test]
+    fn a_step_the_llm_gave_no_time_still_gets_some() {
+        assert_eq!(
+            spans(&[2.5, 2.5, 1.5, 1.5, 0.0], 8),
+            [(0, 24), (24, 47), (47, 61), (61, 75), (75, 80)],
+            "half a second of the LLM's time"
+        );
+        assert_eq!(
+            spans(&[0.0, -3.0, f64::NAN], 6),
+            [(0, 20), (20, 40), (40, 60)],
+            "no usable time at all: equal shares"
+        );
+        let crowded = spans(&[1000.0, 0.0, 0.0], 3);
+        assert_eq!(crowded.last(), Some(&(29, 30)), "{crowded:?}");
+        assert!(
+            crowded.iter().all(|(start, end)| start < end),
+            "no line of no length: {crowded:?}"
+        );
     }
 
     #[test]

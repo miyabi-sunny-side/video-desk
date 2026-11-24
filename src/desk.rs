@@ -493,7 +493,9 @@ impl Desk {
         }
     }
 
-    /// Asks the LLM for the prompt.
+    /// Asks the LLM for the parts of the prompt. An answer that leaves words of the instruction
+    /// out is not taken at once: the LLM is asked again and told which. When it runs out of
+    /// tries, the answer that left out the least is used, and the job says what is missing.
     async fn write(&self, job: &Job, dir: &Path) -> Result<rewrite::Written, String> {
         let mut sights = Vec::new();
         for (slot, kept) in job.pictures.all() {
@@ -515,6 +517,8 @@ impl Desk {
         }
         let llm = &self.config.llm;
         let mut last = String::new();
+        let mut best: Option<(usize, rewrite::Written)> = None;
+        let mut missed = Vec::new();
         for attempt in 0..rewrite::TRIES {
             let body = rewrite::body(
                 llm.model.as_deref(),
@@ -524,6 +528,7 @@ impl Desk {
                     shape: job.shape,
                     sights: &sights,
                     seed: (job.seed % 0xffff_ffff) + attempt,
+                    missed: &missed,
                 },
             );
             let response = self
@@ -547,11 +552,20 @@ impl Desk {
             }
             let reply: Value = response.json().await.map_err(|e| e.to_string())?;
             match rewrite::read(&reply) {
-                Ok(written) => return Ok(written),
+                Ok(written) => {
+                    missed = written.left_out(&job.instruction);
+                    let size: usize = missed.iter().map(String::len).sum();
+                    if size == 0 {
+                        return Ok(written);
+                    }
+                    if best.as_ref().is_none_or(|(least, _)| size < *least) {
+                        best = Some((size, written));
+                    }
+                }
                 Err(e) => last = e,
             }
         }
-        Err(last)
+        best.map(|(_, written)| written).ok_or(last)
     }
 
     /// Makes one video and answers with its file, relative to ComfyUI's output directory.
@@ -562,10 +576,14 @@ impl Desk {
         } else {
             let started = Instant::now();
             let written = self.write(job, &dir).await.map_err(failure(Stage::Llm))?;
-            let prompt =
-                rewrite::with_tags(&written.prompt, job.pictures.refs.len(), &written.shows);
+            let prompt = rewrite::with_tags(
+                &written.prompt(job.seconds),
+                job.pictures.refs.len(),
+                &written.shows,
+            );
+            let gist = written.gist(&job.instruction);
             self.update(&job.id, |job| {
-                job.gist = Some(written.gist).filter(|gist| !gist.is_empty());
+                job.gist = Some(gist).filter(|gist| !gist.is_empty());
                 job.took.writing = Some(started.elapsed().as_secs_f64());
             });
             prompt

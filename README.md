@@ -5,7 +5,7 @@ video-desk is a web page for ordering short videos from a video model that runs 
 your own language, and may add a first picture, a last picture and reference pictures. The
 page turns that into a video and plays it:
 
-1. A local LLM looks at your words and pictures and writes the English prompt the video model follows.
+1. A local LLM looks at your words and pictures and carries them over, step by step, into the English prompt the video model follows.
 2. [gpu-switch](https://github.com/miyabi-sunny-side/gpu-switch) hands the GPU to ComfyUI and starts it.
 3. ComfyUI generates the video. The page shows where the job stands and plays the result.
 4. With nothing left to make, the GPU is given back.
@@ -74,7 +74,8 @@ Open <http://127.0.0.1:5018/>. The labels of the page are in Japanese.
   depot and press "N 枚を入れる", or choose or drop several files). They are numbered in the
   order they go in.
 - 長さ is the length in seconds, 向き the shape of the frame (横 16:9, 縦 9:16, 正方形 1:1).
-- Each job shows its state, then the video. 詳しく opens the written prompt and, for a failure, the reason.
+- Each job shows its state and your steps said back in your language, then the video. 詳しく opens
+  the written prompt and, for a failure, the reason.
   The icons order the same thing once more, put the job back into the form to change it, and delete it.
 - The scissors under a finished video cut a frame out of it. Stop the video where you want, step
   frame by frame with the two arrows, and press 最初の絵にする or 最後の絵にする: the frame on
@@ -138,11 +139,22 @@ Unknown keys are refused. The file is read once, at start.
    state directory, together with a small copy for the page.
 2. **Prompt.** The LLM gets your words, the length, the shape and the pictures (at most 1024 px
    on the longer side), each announced as the first frame, the last frame or reference picture
-   `<Picture N>`. It answers with what each reference picture shows ("the girl", "the office"),
-   the prompt, and a one-line account of the video in your language, which the page shows while
-   the video is made. A reference picture the prompt does not name is introduced in a sentence
-   at the top ("The office looks as shown in `<Picture 2>`."), because the model ignores a
-   picture that is never named. With "use my words as the prompt" this step is skipped.
+   `<Picture N>`. The LLM does not write the prompt. It answers with the parts: what each
+   reference picture shows ("the girl", "the office"), the first moment of the scene, the camera,
+   the sounds, and your instruction cut into steps. With each step it copies the words of yours
+   that the step carries, translates them, adds how the motion is carried out and how long it
+   takes, and says the step back in your language.
+   video-desk puts the prompt together from these parts: the scene, a timeline with one line for
+   every step that together cover the whole length, the constraints, and a last line that rules
+   background music out (`non_diegetic_music: N/A`, the wording of the model's own prompt
+   guide; a song or an instrument inside the scene still sounds). A reference picture the scene
+   does not name is introduced in a sentence at the top ("The office looks as shown in
+   `<Picture 2>`."), because the model ignores a picture that is never named.
+   Words of yours that the LLM copied to no step are named to it and it is asked again, up to
+   three times. What is still missing after that is told on the job ("prompt に入らなかった
+   部分"), and the video is made all the same. The steps said back are what the page shows
+   while the video is made. With "use my words as the prompt" this step is skipped, and nothing
+   is added to your words.
 3. **GPU.** With `gpu` set, gpu-switch is asked for the GPU. While another tenant is in the
    middle of a job the page says which one, and the request is repeated until it is granted.
 4. **Video.** The pictures are uploaded to ComfyUI and a graph is queued. Without reference
@@ -200,6 +212,10 @@ says where it stopped in `failure.at` (`llm`, `gpu`, `comfyui` or `interrupted`)
 - The settings name one model. To use another, change the file and restart.
 - The video model is loaded with `UNETLoader`. GGUF files, which need a different loader node,
   are not supported.
+- A written prompt never asks for background music. To have some, put the job's prompt back
+  into the form (この prompt を直して作る) and describe the music after `non_diegetic_music:`.
+- The check on left-out words sees which of your words the LLM copied to a step, not whether it
+  translated them well: read the steps said back on the job to check that.
 - Pictures given to jobs are kept until the job is deleted.
 - Reference pictures ride through every step of the sampling, so each one makes the video slower
   to make. They are handed over at the size of the video (`ref_image_size: match`); a larger

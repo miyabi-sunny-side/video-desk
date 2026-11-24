@@ -252,9 +252,24 @@ async fn words_become_a_video() {
     );
     assert_eq!(
         job["prompt"],
-        "A video of: 猫が振り向く\n\nTimeline:\n- [0s-5s] It happens."
+        "A video of: 猫が振り向く\n\
+         \n\
+         Timeline:\n\
+         - [0s-2s] It begins. Slowly.\n\
+         - [2s-5s] It happens.\n\
+         \n\
+         Style & Constraints:\n\
+         - Camera: A static camera.\n\
+         - Consistency: Everything else.\n\
+         - Audio: A soft thud. No speech.\n\
+         \n\
+         non_diegetic_music: N/A",
+        "put together from the LLM's parts, with background music ruled out"
     );
-    assert_eq!(job["gist"], "「猫が振り向く」の動画です。");
+    assert_eq!(
+        job["gist"], "「猫が振り向く」の動画です。",
+        "the steps said back"
+    );
 
     let graph = rig.graph();
     assert_eq!(graph["133"]["class_type"], "MiniMaxH3ImageToVideo");
@@ -569,6 +584,49 @@ async fn orders_that_cannot_be_made_are_refused_with_the_reason() {
         std::fs::read_dir(rig.path("state/jobs")).unwrap().count(),
         0,
         "nothing was kept"
+    );
+}
+
+#[tokio::test]
+async fn words_the_llm_left_out_are_asked_for_again_and_told_when_they_stay_out() {
+    let rig = Rig::new().await;
+    let order = "猫がゆっくり振り向いて、一度だけ鳴く";
+    let said = "「猫がゆっくり振り向いて、一度だけ鳴く」の動画です。";
+    // the LLM hands every part of the instruction to a step but this one
+    rig.set("llm_forgets", "ゆっくり振り向いて、");
+    let id = rig.ordered(words(order)).await;
+    let job = rig.reaches(&id, "done").await;
+    let asked = rig.posts("llm", "/v1/chat/completions");
+    assert_eq!(asked.len(), 2, "asked again: {asked:?}");
+    assert_eq!(
+        asked[0]["texts"].as_array().unwrap().len(),
+        2,
+        "nothing is missing the first time"
+    );
+    assert_eq!(
+        asked[1]["texts"][2],
+        "Your last answer left these parts of the request out of \"setting\" and of every \
+         step's \"words\": 「ゆっくり振り向いて」. Hand them out too."
+    );
+    assert_eq!(job["gist"], said, "nothing is missing in the end");
+
+    // an LLM that does not listen
+    rig.set("llm_deaf", "");
+    let id = rig.ordered(words(order)).await;
+    let job = rig.reaches(&id, "done").await;
+    assert_eq!(
+        rig.posts("llm", "/v1/chat/completions").len(),
+        2 + 3,
+        "three tries"
+    );
+    assert_eq!(
+        job["gist"],
+        format!("{said}\n（prompt に入らなかった部分: 「ゆっくり振り向いて」）"),
+        "the user is told what did not arrive"
+    );
+    assert!(
+        job["prompt"].as_str().unwrap().contains("Timeline:"),
+        "the video is made all the same: {job}"
     );
 }
 
