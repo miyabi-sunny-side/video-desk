@@ -1224,6 +1224,90 @@ test("a change that fails after its tab was left is still said", async ({
   await expect(pauseMark(page, 0)).toHaveAttribute("aria-pressed", "true");
 });
 
+test("a pause kept while its tab is being read again shows as the server has it", async ({
+  page,
+  request,
+}) => {
+  await request.post("/api/labels", { data: { name: "解説" } });
+  await page.goto("/");
+  await order(page, "一本目");
+  let keep = () => {};
+  const kept = new Promise<void>((resolve) => (keep = resolve));
+  await page.route("**/api/jobs/*", async (route) => {
+    if (route.request().method() === "PATCH") {
+      await kept;
+    }
+    await route.continue();
+  });
+  await pauseMark(page, 0).click();
+  await tab(page, "解説").click();
+  await expect(page.getByRole("tabpanel", { name: "解説" })).toHaveAttribute(
+    "data-state",
+    "success",
+  );
+  // back under the first tab: its list is asked for before the pause is kept, and is
+  // answered, with what the server had then, only after
+  let read = () => {};
+  const asked = new Promise<void>((resolve) => (read = resolve));
+  let answer = () => {};
+  const late = new Promise<void>((resolve) => (answer = resolve));
+  let first = true;
+  await page.route("**/api/jobs?label=default", async (route) => {
+    if (!first) {
+      return route.continue();
+    }
+    first = false;
+    const response = await route.fetch();
+    read();
+    await late;
+    return route.fulfill({ response });
+  });
+  await tab(page, "未分類").click();
+  await asked;
+  const patched = page.waitForResponse(
+    (response) => response.request().method() === "PATCH",
+  );
+  keep();
+  expect((await patched).status()).toBe(200);
+  answer();
+  // at once, and not when the list happens to be read the next time, seconds later
+  await expect(pauseMark(page, 0)).toHaveAttribute("aria-pressed", "false", {
+    timeout: 1500,
+  });
+});
+
+test("a pause that was on its way when its video was deleted is not complained about", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await order(page, "一本目");
+  await order(page, "二本目");
+  let free = () => {};
+  const held = new Promise<void>((resolve) => (free = resolve));
+  await page.route("**/api/jobs/*", async (route) => {
+    if (route.request().method() === "PATCH") {
+      await held;
+    }
+    await route.continue();
+  });
+  await pauseMark(page, 0).click();
+  await cards(page).nth(0).getByRole("button", { name: "消す" }).click();
+  await page
+    .getByRole("dialog", { name: "動画を消す" })
+    .getByRole("button", { name: "消す" })
+    .click();
+  await expect(cards(page)).toHaveCount(1);
+  const patched = page.waitForResponse(
+    (response) => response.request().method() === "PATCH",
+  );
+  const reread = page.waitForResponse("**/api/jobs?label=default");
+  free();
+  expect((await patched).status(), "the video is gone").toBe(404);
+  await reread;
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect.poll(() => listed(page)).toEqual(["二本目"]);
+});
+
 test("an order and a pause that were both not kept are both said", async ({
   page,
 }) => {

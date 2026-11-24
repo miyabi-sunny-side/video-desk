@@ -40,7 +40,8 @@ It has no authentication: run it on a home network you trust and do not publish 
 - Optional: gpu-switch, when ComfyUI shares its GPU with other work; depot-server, to pick
   pictures from and to write joined videos to (0.1.1 or later, for the R18 labels)
 - Optional, to join videos: `ffmpeg` and `ffprobe` on the `PATH` of video-desk when it
-  starts, with the `libx264` and `aac` encoders
+  starts, with the `libx264` and `aac` encoders and, for the pauses, the `tpad` filter
+  (in the releases since 2019)
 - To build: Rust 1.96 (selected by `rust-toolchain.toml` through `rustup`) and Node.js 24
 
 ## Quick start

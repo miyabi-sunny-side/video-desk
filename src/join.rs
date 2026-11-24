@@ -301,11 +301,12 @@ pub fn graph(clips: &[Clip], frame: &Frame) -> String {
             continue;
         };
         // the sound of a clip that pauses lasts to the end of the pause, like its picture:
-        // whatever sound there is, then silence
+        // whatever sound there is, then silence up to that moment of the clip. It is cut by
+        // the time and not by the length of the sound, which may begin after the pictures.
         let whole = facts.seconds + PAUSE;
         chains.push(match (facts.sound.is_some(), *pause) {
             (true, true) => format!(
-                "[{n}:a:0]aresample={sample_rate},aformat=sample_fmts=fltp:channel_layouts={layout},apad=whole_dur={whole:.6}[a{n}]"
+                "[{n}:a:0]aresample={sample_rate},aformat=sample_fmts=fltp:channel_layouts={layout},apad,atrim=end={whole:.6}[a{n}]"
             ),
             (true, false) => format!(
                 "[{n}:a:0]aresample={sample_rate},aformat=sample_fmts=fltp:channel_layouts={layout}[a{n}]"

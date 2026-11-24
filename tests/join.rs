@@ -392,18 +392,20 @@ fn videos_of_one_form_pause_only_where_they_are_asked_to() {
     assert!(loudest(&out, 3.2, 3.8) > 1000, "the third video is heard");
 }
 
-/// How long the picture track and the sound track of a video are, in seconds.
+/// When the picture track and the sound track of a video end, in seconds from its start.
 fn tracks(file: &Path) -> (f64, f64) {
-    let length = |track: &str| -> f64 {
+    let end = |track: &str| -> f64 {
         let ran = Command::new("ffprobe")
             .args(["-v", "error", "-select_streams", track, "-show_entries"])
-            .args(["stream=duration", "-of", "csv=p=0"])
+            .args(["stream=start_time,duration", "-of", "csv=p=0"])
             .arg(file)
             .output()
             .unwrap();
-        String::from_utf8_lossy(&ran.stdout).trim().parse().unwrap()
+        let told = String::from_utf8_lossy(&ran.stdout);
+        let numbers = told.trim().split(',');
+        numbers.map(|n| n.parse::<f64>().unwrap()).sum()
     };
-    (length("v:0"), length("a:0"))
+    (end("v:0"), end("a:0"))
 }
 
 #[test]
@@ -455,11 +457,71 @@ fn the_sound_of_a_video_that_pauses_lasts_as_long_as_its_picture() {
         assert!(close(picture, whole), "{picture} of {whole} seconds");
         assert!(
             (picture - sound).abs() < 0.1,
-            "the sound track is as long as the picture track: {sound} of {picture}"
+            "the sound track ends with the picture track: {sound} of {picture}"
         );
         assert!(
             loudest(&out, whole - 1.4, whole - 0.1) < 50,
             "silent from where its sound ends to the end of the pause"
         );
     }
+}
+
+#[test]
+fn a_video_whose_sound_begins_late_is_paused_after_for_a_second_all_the_same() {
+    let dir = tempfile::tempdir().unwrap();
+    // a second of pictures; its sound begins almost half a second in and ends before them
+    let late = dir.path().join("late.mp4");
+    let mut args: Vec<std::ffi::OsString> = [
+        "-nostdin",
+        "-v",
+        "error",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=160x96:rate=24:duration=1",
+        "-itsoffset",
+        "0.477",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:sample_rate=44100:duration=0.4",
+        "-ac",
+        "1",
+        "-c:a",
+        "aac",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:v",
+        "libx264",
+    ]
+    .map(Into::into)
+    .to_vec();
+    args.push(late.clone().into());
+    ffmpeg(&args);
+    let files = vec![late, PathBuf::from(SAMPLE)];
+    let clips = clips(&files, &[true, true]);
+    assert!(close(clips[0].1.facts.seconds, 1.0), "a second long");
+    let Plan::Fit(frame) = join::plan(&parts(&clips)) else {
+        panic!("a pause is made of new pictures");
+    };
+    let out = dir.path().join("out.mp4");
+    ffmpeg(&join::fit_args(&clips, &frame, &out));
+
+    let (picture, sound) = tracks(&out);
+    assert!(
+        (picture - 4.0).abs() < 0.05,
+        "two seconds of videos and two of pauses: {picture}"
+    );
+    assert!((picture - sound).abs() < 0.1, "{sound} of {picture}");
+    let shown = pictures(&out);
+    assert_eq!(shown.len(), 96);
+    assert!(
+        apart(&shown[23], &shown[47]) < STILL,
+        "the first video stands still for its second"
+    );
+    assert!(
+        apart(&shown[47], &shown[48]) > MOVED,
+        "and the second video begins when that second is over"
+    );
 }

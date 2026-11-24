@@ -413,16 +413,26 @@
     },
   );
 
+  /** Keeps a pause. A job that is gone by then has nothing to keep: that is no failure. */
+  async function keepPause(id: string, on: boolean) {
+    try {
+      await pauseJob(id, on);
+    } catch (error) {
+      if (!(error instanceof Refused && error.error === "not_found")) {
+        throw error;
+      }
+    }
+  }
+
   /** The pauses that are still to be kept, by job: until the server has one, the list shows it as it was asked for. */
-  const pauses = keeper<boolean>(pauseJob, async (id, _pause, kept) => {
+  const pauses = keeper<boolean>(keepPause, async (_id, _pause, kept) => {
     if (!kept) {
       pauseProblem = "止める設定を保存できませんでした。もう一度押してください";
     }
-    if (jobs?.some((job) => job.id === id)) {
-      // what the server has: the pause as it was asked for, or as it was
-      outdate();
-      await load();
-    }
+    // what the server has by now: the pause as it was asked for, or as it was. An answer
+    // that is on its way, also for a tab that is just being read, was asked for before
+    outdate();
+    await load();
   });
 
   /** Puts the jobs of the open tab in another order, at once on the page and then on the server. `moved`: the job that changed its place. */
