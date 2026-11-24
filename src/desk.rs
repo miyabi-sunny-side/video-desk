@@ -3,11 +3,16 @@
 //!
 //! The jobs of an R18 label lie apart from the others, under [`ZONE`], with their videos: a
 //! tool that reads files can leave that directory alone without opening it.
+mod export;
+
+pub use export::{At, Export, Step, Stopped, Unstarted};
+
 use crate::{
     comfy::{Comfy, Progress},
     config::Config,
     gpu::{Asked, Switch},
     job::{self, Failure, Job, Phase, Picture, Pictures, Place, Slot, Stage},
+    join,
     label::{self, Label, Shelf},
     picture, rewrite,
     shot::{self, Shape, Shot},
@@ -172,12 +177,28 @@ pub struct Desk {
     switch: Option<Switch>,
     /// The GPU was not ours before a job asked for it, so it is given back when the queue is empty.
     borrowed: AtomicBool,
+    /// Where the videos of a label are joined before they are sent to the depot, and where
+    /// those of an R18 label are.
+    exports_dir: PathBuf,
+    zone_exports_dir: PathBuf,
+    /// The exports of the labels: the ones under way, and where the last of each stands.
+    exports: Mutex<export::Ledger>,
+    /// Held while the videos of a label are joined: one label at a time.
+    joining: tokio::sync::Mutex<()>,
+    /// `ffmpeg` and `ffprobe` were found when the desk was opened.
+    ffmpeg: bool,
 }
 
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
+}
+
+fn now_micros() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX))
 }
 
 fn failure(at: Stage) -> impl Fn(String) -> Failure {
@@ -246,6 +267,11 @@ impl Desk {
         let zone_dir = state.join(ZONE).join("jobs");
         let labels_file = state.join(LABELS);
         std::fs::create_dir_all(&jobs_dir)?;
+        export::clear(state);
+        let ffmpeg = export::tools();
+        if !ffmpeg && config.depot.is_some() {
+            info!("ffmpeg or ffprobe was not found: videos are not joined for the depot");
+        }
         let shelf = match std::fs::read_to_string(&labels_file) {
             Ok(text) => Shelf::read(&text).map_err(|e| {
                 std::io::Error::new(
@@ -258,7 +284,13 @@ impl Desk {
         };
         let mut jobs = kept(&jobs_dir, false)?;
         jobs.extend(kept(&zone_dir, true)?);
-        jobs.sort_by(|a, b| (a.created_unix, &a.id).cmp(&(b.created_unix, &b.id)));
+        jobs.sort_by(|a, b| {
+            (a.created_unix, a.created_micros, &a.id).cmp(&(
+                b.created_unix,
+                b.created_micros,
+                &b.id,
+            ))
+        });
         let http = reqwest::Client::new();
         let desk = Self {
             comfy: Comfy::new(http.clone(), &config.comfyui),
@@ -273,6 +305,11 @@ impl Desk {
             running: Mutex::new(None),
             http,
             borrowed: AtomicBool::new(false),
+            exports_dir: state.join(export::DIR),
+            zone_exports_dir: state.join(ZONE).join(export::DIR),
+            exports: Mutex::new(export::Ledger::default()),
+            joining: tokio::sync::Mutex::new(()),
+            ffmpeg,
         };
         desk.tidy()?;
         Ok(Arc::new(desk))
@@ -369,16 +406,18 @@ impl Desk {
         self.lock().jobs.iter().find(|job| job.id == id).cloned()
     }
 
-    /// Every label with the number of jobs under it, in the order of the tabs.
+    /// Every label, in the order of the tabs, with the number of jobs under it and the
+    /// number of finished videos among them: the ones an export joins.
     #[must_use]
-    pub fn labels(&self) -> Vec<(Label, usize)> {
+    pub fn labels(&self) -> Vec<(Label, usize, usize)> {
         let book = self.lock();
         book.shelf
             .all()
             .iter()
             .map(|label| {
                 let jobs = book.jobs.iter().filter(|job| job.label == label.id).count();
-                (label.clone(), jobs)
+                let videos = join::sequence(&book.jobs, &label.id).len();
+                (label.clone(), jobs, videos)
             })
             .collect()
     }
@@ -411,6 +450,10 @@ impl Desk {
         let Book { jobs, shelf } = &mut *book;
         let before = shelf.clone();
         let label = shelf.change(id, name, r18)?;
+        if before.get(id) != Some(&label) {
+            // before a file is moved: what an export has joined may belong in a zone now
+            self.stop_exports(|order| order.label == id);
+        }
         let was = before.r18(id);
         let follow = |jobs: &mut Vec<Job>, r18: bool| {
             jobs.iter_mut()
@@ -458,6 +501,7 @@ impl Desk {
             *shelf = before;
             return Err(Unchanged::Storage(e.to_string()));
         }
+        self.drop_exports(id);
         Ok(())
     }
 
@@ -471,6 +515,10 @@ impl Desk {
             .find(|job| job.id == id)
             .ok_or(Unchanged::NoSuchJob)?;
         let (from, was) = (job.label.clone(), shelf.r18(&job.label));
+        if from != label {
+            // before a file is moved: an export that has joined this video is void
+            self.stop_exports(|order| order.clips.iter().any(|(job, _)| job == id));
+        }
         // As in `change_label`: into the zone the label goes first, out of it the files.
         let moved = if r18 {
             label.clone_into(&mut job.label);
@@ -606,11 +654,14 @@ impl Desk {
     /// The file of a job's video.
     #[must_use]
     pub fn video(&self, id: &str) -> Option<PathBuf> {
-        let job = self.job(id)?;
+        self.video_of(&self.job(id)?)
+    }
+
+    fn video_of(&self, job: &Job) -> Option<PathBuf> {
         let video = job.video.as_deref()?;
         Some(match job::place(video)? {
             Place::Output => self.config.output_dir.join(video),
-            Place::Kept => self.dir(&job).join(job::KEPT),
+            Place::Kept => self.dir(job).join(job::KEPT),
         })
     }
 
@@ -720,6 +771,7 @@ impl Desk {
         let mut job = Job {
             id,
             created_unix: now(),
+            created_micros: now_micros(),
             instruction,
             raw: order.raw,
             seconds: order.seconds,
@@ -819,6 +871,7 @@ impl Desk {
             if !book.jobs[at].phase.finished() {
                 return Err(Missing::Unfinished);
             }
+            self.stop_exports(|order| order.clips.iter().any(|(job, _)| job == id));
             book.jobs.remove(at)
         };
         let _ = std::fs::remove_dir_all(self.dir(&job));

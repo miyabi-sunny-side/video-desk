@@ -18,6 +18,7 @@ const label = (id: string, patch: Partial<Label> = {}): Label => ({
   name: id,
   r18: false,
   jobs: 0,
+  videos: 0,
   ...patch,
 });
 

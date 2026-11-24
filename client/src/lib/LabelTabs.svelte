@@ -6,11 +6,12 @@
     removeLabel,
     type Label,
   } from "./api";
+  import { exportBlock } from "./export";
   import Icon from "./Icon.svelte";
   import { DEFAULT_LABEL, hiddenTabs, labelProblem, stepTab } from "./labels";
   import Menu, { type MenuItem } from "./Menu.svelte";
   import Modal from "./Modal.svelte";
-  import { refreshLabels, select, shelf } from "./shelf.svelte";
+  import { askExport, refreshLabels, select, shelf } from "./shelf.svelte";
 
   /** How long a finger rests on a tab before its menu opens. */
   const LONG_PRESS_MS = 500;
@@ -27,7 +28,11 @@
   let strip = $state<HTMLElement | undefined>();
   /** On which sides tabs are out of sight: the row fades out there. */
   let hidden = $state({ before: false, after: false });
-  let menu = $state<{ label: Label; x: number; y: number } | null>(null);
+  let menu = $state<{ id: string; x: number; y: number } | null>(null);
+  /** The label the menu is about, as it is now: what can be done with it follows the labels as they are read. */
+  const menuLabel = $derived(
+    shelf.labels?.find((label) => label.id === menu?.id) ?? null,
+  );
   let dialog = $state<Dialog | null>(null);
   let name = $state("");
   let r18 = $state(false);
@@ -95,7 +100,9 @@
     if (at) {
       const rect = at.getBoundingClientRect();
       back = at;
-      menu = { label, x: rect.left, y: rect.bottom };
+      menu = { id: label.id, x: rect.left, y: rect.bottom };
+      // the labels of the tabs that are not open are read only now and then
+      void refreshLabels().catch(() => undefined);
     }
   }
 
@@ -103,6 +110,13 @@
     menu = null;
     back?.focus();
   }
+
+  // The label of an open menu was deleted from elsewhere: the menu closes as it would on Escape.
+  $effect(() => {
+    if (menu && shelf.labels && !menuLabel) {
+      closeMenu();
+    }
+  });
 
   function show(next: Dialog) {
     name = next.kind === "rename" ? next.label.name : "";
@@ -216,7 +230,14 @@
   }
 
   function items(label: Label): MenuItem[] {
+    const blocked = exportBlock(shelf.info, label);
     const list: MenuItem[] = [
+      {
+        text: "動画をつないで depot に書き出す",
+        note: blocked ?? undefined,
+        disabled: blocked !== null,
+        onselect: () => askExport(label.id),
+      },
       {
         text: "名前を変える",
         onselect: () => show({ kind: "rename", label }),
@@ -309,12 +330,12 @@
   {/if}
 </div>
 
-{#if menu}
+{#if menu && menuLabel}
   <Menu
-    label={`ラベル「${menu.label.name}」`}
+    label={`ラベル「${menuLabel.name}」`}
     x={menu.x}
     y={menu.y}
-    items={items(menu.label)}
+    items={items(menuLabel)}
     onclose={closeMenu}
   />
 {/if}

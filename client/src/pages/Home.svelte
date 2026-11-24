@@ -5,14 +5,24 @@
     Refused,
     cancelJob,
     deleteJob,
+    fetchExport,
     fetchInfo,
     fetchJobs,
+    forgetExport,
     moveJob,
     postOrder,
-    type Info,
+    startExport,
+    type Export,
     type Job,
     type Shape,
   } from "../lib/api";
+  import {
+    exportLine,
+    exportRefusal,
+    exportRunning,
+    type ExportLine,
+  } from "../lib/export";
+  import Icon from "../lib/Icon.svelte";
   import JobCard from "../lib/JobCard.svelte";
   import { labelProblem } from "../lib/labels";
   import Modal from "../lib/Modal.svelte";
@@ -46,10 +56,14 @@
   /** A place a picture can go: one of the two ends, or reference picture `ref` (from 0). */
   type Target = "first" | "last" | { ref: number };
 
-  let info = $state<Info | null>(null);
+  const info = $derived(shelf.info);
   /** The jobs under the open tab. `null` until they are read: another tab's are never shown in their place. */
   let jobs = $state<Job[] | null>(null);
   let failed = $state(false);
+  /** The last export of the open tab's label: its videos, joined and written to the depot. */
+  let exported = $state<Export | null>(null);
+  /** Why an export did not begin. */
+  let exportProblem = $state<string | null>(null);
   let draft = $state<Draft | null>(null);
   /** What the form held on the other side: the R18 tabs and the others each keep their own, so that words and pictures written for an R18 label never show under another tab. */
   let shelved: Draft | null = null;
@@ -79,16 +93,20 @@
   async function load() {
     const mine = ++reading;
     try {
-      info ??= await fetchInfo();
-      draft ??= emptyDraft(info);
+      shelf.info ??= await fetchInfo();
+      draft ??= emptyDraft(shelf.info);
       await refreshLabels();
       const label = shelf.current;
-      const list = await fetchJobs(label);
+      const [list, last] = await Promise.all([
+        fetchJobs(label),
+        fetchExport(label),
+      ]);
       // not shown: the answer for a tab that was left in the meantime, and one that is
       // older than what is on screen
       if (label === shelf.current && mine > shown) {
         shown = mine;
         jobs = list;
+        exported = last;
         failed = false;
       }
     } catch {
@@ -126,9 +144,22 @@
     untrack(() => {
       outdate();
       jobs = null;
+      exported = null;
+      exportProblem = null;
       failed = false;
       void load();
     });
+  });
+
+  // An export asked for from a tab's menu is begun here, where its progress shows.
+  $effect(() => {
+    const label = shelf.asked;
+    if (label !== null) {
+      untrack(() => {
+        shelf.asked = null;
+        void begin(label);
+      });
+    }
   });
 
   $effect(() => {
@@ -139,7 +170,12 @@
       if (document.hidden) {
         return;
       }
-      if (!jobs || unfinished(jobs) || polls % IDLE_EVERY === 0) {
+      if (
+        !jobs ||
+        unfinished(jobs) ||
+        exportRunning(exported) ||
+        polls % IDLE_EVERY === 0
+      ) {
         void load();
       }
     }, POLL_MS);
@@ -342,6 +378,56 @@
     await load();
   }
 
+  /** Begins to write a label's videos to the depot. One that is under way already is shown as it stands. */
+  async function begin(label: string) {
+    exportProblem = null;
+    try {
+      const started = await startExport(label);
+      if (label === shelf.current) {
+        outdate();
+        exported = started;
+        // the tab may have been opened for this: its list is read now, not at the next poll
+        void load();
+      }
+    } catch (error) {
+      if (error instanceof Refused && error.error === "export_running") {
+        await load();
+      } else if (label === shelf.current) {
+        exportProblem =
+          error instanceof Refused
+            ? `書き出しを始められませんでした（${exportRefusal(error.error, error.message)}）`
+            : "書き出しを始められませんでした。もう一度試してください";
+      }
+    }
+  }
+
+  /** Puts away what the page says about an export that has ended. */
+  async function putAway() {
+    if (exportProblem !== null) {
+      exportProblem = null;
+      return;
+    }
+    await forgetExport(shelf.current).catch(() => undefined);
+    outdate();
+    exported = null;
+    await load();
+  }
+
+  /** The line about the export, and the reason behind a failure. */
+  const exportShown = $derived.by(
+    (): { line: ExportLine; reason: string | null } | null => {
+      if (exportProblem !== null) {
+        return { line: { text: exportProblem, tone: "danger" }, reason: null };
+      }
+      return exported
+        ? {
+            line: exportLine(exported),
+            reason: exported.failure?.message ?? null,
+          }
+        : null;
+    },
+  );
+
   function pickerTitle(target: Target | null): string {
     if (target === "first") {
       return "最初の絵を選ぶ";
@@ -501,6 +587,55 @@
     {:else}
       {#if failed}
         <p class="stale" role="status">最新の状態を読み込めていません</p>
+      {/if}
+
+      {#if exportShown}
+        {@const { line, reason } = exportShown}
+        <div class="export" role="group" aria-label="depot への書き出し">
+          <p class="export-line" class:danger={line.tone === "danger"}>
+            {#if line.tone === "busy"}
+              <span class="spinner" aria-hidden="true"></span>
+            {:else if line.tone === "danger"}
+              <Icon name="alert-triangle" />
+            {/if}
+            <span role="status">{line.text}</span>
+            {#if line.tone === "done" && exported?.page}
+              <a href={exported.page} target="_blank" rel="noreferrer">
+                depot で見る
+              </a>
+            {/if}
+          </p>
+          {#if line.tone !== "busy"}
+            <span class="export-actions">
+              {#if line.tone === "danger"}
+                <button
+                  class="icon-btn"
+                  type="button"
+                  aria-label="もう一度書き出す"
+                  title="もう一度書き出す"
+                  onclick={() => void begin(shelf.current)}
+                >
+                  <Icon name="refresh-cw" />
+                </button>
+              {/if}
+              <button
+                class="icon-btn"
+                type="button"
+                aria-label="閉じる"
+                title="閉じる"
+                onclick={() => void putAway()}
+              >
+                <Icon name="x" />
+              </button>
+            </span>
+          {/if}
+          {#if reason}
+            <details>
+              <summary>詳しく</summary>
+              <p class="reason">{reason}</p>
+            </details>
+          {/if}
+        </div>
       {/if}
 
       {#if jobs.length > 0}
@@ -735,6 +870,56 @@
     color: var(--c-muted)
     font-size: var(--fs-sm)
 
+  // What became of writing the label's videos to the depot: there only while there is something to tell.
+  .export
+    display: flex
+    flex-wrap: wrap
+    align-items: center
+    gap: 0 var(--sp-2)
+    margin: var(--sp-5) 0 0
+    padding: var(--sp-1) var(--sp-1) var(--sp-1) var(--sp-3)
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-md)
+    background: var(--c-surface-raised)
+    font-size: var(--fs-sm)
+
+    details
+      flex-basis: 100%
+      padding-bottom: var(--sp-2)
+      color: var(--c-muted)
+
+    summary
+      width: fit-content
+      cursor: pointer
+
+    .reason
+      margin: var(--sp-2) var(--sp-2) 0 0
+      overflow-wrap: anywhere
+      color: var(--c-danger)
+
+  .export-line
+    display: flex
+    flex: 1 1 0
+    flex-wrap: wrap
+    align-items: center
+    gap: var(--sp-1) var(--sp-2)
+    min-width: 0
+    min-height: 36px
+    margin: 0
+    overflow-wrap: anywhere
+
+    .spinner
+      flex-shrink: 0
+      margin-right: 0
+
+    &.danger
+      color: var(--c-danger)
+
+  .export-actions
+    display: flex
+    flex-shrink: 0
+    gap: var(--sp-1)
+
   .jobs
     display: flex
     flex-direction: column
@@ -742,6 +927,9 @@
     margin: var(--sp-5) 0 0
     padding: 0
     list-style: none
+
+  .export + .jobs
+    margin-top: var(--sp-3)
 
   .confirm
     margin: 0 0 var(--sp-4)

@@ -130,6 +130,10 @@ pub struct Took {
 pub struct Job {
     pub id: String,
     pub created_unix: u64,
+    /// When it was ordered, in microseconds: what tells the jobs of one second apart when
+    /// they are read again. 0 in the records of older versions.
+    #[serde(default)]
+    pub created_micros: u64,
     /// What the user wrote.
     pub instruction: String,
     /// The instruction is the prompt as it is; the LLM is not asked.
@@ -266,6 +270,7 @@ pub(crate) fn sample(id: &str, phase: Phase) -> Job {
     Job {
         id: id.into(),
         created_unix: 100,
+        created_micros: 0,
         instruction: "猫が振り向く".into(),
         raw: false,
         seconds: 5,

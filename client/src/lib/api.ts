@@ -47,6 +47,24 @@ export interface Label {
   r18: boolean;
   /** How many jobs are under it. */
   jobs: number;
+  /** How many of them are finished videos: the ones an export joins. */
+  videos: number;
+}
+
+/** Where the writing of a label's videos to the depot stands. */
+export type ExportPhase = "joining" | "sending" | "done" | "failed";
+/** Where it stopped. */
+export type ExportStage = "join" | "changed" | "label" | "upload";
+
+/** The last export of a label: its videos, joined into one and written to the depot. */
+export interface Export {
+  phase: ExportPhase;
+  /** How many videos are joined. */
+  videos: number;
+  started_unix: number;
+  /** The page of the item in the depot, once it is there. */
+  page: string | null;
+  failure: { at: ExportStage; message: string } | null;
 }
 
 export interface Info {
@@ -56,6 +74,8 @@ export interface Info {
   /** Frames per second of the videos. */
   fps: number;
   depot: boolean;
+  /** Whether the server can join videos: it found ffmpeg. */
+  ffmpeg: boolean;
 }
 
 export interface DepotPicture {
@@ -140,6 +160,28 @@ export async function changeLabel(
 
 export async function removeLabel(id: string): Promise<void> {
   await send<void>("DELETE", `/api/labels/${id}`);
+}
+
+/** The last export of a label, if there was one. */
+export async function fetchExport(label: string): Promise<Export | null> {
+  const answer = await json<{ export: Export | null }>(
+    await fetch(`/api/labels/${label}/export`),
+  );
+  return answer.export;
+}
+
+/** Begins to join a label's finished videos and to write them to the depot. */
+export async function startExport(label: string): Promise<Export> {
+  const answer = await send<{ export: Export }>(
+    "POST",
+    `/api/labels/${label}/export`,
+  );
+  return answer.export;
+}
+
+/** Puts the result of a label's last export away. */
+export async function forgetExport(label: string): Promise<void> {
+  await send<void>("DELETE", `/api/labels/${label}/export`);
 }
 
 /** Puts a job under another label. */

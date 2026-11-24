@@ -31,17 +31,55 @@ fn png(width: u32, height: u32) -> Vec<u8> {
 /// How often a process that ended at once is started again, on other ports.
 const TRIES: usize = 5;
 
-/// Waits until `url` answers. `false` when the process ended first: a port it wanted was taken.
-async fn came_up(http: &reqwest::Client, process: &mut Child, url: &str) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while http.get(url).send().await.is_err() {
-        if process.try_wait().unwrap().is_some() {
-            return false;
+/// Waits until the stand-ins say that their ports are theirs. `false` when the process ended
+/// instead: a port it wanted was taken. That a port answers is no sign, for another test may
+/// have got the same one.
+fn stood_in(fakes: &mut Child) -> bool {
+    use std::io::BufRead;
+    let mut said = String::new();
+    let out = fakes.stdout.take().unwrap();
+    std::io::BufReader::new(out).read_line(&mut said).unwrap();
+    said.trim() == "ready"
+}
+
+/// Which `ffmpeg` the desk under test finds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ffmpeg {
+    Real,
+    Missing,
+    /// The real one, which can be held on its way, by files in the rig's directory: it
+    /// writes `ffmpeg_began` and does not begin for as long as `ffmpeg_wait` is there; when
+    /// it has done its work it writes `ffmpeg_ran` and does not end for as long as
+    /// `ffmpeg_hold` is there.
+    Held,
+}
+
+/// What the desk under test is given.
+#[derive(Clone, Copy)]
+struct Setup {
+    /// Whether it is told about gpu-switch.
+    switch: bool,
+    /// Whether it is told about the depot.
+    depot: bool,
+    ffmpeg: Ffmpeg,
+}
+
+impl Default for Setup {
+    fn default() -> Self {
+        Self {
+            switch: true,
+            depot: true,
+            ffmpeg: Ffmpeg::Real,
         }
-        assert!(Instant::now() < deadline, "{url} did not come up");
-        tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    true
+}
+
+/// Where a program is, as the shell would find it.
+fn on_path(program: &str) -> PathBuf {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join(program))
+        .find(|file| file.is_file())
+        .unwrap_or_else(|| panic!("{program} is not on PATH"))
 }
 
 struct Rig {
@@ -51,6 +89,10 @@ struct Rig {
     port: u16,
     /// The port of the stand-in for ComfyUI.
     comfy: u16,
+    /// The port of the stand-in for the depot.
+    depot: u16,
+    /// The `PATH` the desk is started with, when it is not the one of the tests.
+    tools: Option<std::ffi::OsString>,
     http: reqwest::Client,
 }
 
@@ -64,11 +106,19 @@ impl Drop for Rig {
 
 impl Rig {
     async fn new() -> Self {
-        Self::with(true).await
+        Self::set_up(Setup::default()).await
     }
 
     /// `switch`: whether the desk is told about gpu-switch.
     async fn with(switch: bool) -> Self {
+        Self::set_up(Setup {
+            switch,
+            ..Setup::default()
+        })
+        .await
+    }
+
+    async fn set_up(setup: Setup) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let http = reqwest::Client::new();
         // a port that was free may be taken by the time it is bound: then others are tried
@@ -80,15 +130,15 @@ impl Rig {
                 .arg(format!("{SUPPORT}/fakes.py"))
                 .arg(dir.path())
                 .args(ports.iter().map(u16::to_string))
-                .stdout(Stdio::null())
+                .stdout(Stdio::piped())
                 .spawn()
                 .unwrap();
-            let url = format!("http://127.0.0.1:{}/queue", ports[0]);
-            if came_up(&http, &mut fakes, &url).await {
+            if stood_in(&mut fakes) {
                 break (ports, fakes);
             }
+            let _ = fakes.wait();
         };
-        let gpu = if switch {
+        let gpu = if setup.switch {
             format!(
                 "gpu:\n  switch: http://127.0.0.1:{}\n  tenant: video\n",
                 ports[1]
@@ -96,20 +146,49 @@ impl Rig {
         } else {
             String::new()
         };
+        let depot = if setup.depot {
+            format!("depot: http://127.0.0.1:{}\n", ports[3])
+        } else {
+            String::new()
+        };
         let yaml = format!(
-            "comfyui: http://127.0.0.1:{comfy}\noutput_dir: {output}\n{gpu}llm:\n  url: http://127.0.0.1:{llm}/v1\ndepot: http://127.0.0.1:{depot}\nmodel:\n  unet: unet.safetensors\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n  steps: 8\n  sampler: euler\n  scheduler: simple\n",
+            "comfyui: http://127.0.0.1:{comfy}\noutput_dir: {output}\n{gpu}llm:\n  url: http://127.0.0.1:{llm}/v1\n{depot}model:\n  unet: unet.safetensors\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n  steps: 8\n  sampler: euler\n  scheduler: simple\n",
             comfy = ports[0],
             output = dir.path().join("output").display(),
             llm = ports[2],
-            depot = ports[3],
         );
         std::fs::write(dir.path().join("desk.yaml"), yaml).unwrap();
+        let tools = dir.path().join("tools");
+        std::fs::create_dir(&tools).unwrap();
+        let tools = match setup.ffmpeg {
+            Ffmpeg::Real => None,
+            Ffmpeg::Missing => Some(tools.into_os_string()),
+            Ffmpeg::Held => {
+                use std::os::unix::fs::PermissionsExt;
+                let script = format!(
+                    "#!/bin/sh\n: > '{began}'\nwhile [ -e '{wait}' ]; do sleep 0.05; done\n'{real}' \"$@\"\nended=$?\n: > '{ran}'\nwhile [ -e '{hold}' ]; do sleep 0.05; done\nexit $ended\n",
+                    real = on_path("ffmpeg").display(),
+                    began = dir.path().join("ffmpeg_began").display(),
+                    wait = dir.path().join("ffmpeg_wait").display(),
+                    ran = dir.path().join("ffmpeg_ran").display(),
+                    hold = dir.path().join("ffmpeg_hold").display(),
+                );
+                std::fs::write(tools.join("ffmpeg"), script).unwrap();
+                let run = std::fs::Permissions::from_mode(0o755);
+                std::fs::set_permissions(tools.join("ffmpeg"), run).unwrap();
+                let mut path = vec![tools];
+                path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+                Some(std::env::join_paths(path).unwrap())
+            }
+        };
         let mut rig = Self {
             dir,
             fakes,
             server: None,
             port: free_port(),
             comfy: ports[0],
+            depot: ports[3],
+            tools,
             http,
         };
         rig.start_server().await;
@@ -128,17 +207,47 @@ impl Rig {
         std::fs::remove_file(self.path(flag)).unwrap();
     }
 
+    /// How often the desk has said in its log that it listens.
+    fn listened(&self) -> usize {
+        std::fs::read_to_string(self.path("server.log"))
+            .unwrap_or_default()
+            .matches("server listening")
+            .count()
+    }
+
     async fn start_server(&mut self) {
         for _ in 0..TRIES {
-            let mut server = Command::new(env!("CARGO_BIN_EXE_video-desk"))
+            let mut command = Command::new(env!("CARGO_BIN_EXE_video-desk"));
+            command
                 .arg(self.path("desk.yaml"))
                 .arg("--state")
                 .arg(self.path("state"))
                 .env("PORT", self.port.to_string())
-                .env("LOG_LEVEL", "warn")
-                .spawn()
+                .env("LOG_LEVEL", "info");
+            if let Some(tools) = &self.tools {
+                command.env("PATH", tools);
+            }
+            let log = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(self.path("server.log"))
                 .unwrap();
-            if came_up(&self.http, &mut server, &self.url("/healthz")).await {
+            let before = self.listened();
+            let mut server = command.stdout(log).spawn().unwrap();
+            // the desk says so once the port is its own; that the port answers is no sign,
+            // for another test may have got the same one
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let ended = loop {
+                if self.listened() > before {
+                    break false;
+                }
+                if server.try_wait().unwrap().is_some() {
+                    break true;
+                }
+                assert!(Instant::now() < deadline, "the server did not come up");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            };
+            if !ended {
                 self.server = Some(server);
                 return;
             }
@@ -354,6 +463,167 @@ impl Rig {
     fn graph(&self) -> Value {
         self.posts("comfyui", "/prompt").last().unwrap()["prompt"].clone()
     }
+
+    /// Orders a video under a label and waits until it is made. Answers with the job's id.
+    async fn made(&self, label: &str) -> String {
+        let id = self
+            .ordered(words("猫が振り向く").text("label", label.to_owned()))
+            .await;
+        self.reaches(&id, "done").await;
+        id
+    }
+
+    /// Asks for the videos of a label to be joined and written to the depot.
+    async fn export(&self, label: &str) -> (u16, Value) {
+        let path = format!("/api/labels/{label}/export");
+        self.send(reqwest::Method::POST, &path, Value::Null).await
+    }
+
+    /// Waits until the export of a label is in `phase`.
+    async fn exported(&self, label: &str, phase: &str) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let (status, answer) = self.get(&format!("/api/labels/{label}/export")).await;
+            assert_eq!(status, 200, "{answer}");
+            if answer["export"]["phase"] == phase {
+                return answer["export"].clone();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the export did not reach {phase}: {answer}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// What the stand-in for the depot was asked to change, in the order it was asked:
+    /// the path of each request, with its query.
+    fn puts(&self) -> Vec<String> {
+        self.calls("depot")
+            .into_iter()
+            .filter(|call| call["method"] == "PUT")
+            .map(|call| call["path"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// The files the stand-in for the depot holds under the source `video-desk`.
+    fn sent(&self) -> Vec<PathBuf> {
+        fn walk(dir: &std::path::Path, found: &mut Vec<PathBuf>) {
+            for entry in std::fs::read_dir(dir).into_iter().flatten() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, found);
+                } else {
+                    found.push(path);
+                }
+            }
+        }
+        let mut found = Vec::new();
+        walk(&self.path("depot_store/video-desk"), &mut found);
+        found
+    }
+
+    /// The names of the files in a directory under the rig's; none when it is not there.
+    fn files(&self, dir: &str) -> Vec<String> {
+        std::fs::read_dir(self.path(dir))
+            .map(|entries| {
+                entries
+                    .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// What the desk wrote into its log about `label`, without the colours.
+    fn logged(&self, label: &str) -> Vec<String> {
+        std::fs::read_to_string(self.path("server.log"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.contains(label))
+            .map(|line| {
+                let mut plain = String::new();
+                let mut escape = false;
+                for c in line.chars() {
+                    match (escape, c) {
+                        (false, '\u{1b}') => escape = true,
+                        (false, c) => plain.push(c),
+                        (true, 'm') => escape = false,
+                        (true, _) => {}
+                    }
+                }
+                plain
+            })
+            .collect()
+    }
+
+    /// Waits until a file is in the rig's directory.
+    async fn appears(&self, name: &str) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !self.path(name).exists() {
+            assert!(Instant::now() < deadline, "{name} did not appear");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// The labels of the stand-in for the depot, by name: whether each is R18.
+    async fn depot_labels(&self) -> Value {
+        let url = format!("http://127.0.0.1:{}/api/labels", self.depot);
+        let list: Value = self
+            .http
+            .get(url)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        list["labels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|label| {
+                (
+                    label["name"].as_str().unwrap().to_owned(),
+                    label["r18"].clone(),
+                )
+            })
+            .collect::<serde_json::Map<_, _>>()
+            .into()
+    }
+}
+
+/// What `ffprobe` tells of a video: its length in seconds, and the size of its picture.
+fn probed(file: &std::path::Path) -> (f64, u64, u64) {
+    let ran = Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "v:0", "-show_entries"])
+        .args(["stream=width,height:format=duration", "-of", "json"])
+        .arg(file)
+        .output()
+        .unwrap();
+    assert!(ran.status.success(), "ffprobe {}", file.display());
+    let told: Value = serde_json::from_slice(&ran.stdout).unwrap();
+    (
+        told["format"]["duration"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap(),
+        told["streams"][0]["width"].as_u64().unwrap(),
+        told["streams"][0]["height"].as_u64().unwrap(),
+    )
+}
+
+/// Whether `name` is `<label>-<date>-<time>.mp4`.
+fn named_after(name: &str, label: &str) -> bool {
+    name.strip_prefix(label)
+        .and_then(|rest| rest.strip_suffix(".mp4"))
+        .is_some_and(|stamp| {
+            stamp.len() == 16
+                && stamp.bytes().enumerate().all(|(n, b)| match n {
+                    0 | 9 => b == b'-',
+                    _ => b.is_ascii_digit(),
+                })
+        })
 }
 
 fn words(instruction: &str) -> Form {
@@ -916,7 +1186,7 @@ async fn the_page_is_told_what_can_be_ordered() {
         .unwrap();
     assert_eq!(
         info,
-        json!({"seconds": [3, 5, 8], "default_seconds": 5, "max_refs": 9, "fps": 24, "depot": true})
+        json!({"seconds": [3, 5, 8], "default_seconds": 5, "max_refs": 9, "fps": 24, "depot": true, "ffmpeg": true})
     );
 }
 
@@ -944,7 +1214,7 @@ async fn labels_are_added_renamed_and_removed() {
     let rig = Rig::new().await;
     assert_eq!(
         rig.labels().await,
-        [json!({"id": "default", "name": "未分類", "r18": false, "jobs": 0})]
+        [json!({"id": "default", "name": "未分類", "r18": false, "jobs": 0, "videos": 0})]
     );
     let lessons = rig.label(" 解説 ", false).await;
     let id = rig
@@ -953,7 +1223,7 @@ async fn labels_are_added_renamed_and_removed() {
     assert_eq!(rig.reaches(&id, "done").await["label"], lessons.as_str());
     assert_eq!(
         rig.labels().await[1],
-        json!({"id": lessons, "name": "解説", "r18": false, "jobs": 1})
+        json!({"id": lessons, "name": "解説", "r18": false, "jobs": 1, "videos": 1})
     );
 
     let patch = reqwest::Method::PATCH;
@@ -989,7 +1259,7 @@ async fn labels_are_added_renamed_and_removed() {
     assert_eq!(status, 204, "an empty label goes");
     assert_eq!(
         rig.labels().await,
-        [json!({"id": "default", "name": "ふだん", "r18": false, "jobs": 1})]
+        [json!({"id": "default", "name": "ふだん", "r18": false, "jobs": 1, "videos": 1})]
     );
 }
 
@@ -1109,7 +1379,7 @@ async fn the_jobs_of_an_r18_label_are_listed_only_under_its_name_and_lie_apart()
     assert_eq!(rig.listed(Some("default")).await, [plain.as_str()]);
     assert_eq!(
         rig.labels().await[1],
-        json!({"id": zone, "name": "夜", "r18": true, "jobs": 1}),
+        json!({"id": zone, "name": "夜", "r18": true, "jobs": 1, "videos": 1}),
         "the label itself is named to everyone, so that it can be left alone"
     );
 
@@ -1310,7 +1580,7 @@ async fn a_job_file_from_before_the_labels_is_under_the_default_label() {
     assert_eq!(job["instruction"], "猫が振り向く");
     assert_eq!(
         rig.labels().await,
-        [json!({"id": "default", "name": "未分類", "r18": false, "jobs": 1})]
+        [json!({"id": "default", "name": "未分類", "r18": false, "jobs": 1, "videos": 1})]
     );
     for path in ["video", "pictures/first.png"] {
         let response = rig
@@ -1398,7 +1668,7 @@ async fn a_job_in_the_r18_place_whose_label_is_gone_stays_in_an_r18_label() {
     );
     assert_eq!(
         rig.labels().await[1],
-        json!({"id": zone, "name": "R18", "r18": true, "jobs": 1})
+        json!({"id": zone, "name": "R18", "r18": true, "jobs": 1, "videos": 1})
     );
     assert_eq!(rig.listed(Some(&zone)).await, [id]);
 }
@@ -1554,4 +1824,529 @@ async fn a_video_that_was_taken_in_is_found_again_when_the_record_was_not_kept()
         .await
         .unwrap();
     assert_eq!(video.status(), 200, "served from where it is");
+}
+
+#[tokio::test]
+async fn the_finished_videos_of_a_label_are_joined_and_written_to_the_depot() {
+    let rig = Rig::new().await;
+    let study = rig.label("study", false).await;
+    rig.made(&study).await;
+    rig.set("comfy_error", "");
+    let failed = rig
+        .ordered(words("猫が跳ぶ").text("label", study.clone()))
+        .await;
+    rig.reaches(&failed, "failed").await;
+    rig.clear("comfy_error");
+    rig.made(&study).await;
+    rig.made("default").await;
+    rig.set("hold", "");
+    let under_way = rig
+        .ordered(words("猫が眠る").text("label", study.clone()))
+        .await;
+    rig.reaches(&under_way, "generating").await;
+
+    let labels = rig.labels().await;
+    let shown = labels.iter().find(|label| label["id"] == study.as_str());
+    let shown = shown.unwrap();
+    assert_eq!(
+        (&shown["jobs"], &shown["videos"]),
+        (&json!(4), &json!(2)),
+        "the videos that would be joined are counted apart from the jobs"
+    );
+    let (status, none) = rig.get(&format!("/api/labels/{study}/export")).await;
+    assert_eq!(
+        (status, &none),
+        (200, &json!({"export": null})),
+        "nothing yet"
+    );
+
+    let (status, started) = rig.export(&study).await;
+    assert_eq!(status, 202, "{started}");
+    assert_eq!(started["export"]["videos"], 2, "{started}");
+    let done = rig.exported(&study, "done").await;
+    assert_eq!(done["failure"], Value::Null, "{done}");
+
+    let puts = rig.puts();
+    assert_eq!(puts.len(), 1, "one upload and no label to mark: {puts:?}");
+    let (path, query) = puts[0].split_once('?').unwrap();
+    let name = path.strip_prefix("/api/files/video-desk/").unwrap();
+    assert!(named_after(name, "study"), "{name}");
+    assert_eq!(query, "label=study", "no zone is asked for");
+    assert_eq!(
+        done["page"],
+        format!("http://127.0.0.1:{}/view/video-desk/{name}", rig.depot),
+        "the page of the item in the depot"
+    );
+
+    let sent = rig.sent();
+    assert_eq!(sent, [rig.path(&format!("depot_store/video-desk/{name}"))]);
+    let (seconds, width, height) = probed(&sent[0]);
+    assert!(
+        (seconds - 2.0).abs() < 0.2,
+        "two videos of a second each, not the failed and the unfinished: {seconds}"
+    );
+    assert_eq!((width, height), (160, 96));
+    assert!(
+        rig.files("state/exports").is_empty() && rig.files("state/r18/exports").is_empty(),
+        "nothing of the joining is left"
+    );
+
+    let forget = format!("/api/labels/{study}/export");
+    let (status, _) = rig
+        .send(reqwest::Method::DELETE, &forget, Value::Null)
+        .await;
+    assert_eq!(status, 204, "the result is put away");
+    let (_, none) = rig.get(&forget).await;
+    assert_eq!(none, json!({"export": null}));
+}
+
+#[tokio::test]
+async fn an_r18_label_is_marked_in_the_depot_before_its_videos_are_sent_into_the_zone() {
+    let rig = Rig::new().await;
+    let late = rig.label("late", true).await;
+    rig.made(&late).await;
+    rig.made(&late).await;
+    rig.set("depot_hold", "");
+
+    let (status, started) = rig.export(&late).await;
+    assert_eq!(status, 202, "{started}");
+    let sending = rig.exported(&late, "sending").await;
+    assert_eq!(sending["page"], Value::Null, "{sending}");
+    // the upload is held: what was joined lies in the R18 place and nowhere else
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while rig.puts().len() < 2 {
+        assert!(Instant::now() < deadline, "no upload: {:?}", rig.puts());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(rig.files("state/r18/exports"), [format!("{late}.mp4")]);
+    assert!(rig.files("state/exports").is_empty(), "outside the zone");
+
+    let (status, again) = rig.export(&late).await;
+    assert_eq!((status, &again["error"]), (409, &json!("export_running")));
+    let (status, kept) = rig
+        .send(
+            reqwest::Method::DELETE,
+            &format!("/api/labels/{late}/export"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!((status, &kept["error"]), (409, &json!("export_running")));
+
+    rig.clear("depot_hold");
+    let done = rig.exported(&late, "done").await;
+    let puts = rig.puts();
+    assert_eq!(puts.len(), 2, "{puts:?}");
+    assert_eq!(puts[0], "/api/labels/late", "the label is marked first");
+    let marked = rig.calls("depot");
+    let marked = marked.iter().find(|call| call["method"] == "PUT").unwrap();
+    assert_eq!(marked["body"], json!({"r18": true}));
+    let (path, query) = puts[1].split_once('?').unwrap();
+    let name = path.strip_prefix("/api/files/video-desk/r18/").unwrap();
+    assert!(named_after(name, "late"), "in the R18 directory: {path}");
+    assert_eq!(
+        query, "label=late&zone=r18",
+        "the depot is to refuse it outside the zone"
+    );
+    assert_eq!(rig.depot_labels().await, json!({"late": true}));
+    assert_eq!(
+        done["page"],
+        format!("http://127.0.0.1:{}/view/video-desk/r18/{name}", rig.depot)
+    );
+
+    let sent = rig.sent();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let (seconds, ..) = probed(&sent[0]);
+    assert!((seconds - 2.0).abs() < 0.2, "{seconds}");
+    assert!(rig.files("state/r18/exports").is_empty(), "removed after");
+}
+
+#[tokio::test]
+async fn nothing_is_sent_when_the_depot_does_not_make_the_label_r18() {
+    let rig = Rig::new().await;
+    let late = rig.label("late", true).await;
+    rig.made(&late).await;
+    for flag in ["depot_label_refused", "depot_label_plain"] {
+        rig.set(flag, "");
+        let (status, started) = rig.export(&late).await;
+        assert_eq!(status, 202, "{flag}: {started}");
+        let failed = rig.exported(&late, "failed").await;
+        assert_eq!(failed["failure"]["at"], "label", "{flag}: {failed}");
+        assert_eq!(failed["page"], Value::Null, "{flag}");
+        rig.clear(flag);
+    }
+    let puts = rig.puts();
+    assert_eq!(
+        puts,
+        ["/api/labels/late", "/api/labels/late"],
+        "no file followed"
+    );
+    assert!(rig.sent().is_empty(), "nothing lies in the depot");
+    assert!(rig.files("state/r18/exports").is_empty(), "nothing is left");
+}
+
+#[tokio::test]
+async fn videos_of_different_shapes_become_one_video() {
+    let rig = Rig::new().await;
+    let made = Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-f", "lavfi", "-i"])
+        .args(["color=c=red:size=96x160:rate=24:duration=1.5", "-pix_fmt"])
+        .args(["yuv420p", "-c:v", "libx264"])
+        .arg(rig.path("tall.mp4"))
+        .status()
+        .unwrap();
+    assert!(made.success(), "a tall video without sound");
+    let mixed = rig.label("mixed", false).await;
+    rig.made(&mixed).await;
+    rig.set("sample", "tall.mp4");
+    rig.made(&mixed).await;
+    rig.clear("sample");
+    rig.made(&mixed).await;
+
+    let (status, started) = rig.export(&mixed).await;
+    assert_eq!(status, 202, "{started}");
+    let done = rig.exported(&mixed, "done").await;
+    assert_eq!(done["videos"], 3, "{done}");
+    let sent = rig.sent();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let (seconds, width, height) = probed(&sent[0]);
+    assert!(
+        (seconds - 3.5).abs() < 0.2,
+        "1 + 1.5 + 1 seconds: {seconds}"
+    );
+    assert_eq!((width, height), (160, 96), "the frame of the first video");
+}
+
+#[tokio::test]
+async fn a_failed_export_says_where_it_stopped() {
+    let rig = Rig::new().await;
+    let study = rig.label("study", false).await;
+    let id = rig.made(&study).await;
+
+    rig.set("depot_full", "");
+    rig.export(&study).await;
+    let failed = rig.exported(&study, "failed").await;
+    assert_eq!(failed["failure"]["at"], "upload", "{failed}");
+    let reason = failed["failure"]["message"].as_str().unwrap();
+    assert!(
+        reason.contains("no space left"),
+        "the depot's words: {reason}"
+    );
+    rig.clear("depot_full");
+    assert!(rig.files("state/exports").is_empty(), "nothing is left");
+
+    std::fs::remove_file(rig.path(&format!("output/video/desk/{id}_00001_.mp4"))).unwrap();
+    let (status, again) = rig.export(&study).await;
+    assert_eq!(status, 202, "a failed export can be tried again: {again}");
+    let failed = rig.exported(&study, "failed").await;
+    assert_eq!(failed["failure"]["at"], "join", "{failed}");
+    assert_eq!(rig.puts().len(), 1, "only the upload that failed before");
+    assert!(rig.sent().is_empty());
+}
+
+#[tokio::test]
+async fn an_export_that_cannot_begin_is_refused_with_the_reason() {
+    let rig = Rig::new().await;
+    let empty = rig.label("empty", false).await;
+    rig.set("comfy_error", "");
+    let failed = rig
+        .ordered(words("猫が跳ぶ").text("label", empty.clone()))
+        .await;
+    rig.reaches(&failed, "failed").await;
+    let (status, refused) = rig.export(&empty).await;
+    assert_eq!((status, &refused["error"]), (409, &json!("no_videos")));
+    let (status, refused) = rig.export("nobody").await;
+    assert_eq!((status, &refused["error"]), (404, &json!("no_such_label")));
+    let (status, refused) = rig.get("/api/labels/nobody/export").await;
+    assert_eq!((status, &refused["error"]), (404, &json!("no_such_label")));
+    assert!(rig.puts().is_empty(), "the depot was not asked");
+}
+
+#[tokio::test]
+async fn without_a_depot_or_without_ffmpeg_nothing_is_written() {
+    for (setup, depot, ffmpeg, error) in [
+        (
+            Setup {
+                depot: false,
+                ..Setup::default()
+            },
+            false,
+            true,
+            "no_depot",
+        ),
+        (
+            Setup {
+                ffmpeg: Ffmpeg::Missing,
+                ..Setup::default()
+            },
+            true,
+            false,
+            "no_ffmpeg",
+        ),
+    ] {
+        let rig = Rig::set_up(setup).await;
+        let (_, info) = rig.get("/api/info").await;
+        assert_eq!(
+            (&info["depot"], &info["ffmpeg"]),
+            (&json!(depot), &json!(ffmpeg)),
+            "{error}: the page is told, and not as a failure"
+        );
+        rig.made("default").await;
+        let (status, refused) = rig.export("default").await;
+        assert_eq!((status, &refused["error"]), (409, &json!(error)));
+        let (status, none) = rig.get("/api/labels/default/export").await;
+        assert_eq!((status, &none), (200, &json!({"export": null})), "{error}");
+    }
+}
+
+impl Rig {
+    /// Begins an export and waits until `ffmpeg` has joined the videos. It is held there:
+    /// the desk goes on when the file `ffmpeg_hold` is cleared.
+    async fn joined(&self, label: &str) {
+        let _ = std::fs::remove_file(self.path("ffmpeg_ran"));
+        self.set("ffmpeg_hold", "");
+        let (status, started) = self.export(label).await;
+        assert_eq!(status, 202, "{started}");
+        self.appears("ffmpeg_ran").await;
+    }
+
+    /// The export of `label` has stopped because something was changed, though `ffmpeg` is
+    /// still held; what it had joined is gone, and the log does not say more than that.
+    async fn broke_off(&self, label: &str) {
+        assert!(
+            self.files("state/exports").is_empty() && self.files("state/r18/exports").is_empty(),
+            "what was joined is removed with the change, not after it"
+        );
+        let failed = self.exported(label, "failed").await;
+        assert_eq!(failed["failure"]["at"], "changed", "{failed}");
+        let logged = self.logged(label);
+        let failures: Vec<&String> = logged
+            .iter()
+            .filter(|line| line.contains("export failed"))
+            .collect();
+        assert_eq!(failures.len(), 1, "{logged:?}");
+        assert!(
+            !failures[0].contains("export failed:"),
+            "the log names the label and the step, and no reason: {}",
+            failures[0]
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_export_is_broken_off_at_once_when_the_label_or_its_videos_change() {
+    let rig = Rig::set_up(Setup {
+        ffmpeg: Ffmpeg::Held,
+        ..Setup::default()
+    })
+    .await;
+    let night = rig.label("night", true).await;
+
+    // a video goes under an R18 label when its old label's videos have just been joined
+    let study = rig.label("study", false).await;
+    rig.made(&study).await;
+    let moved = rig.made(&study).await;
+    rig.joined(&study).await;
+    assert!(
+        rig.files("state/exports").contains(&format!("{study}.mp4")),
+        "joined, outside the zone as the label is"
+    );
+    let (status, _) = rig.relabel(&moved, &night).await;
+    assert_eq!(status, 200, "moved into the zone");
+    rig.broke_off(&study).await;
+    rig.clear("ffmpeg_hold");
+
+    // a label becomes R18 when its videos have just been joined
+    let other = rig.label("other", false).await;
+    rig.made(&other).await;
+    rig.joined(&other).await;
+    let (status, _) = rig
+        .send(
+            reqwest::Method::PATCH,
+            &format!("/api/labels/{other}"),
+            json!({"r18": true}),
+        )
+        .await;
+    assert_eq!(status, 200, "made R18");
+    rig.broke_off(&other).await;
+    rig.clear("ffmpeg_hold");
+
+    // a label becomes R18 before ffmpeg has opened its videos, which are moved away under it
+    let early = rig.label("early", false).await;
+    rig.made(&early).await;
+    let _ = std::fs::remove_file(rig.path("ffmpeg_began"));
+    rig.set("ffmpeg_wait", "");
+    rig.export(&early).await;
+    rig.appears("ffmpeg_began").await;
+    let (status, _) = rig
+        .send(
+            reqwest::Method::PATCH,
+            &format!("/api/labels/{early}"),
+            json!({"r18": true}),
+        )
+        .await;
+    assert_eq!(status, 200, "made R18");
+    rig.broke_off(&early).await;
+    rig.clear("ffmpeg_wait");
+
+    // a label gets another name, and a joined video is deleted
+    let renamed = rig.label("renamed", false).await;
+    rig.made(&renamed).await;
+    rig.joined(&renamed).await;
+    let (status, _) = rig
+        .send(
+            reqwest::Method::PATCH,
+            &format!("/api/labels/{renamed}"),
+            json!({"name": "notes"}),
+        )
+        .await;
+    assert_eq!(status, 200, "renamed");
+    rig.broke_off(&renamed).await;
+    rig.clear("ffmpeg_hold");
+    let emptied = rig.label("emptied", false).await;
+    let gone = rig.made(&emptied).await;
+    rig.joined(&emptied).await;
+    let deleted = rig
+        .http
+        .delete(rig.url(&format!("/api/jobs/{gone}")))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(deleted.status(), 204, "deleted");
+    rig.broke_off(&emptied).await;
+    rig.clear("ffmpeg_hold");
+
+    assert!(
+        rig.puts().is_empty(),
+        "the depot was not asked: {:?}",
+        rig.puts()
+    );
+    assert!(rig.sent().is_empty());
+    // an export that was broken off can be made again
+    let (status, again) = rig.export(&renamed).await;
+    assert_eq!(status, 202, "{again}");
+    let done = rig.exported(&renamed, "done").await;
+    assert!(
+        done["page"]
+            .as_str()
+            .unwrap()
+            .contains("/view/video-desk/notes-"),
+        "under the new name: {done}"
+    );
+}
+
+#[tokio::test]
+async fn a_label_made_r18_while_its_videos_are_sent_takes_what_arrived_into_the_depots_zone() {
+    let rig = Rig::new().await;
+    let study = rig.label("study", false).await;
+    rig.made(&study).await;
+    rig.set("depot_hold", "");
+    rig.export(&study).await;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while rig.puts().is_empty() {
+        assert!(Instant::now() < deadline, "no upload");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // the depot has the whole file and has not answered yet
+    let (status, _) = rig
+        .send(
+            reqwest::Method::PATCH,
+            &format!("/api/labels/{study}"),
+            json!({"r18": true}),
+        )
+        .await;
+    assert_eq!(status, 200, "made R18");
+    assert!(
+        rig.files("state/exports").is_empty(),
+        "removed with the change"
+    );
+    let failed = rig.exported(&study, "failed").await;
+    assert_eq!(failed["failure"]["at"], "changed", "{failed}");
+    assert_eq!(failed["page"], Value::Null, "no link to it: {failed}");
+
+    let puts = rig.puts();
+    assert_eq!(puts.len(), 2, "{puts:?}");
+    assert!(
+        puts[0].ends_with("?label=study"),
+        "sent as an ordinary one: {puts:?}"
+    );
+    assert_eq!(
+        puts[1], "/api/labels/study",
+        "then the depot's label is made R18"
+    );
+    rig.clear("depot_hold");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while rig.sent().is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "the depot keeps what it had taken"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        rig.depot_labels().await,
+        json!({"study": true}),
+        "what arrived is under an R18 label in the depot"
+    );
+
+    // the depot does not make its label R18: that is what the export says went wrong
+    let other = rig.label("other", false).await;
+    rig.made(&other).await;
+    rig.set("depot_hold", "");
+    rig.set("depot_label_refused", "");
+    rig.export(&other).await;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while rig.puts().len() < 3 {
+        assert!(Instant::now() < deadline, "no upload: {:?}", rig.puts());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let (status, _) = rig
+        .send(
+            reqwest::Method::PATCH,
+            &format!("/api/labels/{other}"),
+            json!({"r18": true}),
+        )
+        .await;
+    assert_eq!(status, 200, "made R18");
+    let failed = rig.exported(&other, "failed").await;
+    assert_eq!(
+        failed["failure"]["at"], "label",
+        "what arrived may lie outside the zone in the depot: {failed}"
+    );
+    rig.clear("depot_hold");
+}
+
+#[tokio::test]
+async fn videos_ordered_in_one_second_keep_their_order_through_a_restart() {
+    let mut rig = Rig::new().await;
+    let study = rig.label("study", false).await;
+    rig.set("hold", "");
+    let mut ordered = Vec::new();
+    for n in 0..6 {
+        let form = words(&format!("猫 {n}")).text("label", study.clone());
+        ordered.push(rig.ordered(form).await);
+    }
+    ordered.reverse();
+    assert_eq!(rig.listed(Some(&study)).await, ordered, "newest first");
+    rig.stop_server();
+    rig.start_server().await;
+    assert_eq!(
+        rig.listed(Some(&study)).await,
+        ordered,
+        "the order they were ordered in, not the order of their ids"
+    );
+}
+
+#[tokio::test]
+async fn what_a_stopped_server_left_of_an_export_is_removed_when_it_starts() {
+    let mut rig = Rig::new().await;
+    rig.stop_server();
+    for dir in ["state/exports", "state/r18/exports"] {
+        std::fs::create_dir_all(rig.path(dir)).unwrap();
+        std::fs::write(rig.path(&format!("{dir}/default.mp4")), b"half a video").unwrap();
+    }
+    rig.start_server().await;
+    assert!(
+        rig.files("state/exports").is_empty() && rig.files("state/r18/exports").is_empty(),
+        "half-made files are gone"
+    );
 }

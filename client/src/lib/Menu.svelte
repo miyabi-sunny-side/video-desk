@@ -116,8 +116,11 @@
 </div>
 
 <style lang="sass">
+  // as wide as its longest item, so that it is moved into the window before its items wrap
   .menu
     position: fixed
+    width: max-content
+    max-width: calc(100vw - 16px)
 
   .note
     display: block

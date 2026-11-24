@@ -1,13 +1,14 @@
 //! The JSON API and the compiled page.
 use crate::{
-    desk::{Desk, Missing, Order, Refusal, Source, Unchanged},
+    depot,
+    desk::{Desk, Export, Missing, Order, Refusal, Source, Unchanged, Unstarted},
     label::{self, Label},
     shot::Shape,
 };
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Multipart, Path, Query, Request, State},
-    http::{StatusCode, Uri, header},
+    http::{HeaderMap, StatusCode, Uri, header},
     response::{IntoResponse, Response},
     routing::{get, patch, post},
 };
@@ -30,6 +31,10 @@ pub fn app(desk: Arc<Desk>) -> Router {
         .route("/info", get(info))
         .route("/labels", get(labels).post(add_label))
         .route("/labels/{id}", patch(change_label).delete(remove_label))
+        .route(
+            "/labels/{id}/export",
+            get(exported).post(export).delete(forget_export),
+        )
         .route("/jobs", get(jobs).post(order))
         .route("/jobs/{id}", patch(relabel).delete(delete))
         .route("/jobs/{id}/cancel", post(cancel))
@@ -97,6 +102,7 @@ async fn info(State(desk): State<Arc<Desk>>) -> Json<Value> {
         "max_refs": video.max_refs,
         "fps": crate::shot::FPS,
         "depot": desk.config.depot.is_some(),
+        "ffmpeg": desk.joins(),
     }))
 }
 
@@ -104,9 +110,10 @@ fn no_such_label() -> Response {
     problem(StatusCode::NOT_FOUND, "no_such_label", "no such label")
 }
 
-/// A label as the API shows it, with the number of jobs under it.
-fn shown(label: &Label, jobs: usize) -> Value {
-    json!({"id": label.id, "name": label.name, "r18": label.r18, "jobs": jobs})
+/// A label as the API shows it, with the number of jobs under it and the number of
+/// finished videos among them.
+fn shown(label: &Label, jobs: usize, videos: usize) -> Value {
+    json!({"id": label.id, "name": label.name, "r18": label.r18, "jobs": jobs, "videos": videos})
 }
 
 /// The answer to a change that was not made. `named`: the request named the label in its path.
@@ -154,7 +161,7 @@ async fn labels(State(desk): State<Arc<Desk>>) -> Json<Value> {
     let labels: Vec<Value> = desk
         .labels()
         .iter()
-        .map(|(label, jobs)| shown(label, *jobs))
+        .map(|(label, jobs, videos)| shown(label, *jobs, *videos))
         .collect();
     Json(json!({"labels": labels}))
 }
@@ -169,7 +176,7 @@ struct NewLabel {
 
 async fn add_label(State(desk): State<Arc<Desk>>, Json(new): Json<NewLabel>) -> Response {
     match desk.add_label(&new.name, new.r18) {
-        Ok(label) => (StatusCode::CREATED, Json(shown(&label, 0))).into_response(),
+        Ok(label) => (StatusCode::CREATED, Json(shown(&label, 0, 0))).into_response(),
         Err(refused) => unchanged(refused, false),
     }
 }
@@ -188,8 +195,12 @@ async fn change_label(
 ) -> Response {
     match desk.change_label(&id, change.name.as_deref(), change.r18) {
         Ok(label) => {
-            let jobs = desk.jobs(Some(&label.id)).map_or(0, |jobs| jobs.len());
-            Json(shown(&label, jobs)).into_response()
+            let (jobs, videos) = desk
+                .labels()
+                .into_iter()
+                .find(|(other, ..)| other.id == label.id)
+                .map_or((0, 0), |(_, jobs, videos)| (jobs, videos));
+            Json(shown(&label, jobs, videos)).into_response()
         }
         Err(refused) => unchanged(refused, true),
     }
@@ -199,6 +210,69 @@ async fn remove_label(State(desk): State<Arc<Desk>>, Path(id): Path<String>) -> 
     match desk.remove_label(&id) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(refused) => unchanged(refused, true),
+    }
+}
+
+/// The answer to an export that did not begin, or whose result was not put away.
+fn unstarted(unstarted: Unstarted) -> Response {
+    let (error, message) = match unstarted {
+        Unstarted::NoSuchLabel => return no_such_label(),
+        Unstarted::NoDepot => ("no_depot", "no depot is set"),
+        Unstarted::NoFfmpeg => (
+            "no_ffmpeg",
+            "ffmpeg and ffprobe were not found when the desk started",
+        ),
+        Unstarted::NoVideos => ("no_videos", "no video under the label is finished"),
+        Unstarted::Running => (
+            "export_running",
+            "the videos of the label are being written already",
+        ),
+    };
+    problem(StatusCode::CONFLICT, error, message)
+}
+
+/// An export as the API shows it: the page of the item is one the browser that asks can open.
+fn shown_export(export: Option<Export>, headers: &HeaderMap) -> Value {
+    let asked = headers
+        .get(header::HOST)
+        .and_then(|host| host.to_str().ok());
+    let export = export.map(|mut export| {
+        export.page = export.page.map(|page| depot::reachable(&page, asked));
+        export
+    });
+    json!({"export": export})
+}
+
+async fn exported(
+    State(desk): State<Arc<Desk>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    match desk.exported(&id) {
+        Some(export) => Json(shown_export(export, &headers)).into_response(),
+        None => no_such_label(),
+    }
+}
+
+async fn export(
+    State(desk): State<Arc<Desk>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    match desk.export(&id) {
+        Ok(export) => (
+            StatusCode::ACCEPTED,
+            Json(shown_export(Some(export), &headers)),
+        )
+            .into_response(),
+        Err(refused) => unstarted(refused),
+    }
+}
+
+async fn forget_export(State(desk): State<Arc<Desk>>, Path(id): Path<String>) -> Response {
+    match desk.forget_export(&id) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(refused) => unstarted(refused),
     }
 }
 

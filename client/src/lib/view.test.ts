@@ -52,6 +52,7 @@ const INFO = {
   max_refs: 4,
   fps: 24,
   depot: true,
+  ffmpeg: true,
 };
 
 describe("clock", () => {

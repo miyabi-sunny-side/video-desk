@@ -3,10 +3,12 @@
 pub mod cli;
 pub mod comfy;
 pub mod config;
+pub mod depot;
 pub mod desk;
 pub mod gpu;
 pub mod http;
 pub mod job;
+pub mod join;
 pub mod label;
 pub mod picture;
 pub mod rewrite;

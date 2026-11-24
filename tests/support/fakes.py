@@ -5,6 +5,7 @@ usage: fakes.py DIR COMFY_PORT SWITCH_PORT LLM_PORT DEPOT_PORT
 ComfyUI (COMFY_PORT). Videos are "saved" as copies of sample.mp4 under DIR/output, uploaded
 pictures are kept under DIR/input. A prompt that is interrupted leaves the queue a moment
 later, as the real one does between two steps, and is in the history only from then on.
+  sample        the file under DIR that is saved in place of sample.mp4
   hold          while present, queued prompts stay unfinished
   comfy_reject  while present, POST /prompt answers 400 with a node error
   comfy_error   while present, a prompt ends with an execution error
@@ -19,9 +20,16 @@ LLM (LLM_PORT)
   llm_deaf      while present, being told changes nothing
   llm_down      while present, answers 500
 depot (DEPOT_PORT)
-  serves depot.json as /api/items and DIR/depot/ as /files/ and /thumbs/
+  serves depot.json as /api/items and DIR/depot/ as /files/ and /thumbs/. Takes labels
+  (PUT /api/labels/{name}) and files (PUT /api/files/{source}/{path}) as depot-server v0.1.1
+  does, refusing what it refuses; the files are kept under DIR/depot_store.
+  depot_label_refused  while present, PUT /api/labels answers 500
+  depot_label_plain    while present, PUT /api/labels leaves the label an ordinary one
+  depot_hold           while present, an upload is not answered
+  depot_full           while present, an upload answers 500
 
-Every request is appended to DIR/calls as one JSON object per line.
+Every request is appended to DIR/calls as one JSON object per line. "ready" is printed when
+all four ports are bound; a port that is taken ends the process instead.
 """
 import http.server
 import json
@@ -31,6 +39,7 @@ import shutil
 import sys
 import threading
 import time
+import unicodedata
 import urllib.parse
 
 d, ports = sys.argv[1], [int(p) for p in sys.argv[2:6]]
@@ -69,11 +78,14 @@ class Base(http.server.BaseHTTPRequestHandler):
 
     def answer(self, body, code=200, kind="application/json"):
         data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode()
-        self.send_response(code)
-        self.send_header("Content-Type", kind)
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # the desk broke the request off
 
     def body(self):
         return self.rfile.read(int(self.headers.get("Content-Length") or 0))
@@ -110,7 +122,8 @@ class Comfy(Base):
             prefix = prompts[pid]
             folder, name = os.path.split(prefix)
             os.makedirs(path(os.path.join("output", folder)), exist_ok=True)
-            shutil.copyfile(SAMPLE, path(os.path.join("output", folder, name + "_00001_.mp4")))
+            sample = path(open(path("sample")).read().strip()) if flag("sample") else SAMPLE
+            shutil.copyfile(sample, path(os.path.join("output", folder, name + "_00001_.mp4")))
             outputs = {"92": {"images": [{"filename": name + "_00001_.mp4", "subfolder": folder, "type": "output"}], "animated": [True]}}
             return self.answer({pid: {"status": {"status_str": "success", "completed": True, "messages": []}, "outputs": outputs}})
         if self.path == "/queue":
@@ -225,6 +238,32 @@ class Llm(Base):
         self.answer({"choices": [{"message": {"content": reply}, "finish_reason": "stop"}]})
 
 
+depot_labels = {}  # name -> whether it is R18
+depot_items = []  # what was uploaded: source, path, labels
+
+
+def depot_label(value):
+    """A label as depot-server keeps it, or the reason it refuses it."""
+    label = value.strip()
+    if not label:
+        return None, "a label may not be empty"
+    if len(label) > 64:
+        return None, "a label may have at most 64 characters"
+    if any(c == "," or unicodedata.category(c) == "Cc" for c in label):
+        return None, f"label {label!r} may not contain commas or control characters"
+    if label in (".", ".."):
+        return None, f"a label may not be {label!r}"
+    return label, None
+
+
+def depot_path(rel):
+    """A path as depot-server takes it: never absolute, upward or hidden."""
+    parts = [part for part in rel.split("/") if part not in ("", ".")]
+    bad = rel.startswith("/") or not parts or any(
+        part.startswith(".") or "\\" in part or len(part.encode()) > 255 or any(unicodedata.category(c) == "Cc" for c in part) for part in parts)
+    return None if bad else "/".join(parts)
+
+
 class Depot(Base):
     service = "depot"
 
@@ -232,14 +271,92 @@ class Depot(Base):
         note(self.service, "GET", self.path)
         if self.path == "/api/items":
             return self.answer(open(path("depot.json"), "rb").read() if flag("depot.json") else {"items": []})
+        if self.path == "/api/labels":
+            with lock:
+                labels = [{"name": name, "r18": r18, "items": sum(name in item["labels"] for item in depot_items)} for name, r18 in depot_labels.items()]
+            return self.answer({"labels": labels})
+        if self.path.startswith("/view/"):
+            return self.answer(b"<!doctype html><title>depot</title>", kind="text/html")
         match = re.match(r"/(files|thumbs)/(.+)", urllib.parse.unquote(self.path))
         file = match and path(os.path.join("depot", match.group(2)))
         if file and os.path.isfile(file):
             return self.answer(open(file, "rb").read(), kind="image/png")
         self.answer({"error": "not found"}, 404)
 
+    def upload(self):
+        """The body of a request, sent whole or in chunks."""
+        if self.headers.get("Transfer-Encoding", "").lower() != "chunked":
+            return self.body()
+        data = b""
+        while True:
+            size = int(self.rfile.readline().split(b";")[0], 16)
+            data += self.rfile.read(size)
+            self.rfile.readline()
+            if size == 0:
+                return data
+
+    def do_PUT(self):
+        url = urllib.parse.urlsplit(self.path)
+        if url.path.startswith("/api/labels/"):
+            # one segment: a slash in the name arrives encoded
+            name, refused = depot_label(urllib.parse.unquote(url.path[len("/api/labels/"):]))
+            body = self.json()
+            if refused:
+                return self.answer({"error": refused}, 400)
+            if flag("depot_label_refused"):
+                return self.answer({"error": "the catalog could not be written"}, 500)
+            with lock:
+                if body.get("r18") is False and depot_labels.get(name):
+                    return self.answer({"error": f"label {name!r} is R18"}, 409)
+                depot_labels[name] = depot_labels.get(name, False) or (body.get("r18") is True and not flag("depot_label_plain"))
+                items = sum(name in item["labels"] for item in depot_items)
+                return self.answer({"name": name, "r18": depot_labels[name], "items": items})
+        if url.path.startswith("/api/files/"):
+            data = self.upload()
+            note(self.service, "PUT", self.path, {"bytes": len(data)})
+            source, _, rel = urllib.parse.unquote(url.path[len("/api/files/"):]).partition("/")
+            rel = depot_path(rel)
+            labels, zone = [], False
+            for key, value in urllib.parse.parse_qsl(url.query, keep_blank_values=True):
+                if key == "label":
+                    for one in value.split(","):
+                        label, refused = depot_label(one)
+                        if refused:
+                            return self.answer({"error": refused}, 400)
+                        labels.append(label)
+                elif key == "zone" and value == "r18":
+                    zone = True
+                elif key not in ("title", "note"):
+                    return self.answer({"error": f"unknown parameter {key!r}; use label, title, note or zone"}, 400)
+            if not source or rel is None:
+                return self.answer({"error": "no such file"}, 400)
+            with lock:
+                if zone and not any(depot_labels.get(label) for label in labels):
+                    return self.answer({"error": "none of the labels is R18"}, 409)
+            if not data:
+                return self.answer({"error": "the file is empty"}, 400)
+            while flag("depot_hold"):
+                time.sleep(0.05)
+            if flag("depot_full"):
+                return self.answer({"error": "no space left on device"}, 500)
+            file = path(os.path.join("depot_store", source, rel))
+            os.makedirs(os.path.dirname(file), exist_ok=True)
+            with open(file, "wb") as f:
+                f.write(data)
+            with lock:
+                for label in labels:
+                    depot_labels.setdefault(label, False)
+                depot_items.append({"source": source, "path": rel, "labels": labels})
+            host = self.headers.get("Host")
+            named = urllib.parse.quote(f"{source}/{rel}")
+            item = {"source": source, "path": rel, "kind": "video", "labels": labels}
+            return self.answer({"item": item, "url": f"http://{host}/files/{named}", "page": f"http://{host}/view/{named}"}, 201)
+        self.answer({"error": "not found"}, 404)
+
 
 servers = [http.server.ThreadingHTTPServer(("127.0.0.1", port), handler) for port, handler in zip(ports, [Comfy, Switch, Llm, Depot])]
+# said once every port is ours: a port that answers may be another process's
+print("ready", flush=True)
 for server in servers[1:]:
     threading.Thread(target=server.serve_forever, daemon=True).start()
 servers[0].serve_forever()

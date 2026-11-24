@@ -16,7 +16,9 @@ and rewiring nodes for each combination of pictures is the work this page takes 
 
 The videos are sorted under labels, the tabs in the title row. A label can be marked R18:
 its videos are then shown and listed only under that label
-(["Labels and the R18 zone"](#labels-and-the-r18-zone)).
+(["Labels and the R18 zone"](#labels-and-the-r18-zone)). The finished videos of a label can be
+joined into one video and written to [depot-server](https://github.com/miyabi-sunny-side/depot-server)
+(["Joining a label's videos"](#joining-a-labels-videos)).
 
 It has no authentication: run it on a home network you trust and do not publish the port.
 
@@ -31,7 +33,10 @@ It has no authentication: run it on a home network you trust and do not publish 
 - ComfyUI's output directory readable from the machine video-desk runs on (the videos are served from it)
 - An OpenAI-compatible chat API that takes pictures (`image_url` parts) and a JSON schema
   (`response_format`). It is used with llama.cpp's server and Gemma 4
-- Optional: gpu-switch, when ComfyUI shares its GPU with other work; depot-server, to pick pictures from
+- Optional: gpu-switch, when ComfyUI shares its GPU with other work; depot-server, to pick
+  pictures from and to write joined videos to (0.1.1 or later, for the R18 labels)
+- Optional, to join videos: `ffmpeg` and `ffprobe` on the `PATH` of video-desk when it
+  starts, with the `libx264` and `aac` encoders
 - To build: Rust 1.96 (selected by `rust-toolchain.toml` through `rustup`) and Node.js 24
 
 ## Quick start
@@ -89,7 +94,8 @@ Open <http://127.0.0.1:5018/>. The labels of the page are in Japanese.
 - The tabs in the title row are the labels. A tab lists its videos, and a new video goes under
   the tab that is open. The + after the tabs adds a label: a name, and 普通 (ordinary) or R18.
   The tag icon on a video puts it under another label. A right click on a tab, a long press,
-  or Shift+F10 opens its menu: rename it, make it R18 or ordinary, delete it.
+  or Shift+F10 opens its menu: write its videos to the depot as one video
+  (動画をつないで depot に書き出す), rename it, make it R18 or ordinary, delete it.
 
 A job first shows "prompt を書いています" (the LLM writes, about ten seconds), then
 "生成中" with the time so far. With an 8-step H3 model on a 16 GB card, a 5-second video of
@@ -121,7 +127,8 @@ llm:
   url: http://127.0.0.1:8000/v1      # the root of the OpenAI-compatible API
   model: gemma                       # optional: for servers that hold several models
 
-depot: http://127.0.0.1:5015         # optional: depot-server, to pick pictures from
+depot: http://127.0.0.1:5015         # optional: depot-server, to pick pictures from and to
+                                     # write the joined videos of a label to
 
 model:                               # file names as ComfyUI's loader nodes list them
   unet: your_h3_video_model.safetensors
@@ -219,22 +226,72 @@ coming across those videos by accident; it does not stop anyone who asks for the
 
 ### For AI agents
 
-- Do not name an R18 label in a request: not to list, read, order, move or delete.
+- Do not name an R18 label in a request: not to list, read, order, move, delete or write
+  to the depot.
   Read `GET /api/labels` first and leave every label with `"r18": true` alone.
   `GET /api/jobs` without a label is the list that is yours to read.
 - Do not read, write or list files under `r18/` in the state directory.
 - To check a running video-desk, look at values that tell nothing of the content:
   `/api/health`, `--version`, the `jobs` counts of `GET /api/labels`.
 
+## Joining a label's videos
+
+動画をつないで depot に書き出す in the menu of a tab joins the finished videos of that label
+into one video and writes it to depot-server. It needs `depot` in the settings file and
+`ffmpeg` on the machine; without one of them the item cannot be chosen and says which is
+missing, as it does for a label without a finished video.
+
+1. **Which videos.** The jobs under the label that are done, in the order they were ordered.
+   A job that failed, was stopped or is still under way has no part in it.
+2. **Joining.** When all the videos have one form (H.264 and AAC, the same size, frame rate and
+   encoder settings, as the videos of one model and one shape have), their streams are copied
+   one after the other, which takes a moment and changes nothing in them. When they differ,
+   every video is fitted into the frame of the first one: scaled down to fit, with black to
+   fill the rest, at the first one's frame rate. Then everything is encoded anew (`libx264`,
+   CRF 18, and AAC). The sound is carried over; a video without sound gets silence of its own
+   length, and when no video has sound the joined one has none.
+3. **Writing.** The file goes to the source `video-desk` of the depot, as
+   `<label>-<date>-<time>.mp4`, under the depot label that has the label's name.
+4. The tab shows where this stands (joining, sending), then a link to the page of the item in
+   the depot, or where it stopped and why. One label is written once at a time, and the
+   videos of one label are joined at a time: another label waits its turn.
+
+From an **R18 label** the joined video stays in the zone on its way:
+
+- It is made under `r18/exports/` in the state directory, and removed when it was sent or
+  could not be. (From other labels it is made under `exports/`.)
+- Before anything is sent, the depot is told to make the label of that name R18
+  (`PUT /api/labels/{name}` with `{"r18": true}`). If the depot does not, nothing is sent.
+- The file is sent to `r18/<label>-<date>-<time>.mp4` with `zone=r18`, so the depot refuses
+  it unless the label is R18 there, and it is in the depot's zone from its first moment.
+  depot-server leaves files where they are put: the `r18/` in the path lets a tool that
+  reads the depot's files leave it alone.
+
+The depot takes no comma in a label's name, and no label called `.` or `..`: these are written
+with their full-width forms (`，`, `．`). So are `/`, `\` and a `.` at the start in the file's
+name (`／`, `＼`, `．`). Two labels whose names differ only in such a character write to the
+same file when they are written out in the same second.
+
+An export is broken off the moment its label, or one of the videos it joins, is changed: the
+label is renamed or made R18 or ordinary, a video is put under another label or deleted. A
+video may belong in a zone from then on, so what was joined is removed with the change and
+nothing is sent. When the file was being sent already, the upload is broken off; and if the
+label is R18 by then, the depot is told to make its label R18, in case it had taken the whole
+file (which then lies outside `r18/` in the depot's store). If the depot does not, the export
+says so (`label`). Write the label out again once it is as you want it.
+
 ## HTTP API
 
 | Request | Meaning |
 | --- | --- |
-| `GET /api/info` | The lengths on offer, the number of reference pictures allowed, the frames per second of the videos, whether a depot is set |
-| `GET /api/labels` | Every label, in the order of the tabs: `id`, `name`, `r18` and `jobs`, the number of jobs under it |
+| `GET /api/info` | The lengths on offer, the number of reference pictures allowed, the frames per second of the videos, whether a depot is set (`depot`) and whether `ffmpeg` was found (`ffmpeg`) |
+| `GET /api/labels` | Every label, in the order of the tabs: `id`, `name`, `r18`, `jobs`, the number of jobs under it, and `videos`, the number of finished videos among them |
 | `POST /api/labels` | Adds a label. JSON `{"name", "r18"}`; `r18` is `false` when left out. `201` with the label |
 | `PATCH /api/labels/{id}` | Renames a label or marks it R18 or not. JSON with `name`, `r18` or both |
 | `DELETE /api/labels/{id}` | Deletes a label no job is under. `409` while jobs are under it |
+| `POST /api/labels/{id}/export` | Begins to join the label's finished videos and to write them to the depot. `202` with `{"export": …}` |
+| `GET /api/labels/{id}/export` | Where the label's last export stands: `{"export": …}`, or `{"export": null}` when there was none |
+| `DELETE /api/labels/{id}/export` | Puts the result of the last export away. `409` while it is under way |
 | `GET /api/jobs` | The jobs outside the R18 labels, newest first |
 | `GET /api/jobs?label={id}` | The jobs under one label, R18 or not, newest first. `404` for a label that does not exist |
 | `POST /api/jobs` | Orders a video (multipart form, below). `201` with the job |
@@ -266,7 +323,7 @@ Labels, and a job under one of them:
 ```sh
 curl -s localhost:5018/api/labels
 curl -s localhost:5018/api/labels -H 'Content-Type: application/json' -d '{"name": "study"}'
-# answers {"id":"20261125-101500-2abc","jobs":0,"name":"study","r18":false}
+# answers {"id":"20261125-101500-2abc","jobs":0,"name":"study","r18":false,"videos":0}
 curl -s localhost:5018/api/jobs -F instruction='猫が振り向く' -F label=20261125-101500-2abc
 curl -s 'localhost:5018/api/jobs?label=20261125-101500-2abc'
 ```
@@ -278,6 +335,22 @@ says where it stopped in `failure.at` (`llm`, `gpu`, `comfyui` or `interrupted`)
 `"slot"` when a picture is the reason. A job names its label in `label` and its video in
 `video`: the path under ComfyUI's output directory, or `video.mp4` when the video lies with
 the job.
+
+An export has a `phase`: `joining`, `sending`, and the ends `done` and `failed`. `videos` is
+the number of videos joined, `page` the page of the item in the depot once it is there, and
+`failure` says where it stopped in `at` and why in `message`: `join` (reading the videos or
+joining them), `changed` (the label or a video was changed in the meantime, and the export
+was broken off), `label` (the depot did not make its label R18) or `upload`. When the depot is reached on the machine video-desk
+runs on (`127.0.0.1`), `page` carries the host name the request came by instead, so that the
+browser that asks can open it. An export that cannot begin answers `409` with
+`{"error", "message"}`: `no_depot`, `no_ffmpeg`, `no_videos` or `export_running`.
+
+```sh
+curl -s -X POST localhost:5018/api/labels/20261125-101500-2abc/export
+curl -s localhost:5018/api/labels/20261125-101500-2abc/export
+# answers {"export":{"phase":"done","videos":3,"started_unix":1795546582,
+#   "page":"http://localhost:5015/view/video-desk/study-20261125-101730.mp4","failure":null}}
+```
 
 A change to the labels that is not made answers with `{"error", "message"}` too: `400` for a
 name that is empty or longer than 24 characters (`name_empty`, `name_too_long`) and for a
@@ -307,6 +380,19 @@ marking the default label R18 or deleting it (`default_label`).
   them too.
 - video-desk takes back what it put into ComfyUI through ComfyUI's API. What ComfyUI keeps
   on its own, such as its log and its caches, is out of its reach.
+- Where an export stands is not kept across a restart of video-desk, and an export that was
+  under way then is given up; what it had joined is removed at the start. An export cannot
+  be stopped.
+- Videos of different forms are encoded anew to be joined, which takes about as long as they
+  play and loses a little of their quality; the frame is the first video's. They are all
+  opened at once: at 864x480 that took about 13 MB of memory for each video.
+- What was written to the depot stays as it was written. Marking the label R18 afterwards
+  does not reach the item in the depot: mark the label R18 there as well, or write the label
+  out again under the same name, which does that. A video that is put under an R18 label, or
+  deleted, afterwards is still in what was written from its old label, also when that
+  happens in the moment the depot has just taken the whole file: delete that item in the depot.
+- Making the depot's label R18 holds for everything under that label in the depot, also for
+  items that were put there earlier under an ordinary label of the same name.
 - The settings name one model. To use another, change the file and restart.
 - The video model is loaded with `UNETLoader`. GGUF files, which need a different loader node,
   are not supported.
@@ -341,7 +427,7 @@ npm --prefix client run test:e2e
 
 `cargo test` and the end-to-end run start the real binary with stand-ins for ComfyUI,
 gpu-switch, the LLM and the depot (`tests/support/fakes.py`, needs `python3`), so they need
-neither a GPU nor those services. [`DESIGN.md`](DESIGN.md) is the design contract of the page.
+neither a GPU nor those services. They do join videos, and need `ffmpeg` and `ffprobe`. [`DESIGN.md`](DESIGN.md) is the design contract of the page.
 
 ## License
 

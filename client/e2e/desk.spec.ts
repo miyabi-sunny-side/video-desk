@@ -13,7 +13,16 @@ import { ROOT } from "../playwright.config";
 
 test.describe.configure({ mode: "serial" });
 
-const FLAGS = ["hold", "llm_down", "comfy_error", "gpu_busy", "owner"];
+const FLAGS = [
+  "hold",
+  "llm_down",
+  "comfy_error",
+  "gpu_busy",
+  "owner",
+  "depot_hold",
+  "depot_full",
+  "depot_label_refused",
+];
 // A 32x18 PNG.
 const PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAACAAAAASCAIAAAC1qksFAAAAIUlEQVR4nGPUqDjBQEvARFPTRy0YtWDUglELRi0YtQAKABYMAYyh/y6gAAAAAElFTkSuQmCC",
@@ -32,6 +41,12 @@ const slot = (page: Page, name: string, options: { exact?: boolean } = {}) =>
 const tab = (page: Page, name: string) =>
   page.getByRole("tab", { name, exact: true });
 const menu = (page: Page) => page.getByRole("menu");
+/** The item of a tab's menu that writes the label's videos to the depot. */
+const exportItem = (page: Page) =>
+  menu(page).getByRole("menuitem", { name: /^動画をつないで/ });
+/** What the page says about the export of the open tab's label. */
+const exportRow = (page: Page) =>
+  page.getByRole("group", { name: "depot への書き出し" });
 
 interface Listed {
   jobs: { id: string; phase: string; instruction: string }[];
@@ -81,6 +96,23 @@ function calls(service: string, path: string): { body: unknown }[] {
         JSON.parse(line) as { service: string; path: string; body: unknown },
     )
     .filter((call) => call.service === service && call.path === path);
+}
+
+/** What the stand-in for the depot was asked to change, in order: each path, with its query. */
+function depotPuts(): string[] {
+  const file = join(ROOT, "calls");
+  if (!existsSync(file)) {
+    return [];
+  }
+  return readFileSync(file, "utf8")
+    .split("\n")
+    .filter((line) => line !== "")
+    .map(
+      (line) =>
+        JSON.parse(line) as { service: string; method: string; path: string },
+    )
+    .filter((call) => call.service === "depot" && call.method === "PUT")
+    .map((call) => decodeURIComponent(call.path));
 }
 
 /** Saves a picture for a person to look at when SHOTS names a directory: the whole page, or the `window` alone, as it is for what opens over the page. */
@@ -163,6 +195,7 @@ test.beforeEach(async ({ request }) => {
   for (const label of labels) {
     if (label.id === "default") {
       await request.patch("/api/labels/default", { data: { name: "未分類" } });
+      await request.delete("/api/labels/default/export");
     } else {
       await request.delete(`/api/labels/${label.id}`);
     }
@@ -695,6 +728,7 @@ test("the menu of a tab renames the label, makes it R18 or not, and deletes it",
   // right click: another name
   await tab(page, "解説").click({ button: "right" });
   await expect(menu(page).getByRole("menuitem")).toHaveText([
+    /^動画をつないで/,
     "名前を変える",
     "R18 にする",
     /^消す/,
@@ -716,6 +750,7 @@ test("the menu of a tab renames the label, makes it R18 or not, and deletes it",
   // the keyboard: R18, at once
   await page.keyboard.press("Shift+F10");
   await expect(menu(page).getByRole("menuitem").first()).toBeFocused();
+  await page.keyboard.press("ArrowDown");
   await page.keyboard.press("ArrowDown");
   await expect(
     menu(page).getByRole("menuitem", { name: "R18 にする" }),
@@ -758,9 +793,151 @@ test("the menu of a tab renames the label, makes it R18 or not, and deletes it",
   await expect(tab(page, "講座")).toHaveCount(0);
   await expect(tab(page, "未分類")).toHaveAttribute("aria-selected", "true");
 
-  // the default label is renamed, and nothing else
+  // the default label is renamed and written out, and nothing else
   await tab(page, "未分類").click({ button: "right" });
-  await expect(menu(page).getByRole("menuitem")).toHaveText(["名前を変える"]);
+  await expect(menu(page).getByRole("menuitem")).toHaveText([
+    /^動画をつないで/,
+    "名前を変える",
+  ]);
+});
+
+test("the menu of a tab joins the label's videos and writes them to the depot", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await addLabel(page, "解説");
+  // nothing to join yet: the item is there and says why it cannot be chosen
+  await tab(page, "解説").click({ button: "right" });
+  await expect(exportItem(page)).toHaveAttribute("aria-disabled", "true");
+  await expect(exportItem(page)).toContainText("出来た動画がありません");
+  await page.keyboard.press("Escape");
+  await expect(exportRow(page)).toHaveCount(0);
+
+  await order(page, "猫が窓の外を見る");
+  // the video is there: so is the item, without waiting for the labels to be read again
+  await tab(page, "解説").click({ button: "right" });
+  await expect(exportItem(page)).not.toHaveAttribute("aria-disabled", {
+    timeout: 1500,
+  });
+  await page.keyboard.press("Escape");
+  await order(page, "猫がこちらを向く");
+  // asked from another tab: the label's tab opens and shows its videos and how it goes
+  await tab(page, "未分類").click();
+  set("depot_hold");
+  await tab(page, "解説").click({ button: "right" });
+  await exportItem(page).click();
+  await expect(tab(page, "解説")).toHaveAttribute("aria-selected", "true");
+  await expect(cards(page)).toHaveCount(2, { timeout: 1000 });
+  await expect(exportRow(page).getByRole("status")).toHaveText(
+    "depot へ送っています",
+  );
+  await expect(exportRow(page).getByRole("button")).toHaveCount(0);
+  await shot(page, "export-sending");
+  // asked once more while it is under way: no second one begins
+  await tab(page, "解説").click({ button: "right" });
+  await exportItem(page).click();
+  await expect(exportRow(page).getByRole("status")).toHaveText(
+    "depot へ送っています",
+  );
+
+  clear("depot_hold");
+  await expect(exportRow(page).getByRole("status")).toHaveText(
+    "書き出しました",
+  );
+  const sent = depotPuts();
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatch(
+    /^\/api\/files\/video-desk\/解説-\d{8}-\d{6}\.mp4\?label=解説$/,
+  );
+  const name = sent[0].split("?")[0].split("/").pop() ?? "";
+  const link = exportRow(page).getByRole("link", { name: "depot で見る" });
+  expect(decodeURIComponent((await link.getAttribute("href")) ?? "")).toMatch(
+    new RegExp(`^http://127\\.0\\.0\\.1:\\d+/view/video-desk/${name}$`),
+  );
+  await shot(page, "export-done");
+
+  // the result stays until it is put away
+  await page.reload();
+  await expect(exportRow(page).getByRole("status")).toHaveText(
+    "書き出しました",
+  );
+  await tab(page, "未分類").click();
+  await expect(cards(page)).toHaveCount(0);
+  await expect(exportRow(page)).toHaveCount(0);
+  await tab(page, "解説").click();
+  await exportRow(page).getByRole("button", { name: "閉じる" }).click();
+  await expect(exportRow(page)).toHaveCount(0);
+  await page.reload();
+  await expect(cards(page)).toHaveCount(2);
+  await expect(exportRow(page)).toHaveCount(0);
+});
+
+test("a failed export says where it stopped and is tried again; an R18 label goes into the depot's zone", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await addLabel(page, "別室", "R18");
+  await order(page, "猫が眠る");
+
+  // with the keyboard alone
+  set("depot_label_refused");
+  await tab(page, "別室 R18").focus();
+  await page.keyboard.press("Shift+F10");
+  await expect(exportItem(page)).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(exportRow(page).getByRole("status")).toHaveText(
+    "depot のラベルを R18 にできませんでした",
+  );
+  await exportRow(page).getByText("詳しく").click();
+  await expect(exportRow(page)).toContainText("HTTP 500");
+  await shot(page, "export-failed");
+  expect(depotPuts()).toEqual(["/api/labels/別室"]);
+
+  clear("depot_label_refused");
+  await exportRow(page)
+    .getByRole("button", { name: "もう一度書き出す" })
+    .click();
+  await expect(exportRow(page).getByRole("status")).toHaveText(
+    "書き出しました",
+  );
+  const sent = depotPuts();
+  expect(sent.slice(0, 3)).toEqual([
+    "/api/labels/別室",
+    "/api/labels/別室",
+    expect.stringMatching(
+      /^\/api\/files\/video-desk\/r18\/別室-\d{8}-\d{6}\.mp4\?label=別室&zone=r18$/,
+    ),
+  ]);
+  expect(sent).toHaveLength(3);
+  await expect(
+    exportRow(page).getByRole("link", { name: "depot で見る" }),
+  ).toHaveAttribute("href", /\/view\/video-desk\/r18\//);
+});
+
+test("without a depot or without ffmpeg the menu says why nothing can be written", async ({
+  page,
+}) => {
+  for (const [patch, why] of [
+    [{ depot: false }, "depot の設定がありません"],
+    [{ ffmpeg: false }, "サーバーに ffmpeg がありません"],
+  ] as const) {
+    await page.route("**/api/info", async (route) => {
+      const response = await route.fetch();
+      const info = (await response.json()) as Record<string, unknown>;
+      await route.fulfill({ response, json: { ...info, ...patch } });
+    });
+    await page.goto("/");
+    await tab(page, "未分類").click({ button: "right" });
+    await expect(exportItem(page)).toHaveAttribute("aria-disabled", "true");
+    await expect(exportItem(page)).toContainText(why);
+    await exportItem(page).click({ force: true });
+    await expect(menu(page)).toBeVisible();
+    await page.keyboard.press("Escape");
+    // the page is as usual otherwise: this is no failure
+    await expect(page.getByRole("alert")).toHaveCount(0);
+    await expect(exportRow(page)).toHaveCount(0);
+    await page.unroute("**/api/info");
+  }
 });
 
 test("the tabs are worked with the keyboard and with a long press", async ({
@@ -796,7 +973,7 @@ test("the tabs are worked with the keyboard and with a long press", async ({
   await expect(menu(page)).toBeVisible();
   await rested.dispatchEvent("pointerup", finger);
   await rested.dispatchEvent("click");
-  await expect(menu(page).getByRole("menuitem").first()).toHaveText(
+  await expect(menu(page).getByRole("menuitem").nth(1)).toHaveText(
     "名前を変える",
   );
   await page.keyboard.press("Escape");
@@ -920,6 +1097,26 @@ for (const theme of ["dark", "light"] as const) {
       expect((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(width);
       expect(await overflow(page)).toBeLessThanOrEqual(0);
       await shot(page, `tabs-${theme}-${width}`, true);
+      await page.keyboard.press("Escape");
+
+      // writing a label's videos to the depot: a failure with its reason, then the result
+      await tab(page, "未分類").click();
+      set("depot_full");
+      await tab(page, "未分類").click({ button: "right" });
+      await exportItem(page).click();
+      await expect(exportRow(page).getByRole("status")).toHaveText(
+        "depot へ送れませんでした",
+      );
+      await exportRow(page).getByText("詳しく").click();
+      expect(await overflow(page)).toBeLessThanOrEqual(0);
+      await shot(page, `export-failed-${theme}-${width}`);
+      clear("depot_full");
+      await exportRow(page)
+        .getByRole("button", { name: "もう一度書き出す" })
+        .click();
+      await expect(exportRow(page).getByRole("link")).toBeVisible();
+      expect(await overflow(page)).toBeLessThanOrEqual(0);
+      await shot(page, `export-done-${theme}-${width}`);
     });
   }
 }
