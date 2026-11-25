@@ -22,7 +22,9 @@ the finished ones can be joined in that order into one video and written to
 [depot-server](https://github.com/miyabi-sunny-side/depot-server)
 (["Joining a label's videos"](#joining-a-labels-videos)). The joined video stands still for
 a second where each of its videos ends, unless you switch that off
-(["Pauses between the videos"](#pauses-between-the-videos)).
+(["Pauses between the videos"](#pauses-between-the-videos)). Before it is written, the page
+plays the videos one after the other as they would be joined
+(["Playing the joined video on the page"](#playing-the-joined-video-on-the-page)).
 
 It has no authentication: run it on a home network you trust and do not publish the port.
 
@@ -105,7 +107,8 @@ in sight; on a narrower one the form comes first and the videos follow below it.
 - The tabs in the title row are the labels. A tab lists its videos, and a new video goes under
   the tab that is open. The + after the tabs adds a label: a name, and 普通 (ordinary) or R18.
   The tag icon on a video puts it under another label. A right click on a tab, a long press,
-  or Shift+F10 opens its menu: write its videos to the depot as one video
+  or Shift+F10 opens its menu: play its videos one after the other as they would be joined
+  (動画をつないで再生する), write them to the depot as one video
   (動画をつないで depot に書き出す), rename it, make it R18 or ordinary, delete it.
 
 A job first shows "prompt を書いています" (the LLM writes, about ten seconds), then
@@ -317,6 +320,48 @@ curl -s localhost:5018/api/labels/20261125-101500-2abc/order
 #   "pauses":["20261125-102200-7def"]}
 ```
 
+## Playing the joined video on the page
+
+動画をつないで再生する in the menu of a tab plays the finished videos of that label one after
+the other on the page, without making a file: to see their order and the pauses before the
+label is written to the depot. It cannot be chosen for a label without a finished video.
+
+- **What plays.** The videos an export joins, in
+  [the order of the label](#the-order-of-a-labels-videos). Where the joined video
+  [pauses](#pauses-between-the-videos), the last picture of the video stands for as long as
+  a pause lasts, without sound; so it does after the last video. The picture has the frame
+  of the first video: a video of another shape lies in its middle, as large as fits, with
+  black around it. This is the order, the pauses and the frame an export has that begins
+  at that moment.
+- **Where.** The player takes the place of the form while it is open. On a window of 960 px
+  or wider it is the larger side, right of the list, and the list is a column of small
+  videos. On a narrower one it lies above the list, and stays under the title row while the
+  list scrolls below it (on a window at least 640 px high).
+- **The list** tells the video that is on screen: its card has a border in the accent
+  colour, and the arrowhead at the top of its left edge is filled. Every numbered video has
+  that arrowhead while the player is open: press it to play from that video on. The video on
+  screen is kept in sight in the list.
+- **The line** under the picture is the whole joined video: a block for each video, a thin
+  stretch for each pause. Click or drag on it to move. The time and the length stand beside it.
+- **Keys**, with the focus anywhere in the player: Space plays and stops; the left and the
+  right arrow move by a second, and with Shift to where the video before or after begins;
+  Home and End go to the two ends; Escape closes the player. A click on the picture plays
+  and stops as well. At its end the player shows the last picture; played again, it begins anew.
+- **It follows the list.** Change the order, switch a pause, delete a video or make a new
+  one while the player is open, and what plays is the list as it is then. The video on
+  screen stays on screen as long as the list has it.
+- depot に書き出す under the picture closes the player and begins the export
+  ([below](#joining-a-labels-videos)). Where an export cannot begin it cannot be pressed,
+  and says why.
+- Another tab closes the player. The videos of an R18 label play under its tab only, like
+  everything else of the label.
+
+The browser plays the videos' own files and draws their pictures on one canvas. It reads
+the next video while one plays, so that its first picture is drawn in the very frame the
+one before ends. Nothing is joined on the server, and the page asks for nothing but the
+videos the tab lists (`GET /api/jobs/{id}/video`). ["Limits"](#limits) says where what
+plays and what is written can differ.
+
 ## Joining a label's videos
 
 動画をつないで depot に書き出す in the menu of a tab joins the finished videos of that label
@@ -489,6 +534,18 @@ marking the default label R18 or deleting it (`default_label`).
 - A new order replaces the whole order of the label. When two pages change the order of one
   label at about the same time, the one that is kept last wins, with the order that page
   showed.
+- The player on the page plays the videos' own files and not the joined one. It shows the
+  order, the pauses and the frame of the joined video, not its pictures as they are encoded
+  anew. A video whose frame rate differs from the first one's plays at its own rate. Where
+  one video follows another its first picture is there at once, but the browser takes up
+  to a tenth of a second to set the file going: the first picture stands that much longer,
+  the sound has a gap as short, and the whole takes that much longer than the joined
+  video for each of its videos. A video that is not read yet when its turn comes is waited
+  for on the last picture of the one before.
+- The player reads the length of every video when it opens, one after the other, and begins
+  to play once it has them all. While the page is out of sight, as in a browser tab that is
+  not shown, it stops at the end of the video it plays and goes on when the page is back.
+  It has no control for the loudness, and was checked in Chromium only.
 - Videos of different forms, and videos the joined one pauses after, are encoded anew to be
   joined, which loses a little of their quality and takes longer than copying them: 20
   videos of 5 seconds at 864x480, with a pause after each, took 5 seconds on 12 cores. The

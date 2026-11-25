@@ -19,6 +19,7 @@
     type Shape,
   } from "../lib/api";
   import {
+    exportBlock,
     exportLine,
     exportRefusal,
     exportRunning,
@@ -30,6 +31,8 @@
   import { labelProblem } from "../lib/labels";
   import Modal from "../lib/Modal.svelte";
   import Picker from "../lib/Picker.svelte";
+  import { sequence, taken } from "../lib/preview";
+  import Preview from "../lib/Preview.svelte";
   import { refreshLabels, shelf } from "../lib/shelf.svelte";
   import Slot from "../lib/Slot.svelte";
   import {
@@ -65,6 +68,24 @@
   /** The ids of the jobs an export of the open tab's label joins, in the order it joins them. */
   let videos = $state<string[]>([]);
   let list = $state<JobList | undefined>();
+  /** The videos an export of the open tab's label joins, as they are played one after the other. */
+  const clips = $derived(sequence(jobs ?? [], videos));
+  /** The videos of the open tab are being played one after the other: the stage is where the form was. */
+  const previewing = $derived(shelf.preview === shelf.current && jobs !== null);
+  let player = $state<Preview | undefined>();
+  /** What holds the stage on the page. */
+  let screen = $state<HTMLElement | undefined>();
+  /** The id of the video on the stage. */
+  let onStage = $state<string | null>(null);
+  /** What holds the list. */
+  let shelfBox = $state<HTMLElement | undefined>();
+  /** How much of the window the stage takes from the list below it, in px. */
+  let stuck = $state(0);
+  /** Why the videos on the stage cannot be written to the depot now. */
+  const exportBlocked = $derived.by(() => {
+    const label = shelf.labels?.find((label) => label.id === shelf.current);
+    return label ? exportBlock(info, { ...label, videos: clips.length }) : null;
+  });
   /** The new order of the list was not kept. */
   let orderProblem = $state<string | null>(null);
   /** A pause was not kept. */
@@ -163,6 +184,10 @@
     void shelf.current;
     untrack(() => {
       outdate();
+      // the stage shows the videos of the tab it was opened under, and of no other
+      if (shelf.preview !== shelf.current) {
+        leavePreview();
+      }
       jobs = null;
       videos = [];
       exported = null;
@@ -172,6 +197,61 @@
       failed = false;
       void load();
     });
+  });
+
+  // The videos begin to play one after the other: the ones in the list fall silent, and
+  // the stage comes into sight.
+  $effect(() => {
+    if (previewing) {
+      untrack(() => {
+        document
+          .querySelectorAll<HTMLVideoElement>("#panel .jobs video")
+          .forEach((video) => video.pause());
+        void tick().then(() => screen?.scrollIntoView({ block: "nearest" }));
+      });
+    }
+  });
+
+  // A stage that stays in sight above the list takes that much of the window from it.
+  $effect(() => {
+    const stage = screen;
+    const lane = shelfBox;
+    if (!stage || !lane) {
+      stuck = 0;
+      return;
+    }
+    const measure = () => {
+      stuck = taken(
+        stage.getBoundingClientRect(),
+        lane.getBoundingClientRect(),
+        getComputedStyle(stage).position === "sticky",
+      );
+    };
+    const sized = new ResizeObserver(measure);
+    sized.observe(stage);
+    window.addEventListener("resize", measure);
+    measure();
+    return () => {
+      sized.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  });
+
+  // Nothing is left to play: the stage closes.
+  $effect(() => {
+    if (previewing && clips.length === 0) {
+      untrack(leavePreview);
+    }
+  });
+
+  // The video on the stage is kept in sight in the list, where the stage stays in sight
+  // with it: also when the stage takes more or less of the window than it did.
+  $effect(() => {
+    const id = onStage;
+    void stuck;
+    if (id !== null) {
+      untrack(() => keepInSight(id));
+    }
   });
 
   // An export asked for from a tab's menu is begun here, where its progress shows.
@@ -313,8 +393,53 @@
     }
   }
 
-  /** Brings the words of the form into sight where they are not: under the list on a narrow window the form may be far up, and a form taller than the window may be scrolled in itself. */
-  function showForm() {
+  /** The form is back where the stage was. */
+  function leavePreview() {
+    shelf.preview = null;
+    onStage = null;
+  }
+
+  /** Closes the stage. The focus goes to the tab it was opened from. */
+  function closePreview() {
+    leavePreview();
+    document.getElementById(`tab-${shelf.current}`)?.focus();
+  }
+
+  /** From the stage on to the depot: the stage closes, and the page shows how the writing goes. */
+  async function exportPlayed() {
+    const label = shelf.current;
+    closePreview();
+    await begin(label);
+    await tick();
+    document.querySelector(".export")?.scrollIntoView({ block: "nearest" });
+  }
+
+  /** Scrolls the list so far that the card of job `id` is in sight. Not under a drag, and not where the stage would go out of sight with it. */
+  function keepInSight(id: string) {
+    const card = document.getElementById(`job-${id}`);
+    if (
+      !card ||
+      !screen ||
+      list?.sorting() ||
+      getComputedStyle(screen).position !== "sticky"
+    ) {
+      return;
+    }
+    const header = document.querySelector("header")?.getBoundingClientRect();
+    const by = scrollToShow(
+      card.getBoundingClientRect(),
+      (header?.bottom ?? 0) + stuck + 12,
+      window.innerHeight - 12,
+    );
+    if (by !== 0) {
+      window.scrollBy(0, by);
+    }
+  }
+
+  /** Brings the words of the form into sight where they are not: under the list on a narrow window the form may be far up, and a form taller than the window may be scrolled in itself. The stage gives way to the form first. */
+  async function showForm() {
+    leavePreview();
+    await tick();
     if (!form || !words) {
       return;
     }
@@ -339,7 +464,7 @@
     put(end, fromFile(file));
     draft.shape = job.shape;
     problem = null;
-    showForm();
+    void showForm();
   }
 
   async function order(ordered: Draft) {
@@ -388,8 +513,7 @@
     }
     draft = draftFrom(job, from);
     problem = null;
-    showForm();
-    words?.focus({ preventScroll: true });
+    void showForm().then(() => words?.focus({ preventScroll: true }));
   }
 
   /** The new orders that are still to be kept, by label: until the server has one, what it answers for the label is the order that was. */
@@ -575,6 +699,8 @@
 
 <div
   class="content desk"
+  class:previewing
+  style:--stuck={`${stuck}px`}
   id="panel"
   role="tabpanel"
   aria-labelledby={`tab-${shelf.current}`}
@@ -583,7 +709,22 @@
   {#if !draft || !info}
     {@render unread()}
   {:else}
-    <form class="order" bind:this={form} {onsubmit}>
+    {#if previewing}
+      <div class="screen" bind:this={screen}>
+        <Preview
+          bind:this={player}
+          bind:current={onStage}
+          {clips}
+          pauseSeconds={info.pause_seconds}
+          fps={info.fps}
+          blocked={exportBlocked}
+          onexport={() => void exportPlayed()}
+          onclose={closePreview}
+        />
+      </div>
+    {/if}
+
+    <form class="order" hidden={previewing} bind:this={form} {onsubmit}>
       <textarea
         bind:this={words}
         bind:value={draft.instruction}
@@ -701,7 +842,7 @@
       onchange={onfilechange}
     />
 
-    <div class="shelf">
+    <div class="shelf" bind:this={shelfBox}>
       {#if !jobs}
         {@render unread()}
       {:else}
@@ -776,6 +917,8 @@
             {now}
             fps={info.fps}
             pauseSeconds={info.pause_seconds}
+            playing={previewing ? onStage : null}
+            onfrom={previewing ? (job) => player?.from(job.id) : undefined}
             onarrange={arrange}
             onpause={pause}
             onframe={useFrame}
@@ -891,11 +1034,41 @@
     > *
       flex-shrink: 0
 
+    // it gives way to the stage while the videos are played one after the other
+    &[hidden]
+      display: none
+
+  // Where the videos are played one after the other. --room is the most the picture is
+  // high: the list stays in sight below it on a narrow window.
+  .screen
+    min-width: 0
+    scroll-margin-top: calc(var(--header-h) + var(--sp-4))
+    --room: 50dvh
+
+  // On a narrow window that is high enough the stage stays under the header, and the list
+  // scrolls below it.
+  @media (max-width: 959.98px) and (min-height: 640px)
+    .screen
+      position: sticky
+      top: var(--header-h)
+      z-index: 2
+
   @media (min-width: 960px)
     .desk
       grid-template-columns: minmax(0, 1fr) 420px
       align-items: start
       max-width: 1240px
+
+    // the stage is the larger side, and the list beside it a column of small videos
+    .desk.previewing
+      grid-template-columns: 420px minmax(0, 1fr)
+
+    .screen
+      grid-column: 2
+      grid-row: 1
+      position: sticky
+      top: calc(var(--header-h) + var(--sp-5))
+      --room: max(160px, calc(100dvh - var(--header-h) - 2 * var(--sp-5) - 96px))
 
       // what is said before anything is read
       > :global(.state), > :global(.state-wrap)
@@ -1038,7 +1211,7 @@
     flex-direction: column
     gap: var(--sp-1)
     position: sticky
-    top: calc(var(--header-h) + var(--sp-2))
+    top: calc(var(--header-h) + var(--sp-2) + var(--stuck, 0px))
     z-index: 1
 
     p
@@ -1062,6 +1235,8 @@
     flex-wrap: wrap
     align-items: center
     gap: 0 var(--sp-2)
+    // brought into sight under the header
+    scroll-margin-top: calc(var(--header-h) + var(--sp-3))
     padding: var(--sp-1) var(--sp-1) var(--sp-1) var(--sp-3)
     border: 1px solid var(--c-border)
     border-radius: var(--radius-md)

@@ -9,11 +9,14 @@ export const shelf = $state<{
   info: Info | null;
   /** The label whose videos were asked to be written to the depot, until the page takes it up. */
   asked: string | null;
+  /** The label whose videos are played one after the other: the page shows that under its tab, and under no other. */
+  preview: string | null;
 }>({
   labels: null,
   current: loadLabel(),
   info: null,
   asked: null,
+  preview: null,
 });
 
 /** Opens a tab, and remembers it for the next visit. */
@@ -30,6 +33,12 @@ export async function refreshLabels(): Promise<void> {
   if (current !== shelf.current) {
     select(current);
   }
+}
+
+/** Has a label's videos played one after the other, as an export would join them. Its tab opens. */
+export function askPreview(id: string): void {
+  select(id);
+  shelf.preview = id;
 }
 
 /** Asks for a label's videos to be written to the depot. Its tab opens: the page shows there how it goes. */

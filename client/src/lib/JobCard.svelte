@@ -25,6 +25,8 @@
     held = false,
     small = false,
     pauseSeconds,
+    playing = false,
+    onfrom,
     onpause,
     onframe,
     onagain,
@@ -52,6 +54,10 @@
     small?: boolean;
     /** How long the joined video pauses after a video that asks for it, in seconds. */
     pauseSeconds: number;
+    /** This video is the one on the stage where the videos are played one after the other. */
+    playing?: boolean;
+    /** Play the videos one after the other from this one on. Given while they are being played. */
+    onfrom?: () => void;
     /** The joined video is to pause after this video, or not to. */
     onpause: (pause: boolean) => void;
     /** The frame the video shows was cut out, to be one end of the next video. */
@@ -148,10 +154,23 @@
   class="job"
   class:held
   class:small
+  class:playing
   id={`job-${job.id}`}
   data-phase={job.phase}
 >
   <div class="rail">
+    {#if onfrom && number !== null && !small}
+      <button
+        class="from"
+        type="button"
+        aria-label="この動画から再生する"
+        title="この動画から再生する"
+        aria-current={playing ? "true" : undefined}
+        onclick={onfrom}
+      >
+        <Icon name={playing ? "play-filled" : "play"} />
+      </button>
+    {/if}
     <button
       class="grip"
       type="button"
@@ -356,8 +375,9 @@
     border-radius: var(--radius-md)
     background: var(--c-surface-raised)
     overflow: hidden
-    // a job that is brought into view is not left under the header
-    scroll-margin: calc(var(--header-h) + var(--sp-3)) 0 var(--sp-3)
+    // a job that is brought into view is not left under the header, nor under a stage that
+    // stays in sight above the list (--stuck)
+    scroll-margin: calc(var(--header-h) + var(--stuck, 0px) + var(--sp-3)) 0 var(--sp-3)
 
     > :not(.rail)
       grid-column: 2
@@ -365,6 +385,10 @@
     &.held
       border-color: var(--c-accent)
       background: var(--c-accent-subtle)
+
+    // the video that is on the stage where the videos are played one after the other
+    &.playing
+      border-color: var(--c-accent)
 
   .rail
     display: flex
@@ -404,6 +428,28 @@
 
   .held .grip
     cursor: grabbing
+
+  // Plays the videos one after the other from this one on. The one that is on the stage is
+  // told by the filled icon; it has the accent as well.
+  .from
+    display: flex
+    flex-shrink: 0
+    align-items: center
+    justify-content: center
+    height: 36px
+    padding: 0
+    background: transparent
+    color: var(--c-muted)
+    cursor: pointer
+
+    &[aria-current]
+      color: var(--c-accent)
+
+    &:hover
+      background: var(--c-hover-1)
+
+    &:focus-visible
+      outline-offset: -2px
 
   // Where the video ends: whether the joined video pauses there, or goes straight on. Told
   // by the icon; the one that goes on is fainter as well.

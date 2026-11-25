@@ -2,7 +2,7 @@ import type { Export, ExportStage, Info, Label } from "./api";
 
 const NO_DEPOT = "depot の設定がありません";
 const NO_FFMPEG = "サーバーに ffmpeg がありません";
-const NO_VIDEOS = "出来た動画がありません";
+export const NO_VIDEOS = "出来た動画がありません";
 
 /** Why the videos of a label cannot be written to the depot now; `null` when they can. */
 export function exportBlock(info: Info | null, label: Label): string | null {

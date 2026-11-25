@@ -29,6 +29,8 @@
     "grip-vertical",
     "pause",
     "chevrons-down",
+    "play",
+    "play-filled",
   ] as const;
 </script>
 
@@ -154,6 +156,11 @@
   {:else if name === "chevrons-down"}
     <path d="m7 6 5 5 5-5" />
     <path d="m7 13 5 5 5-5" />
+  {:else if name === "play" || name === "play-filled"}
+    <polygon
+      points="6 3 20 12 6 21 6 3"
+      fill={name === "play-filled" ? "currentColor" : "none"}
+    />
   {/if}
 </svg>
 

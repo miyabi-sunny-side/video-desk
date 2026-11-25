@@ -22,6 +22,8 @@
     now,
     fps,
     pauseSeconds,
+    playing = null,
+    onfrom,
     onarrange,
     onpause,
     onframe,
@@ -41,6 +43,10 @@
     fps: number;
     /** How long the joined video pauses after a video that asks for it, in seconds. */
     pauseSeconds: number;
+    /** The id of the video on the stage where the videos are played one after the other. */
+    playing?: string | null;
+    /** Play the videos one after the other from a job's video on. Given while they are being played. */
+    onfrom?: (job: Job) => void;
     /** The jobs were put in another order: their ids, first to last, and the one that was moved. */
     onarrange: (ids: string[], moved: string) => void;
     /** The joined video is to pause after a job's video, or not to. */
@@ -97,6 +103,11 @@
     const grip = list?.querySelector<HTMLElement>(`[data-grip="${id}"]`);
     grip?.closest("li")?.scrollIntoView({ block: "nearest" });
     grip?.focus({ preventScroll: true });
+  }
+
+  /** Whether a row is being dragged: the page is not moved under it. */
+  export function sorting(): boolean {
+    return drag !== null;
   }
 
   /** Tells the page of the new order, and keeps the moved row in sight and its grip in hand. */
@@ -282,6 +293,8 @@
         held={drag?.id === job.id}
         small={drag !== null}
         {pauseSeconds}
+        playing={playing === job.id}
+        onfrom={onfrom ? () => onfrom(job) : undefined}
         onpause={(pause) => onpause(job, pause)}
         onframe={(end, file) => onframe(job, end, file)}
         onagain={() => onagain(job)}

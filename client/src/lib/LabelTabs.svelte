@@ -11,7 +11,14 @@
   import { DEFAULT_LABEL, hiddenTabs, labelProblem, stepTab } from "./labels";
   import Menu, { type MenuItem } from "./Menu.svelte";
   import Modal from "./Modal.svelte";
-  import { askExport, refreshLabels, select, shelf } from "./shelf.svelte";
+  import { previewBlock } from "./preview";
+  import {
+    askExport,
+    askPreview,
+    refreshLabels,
+    select,
+    shelf,
+  } from "./shelf.svelte";
 
   /** How long a finger rests on a tab before its menu opens. */
   const LONG_PRESS_MS = 500;
@@ -231,7 +238,14 @@
 
   function items(label: Label): MenuItem[] {
     const blocked = exportBlock(shelf.info, label);
+    const unplayable = previewBlock(label);
     const list: MenuItem[] = [
+      {
+        text: "動画をつないで再生する",
+        note: unplayable ?? undefined,
+        disabled: unplayable !== null,
+        onselect: () => askPreview(label.id),
+      },
       {
         text: "動画をつないで depot に書き出す",
         note: blocked ?? undefined,

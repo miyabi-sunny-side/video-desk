@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -22,6 +23,7 @@ const FLAGS = [
   "depot_hold",
   "depot_full",
   "depot_label_refused",
+  "sample",
 ];
 // A 32x18 PNG.
 const PNG = Buffer.from(
@@ -43,7 +45,19 @@ const tab = (page: Page, name: string) =>
 const menu = (page: Page) => page.getByRole("menu");
 /** The item of a tab's menu that writes the label's videos to the depot. */
 const exportItem = (page: Page) =>
-  menu(page).getByRole("menuitem", { name: /^動画をつないで/ });
+  menu(page).getByRole("menuitem", { name: /^動画をつないで depot/ });
+/** The item of a tab's menu that plays the label's videos one after the other. */
+const previewItem = (page: Page) =>
+  menu(page).getByRole("menuitem", { name: /^動画をつないで再生する/ });
+/** Where the videos of the open tab are played one after the other. */
+const player = (page: Page) =>
+  page.getByRole("group", { name: "つないだ動画の再生" });
+/** Where the whole stands, and what moves it. */
+const position = (page: Page) =>
+  player(page).getByRole("slider", { name: "再生位置" });
+/** The mark on the `n`th card (from 0) that plays from its video on; it tells the video that is on the stage. */
+const fromMark = (page: Page, n: number) =>
+  cards(page).nth(n).getByRole("button", { name: "この動画から再生する" });
 /** What the page says about the export of the open tab's label. */
 const exportRow = (page: Page) =>
   page.getByRole("group", { name: "depot への書き出し" });
@@ -1487,7 +1501,8 @@ test("the menu of a tab renames the label, makes it R18 or not, and deletes it",
   // right click: another name
   await tab(page, "解説").click({ button: "right" });
   await expect(menu(page).getByRole("menuitem")).toHaveText([
-    /^動画をつないで/,
+    /^動画をつないで再生する/,
+    /^動画をつないで depot/,
     "名前を変える",
     "R18 にする",
     /^消す/,
@@ -1509,6 +1524,7 @@ test("the menu of a tab renames the label, makes it R18 or not, and deletes it",
   // the keyboard: R18, at once
   await page.keyboard.press("Shift+F10");
   await expect(menu(page).getByRole("menuitem").first()).toBeFocused();
+  await page.keyboard.press("ArrowDown");
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("ArrowDown");
   await expect(
@@ -1552,10 +1568,11 @@ test("the menu of a tab renames the label, makes it R18 or not, and deletes it",
   await expect(tab(page, "講座")).toHaveCount(0);
   await expect(tab(page, "未分類")).toHaveAttribute("aria-selected", "true");
 
-  // the default label is renamed and written out, and nothing else
+  // the default label is played, written out and renamed, and nothing else
   await tab(page, "未分類").click({ button: "right" });
   await expect(menu(page).getByRole("menuitem")).toHaveText([
-    /^動画をつないで/,
+    /^動画をつないで再生する/,
+    /^動画をつないで depot/,
     "名前を変える",
   ]);
 });
@@ -1642,6 +1659,7 @@ test("a failed export says where it stopped and is tried again; an R18 label goe
   set("depot_label_refused");
   await tab(page, "別室 R18").focus();
   await page.keyboard.press("Shift+F10");
+  await page.keyboard.press("ArrowDown");
   await expect(exportItem(page)).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(exportRow(page).getByRole("status")).toHaveText(
@@ -1732,7 +1750,7 @@ test("the tabs are worked with the keyboard and with a long press", async ({
   await expect(menu(page)).toBeVisible();
   await rested.dispatchEvent("pointerup", finger);
   await rested.dispatchEvent("click");
-  await expect(menu(page).getByRole("menuitem").nth(1)).toHaveText(
+  await expect(menu(page).getByRole("menuitem").nth(2)).toHaveText(
     "名前を変える",
   );
   await page.keyboard.press("Escape");
@@ -1905,6 +1923,691 @@ for (const theme of ["dark", "light"] as const) {
       await expect(exportRow(page).getByRole("link")).toBeVisible();
       expect(await overflow(page)).toBeLessThanOrEqual(0);
       await shot(page, `export-done-${theme}-${width}`);
+    });
+  }
+}
+
+// ---- playing the videos of a label one after the other ----
+
+/** The colours the test videos are made of, as the screen shows them, and black. */
+const COLOURS: Record<string, [number, number, number]> = {
+  red: [255, 0, 0],
+  yellow: [255, 255, 0],
+  lime: [0, 255, 0],
+  cyan: [0, 255, 255],
+  blue: [0, 0, 255],
+  magenta: [255, 0, 255],
+  black: [0, 0, 0],
+};
+
+/**
+ * Makes a test video of one second under ROOT, with sound: its pictures are `early` for
+ * three quarters of a second and `late` from then on, so that its last picture is told
+ * from its first and from every other video.
+ */
+function film(name: string, early: string, late: string, size = "160x96") {
+  if (existsSync(join(ROOT, name))) {
+    return;
+  }
+  const colour = (c: string, d: number) => `color=c=${c}:s=${size}:r=24:d=${d}`;
+  execFileSync("ffmpeg", [
+    ...["-nostdin", "-v", "error", "-y"],
+    ...["-f", "lavfi", "-i", colour(early, 0.75)],
+    ...["-f", "lavfi", "-i", colour(late, 0.25)],
+    ...["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=1"],
+    ...["-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v]"],
+    ...["-map", "[v]", "-map", "2:a", "-c:v", "libx264", "-pix_fmt", "yuv420p"],
+    ...["-c:a", "aac", "-shortest", join(ROOT, name)],
+  ]);
+}
+
+/** Orders three videos that are told apart on the screen: two wide ones and a tall one. */
+async function three(page: Page) {
+  film("red.mp4", "red", "yellow");
+  film("lime.mp4", "lime", "cyan");
+  film("blue.mp4", "blue", "magenta", "96x160");
+  for (const [name, text] of [
+    ["red.mp4", "一本目の動画"],
+    ["lime.mp4", "二本目の動画"],
+    ["blue.mp4", "三本目の動画"],
+  ]) {
+    writeFileSync(join(ROOT, "sample"), name);
+    await order(page, text);
+  }
+  clear("sample");
+}
+
+/** How long the video of each card is, in seconds, as the browser reads it. */
+async function lengths(page: Page): Promise<number[]> {
+  await expect
+    .poll(() =>
+      cards(page)
+        .locator("video")
+        .evaluateAll((all: HTMLVideoElement[]) =>
+          all.every((video) => video.duration > 0),
+        ),
+    )
+    .toBe(true);
+  return cards(page)
+    .locator("video")
+    .evaluateAll((all: HTMLVideoElement[]) =>
+      all.map((video) => video.duration),
+    );
+}
+
+/** Opens the menu of a tab and has its videos played one after the other. */
+async function play(page: Page, name = "未分類") {
+  await tab(page, name).click({ button: "right" });
+  await previewItem(page).click();
+  await expect(player(page)).toBeVisible();
+}
+
+interface Note {
+  /** When it was noted, in milliseconds since the epoch. */
+  at: number;
+  /** Where the whole stands, and how long it is, in seconds. */
+  time: number;
+  total: number;
+  state: string;
+  still: boolean;
+  /** Which card (from 0) is marked as the one on the stage. */
+  card: number;
+  /** What the screen behind the stage holds, and how much of it is read. */
+  ahead: { src: string; ready: number; at: number } | null;
+}
+
+/** Begins to note, every frame of the page, where the player stands. Read back with `noted`. */
+async function note(page: Page) {
+  await page.evaluate(() => {
+    const notes: unknown[] = [];
+    (window as unknown as { notes: unknown[] }).notes = notes;
+    const tick = () => {
+      const player = document.querySelector<HTMLElement>(
+        '[role="group"][aria-label="つないだ動画の再生"]',
+      );
+      const slider = player?.querySelector<HTMLInputElement>(
+        'input[type="range"]',
+      );
+      if (player && slider) {
+        const back = player.querySelector<HTMLVideoElement>(
+          "video:not(.front)",
+        );
+        notes.push({
+          at: performance.timeOrigin + performance.now(),
+          time: slider.valueAsNumber,
+          total: Number(slider.max),
+          state: player.dataset.state,
+          still: player.dataset.still === "true",
+          card: [
+            ...document.querySelectorAll('ul[aria-label="作った動画"] > li'),
+          ].findIndex((card) => card.querySelector('[aria-current="true"]')),
+          ahead: back
+            ? {
+                src: back.currentSrc,
+                ready: back.readyState,
+                at: back.currentTime,
+              }
+            : null,
+        });
+      }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+}
+
+async function noted(page: Page): Promise<Note[]> {
+  return page.evaluate(() => (window as unknown as { notes: Note[] }).notes);
+}
+
+/** The colour of the test videos, or black, that a colour on the screen is nearest to. */
+function nearest(rgb: number[]): string {
+  const far = (a: number[], b: number[]) =>
+    Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  return Object.keys(COLOURS).reduce((best, name) =>
+    far(rgb, COLOURS[name]) < far(rgb, COLOURS[best]) ? name : best,
+  );
+}
+
+/**
+ * What the browser puts on the screen in the middle of the stage while `during` runs:
+ * every picture it shows, as the colour it is nearest to, with the time it was shown at
+ * in milliseconds since the epoch.
+ */
+async function watch(
+  page: Page,
+  during: () => Promise<void>,
+): Promise<{ at: number; colour: string }[]> {
+  const session = await page.context().newCDPSession(page);
+  const frames: { data: string; at: number }[] = [];
+  session.on("Page.screencastFrame", (frame) => {
+    frames.push({
+      data: frame.data,
+      at: (frame.metadata.timestamp ?? 0) * 1000,
+    });
+    void session
+      .send("Page.screencastFrameAck", { sessionId: frame.sessionId })
+      .catch(() => undefined);
+  });
+  await session.send("Page.startScreencast", {
+    format: "jpeg",
+    quality: 80,
+    everyNthFrame: 1,
+  });
+  await during();
+  await session.send("Page.stopScreencast");
+  await session.detach();
+  const box = (await player(page).locator(".stage").boundingBox())!;
+  const view = page.viewportSize()!;
+  const middle = {
+    x: (box.x + box.width / 2) / view.width,
+    y: (box.y + box.height / 2) / view.height,
+  };
+  const seen = await page.evaluate(
+    async ({ frames, middle }) => {
+      const seen: { at: number; rgb: number[] }[] = [];
+      for (const frame of frames) {
+        const picture = await fetch(`data:image/jpeg;base64,${frame.data}`);
+        const bitmap = await createImageBitmap(await picture.blob());
+        const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+        const context = canvas.getContext("2d")!;
+        context.drawImage(bitmap, 0, 0);
+        const { data } = context.getImageData(
+          Math.round(middle.x * bitmap.width),
+          Math.round(middle.y * bitmap.height),
+          1,
+          1,
+        );
+        seen.push({ at: frame.at, rgb: [data[0], data[1], data[2]] });
+      }
+      return seen;
+    },
+    { frames, middle },
+  );
+  return seen.map(({ at, rgb }) => ({ at, colour: nearest(rgb) }));
+}
+
+/** The colour in the middle of the stage, as the screen shows it now. */
+async function onStage(page: Page): Promise<string> {
+  const box = (await player(page).locator(".stage").boundingBox())!;
+  const picture = await page.screenshot({
+    clip: {
+      x: Math.round(box.x + box.width / 2) - 2,
+      y: Math.round(box.y + box.height / 2) - 2,
+      width: 4,
+      height: 4,
+    },
+  });
+  const rgb = await page.evaluate(async (data) => {
+    const picture = await fetch(`data:image/png;base64,${data}`);
+    const bitmap = await createImageBitmap(await picture.blob());
+    const context = new OffscreenCanvas(4, 4).getContext("2d")!;
+    context.drawImage(bitmap, 0, 0);
+    return [...context.getImageData(1, 1, 1, 1).data].slice(0, 3);
+  }, picture.toString("base64"));
+  return nearest(rgb);
+}
+
+/** Where the whole stands, in seconds. */
+async function stands(page: Page): Promise<number> {
+  return position(page).evaluate(
+    (slider: HTMLInputElement) => slider.valueAsNumber,
+  );
+}
+
+/** How long the whole is, in seconds. */
+async function whole(page: Page): Promise<number> {
+  return position(page).evaluate((slider: HTMLInputElement) =>
+    Number(slider.max),
+  );
+}
+
+/** The runs of one value among `values`, in their order: each value once for as long as it lasts. */
+function runs<T>(values: T[]): T[] {
+  return values.filter((value, n) => n === 0 || value !== values[n - 1]);
+}
+
+test("the videos of a label play one after the other as they would be joined", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await three(page);
+  // the joined video goes straight on after the second video
+  await pauseMark(page, 1).click();
+  await expect.poll(() => pausing(page)).toHaveLength(2);
+  const [first, second, third] = await lengths(page);
+  const total = first + 1 + second + third + 1;
+
+  await note(page);
+  const seen = await watch(page, async () => {
+    await play(page);
+    await expect(player(page)).toHaveAttribute("data-state", "ended", {
+      timeout: 15_000,
+    });
+  });
+  const notes = await noted(page);
+  const playing = notes.filter((note) => note.state === "playing");
+  const began = playing[0];
+  const ended = notes.find((note) => note.state === "ended")!;
+
+  // the whole is as long as the joined video: the videos, and a second after the first
+  // and after the last
+  expect(began.total).toBeCloseTo(total, 2);
+  expect(ended.time).toBeCloseTo(total, 2);
+  // it goes forward only, and takes as long as it is: nothing was waited for
+  for (const [n, note] of playing.entries()) {
+    expect(note.time).toBeGreaterThanOrEqual(playing[Math.max(n - 1, 0)].time);
+  }
+  expect((ended.at - began.at) / 1000).toBeGreaterThan(total - 0.3);
+  expect((ended.at - began.at) / 1000).toBeLessThan(total + 0.6);
+
+  // the list marks the video that is on the stage: each in its turn
+  expect(runs(playing.map((note) => note.card))).toEqual([0, 1, 2]);
+  // it stands still after the first video and after the last, for a second each, and not
+  // after the second
+  const stills = runs(
+    playing.map((note) => (note.still ? `still ${note.card}` : "moving")),
+  );
+  expect(stills).toEqual(["moving", "still 0", "moving", "still 2"]);
+  for (const card of [0, 2]) {
+    const standing = playing.filter((note) => note.still && note.card === card);
+    const lasted = (standing[standing.length - 1].at - standing[0].at) / 1000;
+    expect(lasted).toBeGreaterThan(0.8);
+    expect(lasted).toBeLessThan(1.2);
+  }
+  // while a video plays, the next one lies behind it, read and at its beginning
+  for (const card of [0, 1]) {
+    const before = playing.filter((note) => note.card === card);
+    const last = before[before.length - 1];
+    expect(last.ahead?.ready).toBeGreaterThanOrEqual(2);
+    expect(last.ahead?.at).toBe(0);
+    const next = playing.find((note) => note.card === card + 1)!;
+    expect(next.at - last.at).toBeLessThan(100);
+  }
+
+  // on the screen: each video from its first pictures to its last, the last picture of
+  // the first video for its pause, and no other picture between two videos, black or not
+  const shown = seen.slice(seen.findIndex((frame) => frame.colour === "red"));
+  expect(runs(shown.map((frame) => frame.colour))).toEqual([
+    "red",
+    "yellow",
+    "lime",
+    "cyan",
+    "blue",
+    "magenta",
+  ]);
+  const lasting = (colour: string) => {
+    const frames = shown.filter((frame) => frame.colour === colour);
+    const after = shown[shown.indexOf(frames[frames.length - 1]) + 1];
+    return ((after?.at ?? frames[frames.length - 1].at) - frames[0].at) / 1000;
+  };
+  // the last quarter of a second of the first video, and its pause of a second
+  expect(lasting("yellow")).toBeGreaterThan(1.1);
+  expect(lasting("yellow")).toBeLessThan(1.5);
+  // the last quarter of a second of the second video, and no pause
+  expect(lasting("cyan")).toBeGreaterThan(0.15);
+  expect(lasting("cyan")).toBeLessThan(0.45);
+  // the first picture of a video is on the screen within a few frames of the moment the
+  // video took the stage: the last picture of the one before did not stand meanwhile
+  for (const [card, colour] of [
+    [1, "lime"],
+    [2, "blue"],
+  ] as const) {
+    const took = playing.find((note) => note.card === card)!.at;
+    const first = shown.find((frame) => frame.colour === colour)!.at;
+    expect(first - took).toBeGreaterThan(-50);
+    expect(first - took).toBeLessThan(100);
+  }
+
+  // at its end the stage shows the last picture; played again, it begins anew
+  await expect(player(page).getByRole("button", { name: "再生" })).toBeFocused();
+  await shot(page, "preview-ended");
+  await player(page).getByRole("button", { name: "再生" }).click();
+  await expect(player(page)).toHaveAttribute("data-state", "playing");
+  await expect(fromMark(page, 0)).toHaveAttribute("aria-current", "true");
+});
+
+test("the player is stopped and moved, with the mouse and with the keyboard", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await three(page);
+  await pauseMark(page, 1).click();
+  await expect.poll(() => pausing(page)).toHaveLength(2);
+  const [first, second] = await lengths(page);
+  // a video of the list that plays falls silent when the stage begins
+  const listed = cards(page).first().locator("video");
+  await listed.evaluate((video: HTMLVideoElement) => video.play());
+  await play(page);
+  await expect
+    .poll(() => listed.evaluate((video: HTMLVideoElement) => video.paused))
+    .toBe(true);
+
+  const stop = player(page).getByRole("button", { name: "一時停止" });
+  const start = player(page).getByRole("button", { name: "再生" });
+  // the keyboard goes on from the button of the player
+  await expect(stop).toBeFocused();
+  await expect(player(page)).toHaveAttribute("data-state", "playing");
+  await stop.click();
+  await expect(player(page)).toHaveAttribute("data-state", "paused");
+  const stood = await stands(page);
+  await page.waitForTimeout(300);
+  expect(await stands(page)).toBe(stood);
+
+  // moved with the slider: into the pause after the first video, where its last picture stands
+  await position(page).fill(String(first + 0.5));
+  await expect(player(page)).toHaveAttribute("data-still", "true");
+  await expect(fromMark(page, 0)).toHaveAttribute("aria-current", "true");
+  await expect.poll(() => onStage(page)).toBe("yellow");
+  expect(await stands(page)).toBeCloseTo(first + 0.5, 2);
+  await expect(position(page)).toHaveAttribute(
+    "aria-valuetext",
+    /1 本目の後で静止$/,
+  );
+  // into the second video
+  await position(page).fill(String(first + 1 + 0.25));
+  await expect(player(page)).toHaveAttribute("data-still", "false");
+  await expect(fromMark(page, 1)).toHaveAttribute("aria-current", "true");
+  await expect(fromMark(page, 0)).not.toHaveAttribute("aria-current");
+  await expect.poll(() => onStage(page)).toBe("lime");
+  await expect(position(page)).toHaveAttribute("aria-valuetext", /2 本目$/);
+  // it stays stopped where it was put
+  await expect(player(page)).toHaveAttribute("data-state", "paused");
+  await shot(page, "preview-paused");
+
+  // with the keyboard, from anywhere in the player
+  await start.focus();
+  await page.keyboard.press("Home");
+  await expect.poll(() => stands(page)).toBe(0);
+  await expect.poll(() => onStage(page)).toBe("red");
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(() => stands(page)).toBeCloseTo(1, 2);
+  await page.keyboard.press("ArrowLeft");
+  await expect.poll(() => stands(page)).toBe(0);
+  await page.keyboard.press("Shift+ArrowRight");
+  await expect.poll(() => stands(page)).toBeCloseTo(first + 1, 2);
+  await expect(fromMark(page, 1)).toHaveAttribute("aria-current", "true");
+  await page.keyboard.press("Shift+ArrowRight");
+  await expect.poll(() => stands(page)).toBeCloseTo(first + 1 + second, 2);
+  await expect(fromMark(page, 2)).toHaveAttribute("aria-current", "true");
+  await expect.poll(() => onStage(page)).toBe("blue");
+  await page.keyboard.press("Shift+ArrowLeft");
+  await expect.poll(() => stands(page)).toBeCloseTo(first + 1, 2);
+  await page.keyboard.press("End");
+  await expect(player(page)).toHaveAttribute("data-state", "ended");
+  await expect.poll(() => onStage(page)).toBe("magenta");
+  expect(await stands(page)).toBe(await whole(page));
+  // Space on its button plays it again from the beginning, and stops it
+  await page.keyboard.press("Space");
+  await expect(player(page)).toHaveAttribute("data-state", "playing");
+  await expect(fromMark(page, 0)).toHaveAttribute("aria-current", "true");
+  await page.keyboard.press("Space");
+  await expect(player(page)).toHaveAttribute("data-state", "paused");
+  // so does Space on the slider, and a click on the picture
+  await position(page).focus();
+  await page.keyboard.press("Space");
+  await expect(player(page)).toHaveAttribute("data-state", "playing");
+  await player(page).locator(".stage").click();
+  await expect(player(page)).toHaveAttribute("data-state", "paused");
+
+  // from a video of the list on: with the mouse, and with the keyboard
+  await fromMark(page, 2).click();
+  await expect(fromMark(page, 2)).toHaveAttribute("aria-current", "true");
+  await expect(player(page)).toHaveAttribute("data-state", "playing");
+  expect(await stands(page)).toBeGreaterThanOrEqual(first + 1 + second);
+  await fromMark(page, 1).focus();
+  await page.keyboard.press("Enter");
+  await expect(fromMark(page, 1)).toHaveAttribute("aria-current", "true");
+
+  // Escape closes it: the form is back, and the focus is on the tab it was opened from
+  await position(page).focus();
+  await page.keyboard.press("Escape");
+  await expect(player(page)).toHaveCount(0);
+  await expect(words(page)).toBeVisible();
+  await expect(tab(page, "未分類")).toBeFocused();
+  await expect(
+    page.getByRole("button", { name: "この動画から再生する" }),
+  ).toHaveCount(0);
+});
+
+test("the player follows the list as it is changed", async ({ page }) => {
+  await page.goto("/");
+  // nothing to play yet: the item is there and says why it cannot be chosen
+  await tab(page, "未分類").click({ button: "right" });
+  await expect(previewItem(page)).toHaveAttribute("aria-disabled", "true");
+  await expect(previewItem(page)).toContainText("出来た動画がありません");
+  await previewItem(page).click({ force: true });
+  await expect(menu(page)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(player(page)).toHaveCount(0);
+
+  await three(page);
+  const [first, second, third] = await lengths(page);
+  await play(page);
+  await player(page).getByRole("button", { name: "一時停止" }).click();
+  // every video is paused after until that is switched off
+  await expect
+    .poll(() => whole(page))
+    .toBeCloseTo(first + second + third + 3, 2);
+  await pauseMark(page, 1).click();
+  await expect
+    .poll(() => whole(page))
+    .toBeCloseTo(first + second + third + 2, 2);
+
+  // the video on the stage is put at another place: it stays on the stage, and the whole
+  // stands where that video now lies
+  await fromMark(page, 2).click();
+  await player(page).getByRole("button", { name: "一時停止" }).click();
+  const into = (await stands(page)) - (first + 1 + second);
+  await grip(page, 2).focus();
+  await page.keyboard.press("ArrowUp");
+  await expect.poll(() => listed(page)).toEqual([
+    "一本目の動画",
+    "三本目の動画",
+    "二本目の動画",
+  ]);
+  await expect(fromMark(page, 1)).toHaveAttribute("aria-current", "true");
+  await expect.poll(() => stands(page)).toBeCloseTo(first + 1 + into, 2);
+  await expect.poll(() => onStage(page)).toBe("blue");
+
+  // the video on the stage is deleted: the one that stands where it stood shows, from its beginning
+  await cards(page).nth(1).getByRole("button", { name: "消す" }).click();
+  await page
+    .getByRole("dialog", { name: "動画を消す" })
+    .getByRole("button", { name: "消す" })
+    .click();
+  await expect(cards(page)).toHaveCount(2);
+  await expect(fromMark(page, 1)).toHaveAttribute("aria-current", "true");
+  await expect.poll(() => onStage(page)).toBe("lime");
+  await expect.poll(() => whole(page)).toBeCloseTo(first + 1 + second, 2);
+  await expect.poll(() => stands(page)).toBeCloseTo(first + 1, 2);
+
+  // a video is put back into the form to be changed: the form takes the place of the stage
+  await cards(page).first().getByRole("button", { name: "直して作る" }).click();
+  await expect(player(page)).toHaveCount(0);
+  await expect(words(page)).toBeFocused();
+  await expect(words(page)).toHaveValue("一本目の動画");
+
+  // a video is made while the player is open: it is played after the others, and the
+  // whole stands where it stood
+  await play(page);
+  await player(page).getByRole("button", { name: "一時停止" }).click();
+  await position(page).fill("0.5");
+  await cards(page)
+    .first()
+    .getByRole("button", { name: "同じ内容でもう一度作る" })
+    .click();
+  await expect(cards(page)).toHaveCount(3);
+  await expect(fromMark(page, 2)).toBeVisible();
+  const [, , added] = await lengths(page);
+  await expect
+    .poll(() => whole(page))
+    .toBeCloseTo(first + 1 + second + added + 1, 2);
+  expect(await stands(page)).toBeCloseTo(0.5, 2);
+  await expect(fromMark(page, 0)).toHaveAttribute("aria-current", "true");
+
+  // no video is left: the stage closes
+  for (const _ of [0, 1, 2]) {
+    await cards(page).first().getByRole("button", { name: "消す" }).click();
+    await page
+      .getByRole("dialog", { name: "動画を消す" })
+      .getByRole("button", { name: "消す" })
+      .click();
+  }
+  await expect(cards(page)).toHaveCount(0);
+  await expect(player(page)).toHaveCount(0);
+  await expect(words(page)).toBeVisible();
+});
+
+test("from the player the videos are written to the depot; another tab closes it", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await addLabel(page, "解説");
+  await three(page);
+  // opened from another tab: the label's tab opens, and its videos play
+  await tab(page, "未分類").click();
+  await play(page, "解説");
+  await expect(tab(page, "解説")).toHaveAttribute("aria-selected", "true");
+  await expect(cards(page)).toHaveCount(3);
+  await expect(fromMark(page, 0)).toHaveAttribute("aria-current", "true");
+  // another tab: the stage is gone at once, and is not there when the tab is opened again
+  await tab(page, "未分類").click();
+  await expect(player(page)).toHaveCount(0);
+  await expect(words(page)).toBeVisible();
+  await tab(page, "解説").click();
+  await expect(cards(page)).toHaveCount(3);
+  await expect(player(page)).toHaveCount(0);
+
+  await play(page, "解説");
+  await player(page).getByRole("button", { name: "depot に書き出す" }).click();
+  await expect(player(page)).toHaveCount(0);
+  await expect(words(page)).toBeVisible();
+  await expect(exportRow(page).getByRole("status")).toHaveText(
+    "書き出しました",
+  );
+  await expect(exportRow(page)).toBeInViewport();
+  expect(depotPuts()).toHaveLength(1);
+
+  // without a depot the videos still play; the way on says why it is closed
+  await page.route("**/api/info", async (route) => {
+    const response = await route.fetch();
+    const info = (await response.json()) as Record<string, unknown>;
+    await route.fulfill({ response, json: { ...info, depot: false } });
+  });
+  await page.goto("/");
+  await play(page, "解説");
+  await expect(player(page)).toHaveAttribute("data-state", "playing");
+  await expect(
+    player(page).getByRole("button", { name: "depot に書き出す" }),
+  ).toBeDisabled();
+  await expect(player(page)).toContainText("depot の設定がありません");
+});
+
+test("the videos of an R18 label play under its tab, and are gone with it", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await addLabel(page, "別室", "R18");
+  await order(page, "猫が窓の外を見る");
+  await order(page, "猫がこちらを向く");
+  await play(page, "別室 R18");
+  await expect(player(page)).toHaveAttribute("data-state", "playing");
+  await expect(fromMark(page, 0)).toHaveAttribute("aria-current", "true");
+  // another tab: nothing of the label is left on the page, on the stage or behind it
+  await tab(page, "未分類").click();
+  await expect(player(page)).toHaveCount(0);
+  await expect(page.locator("video")).toHaveCount(0);
+  await expect(words(page)).toBeVisible();
+});
+
+test("a video that cannot be read is said, and read again", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await three(page);
+  const { jobs } = (await (
+    await page.request.get("/api/jobs?label=default")
+  ).json()) as Listed;
+  await page.reload();
+  await expect(cards(page)).toHaveCount(3);
+  // the second video is not answered
+  let down = true;
+  await page.route(`**/api/jobs/${jobs[1].id}/video`, (route) =>
+    down ? route.abort() : route.continue(),
+  );
+  await play(page);
+  await expect(player(page).getByRole("alert")).toHaveText(
+    "動画を読み込めませんでした",
+  );
+  await expect(player(page)).toHaveAttribute("data-state", "error");
+  await shot(page, "preview-broken");
+  down = false;
+  await player(page).getByRole("button", { name: "もう一度読み込む" }).click();
+  await expect(player(page).getByRole("alert")).toHaveCount(0);
+  await expect(player(page)).toHaveAttribute("data-state", "playing");
+});
+
+for (const theme of ["dark", "light"] as const) {
+  for (const width of [1280, 400, 320]) {
+    test(`the player fits: ${theme}, ${width}px`, async ({ page }) => {
+      await page.emulateMedia({ colorScheme: theme });
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto("/");
+      await three(page);
+      await play(page);
+      await player(page).getByRole("button", { name: "一時停止" }).click();
+      await position(page).fill("0.5");
+      await expect.poll(() => onStage(page)).toBe("red");
+      expect(await overflow(page)).toBeLessThanOrEqual(0);
+      const stage = (await player(page).boundingBox())!;
+      const list = (await page
+        .getByRole("list", { name: "作った動画" })
+        .boundingBox())!;
+      if (width >= 960) {
+        // the list on the left, the stage beside it and larger than the videos of the list
+        expect(list.x + list.width).toBeLessThanOrEqual(stage.x);
+        expect(stage.width).toBeGreaterThan(list.width);
+        // the stage stays in sight while the list scrolls
+        await page.evaluate(() =>
+          window.scrollTo(0, document.body.scrollHeight),
+        );
+        await expect(player(page)).toBeInViewport({ ratio: 1 });
+        await page.evaluate(() => window.scrollTo(0, 0));
+      } else {
+        // one column: the stage, then the list, and the picture leaves the list in sight
+        expect(stage.y + stage.height).toBeLessThanOrEqual(list.y);
+        expect(stage.width).toBeGreaterThan(width - 32);
+        expect(list.y).toBeLessThan(800);
+        // the stage stays in sight while the list scrolls below it, and a card that is
+        // brought into sight is not left under it
+        await grip(page, 2).focus();
+        await page.keyboard.press("ArrowUp");
+        await page.keyboard.press("ArrowDown");
+        await expect(grip(page, 2)).toBeFocused();
+        await expect(player(page)).toBeInViewport({ ratio: 1 });
+        const under = (await player(page).boundingBox())!;
+        const moved = (await cards(page).nth(2).boundingBox())!;
+        expect(moved.y).toBeGreaterThanOrEqual(under.y + under.height);
+        expect(moved.y).toBeLessThan(800);
+      }
+      await shot(page, `preview-${theme}-${width}`, true);
+      // a tall video first: the frame is its frame, and no higher than the window has room for
+      await grip(page, 2).focus();
+      await page.keyboard.press("ArrowUp");
+      await page.keyboard.press("ArrowUp");
+      await expect.poll(() => listed(page)).toEqual([
+        "三本目の動画",
+        "一本目の動画",
+        "二本目の動画",
+      ]);
+      await position(page).fill("0.5");
+      await expect.poll(() => onStage(page)).toBe("blue");
+      const frame = (await player(page).locator(".stage").boundingBox())!;
+      expect(frame.height / frame.width).toBeCloseTo(160 / 96, 1);
+      await expect(player(page)).toBeInViewport({ ratio: 1 });
+      expect(await overflow(page)).toBeLessThanOrEqual(0);
+      await shot(page, `preview-tall-${theme}-${width}`, true);
     });
   }
 }
