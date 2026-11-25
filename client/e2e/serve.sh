@@ -2,7 +2,10 @@
 # Starts the stand-ins (../tests/support/fakes.py) and the real server for the page tests.
 # usage: serve.sh ROOT PORT [one] — the stand-ins listen on PORT+1 to PORT+4. The desk
 # offers two video models, and four image models for stills, of three families; with "one"
-# it is given the settings of a single video model and of no image model.
+# it is given the settings of a single video model and of no image model. With DESK_BIN set,
+# that binary is run in place of `cargo run`, as this process: a test that ends it and starts
+# it again does so with ROOT/desk.yaml and ROOT/state. The stand-ins' process id is written
+# to ROOT/fakes.pid.
 set -eu
 ROOT=$1
 PORT=$2
@@ -68,6 +71,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 rm -rf "$ROOT"
 mkdir -p "$ROOT"
 python3 "$HERE/../../tests/support/fakes.py" "$ROOT" $((PORT + 1)) $((PORT + 2)) $((PORT + 3)) $((PORT + 4)) &
+echo $! > "$ROOT/fakes.pid"
 cat > "$ROOT/desk.yaml" <<YAML
 comfyui: http://127.0.0.1:$((PORT + 1))
 output_dir: $ROOT/output
@@ -86,4 +90,7 @@ video:
   max_refs: 3
 $IMAGE_MODELS
 YAML
+if [ -n "${DESK_BIN:-}" ]; then
+  PORT=$PORT LOG_LEVEL=warn exec "$DESK_BIN" "$ROOT/desk.yaml" --state "$ROOT/state"
+fi
 PORT=$PORT LOG_LEVEL=warn exec cargo run -q --manifest-path "$HERE/../../Cargo.toml" -- "$ROOT/desk.yaml" --state "$ROOT/state"

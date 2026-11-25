@@ -334,7 +334,8 @@ switch for stills, and an order for one is refused.
    middle of a job the page says which one, and the request is repeated until it is granted.
 4. **Model.** When ComfyUI holds another video model than the job's, or may do, it is made to
    let go of it first (["Choosing the video model"](#choosing-the-video-model)).
-5. **Video.** The pictures are uploaded to ComfyUI and a graph is queued. Without reference
+5. **Video.** The pictures are uploaded to ComfyUI and a graph is queued, under an id
+   video-desk chooses and writes into the job's record first. Without reference
    pictures the first and last pictures go to `MiniMaxH3ImageToVideo`; with them
    `MiniMaxH3ReferenceToVideo` takes the references and the two ends are pinned to frame 0 and
    frame -1 with `MiniMaxH3AddGuide`. The video is saved as `video/desk/<job>_00001_.mp4` in
@@ -347,6 +348,57 @@ switch for stills, and an order for one is refused.
 
 Stopping a job takes its prompt out of ComfyUI's queue and interrupts it when it is running.
 Deleting a job removes its pictures and its video.
+
+## When video-desk stops
+
+video-desk can be stopped at any moment, by `systemctl restart`, an update, `kill -9` or a
+crash, and started again: its jobs go on from where they were, none is lost and none is made
+twice. ComfyUI goes on with what it was given in the meantime. Where a job had come to is in
+its record (`jobs/<job>/job.json` in the state directory), which is written whole or not at
+all.
+
+| When it stopped, the job was | When it starts again |
+| --- | --- |
+| `queued` | It stays in the queue, in its place. |
+| `writing` | The LLM is asked again. A prompt that was written already is used. |
+| `waiting` | The GPU is asked for again. |
+| `generating` | ComfyUI is asked about its prompt (below). |
+| being stopped | It ends as `cancelled`, and is taken out of ComfyUI's queue. |
+
+The job that was under way goes on first, then the queue in its order.
+
+The id a job is queued in ComfyUI under (`prompt_id`) is written into its record before the
+graph is sent, so the job is found by it even when video-desk stopped in the very moment it
+was sent. For a job that was generating:
+
+| ComfyUI says | What happens |
+| --- | --- |
+| Its history holds the video | The video is taken in; the job is done. |
+| Its history holds a failure | The job fails, with ComfyUI's reason. |
+| It runs or queues the prompt | It is waited for, and not sent again. |
+| It knows nothing of the prompt, because it was started anew | A finished file ComfyUI saved for the job in its output directory is taken in. Without one, the same graph, with the same seed, is queued once more under the same id, after the GPU is asked for as for a new job. A job ComfyUI loses a second time fails. |
+| Nothing, because it does not run | The GPU is asked for, as for a new job: gpu-switch starts ComfyUI when it hands the GPU over. |
+
+ComfyUI is taken to know nothing of a prompt when neither its history nor its queue shows it
+three times in a row, a second apart. This is watched while video-desk runs, too: a ComfyUI
+that is started anew under a job is noticed in the same way.
+
+Besides the jobs:
+
+- **The GPU.** While video-desk has a GPU to give back, `gpu.json` in the state directory
+  says so, with the tenant that had it before. A video-desk that starts again gives it back
+  when its queue is empty. A GPU that was the tenant's before the first job asked for it is
+  not given back, as always.
+- **Exports.** What an export was begun with is kept beside the file it joins into, while it
+  is under way: the label, its jobs in their order with their pauses, and the time the file
+  is named after (`exports/<label>.json`, or `r18/exports/<label>.json` for an R18 label). An
+  export that was under way is begun anew, and its file is sent under the same name: the
+  depot replaces it, and holds it once.
+- **R18 labels.** A job of an R18 label notes on its record that what it left in ComfyUI is
+  still to be taken back ([below](#labels-and-the-r18-zone)), until that is done. What was
+  left half-done, or did not reach ComfyUI, is finished when video-desk starts again, once
+  the job it goes on with has ended: until then ComfyUI may still load a picture the two
+  jobs share.
 
 ## Changing the prompt before the video is made
 
@@ -607,7 +659,8 @@ A label marked R18 is a zone, for videos that must not turn up among the others:
   jobs of the other labels are in `jobs/<job>/`, and their videos and stills stay in
   ComfyUI's output directory.
 - What video-desk put into ComfyUI for them is taken back when the job ends, whether it was
-  made, failed or was stopped. The video is moved out of the output directory, where tools
+  made, failed or was stopped, and finished when video-desk starts again after it stopped on
+  the way. The video is moved out of the output directory, where tools
   such as depot-server would list it. The pictures uploaded for the job are written over
   with an empty picture, because ComfyUI has no way to delete them, and the job's entry is
   taken out of ComfyUI's history. ["Limits"](#limits) says what this does not reach.
@@ -785,8 +838,9 @@ pressed, and says beside it which is missing.
 
 From an **R18 label** the joined video stays in the zone on its way:
 
-- It is made under `r18/exports/` in the state directory, and removed when it was sent or
-  could not be. (From other labels it is made under `exports/`.)
+- It is made under `r18/exports/` in the state directory, beside what the export was begun
+  with, and both are removed when it was sent or could not be. (From other labels they are
+  made under `exports/`.)
 - Before anything is sent, the depot is told to make the label of that name R18
   (`PUT /api/labels/{name}` with `{"r18": true}`). If the depot does not, nothing is sent.
 - The file is sent to `r18/<label>-<date>-<time>.mp4` with `zone=r18`, so the depot refuses
@@ -912,8 +966,9 @@ curl -s 'localhost:5018/api/jobs?label=20261125-101500-2abc'
 A job has a `phase`: `queued`, `writing` (the prompt), `waiting` (for the GPU, with
 `waiting_for` naming who is busy, and for ComfyUI to let go of another model), `generating`,
 and the ends `done`, `failed` and `cancelled`. A failed job
-says where it stopped in `failure.at` (`llm`, `gpu`, `comfyui` or `interrupted`) and why in
-`failure.message`. An order that is not taken answers `400` with `{"error", "message"}`, and
+says where it stopped in `failure.at` (`llm`, `gpu` or `comfyui`, and `interrupted` in the
+records of earlier versions, which failed the job under way when they started again) and why
+in `failure.message`. An order that is not taken answers `400` with `{"error", "message"}`, and
 `"slot"` when a picture is the reason; a `model` that is not on offer is `no_such_model`, a
 still on a desk without image models `stills_not_offered`, and a picture in a slot that
 what is ordered does not have (`base` for a video, `first` or `last` for a still)
@@ -929,7 +984,11 @@ is asked to. A job names its label in `label` and what it made in
 `video`: the path under ComfyUI's output directory, or `video.mp4` (for a still, `still.png`)
 when it lies with the job. `place` is where it stands under its label: the jobs are listed from the smallest
 to the largest, and 0 is a job from before the order could be changed. `pause` is whether a
-video joined from its label pauses after its video.
+video joined from its label pauses after its video. `prompt_id` is the id the job is queued
+under in ComfyUI, and `sends` how often its graph was sent (2 when ComfyUI lost it once).
+`stopping` is `true` from the moment a job under way is stopped until it ends, and
+`leftovers` while what a job of an R18 label left in ComfyUI is still to be taken back; both
+are left out otherwise.
 
 An export has a `phase`: `joining`, `sending`, and the ends `done` and `failed`. `videos` is
 the number of videos joined, `page` the page of the item in the depot once it is there, and
@@ -998,16 +1057,19 @@ marking the default label R18 or deleting it (`default_label`).
 - The page shows a still at its full size; a PNG of 4 megapixels is several megabytes.
 - One video is made at a time. Work queued in ComfyUI by other means runs before or after it;
   a job waits behind it and counts that time as generating.
-- A restart of video-desk marks the job under way as interrupted. ComfyUI still finishes it and
-  saves the file, and the GPU stays with the tenant until someone gives it back. A job of an
-  R18 label is stopped in ComfyUI when video-desk starts again, and what ComfyUI saved for it
-  is removed.
+- A job ComfyUI lost is made again from its start: what ComfyUI had made of it is gone. So
+  is a video ComfyUI was still writing when it stopped, which is not taken in.
+- A record is flushed to the disk before it takes the place of the old one; the directory
+  it lies in is not. After a power cut a job may be found one step behind: a job that had
+  just been queued in ComfyUI is then queued again. Where ComfyUI runs on the same machine,
+  it lost the first one with the power.
 - The video of a job under an R18 label is in ComfyUI's output directory while it is made
   and for about a second after, until video-desk moves it. A tool that reads that directory
   at that moment sees it, and may keep a copy or a thumbnail of its own.
 - Taking a job back out of ComfyUI needs ComfyUI to answer. When it does not, as for a job
   that was made earlier and is put under an R18 label while ComfyUI is not running, the
-  pictures it uploaded stay in ComfyUI's input directory. A video that ComfyUI saves after
+  pictures it uploaded stay in ComfyUI's input directory until video-desk starts again
+  while ComfyUI answers. A video that ComfyUI saves after
   it could not be reached is removed the next time video-desk has nothing to make, or starts.
 - A job of an R18 label that is stopped holds the next job back until ComfyUI has let go of
   it, for up to a minute: its entry can be taken out of the history only then.
@@ -1016,9 +1078,9 @@ marking the default label R18 or deleting it (`default_label`).
   them too.
 - video-desk takes back what it put into ComfyUI through ComfyUI's API. What ComfyUI keeps
   on its own, such as its log and its caches, is out of its reach.
-- Where an export stands is not kept across a restart of video-desk, and an export that was
-  under way then is given up; what it had joined is removed at the start. An export cannot
-  be stopped.
+- An export that was under way when video-desk stopped is joined anew when it starts again;
+  what it had joined is removed. Where an export that had ended stood is not kept across a
+  restart. An export cannot be stopped.
 - An export joins the videos in the order the label had when it began, with the pauses they
   had then. Changing the order or a pause while it is under way does not reach it.
 - A pause is one second long; its length cannot be chosen. The video stands still on its
@@ -1140,7 +1202,9 @@ npm --prefix client run test:e2e
 
 `cargo test` and the end-to-end run start the real binary with stand-ins for ComfyUI,
 gpu-switch, the LLM and the depot (`tests/support/fakes.py`, needs `python3`), so they need
-neither a GPU nor those services. They do join videos, and need `ffmpeg` and `ffprobe`. [`DESIGN.md`](DESIGN.md) is the design contract of the page.
+neither a GPU nor those services. The tests under `restart::` end the server with `kill -9`
+or `SIGTERM` in the middle of its work and start it again: `cargo test --test desk restart::`
+runs them alone, and `cargo test --test desk -- --skip restart::` the others. They do join videos, and need `ffmpeg` and `ffprobe`. [`DESIGN.md`](DESIGN.md) is the design contract of the page.
 
 ## License
 

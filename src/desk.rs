@@ -8,9 +8,10 @@ mod export;
 pub use export::{At, Export, Step, Stopped, Unstarted};
 
 use crate::{
-    comfy::{Comfy, Progress},
+    comfy::{Comfy, Progress, Unsent},
     config::{Choice, Config, ImageChoice, STILL_PICTURES},
     depict,
+    follow::{self, Next},
     gpu::{Asked, Switch},
     job::{self, Failure, Job, Kind, Phase, Picture, Pictures, Place, Slot, Stage, Wording},
     join,
@@ -22,7 +23,7 @@ use crate::{
     tags::Tags,
     translate,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     path::{Path, PathBuf},
@@ -47,6 +48,15 @@ const WRITING: Duration = Duration::from_mins(3);
 pub const ZONE: &str = "r18";
 /// The file, under the state directory, the labels are kept in.
 const LABELS: &str = "labels.json";
+/// The file, under the state directory, that is there while the desk has a GPU to give back.
+const BORROWED: &str = "gpu.json";
+
+/// What is kept of a GPU the desk borrowed, until it is given back.
+#[derive(Debug, Serialize, Deserialize)]
+struct Borrowed {
+    /// The tenant that had the GPU before the desk asked for it, `None` for nobody.
+    from: Option<String>,
+}
 
 /// Where a picture comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -286,13 +296,6 @@ struct Ran {
     prompt: Option<String>,
 }
 
-/// A finished job of an R18 label that is still to be taken out of ComfyUI.
-struct Trace {
-    job: String,
-    /// The server stopped while ComfyUI was making it: ComfyUI may still be.
-    stranded: bool,
-}
-
 /// What the desk knows.
 struct Book {
     /// Oldest first.
@@ -307,15 +310,17 @@ pub struct Desk {
     zone_dir: PathBuf,
     labels_file: PathBuf,
     book: Mutex<Book>,
-    /// What the worker takes out of ComfyUI between two jobs.
-    traces: Mutex<Vec<Trace>>,
+    /// The finished jobs of R18 labels the worker takes out of ComfyUI between two jobs.
+    traces: Mutex<Vec<String>>,
     wake: Notify,
     running: Mutex<Option<Running>>,
     http: reqwest::Client,
     comfy: Comfy,
     switch: Option<Switch>,
-    /// The GPU was not ours before a job asked for it, so it is given back when the queue is empty.
+    /// The GPU was not ours before a job asked for it, so it is given back when the queue is
+    /// empty. Kept in [`BORROWED`] as well: a desk that starts again gives it back too.
     borrowed: AtomicBool,
+    borrowed_file: PathBuf,
     /// The video model ComfyUI holds, as far as the desk knows.
     held: Mutex<Held>,
     /// The video model ComfyUI was sent last: the one the page offers first.
@@ -338,6 +343,12 @@ fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
+}
+
+fn now_nanos() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos())
 }
 
 fn now_micros() -> u64 {
@@ -376,6 +387,19 @@ fn copy_over(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::remove_file(from)
 }
 
+/// Writes `bytes` to `file` whole or not at all: into a file beside it, which is flushed to
+/// the disk and then put in its place. A stop at any moment leaves the old file or the new one.
+fn keep_file(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut name = file.file_name().unwrap_or_default().to_owned();
+    name.push(".tmp");
+    let unfinished = file.with_file_name(name);
+    let mut out = std::fs::File::create(&unfinished)?;
+    out.write_all(bytes)?;
+    out.sync_all()?;
+    std::fs::rename(&unfinished, file)
+}
+
 /// Moves a file.
 fn carry(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::rename(from, to).or_else(|_| copy_over(from, to))
@@ -406,11 +430,13 @@ fn kept(dir: &Path, zoned: bool) -> std::io::Result<Vec<Job>> {
 }
 
 impl Desk {
-    /// Reads the jobs kept under `state`. What a stopped server left under way is marked as failed.
+    /// Reads the jobs kept under `state`. What a stopped server left under way goes on when
+    /// the worker runs ([`Desk::run`]).
     pub fn open(config: Config, state: &Path) -> std::io::Result<Arc<Self>> {
         let jobs_dir = state.join("jobs");
         let zone_dir = state.join(ZONE).join("jobs");
         let labels_file = state.join(LABELS);
+        let borrowed_file = state.join(BORROWED);
         std::fs::create_dir_all(&jobs_dir)?;
         export::clear(state);
         let ffmpeg = export::tools();
@@ -451,7 +477,8 @@ impl Desk {
             wake: Notify::new(),
             running: Mutex::new(None),
             http,
-            borrowed: AtomicBool::new(false),
+            borrowed: AtomicBool::new(borrowed_file.is_file()),
+            borrowed_file,
             held: Mutex::new(Held::Unknown),
             last: Mutex::new(last),
             last_still: Mutex::new(last_still),
@@ -465,8 +492,9 @@ impl Desk {
         Ok(Arc::new(desk))
     }
 
-    /// Puts in order what a stopped server left: a job under way has failed, a job under a
-    /// label that is gone gets one, and every job's files lie where its label says.
+    /// Puts in order what a stopped server left: a job under a label that is gone gets one,
+    /// every job's files lie where its label says, and what finished jobs of R18 labels left
+    /// in ComfyUI is to be taken back. Jobs under way are left as they are: they go on.
     fn tidy(&self) -> std::io::Result<()> {
         let mut book = self.lock();
         let Book { jobs, shelf } = &mut *book;
@@ -485,12 +513,9 @@ impl Desk {
                 changed = true;
             }
             let r18 = shelf.r18(&job.label);
-            if !job.phase.finished() {
-                if r18 && job.phase == Phase::Generating {
-                    self.owe(job, true);
-                }
-                job::interrupt(job, now());
-                changed = true;
+            // the server stopped while it took back what the job left in ComfyUI
+            if job.owed.leftovers && job.phase.finished() {
+                self.owe(job);
             }
             if changed {
                 self.save(job);
@@ -510,14 +535,11 @@ impl Desk {
     /// Notes that a job of an R18 label is to be taken out of ComfyUI. The worker does it
     /// between two jobs: a picture written over while ComfyUI makes another video with it
     /// would spoil that video.
-    fn owe(&self, job: &Job, stranded: bool) {
+    fn owe(&self, job: &Job) {
         self.traces
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(Trace {
-                job: job.id.clone(),
-                stranded,
-            });
+            .push(job.id.clone());
         self.wake.notify_one();
     }
 
@@ -660,9 +682,7 @@ impl Desk {
     }
 
     fn keep_shelf(&self, labels: &Shelf) -> std::io::Result<()> {
-        let unfinished = self.labels_file.with_extension("json.tmp");
-        std::fs::write(&unfinished, labels.json())?;
-        std::fs::rename(&unfinished, &self.labels_file)
+        keep_file(&self.labels_file, labels.json().as_bytes())
     }
 
     pub fn add_label(&self, name: &str, r18: bool) -> Result<Label, Unchanged> {
@@ -713,7 +733,7 @@ impl Desk {
             return Err(Unchanged::Storage(e.to_string()));
         }
         if label.r18 && !was {
-            for job in jobs.iter().filter(|job| job.label == id) {
+            for job in jobs.iter_mut().filter(|job| job.label == id) {
                 self.owe_if_made(job);
             }
         }
@@ -721,10 +741,13 @@ impl Desk {
     }
 
     /// A job that was made before it came under an R18 label has left its pictures and its
-    /// prompt in ComfyUI: they are taken out as well.
-    fn owe_if_made(&self, job: &Job) {
+    /// prompt in ComfyUI: they are taken out as well. The job owes that until it is done,
+    /// also across a restart.
+    fn owe_if_made(&self, job: &mut Job) {
         if job.phase.finished() && job.prompt_id.is_some() {
-            self.owe(job, false);
+            job.owed.leftovers = true;
+            self.save(job);
+            self.owe(job);
         }
     }
 
@@ -883,10 +906,8 @@ impl Desk {
 
     /// Writes the job down, where its files are.
     fn record(&self, job: &Job) -> std::io::Result<()> {
-        let dir = self.dir(job);
         let text = serde_json::to_string_pretty(job)?;
-        std::fs::write(dir.join("job.json.tmp"), text)?;
-        std::fs::rename(dir.join("job.json.tmp"), dir.join("job.json"))
+        keep_file(&self.dir(job).join("job.json"), text.as_bytes())
     }
 
     fn save(&self, job: &Job) {
@@ -1296,6 +1317,8 @@ impl Desk {
             model,
             kind: order.kind,
             image_model,
+            sends: 0,
+            owed: job::Owed::default(),
             zoned,
         };
         self.admit(&mut job)?;
@@ -1352,21 +1375,25 @@ impl Desk {
         Ok(())
     }
 
-    /// Stops a job. One that waits in the queue ends at once; the one under way ends when the worker lets go.
+    /// Stops a job. One that waits in the queue ends at once; one under way ends when the
+    /// worker lets go. That it is to be stopped is written down first: a server that stops
+    /// before the worker has let go stops the job when it starts again.
     pub fn cancel(&self, id: &str) -> Option<Job> {
         let running = self
             .running
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(running) = running.as_ref().filter(|running| running.id == id) {
-            running.cancel.notify_one();
-            return self.job(id);
-        }
-        self.update(id, |job| {
+        let job = self.update(id, |job| {
             if job.phase == Phase::Queued {
                 job.enter(Phase::Cancelled, now());
+            } else if !job.phase.finished() {
+                job.owed.stopping = true;
             }
-        })
+        })?;
+        if let Some(running) = running.as_ref().filter(|running| running.id == id) {
+            running.cancel.notify_one();
+        }
+        Some(job)
     }
 
     /// Forgets a finished job, with its pictures and its video.
@@ -1396,8 +1423,9 @@ impl Desk {
         Ok(())
     }
 
-    /// Takes the next job from the queue.
-    fn claim(&self) -> Option<(Job, Arc<Notify>)> {
+    /// Takes the next job: the one a stopped server left under way, which goes on from where
+    /// it was, or the next one from the queue.
+    fn claim(&self) -> Option<(Job, Arc<Notify>, bool)> {
         let mut running = self
             .running
             .lock()
@@ -1408,35 +1436,81 @@ impl Desk {
             id: id.clone(),
             cancel: cancel.clone(),
         });
-        drop(running);
+        // held until the job is taken: a stop in between finds it taken, not queued
+        let mut resumed = true;
         let job = self.update(&id, |job| {
-            job.enter(
-                if job.ready().is_some() {
-                    Phase::Waiting
-                } else {
-                    Phase::Writing
-                },
-                now(),
-            );
+            if job.phase == Phase::Queued {
+                resumed = false;
+                job.enter(
+                    if job.ready().is_some() {
+                        Phase::Waiting
+                    } else {
+                        Phase::Writing
+                    },
+                    now(),
+                );
+            }
         })?;
-        Some((job, cancel))
+        drop(running);
+        Some((job, cancel, resumed))
     }
 
-    /// The worker: makes the queued videos one at a time, for as long as the server runs.
+    /// What a job a stopped server left under way had put into ComfyUI, as far as its record
+    /// tells: once it is generating, its pictures may be uploaded, and once it names a prompt,
+    /// that may be queued.
+    fn ran_before(&self, job: &Job) -> Ran {
+        if job.phase != Phase::Generating && job.prompt_id.is_none() {
+            return Ran::default();
+        }
+        Ran {
+            began: true,
+            uploads: self.uploads_of(job),
+            prompt: job.prompt_id.clone(),
+        }
+    }
+
+    /// The names a job's pictures are uploaded to ComfyUI under: they come from what is in them.
+    fn uploads_of(&self, job: &Job) -> Vec<String> {
+        let mut names = Vec::new();
+        for (_, kept) in job.pictures.all() {
+            if let Ok(bytes) = self.read(&job.id, &kept.file) {
+                names.push(picture::upload_name(&bytes, picture::ext(&kept.file)));
+            }
+        }
+        names
+    }
+
+    /// The worker: makes the queued videos one at a time, for as long as the server runs. It
+    /// begins with what a stopped server left under way: the exports, and the job it was
+    /// making.
     pub async fn run(self: Arc<Self>) {
+        self.resume_exports();
         loop {
-            self.clear_traces().await;
-            let Some((job, cancel)) = self.claim() else {
+            // A job a stopped server left under way may still be in ComfyUI, waiting to load
+            // a picture that taking another job out would write over.
+            if !self.under_way() {
+                self.clear_traces().await;
+            }
+            let Some((job, cancel, resumed)) = self.claim() else {
                 self.sweep_zone();
                 self.settle().await;
                 self.wake.notified().await;
                 continue;
             };
-            info!(job = %job.id, "started");
-            let ran = Mutex::new(Ran::default());
-            let outcome = tokio::select! {
-                result = self.make(&job, &ran) => Some(result),
-                () = cancel.notified() => None,
+            if resumed {
+                info!(job = %job.id, phase = ?job.phase, "goes on from where it was");
+            } else {
+                info!(job = %job.id, "started");
+            }
+            let ran = Mutex::new(self.ran_before(&job));
+            // a job that was to be stopped when the server stopped ends here
+            let outcome = if job.owed.stopping {
+                None
+            } else {
+                tokio::select! {
+                    result = self.make(&job, &ran) => Some(result),
+                    () = cancel.notified() => None,
+                }
             };
             let ran = ran
                 .into_inner()
@@ -1444,7 +1518,7 @@ impl Desk {
             match outcome {
                 Some(Ok(video)) => {
                     info!(job = %job.id, made = video, "done");
-                    self.finish(&job.id, video);
+                    self.finish(&job.id, video, ran.began);
                 }
                 Some(Err(failure)) => {
                     if self.in_zone(&job.id) {
@@ -1453,7 +1527,7 @@ impl Desk {
                     } else {
                         warn!(job = %job.id, at = ?failure.at, "failed: {}", failure.message);
                     }
-                    self.update(&job.id, |job| {
+                    self.end(&job.id, ran.began, |job| {
                         job.fail(failure.at, failure.message, now());
                     });
                 }
@@ -1462,17 +1536,27 @@ impl Desk {
                         self.comfy.stop(prompt).await;
                     }
                     info!(job = %job.id, "cancelled");
-                    self.update(&job.id, |job| job.enter(Phase::Cancelled, now()));
+                    self.end(&job.id, ran.began, |job| job.enter(Phase::Cancelled, now()));
                 }
             }
-            if self.in_zone(&job.id) {
-                self.wipe(&job.id, &ran).await;
+            if self.job(&job.id).is_some_and(|job| job.owed.leftovers)
+                && self.wipe(&job.id, &ran).await
+            {
+                self.update(&job.id, |job| job.owed.leftovers = false);
             }
             *self
                 .running
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         }
+    }
+
+    /// Whether a job is under way: one a stopped server left so, before the worker takes it.
+    fn under_way(&self) -> bool {
+        let book = self.lock();
+        book.jobs
+            .iter()
+            .any(|job| !job.phase.finished() && job.phase != Phase::Queued)
     }
 
     /// Whether the job is under an R18 label now.
@@ -1483,17 +1567,32 @@ impl Desk {
             .any(|job| job.id == id && book.shelf.r18(&job.label))
     }
 
-    /// The video is made: the job is done. Under an R18 label the video is taken out of
-    /// ComfyUI's output directory at once.
-    fn finish(&self, id: &str, video: String) {
+    /// Puts a job in its end with `change`. A job under an R18 label that put anything into
+    /// ComfyUI (`began`) owes from then on that it is taken back out: written down with the
+    /// end, so that a server that stops before that is done does it when it starts again.
+    fn end(&self, id: &str, began: bool, change: impl FnOnce(&mut Job)) {
         let mut book = self.lock();
         let Book { jobs, shelf } = &mut *book;
         let Some(job) = jobs.iter_mut().find(|job| job.id == id) else {
             return;
         };
-        job.video = Some(video);
-        job.enter(Phase::Done, now());
+        change(job);
+        job.owed.leftovers = began && shelf.r18(&job.label);
         self.save(job);
+    }
+
+    /// The video is made: the job is done. Under an R18 label the video is taken out of
+    /// ComfyUI's output directory at once.
+    fn finish(&self, id: &str, video: String, began: bool) {
+        self.end(id, began, |job| {
+            job.video = Some(video);
+            job.enter(Phase::Done, now());
+        });
+        let mut book = self.lock();
+        let Book { jobs, shelf } = &mut *book;
+        let Some(job) = jobs.iter_mut().find(|job| job.id == id) else {
+            return;
+        };
         if shelf.r18(&job.label)
             && let Err(e) = self.lodge(job, true)
         {
@@ -1505,13 +1604,12 @@ impl Desk {
     /// or queues for it is stopped, the pictures it uploaded are written over with an empty
     /// one (ComfyUI has no way to remove them), its entry in the history goes, and so does a
     /// video ComfyUI saved with nobody to take it in.
-    async fn wipe(&self, id: &str, ran: &Ran) {
-        let mut prompts: Vec<String> = ran.prompt.iter().cloned().collect();
-        if prompts.is_empty() && ran.began {
-            // stopped while it was being queued: ComfyUI may hold it under an id nobody was told
-            prompts = self.comfy.saving_under(&job::prefix(id)).await;
-        }
-        for prompt in &prompts {
+    ///
+    /// Answers whether ComfyUI took every empty picture: a ComfyUI that does not answer is
+    /// taken for one that did not.
+    async fn wipe(&self, id: &str, ran: &Ran) -> bool {
+        // the id is written down before the graph is sent: a prompt without one was never sent
+        if let Some(prompt) = &ran.prompt {
             self.comfy.stop(prompt).await;
             // a stopped prompt enters the history when it has left the queue, not before
             self.comfy.left(prompt).await;
@@ -1527,11 +1625,12 @@ impl Desk {
             warn!(job = %id, "{stay} pictures stay in ComfyUI's input directory: it did not take the empty one");
         }
         self.sweep(&[id]);
+        stay == 0
     }
 
-    /// Takes out of ComfyUI the jobs of R18 labels that were noted for it: the ones a stopped
-    /// server left generating, whose videos would be saved with nobody to take them in, and
-    /// the ones that came under an R18 label after they were made.
+    /// Takes out of ComfyUI the jobs of R18 labels that were noted for it: the ones that came
+    /// under an R18 label after they were made, and the ones a stopped server had not taken
+    /// out yet.
     async fn clear_traces(&self) {
         let traces = std::mem::take(
             &mut *self
@@ -1539,28 +1638,23 @@ impl Desk {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
-        for trace in traces {
-            let id = trace.job;
+        for id in traces {
             let Some(job) = self.job(&id).filter(|job| job.phase.finished()) else {
                 continue;
             };
-            if !self.in_zone(&id) {
-                continue;
-            }
-            let mut ran = Ran {
-                began: true,
-                uploads: Vec::new(),
-                prompt: job.prompt_id.clone(),
+            let done = if self.in_zone(&id) {
+                let ran = Ran {
+                    began: true,
+                    uploads: self.uploads_of(&job),
+                    prompt: job.prompt_id.clone(),
+                };
+                self.wipe(&id, &ran).await
+            } else {
+                true
             };
-            for (_, kept) in job.pictures.all() {
-                if let Ok(bytes) = self.read(&id, &kept.file) {
-                    ran.uploads
-                        .push(picture::upload_name(&bytes, picture::ext(&kept.file)));
-                }
-            }
-            self.wipe(&id, &ran).await;
-            if trace.stranded {
-                info!(job = %id, "stopped in ComfyUI");
+            // what did not reach ComfyUI is tried again when the server starts again
+            if job.owed.leftovers && done {
+                self.update(&id, |job| job.owed.leftovers = false);
             }
         }
     }
@@ -1580,15 +1674,22 @@ impl Desk {
         }
     }
 
-    /// With nothing left to make, gives back a GPU that was borrowed.
+    /// With nothing left to make, gives back a GPU that was borrowed: also one a stopped
+    /// server had borrowed.
     async fn settle(&self) {
         if !self.borrowed.swap(false, Ordering::SeqCst) {
             return;
         }
         if let Some(switch) = &self.switch {
+            let kept = std::fs::read(&self.borrowed_file).ok();
+            let from = kept.and_then(|kept| serde_json::from_slice::<Borrowed>(&kept).ok());
+            let from = from.and_then(|borrowed| borrowed.from);
             match switch.give_back().await {
                 Ok(()) => {
-                    info!("gave the GPU back");
+                    info!(
+                        from = from.as_deref().unwrap_or("nobody"),
+                        "gave the GPU back"
+                    );
                     // whoever has the GPU next may load any model
                     self.holds(Held::Unknown);
                 }
@@ -1596,6 +1697,25 @@ impl Desk {
                 // ComfyUI goes on as it is.
                 Err(e) => warn!("the GPU was not given back: {e}"),
             }
+        }
+        if let Err(e) = std::fs::remove_file(&self.borrowed_file)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            warn!("{}: {e}", self.borrowed_file.display());
+        }
+    }
+
+    /// Notes that the GPU was borrowed from `from`: it is given back when the queue is empty,
+    /// also by a desk that starts again in between.
+    fn borrow(&self, from: Option<String>) {
+        if self.borrowed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let kept = serde_json::to_vec(&Borrowed { from })
+            .map_err(std::io::Error::from)
+            .and_then(|bytes| keep_file(&self.borrowed_file, &bytes));
+        if let Err(e) = kept {
+            warn!("that the GPU was borrowed is not kept across a restart: {e}");
         }
     }
 
@@ -1641,8 +1761,9 @@ impl Desk {
     async fn take_gpu(&self, job: &Job, switch: &Switch) -> Result<(), String> {
         let started = Instant::now();
         self.update(&job.id, |job| job.enter(Phase::Waiting, now()));
-        if !switch.ours().await? {
-            self.borrowed.store(true, Ordering::SeqCst);
+        let owner = switch.owner().await?;
+        if owner.as_deref() != Some(switch.tenant()) {
+            self.borrow(owner);
         }
         let changed = loop {
             match switch.take().await? {
@@ -1858,17 +1979,23 @@ impl Desk {
                 .read(&job.id, &kept.file)
                 .map_err(|e| format!("{}: {e}", kept.file))?;
             let name = picture::upload_name(&bytes, picture::ext(&kept.file));
-            ran().uploads.push(name.clone());
+            if !ran().uploads.contains(&name) {
+                ran().uploads.push(name.clone());
+            }
             names.push(self.comfy.upload(&name, bytes).await?);
         }
         Ok(names)
     }
 
     /// Makes one video, or one still, and answers with its file, relative to ComfyUI's output
-    /// directory.
+    /// directory. A job a stopped server left under way goes on from where its record says it
+    /// was: a prompt that was written is used, and one that was queued is followed.
     async fn make(&self, job: &Job, ran: &Mutex<Ran>) -> Result<String, Failure> {
         let prompt = if let Some(ready) = job.ready() {
             ready.to_owned()
+        } else if let Some(written) = &job.prompt {
+            // written before the server stopped
+            written.clone()
         } else {
             let started = Instant::now();
             let (prompt, gist) = self.worded(job).await.map_err(failure(Stage::Llm))?;
@@ -1897,43 +2024,106 @@ impl Desk {
                 With::Still(choice.ok_or_else(|| comfyui("no image model is on offer".into()))?)
             }
         };
-        if let Some(switch) = &self.switch {
-            self.take_gpu(job, switch)
-                .await
-                .map_err(failure(Stage::Gpu))?;
-        }
-        self.make_room(job, with.unet()).await.map_err(&comfyui)?;
+        // a job names a prompt from the moment it may have been queued: one a stopped server
+        // left so, generating or asking for the GPU again, is followed
+        let queued = job.prompt_id.clone();
+        let resumed = queued.is_some();
+        let (id, started) = if let Some(id) = queued {
+            // ComfyUI went on with it while the server was stopped
+            let since = Duration::from_secs(now().saturating_sub(job.phase_since_unix));
+            (
+                id,
+                Instant::now()
+                    .checked_sub(since)
+                    .unwrap_or_else(Instant::now),
+            )
+        } else {
+            if let Some(switch) = &self.switch {
+                self.take_gpu(job, switch)
+                    .await
+                    .map_err(failure(Stage::Gpu))?;
+            }
+            self.make_room(job, with.unet()).await.map_err(&comfyui)?;
+            let started = Instant::now();
+            self.update(&job.id, |job| job.enter(Phase::Generating, now()));
+            let id = job::prompt_id(&job.id, now_nanos());
+            let id = self.queue(job, &with, &prompt, &id, ran).await?;
+            (id, started)
+        };
+        let made = self
+            .followed(job, &with, &prompt, &id, ran, resumed)
+            .await?;
+        self.update(&job.id, |job| {
+            job.took.generating = Some(started.elapsed().as_secs_f64());
+        });
+        Ok(made)
+    }
 
-        let started = Instant::now();
-        self.update(&job.id, |job| job.enter(Phase::Generating, now()));
+    /// Uploads a job's pictures and queues its graph under prompt `id`, and counts that on the
+    /// job. The id is written down before the graph is sent, so a server that stops in
+    /// between finds the prompt by it. A graph ComfyUI refused fails the job; one it did not
+    /// answer for is followed like any other, for ComfyUI may have queued it. Answers with
+    /// the id to follow: `id`, unless ComfyUI queued the graph under one of its own.
+    async fn queue(
+        &self,
+        job: &Job,
+        with: &With,
+        prompt: &str,
+        id: &str,
+        ran: &Mutex<Ran>,
+    ) -> Result<String, Failure> {
+        let comfyui = failure(Stage::Comfyui);
         let names = self.hand_over(job, ran).await.map_err(&comfyui)?;
-        let graph = self.graph(job, &with, &prompt, names);
+        let graph = self.graph(job, with, prompt, names);
         // from here on ComfyUI holds this model, or is about to
         self.holds(Held::Unet(with.unet().to_owned()));
-        let id = self.comfy.submit(&graph).await.map_err(&comfyui)?;
+        {
+            let mut book = self.lock();
+            let kept = book.jobs.iter_mut().find(|kept| kept.id == job.id);
+            let kept = kept.ok_or_else(|| comfyui("the job is gone".into()))?;
+            // a record from before the sends were counted names a prompt that was sent once
+            kept.sends = kept.sends.max(u32::from(kept.prompt_id.is_some())) + 1;
+            kept.prompt_id = Some(id.to_owned());
+            self.record(kept)
+                .map_err(|e| comfyui(format!("the job could not be written down: {e}")))?;
+        }
+        ran.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .prompt = Some(id.to_owned());
+        let queued = match self.comfy.submit(&graph, id).await {
+            Ok(queued) => queued,
+            Err(Unsent::Unanswered(e)) => {
+                warn!(job = %job.id, "{e}: ComfyUI is asked where the job stands");
+                id.to_owned()
+            }
+            Err(Unsent::Refused(why)) => {
+                // nothing was queued under the id
+                self.update(&job.id, |job| job.prompt_id = None);
+                return Err(comfyui(why));
+            }
+        };
+        if queued != id {
+            warn!(job = %job.id, "ComfyUI queued the job under an id of its own: a stop in the moment it is sent is not found again");
+            ran.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .prompt = Some(queued.clone());
+            self.update(&job.id, |job| job.prompt_id = Some(queued.clone()));
+        }
         match with {
             With::Video(choice) => {
                 *self
                     .last
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(choice);
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(choice.clone());
             }
             With::Still(choice) => {
                 *self
                     .last_still
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(choice);
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(choice.clone());
             }
         }
-        ran.lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .prompt = Some(id.clone());
-        self.update(&job.id, |job| job.prompt_id = Some(id.clone()));
-        let made = self.awaited(&id).await.map_err(&comfyui)?;
-        self.update(&job.id, |job| {
-            job.took.generating = Some(started.elapsed().as_secs_f64());
-        });
-        Ok(made)
+        Ok(queued)
     }
 
     /// The graph ComfyUI is asked for a job with: that of a video, or that of a still of
@@ -1976,27 +2166,110 @@ impl Desk {
         }
     }
 
-    /// Waits until ComfyUI has made prompt `id`, and answers with the file it saved for the
-    /// desk, relative to its output directory.
-    async fn awaited(&self, id: &str) -> Result<String, String> {
+    /// Follows prompt `id` until what it made is taken in, and answers with that file,
+    /// relative to ComfyUI's output directory. ComfyUI is looked at every second: its history,
+    /// its queue, and while it knows nothing of the prompt, its output directory
+    /// ([`follow::next`]). A prompt it lost is queued again, once, as a new job is: the GPU is
+    /// asked for and room is made for the model first. When ComfyUI does not answer for a job
+    /// a stopped server left under way (`resumed`), the GPU is asked for first as well:
+    /// gpu-switch starts ComfyUI when it hands the GPU over.
+    async fn followed(
+        &self,
+        job: &Job,
+        with: &With,
+        prompt: &str,
+        id: &str,
+        ran: &Mutex<Ran>,
+        resumed: bool,
+    ) -> Result<String, Failure> {
+        let comfyui = failure(Stage::Comfyui);
+        let mut id = id.to_owned();
         let mut misses = 0;
-        let files = loop {
-            tokio::time::sleep(POLL).await;
-            match self.comfy.progress(id).await {
-                Ok(Progress::Working) => misses = 0,
-                Ok(Progress::Done(files)) => break files,
-                Ok(Progress::Failed(message)) => return Err(message),
+        let mut unknown = 0;
+        let mut woken = !resumed;
+        // a job a stopped server left asking for the GPU again is generating once ComfyUI answers
+        let mut shown = job.phase == Phase::Generating;
+        loop {
+            match self.comfy.look(&id).await {
                 Err(e) => {
                     misses += 1;
-                    if misses >= MISSES {
-                        return Err(format!("ComfyUI stopped answering: {e}"));
+                    if let Some(switch) = self.switch.as_ref().filter(|_| !woken) {
+                        woken = true;
+                        self.take_gpu(job, switch)
+                            .await
+                            .map_err(failure(Stage::Gpu))?;
+                        self.update(&job.id, |job| job.enter(Phase::Generating, now()));
+                        shown = true;
+                    } else if misses >= MISSES {
+                        return Err(comfyui(format!("ComfyUI stopped answering: {e}")));
+                    }
+                }
+                Ok(told) => {
+                    misses = 0;
+                    woken = true;
+                    if !shown {
+                        self.update(&job.id, |job| job.enter(Phase::Generating, now()));
+                        shown = true;
+                    }
+                    let lost = told == Progress::Unknown;
+                    unknown = if lost { unknown + 1 } else { 0 };
+                    let saved = if lost {
+                        let dir = self.config.output_dir.clone();
+                        let of = job.id.clone();
+                        tokio::task::spawn_blocking(move || saved(&dir, &of))
+                            .await
+                            .ok()
+                            .flatten()
+                    } else {
+                        None
+                    };
+                    let resent = self.job(&job.id).is_some_and(|job| job.sends > 1);
+                    match follow::next(&told, unknown, saved.as_deref(), resent) {
+                        Next::Take(file) => return Ok(file),
+                        Next::Fail(message) => return Err(comfyui(message)),
+                        Next::Wait => {}
+                        Next::Resend => {
+                            warn!(job = %job.id, "ComfyUI has lost the job: it is queued again");
+                            if let Some(switch) = &self.switch {
+                                self.take_gpu(job, switch)
+                                    .await
+                                    .map_err(failure(Stage::Gpu))?;
+                            }
+                            self.make_room(job, with.unet()).await.map_err(&comfyui)?;
+                            // what ComfyUI was writing when it stopped: the job saves anew
+                            self.sweep(&[&job.id]);
+                            self.update(&job.id, |job| job.enter(Phase::Generating, now()));
+                            id = self.queue(job, with, prompt, &id, ran).await?;
+                            unknown = 0;
+                        }
                     }
                 }
             }
-        };
-        let made = files.into_iter().find(|file| job::owns(file));
-        made.ok_or_else(|| "ComfyUI finished without saving what it made".into())
+            tokio::time::sleep(POLL).await;
+        }
     }
+}
+
+/// A finished file ComfyUI saved for job `id` in its output directory `output`, relative to
+/// that directory.
+fn saved(output: &Path, id: &str) -> Option<String> {
+    let prefix = job::prefix("");
+    let dir = output.join(&prefix);
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| job::saved_for(id, name))
+        .collect();
+    names.sort();
+    let whole = |name: &String| {
+        std::fs::read(dir.join(name)).is_ok_and(|bytes| follow::whole(name, &bytes))
+    };
+    names
+        .into_iter()
+        .find(whole)
+        .map(|name| format!("{prefix}{name}"))
 }
 
 /// The model a job is made with.

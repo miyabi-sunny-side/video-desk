@@ -5,17 +5,20 @@ use std::time::Duration;
 /// Where a queued prompt stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Progress {
+    /// Queued, or being made.
     Working,
     /// The saved files, relative to ComfyUI's output directory.
     Done(Vec<String>),
     Failed(String),
+    /// Neither made nor known to be queued.
+    Unknown,
 }
 
 /// Reads `GET /history/{id}`.
 #[must_use]
 pub fn progress(history: &Value, id: &str) -> Progress {
     let Some(entry) = history.get(id) else {
-        return Progress::Working;
+        return Progress::Unknown;
     };
     let status = &entry["status"];
     if status["completed"] == true {
@@ -99,6 +102,24 @@ pub fn rejection(body: &str) -> String {
     parts.join("; ")
 }
 
+/// Reads the answer to `POST /prompt` for a graph sent under `id`: the id it was queued
+/// under, or why it is not known to be. ComfyUI answers 400 for a graph it does not queue; an
+/// error of the server, or of something between, may come after it was queued.
+pub fn queued_as(status: u16, body: &str, id: &str) -> Result<String, Unsent> {
+    match status {
+        200..300 => {
+            let told = serde_json::from_str::<Value>(body).ok();
+            let told = told.and_then(|answer| answer["prompt_id"].as_str().map(str::to_owned));
+            Ok(told.unwrap_or_else(|| id.to_owned()))
+        }
+        500.. => Err(Unsent::Unanswered(format!(
+            "ComfyUI answered HTTP {status}: {}",
+            body.chars().take(300).collect::<String>()
+        ))),
+        _ => Err(Unsent::Refused(rejection(body))),
+    }
+}
+
 /// Whether `GET /queue` shows prompt `id` as the one running.
 #[must_use]
 pub fn running(queue: &Value, id: &str) -> bool {
@@ -120,22 +141,6 @@ fn entries(queue: &Value) -> impl Iterator<Item = &Value> {
     ["queue_running", "queue_pending"]
         .into_iter()
         .flat_map(|key| queue[key].as_array().into_iter().flatten())
-}
-
-/// The prompts in `GET /queue`, running or waiting, whose graph saves its files under `prefix`.
-#[must_use]
-pub fn saving_under(queue: &Value, prefix: &str) -> Vec<String> {
-    let saves = |graph: &Value| {
-        graph
-            .as_object()
-            .into_iter()
-            .flat_map(|nodes| nodes.values())
-            .any(|node| node["inputs"]["filename_prefix"] == prefix)
-    };
-    entries(queue)
-        .filter(|entry| saves(&entry[2]))
-        .filter_map(|entry| entry[1].as_str().map(str::to_owned))
-        .collect()
 }
 
 /// How much memory ComfyUI has free, in bytes, from `GET /system_stats`: that of the graphics
@@ -217,6 +222,15 @@ impl LettingGo {
     }
 }
 
+/// Why a graph is not known to be queued.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unsent {
+    /// ComfyUI answered, and did not queue it: why, from its answer.
+    Refused(String),
+    /// No answer came: ComfyUI may have queued it or not.
+    Unanswered(String),
+}
+
 #[derive(Clone)]
 pub struct Comfy {
     http: reqwest::Client,
@@ -277,29 +291,26 @@ impl Comfy {
         })
     }
 
-    /// Queues a graph and answers with the prompt's id.
-    pub async fn submit(&self, graph: &Value) -> Result<String, String> {
+    /// Queues a graph under prompt `id`, which the caller chose and wrote down first: a
+    /// request that is broken off is found by it. Answers with the id ComfyUI queued it
+    /// under, which is `id` unless ComfyUI does not take one from the caller.
+    pub async fn submit(&self, graph: &Value, id: &str) -> Result<String, Unsent> {
         let response = self
             .http
             .post(format!("{}/prompt", self.base))
-            .json(&json!({"prompt": graph, "client_id": "video-desk"}))
+            .json(&json!({"prompt": graph, "client_id": "video-desk", "prompt_id": id}))
             .timeout(QUICK)
             .send()
             .await
-            .map_err(|e| format!("ComfyUI did not answer: {e}"))?;
-        let ok = response.status().is_success();
-        let body = response.text().await.map_err(|e| e.to_string())?;
-        if !ok {
-            return Err(rejection(&body));
-        }
-        serde_json::from_str::<Value>(&body)
-            .ok()
-            .and_then(|data| data["prompt_id"].as_str().map(str::to_owned))
-            .ok_or_else(|| "ComfyUI queued the job without an id".into())
+            .map_err(|e| Unsent::Unanswered(format!("ComfyUI did not answer: {e}")))?;
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        queued_as(status.as_u16(), &body, id)
     }
 
-    /// Where prompt `id` stands. `Err` means ComfyUI did not answer.
-    pub async fn progress(&self, id: &str) -> Result<Progress, String> {
+    /// Where prompt `id` stands: what the history says, and while it holds nothing of the
+    /// prompt, whether the queue does. `Err` means ComfyUI did not answer.
+    pub async fn look(&self, id: &str) -> Result<Progress, String> {
         let history: Value = self
             .http
             .get(format!("{}/history/{id}", self.base))
@@ -310,7 +321,17 @@ impl Comfy {
             .json()
             .await
             .map_err(|e| e.to_string())?;
-        Ok(progress(&history, id))
+        match progress(&history, id) {
+            Progress::Unknown => {
+                let queue = self.queue().await.ok_or("ComfyUI did not show its queue")?;
+                Ok(if queued(&queue, id) {
+                    Progress::Working
+                } else {
+                    Progress::Unknown
+                })
+            }
+            told => Ok(told),
+        }
     }
 
     /// `GET /queue`, or `None` when ComfyUI does not answer.
@@ -335,14 +356,6 @@ impl Comfy {
             }
             tokio::time::sleep(LOOK).await;
         }
-    }
-
-    /// The prompts ComfyUI runs or queues that save their files under `prefix`.
-    pub async fn saving_under(&self, prefix: &str) -> Vec<String> {
-        self.queue()
-            .await
-            .map(|queue| saving_under(&queue, prefix))
-            .unwrap_or_default()
     }
 
     /// What ComfyUI has free, or `None` when it does not tell.
@@ -442,8 +455,12 @@ mod tests {
     use Look::{Ask, Done, Wait};
 
     #[test]
-    fn a_prompt_that_is_not_in_the_history_yet_is_still_working() {
-        assert_eq!(progress(&json!({}), "p1"), Progress::Working);
+    fn a_prompt_the_history_does_not_hold_is_unknown_to_it() {
+        // queued, running, or forgotten: the queue tells which
+        assert_eq!(progress(&json!({}), "p1"), Progress::Unknown);
+        let other =
+            json!({"p2": {"status": {"status_str": "success", "completed": true}, "outputs": {}}});
+        assert_eq!(progress(&other, "p1"), Progress::Unknown);
         let started =
             json!({"p1": {"status": {"status_str": "success", "completed": false}, "outputs": {}}});
         assert_eq!(progress(&started, "p1"), Progress::Working);
@@ -496,31 +513,44 @@ mod tests {
     }
 
     #[test]
+    fn a_graph_is_queued_under_the_id_it_was_sent_with_or_the_one_comfyui_gave_it() {
+        let id = "5b0c1f0e-2f7c-8a43-9f0e-7d1a2b3c4d5e";
+        let taken = format!(r#"{{"prompt_id": "{id}", "number": 3, "node_errors": {{}}}}"#);
+        assert_eq!(queued_as(200, &taken, id), Ok(id.to_owned()));
+        // a ComfyUI that does not take an id from the caller makes its own
+        let own = r#"{"prompt_id": "0f0e0d0c-0b0a-4909-8807-060504030201", "number": 3}"#;
+        assert_eq!(
+            queued_as(200, own, id),
+            Ok("0f0e0d0c-0b0a-4909-8807-060504030201".to_owned())
+        );
+        assert_eq!(queued_as(200, "{}", id), Ok(id.to_owned()), "no id told");
+    }
+
+    #[test]
+    fn a_graph_comfyui_refused_is_not_queued_and_an_error_of_the_server_may_be() {
+        let refused = r#"{"error": {"type": "prompt_outputs_failed_validation", "message": "Prompt outputs failed validation"}, "node_errors": {}}"#;
+        assert_eq!(
+            queued_as(400, refused, "p"),
+            Err(Unsent::Refused("Prompt outputs failed validation".into()))
+        );
+        for status in [500, 502, 503, 504] {
+            assert!(
+                matches!(
+                    queued_as(status, "Bad Gateway", "p"),
+                    Err(Unsent::Unanswered(_))
+                ),
+                "{status}"
+            );
+        }
+    }
+
+    #[test]
     fn a_prompt_is_in_the_queue_while_it_runs_or_waits() {
         let queue = json!({"queue_running": [[3, "p1", {}, {}, []]], "queue_pending": [[4, "p2", {}, {}, []]]});
         assert!(queued(&queue, "p1"), "p1 runs");
         assert!(queued(&queue, "p2"), "p2 waits");
         assert!(!queued(&queue, "p3"), "p3 has ended");
         assert!(!queued(&json!({}), "p1"), "an empty answer");
-    }
-
-    #[test]
-    fn the_prompts_of_a_job_are_found_by_where_they_save() {
-        let graph = |prefix: &str| {
-            json!({"7": {"class_type": "KSampler", "inputs": {"seed": 1}},
-            "92": {"class_type": "SaveVideo", "inputs": {"filename_prefix": prefix}}})
-        };
-        let queue = json!({
-            "queue_running": [[3, "p1", graph("video/desk/j1"), {}, []]],
-            "queue_pending": [[4, "p2", graph("video/desk/j10"), {}, []], [5, "p3", graph("video/desk/j1"), {}, []]],
-        });
-        assert_eq!(saving_under(&queue, "video/desk/j1"), ["p1", "p3"]);
-        assert_eq!(saving_under(&queue, "video/desk/j10"), ["p2"]);
-        assert!(saving_under(&queue, "video/desk/j2").is_empty(), "none");
-        assert!(
-            saving_under(&json!({}), "video/desk/j1").is_empty(),
-            "an empty answer"
-        );
     }
 
     #[test]

@@ -35,6 +35,9 @@ fn png(width: u32, height: u32) -> Vec<u8> {
 
 /// How often a process that ended at once is started again, on other ports.
 const TRIES: usize = 5;
+/// How systemd stops a service, and how a process is ended that cannot do anything about it.
+const TERM: &str = "TERM";
+const KILL: &str = "KILL";
 
 /// Waits until the stand-ins say that their ports are theirs. `false` when the process ended
 /// instead: a port it wanted was taken. That a port answers is no sign, for another test may
@@ -397,8 +400,16 @@ impl Rig {
     }
 
     fn stop_server(&mut self) {
+        self.kill_server(TERM);
+    }
+
+    /// Ends the server with `signal`, as `kill` names it, and waits until it is gone.
+    fn kill_server(&mut self, signal: &str) {
         if let Some(mut server) = self.server.take() {
-            let _ = Command::new("kill").arg(server.id().to_string()).status();
+            let _ = Command::new("kill")
+                .arg(format!("-{signal}"))
+                .arg(server.id().to_string())
+                .status();
             let _ = server.wait();
         }
     }
@@ -1822,16 +1833,17 @@ async fn a_job_can_be_stopped_while_it_waits_or_runs() {
         .unwrap();
     assert_eq!(unfinished.status(), 409, "not while it runs");
 
+    let prompt = rig.job(&running).await["prompt_id"].clone();
     assert_eq!(cancel(&running).await.unwrap().status(), 200);
     rig.reaches(&running, "cancelled").await;
     assert_eq!(
         rig.posts("comfyui", "/queue"),
-        [json!({"delete": ["p1"]})],
+        [json!({"delete": [prompt]})],
         "taken out of ComfyUI's queue"
     );
     assert_eq!(
         rig.posts("comfyui", "/interrupt"),
-        [json!({"prompt_id": "p1"})],
+        [json!({"prompt_id": prompt})],
         "and interrupted, as it was running"
     );
     rig.posted("gpu-switch", "/api/release").await;
@@ -1870,20 +1882,27 @@ async fn deleting_a_job_removes_its_pictures_and_its_video() {
 }
 
 #[tokio::test]
-async fn a_restart_keeps_the_jobs_and_fails_the_one_under_way() {
+async fn a_restart_keeps_the_jobs_and_goes_on_with_the_one_under_way() {
     let mut rig = Rig::new().await;
     let done = rig.ordered(words("一本目")).await;
     rig.reaches(&done, "done").await;
     rig.set("hold", "");
     let under_way = rig.ordered(words("二本目")).await;
     rig.reaches(&under_way, "generating").await;
+    rig.posted("comfyui", "/prompt").await;
 
     rig.stop_server();
     rig.start_server().await;
 
     let job = rig.job(&under_way).await;
-    assert_eq!(job["phase"], "failed");
-    assert_eq!(job["failure"]["at"], "interrupted");
+    assert_eq!(job["phase"], "generating", "{job}");
+    rig.clear("hold");
+    rig.reaches(&under_way, "done").await;
+    assert_eq!(
+        rig.posts("comfyui", "/prompt").len(),
+        2,
+        "the first job and the second, each once"
+    );
     let job = rig.job(&done).await;
     assert_eq!(job["phase"], "done");
     let video = rig
@@ -2509,7 +2528,11 @@ async fn the_jobs_of_an_r18_label_are_listed_only_under_its_name_and_lie_apart()
     assert_eq!(uploaded.len(), 1, "{uploaded:?}");
     assert!(uploaded[0].1 < 100, "one empty pixel: {uploaded:?}");
     let forgotten = rig.posts("comfyui", "/history");
-    assert_eq!(forgotten, [json!({"delete": ["p2"]})], "only the R18 job");
+    assert_eq!(
+        forgotten,
+        [json!({"delete": [job["prompt_id"]]})],
+        "only the R18 job"
+    );
 
     let deleted = rig
         .http
@@ -2707,58 +2730,6 @@ async fn a_job_file_from_before_the_labels_is_under_the_default_label() {
 }
 
 #[tokio::test]
-async fn a_restart_keeps_the_zone_and_stops_what_it_left_in_comfyui() {
-    let mut rig = Rig::new().await;
-    let zone = rig.label("夜", true).await;
-    let done = rig
-        .ordered(words("犬が走る").text("label", zone.clone()))
-        .await;
-    rig.reaches(&done, "done").await;
-    rig.set("hold", "");
-    let under_way = rig
-        .ordered(
-            words("猫が振り向く")
-                .text("label", zone.clone())
-                .part("first", file(png(64, 36), "a.png")),
-        )
-        .await;
-    rig.reaches(&under_way, "generating").await;
-
-    rig.stop_server();
-    // ComfyUI goes on and saves the video with nobody to take it in
-    let late = rig.path(&format!("output/video/desk/{under_way}_00001_.mp4"));
-    std::fs::copy(format!("{SUPPORT}/sample.mp4"), &late).unwrap();
-    rig.start_server().await;
-
-    assert!(rig.listed(None).await.is_empty(), "still out of the list");
-    assert_eq!(
-        rig.listed(Some(&zone)).await,
-        [done.clone(), under_way.clone()],
-        "in the order of the label"
-    );
-    assert_eq!(rig.labels().await[1]["r18"], true, "the label is kept");
-    let job = rig.job(&under_way).await;
-    assert_eq!(job["failure"]["at"], "interrupted");
-    rig.posted("comfyui", "/interrupt").await;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while late.exists() || rig.uploaded()[0].1 >= 100 {
-        assert!(
-            Instant::now() < deadline,
-            "left in ComfyUI: {:?}",
-            rig.saved()
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    let video = rig
-        .http
-        .get(rig.url(&format!("/api/jobs/{done}/video")))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(video.status(), 200, "the finished one is still served");
-}
-
-#[tokio::test]
 async fn a_job_in_the_r18_place_whose_label_is_gone_stays_in_an_r18_label() {
     let mut rig = Rig::new().await;
     let zone = rig.label("夜", true).await;
@@ -2824,6 +2795,8 @@ async fn a_stopped_job_of_an_r18_label_leaves_no_entry_in_comfyuis_history() {
         .ordered(words("猫が振り向く").text("label", zone.clone()))
         .await;
     rig.reaches(&id, "generating").await;
+    rig.posted("comfyui", "/prompt").await;
+    let prompt = rig.job(&id).await["prompt_id"].as_str().unwrap().to_owned();
     let cancelled = rig
         .http
         .post(rig.url(&format!("/api/jobs/{id}/cancel")))
@@ -2836,9 +2809,9 @@ async fn a_stopped_job_of_an_r18_label_leaves_no_entry_in_comfyuis_history() {
     // ComfyUI writes the stopped prompt into its history a moment after it was told to stop:
     // the entry is taken out once it is there
     let forgotten = rig.posted("comfyui", "/history").await;
-    assert_eq!(forgotten, [json!({"delete": ["p1"]})]);
+    assert_eq!(forgotten, [json!({"delete": [prompt]})]);
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(rig.history("p1").await, json!({}));
+    assert_eq!(rig.history(&prompt).await, json!({}));
 }
 
 #[tokio::test]
@@ -2855,10 +2828,11 @@ async fn a_finished_job_put_under_an_r18_label_is_taken_out_of_comfyui_too() {
         "kept in the history"
     );
 
+    let prompt = rig.job(&id).await["prompt_id"].clone();
     assert_eq!(rig.relabel(&id, &zone).await.0, 200);
     assert_eq!(
         rig.posted("comfyui", "/history").await,
-        [json!({"delete": ["p1"]})]
+        [json!({"delete": [prompt]})]
     );
     let deadline = Instant::now() + Duration::from_secs(10);
     while rig.uploaded()[0].1 >= 100 {
@@ -3026,7 +3000,13 @@ async fn an_r18_label_is_marked_in_the_depot_before_its_videos_are_sent_into_the
         assert!(Instant::now() < deadline, "no upload: {:?}", rig.puts());
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert_eq!(rig.files("state/r18/exports"), [format!("{late}.mp4")]);
+    let mut zoned = rig.files("state/r18/exports");
+    zoned.sort();
+    assert_eq!(
+        zoned,
+        [format!("{late}.json"), format!("{late}.mp4")],
+        "what was joined, and what was joined from what"
+    );
     assert!(rig.files("state/exports").is_empty(), "outside the zone");
 
     let (status, again) = rig.export(&late).await;
@@ -5169,4 +5149,767 @@ async fn the_page_is_told_the_family_of_each_image_model() {
     assert!(models[4].get("loras").is_none(), "{}", models[4]);
     assert!(models[1].get("cfg").is_none(), "as before: {}", models[1]);
     assert_eq!(info["max_still_pictures"], 8);
+}
+
+/// The desk is ended in the middle of its work, by `kill -9` or as systemd stops it, and
+/// started again on the same state: its work goes on from where it was. Slower than the
+/// rest: `cargo test --test desk restart::` runs these alone, and `-- --skip restart::` the
+/// rest.
+mod restart {
+    use super::*;
+
+    /// How often ComfyUI was asked to queue the graph of job `id`.
+    fn queued(rig: &Rig, id: &str) -> usize {
+        let prefix = json!(format!("video/desk/{id}"));
+        let saves = |graph: &Value| {
+            graph
+                .as_object()
+                .into_iter()
+                .flat_map(|nodes| nodes.values())
+                .any(|node| node["inputs"]["filename_prefix"] == prefix)
+        };
+        rig.posts("comfyui", "/prompt")
+            .iter()
+            .filter(|body| saves(&body["prompt"]))
+            .count()
+    }
+
+    /// The jobs ComfyUI was asked to queue, in the order it was asked, by their ids.
+    fn queued_in_order(rig: &Rig) -> Vec<String> {
+        rig.posts("comfyui", "/prompt")
+            .iter()
+            .filter_map(|body| {
+                let nodes = body["prompt"].as_object()?;
+                let prefix = nodes
+                    .values()
+                    .find_map(|node| node["inputs"]["filename_prefix"].as_str())?;
+                prefix.strip_prefix("video/desk/").map(str::to_owned)
+            })
+            .collect()
+    }
+
+    /// The record of a job outside the zone, as it lies on the disk.
+    fn record(rig: &Rig, id: &str) -> Value {
+        let file = rig.path(&format!("state/jobs/{id}/job.json"));
+        serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap()
+    }
+
+    /// How often the desk has said in its log that a job went on after a restart.
+    fn went_on(rig: &Rig) -> usize {
+        std::fs::read_to_string(rig.path("server.log"))
+            .unwrap_or_default()
+            .matches("goes on from where it was")
+            .count()
+    }
+
+    /// Waits until the desk has gone on with a job `times` times in all.
+    async fn goes_on(rig: &Rig, times: usize) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while went_on(rig) < times {
+            assert!(Instant::now() < deadline, "no job went on");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// The ids ComfyUI's queue shows, running or waiting, once for each time it holds one.
+    async fn comfy_queue(rig: &Rig) -> Vec<String> {
+        let queue: Value = rig
+            .http
+            .get(format!("http://127.0.0.1:{}/queue", rig.comfy))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        ["queue_running", "queue_pending"]
+            .iter()
+            .flat_map(|key| queue[key].as_array().cloned().unwrap_or_default())
+            .map(|entry| entry[1].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// Makes a job, ends the desk with `signal` while ComfyUI is making it, and starts the
+    /// desk again. Answers with the job's id; ComfyUI holds the job until `hold` is cleared.
+    async fn ended_while_generating(rig: &mut Rig, signal: &str) -> String {
+        rig.set("hold", "");
+        let id = rig.ordered(words("猫が振り向く")).await;
+        rig.reaches(&id, "generating").await;
+        rig.posted("comfyui", "/prompt").await;
+        rig.kill_server(signal);
+        id
+    }
+
+    async fn waiting_jobs_are_made_in_their_order(signal: &str) {
+        let mut rig = Rig::new().await;
+        rig.set("hold", "");
+        let first = rig.ordered(words("一本目")).await;
+        rig.reaches(&first, "generating").await;
+        rig.posted("comfyui", "/prompt").await;
+        let second = rig.ordered(words("二本目")).await;
+        let third = rig.ordered(words("三本目")).await;
+        assert_eq!(rig.job(&third).await["phase"], "queued", "behind the first");
+
+        rig.kill_server(signal);
+        rig.start_server().await;
+        for id in [&second, &third] {
+            assert_eq!(rig.job(id).await["phase"], "queued", "{id}");
+        }
+        rig.clear("hold");
+        for id in [&first, &second, &third] {
+            rig.reaches(id, "done").await;
+        }
+        assert_eq!(
+            queued_in_order(&rig),
+            [first, second, third],
+            "the one under way first and once, then the queue in its order"
+        );
+    }
+
+    #[tokio::test]
+    async fn waiting_jobs_are_made_in_their_order_after_a_kill() {
+        waiting_jobs_are_made_in_their_order(KILL).await;
+    }
+
+    #[tokio::test]
+    async fn waiting_jobs_are_made_in_their_order_after_a_stop() {
+        waiting_jobs_are_made_in_their_order(TERM).await;
+    }
+
+    #[tokio::test]
+    async fn a_prompt_that_was_being_written_is_asked_for_again() {
+        let mut rig = Rig::new().await;
+        rig.set("llm_hold", "");
+        let id = rig.ordered(words("猫が振り向く")).await;
+        rig.reaches(&id, "writing").await;
+        rig.posted("llm", "/v1/chat/completions").await;
+
+        rig.kill_server(KILL);
+        rig.start_server().await;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while rig.posts("llm", "/v1/chat/completions").len() < 2 {
+            assert!(Instant::now() < deadline, "the LLM was not asked again");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(rig.job(&id).await["phase"], "writing");
+        rig.clear("llm_hold");
+        let job = rig.reaches(&id, "done").await;
+        assert_eq!(rig.posts("llm", "/v1/chat/completions").len(), 2);
+        assert!(
+            job["prompt"].as_str().unwrap().contains("猫が振り向く"),
+            "{job}"
+        );
+        assert_eq!(queued(&rig, &id), 1);
+    }
+
+    #[tokio::test]
+    async fn a_job_that_waited_for_the_gpu_waits_on() {
+        let mut rig = Rig::new().await;
+        rig.set("gpu_busy", "");
+        let id = rig.ordered(words("猫が振り向く")).await;
+        rig.reaches(&id, "waiting").await;
+        rig.posted("gpu-switch", "/api/switch").await;
+
+        rig.kill_server(KILL);
+        rig.start_server().await;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while rig.posts("gpu-switch", "/api/switch").len() < 2 {
+            assert!(Instant::now() < deadline, "the GPU was not asked for again");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(rig.job(&id).await["phase"], "waiting");
+        rig.clear("gpu_busy");
+        rig.reaches(&id, "done").await;
+        assert_eq!(queued(&rig, &id), 1);
+    }
+
+    async fn a_job_comfyui_is_making_is_followed(signal: &str) {
+        let mut rig = Rig::new().await;
+        let id = ended_while_generating(&mut rig, signal).await;
+        let prompt = record(&rig, &id)["prompt_id"].clone();
+        rig.start_server().await;
+        goes_on(&rig, 1).await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let job = rig.job(&id).await;
+        assert_eq!(job["phase"], "generating", "{job}");
+        assert_eq!(job["prompt_id"], prompt, "the prompt it was queued under");
+        rig.clear("hold");
+        let job = rig.reaches(&id, "done").await;
+        assert_eq!(queued(&rig, &id), 1, "not queued again");
+        assert_eq!(
+            job["video"],
+            format!("video/desk/{id}_00001_.mp4"),
+            "what ComfyUI made"
+        );
+        assert!(job["took"]["generating"].as_f64().unwrap() >= 1.5, "{job}");
+    }
+
+    #[tokio::test]
+    async fn a_job_comfyui_is_making_is_followed_after_a_kill() {
+        a_job_comfyui_is_making_is_followed(KILL).await;
+    }
+
+    #[tokio::test]
+    async fn a_job_comfyui_is_making_is_followed_after_a_stop() {
+        a_job_comfyui_is_making_is_followed(TERM).await;
+    }
+
+    #[tokio::test]
+    async fn a_job_comfyui_made_while_the_desk_was_stopped_is_done_at_once() {
+        let mut rig = Rig::new().await;
+        let id = ended_while_generating(&mut rig, KILL).await;
+        rig.clear("hold");
+        rig.start_server().await;
+        let started = Instant::now();
+        rig.reaches(&id, "done").await;
+        assert!(started.elapsed() < Duration::from_secs(3), "at once");
+        assert_eq!(queued(&rig, &id), 1);
+    }
+
+    #[tokio::test]
+    async fn a_job_comfyui_forgot_is_queued_again_once() {
+        let mut rig = Rig::new().await;
+        let id = ended_while_generating(&mut rig, KILL).await;
+        let prompt = record(&rig, &id)["prompt_id"].clone();
+        rig.set("comfy_restarted", "");
+        rig.clear("hold");
+        rig.start_server().await;
+        let job = rig.reaches(&id, "done").await;
+        assert_eq!(queued(&rig, &id), 2, "once more, and only once");
+        assert_eq!(job["sends"], 2);
+        assert_eq!(
+            rig.posts("gpu-switch", "/api/switch").len(),
+            2,
+            "the GPU is asked for again, as for a new job"
+        );
+        assert_eq!(job["prompt_id"], prompt, "under the same id");
+        let sent = rig.posts("comfyui", "/prompt");
+        assert_eq!(
+            sent[0]["prompt"], sent[1]["prompt"],
+            "the same graph, with the same seed"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_job_comfyui_loses_twice_fails() {
+        let mut rig = Rig::new().await;
+        let id = ended_while_generating(&mut rig, KILL).await;
+        rig.set("comfy_restarted", "");
+        rig.start_server().await;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while queued(&rig, &id) < 2 {
+            assert!(Instant::now() < deadline, "not queued again");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        rig.set("comfy_restarted", "");
+        let job = rig.reaches(&id, "failed").await;
+        assert_eq!(
+            job["failure"],
+            json!({"at": "comfyui", "message": "ComfyUI lost the job, also after it was queued again"})
+        );
+        assert_eq!(queued(&rig, &id), 2, "not a third time");
+    }
+
+    #[tokio::test]
+    async fn what_comfyui_saved_before_it_forgot_the_job_is_taken_in() {
+        let mut rig = Rig::new().await;
+        let id = ended_while_generating(&mut rig, KILL).await;
+        rig.set("comfy_restarted", "");
+        let saved = rig.path(&format!("output/video/desk/{id}_00001_.mp4"));
+        std::fs::create_dir_all(saved.parent().unwrap()).unwrap();
+        std::fs::copy(format!("{SUPPORT}/sample.mp4"), &saved).unwrap();
+        rig.start_server().await;
+        let job = rig.reaches(&id, "done").await;
+        assert_eq!(queued(&rig, &id), 1, "not queued again");
+        assert_eq!(job["video"], format!("video/desk/{id}_00001_.mp4"));
+        let video = rig
+            .http
+            .get(rig.url(&format!("/api/jobs/{id}/video")))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(video.status(), 200);
+    }
+
+    #[tokio::test]
+    async fn a_video_comfyui_had_not_finished_writing_is_made_again() {
+        let mut rig = Rig::new().await;
+        let id = ended_while_generating(&mut rig, KILL).await;
+        rig.set("comfy_restarted", "");
+        rig.clear("hold");
+        let saved = rig.path(&format!("output/video/desk/{id}_00001_.mp4"));
+        std::fs::create_dir_all(saved.parent().unwrap()).unwrap();
+        let sample = std::fs::read(format!("{SUPPORT}/sample.mp4")).unwrap();
+        std::fs::write(&saved, &sample[..sample.len() / 2]).unwrap();
+        rig.start_server().await;
+        rig.reaches(&id, "done").await;
+        assert_eq!(queued(&rig, &id), 2, "made again");
+        assert_eq!(std::fs::read(&saved).unwrap(), sample, "whole");
+    }
+
+    #[tokio::test]
+    async fn a_job_queued_in_the_moment_the_desk_stopped_is_queued_once() {
+        let mut rig = Rig::new().await;
+        rig.set("hold", "");
+        rig.set("prompt_hold", "");
+        let id = rig.ordered(words("猫が振り向く")).await;
+        // ComfyUI has the request and has queued the job; its answer has not come
+        rig.posted("comfyui", "/prompt").await;
+        rig.kill_server(KILL);
+        rig.clear("prompt_hold");
+        rig.start_server().await;
+        goes_on(&rig, 1).await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let prompt = rig.job(&id).await["prompt_id"].as_str().unwrap().to_owned();
+        assert_eq!(comfy_queue(&rig).await, [prompt], "once in ComfyUI's queue");
+        rig.clear("hold");
+        rig.reaches(&id, "done").await;
+        assert_eq!(queued(&rig, &id), 1);
+    }
+
+    #[tokio::test]
+    async fn a_comfyui_that_does_not_answer_has_the_gpu_asked_for_and_its_job_followed() {
+        let mut rig = Rig::new().await;
+        let id = ended_while_generating(&mut rig, KILL).await;
+        // ComfyUI does not answer, and gpu-switch makes the desk wait
+        rig.set("comfy_down", "");
+        rig.set("gpu_busy", "");
+        rig.start_server().await;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while rig.posts("gpu-switch", "/api/switch").len() < 2 {
+            assert!(Instant::now() < deadline, "the GPU was not asked for");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        rig.reaches(&id, "waiting").await;
+        // and the desk stops again while it waits
+        rig.kill_server(KILL);
+        rig.clear("comfy_down");
+        rig.clear("gpu_busy");
+        rig.start_server().await;
+        goes_on(&rig, 2).await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(queued(&rig, &id), 1, "ComfyUI still has it");
+        let job = rig.job(&id).await;
+        assert_eq!(job["phase"], "generating", "no longer waiting: {job}");
+        assert_eq!(job["waiting_for"], json!([]), "{job}");
+        rig.clear("hold");
+        rig.reaches(&id, "done").await;
+        assert_eq!(queued(&rig, &id), 1, "not queued again");
+    }
+
+    #[tokio::test]
+    async fn a_job_comfyui_failed_while_the_desk_was_stopped_fails_with_its_reason() {
+        let mut rig = Rig::new().await;
+        let id = ended_while_generating(&mut rig, KILL).await;
+        rig.set("comfy_error", "");
+        rig.clear("hold");
+        rig.start_server().await;
+        let job = rig.reaches(&id, "failed").await;
+        assert_eq!(
+            job["failure"],
+            json!({"at": "comfyui", "message": "SamplerCustomAdvanced: CUDA out of memory"})
+        );
+        assert_eq!(queued(&rig, &id), 1);
+    }
+
+    #[tokio::test]
+    async fn a_job_that_was_being_stopped_ends_as_cancelled() {
+        let mut rig = Rig::new().await;
+        rig.set("hold", "");
+        let id = rig.ordered(words("猫が振り向く")).await;
+        rig.reaches(&id, "generating").await;
+        rig.posted("comfyui", "/prompt").await;
+        let prompt = rig.job(&id).await["prompt_id"].as_str().unwrap().to_owned();
+        // ComfyUI does not answer while the job is taken out of its queue
+        rig.set("comfy_stop_hold", "");
+        let cancel = rig.url(&format!("/api/jobs/{id}/cancel"));
+        assert_eq!(rig.http.post(cancel).send().await.unwrap().status(), 200);
+        rig.posted("comfyui", "/queue").await;
+        rig.kill_server(KILL);
+        let kept = record(&rig, &id);
+        assert_eq!(
+            (&kept["phase"], &kept["stopping"]),
+            (&json!("generating"), &json!(true)),
+            "{kept}"
+        );
+        assert!(comfy_queue(&rig).await.contains(&prompt), "still there");
+
+        rig.start_server().await;
+        rig.clear("comfy_stop_hold");
+        let job = rig.reaches(&id, "cancelled").await;
+        assert!(job.get("stopping").is_none(), "{job}");
+        assert_eq!(
+            rig.posts("comfyui", "/interrupt"),
+            [json!({"prompt_id": prompt})],
+            "interrupted by the desk that started again"
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while comfy_queue(&rig).await.contains(&prompt) {
+            assert!(Instant::now() < deadline, "left in ComfyUI's queue");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(queued(&rig, &id), 1);
+    }
+
+    #[tokio::test]
+    async fn a_gpu_borrowed_before_a_kill_is_given_back_after_it() {
+        let mut rig = Rig::new().await;
+        let id = ended_while_generating(&mut rig, KILL).await;
+        assert!(rig.path("state/gpu.json").is_file(), "kept");
+        rig.start_server().await;
+        rig.clear("hold");
+        rig.reaches(&id, "done").await;
+        let released = rig.posted("gpu-switch", "/api/release").await;
+        assert_eq!(released, [json!({"tenant": "video"})]);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(rig.posts("gpu-switch", "/api/release").len(), 1, "once");
+        assert!(!rig.path("owner").exists(), "nobody owns the GPU");
+        assert!(
+            !rig.path("state/gpu.json").exists(),
+            "nothing more to give back"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_gpu_that_was_the_desks_before_is_kept_after_a_kill() {
+        let mut rig = Rig::new().await;
+        rig.set("owner", "video");
+        let id = ended_while_generating(&mut rig, KILL).await;
+        assert!(!rig.path("state/gpu.json").exists(), "nothing borrowed");
+        rig.start_server().await;
+        rig.clear("hold");
+        rig.reaches(&id, "done").await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(
+            rig.posts("gpu-switch", "/api/release").is_empty(),
+            "someone uses ComfyUI by hand"
+        );
+        assert_eq!(std::fs::read_to_string(rig.path("owner")).unwrap(), "video");
+    }
+
+    async fn an_export_under_way_is_written_once(signal: &str) {
+        let mut rig = Rig::new().await;
+        let study = rig.label("study", false).await;
+        rig.made(&study).await;
+        rig.made(&study).await;
+        rig.set("depot_hold", "");
+        let (status, started) = rig.export(&study).await;
+        assert_eq!(status, 202, "{started}");
+        let uploads = |rig: &Rig| -> Vec<String> {
+            let puts = rig.puts().into_iter();
+            puts.filter(|put| put.starts_with("/api/files/")).collect()
+        };
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while uploads(&rig).is_empty() {
+            assert!(Instant::now() < deadline, "no upload");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(
+            rig.files("state/exports").len(),
+            2,
+            "the file, and its order"
+        );
+
+        rig.kill_server(signal);
+        rig.start_server().await;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while uploads(&rig).len() < 2 {
+            assert!(Instant::now() < deadline, "not begun anew");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        rig.clear("depot_hold");
+        let done = rig.exported(&study, "done").await;
+        assert_eq!(done["failure"], Value::Null, "{done}");
+        assert_eq!(
+            done["started_unix"], started["export"]["started_unix"],
+            "the export that was begun"
+        );
+        let sent = uploads(&rig);
+        assert_eq!(sent[0], sent[1], "under the same name");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while rig.sent().len() != 1 || !rig.files("state/exports").is_empty() {
+            assert!(
+                Instant::now() < deadline,
+                "{:?} {:?}",
+                rig.sent(),
+                rig.files("state/exports")
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let (seconds, ..) = probed(&rig.sent()[0]);
+        assert!(
+            (seconds - 4.0).abs() < 0.2,
+            "two videos and their pauses: {seconds}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_export_under_way_is_written_once_after_a_kill() {
+        an_export_under_way_is_written_once(KILL).await;
+    }
+
+    #[tokio::test]
+    async fn an_export_under_way_is_written_once_after_a_stop() {
+        an_export_under_way_is_written_once(TERM).await;
+    }
+
+    #[tokio::test]
+    async fn a_job_of_an_r18_label_goes_on_after_a_kill_and_leaves_nothing_in_comfyui() {
+        let mut rig = Rig::new().await;
+        let zone = rig.label("夜", true).await;
+        let done = rig
+            .ordered(words("犬が走る").text("label", zone.clone()))
+            .await;
+        rig.reaches(&done, "done").await;
+        rig.set("hold", "");
+        let id = rig
+            .ordered(
+                words("猫が振り向く")
+                    .text("label", zone.clone())
+                    .part("first", file(png(64, 36), "a.png")),
+            )
+            .await;
+        rig.reaches(&id, "generating").await;
+        rig.posted("comfyui", "/prompt").await;
+        let prompt = rig.job(&id).await["prompt_id"].as_str().unwrap().to_owned();
+
+        rig.kill_server(KILL);
+        rig.start_server().await;
+        assert!(rig.listed(None).await.is_empty(), "still out of the list");
+        assert_eq!(rig.listed(Some(&zone)).await, [done.clone(), id.clone()]);
+        rig.clear("hold");
+        let job = rig.reaches(&id, "done").await;
+        assert_eq!(job["video"], "video.mp4");
+        assert!(
+            rig.path(&format!("state/r18/jobs/{id}/video.mp4"))
+                .is_file()
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !rig.saved().is_empty()
+            || rig.uploaded().iter().any(|(_, size)| *size >= 100)
+            || rig.history(&prompt).await != json!({})
+        {
+            assert!(
+                Instant::now() < deadline,
+                "left in ComfyUI: {:?} {:?}",
+                rig.saved(),
+                rig.uploaded()
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(queued(&rig, &id), 1);
+        let kept = rig.path(&format!("state/r18/jobs/{id}/job.json"));
+        let kept: Value = serde_json::from_slice(&std::fs::read(kept).unwrap()).unwrap();
+        assert!(kept.get("leftovers").is_none(), "nothing more owed: {kept}");
+    }
+
+    #[tokio::test]
+    async fn what_a_job_of_an_r18_label_left_in_comfyui_is_taken_back_after_a_kill_on_the_way() {
+        let mut rig = Rig::new().await;
+        let zone = rig.label("夜", true).await;
+        rig.set("hold", "");
+        let id = rig
+            .ordered(
+                words("猫が振り向く")
+                    .text("label", zone.clone())
+                    .part("first", file(png(64, 36), "a.png")),
+            )
+            .await;
+        rig.reaches(&id, "generating").await;
+        rig.posted("comfyui", "/prompt").await;
+        let prompt = rig.job(&id).await["prompt_id"].as_str().unwrap().to_owned();
+        // the job is made, and the desk stops while it takes it back out of ComfyUI
+        rig.set("comfy_stop_hold", "");
+        rig.clear("hold");
+        rig.reaches(&id, "done").await;
+        rig.posted("comfyui", "/queue").await;
+        rig.kill_server(KILL);
+        let record = rig.path(&format!("state/r18/jobs/{id}/job.json"));
+        let kept: Value = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+        assert_eq!(kept["leftovers"], true, "{kept}");
+        assert_ne!(
+            rig.history(&prompt).await,
+            json!({}),
+            "still in the history"
+        );
+
+        rig.start_server().await;
+        rig.clear("comfy_stop_hold");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while rig.history(&prompt).await != json!({})
+            || rig.uploaded().iter().any(|(_, size)| *size >= 100)
+        {
+            assert!(
+                Instant::now() < deadline,
+                "left in ComfyUI: {:?}",
+                rig.uploaded()
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let kept: Value = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+            if kept.get("leftovers").is_none() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "still owed: {kept}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(rig.job(&id).await["phase"], "done");
+    }
+
+    #[tokio::test]
+    async fn a_job_under_way_keeps_its_pictures_while_another_is_taken_out_of_comfyui() {
+        let mut rig = Rig::new().await;
+        let zone = rig.label("夜", true).await;
+        let picture = || words("猫が振り向く").part("first", file(png(64, 36), "a.png"));
+        let made = rig.ordered(picture()).await;
+        rig.reaches(&made, "done").await;
+        rig.set("hold", "");
+        let under_way = rig.ordered(picture()).await;
+        rig.reaches(&under_way, "generating").await;
+        rig.posted("comfyui", "/prompt").await;
+        // the job made with the same picture goes into the zone; the worker is busy, and stops
+        assert_eq!(rig.relabel(&made, &zone).await.0, 200);
+        rig.kill_server(KILL);
+        assert_eq!(rig.uploaded().len(), 1, "one picture for both");
+
+        rig.start_server().await;
+        goes_on(&rig, 1).await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert!(
+            rig.uploaded()[0].1 >= 100,
+            "not written over while ComfyUI may still load it"
+        );
+        rig.clear("hold");
+        rig.reaches(&under_way, "done").await;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while rig.uploaded()[0].1 >= 100 {
+            assert!(Instant::now() < deadline, "the picture stays");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn what_did_not_reach_comfyui_is_taken_back_when_the_desk_starts_again() {
+        let mut rig = Rig::new().await;
+        let zone = rig.label("夜", true).await;
+        let id = rig
+            .ordered(words("猫が振り向く").part("first", file(png(64, 36), "a.png")))
+            .await;
+        rig.reaches(&id, "done").await;
+        rig.set("comfy_down", "");
+        assert_eq!(rig.relabel(&id, &zone).await.0, 200);
+        let record = rig.path(&format!("state/r18/jobs/{id}/job.json"));
+        let deadline = Instant::now() + Duration::from_secs(70);
+        while !std::fs::read_to_string(rig.path("server.log"))
+            .unwrap()
+            .contains("pictures stay in ComfyUI's input directory")
+        {
+            assert!(Instant::now() < deadline, "not tried");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let kept: Value = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+        assert_eq!(kept["leftovers"], true, "still owed: {kept}");
+
+        rig.stop_server();
+        rig.clear("comfy_down");
+        rig.start_server().await;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while rig.uploaded()[0].1 >= 100 {
+            assert!(Instant::now() < deadline, "the picture stays");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let kept: Value = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+            if kept.get("leftovers").is_none() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "still owed: {kept}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn the_records_of_an_earlier_version_are_read_and_left_as_they_are() {
+        let mut rig = Rig::new().await;
+        rig.stop_server();
+        // job.json as v0.1.17 wrote it: a job a stopped server failed, and others
+        let mut written = Vec::new();
+        for (n, (phase, failure)) in [
+            ("failed", json!({"at": "interrupted", "message": "the server stopped while this was under way"})),
+            ("failed", json!({"at": "llm", "message": "the LLM answered HTTP 500"})),
+            ("cancelled", Value::Null),
+            ("done", Value::Null),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = format!("20261125-10150{n}-1aaa");
+            let video = (phase == "done").then(|| format!("video/desk/{id}_00001_.mp4"));
+            if let Some(video) = &video {
+                let saved = rig.path(&format!("output/{video}"));
+                std::fs::create_dir_all(saved.parent().unwrap()).unwrap();
+                std::fs::copy(format!("{SUPPORT}/sample.mp4"), saved).unwrap();
+            }
+            let job = json!({
+                "id": id, "created_unix": 1_795_000_000_u64 + n as u64, "created_micros": 5,
+                "instruction": "猫が振り向く", "raw": false, "seconds": 5, "shape": "wide",
+                "seed": 7, "pictures": {"first": null, "last": null, "base": null, "refs": []},
+                "phase": phase, "phase_since_unix": 1_795_000_090_u64, "waiting_for": [],
+                "failure": failure, "prompt": "A cat turns around.", "wording": "written",
+                "gist": null, "video": video,
+                "took": {"writing": 9.5, "waiting": 1.0, "swapping": null, "generating": null},
+                "label": "default", "prompt_id": "5b0c1f0e-2f7c-4a43-9f0e-7d1a2b3c4d5e",
+                "place": n + 1, "pause": true,
+                "model": {"name": "unet", "unet": "unet.safetensors", "steps": 8,
+                          "sampler": "euler", "scheduler": "simple"},
+                "kind": "video", "image_model": null
+            });
+            let dir = rig.path(&format!("state/jobs/{id}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            let text = serde_json::to_string_pretty(&job).unwrap();
+            std::fs::write(dir.join("job.json"), &text).unwrap();
+            written.push((id, phase, dir.join("job.json"), text));
+        }
+        rig.start_server().await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        for (id, phase, file, text) in &written {
+            let job = rig.job(id).await;
+            assert_eq!(job["phase"], *phase, "{job}");
+            assert_eq!(
+                &std::fs::read_to_string(file).unwrap(),
+                text,
+                "a start does not rewrite the job"
+            );
+        }
+        assert_eq!(
+            rig.job(&written[0].0).await["failure"]["at"],
+            "interrupted",
+            "read as it was"
+        );
+        assert!(
+            rig.posts("comfyui", "/prompt").is_empty(),
+            "nothing is made again"
+        );
+        assert!(rig.calls("gpu-switch").is_empty(), "nor the GPU asked for");
+    }
+
+    #[tokio::test]
+    async fn three_kills_in_a_row_queue_the_job_once() {
+        let mut rig = Rig::new().await;
+        let id = ended_while_generating(&mut rig, KILL).await;
+        for times in 1..=3 {
+            rig.start_server().await;
+            goes_on(&rig, times).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            if times < 3 {
+                rig.kill_server(KILL);
+            }
+        }
+        rig.clear("hold");
+        rig.reaches(&id, "done").await;
+        assert_eq!(queued(&rig, &id), 1);
+    }
 }

@@ -9,14 +9,18 @@
 //! [`ZONE`], and the depot is told to make the label R18 before the file is sent. An export
 //! is broken off the moment its label or one of its videos is changed ([`Desk::stop_exports`]):
 //! what was joined may belong in a zone from then on.
-use super::{Desk, ZONE, now, stamp};
+//!
+//! What an export was begun with is kept beside the file it joins into, for as long as it is
+//! under way: a desk that stops in the middle begins it anew when it starts again, and sends
+//! the file under the same name, so the depot holds it once.
+use super::{Desk, ZONE, keep_file, now, stamp};
 use crate::{
     depot,
     job::Phase,
     join::{self, Clip, Facts, Plan},
 };
 use reqwest::header;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -30,7 +34,8 @@ use tokio::sync::Notify;
 use tracing::{info, warn};
 
 /// The directory, under the state directory and under [`ZONE`] in it, the joined files are
-/// made in. Nothing stays there: a file is removed when it was sent, or could not be.
+/// made in, beside what each export was begun with ([`Kept`]). Nothing stays there: the files
+/// of an export are removed when it was sent, or could not be.
 pub(super) const DIR: &str = "exports";
 /// How long `ffprobe` may take to look at one video.
 const PROBING: Duration = Duration::from_secs(30);
@@ -119,6 +124,22 @@ pub(super) struct Order {
     /// The videos that are joined, in order, as the jobs were when the export began.
     parts: Vec<Part>,
     depot: String,
+    /// The moment the file is named after: when the export began.
+    stamp: String,
+    started_unix: u64,
+}
+
+/// What an export was begun with, as it is kept while it is under way. An export of an R18
+/// label keeps it in the zone: it names the jobs.
+#[derive(Debug, Serialize, Deserialize)]
+struct Kept {
+    label: String,
+    name: String,
+    r18: bool,
+    stamp: String,
+    started_unix: u64,
+    /// The jobs whose videos are joined, in order, each with whether a pause follows it.
+    parts: Vec<(String, bool)>,
 }
 
 impl Order {
@@ -131,9 +152,11 @@ impl Order {
 /// An export under way.
 struct Run {
     order: Order,
-    /// The file the videos are joined into, and the list `ffmpeg` reads when it copies them.
+    /// The file the videos are joined into, the list `ffmpeg` reads when it copies them, and
+    /// what the export was begun with.
     video: PathBuf,
     list: PathBuf,
+    kept: PathBuf,
     /// Told when the label or one of the videos is changed: the export ends there.
     stop: Notify,
 }
@@ -159,10 +182,16 @@ pub(super) fn tools() -> bool {
     })
 }
 
-/// Removes what a stopped server left half-made.
+/// Removes what a stopped server left half-made. What its exports under way were begun with
+/// stays, for [`Desk::resume_exports`].
 pub(super) fn clear(state: &Path) {
     for dir in [state.join(DIR), state.join(ZONE).join(DIR)] {
-        let _ = std::fs::remove_dir_all(dir);
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.extension().is_none_or(|ext| ext != "json") {
+                let _ = std::fs::remove_file(path);
+            }
+        }
     }
 }
 
@@ -200,6 +229,25 @@ async fn probe(file: &Path) -> Result<Facts, String> {
     args.push(file.into());
     let told = run_tool("ffprobe", args, PROBING).await?;
     join::facts(&serde_json::from_slice(&told).map_err(|e| e.to_string())?)
+}
+
+/// Writes down what an export was begun with, beside the file it joins into.
+fn write_down(run: &Run) -> std::io::Result<()> {
+    let order = &run.order;
+    let kept = Kept {
+        label: order.label.clone(),
+        name: order.name.clone(),
+        r18: order.r18,
+        stamp: order.stamp.clone(),
+        started_unix: order.started_unix,
+        parts: (order.parts.iter())
+            .map(|part| (part.job.clone(), part.pause))
+            .collect(),
+    };
+    if let Some(home) = run.kept.parent() {
+        std::fs::create_dir_all(home)?;
+    }
+    keep_file(&run.kept, &serde_json::to_vec(&kept)?)
 }
 
 /// What the depot answered to a request it did not carry out.
@@ -251,7 +299,7 @@ impl Desk {
     pub(super) fn stop_exports(&self, touched: impl Fn(&Order) -> bool) {
         for run in self.exports().running.values() {
             if touched(&run.order) {
-                for file in [&run.video, &run.list] {
+                for file in [&run.video, &run.list, &run.kept] {
                     let _ = std::fs::remove_file(file);
                 }
                 run.stop.notify_one();
@@ -289,43 +337,115 @@ impl Desk {
         if parts.is_empty() {
             return Err(Unstarted::NoVideos);
         }
-        let home = if kept.r18 {
+        let order = Order {
+            label: kept.id.clone(),
+            name: kept.name.clone(),
+            r18: kept.r18,
+            parts,
+            depot,
+            stamp: stamp(),
+            started_unix: now(),
+        };
+        let export = self.begin(self.run_of(order), true);
+        drop(book);
+        export.ok_or(Unstarted::Running)
+    }
+
+    /// The export of `order`, with its files where its label has them.
+    fn run_of(&self, order: Order) -> Arc<Run> {
+        let home = if order.r18 {
             &self.zone_exports_dir
         } else {
             &self.exports_dir
         };
-        let run = Arc::new(Run {
+        let label = &order.label;
+        Arc::new(Run {
             video: home.join(format!("{label}.mp4")),
             list: home.join(format!("{label}.txt")),
+            kept: home.join(format!("{label}.json")),
             stop: Notify::new(),
-            order: Order {
-                label: kept.id.clone(),
-                name: kept.name.clone(),
-                r18: kept.r18,
-                parts,
-                depot,
-            },
-        });
+            order,
+        })
+    }
+
+    /// Notes an export as under way and sets it going; `keep`: writes down what it was begun
+    /// with first. `None` while the label is being written already.
+    fn begin(self: &Arc<Self>, run: Arc<Run>, keep: bool) -> Option<Export> {
+        let label = run.order.label.clone();
         let export = Export {
             phase: Step::Joining,
             videos: run.order.parts.len(),
-            started_unix: now(),
+            started_unix: run.order.started_unix,
             page: None,
             failure: None,
         };
         {
             let mut exports = self.exports();
-            if exports.running.contains_key(label) {
-                return Err(Unstarted::Running);
+            if exports.running.contains_key(&label) {
+                return None;
             }
-            exports.running.insert(label.to_owned(), run.clone());
-            exports.last.insert(label.to_owned(), export.clone());
+            if keep && let Err(e) = write_down(&run) {
+                warn!(%label, "the export is not kept across a restart: {e}");
+            }
+            exports.running.insert(label.clone(), run.clone());
+            exports.last.insert(label.clone(), export.clone());
         }
-        drop(book);
         info!(%label, videos = export.videos, "export started");
         let desk = self.clone();
         tokio::spawn(async move { desk.carry_out(&run).await });
-        Ok(export)
+        Some(export)
+    }
+
+    /// Begins anew the exports a stopped server left under way, as they were begun: the same
+    /// videos in the same order, with the same pauses, sent under the same name. One whose
+    /// label or videos are no longer what they were is given up.
+    pub(super) fn resume_exports(self: &Arc<Self>) {
+        for (home, zoned) in [(&self.exports_dir, false), (&self.zone_exports_dir, true)] {
+            for entry in std::fs::read_dir(home).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.extension().is_none_or(|ext| ext != "json") {
+                    continue;
+                }
+                let kept = std::fs::read(&path).ok();
+                let kept = kept.and_then(|kept| serde_json::from_slice::<Kept>(&kept).ok());
+                // in its own place: an export of an R18 label in the zone, and only that
+                let order = kept.filter(|kept| kept.r18 == zoned).and_then(|kept| {
+                    let book = self.lock();
+                    let parts = kept.parts.iter().map(|(job, pause)| {
+                        let job = book.jobs.iter().find(|known| known.id == *job)?;
+                        Some(Part {
+                            job: job.id.clone(),
+                            file: self.video_of(job)?,
+                            pause: *pause,
+                        })
+                    });
+                    Some(Order {
+                        parts: parts.collect::<Option<Vec<Part>>>()?,
+                        depot: self.config.depot.clone()?,
+                        label: kept.label,
+                        name: kept.name,
+                        r18: kept.r18,
+                        stamp: kept.stamp,
+                        started_unix: kept.started_unix,
+                    })
+                });
+                let order = order.filter(|order| {
+                    self.ffmpeg && !order.parts.is_empty() && self.unchanged(order)
+                });
+                let Some(order) = order else {
+                    warn!(file = %path.display(), "an export a stopped server left is given up");
+                    let _ = std::fs::remove_file(&path);
+                    continue;
+                };
+                let run = self.run_of(order);
+                if run.kept != path {
+                    let _ = std::fs::remove_file(&path);
+                    continue;
+                }
+                info!(label = %run.order.label, "an export a stopped server left begins anew");
+                self.begin(run, false);
+            }
+        }
     }
 
     /// Runs an export to its end, or to the moment it is broken off, and notes how it ended.
@@ -337,7 +457,7 @@ impl Desk {
             () = run.stop.notified() => Err(self.broken_off(order).await),
             outcome = self.write_out(run) => outcome,
         };
-        for file in [&run.video, &run.list] {
+        for file in [&run.video, &run.list, &run.kept] {
             let _ = tokio::fs::remove_file(file).await;
         }
         match &outcome {
@@ -513,7 +633,7 @@ impl Desk {
         label: &str,
         video: &Path,
     ) -> Result<Option<String>, String> {
-        let path = depot::item_path(&depot::file_name(&order.name, &stamp()), order.r18);
+        let path = depot::item_path(&depot::file_name(&order.name, &order.stamp), order.r18);
         let url = depot::upload_url(&order.depot, &path, label, order.r18)?;
         let file = tokio::fs::File::open(video)
             .await

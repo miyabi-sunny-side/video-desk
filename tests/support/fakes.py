@@ -22,6 +22,13 @@ that did not have it, and stops it when the GPU is given back.
   comfy_unheard the next POST /free is answered and not heard (the flag is removed): the
                 real one reads such a request once after each prompt and then sleeps until
                 it is woken. It is acted on after the next prompt was taken, or when asked again
+  comfy_restarted  ComfyUI was started anew: at the next request it has forgotten its queue,
+                its history and its models (the flag is removed). The output directory stays
+  prompt_hold   while present, POST /prompt queues the prompt and does not answer
+  comfy_stop_hold  while present, POST /queue (taking a prompt out of the queue) is not answered
+  A prompt is queued under the prompt_id the request names, which the real one takes when it is
+  a UUID written out in lowercase (another one is refused), and under p1, p2, ... otherwise. Like
+  the real one, it queues a prompt as often as it is sent, under the same id or not.
 gpu-switch (SWITCH_PORT)
   owner         the current owner (absent: nobody)
   gpu_busy      while present, POST /api/switch answers 409 with the tenant "render" busy
@@ -63,6 +70,7 @@ import threading
 import time
 import unicodedata
 import urllib.parse
+import uuid
 import zlib
 
 d, ports = sys.argv[1], [int(p) for p in sys.argv[2:6]]
@@ -70,6 +78,7 @@ SAMPLE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sample.mp4")
 lock = threading.Lock()
 prompts = {}  # id -> filename_prefix
 queued = [0]  # how many prompts were queued so far
+entries = []  # the ids of the prompts in the order they were queued, one for each time
 graphs = {}  # id -> the graph it was queued with
 stopped = {}  # id -> when the interrupted prompt leaves the queue and enters the history
 LEAVES_AFTER = 0.3
@@ -191,12 +200,34 @@ def empty():
         unheard[0] = False
 
 
+def restarted():
+    """Forgets the queue and the history when ComfyUI was started anew."""
+    if not flag("comfy_restarted"):
+        return
+    os.remove(path("comfy_restarted"))
+    empty()
+    with lock:
+        for kept in (prompts, graphs, stopped, unknown):
+            kept.clear()
+        stills.clear()
+        entries.clear()
+
+
+def canonical(pid):
+    """Whether the real one takes `pid` for a prompt's id."""
+    try:
+        return isinstance(pid, str) and str(uuid.UUID(pid)) == pid
+    except ValueError:
+        return False
+
+
 class Comfy(Base):
     service = "comfyui"
 
     def do_GET(self):
         if flag("comfy_down"):
             return self.answer({}, 503)
+        restarted()
         if self.path == "/system_stats":
             return self.answer(free_memory())
         if self.path.startswith("/history/"):
@@ -235,13 +266,14 @@ class Comfy(Base):
             return self.answer({pid: {"status": {"status_str": "success", "completed": True, "messages": []}, "outputs": outputs}})
         if self.path == "/queue":
             left = [pid for pid, at in stopped.items() if time.time() >= at]
-            running = [[n, pid, graphs.get(pid, {}), {}, []] for n, pid in enumerate(prompts) if pid not in left] if flag("hold") else []
+            running = [[n, pid, graphs.get(pid, {}), {}, []] for n, pid in enumerate(entries) if pid in prompts and pid not in left] if flag("hold") else []
             return self.answer({"queue_running": running, "queue_pending": []})
         self.answer({}, 404)
 
     def do_POST(self):
         if flag("comfy_down"):
             return self.answer({}, 503)
+        restarted()
         if self.path == "/upload/image":
             raw = self.body()
             name = re.search(rb'filename="([^"]+)"', raw).group(1).decode()
@@ -263,6 +295,10 @@ class Comfy(Base):
             note(self.service, "POST", self.path, {"filename": name, "bytes": len(raw)})
             return self.answer({"name": name, "subfolder": "", "type": "input"})
         data = self.json()
+        if self.path == "/queue":
+            while flag("comfy_stop_hold"):
+                time.sleep(0.05)
+            return self.answer({})
         if self.path == "/history":
             with lock:
                 for pid in data.get("delete", []):
@@ -304,10 +340,14 @@ class Comfy(Base):
                         return self.answer({"error": {"type": "prompt_outputs_failed_validation", "message": "Prompt outputs failed validation"},
                                             "node_errors": {number: {"class_type": node["class_type"], "errors": [
                                                 {"type": "value_not_in_list", "message": "Value not in list", "details": f"{name}: '{value}' not in []"}]}}}, 400)
+            pid = data.get("prompt_id")
+            if pid is not None and not canonical(pid):
+                return self.answer({"error": {"type": "invalid_prompt_id", "message": "prompt_id must be a valid UUID"}, "node_errors": {}}, 400)
             hold(one(data["prompt"], "unet_name", "UNETLoader"))
             with lock:
                 queued[0] += 1
-                pid = f"p{queued[0]}"
+                pid = pid or f"p{queued[0]}"
+                entries.append(pid)
                 prompts[pid] = one(data["prompt"], "filename_prefix")
                 graphs[pid] = data["prompt"]
                 if any(node["class_type"] == "SaveImage" for node in data["prompt"].values()):
@@ -320,6 +360,8 @@ class Comfy(Base):
                             unknown[pid] = (cls, name)
                         if cls in IMAGE_NAMES and name.startswith("images.") and name not in IMAGE_NAMES[cls]:
                             unknown[pid] = (cls, name)
+            while flag("prompt_hold"):
+                time.sleep(0.05)
             return self.answer({"prompt_id": pid})
         self.answer({})
 
@@ -529,6 +571,8 @@ class Depot(Base):
             with lock:
                 for label in labels:
                     depot_labels.setdefault(label, False)
+                # like the real one: a file sent under a name that is taken replaces it
+                depot_items[:] = [item for item in depot_items if (item["source"], item["path"]) != (source, rel)]
                 depot_items.append({"source": source, "path": rel, "labels": labels})
             host = self.headers.get("Host")
             named = urllib.parse.quote(f"{source}/{rel}")

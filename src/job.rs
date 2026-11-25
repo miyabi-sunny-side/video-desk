@@ -178,6 +178,18 @@ pub enum Wording {
     Given,
 }
 
+/// What the worker still owes a job, written down with it: a server that stops before it is
+/// done does it when it starts again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Owed {
+    /// To stop it: it was under way when that was asked, and ends as cancelled.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopping: bool,
+    /// To take back what it put into ComfyUI: it has ended under an R18 label.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub leftovers: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Job {
     pub id: String,
@@ -243,6 +255,13 @@ pub struct Job {
     /// The image model a still is made with, as the settings had it when it was ordered.
     #[serde(default)]
     pub image_model: Option<ImageChoice>,
+    /// How often its graph was queued in ComfyUI under `prompt_id`: once, and a second time
+    /// when ComfyUI lost it. 0 in the records from before this was counted.
+    #[serde(default)]
+    pub sends: u32,
+    /// What the worker still owes the job.
+    #[serde(flatten)]
+    pub owed: Owed,
     /// The job's files are in the R18 place. Not written down: it is where the job was found.
     #[serde(skip)]
     pub zoned: bool,
@@ -274,6 +293,9 @@ impl Job {
         self.phase = phase;
         self.phase_since_unix = now_unix;
         self.waiting_for.clear();
+        if phase.finished() {
+            self.owed.stopping = false;
+        }
     }
 
     pub fn fail(&mut self, at: Stage, message: impl Into<String>, now_unix: u64) {
@@ -290,6 +312,35 @@ const fn paused() -> bool {
     true
 }
 
+/// The id a job's graph is queued in ComfyUI under: a UUID, in the form ComfyUI takes from
+/// the one who queues (lowercase, with hyphens), made from the job's id and the moment.
+#[must_use]
+pub fn prompt_id(job: &str, nanos: u128) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write;
+    let digest = Sha256::new()
+        .chain_update(job.as_bytes())
+        .chain_update(nanos.to_be_bytes())
+        .finalize();
+    let mut bytes = [0_u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    // version 8, the one for UUIDs made in a way of one's own, and the variant of RFC 9562
+    bytes[6] = (bytes[6] & 0x0f) | 0x80;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex = bytes.iter().fold(String::new(), |mut hex, byte| {
+        let _ = write!(hex, "{byte:02x}");
+        hex
+    });
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    )
+}
+
 /// Whether `text` can be a job's id. Ids become directory and file names.
 #[must_use]
 pub fn is_id(text: &str) -> bool {
@@ -304,21 +355,15 @@ pub fn id(stamp: &str, noise: u32) -> String {
     format!("{stamp}-{:04x}", noise & 0xffff)
 }
 
-/// The job to work on next: the one that has waited longest. `jobs` is oldest first.
+/// The job to work on next: the one the server was making when it stopped, which goes on
+/// from where it was; else the one that has waited longest. `jobs` is oldest first.
 #[must_use]
 pub fn next(jobs: &[Job]) -> Option<&Job> {
-    jobs.iter().find(|job| job.phase == Phase::Queued)
-}
-
-/// What a job left unfinished by a stopped server becomes.
-pub fn interrupt(job: &mut Job, now_unix: u64) {
-    if !job.phase.finished() {
-        job.fail(
-            Stage::Interrupted,
-            "the server stopped while this was under way",
-            now_unix,
-        );
-    }
+    let under_way = |job: &&Job| !job.phase.finished() && job.phase != Phase::Queued;
+    let queued = |job: &&Job| job.phase == Phase::Queued;
+    jobs.iter()
+        .find(under_way)
+        .or_else(|| jobs.iter().find(queued))
 }
 
 /// Where ComfyUI saves what a job makes, without the counter and the extension. A still is
@@ -399,6 +444,8 @@ pub(crate) fn sample(id: &str, phase: Phase) -> Job {
         model: None,
         kind: Kind::Video,
         image_model: None,
+        sends: 0,
+        owed: Owed::default(),
         zoned: false,
     }
 }
@@ -505,20 +552,102 @@ mod tests {
     }
 
     #[test]
-    fn a_stopped_server_fails_what_was_under_way_and_leaves_the_rest() {
-        let mut generating = sample("a", Phase::Generating);
-        generating.waiting_for = vec!["render".into()];
-        interrupt(&mut generating, 200);
-        assert_eq!(generating.phase, Phase::Failed);
-        assert_eq!(generating.phase_since_unix, 200);
+    fn a_job_that_was_under_way_when_the_server_stopped_goes_on_before_the_queue() {
+        for phase in [Phase::Writing, Phase::Waiting, Phase::Generating] {
+            let jobs = [
+                sample("a", Phase::Failed),
+                sample("b", Phase::Queued),
+                sample("c", phase),
+                sample("d", Phase::Queued),
+            ];
+            assert_eq!(
+                next(&jobs).map(|job| job.id.as_str()),
+                Some("c"),
+                "{phase:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_job_that_ends_is_no_longer_being_stopped() {
+        let mut job = sample("a", Phase::Generating);
+        job.owed.stopping = true;
+        job.enter(Phase::Waiting, 200);
+        assert!(job.owed.stopping, "still to be stopped");
+        job.enter(Phase::Cancelled, 210);
+        assert!(!job.owed.stopping);
+        let mut job = sample("b", Phase::Generating);
+        job.owed.stopping = true;
+        job.fail(Stage::Comfyui, "failed", 220);
+        assert!(!job.owed.stopping, "it failed before it was stopped");
+    }
+
+    #[test]
+    fn a_job_that_failed_as_an_earlier_version_stopped_is_read_as_it_was() {
+        let old = serde_json::json!({
+            "id": "a", "created_unix": 1, "instruction": "x", "raw": false, "seconds": 5,
+            "shape": "wide", "seed": 3, "pictures": {"first": null, "last": null, "refs": []},
+            "phase": "failed", "phase_since_unix": 2, "prompt_id": "p1",
+            "failure": {"at": "interrupted", "message": "the server stopped while this was under way"}
+        });
+        let job: Job = serde_json::from_value(old).expect("readable");
         assert_eq!(
-            generating.failure.as_ref().map(|f| f.at),
+            job.failure.map(|failure| failure.at),
             Some(Stage::Interrupted)
         );
-        assert!(generating.waiting_for.is_empty(), "no longer waiting");
-        let mut done = sample("b", Phase::Done);
-        interrupt(&mut done, 200);
-        assert_eq!(done, sample("b", Phase::Done));
+        assert_eq!(job.prompt_id.as_deref(), Some("p1"));
+        assert_eq!(job.sends, 0, "not counted then");
+        assert_eq!(job.owed, Owed::default(), "nothing owed");
+    }
+
+    #[test]
+    fn what_is_owed_to_a_job_is_written_down_beside_its_other_fields_while_it_is_owed() {
+        let job = sample("a", Phase::Generating);
+        let kept = serde_json::to_value(&job).expect("a job is JSON");
+        for field in ["stopping", "leftovers", "owed"] {
+            assert!(kept.get(field).is_none(), "{field}: {kept}");
+        }
+        assert_eq!(kept["sends"], 0);
+        let job = Job {
+            sends: 2,
+            owed: Owed {
+                stopping: true,
+                leftovers: true,
+            },
+            ..job
+        };
+        let kept = serde_json::to_value(&job).expect("a job is JSON");
+        for field in ["stopping", "leftovers"] {
+            assert_eq!(kept[field], true, "{field}: {kept}");
+        }
+        assert_eq!(kept["sends"], 2);
+        let read: Job = serde_json::from_value(kept).expect("readable");
+        assert_eq!(read, job);
+    }
+
+    #[test]
+    fn a_prompt_id_is_a_uuid_as_comfyui_takes_one() {
+        let id = prompt_id("20261124-153012-2abc", 1_795_000_000_123_456_789);
+        assert_eq!(id.len(), 36, "{id}");
+        for (n, letter) in id.char_indices() {
+            if [8, 13, 18, 23].contains(&n) {
+                assert_eq!(letter, '-', "{id}");
+            } else {
+                assert!(matches!(letter, '0'..='9' | 'a'..='f'), "{id}");
+            }
+        }
+        assert_eq!(&id[14..15], "8", "a version 8 UUID: {id}");
+        assert!(matches!(&id[19..20], "8" | "9" | "a" | "b"), "{id}");
+        assert_ne!(
+            id,
+            prompt_id("20261124-153012-2abc", 1_795_000_000_123_456_790),
+            "another moment"
+        );
+        assert_ne!(
+            id,
+            prompt_id("20261124-153012-2abd", 1_795_000_000_123_456_789),
+            "another job"
+        );
     }
 
     #[test]

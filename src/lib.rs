@@ -6,6 +6,7 @@ pub mod config;
 pub mod depict;
 pub mod depot;
 pub mod desk;
+pub mod follow;
 pub mod gpu;
 pub mod http;
 pub mod job;

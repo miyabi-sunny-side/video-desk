@@ -74,9 +74,15 @@ impl Switch {
             .map_err(|e| format!("gpu-switch: {e}"))
     }
 
-    /// Whether the tenant already owns the GPU.
-    pub async fn ours(&self) -> Result<bool, String> {
-        Ok(self.status().await?["owner"] == self.gpu.tenant.as_str())
+    /// The tenant the GPU is with, `None` when it is with nobody.
+    pub async fn owner(&self) -> Result<Option<String>, String> {
+        Ok(self.status().await?["owner"].as_str().map(str::to_owned))
+    }
+
+    /// The tenant the desk asks for the GPU as.
+    #[must_use]
+    pub fn tenant(&self) -> &str {
+        &self.gpu.tenant
     }
 
     /// Asks for the GPU. Does not wait for others to finish: the caller shows who is busy and asks again.
