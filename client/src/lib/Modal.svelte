@@ -16,9 +16,18 @@
     children: Snippet;
   } = $props();
 
+  let layer = $state<HTMLElement | undefined>();
   let dialog = $state<HTMLElement | undefined>();
 
   $effect(() => {
+    // in the top layer, in front of everything on the page, wherever the window is opened
+    // from: a stacking context around it (a sticky form) cannot put the rest of the page
+    // over it. Shown before the focus goes in, which a hidden window would not take. Where
+    // there are no popovers (an older browser, jsdom), the window stays where it is.
+    if (layer && typeof layer.showPopover === "function") {
+      layer.popover = "manual";
+      layer.showPopover();
+    }
     const autofocus = dialog?.querySelector<HTMLElement>("[data-autofocus]");
     (autofocus ?? dialog)?.focus();
   });
@@ -62,32 +71,52 @@
 
 <svelte:window {onkeydown} />
 
-<button class="scrim" type="button" aria-label="閉じる" onclick={onclose}
-></button>
-<div
-  class="modal"
-  class:wide
-  role="dialog"
-  aria-modal="true"
-  aria-label={title}
-  tabindex="-1"
-  bind:this={dialog}
->
-  <div class="modal-head">
-    <h2>{title}</h2>
-    <button
-      class="icon-btn"
-      type="button"
-      aria-label="閉じる"
-      onclick={onclose}
-    >
-      <Icon name="x" />
-    </button>
+<div class="layer" bind:this={layer}>
+  <button class="scrim" type="button" aria-label="閉じる" onclick={onclose}
+  ></button>
+  <div
+    class="modal"
+    class:wide
+    role="dialog"
+    aria-modal="true"
+    aria-label={title}
+    tabindex="-1"
+    bind:this={dialog}
+  >
+    <div class="modal-head">
+      <h2>{title}</h2>
+      <button
+        class="icon-btn"
+        type="button"
+        aria-label="閉じる"
+        onclick={onclose}
+      >
+        <Icon name="x" />
+      </button>
+    </div>
+    {@render children()}
   </div>
-  {@render children()}
 </div>
 
 <style lang="sass">
+  // Holds the scrim and the window in the top layer, and shows nothing of its own: what the
+  // browser gives a popover (a frame, a background, its own colour of text) is taken off.
+  // Until it is in the top layer it makes no box, and the two lie where it is.
+  .layer
+    display: contents
+    inset: 0
+    width: auto
+    height: auto
+    margin: 0
+    padding: 0
+    overflow: visible
+    border: none
+    background: none
+    color: inherit
+
+    &:popover-open
+      display: block
+
   .scrim
     position: fixed
     inset: 0

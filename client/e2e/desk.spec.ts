@@ -8,7 +8,13 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 
-import { expect, test, type Page, type Route } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type Route,
+} from "@playwright/test";
 
 import { ROOT } from "../playwright.config";
 
@@ -1660,6 +1666,253 @@ test("the window over the prompt is gone when its form gives way to the other si
   );
   await expect(page.getByText("A dog runs")).toHaveCount(0);
   await expect(again(page)).toBeDisabled();
+});
+
+/**
+ * What the mouse would press at the middle of each field and button of `dialog`, where that
+ * is not the window: none, when the window is in front of everything on the page.
+ */
+async function under(dialog: Locator): Promise<string[]> {
+  const found: string[] = [];
+  const parts = dialog.locator("button, input, select, textarea");
+  for (const part of await parts.all()) {
+    if (!(await part.isVisible())) {
+      continue;
+    }
+    const box = (await part.boundingBox())!;
+    const hit = await dialog.evaluate(
+      (inside, [x, y]) => {
+        const hit = document.elementFromPoint(x, y);
+        return hit !== null && inside.contains(hit)
+          ? null
+          : (hit?.outerHTML.slice(0, 80) ?? "nothing");
+      },
+      [box.x + box.width / 2, box.y + box.height / 2],
+    );
+    if (hit !== null) {
+      const name = await part.evaluate(
+        (node) => node.getAttribute("aria-label") ?? node.textContent?.trim(),
+      );
+      found.push(`${name} is under ${hit}`);
+    }
+  }
+  return found;
+}
+
+/** The card (from 0) whose video lies behind the middle of `target`; -1 for none. */
+async function behind(page: Page, target: Locator): Promise<number> {
+  const box = (await target.boundingBox())!;
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  const videos = await cards(page).locator("video").all();
+  for (const [n, video] of videos.entries()) {
+    const at = (await video.boundingBox())!;
+    if (
+      x >= at.x &&
+      x <= at.x + at.width &&
+      y >= at.y &&
+      y <= at.y + at.height
+    ) {
+      return n;
+    }
+  }
+  return -1;
+}
+
+/** Scrolls the page with the wheel, beside the open window, until the video of card `n` lies behind `target`. */
+async function videoBehind(page: Page, n: number, target: Locator) {
+  const box = (await target.boundingBox())!;
+  const video = (await cards(page).nth(n).locator("video").boundingBox())!;
+  await page.mouse.move(4, page.viewportSize()!.height - 4);
+  await page.mouse.wheel(
+    0,
+    video.y + video.height / 2 - (box.y + box.height / 2),
+  );
+  await expect.poll(() => behind(page, target)).toBe(n);
+}
+
+/**
+ * Opens the window that translates `passage` anew with the video of card `n` behind it, and
+ * works it with the mouse and the keyboard: closed once, then the passage is replaced by the
+ * English of `said`. Returns what took the place of the passage. With `name`, the page is
+ * saved as a picture while the window is open.
+ */
+async function translateOver(
+  page: Page,
+  passage: string,
+  n: number,
+  said: string,
+  name?: string,
+): Promise<string> {
+  for (const end of ["閉じる", "置き換える"]) {
+    await select(page, passage);
+    await again(page).click();
+    await expect(japanese(page)).toHaveValue(`訳: ${passage}`);
+    await videoBehind(page, n, japanese(page));
+    expect(await under(retranslate(page))).toEqual([]);
+    expect(await overflow(page)).toBeLessThanOrEqual(0);
+    if (name && end === "閉じる") {
+      await shot(page, name, true);
+    }
+    await japanese(page).click();
+    await page.keyboard.press("Control+a");
+    await page.keyboard.type(said);
+    await expect(japanese(page)).toHaveValue(said);
+    await toEnglish(page).click();
+    await expect(retranslate(page).getByLabel("新しい英文")).toHaveText(
+      `EN: ${said}`,
+    );
+    await retranslate(page).getByRole("button", { name: end }).click();
+    await expect(retranslate(page)).toHaveCount(0);
+  }
+  const replaced = `EN: ${said}`;
+  const now = await prompt(page).inputValue();
+  expect(now).toContain(replaced);
+  expect(now).not.toContain(passage);
+  return replaced;
+}
+
+/** Orders three videos, and has the LLM write a prompt to be changed before the next one. */
+async function videosAndPrompt(page: Page) {
+  await order(page, "一本目の動画");
+  await order(page, "二本目の動画");
+  await order(page, "三本目の動画");
+  await words(page).fill("猫が振り向く");
+  await switchEditing(page);
+  await write(page).click();
+  await expect(prompt(page)).toHaveValue(/It begins\. Slowly\./);
+}
+
+test("the window that translates anew opens in front of the videos; what lies around it is not pressed", async ({
+  page,
+}) => {
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/");
+  await videosAndPrompt(page);
+
+  // one video behind it, then another one the list is scrolled to
+  const passage = await translateOver(
+    page,
+    "It begins. Slowly.",
+    0,
+    "猫がゆっくり振り向く。",
+    "retranslate-over-videos-dark-1280",
+  );
+  await page.emulateMedia({ colorScheme: "light" });
+  const after = await translateOver(
+    page,
+    passage,
+    1,
+    "猫が二度振り向く。",
+    "retranslate-over-videos-light-1280",
+  );
+
+  // around it the scrim takes the press: the header, the list and the form behind it do not move
+  const video = cards(page).nth(1).locator("video");
+  const around = [
+    page.getByRole("button", { name: "ラベルを足す" }),
+    video,
+    make(page),
+  ];
+  for (const target of around) {
+    await select(page, after);
+    await again(page).click();
+    await expect(japanese(page)).toHaveValue(`訳: ${after}`);
+    const box = (await target.boundingBox())!;
+    const frame = (await retranslate(page).boundingBox())!;
+    // the left end of the video, the middle of the rest: beside the window
+    const x = target === video ? box.x + 16 : box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    expect(x < frame.x || x > frame.x + frame.width).toBe(true);
+    expect(
+      await target.evaluate(
+        (node, [x, y]) => node.contains(document.elementFromPoint(x, y)),
+        [x, y],
+      ),
+    ).toBe(false);
+    await page.mouse.click(x, y);
+    await expect(retranslate(page)).toHaveCount(0);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  }
+  expect(await video.evaluate((video: HTMLVideoElement) => video.paused)).toBe(
+    true,
+  );
+  await expect(cards(page)).toHaveCount(3);
+  expect(made()).toHaveLength(3);
+});
+
+for (const width of [900, 800, 400, 320]) {
+  test(`the window that translates anew opens in front of the videos at ${width}px`, async ({
+    page,
+  }) => {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto("/");
+    await videosAndPrompt(page);
+    const passage = await translateOver(
+      page,
+      "It begins. Slowly.",
+      0,
+      "猫がゆっくり振り向く。",
+      `retranslate-over-videos-dark-${width}`,
+    );
+    await page.emulateMedia({ colorScheme: "light" });
+    await translateOver(
+      page,
+      passage,
+      1,
+      "猫が二度振り向く。",
+      `retranslate-over-videos-light-${width}`,
+    );
+  });
+}
+
+test("every other window opens in front of the videos, and closes on Escape", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/");
+  await addLabel(page, "解説");
+  await tab(page, "未分類").click();
+  await order(page, "一本目の動画");
+  await order(page, "二本目の動画");
+  await order(page, "三本目の動画");
+
+  const first = slot(page, "最初の絵").getByRole("button");
+  const add = page.getByRole("button", { name: "ラベルを足す" });
+  const move = cards(page).nth(1).getByRole("button", { name: "ラベルを移す" });
+  const remove = cards(page).nth(1).getByRole("button", { name: "消す" });
+  const menuButton = page.getByRole("button", { name: "メニュー" });
+  // `back` is where the focus goes when the window is closed, for the windows that give it back
+  const windows: { name: string; open: () => Promise<void>; back?: Locator }[] =
+    [
+      { name: "最初の絵を選ぶ", open: () => first.click() },
+      { name: "ラベルを足す", open: () => add.click(), back: add },
+      { name: "ラベルを移す", open: () => move.click(), back: move },
+      { name: "動画を消す", open: () => remove.click() },
+      {
+        name: "テーマ設定",
+        open: async () => {
+          await menuButton.click();
+          await page.getByRole("button", { name: "テーマ設定" }).click();
+        },
+        back: menuButton,
+      },
+    ];
+  for (const { name, open, back } of windows) {
+    await open();
+    const dialog = page.getByRole("dialog", { name });
+    await expect(dialog).toBeVisible();
+    await videoBehind(page, 1, dialog);
+    expect(await under(dialog), name).toEqual([]);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    if (back) {
+      await expect(back, name).toBeFocused();
+    }
+  }
+  await expect(cards(page)).toHaveCount(3);
 });
 
 test("a video is put under another label from its card", async ({ page }) => {
