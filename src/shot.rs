@@ -6,10 +6,17 @@ use serde_json::{Map, Value, json};
 pub const FPS: u32 = 24;
 
 /// The number of frames for `seconds`. H3 takes lengths of 17k + 5 frames; this is the shortest
-/// one that covers the time.
+/// one that covers the time. Where that would make the video more than half again as long as
+/// asked, it is the one below: one second is 22 frames (0.92 s), not 39 (1.6 s).
 #[must_use]
 pub fn frames(seconds: u32) -> u32 {
-    (seconds * FPS).saturating_sub(5).div_ceil(17) * 17 + 5
+    let asked = seconds * FPS;
+    let covering = asked.saturating_sub(5).div_ceil(17) * 17 + 5;
+    if covering * 2 > asked * 3 && covering > 22 {
+        covering - 17
+    } else {
+        covering
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -314,10 +321,28 @@ mod tests {
 
     #[test]
     fn the_length_is_the_shortest_17k_plus_5_that_covers_the_time() {
-        for (seconds, expected) in [(1, 39), (3, 73), (5, 124), (8, 192), (10, 243), (15, 362)] {
+        for (seconds, expected) in [(2, 56), (3, 73), (5, 124), (8, 192), (10, 243), (15, 362)] {
             assert_eq!(frames(seconds), expected, "{seconds} s");
+        }
+        for seconds in 2..=crate::config::MAX_SECONDS {
             assert_eq!((frames(seconds) - 5) % 17, 0, "{seconds} s is on the grid");
             assert!(frames(seconds) >= seconds * FPS, "{seconds} s is covered");
+            assert!(
+                frames(seconds) < seconds * FPS + 17,
+                "{seconds} s: the shortest"
+            );
+        }
+    }
+
+    #[test]
+    fn one_second_is_the_length_nearest_to_it() {
+        // covering it would take 39 frames, 1.6 seconds
+        assert_eq!(frames(1), 22);
+        for seconds in 1..=crate::config::MAX_SECONDS {
+            assert!(
+                frames(seconds) * 2 <= seconds * FPS * 3,
+                "{seconds} s is not made half again as long as asked"
+            );
         }
     }
 

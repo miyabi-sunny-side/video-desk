@@ -92,6 +92,9 @@ in sight; on a narrower one the form comes first and the videos follow below it.
   depot and press "N 枚を入れる", or choose or drop several files). They are numbered in the
   order they go in.
 - 長さ is the length in seconds, 向き the shape of the frame (横 16:9, 縦 9:16, 正方形 1:1).
+  1 秒 is for a pose that is held a moment longer, or for a short bridge between a first and a
+  last picture; it lasts a little less than a second
+  (["How long a video is"](#how-long-a-video-is)).
 - Each job shows its state and your steps said back in your language, then the video. 詳しく opens
   the written prompt and, for a failure, the reason.
   The icons order the same thing once more, put the job back into the form to change it, and delete it.
@@ -113,8 +116,9 @@ in sight; on a narrower one the form comes first and the videos follow below it.
 
 A job first shows "prompt を書いています" (the LLM writes, about ten seconds), then
 "生成中" with the time so far. With an 8-step H3 model on a 16 GB card, a 5-second video of
-864x480 took about three minutes. A job that fails says which step failed; 詳しく shows the
-message of the LLM, gpu-switch or ComfyUI.
+864x480 took about three minutes, and a 1-second one about 35 seconds with the model already
+loaded. A job that fails says which step failed; 詳しく shows the message of the LLM,
+gpu-switch or ComfyUI.
 
 ```text
 usage: video-desk <DESK.yaml> [--state DIR]
@@ -155,7 +159,7 @@ model:                               # file names as ComfyUI's loader nodes list
 
 video:                               # optional; these are the defaults
   megapixels: 0.4                    # the size of a frame; 0.4 is 864x480 in 16:9
-  seconds: [3, 5, 8]                 # the lengths the page offers (1 to 15)
+  seconds: [1, 3, 5, 8]              # the lengths the page offers (1 to 15)
   default_seconds: 5
   max_refs: 9                        # reference pictures per video (H3 takes up to 9)
 ```
@@ -191,13 +195,38 @@ Unknown keys are refused. The file is read once, at start.
    `MiniMaxH3ReferenceToVideo` takes the references and the two ends are pinned to frame 0 and
    frame -1 with `MiniMaxH3AddGuide`. The video is saved as `video/desk/<job>_00001_.mp4` in
    ComfyUI's output directory. Under an R18 label it is taken out of there as soon as it is
-   made ([below](#labels-and-the-r18-zone)).
+   made ([below](#labels-and-the-r18-zone)). The length goes to the model as a number of
+   frames (["How long a video is"](#how-long-a-video-is)).
 5. **Giving back.** Jobs run one at a time, oldest first. When the queue is empty, the GPU is
    given back — unless the tenant owned it before the first job asked, which means someone is
    using ComfyUI by hand.
 
 Stopping a job takes its prompt out of ComfyUI's queue and interrupts it when it is running.
 Deleting a job removes its pictures and its video.
+
+## How long a video is
+
+The videos have 24 frames a second, and H3 makes them in lengths of 17k + 5 frames (22, 39,
+56, 73, ...). A length in seconds becomes the shortest of these that covers it, so most
+videos last a little longer than the number on the button.
+
+| 長さ | Frames | Lasts |
+| --- | --- | --- |
+| 1 秒 | 22 | 0.92 s |
+| 3 秒 | 73 | 3.04 s |
+| 5 秒 | 124 | 5.17 s |
+| 8 秒 | 192 | 8.00 s |
+
+One second is the exception. Covering it would take 39 frames, 1.6 seconds, more than half
+again as long as asked; it is made of 22 frames instead and ends 0.08 seconds early. Every
+other length from 2 to 15 seconds is covered.
+
+Ask a video of 1 秒 for one small motion, or for none ("そのまま動かない"). With Gemma 4 as
+the LLM, an instruction of four to nine steps came back as a single line of the timeline,
+from 0s to 1s, that names them all. ["Limits"](#limits) says what was tried.
+
+A settings file that names its own `video.seconds` offers 1 秒 once `1` is added to that
+list and the server is started again.
 
 ## Labels and the R18 zone
 
@@ -567,6 +596,14 @@ marking the default label R18 or deleting it (`default_label`).
   into the form (この prompt を直して作る) and describe the music after `non_diegetic_music:`.
 - The check on left-out words sees which of your words the LLM copied to a step, not whether it
   translated them well: read the steps said back on the job to check that.
+- A video of 1 秒 lasts 0.92 seconds, and the next length that can be offered, 2 秒, lasts
+  2.33: nothing between the two can be ordered. H3 was trained on about 124 to 362 frames,
+  says its ComfyUI node; 22 lie far below that. Two such videos were checked frame by frame,
+  at 864x480 from simple drawings: one from a first picture, one between a first and a last
+  picture. Both kept the picture and moved as asked. Other subjects, sizes and shapes were
+  not tried.
+- The timeline counts in tenths of a second: more than ten steps in a video of 1 秒 leave
+  the last lines without a length.
 - Pictures given to jobs are kept until the job is deleted.
 - Reference pictures ride through every step of the sampling, so each one makes the video slower
   to make. They are handed over at the size of the video (`ref_image_size: match`); a larger

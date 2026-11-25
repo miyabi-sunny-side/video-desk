@@ -760,6 +760,28 @@ async fn words_become_a_video() {
 }
 
 #[tokio::test]
+async fn a_video_of_one_second_is_asked_of_comfyui_as_22_frames() {
+    let rig = Rig::new().await;
+    let id = rig
+        .ordered(words("猫が瞬きする").text("seconds", "1"))
+        .await;
+    let job = rig.reaches(&id, "done").await;
+    assert_eq!(job["seconds"], 1);
+
+    let asked = rig.posts("llm", "/v1/chat/completions");
+    assert_eq!(
+        asked[0]["texts"][0],
+        "Length of the video: 1 second. Frame: 16:9, landscape."
+    );
+    let prompt = job["prompt"].as_str().unwrap();
+    assert!(
+        prompt.contains("- [0s-0.4s] It begins. Slowly.\n- [0.4s-1s] It happens.\n"),
+        "the steps share the one second: {prompt}"
+    );
+    assert_eq!(rig.graph()["133"]["inputs"]["length"], 22);
+}
+
+#[tokio::test]
 async fn a_borrowed_gpu_is_given_back_when_the_queue_is_empty() {
     let rig = Rig::new().await;
     rig.set("hold", "");
@@ -1246,7 +1268,7 @@ async fn the_page_is_told_what_can_be_ordered() {
         .unwrap();
     assert_eq!(
         info,
-        json!({"seconds": [3, 5, 8], "default_seconds": 5, "max_refs": 9, "fps": 24, "depot": true, "ffmpeg": true, "pause_seconds": 1.0})
+        json!({"seconds": [1, 3, 5, 8], "default_seconds": 5, "max_refs": 9, "fps": 24, "depot": true, "ffmpeg": true, "pause_seconds": 1.0})
     );
 }
 

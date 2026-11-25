@@ -367,6 +367,35 @@ test("pictures are chosen from files and from the depot, and go with the order",
   ).toHaveCount(0);
 });
 
+test("a video of one second is chosen and ordered", async ({ page }) => {
+  await page.goto("/");
+  await words(page).fill("猫がゆっくり瞬きする");
+  const lengths = page.getByRole("group", { name: "長さ" }).getByRole("radio");
+  await expect(lengths).toHaveCount(4);
+  await page.getByText("1 秒", { exact: true }).click();
+  await expect(page.getByRole("radio", { name: "1 秒" })).toBeChecked();
+  await make(page).click();
+
+  const card = cards(page).last();
+  await expect(card.locator("video")).toBeVisible();
+  await expect(card).toContainText("・1 秒");
+  const asked = calls("llm", "/v1/chat/completions")[0].body as {
+    texts: string[];
+  };
+  expect(asked.texts[0]).toBe(
+    "Length of the video: 1 second. Frame: 16:9, landscape.",
+  );
+  const sent = calls("comfyui", "/prompt").at(-1)!.body as {
+    prompt: Record<string, { inputs: { length?: number } }>;
+  };
+  expect(sent.prompt["133"].inputs.length).toBe(22);
+
+  // put back into the form, the job brings its length along
+  await page.getByText("5 秒", { exact: true }).click();
+  await card.getByRole("button", { name: "直して作る", exact: true }).click();
+  await expect(page.getByRole("radio", { name: "1 秒" })).toBeChecked();
+});
+
 test("several reference pictures go in at once, from the depot and from files", async ({
   page,
 }) => {
@@ -1823,8 +1852,11 @@ for (const theme of ["dark", "light"] as const) {
       expect(await overflow(page)).toBeLessThanOrEqual(0);
       await shot(page, `picker-many-${theme}-${width}`);
       await refs.getByRole("button", { name: "2 枚を入れる" }).click();
+      // the shortest length, so that its card is among those measured
+      await page.getByText("1 秒", { exact: true }).click();
       await make(page).click();
       await expect(cards(page).last().locator("video")).toBeVisible();
+      await expect(cards(page).last()).toContainText("・1 秒");
       // two columns on a wide window, the videos on the left; one column on a narrow one
       const form = (await page.locator("form").boundingBox())!;
       const list = (await page

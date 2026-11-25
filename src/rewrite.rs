@@ -77,8 +77,9 @@ pub fn body(model: Option<&str>, ask: &Ask) -> Value {
     let mut content = vec![json!({
         "type": "text",
         "text": format!(
-            "Length of the video: {} seconds. Frame: {}.",
+            "Length of the video: {} {}. Frame: {}.",
             ask.seconds,
+            if ask.seconds == 1 { "second" } else { "seconds" },
             ask.shape.words()
         ),
     })];
@@ -921,6 +922,49 @@ mod tests {
              \n\
              non_diegetic_music: N/A",
             "every step in its own line, in the user's order, in the LLM's words"
+        );
+    }
+
+    #[test]
+    fn a_video_of_one_second_is_announced_as_one_second() {
+        let short = Ask {
+            seconds: 1,
+            ..ask(&[])
+        };
+        assert_eq!(
+            body(None, &short)["messages"][1]["content"][0]["text"],
+            "Length of the video: 1 second. Frame: 16:9, landscape."
+        );
+    }
+
+    #[test]
+    fn the_steps_of_one_second_each_keep_a_line_with_a_length() {
+        assert_eq!(spans(&[1.0], 1), [(0, 10)]);
+        assert_eq!(
+            spans(&[0.5, 0.5, 0.5, 0.5], 1),
+            [(0, 3), (3, 5), (5, 8), (8, 10)],
+            "squeezed"
+        );
+        let many = spans(&[3.0, 0.0, 1.0, 1.0, 0.5, 2.0, 0.5, 0.5, 1.0, 1.0], 1);
+        assert_eq!(many.len(), 10);
+        assert!(
+            many.iter().all(|(start, end)| end - start == 1),
+            "ten steps: a tenth of a second each: {many:?}"
+        );
+        assert_eq!(
+            written(vec![
+                step("It blinks.", "", 0.4),
+                step("It looks up.", "", 0.6)
+            ])
+            .prompt(1),
+            "Timeline:\n\
+             - [0s-0.5s] It blinks.\n\
+             - [0.5s-1s] It looks up.\n\
+             \n\
+             Style & Constraints:\n\
+             - Camera: One continuous shot with a static camera.\n\
+             \n\
+             non_diegetic_music: N/A"
         );
     }
 

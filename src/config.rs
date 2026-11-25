@@ -68,7 +68,7 @@ impl Default for Video {
     fn default() -> Self {
         Self {
             megapixels: 0.4,
-            seconds: vec![3, 5, 8],
+            seconds: vec![1, 3, 5, 8],
             default_seconds: 5,
             max_refs: MAX_REFS,
         }
@@ -255,6 +255,7 @@ mod tests {
         let with = |video: &str| format!("{SAMPLE}video:\n{video}");
         refused(&with("  seconds: []\n"), Some("/h"), "seconds is empty");
         refused(&with("  seconds: [5, 16]\n"), Some("/h"), "16 is outside");
+        refused(&with("  seconds: [0, 5]\n"), Some("/h"), "0 is outside");
         refused(&with("  seconds: [3, 8]\n"), Some("/h"), "default_seconds");
         refused(&with("  megapixels: 4\n"), Some("/h"), "megapixels");
         refused(&with("  max_refs: 10\n"), Some("/h"), "max_refs");
@@ -265,5 +266,11 @@ mod tests {
         .expect("valid lengths");
         assert_eq!(config.video.seconds, vec![4, 10]);
         assert_eq!(config.video.max_refs, 2);
+        let short = parse(
+            &with("  seconds: [1, 15]\n  default_seconds: 1\n"),
+            Some("/h"),
+        )
+        .expect("one second is a length");
+        assert_eq!(short.video.default_seconds, 1);
     }
 }
