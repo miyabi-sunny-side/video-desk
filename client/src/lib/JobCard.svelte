@@ -4,7 +4,7 @@
 
   import type { Job, Kind } from "./api";
   import Icon from "./Icon.svelte";
-  import { gripName, pauseHint, pauseName } from "./order";
+  import { gripName } from "./order";
   import {
     destinations,
     frameAt,
@@ -30,11 +30,9 @@
     fixed = false,
     held = false,
     small = false,
-    pauseSeconds,
     playing = false,
     ordering,
     onfrom,
-    onpause,
     onframe,
     onuse,
     onagain,
@@ -60,14 +58,10 @@
     held?: boolean;
     /** A row is being dragged: every job is folded into its row, so that the places are near each other. */
     small?: boolean;
-    /** How long the joined video pauses after a video that asks for it, in seconds. */
-    pauseSeconds: number;
     /** This video is the one on the stage where the videos are played one after the other. */
     playing?: boolean;
     /** Play the videos one after the other from this one on. Given while they are being played. */
     onfrom?: () => void;
-    /** The joined video is to pause after this video, or not to. */
-    onpause: (pause: boolean) => void;
     /** What the form orders: a picture of the job can be sent to its places. */
     ordering: Kind;
     /** The frame the video shows was cut out, to be a picture of the next order. */
@@ -248,18 +242,6 @@
     {/if}
   </div>
   <div class="marks">
-    {#if number !== null}
-      <button
-        class="sign pause"
-        type="button"
-        aria-pressed={job.pause}
-        aria-label={pauseName(pauseSeconds)}
-        title={pauseHint(job.pause, pauseSeconds)}
-        onclick={() => onpause(!job.pause)}
-      >
-        <Icon name={job.pause ? "pause" : "chevrons-down"} />
-      </button>
-    {/if}
     {#if onfrom && number !== null}
       <button
         class="sign from"
@@ -628,14 +610,6 @@
 
   .chevron
     color: var(--c-muted)
-
-  // Where the video ends: whether the joined video pauses there, or goes straight on. Told
-  // by the icon; the one that goes on is fainter as well.
-  .pause
-    color: var(--c-on-surface)
-
-    &[aria-pressed="false"]
-      color: var(--c-muted)
 
   // Plays the videos one after the other from this one on. The one that is on the stage is
   // told by the filled icon; it has the accent as well.

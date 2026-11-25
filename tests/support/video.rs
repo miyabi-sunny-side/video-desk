@@ -1,11 +1,9 @@
 //! What the tests see in a video: its pictures, one by one. Needs `ffmpeg` on `PATH`.
 use std::{path::Path, process::Command};
 
-/// A picture that stands still is the same picture, but for what the encoder does to it:
-/// such pictures were 0.09 apart at most when this was written.
-pub const STILL: f64 = 0.3;
 /// Pictures of a video that moves, a quarter of a second from each other, are further apart
-/// than this (2.8 and more), and so are the pictures of two videos (10 and more).
+/// than this (2.8 and more), and so are the pictures of two videos (10 and more). The same
+/// picture, encoded anew, is less far from itself (0.09 at most when this was written).
 pub const MOVED: f64 = 1.0;
 /// A quarter of a second of the test videos, in pictures.
 pub const QUARTER: usize = 6;

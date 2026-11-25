@@ -5,32 +5,24 @@
   import {
     finished,
     fitted,
-    lastPicture,
     neighbour,
     spotAt,
     spotText,
     timeOf,
     timeline,
-    type Clip,
     type Timeline,
   } from "./preview";
   import { clock } from "./view";
 
   let {
-    clips,
-    pauseSeconds,
-    fps,
+    videos,
     blocked,
     current = $bindable(null),
     onexport,
     onclose,
   }: {
-    /** The videos that play, in the order an export joins them, each with its pause. */
-    clips: Clip[];
-    /** How long a pause lasts, in seconds. */
-    pauseSeconds: number;
-    /** Frames per second of the videos. */
-    fps: number;
+    /** The ids of the videos that play, in the order an export joins them. */
+    videos: string[];
     /** Why the videos cannot be written to the depot now; `null` when they can. */
     blocked: string | null;
     /** The id of the video on the stage; `null` until one is there. */
@@ -41,8 +33,6 @@
 
   /** How far one press of an arrow key moves the whole, in seconds. */
   const STEP = 1;
-  /** The most a frame of the page counts as, in seconds: a page that was out of sight does not skip a pause when it comes back. */
-  const LONGEST_FRAME = 0.1;
 
   /** What the header of a video tells: how long it is, and the size of its pictures. */
   interface Facts {
@@ -62,8 +52,8 @@
    * held up for it.
    */
   const line = $derived.by(() => {
-    const read = clips.filter((clip) => clip.id in facts);
-    if (!begun && read.length < clips.length) {
+    const read = videos.filter((id) => id in facts);
+    if (!begun && read.length < videos.length) {
       return null;
     }
     return timeline(
@@ -71,13 +61,10 @@
       Object.fromEntries(
         Object.entries(facts).map(([id, fact]) => [id, fact.seconds]),
       ),
-      pauseSeconds,
     );
   });
   /** The frame every video is shown in: the first video's, as in the joined video. */
-  const frame = $derived(
-    clips.length > 0 ? (facts[clips[0].id] ?? null) : null,
-  );
+  const frame = $derived(videos.length > 0 ? (facts[videos[0]] ?? null) : null);
 
   // The stage is a canvas: the picture of the video that plays is drawn on it every frame
   // of the page, in the frame of the joined video. The videos themselves are two screens
@@ -96,10 +83,6 @@
   const held: (string | null)[] = [null, null];
   /** Which of the videos is on the stage. */
   let index = $state(0);
-  /** The stage stands on the last picture of that video: its pause. */
-  let still = $state(false);
-  /** How long it has stood there, in seconds. */
-  let stood = 0;
   /** Where the whole stands, in seconds. */
   let time = $state(0);
   /** The whole is to play: what the user asked for, whatever the stage is doing. */
@@ -162,11 +145,11 @@
     probing = true;
     try {
       for (;;) {
-        const next = clips.find((clip) => !(clip.id in facts));
+        const next = videos.find((id) => !(id in facts));
         if (!next || closed) {
           return;
         }
-        facts[next.id] = await probe(next.id);
+        facts[next] = await probe(next);
       }
     } catch {
       broken = true;
@@ -176,7 +159,7 @@
   }
 
   $effect(() => {
-    void clips;
+    void videos;
     untrack(() => void learn());
   });
 
@@ -273,9 +256,7 @@
       if (mine !== ticket) {
         return;
       }
-      screen.currentTime = spot.still
-        ? lastPicture(part.seconds, fps)
-        : spot.at;
+      screen.currentTime = spot.at;
       await settled(screen, 2);
     } catch {
       if (mine === ticket) {
@@ -290,18 +271,16 @@
     }
     front = target;
     index = spot.index;
-    still = spot.still;
-    stood = spot.still ? time - part.start - part.seconds : 0;
     waiting = false;
     ahead();
     // a video that stands at its very end is not started: that would play it anew. The
     // next frame of the page finds it over, and goes on from there
-    if (playing && !still && !screen.ended) {
+    if (playing && !screen.ended) {
       void start(screen);
     }
   }
 
-  /** The video on the stage is over, and its pause too: the next one plays, or the whole is at its end. */
+  /** The video on the stage is over: the next one plays at once, or the whole is at its end. */
   function next() {
     if (!line) {
       return;
@@ -330,8 +309,6 @@
     const old = screens[front];
     front = back;
     index += 1;
-    still = false;
-    stood = 0;
     time = part.start;
     void start(screen);
     old?.pause();
@@ -357,40 +334,22 @@
   }
 
   /** Every frame of the page: where the whole stands is read off the stage, and what is over gives way to what follows. */
-  function follow(seconds: number) {
+  function follow() {
     const part = line?.parts[index];
     const screen = screens[front];
-    if (!part || !screen || waiting) {
+    if (!part || !screen || waiting || held[front] !== part.id) {
       return;
     }
-    if (still) {
-      if (playing) {
-        stood += seconds;
-        if (stood >= part.still) {
-          next();
-          return;
-        }
-      }
-      time = part.start + part.seconds + Math.min(stood, part.still);
-    } else if (held[front] === part.id) {
-      time = part.start + Math.min(screen.currentTime, part.seconds);
-      if (playing && screen.ended) {
-        if (part.still > 0) {
-          still = true;
-          stood = 0;
-        } else {
-          next();
-        }
-      }
+    time = part.start + Math.min(screen.currentTime, part.seconds);
+    if (playing && screen.ended) {
+      next();
     }
   }
 
   $effect(() => {
-    let last = performance.now();
-    let handle = requestAnimationFrame(function step(now) {
-      follow(Math.min((now - last) / 1000, LONGEST_FRAME));
+    let handle = requestAnimationFrame(function step() {
+      follow();
       paint();
-      last = now;
       handle = requestAnimationFrame(step);
     });
     const both = [...screens];
@@ -407,7 +366,7 @@
     };
   });
 
-  /** The videos, their order or their pauses are others than the stage was set up for. */
+  /** The videos, their order or their lengths are others than the stage was set up for. */
   function adapt(now: Timeline) {
     const parts = JSON.stringify(now.parts);
     if (parts === known) {
@@ -434,9 +393,8 @@
       return;
     }
     index = at;
-    stood = Math.min(stood, now.parts[at].still);
     // at its end only if nothing was added behind where the stage stands
-    ended = finished(now, at, screens[front]?.ended ?? false, still, stood);
+    ended = finished(now, at, screens[front]?.ended ?? false);
     ahead();
   }
 
@@ -470,7 +428,7 @@
       return;
     }
     const screen = screens[front];
-    if (screen && !still && !waiting && !screen.ended) {
+    if (screen && !waiting && !screen.ended) {
       void start(screen);
     }
   }
@@ -549,7 +507,6 @@
       : playing
         ? "playing"
         : "paused"}
-  data-still={still}
   {onkeydown}
 >
   <div class="head">
@@ -624,9 +581,6 @@
       <div class="parts" aria-hidden="true">
         {#each line?.parts ?? [] as part (part.id)}
           <span class="clip" style:flex-grow={part.seconds}></span>
-          {#if part.still > 0}
-            <span class="still" style:flex-grow={part.still}></span>
-          {/if}
         {/each}
       </div>
       <input
@@ -745,8 +699,8 @@
     gap: var(--sp-2)
     padding: var(--sp-1) var(--sp-3) 0 var(--sp-1)
 
-  // The whole as a line: a block for each video, as long as the video, and a thin stretch
-  // where it stands still. The slider lies over it; its thumb is where the whole stands.
+  // The whole as a line: a block for each video, as long as the video, one right after the
+  // other. The slider lies over it; its thumb is where the whole stands.
   .bar
     position: relative
     flex: 1 1 0
@@ -767,11 +721,8 @@
     .clip
       height: 6px
       border-radius: 2px
-      // a notch where a video ends, also where the next one follows at once
+      // a notch where a video ends and the next one follows
       box-shadow: inset -1px 0 0 var(--c-surface-raised)
-
-    .still
-      height: 2px
 
   input
     position: absolute

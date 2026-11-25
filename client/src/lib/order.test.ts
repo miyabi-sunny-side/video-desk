@@ -7,8 +7,6 @@ import {
   landing,
   moved,
   movedText,
-  pauseHint,
-  pauseName,
   rowShift,
   stepped,
 } from "./order";
@@ -150,21 +148,5 @@ describe("what the grip and a move say", () => {
   it("says where a row went", () => {
     expect(movedText(0, 5)).toBe("1 番目へ移しました（全 5 件）");
     expect(movedText(4, 5)).toBe("5 番目へ移しました（全 5 件）");
-  });
-});
-
-describe("the mark of a pause", () => {
-  it("is named by what it switches, with the length of the pause", () => {
-    expect(pauseName(1)).toBe("この動画の後で 1 秒止める");
-    expect(pauseName(1.5)).toBe("この動画の後で 1.5 秒止める");
-  });
-
-  it("says what the joined video does as the mark stands", () => {
-    expect(pauseHint(true, 1)).toBe(
-      "つないだ動画は、この動画の後で 1 秒止まります",
-    );
-    expect(pauseHint(false, 1)).toBe(
-      "つないだ動画は、この動画の後で止まりません",
-    );
   });
 });

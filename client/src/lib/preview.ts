@@ -1,22 +1,14 @@
 // Playing the videos of a label one after the other, as an export would join them: which
-// video shows at which moment of the whole, and where the whole stands still. Nothing here
-// touches the page or a video.
+// video shows at which moment of the whole. Nothing here touches the page or a video.
 import type { Job, Label } from "./api";
 import { NO_VIDEOS } from "./export";
 import { clock } from "./view";
 
-/** One of the videos that are played: a finished job, and whether the joined video pauses after it. */
-export interface Clip {
-  id: string;
-  pause: boolean;
-}
-
-/** A video's part of the whole: it plays from `start` for `seconds`, then its last picture stands for `still` seconds (0 without a pause). */
+/** A video's part of the whole: it plays from `start` for `seconds`, and the next one follows at once. */
 export interface Part {
   id: string;
   start: number;
   seconds: number;
-  still: number;
 }
 
 /** The whole: every video's part in the order they play, and how long all of it lasts. */
@@ -25,48 +17,43 @@ export interface Timeline {
   total: number;
 }
 
-/** A moment of the whole: `at` seconds into the video at `index`, or on its last picture while its pause lasts (`still`). */
+/** A moment of the whole: `at` seconds into the video at `index`. */
 export interface Spot {
   index: number;
   at: number;
-  still: boolean;
 }
 
 /**
- * The videos an export joins, in the order it joins them, with their pauses as the page
- * shows them. `videos` is that order as the server tells it; `jobs` the jobs of the label.
+ * The ids of the videos an export joins, in the order it joins them, as far as the page
+ * holds their jobs. `videos` is that order as the server tells it; `jobs` the jobs of the
+ * label.
  */
 export function sequence(
   jobs: readonly Job[],
   videos: readonly string[],
-): Clip[] {
-  const known = new Map(jobs.map((job) => [job.id, job]));
-  return videos.flatMap((id) => {
-    const job = known.get(id);
-    return job ? [{ id, pause: job.pause }] : [];
-  });
+): string[] {
+  const known = new Set(jobs.map((job) => job.id));
+  return videos.filter((id) => known.has(id));
 }
 
 /**
- * Where each video lies in the whole. `lengths` is how long each video is, in seconds, by
- * its id, and `pause` how long a pause lasts. `null` until every length is known, and
+ * Where each video lies in the whole: each one right after the one before it. `lengths` is
+ * how long each video is, in seconds, by its id. `null` until every length is known, and
  * without a video.
  */
 export function timeline(
-  clips: readonly Clip[],
+  videos: readonly string[],
   lengths: Readonly<Record<string, number>>,
-  pause: number,
 ): Timeline | null {
   const parts: Part[] = [];
   let start = 0;
-  for (const clip of clips) {
-    const seconds = lengths[clip.id];
+  for (const id of videos) {
+    const seconds = lengths[id];
     if (seconds === undefined) {
       return null;
     }
-    const still = clip.pause ? pause : 0;
-    parts.push({ id: clip.id, start, seconds, still });
-    start += seconds + still;
+    parts.push({ id, start, seconds });
+    start += seconds;
   }
   return parts.length > 0 ? { parts, total: start } : null;
 }
@@ -79,41 +66,30 @@ export function timeline(
 export function spotAt(line: Timeline, time: number): Spot {
   const last = line.parts.length - 1;
   if (time >= line.total) {
-    const part = line.parts[last];
-    return { index: last, at: part.seconds, still: part.still > 0 };
+    return { index: last, at: line.parts[last].seconds };
   }
   const after = line.parts.findIndex((part) => part.start > time);
   const index = after < 0 ? last : Math.max(after - 1, 0);
   const part = line.parts[index];
-  const into = Math.max(0, time - part.start);
-  return into < part.seconds
-    ? { index, at: into, still: false }
-    : { index, at: part.seconds, still: part.still > 0 };
+  return {
+    index,
+    at: Math.min(Math.max(0, time - part.start), part.seconds),
+  };
 }
 
-/**
- * Whether nothing of the whole is left to play: the stage shows the last video, played to
- * its end (`over`), and the pause after it is over too. `still`: the stage stands on the
- * last picture for a pause, and has for `stood` seconds.
- */
+/** Whether nothing of the whole is left to play: the stage shows the last video, played to its end (`over`). */
 export function finished(
   line: Timeline,
   index: number,
   over: boolean,
-  still: boolean,
-  stood: number,
 ): boolean {
-  const part = line.parts[index];
-  if (index < line.parts.length - 1) {
-    return false;
-  }
-  return still ? stood >= part.still : over && part.still === 0;
+  return over && index >= line.parts.length - 1;
 }
 
-/** The moment of the whole that lies `into` seconds into the part of the video at `index`, its pause counted on. */
+/** The moment of the whole that lies `into` seconds into the video at `index`. */
 export function timeOf(line: Timeline, index: number, into: number): number {
   const part = line.parts[index];
-  return part.start + Math.min(Math.max(into, 0), part.seconds + part.still);
+  return part.start + Math.min(Math.max(into, 0), part.seconds);
 }
 
 /** Where the video after the one at `index` begins (`by` 1), or the one before it (-1): the ends of the whole beyond the last and the first. */
@@ -123,11 +99,6 @@ export function neighbour(line: Timeline, index: number, by: -1 | 1): number {
     return line.total;
   }
   return line.parts[Math.max(to, 0)].start;
-}
-
-/** A moment inside the last picture of a video of `seconds` at `fps` pictures a second: a video that is brought there shows that picture. */
-export function lastPicture(seconds: number, fps: number): number {
-  return Math.max(0, seconds - 1 / (2 * fps));
 }
 
 /** The size of a frame, or of a picture, in pixels. */
@@ -175,8 +146,7 @@ export function taken(
 /** Where the whole stands at `time`, in words: the time, the length, and the video that shows. */
 export function spotText(line: Timeline, time: number): string {
   const spot = spotAt(line, time);
-  const standing = spot.still ? "の後で静止" : "";
-  return `${clock(time)} / ${clock(line.total)}、${spot.index + 1} 本目${standing}`;
+  return `${clock(time)} / ${clock(line.total)}、${spot.index + 1} 本目`;
 }
 
 /** Why the videos of a label cannot be played one after the other; `null` when they can. */

@@ -259,24 +259,20 @@ impl From<label::Refusal> for Unchanged {
     }
 }
 
-/// The order of a label: the ids of the jobs under it, first to last, of those among them
-/// whose videos an export joins, in the order it joins them, and of those among the videos
-/// the joined video pauses after.
+/// The order of a label: the ids of the jobs under it, first to last, and of those among
+/// them whose videos an export joins, in the order it joins them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Arrangement {
     pub jobs: Vec<String>,
     pub videos: Vec<String>,
-    pub pauses: Vec<String>,
 }
 
 /// The order `label` has among `jobs`.
 fn arrangement(jobs: &[Job], label: &str) -> Arrangement {
     let ids = |jobs: Vec<&Job>| jobs.into_iter().map(|job| job.id.clone()).collect();
-    let videos = join::sequence(jobs, label);
     Arrangement {
         jobs: ids(order::arranged(jobs, label)),
-        pauses: ids(videos.iter().copied().filter(|job| job.pause).collect()),
-        videos: ids(videos),
+        videos: ids(join::sequence(jobs, label)),
     }
 }
 
@@ -805,24 +801,6 @@ impl Desk {
         Ok(job.clone())
     }
 
-    /// Has the video joined from a job's label pause after the job's video, or not. The
-    /// pause is written into the job's own record, like its place: it goes with the job
-    /// under another label, and that of an R18 label stays in the zone. An export under way
-    /// keeps the pauses it began with.
-    pub fn pause(&self, id: &str, pause: bool) -> Result<Job, Unchanged> {
-        let mut book = self.lock();
-        let job = book.jobs.iter_mut().find(|job| job.id == id);
-        let job = job.ok_or(Unchanged::NoSuchJob)?;
-        if job.pause != pause {
-            job.pause = pause;
-            if let Err(e) = self.record(job) {
-                job.pause = !pause;
-                return Err(Unchanged::Storage(e.to_string()));
-            }
-        }
-        Ok(job.clone())
-    }
-
     /// Where a job's files are.
     fn dir(&self, job: &Job) -> PathBuf {
         let home = if job.zoned {
@@ -1313,7 +1291,6 @@ impl Desk {
             label,
             prompt_id: None,
             place: 0,
-            pause: true,
             model,
             kind: order.kind,
             image_model,

@@ -30,7 +30,6 @@
     "tag",
     "grip-vertical",
     "pause",
-    "chevrons-down",
     "play",
     "play-filled",
     "download",
@@ -161,9 +160,6 @@
   {:else if name === "pause"}
     <rect x="14" y="4" width="4" height="16" rx="1" />
     <rect x="6" y="4" width="4" height="16" rx="1" />
-  {:else if name === "chevrons-down"}
-    <path d="m7 6 5 5 5-5" />
-    <path d="m7 13 5 5 5-5" />
   {:else if name === "play" || name === "play-filled"}
     <polygon
       points="6 3 20 12 6 21 6 3"

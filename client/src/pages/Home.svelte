@@ -10,7 +10,6 @@
     fetchJobs,
     forgetExport,
     moveJob,
-    pauseJob,
     postOrder,
     putOrder,
     startExport,
@@ -80,8 +79,8 @@
   /** The ids of the jobs an export of the open tab's label joins, in the order it joins them. */
   let videos = $state<string[]>([]);
   let list = $state<JobList | undefined>();
-  /** The videos an export of the open tab's label joins, as they are played one after the other. */
-  const clips = $derived(sequence(jobs ?? [], videos));
+  /** The ids of the videos an export of the open tab's label joins, as they are played one after the other. */
+  const played = $derived(sequence(jobs ?? [], videos));
   /** The videos of the open tab are being played one after the other: the stage is where the form was. */
   const previewing = $derived(shelf.preview === shelf.current && jobs !== null);
   let player = $state<Preview | undefined>();
@@ -96,12 +95,12 @@
   /** Why the videos on the stage cannot be written to the depot now. */
   const exportBlocked = $derived.by(() => {
     const label = shelf.labels?.find((label) => label.id === shelf.current);
-    return label ? exportBlock(info, { ...label, videos: clips.length }) : null;
+    return label
+      ? exportBlock(info, { ...label, videos: played.length })
+      : null;
   });
   /** The new order of the list was not kept. */
   let orderProblem = $state<string | null>(null);
-  /** A pause was not kept. */
-  let pauseProblem = $state<string | null>(null);
   let failed = $state(false);
   /** The last export of the open tab's label: its videos, joined and written to the depot. */
   let exported = $state<Export | null>(null);
@@ -181,11 +180,7 @@
         orders.waiting(label) === undefined
       ) {
         shown = mine;
-        // a pause that is still to be kept shows as it was asked for
-        jobs = list.jobs.map((job) => ({
-          ...job,
-          pause: pauses.waiting(job.id) ?? job.pause,
-        }));
+        jobs = list.jobs;
         videos = list.videos;
         exported = last;
         failed = false;
@@ -240,7 +235,6 @@
       exported = null;
       exportProblem = null;
       orderProblem = null;
-      pauseProblem = null;
       failed = false;
       void load();
     });
@@ -286,7 +280,7 @@
 
   // Nothing is left to play: the stage closes.
   $effect(() => {
-    if (previewing && clips.length === 0) {
+    if (previewing && played.length === 0) {
       untrack(leavePreview);
     }
   });
@@ -738,28 +732,6 @@
     },
   );
 
-  /** Keeps a pause. A job that is gone by then has nothing to keep: that is no failure. */
-  async function keepPause(id: string, on: boolean) {
-    try {
-      await pauseJob(id, on);
-    } catch (error) {
-      if (!(error instanceof Refused && error.error === "not_found")) {
-        throw error;
-      }
-    }
-  }
-
-  /** The pauses that are still to be kept, by job: until the server has one, the list shows it as it was asked for. */
-  const pauses = keeper<boolean>(keepPause, async (_id, _pause, kept) => {
-    if (!kept) {
-      pauseProblem = "止める設定を保存できませんでした。もう一度押してください";
-    }
-    // what the server has by now: the pause as it was asked for, or as it was. An answer
-    // that is on its way, also for a tab that is just being read, was asked for before
-    outdate();
-    await load();
-  });
-
   /** Puts the jobs of the open tab in another order, at once on the page and then on the server. `moved`: the job that changed its place. */
   function arrange(ids: string[], moved: string) {
     const known = new Map((jobs ?? []).map((job) => [job.id, job]));
@@ -768,16 +740,6 @@
     videos = ids.filter((id) => videos.includes(id));
     orderProblem = null;
     orders.put(shelf.current, { ids, moved });
-  }
-
-  /** Has the joined video pause after a job's video, or not: at once on the page and then on the server. */
-  function pause(job: Job, on: boolean) {
-    outdate();
-    jobs = (jobs ?? []).map((other) =>
-      other.id === job.id ? { ...other, pause: on } : other,
-    );
-    pauseProblem = null;
-    pauses.put(job.id, on);
   }
 
   async function cancel(job: Job) {
@@ -919,9 +881,7 @@
         <Preview
           bind:this={player}
           bind:current={onStage}
-          {clips}
-          pauseSeconds={info.pause_seconds}
-          fps={info.fps}
+          videos={played}
           blocked={exportBlocked}
           onexport={() => void exportPlayed()}
           onclose={closePreview}
@@ -1182,14 +1142,8 @@
           </div>
         {/if}
 
-        {#if orderProblem || pauseProblem}
-          <div class="problem list-problem" role="alert">
-            {#each [orderProblem, pauseProblem] as said (said)}
-              {#if said}
-                <p>{said}</p>
-              {/if}
-            {/each}
-          </div>
+        {#if orderProblem}
+          <p class="problem list-problem" role="alert">{orderProblem}</p>
         {/if}
 
         {#if jobs.length > 0}
@@ -1199,11 +1153,9 @@
             {videos}
             {now}
             fps={info.fps}
-            pauseSeconds={info.pause_seconds}
             playing={previewing ? onStage : null}
             onfrom={previewing ? (job) => player?.from(job.id) : undefined}
             onarrange={arrange}
-            onpause={pause}
             {ordering}
             onframe={useFrame}
             onuse={useStill}
@@ -1613,15 +1565,9 @@
 
   // Told where the list is being read, however far down that is.
   .list-problem
-    display: flex
-    flex-direction: column
-    gap: var(--sp-1)
     position: sticky
     top: calc(var(--header-h) + var(--sp-2) + var(--stuck, 0px))
     z-index: 1
-
-    p
-      margin: 0
 
   .file
     position: absolute

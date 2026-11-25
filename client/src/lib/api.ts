@@ -85,8 +85,6 @@ export interface Job {
   };
   /** The id of the label the job is under. */
   label: string;
-  /** The video joined from the label pauses after this job's video. */
-  pause: boolean;
   /** The video model it is made with; `null` for a job from before there was a choice, and for a still. */
   model: Model | null;
   /** What it makes. A still has no length (`seconds` is 0), and `video` names its picture. */
@@ -131,8 +129,6 @@ export interface Info {
   depot: boolean;
   /** Whether the server can join videos: it found ffmpeg. */
   ffmpeg: boolean;
-  /** How long a joined video pauses after a video that asks for it, in seconds. */
-  pause_seconds: number;
   /** The video models on offer. */
   models: Model[];
   /** The name of the one offered first: the one ComfyUI was sent last. */
@@ -182,8 +178,6 @@ export interface Listing {
   jobs: Job[];
   /** The ids of the finished videos among them, in the order they are joined. */
   videos: string[];
-  /** The ids of the videos among those the joined video pauses after. */
-  pauses: string[];
 }
 
 /** The jobs under one label. A list is always asked for by the label's name. */
@@ -279,11 +273,6 @@ export async function forgetExport(label: string): Promise<void> {
 /** Puts a job under another label. */
 export async function moveJob(id: string, label: string): Promise<Job> {
   return send<Job>("PATCH", `/api/jobs/${id}`, { label });
-}
-
-/** Has the video joined from a job's label pause after the job's video, or not. */
-export async function pauseJob(id: string, pause: boolean): Promise<Job> {
-  return send<Job>("PATCH", `/api/jobs/${id}`, { pause });
 }
 
 export async function fetchDepot(): Promise<DepotPicture[]> {

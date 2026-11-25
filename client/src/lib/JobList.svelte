@@ -21,12 +21,10 @@
     videos,
     now,
     fps,
-    pauseSeconds,
     playing = null,
     ordering,
     onfrom,
     onarrange,
-    onpause,
     onframe,
     onuse,
     onagain,
@@ -43,16 +41,12 @@
     now: number;
     /** Frames per second of the videos. */
     fps: number;
-    /** How long the joined video pauses after a video that asks for it, in seconds. */
-    pauseSeconds: number;
     /** The id of the video on the stage where the videos are played one after the other. */
     playing?: string | null;
     /** Play the videos one after the other from a job's video on. Given while they are being played. */
     onfrom?: (job: Job) => void;
     /** The jobs were put in another order: their ids, first to last, and the one that was moved. */
     onarrange: (ids: string[], moved: string) => void;
-    /** The joined video is to pause after a job's video, or not to. */
-    onpause: (job: Job, pause: boolean) => void;
     /** What the form orders: what a picture of a job can be sent to follows it. */
     ordering: Kind;
     /** A frame cut out of a job's video is sent to a place of the form. */
@@ -299,11 +293,9 @@
         fixed={jobs.length < 2}
         held={drag?.id === job.id}
         small={drag !== null}
-        {pauseSeconds}
         playing={playing === job.id}
         {ordering}
         onfrom={onfrom ? () => onfrom(job) : undefined}
-        onpause={(pause) => onpause(job, pause)}
         onframe={(to, file) => onframe(job, to, file)}
         onuse={(to) => onuse(job, to)}
         onagain={() => onagain(job)}

@@ -35,9 +35,7 @@ its videos are then shown and listed only under that label
 order you can change (["The order of a label's videos"](#the-order-of-a-labels-videos)), and
 the finished ones can be joined in that order into one video and written to
 [depot-server](https://github.com/miyabi-sunny-side/depot-server)
-(["Joining a label's videos"](#joining-a-labels-videos)). The joined video stands still for
-a second where each of its videos ends, unless you switch that off
-(["Pauses between the videos"](#pauses-between-the-videos)). Before it is written, the page
+(["Joining a label's videos"](#joining-a-labels-videos)). Before it is written, the page
 plays the videos one after the other as they would be joined
 (["Playing the joined video on the page"](#playing-the-joined-video-on-the-page)).
 
@@ -69,8 +67,7 @@ It has no authentication: run it on a home network you trust and do not publish 
 - Optional: gpu-switch, when ComfyUI shares its GPU with other work; depot-server, to pick
   pictures from and to write joined videos to (0.1.1 or later, for the R18 labels)
 - Optional, to join videos: `ffmpeg` and `ffprobe` on the `PATH` of video-desk when it
-  starts, with the `libx264` and `aac` encoders and, for the pauses, the `tpad` filter
-  (in the releases since 2019)
+  starts, with the `libx264` and `aac` encoders
 - To build: Rust 1.96 (selected by `rust-toolchain.toml` through `rustup`) and Node.js 24
 
 ## Quick start
@@ -390,8 +387,8 @@ Besides the jobs:
   when its queue is empty. A GPU that was the tenant's before the first job asked for it is
   not given back, as always.
 - **Exports.** What an export was begun with is kept beside the file it joins into, while it
-  is under way: the label, its jobs in their order with their pauses, and the time the file
-  is named after (`exports/<label>.json`, or `r18/exports/<label>.json` for an R18 label). An
+  is under way: the label, its jobs in their order, and the time the file is named after
+  (`exports/<label>.json`, or `r18/exports/<label>.json` for an R18 label). An
   export that was under way is begun anew, and its file is sent under the same name: the
   depot replaces it, and holds it once.
 - **R18 labels.** A job of an R18 label notes on its record that what it left in ComfyUI is
@@ -732,53 +729,17 @@ joins, in the order it joins them: the place to read which videos play one after
 `GET /api/jobs?label={id}` lists the jobs themselves in the same order and carries the same
 `videos`.
 
-## Pauses between the videos
-
-A video joined from a label stands still for a second where each of its videos ends: on that
-video's last picture, without sound. Then the next video begins; after the last video the
-joined one ends so. Every video is paused after until you switch that off.
-
-- **The mark** in a video's row, near its right end, tells it: two bars
-  where the joined video pauses, two arrowheads pointing down where it goes straight on.
-  Click the mark, or put the focus on it and press Space or Enter, to switch. A job without
-  a finished video has no mark.
-- The pause belongs to the video before it. It goes along when the video is put at another
-  place, or under another label.
-- **Where it is kept.** In the job's record (`job.json`) as `pause`, beside its place: the
-  same on every device and after a restart, and in `r18/` for a job of an R18 label. Jobs
-  from before version 0.1.6 have none and are paused after.
-- A pause is made of pictures no video holds, so a label that pauses anywhere is encoded
-  anew when it is joined (see [below](#joining-a-labels-videos)). With every pause switched
-  off, videos of one form are copied as they are.
-
-`PATCH /api/jobs/{id}` with `{"pause": false}` switches the pause after a job's video off,
-with `true` on. `GET /api/labels/{id}/order` and `GET /api/jobs?label={id}` tell in `pauses`
-the ids of the videos the joined video pauses after, and `pause_seconds` of `GET /api/info`
-how long a pause is. A page that plays the videos one after the other reads `videos` for
-their order and `pauses` for where to stand still.
-
-```sh
-curl -s -X PATCH localhost:5018/api/jobs/20261125-101800-1a2b \
-  -H 'Content-Type: application/json' -d '{"pause": false}'
-curl -s localhost:5018/api/labels/20261125-101500-2abc/order
-# answers {"jobs":["20261125-102200-7def","20261125-101800-1a2b","20261125-103000-9c0d"],
-#   "videos":["20261125-102200-7def","20261125-101800-1a2b"],
-#   "pauses":["20261125-102200-7def"]}
-```
-
 ## Playing the joined video on the page
 
 動画をつなぐ in the menu of a tab plays the finished videos of that label one after the other
-on the page, without making a file: to see their order and the pauses before the label is
-written to the depot. It cannot be chosen for a label without a finished video.
+on the page, without making a file: to see them in their order before the label is written
+to the depot. It cannot be chosen for a label without a finished video.
 
 - **What plays.** The videos an export joins, in
-  [the order of the label](#the-order-of-a-labels-videos). Where the joined video
-  [pauses](#pauses-between-the-videos), the last picture of the video stands for as long as
-  a pause lasts, without sound; so it does after the last video. The picture has the frame
-  of the first video: a video of another shape lies in its middle, as large as fits, with
-  black around it. This is the order, the pauses and the frame an export has that begins
-  at that moment.
+  [the order of the label](#the-order-of-a-labels-videos), each one from the moment the one
+  before it ends. The picture has the frame of the first video: a video of another shape
+  lies in its middle, as large as fits, with black around it. This is the order and the
+  frame an export has that begins at that moment.
 - **Where.** The player takes the place of the form while it is open. On a window of 800 px
   or wider it is the right half, beside the list. On a narrower one it lies above the list, and stays under the title row while the
   list scrolls below it (on a window at least 640 px high).
@@ -789,14 +750,14 @@ written to the depot. It cannot be chosen for a label without a finished video.
   colour, and the arrowhead in its row is filled. Every numbered video has
   that arrowhead while the player is open: press it to play from that video on. The video on
   screen is kept in sight in the list.
-- **The line** under the picture is the whole joined video: a block for each video, a thin
-  stretch for each pause. Click or drag on it to move. The time and the length stand beside it.
+- **The line** under the picture is the whole joined video: a block for each video, as long
+  as the video. Click or drag on it to move. The time and the length stand beside it.
 - **Keys**, with the focus anywhere in the player: Space plays and stops; the left and the
   right arrow move by a second, and with Shift to where the video before or after begins;
   Home and End go to the two ends. A click on the picture plays and stops as well. At its
   end the player shows the last picture; played again, it begins anew.
-- **It follows the list.** Change the order, switch a pause, delete a video or make a new
-  one while the player is open, and what plays is the list as it is then. The video on
+- **It follows the list.** Change the order, delete a video or make a new one while the
+  player is open, and what plays is the list as it is then. The video on
   screen stays on screen as long as the list has it.
 - depot に書き出す under the picture closes the player and begins the export
   ([below](#joining-a-labels-videos)). Where an export cannot begin it cannot be pressed,
@@ -820,16 +781,15 @@ pressed, and says beside it which is missing.
 1. **Which videos.** The jobs under the label that are done, in
    [the order of the label](#the-order-of-a-labels-videos): the order the tab lists them in.
    A job that failed, was stopped or is still under way has no part in it.
-2. **Joining.** When all the videos have one form (H.264 and AAC, the same size, frame rate and
-   encoder settings, as the videos of one model and one shape have) and the joined video
-   [pauses](#pauses-between-the-videos) after none of them, their streams are copied one
-   after the other, which takes a moment and changes nothing in them. When they differ, or
-   the joined video pauses anywhere, every video is fitted into the frame of the first one:
-   scaled down to fit, with black to fill the rest, at the first one's frame rate. Then
-   everything is encoded anew (`libx264`, CRF 18, and AAC). The sound is carried over; a
-   video without sound gets silence of its own length, and when no video has sound the
-   joined one has none. A pause repeats the last picture of its video for a second, with
-   silence.
+2. **Joining.** Each video begins where the one before it ends. When all the videos have one
+   form (H.264 and AAC, the same size, frame rate and encoder settings, as the videos of one
+   model and one shape have), their streams are copied one after the other, which takes a
+   moment and changes nothing in them. When they differ, every video is fitted into the
+   frame of the first one: scaled down to fit, with black to fill the rest, at the first
+   one's frame rate. Then everything is encoded anew (`libx264`, CRF 18, and AAC). The sound
+   is carried over; a video without sound gets silence of its own length, and when no video
+   has sound the joined one has none. For a moment between two videos, put a short video
+   between them, such as one of 1 秒.
 3. **Writing.** The file goes to the source `video-desk` of the depot, as
    `<label>-<date>-<time>.mp4`, under the depot label that has the label's name.
 4. The tab shows where this stands (joining, sending), then a link to the page of the item in
@@ -865,7 +825,7 @@ says so (`label`). Write the label out again once it is as you want it.
 
 | Request | Meaning |
 | --- | --- |
-| `GET /api/info` | The lengths on offer, the number of reference pictures allowed, the frames per second of the videos, whether a depot is set (`depot`), whether `ffmpeg` was found (`ffmpeg`), how long a pause of a joined video is (`pause_seconds`), the video models on offer (`models`: `name`, `unet`, `steps`, `sampler`, `scheduler`) and the name of the one offered first (`default_model`), the image models on offer for stills (`image_models`, as the settings name them; empty when there are none) with the name of the one offered first (`default_image_model`, or `null`), and how many pictures a still takes (`max_still_pictures`) |
+| `GET /api/info` | The lengths on offer, the number of reference pictures allowed, the frames per second of the videos, whether a depot is set (`depot`), whether `ffmpeg` was found (`ffmpeg`), the video models on offer (`models`: `name`, `unet`, `steps`, `sampler`, `scheduler`) and the name of the one offered first (`default_model`), the image models on offer for stills (`image_models`, as the settings name them; empty when there are none) with the name of the one offered first (`default_image_model`, or `null`), and how many pictures a still takes (`max_still_pictures`) |
 | `GET /api/labels` | Every label, in the order of the tabs: `id`, `name`, `r18`, `jobs`, the number of jobs under it, and `videos`, the number of finished videos among them |
 | `POST /api/labels` | Adds a label. JSON `{"name", "r18"}`; `r18` is `false` when left out. `201` with the label |
 | `PATCH /api/labels/{id}` | Renames a label or marks it R18 or not. JSON with `name`, `r18` or both |
@@ -873,14 +833,14 @@ says so (`label`). Write the label out again once it is as you want it.
 | `POST /api/labels/{id}/export` | Begins to join the label's finished videos and to write them to the depot. `202` with `{"export": …}` |
 | `GET /api/labels/{id}/export` | Where the label's last export stands: `{"export": …}`, or `{"export": null}` when there was none |
 | `DELETE /api/labels/{id}/export` | Puts the result of the last export away. `409` while it is under way |
-| `GET /api/labels/{id}/order` | The order of the label: `{"jobs": […], "videos": […], "pauses": […]}`, the ids of its jobs first to last, of the videos an export joins, and of those among them the joined video pauses after |
+| `GET /api/labels/{id}/order` | The order of the label: `{"jobs": […], "videos": […]}`, the ids of its jobs first to last and of the videos an export joins, in the order it joins them |
 | `PUT /api/labels/{id}/order` | Puts the label's jobs in an order. JSON `{"jobs": ["<id>", …]}`. Answers as `GET` does |
 | `GET /api/jobs` | The jobs outside the R18 labels, newest first |
-| `GET /api/jobs?label={id}` | The jobs under one label, R18 or not, in the order of the label, with `videos` and `pauses` as above. `404` for a label that does not exist |
+| `GET /api/jobs?label={id}` | The jobs under one label, R18 or not, in the order of the label, with `videos` as above. `404` for a label that does not exist |
 | `POST /api/jobs` | Orders a video, or a still (multipart form, below). `201` with the job |
 | `POST /api/prompts` | Has the LLM write the prompt of an order, and makes no job (the same form). `200` with `{"prompt", "gist", "left_out"}` |
 | `POST /api/translate` | Translates a passage of a prompt into Japanese or into English. JSON `{"text", "to", "context", "replaces"}`. `200` with `{"text", "lost"}` |
-| `PATCH /api/jobs/{id}` | Changes a job. JSON with `label` (the id of the label it is put under), `pause` (`true` or `false`: whether a joined video pauses after its video) or both |
+| `PATCH /api/jobs/{id}` | Puts a job under another label. JSON `{"label": "<id>"}` |
 | `POST /api/jobs/{id}/cancel` | Stops a job that waits or runs |
 | `DELETE /api/jobs/{id}` | Deletes a finished job. `409` while it is under way |
 | `GET /api/jobs/{id}/video` | The video, with range requests. `404` for a still |
@@ -983,8 +943,7 @@ is `null` unless ComfyUI let go of another model for the job, and is set from th
 is asked to. A job names its label in `label` and what it made in
 `video`: the path under ComfyUI's output directory, or `video.mp4` (for a still, `still.png`)
 when it lies with the job. `place` is where it stands under its label: the jobs are listed from the smallest
-to the largest, and 0 is a job from before the order could be changed. `pause` is whether a
-video joined from its label pauses after its video. `prompt_id` is the id the job is queued
+to the largest, and 0 is a job from before the order could be changed. `prompt_id` is the id the job is queued
 under in ComfyUI, and `sends` how often its graph was sent (2 when ComfyUI lost it once).
 `stopping` is `true` from the moment a job under way is stopped until it ends, and
 `leftovers` while what a job of an R18 label left in ComfyUI is still to be taken back; both
@@ -1051,8 +1010,7 @@ marking the default label R18 or deleting it (`default_label`).
   still; the job fails, and its details say what ComfyUI said.
 - Text in a still comes out right only when it is short. Long or small text turns into
   shapes that look like letters (the makers of `minimax-h3-image` and `p-h3-image` say so).
-- A still is no part of the video joined from its label, of the player on the page, or of
-  the pauses. It keeps its place in the order of the label, and the videos around it are
+- A still is no part of the video joined from its label, or of the player on the page. It keeps its place in the order of the label, and the videos around it are
   joined as if it were not there.
 - The page shows a still at its full size; a PNG of 4 megapixels is several megabytes.
 - One video is made at a time. Work queued in ComfyUI by other means runs before or after it;
@@ -1081,13 +1039,11 @@ marking the default label R18 or deleting it (`default_label`).
 - An export that was under way when video-desk stopped is joined anew when it starts again;
   what it had joined is removed. Where an export that had ended stood is not kept across a
   restart. An export cannot be stopped.
-- An export joins the videos in the order the label had when it began, with the pauses they
-  had then. Changing the order or a pause while it is under way does not reach it.
-- A pause is one second long; its length cannot be chosen. The video stands still on its
-  last picture as the joined video shows it, whatever that shows. A video whose frame rate
-  differs from the first one's is brought to that rate, which can leave its very last
-  picture out, with a pause or without. Sound that goes on after a video's last picture is
-  played to its end first; the second of silence follows it.
+- An export joins the videos in the order the label had when it began. Changing the order
+  while it is under way does not reach it.
+- A video whose frame rate differs from the first one's is brought to that rate, which can
+  leave its very last picture out. Sound that goes on after a video's last picture is
+  played to its end before the next video begins, and the last picture stands meanwhile.
 - The order is written into the record of every job that changes its place, one file after
   the other. If video-desk is stopped in the middle of that, the order it finds when it
   starts again is partly the new one.
@@ -1097,7 +1053,7 @@ marking the default label R18 or deleting it (`default_label`).
   label at about the same time, the one that is kept last wins, with the order that page
   showed.
 - The player on the page plays the videos' own files and not the joined one. It shows the
-  order, the pauses and the frame of the joined video, not its pictures as they are encoded
+  order and the frame of the joined video, not its pictures as they are encoded
   anew. A video whose frame rate differs from the first one's plays at its own rate. Where
   one video follows another its first picture is there at once, but the browser takes
   about a tenth of a second to set a file with sound going: the first picture stands that
@@ -1109,12 +1065,10 @@ marking the default label R18 or deleting it (`default_label`).
   to play once it has them all. While the page is out of sight, as in a browser tab that is
   not shown, it stops at the end of the video it plays and goes on when the page is back.
   It has no control for the loudness, and was checked in Chromium only.
-- Videos of different forms, and videos the joined one pauses after, are encoded anew to be
-  joined, which loses a little of their quality and takes longer than copying them: 20
-  videos of 5 seconds at 864x480, with a pause after each, took 5 seconds on 12 cores. The
-  frame is the first video's. They are all opened at once: at 864x480 that took about 13 MB
-  of memory for each video. Every video is paused after until that is switched off, so this
-  is what an export does unless every pause of the label is switched off.
+- Videos of different forms are encoded anew to be joined, which loses a little of their
+  quality and takes longer than copying them: encoding 20 videos of 5 seconds at 864x480
+  anew took 5 to 6 seconds on 12 cores. The frame is the first video's. They are all opened at
+  once: at 864x480 that took about 13 MB of memory for each video.
 - What was written to the depot stays as it was written. Marking the label R18 afterwards
   does not reach the item in the depot: mark the label R18 there as well, or write the label
   out again under the same name, which does that. A video that is put under an R18 label, or

@@ -8,13 +8,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 
-import {
-  expect,
-  test,
-  type Locator,
-  type Page,
-  type Route,
-} from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { ROOT } from "../playwright.config";
 
@@ -185,9 +179,6 @@ const grip = (page: Page, n: number) =>
     .getByRole("button", { name: /順番を入れ替える$/ });
 /** The line that shows where a dragged card would go. */
 const mark = (page: Page) => page.locator(".mark");
-/** The mark at the end of the `n`th card (from 0): whether the joined video pauses after its video. */
-const pauseMark = (page: Page, n: number) =>
-  cards(page).nth(n).getByRole("button", { name: "この動画の後で 1 秒止める" });
 
 /** The row of a card: pressed anywhere but on its grip and its marks, it opens the card or folds it. */
 const opener = (card: Locator) => card.locator(":scope > .toggle");
@@ -205,13 +196,6 @@ const sendTo = (choices: Locator, name: string) =>
 /** What the buttons of a card's row of choices say, in their order: where the picture can be sent. */
 const sentTo = (choices: Locator) =>
   choices.locator(".ends").getByRole("button");
-
-/** The words of the videos the joined video of the default label pauses after, as the server keeps them. */
-async function pausing(page: Page): Promise<string[]> {
-  const list = await page.request.get("/api/jobs?label=default");
-  const { jobs, pauses } = (await list.json()) as Listed & { pauses: string[] };
-  return pauses.map((id) => jobs.find((job) => job.id === id)!.instruction);
-}
 
 /** What the cards say, in their order: the words each was ordered with. */
 async function listed(page: Page): Promise<string[]> {
@@ -2178,14 +2162,10 @@ test("the order is changed with the keyboard", async ({ page }) => {
     .toEqual(["作れなかった物", "一本目", "二本目"]);
 
   // the other things on a card are still reached by the keyboard, after the grip: its row,
-  // its mark, and once it is open its video
+  // and once it is open its video
   await page.keyboard.press("Tab");
   await expect(opener(cards(page).nth(2))).toBeFocused();
-  await page.keyboard.press("Tab");
-  await expect(pauseMark(page, 2)).toBeFocused();
-  await page.keyboard.press("Shift+Tab");
   await page.keyboard.press("Enter");
-  await page.keyboard.press("Tab");
   await page.keyboard.press("Tab");
   await expect(cards(page).nth(2).locator("video")).toBeFocused();
 });
@@ -2340,107 +2320,6 @@ test("on a low window the words of the form come into sight and keep their heigh
   await expect(make(page)).toBeInViewport({ ratio: 1 });
 });
 
-test("the mark at the end of a video says whether the joined video pauses there, and switches it", async ({
-  page,
-}) => {
-  await page.goto("/");
-  await order(page, "一本目");
-  await order(page, "二本目");
-  set("comfy_error");
-  await words(page).fill("作れなかった物");
-  await make(page).click();
-  await expect(cards(page).last().getByRole("status")).toHaveText(
-    "ComfyUI で動画を作れませんでした",
-  );
-  clear("comfy_error");
-
-  // after every video until it is switched off; a job without a video has no mark
-  await expect(pauseMark(page, 0)).toHaveAttribute("aria-pressed", "true");
-  await expect(pauseMark(page, 1)).toHaveAttribute("aria-pressed", "true");
-  await expect(pauseMark(page, 2)).toHaveCount(0);
-  expect(await pausing(page)).toEqual(["一本目", "二本目"]);
-  await expect(pauseMark(page, 0)).toHaveAttribute(
-    "title",
-    "つないだ動画は、この動画の後で 1 秒止まります",
-  );
-  // the mark lies in the row of the video, after its words
-  const row = (await cards(page).nth(0).boundingBox())!;
-  const said = (await cards(page).nth(0).locator(".words").boundingBox())!;
-  const rail = (await grip(page, 0).boundingBox())!;
-  const at = (await pauseMark(page, 0).boundingBox())!;
-  expect(at.x).toBeGreaterThanOrEqual(said.x + said.width);
-  expect(at.y).toBeGreaterThanOrEqual(row.y);
-  expect(at.y + at.height).toBeLessThanOrEqual(row.y + 64);
-  expect([rail.width, at.width, at.height], "36px, like the grip").toEqual([
-    36, 36, 36,
-  ]);
-
-  await pauseMark(page, 0).click();
-  await expect(pauseMark(page, 0)).toHaveAttribute("aria-pressed", "false");
-  await expect(pauseMark(page, 0)).toHaveAttribute(
-    "title",
-    "つないだ動画は、この動画の後で止まりません",
-  );
-  await expect.poll(() => pausing(page)).toEqual(["二本目"]);
-  // told by the shape of the mark, not by its colour alone
-  const shape = (n: number) => pauseMark(page, n).locator("svg").innerHTML();
-  expect(await shape(0)).not.toBe(await shape(1));
-  await shot(page, "pauses");
-
-  // still so when the page is opened again
-  await page.reload();
-  await expect(pauseMark(page, 0)).toHaveAttribute("aria-pressed", "false");
-  await expect(pauseMark(page, 1)).toHaveAttribute("aria-pressed", "true");
-
-  // with the keyboard: the mark follows the grip and the row, and Space and Enter switch it
-  await grip(page, 1).focus();
-  await page.keyboard.press("Tab");
-  await page.keyboard.press("Tab");
-  await expect(pauseMark(page, 1)).toBeFocused();
-  await page.keyboard.press("Space");
-  await expect(pauseMark(page, 1)).toHaveAttribute("aria-pressed", "false");
-  await expect.poll(() => pausing(page)).toEqual([]);
-  await page.keyboard.press("Enter");
-  await expect(pauseMark(page, 1)).toHaveAttribute("aria-pressed", "true");
-  await expect(pauseMark(page, 1)).toBeFocused();
-  await expect.poll(() => pausing(page)).toEqual(["二本目"]);
-
-  // the pause goes with its video to another place
-  await page.keyboard.press("Shift+Tab");
-  await page.keyboard.press("Shift+Tab");
-  await expect(grip(page, 1)).toBeFocused();
-  await page.keyboard.press("ArrowUp");
-  await expect
-    .poll(() => listed(page))
-    .toEqual(["二本目", "一本目", "作れなかった物"]);
-  await expect(pauseMark(page, 0)).toHaveAttribute("aria-pressed", "true");
-  await expect(pauseMark(page, 1)).toHaveAttribute("aria-pressed", "false");
-});
-
-test("a pause that was not kept is said, and the mark is as the server has it", async ({
-  page,
-}) => {
-  await page.goto("/");
-  await order(page, "一本目");
-  await page.route("**/api/jobs/*", (route) =>
-    route.request().method() === "PATCH" ? route.abort() : route.continue(),
-  );
-  await pauseMark(page, 0).click();
-  await expect(page.getByRole("alert")).toHaveText(
-    "止める設定を保存できませんでした。もう一度押してください",
-  );
-  await expect(pauseMark(page, 0)).toHaveAttribute("aria-pressed", "true");
-  await expect(pauseMark(page, 0)).toBeFocused();
-  expect(await pausing(page)).toEqual(["一本目"]);
-
-  // pressed once more, with the server there again: kept, and the complaint goes
-  await page.unroute("**/api/jobs/*");
-  await page.keyboard.press("Enter");
-  await expect(pauseMark(page, 0)).toHaveAttribute("aria-pressed", "false");
-  await expect(page.getByRole("alert")).toHaveCount(0);
-  await expect.poll(() => pausing(page)).toEqual([]);
-});
-
 test("a change that fails after its tab was left is still said", async ({
   page,
   request,
@@ -2452,18 +2331,13 @@ test("a change that fails after its tab was left is still said", async ({
   // the server does not answer until the other tab is open, and then fails
   let free = () => {};
   const held = new Promise<void>((resolve) => (free = resolve));
-  const fail = async (route: Route, method: string) => {
-    if (route.request().method() !== method) {
+  await page.route("**/api/labels/default/order", async (route) => {
+    if (route.request().method() !== "PUT") {
       return route.continue();
     }
     await held;
     return route.abort();
-  };
-  await page.route("**/api/jobs/*", (route) => fail(route, "PATCH"));
-  await page.route("**/api/labels/default/order", (route) =>
-    fail(route, "PUT"),
-  );
-  await pauseMark(page, 0).click();
+  });
   await grip(page, 1).focus();
   await page.keyboard.press("ArrowUp");
   await tab(page, "解説").click();
@@ -2473,195 +2347,17 @@ test("a change that fails after its tab was left is still said", async ({
   );
   await expect(page.getByRole("alert")).toHaveCount(0);
   free();
-  const alert = page.getByRole("alert");
-  await expect(alert).toContainText("順番を保存できませんでした");
-  await expect(alert).toContainText("止める設定を保存できませんでした");
+  await expect(page.getByRole("alert")).toHaveText(
+    "順番を保存できませんでした。もう一度入れ替えてください",
+  );
   // back under the first tab the list is as the server has it
   await tab(page, "未分類").click();
   await expect.poll(() => listed(page)).toEqual(["一本目", "二本目"]);
-  await expect(pauseMark(page, 0)).toHaveAttribute("aria-pressed", "true");
-});
-
-test("a pause kept while its tab is being read again shows as the server has it", async ({
-  page,
-  request,
-}) => {
-  await request.post("/api/labels", { data: { name: "解説" } });
-  await page.goto("/");
-  await order(page, "一本目");
-  let keep = () => {};
-  const kept = new Promise<void>((resolve) => (keep = resolve));
-  await page.route("**/api/jobs/*", async (route) => {
-    if (route.request().method() === "PATCH") {
-      await kept;
-    }
-    await route.continue();
-  });
-  await pauseMark(page, 0).click();
-  await tab(page, "解説").click();
-  await expect(page.getByRole("tabpanel", { name: "解説" })).toHaveAttribute(
-    "data-state",
-    "success",
-  );
-  // back under the first tab: its list is asked for before the pause is kept, and is
-  // answered, with what the server had then, only after
-  let read = () => {};
-  const asked = new Promise<void>((resolve) => (read = resolve));
-  let answer = () => {};
-  const late = new Promise<void>((resolve) => (answer = resolve));
-  let first = true;
-  await page.route("**/api/jobs?label=default", async (route) => {
-    if (!first) {
-      return route.continue();
-    }
-    first = false;
-    const response = await route.fetch();
-    read();
-    await late;
-    return route.fulfill({ response });
-  });
-  await tab(page, "未分類").click();
-  await asked;
-  const patched = page.waitForResponse(
-    (response) => response.request().method() === "PATCH",
-  );
-  keep();
-  expect((await patched).status()).toBe(200);
-  answer();
-  // at once, and not when the list happens to be read the next time, seconds later
-  await expect(pauseMark(page, 0)).toHaveAttribute("aria-pressed", "false", {
-    timeout: 1500,
-  });
-});
-
-test("a pause that was on its way when its video was deleted is not complained about", async ({
-  page,
-}) => {
-  await page.goto("/");
-  await order(page, "一本目");
-  await order(page, "二本目");
-  let free = () => {};
-  const held = new Promise<void>((resolve) => (free = resolve));
-  await page.route("**/api/jobs/*", async (route) => {
-    if (route.request().method() === "PATCH") {
-      await held;
-    }
-    await route.continue();
-  });
-  await pauseMark(page, 0).click();
-  await unfold(cards(page).nth(0));
-  await cards(page).nth(0).getByRole("button", { name: "消す" }).click();
-  await page
-    .getByRole("dialog", { name: "動画を消す" })
-    .getByRole("button", { name: "消す" })
-    .click();
-  await expect(cards(page)).toHaveCount(1);
-  const patched = page.waitForResponse(
-    (response) => response.request().method() === "PATCH",
-  );
-  const reread = page.waitForResponse("**/api/jobs?label=default");
-  free();
-  expect((await patched).status(), "the video is gone").toBe(404);
-  await reread;
-  await expect(page.getByRole("alert")).toHaveCount(0);
-  await expect.poll(() => listed(page)).toEqual(["二本目"]);
-});
-
-test("an order and a pause that were both not kept are both said", async ({
-  page,
-}) => {
-  await page.goto("/");
-  await order(page, "一本目");
-  await order(page, "二本目");
-  await page.route("**/api/jobs/*", (route) =>
-    route.request().method() === "PATCH" ? route.abort() : route.continue(),
-  );
-  await page.route("**/api/labels/default/order", (route) =>
-    route.request().method() === "PUT" ? route.abort() : route.continue(),
-  );
-  await pauseMark(page, 0).click();
-  await grip(page, 1).focus();
-  await page.keyboard.press("ArrowUp");
-  const alert = page.getByRole("alert");
-  await expect(alert).toContainText("順番を保存できませんでした");
-  await expect(alert).toContainText("止める設定を保存できませんでした");
-  await expect.poll(() => listed(page)).toEqual(["一本目", "二本目"]);
-  await expect(pauseMark(page, 0)).toHaveAttribute("aria-pressed", "true");
-  expect(await overflow(page)).toBeLessThanOrEqual(0);
-  await shot(page, "not-kept-both", true);
-
-  // one of the two is done again and kept: only what is still not kept stays said
-  await page.unroute("**/api/jobs/*");
-  await pauseMark(page, 0).click();
-  await expect(pauseMark(page, 0)).toHaveAttribute("aria-pressed", "false");
-  await expect(alert).toHaveText(
-    "順番を保存できませんでした。もう一度入れ替えてください",
-  );
-});
-
-test("pauses switched in quick succession reach the server one after the other", async ({
-  page,
-  request,
-}) => {
-  await request.post("/api/labels", { data: { name: "解説" } });
-  await page.goto("/");
-  await order(page, "一本目");
-  await order(page, "二本目");
-  // the first change is held on its way; more are made meanwhile
-  const sent: string[] = [];
-  let free = () => {};
-  const held = new Promise<void>((resolve) => (free = resolve));
-  await page.route("**/api/jobs/*", async (route) => {
-    if (route.request().method() === "PATCH") {
-      sent.push(route.request().postData() ?? "");
-      if (sent.length === 1) {
-        await held;
-      }
-    }
-    await route.continue();
-  });
-  await pauseMark(page, 0).click();
-  await pauseMark(page, 1).click();
-  await pauseMark(page, 1).click();
-  await pauseMark(page, 1).click();
-  await expect(pauseMark(page, 0)).toHaveAttribute("aria-pressed", "false");
-  await expect(pauseMark(page, 1)).toHaveAttribute("aria-pressed", "false");
-  // the list is read meanwhile: what the server still has does not undo the marks
-  const read = page.waitForResponse("**/api/jobs?label=default");
-  await page.evaluate(() =>
-    document.dispatchEvent(new Event("visibilitychange")),
-  );
-  await read;
-  await expect(pauseMark(page, 0)).toHaveAttribute("aria-pressed", "false");
-  await expect(pauseMark(page, 1)).toHaveAttribute("aria-pressed", "false");
-  // another tab is read meanwhile, and so is this one when it is opened again: neither
-  // waits for the pauses, and the marks are as they were asked for
-  await tab(page, "解説").click();
-  await expect(page.getByRole("tabpanel", { name: "解説" })).toHaveAttribute(
-    "data-state",
-    "success",
-  );
-  await tab(page, "未分類").click();
-  await expect(pauseMark(page, 0)).toHaveAttribute("aria-pressed", "false");
-  await expect(pauseMark(page, 1)).toHaveAttribute("aria-pressed", "false");
-  expect(await pausing(page), "the server has none of it yet").toEqual([
-    "一本目",
-    "二本目",
-  ]);
-  expect(sent, "the others wait for the first").toHaveLength(1);
-  free();
-  await expect.poll(() => pausing(page)).toEqual([]);
-  expect(sent, "of the second video only the last change is sent").toEqual([
-    '{"pause":false}',
-    '{"pause":false}',
-  ]);
-  await expect(pauseMark(page, 0)).toHaveAttribute("aria-pressed", "false");
-  await expect(pauseMark(page, 1)).toHaveAttribute("aria-pressed", "false");
 });
 
 for (const theme of ["dark", "light"] as const) {
-  for (const width of [1280, 400, 320]) {
-    test(`the marks of the pauses fit: ${theme}, ${width}px`, async ({
+  for (const width of [1280, 800, 400, 320]) {
+    test(`the videos to be joined carry no mark between them, folded, open and playing: ${theme}, ${width}px`, async ({
       page,
     }) => {
       await page.emulateMedia({ colorScheme: theme });
@@ -2670,31 +2366,48 @@ for (const theme of ["dark", "light"] as const) {
       await order(page, "一本目");
       await order(page, "二本目");
       await order(page, "三本目");
-      await pauseMark(page, 1).click();
-      await expect(pauseMark(page, 1)).toHaveAttribute("aria-pressed", "false");
+      /** The names of the buttons on the page that say something of stopping. */
+      const stopping = () =>
+        page
+          .getByRole("button", { name: /止/ })
+          .evaluateAll((all) =>
+            all.map(
+              (button) =>
+                button.getAttribute("aria-label") ??
+                button.textContent?.trim() ??
+                "",
+            ),
+          );
+      // folded: the grip, the row and its chevron, and nothing between the videos
       for (const n of [0, 1, 2]) {
-        const at = (await pauseMark(page, n).boundingBox())!;
-        expect(at.x).toBeGreaterThanOrEqual(0);
-        expect(at.x + at.width).toBeLessThanOrEqual(width);
+        await expect(grip(page, n)).toHaveAccessibleName(
+          `${n + 1} 本目。順番を入れ替える`,
+        );
+        await expect(cards(page).nth(n).locator(".marks button")).toHaveCount(
+          0,
+        );
       }
+      expect(await stopping()).toEqual([]);
       expect(await overflow(page)).toBeLessThanOrEqual(0);
-      await shot(page, `pauses-${theme}-${width}`);
-      // the mark that is focused shows it
-      await pauseMark(page, 0).focus();
-      await page.keyboard.press("Shift+Tab");
-      await page.keyboard.press("Tab");
-      await expect(pauseMark(page, 0)).toBeFocused();
-      await shot(page, `pauses-focus-${theme}-${width}`, true);
-      // a card in hand: the rows are as short as ever, their marks within the window
-      await take(page, 1, 300);
+      await shot(page, `joins-folded-${theme}-${width}`);
+      // open
+      await unfold(cards(page).nth(0));
+      expect(await stopping()).toEqual([]);
+      expect(await overflow(page)).toBeLessThanOrEqual(0);
+      await shot(page, `joins-opened-${theme}-${width}`);
+      // playing: the button of the player that stops it is the one
+      await play(page);
+      await expect(player(page)).toHaveAttribute("data-state", "playing");
+      expect(await stopping()).toEqual(["一時停止"]);
       for (const n of [0, 1, 2]) {
-        const at = (await pauseMark(page, n).boundingBox())!;
-        expect(at.x + at.width).toBeLessThanOrEqual(width);
+        await expect(cards(page).nth(n).locator(".marks button")).toHaveCount(
+          1,
+        );
+        await expect(fromMark(page, n)).toBeVisible();
       }
+      await player(page).getByRole("button", { name: "一時停止" }).click();
       expect(await overflow(page)).toBeLessThanOrEqual(0);
-      await page.keyboard.press("Escape");
-      await page.mouse.up();
-      await expect(pauseMark(page, 1)).toHaveAttribute("aria-pressed", "false");
+      await shot(page, `joins-player-${theme}-${width}`);
     });
   }
 }
@@ -3400,7 +3113,6 @@ interface Note {
   time: number;
   total: number;
   state: string;
-  still: boolean;
   /** Which card (from 0) is marked as the one on the stage. */
   card: number;
   /** What the screen behind the stage holds, and how much of it is read. */
@@ -3427,7 +3139,6 @@ async function note(page: Page) {
           time: slider.valueAsNumber,
           total: Number(slider.max),
           state: player.dataset.state,
-          still: player.dataset.still === "true",
           card: [
             ...document.querySelectorAll('ul[aria-label="作った動画"] > li'),
           ].findIndex((card) => card.querySelector('[aria-current="true"]')),
@@ -3562,11 +3273,8 @@ test("the videos of a label play one after the other as they would be joined", a
 }) => {
   await page.goto("/");
   await three(page);
-  // the joined video goes straight on after the second video
-  await pauseMark(page, 1).click();
-  await expect.poll(() => pausing(page)).toHaveLength(2);
   const [first, second, third] = await lengths(page);
-  const total = first + 1 + second + third + 1;
+  const total = first + second + third;
 
   await note(page);
   const seen = await watch(page, async () => {
@@ -3580,10 +3288,15 @@ test("the videos of a label play one after the other as they would be joined", a
   const began = playing[0];
   const ended = notes.find((note) => note.state === "ended")!;
 
-  // the whole is as long as the joined video: the videos, and a second after the first
-  // and after the last
+  // the whole is as long as the joined video: the three videos of a second, one after the
+  // other
   expect(began.total).toBeCloseTo(total, 2);
   expect(ended.time).toBeCloseTo(total, 2);
+  await expect(player(page).getByText(/^0:03 \/ 0:03$/)).toBeVisible();
+  // the line of the whole is a block for each video, and nothing else
+  const parts = player(page).locator(".parts > *");
+  await expect(parts).toHaveCount(3);
+  await expect(player(page).locator(".parts > .clip")).toHaveCount(3);
   // it goes forward only, and takes as long as it is: nothing was waited for
   for (const [n, note] of playing.entries()) {
     expect(note.time).toBeGreaterThanOrEqual(playing[Math.max(n - 1, 0)].time);
@@ -3593,19 +3306,8 @@ test("the videos of a label play one after the other as they would be joined", a
 
   // the list marks the video that is on the stage: each in its turn
   expect(runs(playing.map((note) => note.card))).toEqual([0, 1, 2]);
-  // it stands still after the first video and after the last, for a second each, and not
-  // after the second
-  const stills = runs(
-    playing.map((note) => (note.still ? `still ${note.card}` : "moving")),
-  );
-  expect(stills).toEqual(["moving", "still 0", "moving", "still 2"]);
-  for (const card of [0, 2]) {
-    const standing = playing.filter((note) => note.still && note.card === card);
-    const lasted = (standing[standing.length - 1].at - standing[0].at) / 1000;
-    expect(lasted).toBeGreaterThan(0.8);
-    expect(lasted).toBeLessThan(1.2);
-  }
-  // while a video plays, the next one lies behind it, read and at its beginning
+  // while a video plays, the next one lies behind it, read and at its beginning, and takes
+  // the stage the moment the video ends
   for (const card of [0, 1]) {
     const before = playing.filter((note) => note.card === card);
     const last = before[before.length - 1];
@@ -3615,8 +3317,8 @@ test("the videos of a label play one after the other as they would be joined", a
     expect(next.at - last.at).toBeLessThan(100);
   }
 
-  // on the screen: each video from its first pictures to its last, the last picture of
-  // the first video for its pause, and no other picture between two videos, black or not
+  // on the screen: each video from its first pictures to its last, and no other picture
+  // between two videos, black or not
   const shown = seen.slice(seen.findIndex((frame) => frame.colour === "red"));
   expect(runs(shown.map((frame) => frame.colour))).toEqual([
     "red",
@@ -3631,12 +3333,12 @@ test("the videos of a label play one after the other as they would be joined", a
     const after = shown[shown.indexOf(frames[frames.length - 1]) + 1];
     return ((after?.at ?? frames[frames.length - 1].at) - frames[0].at) / 1000;
   };
-  // the last quarter of a second of the first video, and its pause of a second
-  expect(lasting("yellow")).toBeGreaterThan(1.1);
-  expect(lasting("yellow")).toBeLessThan(1.5);
-  // the last quarter of a second of the second video, and no pause
-  expect(lasting("cyan")).toBeGreaterThan(0.15);
-  expect(lasting("cyan")).toBeLessThan(0.45);
+  // the last picture of a video does not stand: its last quarter of a second, and the next
+  // video at once
+  for (const colour of ["yellow", "cyan"]) {
+    expect(lasting(colour)).toBeGreaterThan(0.15);
+    expect(lasting(colour)).toBeLessThan(0.45);
+  }
   // the first picture of a video is on the screen within a few frames of the moment the
   // video took the stage: the last picture of the one before did not stand meanwhile
   for (const [card, colour] of [
@@ -3664,8 +3366,6 @@ test("the player is stopped and moved, with the mouse and with the keyboard", as
 }) => {
   await page.goto("/");
   await three(page);
-  await pauseMark(page, 1).click();
-  await expect.poll(() => pausing(page)).toHaveLength(2);
   const [first, second] = await lengths(page);
   // a video of the list that plays falls silent when the stage begins
   const listed = cards(page).first().locator("video");
@@ -3688,23 +3388,22 @@ test("the player is stopped and moved, with the mouse and with the keyboard", as
   await page.waitForTimeout(300);
   expect(Math.abs((await stands(page)) - stood)).toBeLessThan(0.05);
 
-  // moved with the slider: into the pause after the first video, where its last picture stands
-  await position(page).fill(String(first + 0.5));
-  await expect(player(page)).toHaveAttribute("data-still", "true");
+  // moved with the slider: near the end of the first video, where its last pictures show
+  await position(page).fill(String(first - 0.1));
   await expect(fromMark(page, 0)).toHaveAttribute("aria-current", "true");
   await expect.poll(() => onStage(page)).toBe("yellow");
-  expect(await stands(page)).toBeCloseTo(first + 0.5, 2);
-  await expect(position(page)).toHaveAttribute(
-    "aria-valuetext",
-    /1 本目の後で静止$/,
-  );
-  // into the second video
-  await position(page).fill(String(first + 1 + 0.25));
-  await expect(player(page)).toHaveAttribute("data-still", "false");
+  expect(await stands(page)).toBeCloseTo(first - 0.1, 2);
+  await expect(position(page)).toHaveAttribute("aria-valuetext", /1 本目$/);
+  // to where the first video ends: the second begins there
+  await position(page).fill(String(first));
   await expect(fromMark(page, 1)).toHaveAttribute("aria-current", "true");
   await expect(fromMark(page, 0)).not.toHaveAttribute("aria-current");
   await expect.poll(() => onStage(page)).toBe("lime");
   await expect(position(page)).toHaveAttribute("aria-valuetext", /2 本目$/);
+  // into the second video
+  await position(page).fill(String(first + 0.25));
+  await expect(fromMark(page, 1)).toHaveAttribute("aria-current", "true");
+  await expect.poll(() => onStage(page)).toBe("lime");
   // it stays stopped where it was put
   await expect(player(page)).toHaveAttribute("data-state", "paused");
   await shot(page, "preview-paused");
@@ -3719,14 +3418,14 @@ test("the player is stopped and moved, with the mouse and with the keyboard", as
   await page.keyboard.press("ArrowLeft");
   await expect.poll(() => stands(page)).toBe(0);
   await page.keyboard.press("Shift+ArrowRight");
-  await expect.poll(() => stands(page)).toBeCloseTo(first + 1, 2);
+  await expect.poll(() => stands(page)).toBeCloseTo(first, 2);
   await expect(fromMark(page, 1)).toHaveAttribute("aria-current", "true");
   await page.keyboard.press("Shift+ArrowRight");
-  await expect.poll(() => stands(page)).toBeCloseTo(first + 1 + second, 2);
+  await expect.poll(() => stands(page)).toBeCloseTo(first + second, 2);
   await expect(fromMark(page, 2)).toHaveAttribute("aria-current", "true");
   await expect.poll(() => onStage(page)).toBe("blue");
   await page.keyboard.press("Shift+ArrowLeft");
-  await expect.poll(() => stands(page)).toBeCloseTo(first + 1, 2);
+  await expect.poll(() => stands(page)).toBeCloseTo(first, 2);
   await page.keyboard.press("End");
   await expect(player(page)).toHaveAttribute("data-state", "ended");
   await expect.poll(() => onStage(page)).toBe("magenta");
@@ -3748,7 +3447,7 @@ test("the player is stopped and moved, with the mouse and with the keyboard", as
   await fromMark(page, 2).click();
   await expect(fromMark(page, 2)).toHaveAttribute("aria-current", "true");
   await expect(player(page)).toHaveAttribute("data-state", "playing");
-  expect(await stands(page)).toBeGreaterThanOrEqual(first + 1 + second);
+  expect(await stands(page)).toBeGreaterThanOrEqual(first + second);
   await fromMark(page, 1).focus();
   await page.keyboard.press("Enter");
   await expect(fromMark(page, 1)).toHaveAttribute("aria-current", "true");
@@ -3779,27 +3478,21 @@ test("the player follows the list as it is changed", async ({ page }) => {
   const [first, second, third] = await lengths(page);
   await play(page);
   await player(page).getByRole("button", { name: "一時停止" }).click();
-  // every video is paused after until that is switched off
-  await expect
-    .poll(() => whole(page))
-    .toBeCloseTo(first + second + third + 3, 2);
-  await pauseMark(page, 1).click();
-  await expect
-    .poll(() => whole(page))
-    .toBeCloseTo(first + second + third + 2, 2);
+  // the whole is as long as the videos together
+  await expect.poll(() => whole(page)).toBeCloseTo(first + second + third, 2);
 
   // the video on the stage is put at another place: it stays on the stage, and the whole
   // stands where that video now lies
   await fromMark(page, 2).click();
   await player(page).getByRole("button", { name: "一時停止" }).click();
-  const into = (await stands(page)) - (first + 1 + second);
+  const into = (await stands(page)) - (first + second);
   await grip(page, 2).focus();
   await page.keyboard.press("ArrowUp");
   await expect
     .poll(() => listed(page))
     .toEqual(["一本目の動画", "三本目の動画", "二本目の動画"]);
   await expect(fromMark(page, 1)).toHaveAttribute("aria-current", "true");
-  await expect.poll(() => stands(page)).toBeCloseTo(first + 1 + into, 2);
+  await expect.poll(() => stands(page)).toBeCloseTo(first + into, 2);
   await expect.poll(() => onStage(page)).toBe("blue");
 
   // the video on the stage is deleted: the one that stands where it stood shows, from its beginning
@@ -3812,8 +3505,8 @@ test("the player follows the list as it is changed", async ({ page }) => {
   await expect(cards(page)).toHaveCount(2);
   await expect(fromMark(page, 1)).toHaveAttribute("aria-current", "true");
   await expect.poll(() => onStage(page)).toBe("lime");
-  await expect.poll(() => whole(page)).toBeCloseTo(first + 1 + second, 2);
-  await expect.poll(() => stands(page)).toBeCloseTo(first + 1, 2);
+  await expect.poll(() => whole(page)).toBeCloseTo(first + second, 2);
+  await expect.poll(() => stands(page)).toBeCloseTo(first, 2);
 
   // a video is put back into the form to be changed: the form takes the place of the stage
   await unfold(cards(page).first());
@@ -3835,9 +3528,7 @@ test("the player follows the list as it is changed", async ({ page }) => {
   await expect(cards(page)).toHaveCount(3);
   await expect(fromMark(page, 2)).toBeVisible();
   const [, , added] = await lengths(page);
-  await expect
-    .poll(() => whole(page))
-    .toBeCloseTo(first + 1 + second + added + 1, 2);
+  await expect.poll(() => whole(page)).toBeCloseTo(first + second + added, 2);
   expect(await stands(page)).toBeCloseTo(0.5, 2);
   await expect(fromMark(page, 0)).toHaveAttribute("aria-current", "true");
 
@@ -4123,13 +3814,6 @@ test("videos whose lengths do not add up evenly are found where they begin", asy
     await order(page, `${early} の動画`);
   }
   clear("sample");
-  // the joined video pauses nowhere
-  const list = await page.request.get("/api/jobs?label=default");
-  const { videos } = (await list.json()) as { videos: string[] };
-  for (const id of videos) {
-    await page.request.patch(`/api/jobs/${id}`, { data: { pause: false } });
-  }
-  await page.reload();
   await expect(cards(page)).toHaveCount(4);
   const all = await lengths(page);
   const begins = all.map((_, n) =>
@@ -4196,30 +3880,37 @@ test("played again after the list was changed at its end, the player begins anew
   await three(page);
   await play(page);
   await player(page).getByRole("button", { name: "一時停止" }).click();
-  for (const mark of [0, 2]) {
-    await page.keyboard.press("End");
-    await expect(player(page)).toHaveAttribute("data-state", "ended");
-    // a pause before the end, then the pause at the end itself, is switched off
-    const before = await whole(page);
-    await pauseMark(page, mark).click();
-    await expect.poll(() => whole(page)).toBeCloseTo(before - 1, 2);
-    await expect(player(page)).toHaveAttribute("data-state", "ended");
-    // one press plays it from the beginning
-    await player(page).getByRole("button", { name: "再生" }).click();
-    await expect(player(page)).toHaveAttribute("data-state", "playing");
-    await expect(fromMark(page, 0)).toHaveAttribute("aria-current", "true");
-    expect(await stands(page)).toBeLessThan(1);
-    await player(page).getByRole("button", { name: "一時停止" }).click();
-  }
-  // a pause switched on at the end is still to be played: it stands there, then ends
   await page.keyboard.press("End");
   await expect(player(page)).toHaveAttribute("data-state", "ended");
-  await pauseMark(page, 2).click();
+  // the two videos before the last change places: the stage stays at the end
+  const before = await whole(page);
+  await grip(page, 1).focus();
+  await page.keyboard.press("ArrowUp");
+  await expect
+    .poll(() => listed(page))
+    .toEqual(["二本目の動画", "一本目の動画", "三本目の動画"]);
+  expect(await whole(page)).toBeCloseTo(before, 6);
+  await expect(player(page)).toHaveAttribute("data-state", "ended");
+  // one press plays it from the beginning
+  await player(page).getByRole("button", { name: "再生" }).click();
+  await expect(player(page)).toHaveAttribute("data-state", "playing");
+  await expect(fromMark(page, 0)).toHaveAttribute("aria-current", "true");
+  expect(await stands(page)).toBeLessThan(1);
+  await player(page).getByRole("button", { name: "一時停止" }).click();
+
+  // a video made behind the end is still to be played: it plays on from there, then ends
+  await page.keyboard.press("End");
+  await expect(player(page)).toHaveAttribute("data-state", "ended");
+  await unfold(cards(page).first());
+  await cards(page)
+    .first()
+    .getByRole("button", { name: "同じ内容でもう一度作る" })
+    .click();
+  await expect(fromMark(page, 3)).toBeVisible();
   await expect(player(page)).toHaveAttribute("data-state", "paused");
   await player(page).getByRole("button", { name: "再生" }).click();
-  await expect(player(page)).toHaveAttribute("data-still", "true");
+  await expect(fromMark(page, 3)).toHaveAttribute("aria-current", "true");
   await expect(player(page)).toHaveAttribute("data-state", "ended");
-  await expect(fromMark(page, 2)).toHaveAttribute("aria-current", "true");
 });
 
 test("the video on the stage is kept in sight where its card is higher than the room below the stage", async ({
@@ -4546,9 +4237,8 @@ test("a picture is changed into a still, which its card shows, opens and saves",
     "The picture to change, <Picture 1>:",
     "The request:\n猫の毛を白くする",
   ]);
-  // it is no part of the joined video: no number, no mark of a pause
+  // it is no part of the joined video: no number
   await expect(card.locator(".number")).toHaveCount(0);
-  await expect(pauseMark(page, 0)).toHaveCount(0);
 
   const id = (await card.getAttribute("id"))!.replace("job-", "");
   await expect(
@@ -5508,9 +5198,9 @@ test("a row is opened and folded with the keyboard, and shows that it is focused
   await page.keyboard.press("Space");
   await expect(row).toHaveAttribute("aria-expanded", "false");
   await expect(row).toBeFocused();
-  // the mark at the end of the row comes next
+  // the grip of the next row comes next
   await page.keyboard.press("Tab");
-  await expect(pauseMark(page, 0)).toBeFocused();
+  await expect(grip(page, 1)).toBeFocused();
 });
 
 test("cards are folded again after the page is read anew, and after another tab", async ({
@@ -5589,40 +5279,6 @@ test("folded rows are put in another order with the mouse and the keys; an open 
   // what was the second is open again, wherever it is now
   expect(await opened(page)).toEqual([true, false, false, false, false, false]);
   await expect(cards(page).nth(0).locator("video[controls]")).toBeVisible();
-});
-
-test("the mark at the end of a folded row switches the pause, and leaves the row folded", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 1280, height: 800 });
-  await page.goto("/");
-  await six(page);
-  await expect(pauseMark(page, 1)).toHaveAttribute("aria-pressed", "true");
-  const sent = page.waitForRequest(
-    (request) =>
-      request.method() === "PATCH" &&
-      /\/api\/jobs\/[^/?]+$/.test(request.url()),
-  );
-  await pauseMark(page, 1).click();
-  expect((await sent).postData()).toBe('{"pause":false}');
-  await expect(pauseMark(page, 1)).toHaveAttribute("aria-pressed", "false");
-  await expect.poll(() => pausing(page)).toEqual([SIX[0], SIX[2]]);
-  expect(await opened(page)).toEqual([
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-  ]);
-  // only the joined videos carry the mark
-  for (const n of [3, 4, 5]) {
-    await expect(
-      cards(page)
-        .nth(n)
-        .getByRole("button", { name: /秒止める$/ }),
-    ).toHaveCount(0);
-  }
 });
 
 test("while the videos play one after the other, the stage is the right half and the folded rows play from theirs", async ({

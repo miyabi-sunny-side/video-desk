@@ -240,11 +240,6 @@ pub struct Job {
     /// the records from before the order could be changed.
     #[serde(default)]
     pub place: u64,
-    /// The video joined from the label pauses after this job's video: its last picture stands
-    /// still for a second ([`crate::join::PAUSE`]). On for a new job, and in the records
-    /// from before it could be switched off.
-    #[serde(default = "paused")]
-    pub pause: bool,
     /// The video model the job is made with, as the settings had it when it was ordered.
     /// `None` in the records from before there was a choice.
     #[serde(default)]
@@ -305,11 +300,6 @@ impl Job {
             message: message.into(),
         });
     }
-}
-
-/// A job is paused after until that is switched off.
-const fn paused() -> bool {
-    true
 }
 
 /// The id a job's graph is queued in ComfyUI under: a UUID, in the form ComfyUI takes from
@@ -440,7 +430,6 @@ pub(crate) fn sample(id: &str, phase: Phase) -> Job {
         label: label::DEFAULT.into(),
         prompt_id: None,
         place: 0,
-        pause: true,
         model: None,
         kind: Kind::Video,
         image_model: None,
@@ -680,7 +669,6 @@ mod tests {
         assert_eq!(job.label, label::DEFAULT, "a job from before the labels");
         assert_eq!(job.prompt_id, None);
         assert_eq!(job.place, 0, "a job from before the order could be changed");
-        assert!(job.pause, "a job from before the pauses is paused after");
         assert_eq!(job.model, None, "a job from before there was a choice");
     }
 
@@ -719,14 +707,15 @@ mod tests {
     }
 
     #[test]
-    fn a_pause_that_was_switched_off_is_written_down_and_read_again() {
-        let mut job = sample("a", Phase::Done);
-        assert!(job.pause, "a new job is paused after");
-        job.pause = false;
-        let kept = serde_json::to_value(&job).expect("a job is JSON");
-        assert_eq!(kept["pause"], false, "{kept}");
-        let read: Job = serde_json::from_value(kept).expect("readable");
-        assert!(!read.pause);
+    fn a_record_with_the_pause_of_an_earlier_version_is_read_and_written_without_it() {
+        for pause in [true, false] {
+            let mut kept = serde_json::to_value(sample("a", Phase::Done)).expect("a job is JSON");
+            kept["pause"] = pause.into();
+            let read: Job = serde_json::from_value(kept).expect("readable");
+            assert_eq!(read.id, "a");
+            let again = serde_json::to_value(&read).expect("a job is JSON");
+            assert_eq!(again.get("pause"), None, "{again}");
+        }
     }
 
     #[test]

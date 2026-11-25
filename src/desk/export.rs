@@ -1,8 +1,7 @@
 //! Writing the videos of a label to depot-server as one video.
 //!
 //! [`join::sequence`] says which videos and in which order, [`join::plan`] how `ffmpeg`
-//! joins them, with a pause after the videos that ask for one, and [`depot`] how the result
-//! is named and sent. This file runs those steps
+//! joins them, and [`depot`] how the result is named and sent. This file runs those steps
 //! and keeps, for each label, where its last export stands.
 //!
 //! What comes from an R18 label stays in the zone on the way: the joined file is made under
@@ -17,10 +16,10 @@ use super::{Desk, ZONE, keep_file, now, stamp};
 use crate::{
     depot,
     job::Phase,
-    join::{self, Clip, Facts, Plan},
+    join::{self, Facts, Plan},
 };
 use reqwest::header;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::IgnoredAny};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -111,8 +110,6 @@ struct Part {
     /// The id of the job.
     job: String,
     file: PathBuf,
-    /// The joined video pauses after it.
-    pause: bool,
 }
 
 /// What an export was begun with.
@@ -138,8 +135,25 @@ struct Kept {
     r18: bool,
     stamp: String,
     started_unix: u64,
-    /// The jobs whose videos are joined, in order, each with whether a pause follows it.
-    parts: Vec<(String, bool)>,
+    /// The ids of the jobs whose videos are joined, in order.
+    #[serde(deserialize_with = "jobs_of")]
+    parts: Vec<String>,
+}
+
+/// Reads the jobs of a kept export. Version 0.1.18 kept each as `[id, pause]`, with
+/// whether the joined video paused after it: the pause is let go of, and the videos follow
+/// each other at once.
+fn jobs_of<'de, D: Deserializer<'de>>(parts: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Part {
+        Job(String),
+        Paused(String, IgnoredAny),
+    }
+    let parts = Vec::<Part>::deserialize(parts)?.into_iter();
+    Ok(parts
+        .map(|(Part::Job(job) | Part::Paused(job, _))| job)
+        .collect())
 }
 
 impl Order {
@@ -240,9 +254,7 @@ fn write_down(run: &Run) -> std::io::Result<()> {
         r18: order.r18,
         stamp: order.stamp.clone(),
         started_unix: order.started_unix,
-        parts: (order.parts.iter())
-            .map(|part| (part.job.clone(), part.pause))
-            .collect(),
+        parts: (order.parts.iter()).map(|part| part.job.clone()).collect(),
     };
     if let Some(home) = run.kept.parent() {
         std::fs::create_dir_all(home)?;
@@ -330,7 +342,6 @@ impl Desk {
                 Some(Part {
                     job: job.id.clone(),
                     file: self.video_of(job)?,
-                    pause: job.pause,
                 })
             })
             .collect();
@@ -397,8 +408,8 @@ impl Desk {
     }
 
     /// Begins anew the exports a stopped server left under way, as they were begun: the same
-    /// videos in the same order, with the same pauses, sent under the same name. One whose
-    /// label or videos are no longer what they were is given up.
+    /// videos in the same order, sent under the same name. One whose label or videos are no
+    /// longer what they were is given up.
     pub(super) fn resume_exports(self: &Arc<Self>) {
         for (home, zoned) in [(&self.exports_dir, false), (&self.zone_exports_dir, true)] {
             for entry in std::fs::read_dir(home).into_iter().flatten().flatten() {
@@ -411,12 +422,11 @@ impl Desk {
                 // in its own place: an export of an R18 label in the zone, and only that
                 let order = kept.filter(|kept| kept.r18 == zoned).and_then(|kept| {
                     let book = self.lock();
-                    let parts = kept.parts.iter().map(|(job, pause)| {
+                    let parts = kept.parts.iter().map(|job| {
                         let job = book.jobs.iter().find(|known| known.id == *job)?;
                         Some(Part {
                             job: job.id.clone(),
                             file: self.video_of(job)?,
-                            pause: *pause,
                         })
                     });
                     Some(Order {
@@ -546,14 +556,13 @@ impl Desk {
                     .map_err(|e| join(e.to_string()))?;
             }
             let mut clips = Vec::new();
-            for Part { job, file, pause } in &order.parts {
+            for Part { job, file } in &order.parts {
                 let facts = probe(file)
                     .await
                     .map_err(|e| join(format!("the video of job {job}: {e}")))?;
-                let pause = *pause;
-                clips.push((file.clone(), Clip { facts, pause }));
+                clips.push((file.clone(), facts));
             }
-            let parts: Vec<Clip> = clips.iter().map(|(_, clip)| clip.clone()).collect();
+            let parts: Vec<Facts> = clips.iter().map(|(_, facts)| facts.clone()).collect();
             let args = match join::plan(&parts) {
                 Plan::Copy => {
                     let files: Vec<PathBuf> = clips.iter().map(|(file, _)| file.clone()).collect();
@@ -654,5 +663,34 @@ impl Desk {
         }
         let placed: Value = response.json().await.map_err(|e| e.to_string())?;
         Ok(placed["page"].as_str().map(str::to_owned))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kept(parts: &Value) -> Value {
+        json!({
+            "label": "study", "name": "解説", "r18": false, "stamp": "20261126-101500",
+            "started_unix": 1_795_000_000_u64, "parts": parts,
+        })
+    }
+
+    #[test]
+    fn what_an_export_was_begun_with_is_written_as_its_jobs_in_order() {
+        let read: Kept = serde_json::from_value(kept(&json!(["a", "b"]))).expect("readable");
+        assert_eq!(read.parts, ["a", "b"]);
+        let written = serde_json::to_value(&read).expect("JSON");
+        assert_eq!(written, kept(&json!(["a", "b"])));
+    }
+
+    #[test]
+    fn an_export_an_earlier_version_kept_with_its_pauses_is_read_as_its_jobs() {
+        let earlier = kept(&json!([["a", true], ["b", false], ["c", true]]));
+        let read: Kept = serde_json::from_value(earlier).expect("readable");
+        assert_eq!(read.parts, ["a", "b", "c"], "the pauses are let go of");
+        let written = serde_json::to_value(&read).expect("JSON");
+        assert_eq!(written["parts"], json!(["a", "b", "c"]));
     }
 }
