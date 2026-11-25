@@ -3,6 +3,7 @@
 pub mod cli;
 pub mod comfy;
 pub mod config;
+pub mod depict;
 pub mod depot;
 pub mod desk;
 pub mod gpu;
@@ -15,6 +16,7 @@ pub mod order;
 pub mod picture;
 pub mod rewrite;
 pub mod shot;
+pub mod still;
 pub mod translate;
 
 pub use http::app;

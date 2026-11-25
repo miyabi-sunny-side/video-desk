@@ -67,8 +67,19 @@ struct Setup {
     /// Whether it is told about the depot.
     depot: bool,
     ffmpeg: Ffmpeg,
-    /// Whether it offers two video models, 本体 A and 本体 B, instead of one.
-    two: bool,
+    offer: Offer,
+}
+
+/// The models the desk under test offers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Offer {
+    /// One video model.
+    One,
+    /// Two video models, 本体 A and 本体 B.
+    Two,
+    /// One video model, and two image models for stills, 画像 A and 画像 B, one of each
+    /// family.
+    Stills,
 }
 
 impl Default for Setup {
@@ -77,10 +88,31 @@ impl Default for Setup {
             switch: true,
             depot: true,
             ffmpeg: Ffmpeg::Real,
-            two: false,
+            offer: Offer::One,
         }
     }
 }
+
+/// The image models of the settings that offer stills.
+const STILLS: &str = "image:
+  megapixels: 2
+  choices:
+    - name: 画像 A
+      family: minimax-h3-image
+      unet: image-a.safetensors
+      text_encoder: te.safetensors
+      vae: image-a-vae.safetensors
+      steps: 6
+      sampler: euler
+      scheduler: simple
+    - name: 画像 B
+      family: p-h3-image
+      unet: image-b.safetensors
+      text_encoder: image-b-te.safetensors
+      vae: image-b-vae.safetensors
+      sampler: euler
+      sigmas: [1.0, 0.9, 0.5, 0.0]
+";
 
 /// The video model of the settings that offer one.
 const ONE: &str = "  unet: unet.safetensors
@@ -147,10 +179,19 @@ impl Rig {
         .await
     }
 
+    /// A desk that offers stills beside its one video model.
+    async fn stills() -> Self {
+        Self::set_up(Setup {
+            offer: Offer::Stills,
+            ..Setup::default()
+        })
+        .await
+    }
+
     /// A desk that offers two video models.
     async fn two() -> Self {
         Self::set_up(Setup {
-            two: true,
+            offer: Offer::Two,
             ..Setup::default()
         })
         .await
@@ -190,8 +231,13 @@ impl Rig {
             String::new()
         };
         let yaml = format!(
-            "comfyui: http://127.0.0.1:{comfy}\noutput_dir: {output}\n{gpu}llm:\n  url: http://127.0.0.1:{llm}/v1\n{depot}model:\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n{video}",
-            video = if setup.two { TWO } else { ONE },
+            "comfyui: http://127.0.0.1:{comfy}\noutput_dir: {output}\n{gpu}llm:\n  url: http://127.0.0.1:{llm}/v1\n{depot}model:\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n{video}{stills}",
+            video = if setup.offer == Offer::Two { TWO } else { ONE },
+            stills = if setup.offer == Offer::Stills {
+                STILLS
+            } else {
+                ""
+            },
             comfy = ports[0],
             output = dir.path().join("output").display(),
             llm = ports[2],
@@ -986,6 +1032,7 @@ async fn pictures_reach_the_llm_and_comfyui() {
         json!({
             "first": {"file": "first.png", "width": 64, "height": 36},
             "last": {"file": "last.png", "width": 64, "height": 36},
+            "base": null,
             "refs": [{"file": "ref1.png", "width": 80, "height": 40}],
         })
     );
@@ -1809,7 +1856,9 @@ async fn the_page_is_told_what_can_be_ordered() {
             "depot": true, "ffmpeg": true, "pause_seconds": 1.0,
             "models": [{"name": "unet", "unet": "unet.safetensors", "steps": 8, "sampler": "euler", "scheduler": "simple"}],
             "default_model": "unet",
-        })
+            "image_models": [], "default_image_model": null, "max_still_pictures": 8,
+        }),
+        "a desk whose settings name no image model offers no stills"
     );
 }
 
@@ -2142,7 +2191,7 @@ async fn a_desk_with_one_model_asks_comfyui_to_let_go_of_nothing() {
 async fn without_a_switch_the_first_job_makes_sure_and_the_next_ones_swap() {
     let rig = Rig::set_up(Setup {
         switch: false,
-        two: true,
+        offer: Offer::Two,
         ..Setup::default()
     })
     .await;
@@ -2171,7 +2220,7 @@ async fn without_a_switch_the_first_job_makes_sure_and_the_next_ones_swap() {
 async fn a_failure_to_let_go_of_a_model_fails_the_job() {
     let rig = Rig::set_up(Setup {
         switch: false,
-        two: true,
+        offer: Offer::Two,
         ..Setup::default()
     })
     .await;
@@ -3912,4 +3961,619 @@ async fn videos_from_before_the_pauses_are_read_as_they_are_and_paused_after() {
     let kept: Value =
         serde_json::from_slice(&std::fs::read(dir.join("job.json")).unwrap()).unwrap();
     assert_eq!(kept["pause"], false, "written down once it is changed");
+}
+
+/// An order for a still.
+fn still(instruction: &str) -> Form {
+    words(instruction).text("kind", "still")
+}
+
+impl Rig {
+    /// What `GET` answers for a path of the desk: the status, the kind of content, the bytes.
+    async fn fetched(&self, path: &str) -> (u16, String, Vec<u8>) {
+        let response = self.http.get(self.url(path)).send().await.unwrap();
+        let status = response.status().as_u16();
+        let kind = response.headers().get("content-type");
+        let kind = kind.map_or(String::new(), |kind| kind.to_str().unwrap().to_owned());
+        (status, kind, response.bytes().await.unwrap().to_vec())
+    }
+
+    /// The classes of the nodes of the graph ComfyUI was sent last.
+    fn classes(&self) -> Vec<String> {
+        let graph = self.graph();
+        let nodes = graph.as_object().unwrap().values();
+        nodes
+            .map(|node| node["class_type"].as_str().unwrap().to_owned())
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn a_picture_is_changed_into_a_still_by_an_image_model() {
+    let rig = Rig::stills().await;
+    let form = still("猫の毛を白くする")
+        .text("seed", "42")
+        .part("base", file(png(864, 480), "frame.png"))
+        .part("ref", file(png(80, 40), "hat.png"));
+    let id = rig.ordered(form).await;
+    let job = rig.reaches(&id, "done").await;
+    assert_eq!(job["kind"], "still");
+    assert_eq!(job["seconds"], 0, "a still has no length");
+    assert_eq!(job["shape"], "wide", "the shape of the picture it changes");
+    assert_eq!(job["model"], Value::Null, "no video model");
+    assert_eq!(job["image_model"]["name"], "画像 A", "the first on offer");
+    assert_eq!(
+        job["pictures"],
+        json!({
+            "first": null, "last": null,
+            "base": {"file": "base.png", "width": 864, "height": 480},
+            "refs": [{"file": "ref1.png", "width": 80, "height": 40}],
+        })
+    );
+
+    // the LLM is asked as for a still: the pictures by their tags, no length, no frame
+    let asked = &rig.posts("llm", "/v1/chat/completions")[0];
+    assert_eq!(asked["asked"], "still_prompt");
+    assert_eq!(
+        asked["texts"],
+        json!([
+            "The picture to change, <Picture 1>:",
+            "Reference image <Picture 2>:",
+            "The request:\n猫の毛を白くする"
+        ])
+    );
+    assert_eq!(asked["images"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        asked["order"],
+        json!([
+            "pictures", "parts", "keeps", "words", "says", "looks", "back"
+        ]),
+        "the order the LLM writes its answer in: the user's words before their translation"
+    );
+    assert_eq!(
+        job["prompt"],
+        "<Picture 1> shows the thing 1. <Picture 2> shows the thing 2. \
+         Make it: 猫の毛を白くする. It looks new. Keep the light. Everything else stays.",
+        "one paragraph, with every picture named; no timeline and no line about music"
+    );
+    assert_eq!(job["gist"], "「猫の毛を白くする」の絵です。");
+
+    // ComfyUI is given the graph of the image model's family
+    let graph = rig.graph();
+    assert_eq!(graph["133"]["class_type"], "MiniMaxH3ImageConditioning");
+    assert_eq!(graph["133"]["inputs"]["prompt"], job["prompt"]);
+    assert_eq!(graph["136"]["inputs"]["unet_name"], "image-a.safetensors");
+    assert_eq!(graph["129"]["class_type"], "KSampler");
+    assert_eq!(graph["129"]["inputs"]["seed"], 42);
+    assert_eq!(graph["scale_1"]["inputs"]["resize_type.megapixels"], 2.0);
+    assert_eq!(
+        graph["9"]["inputs"]["filename_prefix"],
+        format!("video/desk/{id}")
+    );
+    let classes = rig.classes();
+    assert!(
+        !classes.iter().any(|class| class.contains("Video")),
+        "nothing of a video: {classes:?}"
+    );
+    let uploaded = rig.uploaded();
+    assert_eq!(uploaded.len(), 2, "{uploaded:?}");
+    let loaded = |node: &str| graph[node]["inputs"]["image"].as_str().unwrap().to_owned();
+    assert_ne!(loaded("load_1"), loaded("load_2"));
+
+    // the still is kept where the videos are, and served as a picture
+    assert_eq!(job["video"], format!("video/desk/{id}_00001_.png"));
+    let (status, kind, bytes) = rig.fetched(&format!("/api/jobs/{id}/still")).await;
+    assert_eq!((status, kind.as_str()), (200, "image/png"));
+    assert_eq!(image::load_from_memory(&bytes).unwrap().width(), 64);
+    let (status, ..) = rig.fetched(&format!("/api/jobs/{id}/video")).await;
+    assert_eq!(status, 404, "a still is no video");
+    let saved = rig
+        .http
+        .get(rig.url(&format!("/api/jobs/{id}/still?download")))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        saved.headers()["content-disposition"],
+        format!("attachment; filename=\"{id}.png\"")
+    );
+}
+
+#[tokio::test]
+async fn words_alone_make_a_still_in_the_shape_that_is_asked_for() {
+    let rig = Rig::stills().await;
+    let id = rig
+        .ordered(
+            still("窓辺で眠る猫")
+                .text("shape", "tall")
+                .text("model", "画像 B"),
+        )
+        .await;
+    let job = rig.reaches(&id, "done").await;
+    assert_eq!(job["shape"], "tall");
+    assert_eq!(job["image_model"]["family"], "p-h3-image");
+    let asked = &rig.posts("llm", "/v1/chat/completions")[0];
+    assert_eq!(
+        asked["texts"],
+        json!(["Frame: 9:16, portrait.", "The request:\n窓辺で眠る猫"])
+    );
+    assert_eq!(
+        asked["order"],
+        json!(["parts", "style", "words", "says", "back"]),
+        "nothing about how a part looks: that is asked only where a picture is changed"
+    );
+    assert_eq!(
+        job["prompt"], "Make it: 窓辺で眠る猫. Keep the light. A plain photograph.",
+        "the user's words alone, and a style where they named none"
+    );
+    let graph = rig.graph();
+    assert_eq!(graph["133"]["class_type"], "PH3ImageConditioning");
+    assert_eq!(graph["115"]["class_type"], "ResolutionSelector");
+    assert_eq!(graph["133"]["inputs"]["width"], json!(["115", 0]));
+    assert_eq!(
+        graph["115"]["inputs"]["aspect_ratio"],
+        "9:16 (Portrait Widescreen)"
+    );
+    assert_eq!(graph["128"]["inputs"]["sigmas"], "1, 0.9, 0.5, 0");
+    assert!(rig.uploaded().is_empty(), "no picture goes to ComfyUI");
+}
+
+#[tokio::test]
+async fn a_still_that_brings_its_prompt_is_made_with_it_as_it_is() {
+    let rig = Rig::stills().await;
+    let prompt = "Change the fur of the cat in <Picture 1> to white.\nKeep the room.";
+    let form = still("猫の毛を白くする")
+        .text("prompt", prompt)
+        .part("base", file(png(64, 36), "frame.png"));
+    let id = rig.ordered(form).await;
+    let job = rig.reaches(&id, "done").await;
+    assert_eq!(job["wording"], "given");
+    assert_eq!(
+        job["instruction"], "猫の毛を白くする",
+        "the user's words stay"
+    );
+    assert_eq!(rig.graph()["133"]["inputs"]["prompt"], prompt);
+    assert!(
+        rig.posts("llm", "/v1/chat/completions").is_empty(),
+        "the LLM is not asked"
+    );
+
+    // words used as they are
+    let id = rig
+        .ordered(still("A grey cat on a windowsill.").text("raw", "true"))
+        .await;
+    rig.reaches(&id, "done").await;
+    assert_eq!(
+        rig.graph()["133"]["inputs"]["prompt"],
+        "A grey cat on a windowsill."
+    );
+    assert!(rig.posts("llm", "/v1/chat/completions").is_empty());
+}
+
+#[tokio::test]
+async fn the_prompt_of_a_still_is_written_without_making_it() {
+    let rig = Rig::stills().await;
+    let before = rig.kept();
+    let form = still("猫に帽子をかぶせる")
+        .part("base", file(png(64, 36), "frame.png"))
+        .part("ref", file(png(80, 40), "hat.png"));
+    let (status, draft) = rig.drafted(form).await;
+    assert_eq!(status, 200, "{draft}");
+    assert_eq!(
+        draft["prompt"],
+        "<Picture 1> shows the thing 1. <Picture 2> shows the thing 2. \
+         Make it: 猫に帽子をかぶせる. It looks new. Keep the light. Everything else stays."
+    );
+    assert_eq!(draft["gist"], "「猫に帽子をかぶせる」の絵です。");
+    assert_eq!(draft["left_out"], json!([]));
+    let asked = rig.posts("llm", "/v1/chat/completions");
+    assert_eq!(asked[0]["asked"], "still_prompt");
+    assert_eq!(rig.kept(), before, "nothing is kept");
+    assert!(
+        rig.posts("comfyui", "/prompt").is_empty(),
+        "nothing is made"
+    );
+    assert!(
+        rig.calls("gpu-switch").is_empty(),
+        "the GPU is not asked for"
+    );
+
+    // a part of the request that reached no part is told
+    rig.set("llm_forgets", "赤い大きな帽子");
+    rig.set("llm_deaf", "");
+    let (status, draft) = rig.drafted(still("猫に赤い大きな帽子をかぶせる")).await;
+    assert_eq!(status, 200, "{draft}");
+    assert_eq!(draft["left_out"], json!(["赤い大きな帽子"]), "{draft}");
+}
+
+#[tokio::test]
+async fn words_a_still_left_out_are_asked_for_again() {
+    let rig = Rig::stills().await;
+    rig.set("llm_forgets", "首に赤いリボン");
+    let id = rig.ordered(still("猫の首に赤いリボンを結ぶ")).await;
+    let job = rig.reaches(&id, "done").await;
+    let asked = rig.posts("llm", "/v1/chat/completions");
+    assert_eq!(asked.len(), 2, "asked again: {asked:?}");
+    let again = asked[1]["texts"].as_array().unwrap();
+    assert_eq!(
+        again.last().unwrap(),
+        "Your last answer left these pieces of the request out of the \"words\" of every part: \
+         「首に赤いリボン」. Hand them out too."
+    );
+    assert_eq!(job["gist"], "「猫の首に赤いリボンを結ぶ」の絵です。");
+}
+
+#[tokio::test]
+async fn one_model_makes_way_for_the_next_between_videos_and_stills() {
+    let rig = Rig::stills().await;
+    // the tenant has the GPU already: what ComfyUI holds is the desk's to know
+    rig.set("owner", "video");
+    let made = |form: Form| async {
+        let id = rig.ordered(form).await;
+        rig.reaches(&id, "done").await
+    };
+    made(words("猫が振り向く")).await;
+    let first = made(still("猫を白くする").text("model", "画像 A")).await;
+    assert!(
+        first["took"]["swapping"].as_f64().is_some(),
+        "the video model made way: {}",
+        first["took"]
+    );
+    made(still("猫を黒くする").text("model", "画像 A")).await;
+    made(still("猫を青くする").text("model", "画像 B")).await;
+    made(words("猫が座る")).await;
+    assert_eq!(
+        rig.swaps(),
+        [
+            // what the tenant held before the desk started is not known
+            "free",
+            "unet.safetensors",
+            "free",
+            "image-a.safetensors",
+            // the same image model again: nothing to let go of
+            "image-a.safetensors",
+            "free",
+            "image-b.safetensors",
+            "free",
+            "unet.safetensors",
+        ]
+    );
+    assert_eq!(rig.most_held(), "1", "never two models at once");
+}
+
+#[tokio::test]
+async fn a_video_is_asked_of_comfyui_as_before_on_a_desk_that_offers_stills() {
+    let plain = Rig::new().await;
+    let offering = Rig::stills().await;
+    let mut graphs = Vec::new();
+    for rig in [&plain, &offering] {
+        let form = words("猫が振り向く")
+            .text("seed", "42")
+            .part("first", file(png(64, 36), "a.png"))
+            .part("ref", file(png(80, 40), "sheet.png"));
+        let id = rig.ordered(form).await;
+        let job = rig.reaches(&id, "done").await;
+        assert_eq!(job["kind"], "video");
+        assert_eq!(job["image_model"], Value::Null);
+        let mut graph = rig.graph();
+        assert_eq!(
+            graph["92"]["inputs"]["filename_prefix"],
+            format!("video/desk/{id}")
+        );
+        graph["92"]["inputs"]["filename_prefix"] = Value::Null;
+        graphs.push(graph);
+    }
+    assert_eq!(graphs[0], graphs[1], "the same graph");
+    assert_eq!(
+        plain.swaps(),
+        ["unet.safetensors"],
+        "one model on offer: nothing is asked to make way"
+    );
+}
+
+#[tokio::test]
+async fn a_still_under_an_r18_label_lies_in_the_zone_like_a_video() {
+    let rig = Rig::stills().await;
+    let zone = rig.label("zone", true).await;
+    let form = still("猫を白くする")
+        .text("label", zone.clone())
+        .part("base", file(png(64, 36), "frame.png"));
+    let id = rig.ordered(form).await;
+    let job = rig.reaches(&id, "done").await;
+    assert_eq!(job["video"], "still.png", "taken in with its job");
+
+    assert!(
+        rig.listed(None).await.is_empty(),
+        "not in the list that names no label"
+    );
+    assert_eq!(rig.listed(Some(&zone)).await, std::slice::from_ref(&id));
+    let dir = rig.path("state").join("r18/jobs").join(&id);
+    for name in ["job.json", "base.png", "still.png"] {
+        assert!(dir.join(name).is_file(), "{name} lies in the zone");
+    }
+    assert!(!rig.path("state/jobs").join(&id).exists());
+    // nothing of it is left in ComfyUI: not the still, not the picture, not the prompt
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !rig.saved().is_empty() || rig.uploaded().iter().any(|(_, size)| *size > 100) {
+        assert!(
+            Instant::now() < deadline,
+            "{:?} {:?}",
+            rig.saved(),
+            rig.uploaded()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let prompt = job["prompt_id"].as_str().unwrap();
+    assert_eq!(
+        rig.history(prompt).await,
+        json!({}),
+        "no entry in the history"
+    );
+    let (status, kind, _) = rig.fetched(&format!("/api/jobs/{id}/still")).await;
+    assert_eq!((status, kind.as_str()), (200, "image/png"));
+
+    // a still that is stopped leaves nothing behind either
+    rig.set("hold", "");
+    let stopped = rig
+        .ordered(still("猫を黒くする").text("label", zone.clone()))
+        .await;
+    rig.reaches(&stopped, "generating").await;
+    let (status, _) = rig
+        .send(
+            reqwest::Method::POST,
+            &format!("/api/jobs/{stopped}/cancel"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, 200);
+    rig.reaches(&stopped, "cancelled").await;
+    rig.clear("hold");
+    assert!(rig.saved().is_empty(), "{:?}", rig.saved());
+    assert!(
+        rig.logged(&stopped).iter().all(|line| !line.contains("猫")),
+        "the words stay out of the log"
+    );
+
+    // out of the zone it is listed again, and stays with its job
+    let (status, moved) = rig.relabel(&id, "default").await;
+    assert_eq!(status, 200, "{moved}");
+    assert_eq!(rig.listed(None).await, std::slice::from_ref(&id));
+    assert!(rig.path("state/jobs").join(&id).join("still.png").is_file());
+}
+
+#[tokio::test]
+async fn a_still_put_under_an_r18_label_takes_its_picture_along() {
+    let rig = Rig::stills().await;
+    let id = rig.ordered(still("窓辺で眠る猫")).await;
+    rig.reaches(&id, "done").await;
+    assert_eq!(rig.saved(), [format!("{id}_00001_.png")]);
+    let zone = rig.label("zone", true).await;
+    let (status, moved) = rig.relabel(&id, &zone).await;
+    assert_eq!(status, 200, "{moved}");
+    assert_eq!(moved["video"], "still.png");
+    assert!(rig.saved().is_empty(), "nothing stays in ComfyUI's output");
+    assert!(
+        rig.path("state/r18/jobs")
+            .join(&id)
+            .join("still.png")
+            .is_file()
+    );
+    let (status, ..) = rig.fetched(&format!("/api/jobs/{id}/still")).await;
+    assert_eq!(status, 200);
+    // and it is gone with its job
+    let deleted = rig
+        .http
+        .delete(rig.url(&format!("/api/jobs/{id}")))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(deleted.status(), 204);
+    assert!(!rig.path("state/r18/jobs").join(&id).exists());
+}
+
+#[tokio::test]
+async fn a_desk_without_image_models_takes_no_order_for_a_still() {
+    let rig = Rig::new().await;
+    let before = rig.kept();
+    let (status, refused) = rig.order(still("猫を白くする")).await;
+    assert_eq!(status, 400, "{refused}");
+    assert_eq!(refused["error"], "stills_not_offered");
+    let (status, refused) = rig.drafted(still("猫を白くする")).await;
+    assert_eq!(status, 400, "{refused}");
+    assert_eq!(refused["error"], "stills_not_offered");
+    assert_eq!(rig.kept(), before, "nothing is kept");
+    assert!(rig.calls("llm").is_empty() && rig.calls("comfyui").is_empty());
+    // a video is ordered as ever
+    let id = rig
+        .ordered(words("猫が振り向く").text("kind", "video"))
+        .await;
+    rig.reaches(&id, "done").await;
+}
+
+#[tokio::test]
+async fn stills_that_cannot_be_made_are_refused_with_the_reason() {
+    let rig = Rig::stills().await;
+    let picture = || file(png(64, 36), "a.png");
+    let refused = |form: Form| async {
+        let (status, answer) = rig.order(form).await;
+        assert_eq!(status, 400, "{answer}");
+        (
+            answer["error"].as_str().unwrap().to_owned(),
+            answer["slot"].clone(),
+        )
+    };
+    assert_eq!(
+        refused(still("猫").part("first", picture())).await,
+        ("picture_misplaced".to_owned(), json!("first")),
+        "a still has no first picture"
+    );
+    assert_eq!(
+        refused(still("猫").part("last", picture())).await.0,
+        "picture_misplaced"
+    );
+    assert_eq!(
+        refused(words("猫").part("base", picture())).await,
+        ("picture_misplaced".to_owned(), json!("base")),
+        "a video has no picture to change"
+    );
+    assert_eq!(
+        refused(still("猫").text("model", "unet")).await.0,
+        "no_such_model",
+        "a video model makes no still"
+    );
+    assert_eq!(
+        refused(words("猫").text("model", "画像 A")).await.0,
+        "no_such_model",
+        "an image model makes no video"
+    );
+    assert_eq!(refused(still(" ")).await.0, "instruction_empty");
+    let mut crowded = still("猫").part("base", picture());
+    for _ in 0..8 {
+        crowded = crowded.part("ref", picture());
+    }
+    assert_eq!(
+        refused(crowded).await.0,
+        "too_many_refs",
+        "eight pictures at most, the one to change among them"
+    );
+    let (status, answer) = rig.order(still("猫").text("kind", "picture")).await;
+    assert_eq!((status, answer["error"].as_str()), (400, Some("invalid")));
+    assert!(
+        rig.listed(Some("default")).await.is_empty(),
+        "no job was made"
+    );
+
+    // eight pictures are taken
+    let mut full = still("猫").part("base", picture());
+    for _ in 0..7 {
+        full = full.part("ref", picture());
+    }
+    let id = rig.ordered(full).await;
+    rig.reaches(&id, "done").await;
+    assert_eq!(
+        rig.graph()["133"]["inputs"]["images.image_8"],
+        json!(["fit_8", 0])
+    );
+}
+
+#[tokio::test]
+async fn a_still_becomes_a_picture_of_the_next_job() {
+    let rig = Rig::stills().await;
+    rig.set("sample_still", "made.png");
+    std::fs::write(rig.path("made.png"), png(96, 54)).unwrap();
+    let made = rig.ordered(still("窓辺で眠る猫")).await;
+    rig.reaches(&made, "done").await;
+
+    // the picture the next still changes
+    let next = rig
+        .ordered(still("猫を白くする").text("base", format!("still:{made}")))
+        .await;
+    let job = rig.reaches(&next, "done").await;
+    assert_eq!(
+        job["pictures"]["base"],
+        json!({"file": "base.png", "width": 96, "height": 54}),
+        "a copy of its own"
+    );
+    // the first picture of the next video, and one of its reference pictures
+    let video = rig
+        .ordered(
+            words("猫が起きる")
+                .text("first", format!("still:{made}"))
+                .text("ref", format!("still:{made}")),
+        )
+        .await;
+    let job = rig.reaches(&video, "done").await;
+    assert_eq!(job["pictures"]["first"]["width"], 96);
+    assert_eq!(job["pictures"]["refs"][0]["width"], 96);
+    assert_eq!(
+        rig.graph()["133"]["class_type"],
+        "MiniMaxH3ReferenceToVideo"
+    );
+
+    // what is no finished still is no picture
+    let (status, refused) = rig
+        .order(words("猫").text("first", format!("still:{video}")))
+        .await;
+    assert_eq!(status, 400, "{refused}");
+    assert_eq!(refused["error"], "picture_unusable");
+    assert_eq!(refused["slot"], "first");
+}
+
+#[tokio::test]
+async fn the_image_model_that_was_sent_last_is_offered_first_for_a_still() {
+    let mut rig = Rig::stills().await;
+    let (_, info) = rig.get("/api/info").await;
+    assert_eq!(info["default_image_model"], "画像 A", "the first on offer");
+    assert_eq!(info["default_model"], "unet");
+    let names: Vec<&str> = info["image_models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|model| model["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["画像 A", "画像 B"]);
+    assert_eq!(info["image_models"][1]["family"], "p-h3-image");
+
+    let id = rig.ordered(still("猫").text("model", "画像 B")).await;
+    rig.reaches(&id, "done").await;
+    let (_, info) = rig.get("/api/info").await;
+    assert_eq!(info["default_image_model"], "画像 B");
+    assert_eq!(
+        info["default_model"], "unet",
+        "the video model is its own matter"
+    );
+    // a still that names no model is made with it
+    let id = rig.ordered(still("犬")).await;
+    let job = rig.reaches(&id, "done").await;
+    assert_eq!(job["image_model"]["name"], "画像 B");
+
+    rig.stop_server();
+    rig.start_server().await;
+    let (_, info) = rig.get("/api/info").await;
+    assert_eq!(info["default_image_model"], "画像 B", "read from the jobs");
+}
+
+#[tokio::test]
+async fn a_still_is_listed_with_the_videos_and_is_no_part_of_the_joined_video() {
+    let rig = Rig::stills().await;
+    let first = rig.made("default").await;
+    let picture = rig.ordered(still("窓辺で眠る猫")).await;
+    rig.reaches(&picture, "done").await;
+    let second = rig.made("default").await;
+    let (jobs, videos) = rig.order_of("default").await;
+    assert_eq!(jobs, [first.clone(), picture.clone(), second.clone()]);
+    assert_eq!(videos, [first.clone(), second.clone()], "the videos alone");
+    assert!(!rig.pauses_of("default").await.contains(&picture));
+    let labels = rig.labels().await;
+    assert_eq!(
+        (labels[0]["jobs"].clone(), labels[0]["videos"].clone()),
+        (json!(3), json!(2))
+    );
+    // it takes a place in the order like any job
+    let (status, order) = rig.reorder("default", &[&picture, &second, &first]).await;
+    assert_eq!(status, 200, "{order}");
+    assert_eq!(order["jobs"], json!([picture, second, first]));
+    assert_eq!(order["videos"], json!([second, first]));
+}
+
+#[tokio::test]
+async fn a_failed_still_says_where_it_happened() {
+    let rig = Rig::stills().await;
+    rig.set("comfy_error", "");
+    let id = rig.ordered(still("猫を白くする")).await;
+    let job = rig.reaches(&id, "failed").await;
+    assert_eq!(job["failure"]["at"], "comfyui");
+    assert_eq!(job["video"], Value::Null);
+    let (status, ..) = rig.fetched(&format!("/api/jobs/{id}/still")).await;
+    assert_eq!(status, 404, "nothing was made");
+    rig.clear("comfy_error");
+    rig.set("llm_down", "");
+    let id = rig.ordered(still("猫を黒くする")).await;
+    let job = rig.reaches(&id, "failed").await;
+    assert_eq!(job["failure"]["at"], "llm");
+    assert_eq!(
+        rig.posts("comfyui", "/prompt").len(),
+        1,
+        "it never got to ComfyUI"
+    );
 }

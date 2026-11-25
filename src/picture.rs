@@ -1,6 +1,6 @@
 //! Pictures the user hands in: what they are, a small copy for the page and one for the LLM.
 use base64::Engine;
-use image::{ImageFormat, ImageReader, imageops::FilterType};
+use image::{ImageDecoder, ImageFormat, ImageReader, imageops::FilterType, metadata::Orientation};
 use sha2::{Digest, Sha256};
 use std::{fmt::Write as _, io::Cursor};
 
@@ -13,6 +13,8 @@ pub const SIGHT_EDGE: u32 = 1024;
 pub struct Kind {
     /// The extension the file is kept under.
     pub ext: &'static str,
+    /// The size the picture is seen at: a picture that says it is to be turned by a quarter
+    /// has its sides the other way round in its file.
     pub width: u32,
     pub height: u32,
 }
@@ -28,7 +30,21 @@ pub fn inspect(bytes: &[u8]) -> Result<Kind, String> {
         Some(ImageFormat::WebP) => "webp",
         _ => return Err("not a PNG, JPEG or WebP picture".into()),
     };
-    let (width, height) = reader.into_dimensions().map_err(|e| e.to_string())?;
+    let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
+    let (width, height) = decoder.dimensions();
+    // ComfyUI loads a picture turned the way its EXIF data says: that is its shape
+    let quarter = matches!(
+        decoder.orientation(),
+        Ok(Orientation::Rotate90
+            | Orientation::Rotate270
+            | Orientation::Rotate90FlipH
+            | Orientation::Rotate270FlipH)
+    );
+    let (width, height) = if quarter {
+        (height, width)
+    } else {
+        (width, height)
+    };
     Ok(Kind { ext, width, height })
 }
 
@@ -156,6 +172,41 @@ mod tests {
                 height: 20
             })
         );
+    }
+
+    /// A JPEG that says, in its EXIF data, how it is to be turned to be seen upright.
+    fn turned(width: u32, height: u32, orientation: u8) -> Vec<u8> {
+        let plain = jpeg(&png(width, height), width.max(height)).expect("jpeg");
+        // an APP1 segment with one tag, Orientation, right after the start of the image
+        let mut exif = b"Exif\0\0II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
+        exif.extend([orientation, 0, 0, 0, 0, 0, 0, 0]);
+        let mut out = plain[..2].to_vec();
+        out.extend([0xff, 0xe1]);
+        out.extend(u16::try_from(exif.len() + 2).expect("short").to_be_bytes());
+        out.extend(exif);
+        out.extend(&plain[2..]);
+        out
+    }
+
+    #[test]
+    fn a_picture_has_the_size_it_is_seen_at() {
+        // a camera held upright writes the picture lying on its side, and says so
+        assert_eq!(
+            inspect(&turned(40, 20, 6)).map(|kind| (kind.width, kind.height)),
+            Ok((20, 40)),
+            "turned by a quarter: the sides change places"
+        );
+        assert_eq!(
+            inspect(&turned(40, 20, 8)).map(|kind| (kind.width, kind.height)),
+            Ok((20, 40))
+        );
+        for upright in [1, 3] {
+            assert_eq!(
+                inspect(&turned(40, 20, upright)).map(|kind| (kind.width, kind.height)),
+                Ok((40, 20)),
+                "orientation {upright}"
+            );
+        }
     }
 
     #[test]

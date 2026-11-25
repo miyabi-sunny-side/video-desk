@@ -18,6 +18,9 @@ const info = (patch: Partial<Info> = {}): Info => ({
   pause_seconds: 1,
   models: [],
   default_model: "",
+  image_models: [],
+  default_image_model: null,
+  max_still_pictures: 8,
   ...patch,
 });
 

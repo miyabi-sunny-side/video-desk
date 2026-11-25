@@ -31,3 +31,37 @@ test("a desk with one model offers no choice, and makes its videos with that one
     cards.getByRole("listitem").last().locator("video"),
   ).toBeVisible();
 });
+
+test("a desk without image models offers no still", async ({ page }) => {
+  await page.goto("/");
+  const words = page.getByRole("textbox", { name: "どんな動画にするか" });
+  await expect(words).toBeVisible();
+  await expect(page.getByRole("group", { name: "作る物" })).toHaveCount(0);
+  await expect(page.getByRole("radio", { name: "静止画" })).toHaveCount(0);
+  await expect(page.getByRole("group", { name: "長さ" })).toBeVisible();
+
+  await words.fill("猫があくびをする");
+  await page.getByRole("button", { name: "作る", exact: true }).click();
+  // the card of this order, among those the other tests left
+  const card = page
+    .getByRole("list", { name: "作った動画" })
+    .getByRole("listitem")
+    .filter({ hasText: "猫があくびをする" });
+  await expect(card.locator("video")).toBeVisible();
+  // a frame becomes an end of the next video, and nothing else
+  await card.getByRole("button", { name: "コマを切り出す" }).click();
+  const cut = card.getByRole("group", { name: "コマを切り出す" });
+  await expect(
+    cut.getByRole("button", { name: "最初の絵にする" }),
+  ).toBeVisible();
+  await expect(cut.getByRole("button", { name: "静止画にする" })).toHaveCount(
+    0,
+  );
+  // what the page says before anything is ordered, for the count of what is shown at first
+  if (process.env.SHOTS) {
+    await page.screenshot({
+      path: `${process.env.SHOTS}/one-form.png`,
+      fullPage: true,
+    });
+  }
+});

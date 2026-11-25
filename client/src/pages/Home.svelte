@@ -41,11 +41,13 @@
     addRefs,
     draftFrom,
     emptyDraft,
+    formKind,
     leftText,
     orderForm,
     outdated,
     overwrites,
     promptForm,
+    refsRoom,
     refusalText,
     scrollToShow,
     unfinished,
@@ -66,8 +68,10 @@
     { value: "square", label: "正方形" },
   ];
 
-  /** A place a picture can go: one of the two ends, or reference picture `ref` (from 0). */
-  type Target = "first" | "last" | { ref: number };
+  /** A place a picture can go: one of the two ends of a video, the picture a still changes, or reference picture `ref` (from 0). */
+  type Target = "first" | "last" | "base" | { ref: number };
+  /** What the still a job made is used as next. */
+  type Use = "base" | "first" | "last" | "ref";
 
   const info = $derived(shelf.info);
   /** The jobs under the open tab, in the order of its label. `null` until they are read: another tab's are never shown in their place. */
@@ -103,6 +107,15 @@
   /** Why an export did not begin. */
   let exportProblem = $state<string | null>(null);
   let draft = $state<Draft | null>(null);
+  /** The desk makes stills: its settings name an image model. */
+  const stills = $derived((info?.image_models.length ?? 0) > 0);
+  /** The form orders a still. */
+  const still = $derived(stills && draft?.kind === "still");
+  /** The models the form offers for what it orders. */
+  const offered = $derived(
+    (still ? info?.image_models : info?.models)?.map((model) => model.name) ??
+      [],
+  );
   /** What the form held on the other side: the R18 tabs and the others each keep their own, so that words and pictures written for an R18 label never show under another tab. */
   let shelved: Draft | null = null;
   /** The tab the form was last shown under, and whether its label was R18. */
@@ -196,10 +209,12 @@
     }
     untrack(() => {
       if (info && formOf && formOf.id !== id && formOf.r18 !== label.r18) {
-        // the model is no part of what was written: it goes along to the other side
+        // the models are no part of what was written: they go along to the other side
         const model = draft?.model ?? info.default_model;
+        const imageModel = draft?.imageModel ?? info.default_image_model ?? "";
         [draft, shelved] = [shelved ?? emptyDraft(info), draft];
         draft.model = model;
+        draft.imageModel = imageModel;
         problem = null;
         // a prompt that is being written is for the form that was put aside
         leaveWriting();
@@ -334,7 +349,7 @@
     if (!draft) {
       return;
     }
-    if (target === "first" || target === "last") {
+    if (typeof target === "string") {
       release(draft[target]);
       draft[target] = pick;
     } else if (pick === null) {
@@ -357,10 +372,11 @@
     if (!draft || !info || picks.length === 0) {
       return;
     }
-    const { refs, left } = addRefs(draft.refs, picks, info.max_refs);
+    const most = refsRoom(draft, info);
+    const { refs, left } = addRefs(draft.refs, picks, most);
     draft.refs = refs;
     left.forEach(release);
-    problem = left.length > 0 ? leftText(left.length, info.max_refs) : null;
+    problem = left.length > 0 ? leftText(left.length, most) : null;
   }
 
   /** How many pictures the slot takes at once: every free place for a new reference picture, else one. */
@@ -370,7 +386,7 @@
     }
     return target.ref < draft.refs.length
       ? 1
-      : info.max_refs - draft.refs.length;
+      : refsRoom(draft, info) - draft.refs.length;
   }
 
   /** Opens the file dialog for the slot being chosen for. */
@@ -396,7 +412,7 @@
     pickerOpen = false;
     if (draft && info && room(choosing) > 1) {
       addMany(marked);
-      if (draft.refs.length >= info.max_refs) {
+      if (draft.refs.length >= refsRoom(draft, info)) {
         choosing = null;
         return;
       }
@@ -485,15 +501,30 @@
     }
   }
 
-  /** A frame cut out of a job's video becomes one end of the next video, in the same shape. */
-  function useFrame(job: Job, end: "first" | "last", file: File) {
+  /** Puts a picture where it is used next: as the picture the next still changes, as one end of the next video, in the shape of the job it comes from, or among the reference pictures. The form orders what the picture is for. */
+  function use(job: Job, as: Use, pick: Pick) {
     if (!draft) {
       return;
     }
-    put(end, fromFile(file));
-    draft.shape = job.shape;
     problem = null;
+    if (as === "ref") {
+      addMany([pick]);
+    } else {
+      put(as, pick);
+      draft.kind = as === "base" ? "still" : "video";
+      draft.shape = job.shape;
+    }
     void showForm();
+  }
+
+  /** A frame cut out of a job's video becomes one end of the next video, or the picture the next still changes. */
+  function useFrame(job: Job, end: "first" | "last" | "base", file: File) {
+    use(job, end, fromFile(file));
+  }
+
+  /** The still a job made is changed once more, or becomes a picture of the next video. */
+  function useStill(job: Job, as: Use) {
+    use(job, as, { kind: "still", id: job.id });
   }
 
   /** Gives up what is under way about the prompt of the form: the form is another one now. */
@@ -577,7 +608,12 @@
           writeProblem = {
             text:
               error instanceof Refused
-                ? refusalText(error.error, error.slot, error.message)
+                ? refusalText(
+                    error.error,
+                    error.slot,
+                    error.message,
+                    target.kind,
+                  )
                 : "送れませんでした。もう一度試してください",
             reason: null,
           };
@@ -590,7 +626,7 @@
   }
 
   async function order(ordered: Draft) {
-    problem = unready(ordered);
+    problem = info ? unready(ordered, info) : null;
     if (problem !== null) {
       return;
     }
@@ -611,7 +647,7 @@
     } catch (error) {
       problem =
         error instanceof Refused
-          ? refusalText(error.error, error.slot, error.message)
+          ? refusalText(error.error, error.slot, error.message, ordered.kind)
           : "送れませんでした。もう一度試してください";
     } finally {
       sending = false;
@@ -645,11 +681,11 @@
     if (!info || !draft) {
       return;
     }
-    const next = draftFrom(job, from, info, draft.model);
+    const next = draftFrom(job, from, info, draft.model, draft.imageModel);
     if (overwrites(draft) && next.prompt !== draft.prompt) {
       ask({
         title: "prompt を置き換える",
-        text: "今の prompt は、この動画の内容に置き換わります。",
+        text: `今の prompt は、この${job.kind === "still" ? "静止画" : "動画"}の内容に置き換わります。`,
         yes: "置き換える",
         run: () => putBack(next, from),
       });
@@ -661,9 +697,11 @@
   /** Makes `next` the form, and brings what is to be changed into sight. */
   function putBack(next: Draft, from: "instruction" | "prompt") {
     if (draft) {
-      [draft.first, draft.last, ...draft.refs].forEach(release);
+      [draft.first, draft.last, draft.base, ...draft.refs].forEach(release);
     }
     leaveWriting();
+    // a still that is put back on a desk that offers none any more is worded as a video
+    next.kind = info ? formKind(next.kind, info) : next.kind;
     draft = next;
     problem = null;
     // to the prompt when that is what was asked for, or all the job has
@@ -829,12 +867,22 @@
     },
   );
 
+  /** What a reference picture does, told on hover. */
+  const refHint = $derived(
+    still
+      ? "人物や物の見た目を伝えます。言葉では「2 枚目の絵」のように指せます"
+      : "人物や場所の見た目を伝えます。動画のコマにはなりません",
+  );
+
   function pickerTitle(target: Target | null): string {
     if (target === "first") {
       return "最初の絵を選ぶ";
     }
     if (target === "last") {
       return "最後の絵を選ぶ";
+    }
+    if (target === "base") {
+      return "元の絵を選ぶ";
     }
     return "設定画を選ぶ";
   }
@@ -883,12 +931,33 @@
     {/if}
 
     <form class="order" hidden={previewing} bind:this={form} {onsubmit}>
+      {#if stills}
+        <fieldset class="kind">
+          <legend>作る物</legend>
+          {#each [["video", "動画"], ["still", "静止画"]] as [value, name] (value)}
+            <label>
+              <input
+                type="radio"
+                name="kind"
+                {value}
+                bind:group={draft.kind}
+                onchange={() => (problem = null)}
+              />
+              <span>{name}</span>
+            </label>
+          {/each}
+        </fieldset>
+      {/if}
       <textarea
         bind:this={words}
         bind:value={draft.instruction}
         rows="4"
-        aria-label="どんな動画にするか"
-        placeholder="どんな動画にしますか（日本語で書けます）"
+        aria-label={still ? "どんな絵にするか" : "どんな動画にするか"}
+        placeholder={still
+          ? draft.base
+            ? "絵をどう変えますか（日本語で書けます）"
+            : "どんな絵にしますか（日本語で書けます）"
+          : "どんな動画にしますか（日本語で書けます）"}
         {onkeydown}></textarea>
 
       <label class="switch">
@@ -909,6 +978,7 @@
             bind:this={editor}
             bind:value={draft.prompt}
             wrote={draft.wrote}
+            {still}
             {writing}
             problem={writeProblem}
             outdated={outdated(draft)}
@@ -920,36 +990,47 @@
       {/if}
 
       <div class="slots">
-        <Slot
-          label="最初の絵"
-          hint="動画の最初のコマになります"
-          pick={draft.first}
-          onchoose={() => choose("first")}
-          onfiles={(files) => put("first", fromFile(files[0]))}
-          onclear={() => put("first", null)}
-        />
-        <Slot
-          label="最後の絵"
-          hint="動画の最後のコマになります"
-          pick={draft.last}
-          onchoose={() => choose("last")}
-          onfiles={(files) => put("last", fromFile(files[0]))}
-          onclear={() => put("last", null)}
-        />
+        {#if still}
+          <Slot
+            label="元の絵"
+            hint="この絵を直します。無ければ、言葉だけから絵を作ります"
+            pick={draft.base}
+            onchoose={() => choose("base")}
+            onfiles={(files) => put("base", fromFile(files[0]))}
+            onclear={() => put("base", null)}
+          />
+        {:else}
+          <Slot
+            label="最初の絵"
+            hint="動画の最初のコマになります"
+            pick={draft.first}
+            onchoose={() => choose("first")}
+            onfiles={(files) => put("first", fromFile(files[0]))}
+            onclear={() => put("first", null)}
+          />
+          <Slot
+            label="最後の絵"
+            hint="動画の最後のコマになります"
+            pick={draft.last}
+            onchoose={() => choose("last")}
+            onfiles={(files) => put("last", fromFile(files[0]))}
+            onclear={() => put("last", null)}
+          />
+        {/if}
         {#each draft.refs as pick, n (n)}
           <Slot
             label={draft.refs.length > 1 ? `設定画 ${n + 1}` : "設定画"}
-            hint="人物や場所の見た目を伝えます。動画のコマにはなりません"
+            hint={refHint}
             {pick}
             onchoose={() => choose({ ref: n })}
             onfiles={(files) => put({ ref: n }, fromFile(files[0]))}
             onclear={() => put({ ref: n }, null)}
           />
         {/each}
-        {#if draft.refs.length < info.max_refs}
+        {#if draft.refs.length < refsRoom(draft, info)}
           <Slot
             label="設定画"
-            hint="人物や場所の見た目を伝えます。動画のコマにはなりません"
+            hint={refHint}
             pick={null}
             onchoose={() => choose({ ref: draft?.refs.length ?? 0 })}
             onfiles={(files) => addMany(files.map(fromFile))}
@@ -960,43 +1041,56 @@
       </div>
 
       <div class="options">
-        <fieldset>
-          <legend>長さ</legend>
-          {#each info.seconds as seconds (seconds)}
-            <label>
-              <input
-                type="radio"
-                name="seconds"
-                value={seconds}
-                bind:group={draft.seconds}
-              />
-              <span>{seconds} 秒</span>
-            </label>
-          {/each}
-        </fieldset>
-        <fieldset>
-          <legend>向き</legend>
-          {#each SHAPES as shape (shape.value)}
-            <label>
-              <input
-                type="radio"
-                name="shape"
-                value={shape.value}
-                bind:group={draft.shape}
-              />
-              <span>{shape.label}</span>
-            </label>
-          {/each}
-        </fieldset>
+        {#if !still}
+          <fieldset>
+            <legend>長さ</legend>
+            {#each info.seconds as seconds (seconds)}
+              <label>
+                <input
+                  type="radio"
+                  name="seconds"
+                  value={seconds}
+                  bind:group={draft.seconds}
+                />
+                <span>{seconds} 秒</span>
+              </label>
+            {/each}
+          </fieldset>
+        {/if}
+        <!-- a still has the shape of the picture it changes -->
+        {#if !(still && draft.base)}
+          <fieldset>
+            <legend>向き</legend>
+            {#each SHAPES as shape (shape.value)}
+              <label>
+                <input
+                  type="radio"
+                  name="shape"
+                  value={shape.value}
+                  bind:group={draft.shape}
+                />
+                <span>{shape.label}</span>
+              </label>
+            {/each}
+          </fieldset>
+        {/if}
         <div class="go">
-          {#if info.models.length > 1}
+          {#if offered.length > 1}
             <label class="model">
               <span>モデル</span>
-              <select bind:value={draft.model}>
-                {#each info.models as model (model.name)}
-                  <option value={model.name}>{model.name}</option>
-                {/each}
-              </select>
+              {#if still}
+                <select bind:value={draft.imageModel}>
+                  {#each offered as name (name)}
+                    <option value={name}>{name}</option>
+                  {/each}
+                </select>
+              {:else}
+                <select bind:value={draft.model}>
+                  {#each offered as name (name)}
+                    <option value={name}>{name}</option>
+                  {/each}
+                </select>
+              {/if}
             </label>
           {/if}
           <button
@@ -1117,10 +1211,18 @@
             onfrom={previewing ? (job) => player?.from(job.id) : undefined}
             onarrange={arrange}
             onpause={pause}
+            {stills}
             onframe={useFrame}
+            onuse={useStill}
             onagain={(job) =>
               void order(
-                draftFrom(job, "instruction", info, draft?.model ?? ""),
+                draftFrom(
+                  job,
+                  "instruction",
+                  info,
+                  draft?.model ?? "",
+                  draft?.imageModel,
+                ),
               )}
             onedit={edit}
             oncancel={(job) => void cancel(job)}
@@ -1148,9 +1250,12 @@
 
 {#if deleting}
   {@const job = deleting}
-  <Modal title="動画を消す" onclose={() => (deleting = null)}>
+  {@const made = job.kind === "still" ? "静止画" : "動画"}
+  <Modal title={`${made}を消す`} onclose={() => (deleting = null)}>
     <p class="confirm">
-      {job.video ? "この動画と、渡した絵を消します。" : "この記録を消します。"}
+      {job.video
+        ? `この${made}と、渡した絵を消します。`
+        : "この記録を消します。"}
     </p>
     <div class="actions">
       <button
@@ -1392,6 +1497,20 @@
     padding: 0
     color: var(--c-muted)
     font-size: var(--fs-sm)
+
+  // What the form orders, a video or a still, stands above everything it changes below.
+  // The two names say what is chosen between: the name of the group is for screen readers.
+  .kind
+    align-self: flex-start
+
+    legend
+      position: absolute
+      width: 1px
+      height: 1px
+      margin: 0
+      overflow: hidden
+      clip-path: inset(50%)
+      white-space: nowrap
 
   fieldset label
     cursor: pointer

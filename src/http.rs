@@ -5,6 +5,7 @@ use crate::{
         Desk, Export, Missing, Order, Passage, Refusal, Source, Unchanged, Undrafted, Unstarted,
         Untranslated,
     },
+    job::Kind,
     join,
     label::{self, Label},
     shot::Shape,
@@ -45,6 +46,7 @@ pub fn app(desk: Arc<Desk>) -> Router {
         .route("/jobs/{id}", patch(change_job).delete(delete))
         .route("/jobs/{id}/cancel", post(cancel))
         .route("/jobs/{id}/video", get(video))
+        .route("/jobs/{id}/still", get(still))
         .route("/jobs/{id}/pictures/{file}", get(picture))
         .route("/prompts", post(write_prompt))
         .route("/translate", post(translate_passage))
@@ -105,9 +107,14 @@ fn not_found() -> Response {
 async fn info(State(desk): State<Arc<Desk>>) -> Json<Value> {
     let video = &desk.config.video;
     let (models, first) = desk.models();
+    // no image model: the desk makes videos only, and the page offers no stills
+    let stills = desk.image_models();
     Json(json!({
         "models": models,
         "default_model": first.name,
+        "image_models": stills.map_or(&[][..], |(models, _)| models),
+        "default_image_model": stills.map(|(_, first)| &first.name),
+        "max_still_pictures": crate::config::STILL_PICTURES,
         "seconds": video.seconds,
         "default_seconds": video.default_seconds,
         "max_refs": video.max_refs,
@@ -364,6 +371,7 @@ async fn change_job(
 /// What a multipart form has been read into so far.
 #[derive(Default)]
 struct Form {
+    kind: Kind,
     instruction: String,
     raw: bool,
     seconds: Option<u32>,
@@ -371,6 +379,7 @@ struct Form {
     seed: Option<u64>,
     first: Option<Source>,
     last: Option<Source>,
+    base: Option<Source>,
     refs: Vec<Source>,
     label: Option<String>,
     model: Option<String>,
@@ -383,6 +392,7 @@ fn field(form: &mut Form, name: &str, value: &str) -> Result<(), String> {
     // a browser sends the line breaks of a form as CR LF: the user typed LF
     let typed = || value.replace("\r\n", "\n");
     match name {
+        "kind" => form.kind = Kind::parse(value).ok_or_else(bad)?,
         "instruction" => form.instruction = typed(),
         "raw" => form.raw = matches!(value, "true" | "1" | "on"),
         "seconds" => form.seconds = Some(value.parse().map_err(|_| bad())?),
@@ -391,6 +401,7 @@ fn field(form: &mut Form, name: &str, value: &str) -> Result<(), String> {
         "seed" => form.seed = Some(value.trim().parse().map_err(|_| bad())?),
         "first" => form.first = Some(Source::parse(value).ok_or_else(bad)?),
         "last" => form.last = Some(Source::parse(value).ok_or_else(bad)?),
+        "base" => form.base = Some(Source::parse(value).ok_or_else(bad)?),
         "ref" => form.refs.push(Source::parse(value).ok_or_else(bad)?),
         "label" => form.label = Some(value.to_owned()),
         "model" => form.model = Some(value.to_owned()),
@@ -421,8 +432,18 @@ fn refusal(refusal: Refusal) -> Response {
         Refusal::NoSuchLabel => ("no_such_label", "no such label".to_owned(), None),
         Refusal::NoSuchModel => (
             "no_such_model",
-            "no video model of that name is on offer".to_owned(),
+            "no model of that name is on offer".to_owned(),
             None,
+        ),
+        Refusal::StillsNotOffered => (
+            "stills_not_offered",
+            "the settings name no image model: this desk makes videos only".to_owned(),
+            None,
+        ),
+        Refusal::Misplaced(slot) => (
+            "picture_misplaced",
+            format!("what is ordered takes no picture as {slot:?}"),
+            Some(slot.to_owned()),
         ),
         Refusal::Storage(message) => {
             return problem(StatusCode::INTERNAL_SERVER_ERROR, "storage", message);
@@ -451,6 +472,7 @@ async fn read_order(desk: &Desk, mut multipart: Multipart) -> Result<Order, Resp
             match name.as_str() {
                 "first" => form.first = Some(bytes),
                 "last" => form.last = Some(bytes),
+                "base" => form.base = Some(bytes),
                 "ref" => form.refs.push(bytes),
                 _ => return Err(invalid(format!("unknown file field {name:?}"))),
             }
@@ -460,6 +482,7 @@ async fn read_order(desk: &Desk, mut multipart: Multipart) -> Result<Order, Resp
         field(&mut form, &name, &value).map_err(invalid)?;
     }
     Ok(Order {
+        kind: form.kind,
         instruction: form.instruction,
         raw: form.raw,
         seconds: form.seconds.unwrap_or(desk.config.video.default_seconds),
@@ -467,6 +490,7 @@ async fn read_order(desk: &Desk, mut multipart: Multipart) -> Result<Order, Resp
         seed: form.seed,
         first: form.first,
         last: form.last,
+        base: form.base,
         refs: form.refs,
         label: form.label,
         model: form.model,
@@ -574,10 +598,37 @@ async fn video(
     Path(id): Path<String>,
     request: Request,
 ) -> Response {
-    match desk.video(&id) {
+    match desk.made(&id, Kind::Video) {
         Some(path) => serve(path, request).await,
         None => not_found(),
     }
+}
+
+/// The still a job made. With `download` in the query the browser saves it under a name
+/// of its own instead of showing it.
+async fn still(
+    State(desk): State<Arc<Desk>>,
+    Path(id): Path<String>,
+    Query(wanted): Query<Wanted>,
+    request: Request,
+) -> Response {
+    let Some(path) = desk.made(&id, Kind::Still) else {
+        return not_found();
+    };
+    let mut response = serve(path, request).await;
+    if wanted.download.is_some()
+        && let Ok(named) = format!("attachment; filename=\"{id}.png\"").parse()
+    {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_DISPOSITION, named);
+    }
+    response
+}
+
+#[derive(Deserialize)]
+struct Wanted {
+    download: Option<String>,
 }
 
 async fn picture(
@@ -739,6 +790,36 @@ mod tests {
             form.prompt.as_deref(),
             Some("A cat.\n\nTimeline:\n- It turns.\n")
         );
+    }
+
+    #[test]
+    fn the_fields_of_a_still_are_placed() {
+        let mut form = Form::default();
+        assert_eq!(form.kind, Kind::Video, "an order that names no kind");
+        for (name, value) in [
+            ("kind", "still"),
+            ("base", "still:20261124-153012-2abc"),
+            ("ref", "job:20261124-153012-2abc/base.png"),
+        ] {
+            field(&mut form, name, value).expect(name);
+        }
+        assert_eq!(form.kind, Kind::Still);
+        assert_eq!(
+            form.base,
+            Some(Source::Still {
+                id: "20261124-153012-2abc".into()
+            }),
+            "the still of an earlier job"
+        );
+        assert_eq!(form.refs.len(), 1);
+        for (name, value) in [
+            ("kind", "picture"),
+            ("base", "still:../x"),
+            ("base", "still:"),
+        ] {
+            let error = field(&mut form, name, value).expect_err(name);
+            assert!(error.contains(name), "{error}");
+        }
     }
 
     #[test]

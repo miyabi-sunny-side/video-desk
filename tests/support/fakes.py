@@ -2,15 +2,17 @@
 
 usage: fakes.py DIR COMFY_PORT SWITCH_PORT LLM_PORT DEPOT_PORT
 
-ComfyUI (COMFY_PORT). Videos are "saved" as copies of sample.mp4 under DIR/output, uploaded
-pictures are kept under DIR/input. A prompt that is interrupted leaves the queue a moment
+ComfyUI (COMFY_PORT). Videos are "saved" as copies of sample.mp4 under DIR/output, and the
+picture of a graph that ends in SaveImage as a PNG; uploaded pictures are kept under DIR/input. A prompt that is interrupted leaves the queue a moment
 later, as the real one does between two steps, and is in the history only from then on.
-It holds the video model of every prompt it was given, as the real one does, until POST /free
+It holds the model of every prompt it was given, a video model or an image model, as the
+real one does, until POST /free
 has it let go of them all, which takes effect a moment after the answer. GET /system_stats
 tells the memory it has free, which grows when a model leaves, and DIR/most_held the most
 models it held at once. The switch below starts it empty when it hands the GPU to a tenant
 that did not have it, and stops it when the GPU is given back.
   sample        the file under DIR that is saved in place of sample.mp4
+  sample_still  the file under DIR that is saved as the picture of a still
   hold          while present, queued prompts stay unfinished
   comfy_reject  while present, POST /prompt answers 400 with a node error
   comfy_error   while present, a prompt ends with an execution error
@@ -27,7 +29,8 @@ gpu-switch (SWITCH_PORT)
 LLM (LLM_PORT)
   llm_reply     the content of the next replies (absent: the parts of a prompt, with the request
                 in the scene and handed whole to the first step; for a passage to translate,
-                the passage after "訳: " or "EN: ")
+                the passage after "訳: " or "EN: "; for a still, the parts of its prompt,
+                with the request handed whole to the first part)
   llm_forgets   a part of the request that is handed to no step, until the LLM is told so
   llm_loses     a part of a passage that its translation does not keep, until the LLM is told so
   llm_deaf      while present, being told changes nothing
@@ -54,11 +57,13 @@ import json
 import os
 import re
 import shutil
+import struct
 import sys
 import threading
 import time
 import unicodedata
 import urllib.parse
+import zlib
 
 d, ports = sys.argv[1], [int(p) for p in sys.argv[2:6]]
 SAMPLE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sample.mp4")
@@ -77,8 +82,27 @@ GIB = 1 << 30
 
 
 REF_NAMES = {f"ref_images.ref_image_{n}" for n in range(9)}
-# prompt id -> an input the reference node does not have
+# prompt id -> (the node, an input it does not have)
 unknown = {}
+# the pictures each image node takes: the first counts a hundred from 0, the second names nine
+IMAGE_NAMES = {"MiniMaxH3ImageConditioning": {f"images.image_{n}" for n in range(100)},
+               "PH3ImageConditioning": {f"images.image_{n}" for n in range(1, 10)}}
+stills = set()  # the prompts whose graph saves a picture
+
+
+def png(width, height, colour):
+    """A picture of one colour, as the bytes of a PNG."""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    rows = b"".join(b"\x00" + bytes(colour) * width for _ in range(height))
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+
+
+def one(graph, key, cls=None):
+    """The value of the input `key` of the first node that has it (and is of class `cls`)."""
+    for node in graph.values():
+        if key in node.get("inputs", {}) and cls in (None, node.get("class_type")):
+            return node["inputs"][key]
 
 
 def path(name):
@@ -188,11 +212,21 @@ class Comfy(Base):
                 messages = [["execution_start", {}], ["execution_error", {"node_type": "SamplerCustomAdvanced", "exception_message": "CUDA out of memory\n"}]]
                 return self.answer({pid: {"status": {"status_str": "error", "completed": False, "messages": messages}, "outputs": {}}})
             if pid in unknown:
-                messages = [["execution_start", {}], ["execution_error", {"node_type": "MiniMaxH3ReferenceToVideo", "exception_message": f"MiniMaxH3ReferenceToVideo.execute() got an unexpected keyword argument '{unknown[pid]}'\n"}]]
+                cls, name = unknown[pid]
+                messages = [["execution_start", {}], ["execution_error", {"node_type": cls, "exception_message": f"{cls}.execute() got an unexpected keyword argument '{name}'\n"}]]
                 return self.answer({pid: {"status": {"status_str": "error", "completed": False, "messages": messages}, "outputs": {}}})
             prefix = prompts[pid]
             folder, name = os.path.split(prefix)
             os.makedirs(path(os.path.join("output", folder)), exist_ok=True)
+            if pid in stills:
+                saved = path(os.path.join("output", folder, name + "_00001_.png"))
+                if flag("sample_still"):
+                    shutil.copyfile(path(open(path("sample_still")).read().strip()), saved)
+                else:
+                    with open(saved, "wb") as f:
+                        f.write(png(64, 36, (200, 120, 30)))
+                outputs = {"9": {"images": [{"filename": name + "_00001_.png", "subfolder": folder, "type": "output"}]}}
+                return self.answer({pid: {"status": {"status_str": "success", "completed": True, "messages": []}, "outputs": outputs}})
             sample = path(open(path("sample")).read().strip()) if flag("sample") else SAMPLE
             shutil.copyfile(sample, path(os.path.join("output", folder, name + "_00001_.mp4")))
             outputs = {"92": {"images": [{"filename": name + "_00001_.mp4", "subfolder": folder, "type": "output"}], "animated": [True]}}
@@ -252,18 +286,22 @@ class Comfy(Base):
             if flag("comfy_reject"):
                 return self.answer({"error": {"type": "prompt_outputs_failed_validation", "message": "Prompt outputs failed validation"},
                                     "node_errors": {"136": {"class_type": "UNETLoader", "errors": [{"message": "Value not in list", "details": "unet_name"}]}}}, 400)
-            hold(data["prompt"]["136"]["inputs"]["unet_name"])
+            hold(one(data["prompt"], "unet_name", "UNETLoader"))
             with lock:
                 queued[0] += 1
                 pid = f"p{queued[0]}"
-                prompts[pid] = data["prompt"]["92"]["inputs"]["filename_prefix"]
+                prompts[pid] = one(data["prompt"], "filename_prefix")
                 graphs[pid] = data["prompt"]
-                # like the real node, which takes ref_image_0 to ref_image_8 and fails on any other name
+                if any(node["class_type"] == "SaveImage" for node in data["prompt"].values()):
+                    stills.add(pid)
+                # like the real nodes, which take the pictures they name and fail on any other name
                 for node in data["prompt"].values():
-                    if node["class_type"] == "MiniMaxH3ReferenceToVideo":
-                        for name in node["inputs"]:
-                            if name.startswith("ref_images.") and name not in REF_NAMES:
-                                unknown[pid] = name
+                    cls = node["class_type"]
+                    for name in node["inputs"]:
+                        if cls == "MiniMaxH3ReferenceToVideo" and name.startswith("ref_images.") and name not in REF_NAMES:
+                            unknown[pid] = (cls, name)
+                        if cls in IMAGE_NAMES and name.startswith("images.") and name not in IMAGE_NAMES[cls]:
+                            unknown[pid] = (cls, name)
             return self.answer({"prompt_id": pid})
         self.answer({})
 
@@ -312,7 +350,12 @@ class Llm(Base):
         texts = [part["text"] for part in content if part["type"] == "text"]
         images = [part["image_url"]["url"][:23] for part in content if part["type"] == "image_url"]
         passage = next((text.split("\n", 1)[1] for text in texts if text.startswith("The passage:")), None)
-        noted = {"texts": texts, "images": images, "seed": data.get("seed"), "model": data.get("model")}
+        asked = (data.get("response_format") or {}).get("json_schema", {}).get("name")
+        # the real one writes the keys of its answer in the order the schema names them
+        schema = (data.get("response_format") or {}).get("json_schema", {}).get("schema") or {}
+        order = list(schema.get("properties", {})) + list(schema.get("properties", {}).get("parts", {}).get("items", {}).get("properties", {}))
+        noted = {"texts": texts, "images": images, "seed": data.get("seed"), "model": data.get("model"), "asked": asked, "order": order,
+                 "system": data["messages"][0]["content"].split(".")[0]}
         if passage is not None:
             # which way a passage goes is told by what the LLM is told about its job
             noted["to"] = "ja" if "into Japanese" in data["messages"][0]["content"].split(".")[0] else "en"
@@ -328,6 +371,20 @@ class Llm(Base):
             if flag("llm_loses") and not told:
                 passage = passage.replace(open(path("llm_loses")).read(), "")
             reply = json.dumps({"text": ("訳: " if noted["to"] == "ja" else "EN: ") + passage}, ensure_ascii=False)
+        elif asked == "still_prompt":
+            request = next(text for text in texts if text.startswith("The request:")).split("\n", 1)[1]
+            told = any(text.startswith("Your last answer left") for text in texts) and not flag("llm_deaf")
+            words = request.split(open(path("llm_forgets")).read(), 1) if flag("llm_forgets") and not told else [request]
+            tags = [f"<Picture {n}>" for n in range(1, 1 + len(images))]
+            parts = [{"words": words[0], "says": f"Make it: {request}", "looks": "It looks new.", "back": f"「{request}」の絵です。"},
+                     {"words": words[-1] if len(words) > 1 else "", "says": "Keep the light.", "looks": "", "back": ""}]
+            if not tags:
+                # as the request asks: how a part looks is told only where a picture is changed
+                for part in parts:
+                    del part["looks"]
+            answer = {"pictures": {tag: f"the thing {n}" for n, tag in enumerate(tags, 1)}, "parts": parts,
+                      "keeps": "Everything else stays."} if tags else {"parts": parts, "style": "A plain photograph."}
+            reply = json.dumps(answer, ensure_ascii=False)
         else:
             request = next(text for text in texts if text.startswith("The request:")).split("\n", 1)[1]
             told = any(text.startswith("Your last answer left") for text in texts) and not flag("llm_deaf")

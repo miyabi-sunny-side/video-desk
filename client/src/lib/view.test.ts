@@ -7,6 +7,9 @@ import {
   draftFrom,
   emptyDraft,
   failureText,
+  formKind,
+  imageModelFor,
+  refsRoom,
   frameAt,
   frameCount,
   frameName,
@@ -40,7 +43,7 @@ function job(patch: Partial<Job> = {}): Job {
     seconds: 5,
     shape: "wide",
     seed: 42,
-    pictures: { first: null, last: null, refs: [] },
+    pictures: { first: null, last: null, base: null, refs: [] },
     phase: "done",
     phase_since_unix: 1000,
     waiting_for: [],
@@ -53,9 +56,57 @@ function job(patch: Partial<Job> = {}): Job {
     label: "default",
     pause: true,
     model: MODEL_A,
+    kind: "video",
+    image_model: null,
     ...patch,
   };
 }
+
+/** A finished still, made by changing a picture. */
+function still(patch: Partial<Job> = {}): Job {
+  return job({
+    kind: "still",
+    seconds: 0,
+    model: null,
+    image_model: IMAGE_B,
+    instruction: "猫の毛を白くする",
+    prompt: "Change the fur of the cat to white.",
+    pictures: {
+      first: null,
+      last: null,
+      base: { file: "base.png", width: 864, height: 480 },
+      refs: [{ file: "ref1.jpg", width: 80, height: 40 }],
+    },
+    video: "video/desk/20261124-153012-2abc_00001_.png",
+    took: { writing: 8, waiting: 1, swapping: null, generating: 22 },
+    ...patch,
+  });
+}
+
+const IMAGE_A = {
+  name: "画像 A",
+  family: "minimax-h3-image" as const,
+  unet: "image-a.safetensors",
+  text_encoder: "te.safetensors",
+  vae: "image-a-vae.safetensors",
+  sampler: "euler",
+  steps: 6,
+  scheduler: "simple",
+  sigmas: null,
+  megapixels: 2,
+};
+const IMAGE_B = {
+  name: "画像 B",
+  family: "p-h3-image" as const,
+  unet: "image-b.safetensors",
+  text_encoder: "image-b-te.safetensors",
+  vae: "image-b-vae.safetensors",
+  sampler: "euler",
+  steps: null,
+  scheduler: null,
+  sigmas: [1, 0.9, 0.5, 0],
+  megapixels: 4,
+};
 
 const MODEL_A = {
   name: "本体 A",
@@ -82,6 +133,15 @@ const INFO = {
   pause_seconds: 1,
   models: [MODEL_A, MODEL_B],
   default_model: "本体 B",
+  image_models: [IMAGE_A, IMAGE_B],
+  default_image_model: "画像 B",
+  max_still_pictures: 8,
+};
+/** A desk whose settings name no image model. */
+const VIDEOS_ONLY = {
+  ...INFO,
+  image_models: [],
+  default_image_model: null,
 };
 
 describe("clock", () => {
@@ -279,6 +339,7 @@ describe("when", () => {
 describe("drafts", () => {
   it("start from the defaults the server offers", () => {
     expect(emptyDraft(INFO)).toEqual({
+      kind: "video",
       instruction: "",
       edit: false,
       prompt: "",
@@ -288,8 +349,10 @@ describe("drafts", () => {
       shape: "wide",
       seed: "",
       model: "本体 B",
+      imageModel: "画像 B",
       first: null,
       last: null,
+      base: null,
       refs: [],
     });
   });
@@ -332,10 +395,12 @@ describe("drafts", () => {
       pictures: {
         first: { file: "first.png", width: 1, height: 1 },
         last: null,
+        base: null,
         refs: [{ file: "ref1.jpg", width: 1, height: 1 }],
       },
     });
     expect(draftFrom(made, "instruction", INFO, "本体 B")).toEqual({
+      kind: "video",
       instruction: "猫が振り向く",
       edit: false,
       prompt: "",
@@ -345,8 +410,10 @@ describe("drafts", () => {
       shape: "tall",
       seed: "",
       model: "本体 A",
+      imageModel: "画像 B",
       first: { kind: "job", id: made.id, file: "first.png" },
       last: null,
+      base: null,
       refs: [{ kind: "job", id: made.id, file: "ref1.jpg" }],
     });
   });
@@ -449,15 +516,31 @@ describe("what the LLM wrote for the form", () => {
 describe("unready", () => {
   it("names what an order with a prompt of its own still lacks", () => {
     const draft: Draft = { ...emptyDraft(INFO), instruction: "猫が振り向く" };
-    expect(unready(draft)).toBeNull();
+    expect(unready(draft, INFO)).toBeNull();
     expect(
-      unready({ ...draft, edit: true, prompt: "A cat turns." }),
+      unready({ ...draft, edit: true, prompt: "A cat turns." }, INFO),
     ).toBeNull();
-    expect(unready({ ...draft, edit: true, prompt: " \n" })).toBe(
+    expect(unready({ ...draft, edit: true, prompt: " \n" }, INFO)).toBe(
       "prompt が空です。書くか、「prompt を書かせる」で書かせてください",
     );
     // without a prompt of its own the server says what is missing
-    expect(unready({ ...draft, instruction: "" })).toBeNull();
+    expect(unready({ ...draft, instruction: "" }, INFO)).toBeNull();
+  });
+
+  it("says how many reference pictures are too many for what is ordered", () => {
+    const picture: Pick = { kind: "job", id: "j1", file: "ref1.png" };
+    const refs = (n: number) => Array.from({ length: n }, () => picture);
+    const draft: Draft = { ...emptyDraft(INFO), instruction: "猫" };
+    // the pictures stay in the form when what is ordered is changed: a video takes 4 here
+    expect(unready({ ...draft, refs: refs(4) }, INFO)).toBeNull();
+    expect(unready({ ...draft, refs: refs(6) }, INFO)).toBe(
+      "設定画は 4 枚までです（2 枚を外してください）",
+    );
+    const still: Draft = { ...draft, kind: "still", refs: refs(8) };
+    expect(unready(still, INFO)).toBeNull();
+    expect(unready({ ...still, base: picture }, INFO)).toBe(
+      "元の絵が在る時、設定画は 7 枚までです（1 枚を外してください）",
+    );
   });
 });
 
@@ -499,6 +582,9 @@ describe("pickThumb", () => {
 describe("orderForm", () => {
   const file = new File(["x"], "a.png", { type: "image/png" });
   const draft: Draft = {
+    kind: "video",
+    imageModel: "",
+    base: null,
     instruction: "猫が振り向く",
     edit: false,
     prompt: "A cat turns its head.",
@@ -660,5 +746,206 @@ describe("scrollToShow", () => {
     // also when it lies further down, or wholly below the window
     expect(scrollToShow({ top: 300, bottom: 1100 }, 64, 500)).toBe(236);
     expect(scrollToShow({ top: 1682, bottom: 2400 }, 64, 500)).toBe(1618);
+  });
+});
+
+describe("stills", () => {
+  const picture = new File(["x"], "frame.png", { type: "image/png" });
+  const base: Pick = { kind: "file", file: picture, url: "blob:frame" };
+  const made: Pick = { kind: "still", id: "20261124-153012-2abc" };
+  const fields = (form: FormData) =>
+    [...form.entries()].map(([name, value]) => [
+      name,
+      value instanceof File ? `file:${value.name}` : value,
+    ]);
+
+  it("are no part of a draft until they are asked for", () => {
+    const draft = emptyDraft(INFO);
+    expect(draft.kind).toBe("video");
+    expect(draft.base).toBeNull();
+    expect(draft.imageModel).toBe("画像 B");
+    expect(emptyDraft(VIDEOS_ONLY).imageModel).toBe("");
+  });
+
+  it("are ordered with the picture to change and the image model, and without a length", () => {
+    const draft: Draft = {
+      ...emptyDraft(INFO),
+      kind: "still",
+      instruction: "猫の毛を白くする",
+      seed: " 7 ",
+      shape: "tall",
+      base,
+      refs: [made],
+      // what the form holds for a video stays out of a still
+      first: base,
+      last: base,
+    };
+    expect(fields(orderForm(draft, "default"))).toEqual([
+      ["kind", "still"],
+      ["instruction", "猫の毛を白くする"],
+      ["seed", "7"],
+      ["base", "file:frame.png"],
+      ["ref", "still:20261124-153012-2abc"],
+      ["label", "default"],
+      ["model", "画像 B"],
+    ]);
+    // without a picture to change the shape is the user's to choose
+    expect(fields(orderForm({ ...draft, base: null, refs: [] }, "x"))).toEqual([
+      ["kind", "still"],
+      ["instruction", "猫の毛を白くする"],
+      ["shape", "tall"],
+      ["seed", "7"],
+      ["label", "x"],
+      ["model", "画像 B"],
+    ]);
+    expect(
+      fields(promptForm({ ...draft, edit: true, prompt: "A cat." })),
+    ).toEqual([
+      ["kind", "still"],
+      ["instruction", "猫の毛を白くする"],
+      ["seed", "7"],
+      ["base", "file:frame.png"],
+      ["ref", "still:20261124-153012-2abc"],
+    ]);
+  });
+
+  it("leave the order of a video as it was", () => {
+    const draft: Draft = {
+      ...emptyDraft(INFO),
+      instruction: "猫が振り向く",
+      // what the form holds for a still stays out of a video
+      base,
+    };
+    const form = orderForm(draft, "default");
+    expect(form.has("kind"), "an order that names no kind is a video").toBe(
+      false,
+    );
+    expect(form.has("base")).toBe(false);
+    expect(form.get("model")).toBe("本体 B");
+    expect(form.get("seconds")).toBe("5");
+  });
+
+  it("outdate a prompt that was written for a video, and the other way round", () => {
+    const draft = { ...emptyDraft(INFO), instruction: "猫" };
+    expect(writtenFrom({ ...draft, kind: "still" })).not.toBe(
+      writtenFrom(draft),
+    );
+    const changing = { ...draft, kind: "still" as const, base };
+    expect(writtenFrom(changing)).not.toBe(
+      writtenFrom({ ...changing, base: null }),
+    );
+    // what belongs to the other kind does not count
+    expect(writtenFrom({ ...draft, base })).toBe(writtenFrom(draft));
+    expect(writtenFrom({ ...changing, seconds: 8, first: base })).toBe(
+      writtenFrom(changing),
+    );
+  });
+
+  it("come back into the form as a still, with the picture they changed", () => {
+    const draft = draftFrom(still(), "instruction", INFO, "本体 A", "画像 A");
+    expect(draft.kind).toBe("still");
+    expect(draft.instruction).toBe("猫の毛を白くする");
+    expect(draft.base).toEqual({
+      kind: "job",
+      id: "20261124-153012-2abc",
+      file: "base.png",
+    });
+    expect(draft.refs).toEqual([
+      { kind: "job", id: "20261124-153012-2abc", file: "ref1.jpg" },
+    ]);
+    expect(draft.imageModel).toBe("画像 B");
+    expect(draft.model, "the video model the form shows").toBe("本体 A");
+    expect(draft.seconds, "a length that is on offer").toBe(5);
+    expect(draft.edit).toBe(false);
+    const changed = draftFrom(still(), "prompt", INFO, "本体 A", "画像 A");
+    expect(changed.prompt).toBe("Change the fur of the cat to white.");
+    // a video keeps the image model the form shows
+    const video = draftFrom(job(), "instruction", INFO, "本体 B", "画像 A");
+    expect(video.kind).toBe("video");
+    expect(video.imageModel).toBe("画像 A");
+    expect(video.base).toBeNull();
+  });
+
+  it("are made again with their image model as far as it is still on offer", () => {
+    expect(imageModelFor(still(), INFO, "画像 A")).toBe("画像 B");
+    const renamed = still({ image_model: { ...IMAGE_B, name: "旧い名前" } });
+    expect(imageModelFor(renamed, INFO, "画像 A"), "found by its file").toBe(
+      "画像 B",
+    );
+    const gone = still({
+      image_model: { ...IMAGE_B, unet: "image-c.safetensors" },
+    });
+    expect(imageModelFor(gone, INFO, "画像 A")).toBe("画像 A");
+    expect(imageModelFor(job(), INFO, "画像 A"), "a video").toBe("画像 A");
+  });
+
+  it("name the image model they were made with, and how it was sampled", () => {
+    expect(madeWith(still())).toBe("seed 42・画像 B（3 step・euler・4MP）");
+    expect(madeWith(still({ image_model: IMAGE_A }))).toBe(
+      "seed 42・画像 A（6 step・euler・simple・2MP）",
+    );
+  });
+
+  it("are shown and handed on as pictures", () => {
+    expect(pickThumb(made)).toBe("/api/jobs/20261124-153012-2abc/still");
+  });
+
+  it("take as many reference pictures as their model has room for", () => {
+    const draft = emptyDraft(INFO);
+    expect(refsRoom(draft, INFO), "a video").toBe(4);
+    expect(refsRoom({ ...draft, kind: "still" }, INFO)).toBe(8);
+    expect(
+      refsRoom({ ...draft, kind: "still", base }, INFO),
+      "the picture to change is one of them",
+    ).toBe(7);
+  });
+
+  it("have a usual time of their own, by image model", () => {
+    const jobs = [
+      still(),
+      still({ took: { ...still().took, generating: 30 } }),
+      still({
+        image_model: IMAGE_A,
+        took: { ...still().took, generating: 90 },
+      }),
+      job({ seconds: 0, model: null }),
+    ];
+    expect(usual(jobs, still())).toBe(26);
+    expect(usual(jobs, still({ image_model: IMAGE_A }))).toBe(90);
+    // a video is told nothing by the stills, and the other way round
+    expect(usual([still()], job())).toBeNull();
+    expect(usual([job()], still())).toBeNull();
+  });
+
+  it("are no kind of order on a desk that offers none", () => {
+    // stills were made, and the image models were taken out of the settings since
+    expect(formKind("still", INFO)).toBe("still");
+    expect(formKind("still", VIDEOS_ONLY)).toBe("video");
+    expect(formKind("video", VIDEOS_ONLY)).toBe("video");
+  });
+
+  it("say what failed and what to change in their own words", () => {
+    expect(failureText("comfyui", "still")).toBe(
+      "ComfyUI で静止画を作れませんでした",
+    );
+    expect(failureText("comfyui", "video")).toBe(
+      "ComfyUI で動画を作れませんでした",
+    );
+    expect(
+      status(
+        still({ phase: "failed", failure: { at: "comfyui", message: "x" } }),
+        0,
+        null,
+      ).text,
+    ).toBe("ComfyUI で静止画を作れませんでした");
+    expect(refusalText("instruction_empty", null, "", "still")).toBe(
+      "どんな絵にするかを書いてください",
+    );
+    expect(refusalText("picture_unusable", "base", "", "still")).toBe(
+      "元の絵を読めません（PNG・JPEG・WebP の絵を選んでください）",
+    );
+    expect(refusalText("stills_not_offered", null, "", "still")).toBe(
+      "この受付では静止画を作れません（設定に画像のモデルがありません）",
+    );
   });
 });

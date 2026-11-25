@@ -39,6 +39,20 @@ impl Shape {
         }
     }
 
+    /// The shape nearest to a picture of `width` by `height`: square unless one side is
+    /// longer than the other by more than a seventh.
+    #[must_use]
+    pub fn of(width: u32, height: u32) -> Self {
+        let (width, height) = (u64::from(width), u64::from(height));
+        if width * 7 > height * 8 {
+            Self::Wide
+        } else if height * 7 > width * 8 {
+            Self::Tall
+        } else {
+            Self::Square
+        }
+    }
+
     /// The name ComfyUI's `ResolutionSelector` knows the shape by.
     #[must_use]
     pub fn aspect(self) -> &'static str {
@@ -512,6 +526,17 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_picture_has_the_shape_nearest_to_its_sides() {
+        assert_eq!(Shape::of(864, 480), Shape::Wide);
+        assert_eq!(Shape::of(480, 864), Shape::Tall);
+        assert_eq!(Shape::of(1024, 1024), Shape::Square);
+        assert_eq!(Shape::of(1100, 1024), Shape::Square, "nearly square");
+        assert_eq!(Shape::of(1024, 768), Shape::Wide, "4:3");
+        assert_eq!(Shape::of(768, 1024), Shape::Tall);
+        assert_eq!(Shape::of(0, 0), Shape::Square, "no picture");
     }
 
     #[test]

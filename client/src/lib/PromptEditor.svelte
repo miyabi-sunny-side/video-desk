@@ -8,6 +8,7 @@
   let {
     value = $bindable(),
     wrote,
+    still = false,
     writing,
     problem,
     outdated,
@@ -19,6 +20,8 @@
     value: string;
     /** What the LLM last wrote for the form. */
     wrote: Wrote | null;
+    /** The prompt is that of a still. */
+    still?: boolean;
     /** The LLM is writing the prompt. */
     writing: boolean;
     /** Why no prompt was written, and the reason behind it. */
@@ -141,8 +144,8 @@
     bind:value
     rows="8"
     lang="en"
-    aria-label="動画の prompt"
-    placeholder="動画の prompt（このまま使われます）"
+    aria-label={still ? "静止画の prompt" : "動画の prompt"}
+    placeholder={`${still ? "静止画" : "動画"}の prompt（このまま使われます）`}
     readonly={writing}
     onfocus={mark}
     onselect={mark}

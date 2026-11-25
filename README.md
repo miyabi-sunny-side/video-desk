@@ -15,12 +15,18 @@ translates a passage of it back into Japanese, writes that passage anew from wha
 there, and then makes the video from the prompt as it stands
 (["Changing the prompt before the video is made"](#changing-the-prompt-before-the-video-is-made)).
 
+With image models in the settings the form also orders **stills**: one picture, made from
+your words alone or by changing a picture you hand in, such as a frame of a video the page
+made. A still can be changed again, and it can become the first picture, the last picture
+or a reference picture of the next video (["Making a still"](#making-a-still)).
+
 It was made for [MiniMax H3](https://huggingface.co/MiniMaxAI/MiniMax-H3) and models derived
 from it, whose ComfyUI workflows are a screen of nodes: writing a long English prompt by hand
 and rewiring nodes for each combination of pictures is the work this page takes over.
 
 The settings can offer several video models. The form then has a select for the model, and
-video-desk has ComfyUI let go of the model it holds before a video is made with another one
+video-desk has ComfyUI let go of the model it holds before a job is made with another one,
+be that a video model or an image model
 (["Choosing the video model"](#choosing-the-video-model)).
 
 The videos are sorted under labels, the tabs in the title row. A label can be marked R18:
@@ -45,7 +51,14 @@ It has no authentication: run it on a home network you trust and do not publish 
   `text_encoders`, and the video and audio VAE in `vae`. The text encoder and the VAEs are in
   [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3). If ComfyUI's own H3
   workflow makes a video with these files, video-desk can use them
-- ComfyUI's output directory readable from the machine video-desk runs on (the videos are served from it)
+- Optional, for stills: an image model of one of two families, with its text encoder and
+  its VAE. `minimax-h3-image` is
+  [MiniMax H3-Image](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image) (node
+  `MiniMaxH3ImageConditioning`), `p-h3-image` is P-H3-Image, also called
+  [P-Image-OSS](https://huggingface.co/PrunaAI/P-Image-OSS-Comfy) (node
+  `PH3ImageConditioning`). The nodes are part of ComfyUI itself
+- ComfyUI's output directory readable from the machine video-desk runs on (the videos and
+  the stills are served from it)
 - An OpenAI-compatible chat API that takes pictures (`image_url` parts) and a JSON schema
   (`response_format`). It is used with llama.cpp's server and Gemma 4
 - Optional: gpu-switch, when ComfyUI shares its GPU with other work; depot-server, to pick
@@ -213,6 +226,37 @@ The names must differ. One file may be listed twice under two names, to offer it
 steps or another sampler. A file with `unet`, `steps`, `sampler` and `scheduler` directly
 under `model` offers that one model, named after its file; writing both forms is refused.
 
+To make stills, name the image models under `image`. Each one brings its own text encoder
+and VAE, and its `family` says which of ComfyUI's image nodes it is made for, and with that
+how it is sampled:
+
+```yaml
+image:
+  megapixels: 4                      # optional: how large a still is made (0.25 to 16)
+  choices:
+    - name: Image                    # what the page calls it; the file's name when left out
+      family: minimax-h3-image       # sampled in steps, by a scheduler
+      unet: your_h3_image_model.safetensors
+      text_encoder: qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors
+      vae: minimax_h3_image_vae_fp16.safetensors
+      steps: 6
+      sampler: euler
+      scheduler: simple
+    - name: Fast image
+      family: p-h3-image             # sampled along the sigmas its makers give
+      unet: your_p_h3_image_model.safetensors
+      text_encoder: its_text_encoder.safetensors
+      vae: its_vae.safetensors
+      sampler: euler
+      sigmas: [1.0, 0.984753, 0.967905, 0.951688, 0.925372, 0.881923, 0.810083, 0.528718, 0.0]
+      megapixels: 2                  # optional: a size of its own
+```
+
+A `minimax-h3-image` model needs `steps` and `scheduler`, a `p-h3-image` model its `sigmas`,
+each smaller than the one before, down to 0; the keys of the other family are refused. The
+names must differ among the image models. Without `image` video-desk makes videos only: the
+form has no switch for stills, and an order for one is refused.
+
 ## What a job does
 
 1. **Pictures.** Each picture is checked (PNG, JPEG or WebP) and kept with the job under the
@@ -308,6 +352,81 @@ Spoken words, which stand in quotes in their original language, and the tags of 
 reference pictures (`<Picture 1>`) are not translated. A translation that did not keep one
 of them is asked for once more; when it is still missing then, the window says which.
 
+## Making a still
+
+Where the settings name image models, the form begins with a choice: 動画 or 静止画. For a
+still it takes your words, one picture to change (元の絵) and reference pictures (設定画),
+and has no length.
+
+- **With a picture to change**, the still is that picture with your changes made to it. It
+  keeps the shape of the picture and is made at the size of the model (`megapixels`): the
+  picture is brought to that size first, because the image models are weak at the size of a
+  frame of a video.
+- **Without one**, the still is made from your words alone, in the shape you choose (向き).
+
+The prompt counts the pictures: the one to change is `<Picture 1>`, the reference pictures
+follow as `<Picture 2>`, `<Picture 3>` and so on, eight pictures at most. In your words you
+can point at them as you like ("2 枚目の絵の帽子").
+
+**From a video.** Under a finished video, the scissors step through its frames. 静止画にする
+puts the frame on screen into 元の絵 and switches the form to 静止画; write what to change
+and press 作る.
+
+**The card of a still** shows the picture. A click opens it at its full size in a window
+of its own, and the arrow down saves it as a PNG. The bent arrow opens what the still is
+used as next: 元の絵にする (change it once more), 最初の絵にする and 最後の絵にする (an
+end of the next video, in the shape of the still) and 設定画にする (a reference picture).
+The other icons are those of a video: move it to another label, order the same once more,
+put it back into the form, delete it.
+
+**The prompt.** As for a video, the LLM does not write the prompt but answers with its
+parts, each with the words of yours it carries, and words it copied nowhere are named to it
+and told on the job. A still has no timeline and no line about music; its prompt is one
+paragraph:
+
+- When pictures come with the order, each thing you ask for becomes an instruction
+  ("Change the fur of the cat in `<Picture 1>` to white.") followed by a sentence on how
+  what is changed or added looks, and the paragraph ends with what stays as it is.
+- From words alone, each thing you say becomes a sentence that describes it, and nothing is
+  added but a last sentence on the medium when you name none.
+
+These two forms were chosen by making the same orders in several forms with both families
+of models. Told without how the change looks, an image model added three halves of an egg
+for "two eggs"; told as a narration of the finished picture, both dropped things that were
+to stay. From words alone it was the other way round: with details the LLM added, a
+watercolour came out as a photograph and three apples as two.
+
+The switch prompt を直してから作る, the prompt box and 訳し直す work for a still as they do
+for a video (["Changing the prompt before the video is made"](#changing-the-prompt-before-the-video-is-made)).
+A prompt that was written for a video is not rewritten when the form is switched to a
+still, or the other way round: the page says that the order has changed since.
+
+**The graph.** The pictures are uploaded and one of two graphs is queued, by the family of
+the model. For `minimax-h3-image`: `MiniMaxH3ImageConditioning`, sampled by `KSampler` at
+CFG 1 with the model's steps and scheduler; the picture to change is scaled to the size of
+the model and every picture onto a grid of 32 pixels. For `p-h3-image`:
+`PH3ImageConditioning` with `MiniMaxH3SigmaShift` at 1.0/1.0, sampled along the model's
+sigmas (`ManualSigmas`, `SamplerCustomAdvanced`); the picture to change is scaled to the
+size of the model, and that size is named to the node, which then takes in the reference
+pictures at no more than it. Without a picture to change, `ResolutionSelector` gives the size for
+the shape. The still is saved as `video/desk/<job>_00001_.png` in ComfyUI's output
+directory, beside the videos, and under an R18 label it is taken out of there as a video
+is ([below](#labels-and-the-r18-zone)).
+
+On the machine this was measured on (an RTX 5060 Ti with 16 GB, 62 GB of memory, no swap),
+at 2 megapixels and from a frame of a video: a `p-h3-image` model changes a picture in 22
+to 23 seconds, 40 with one reference picture, and makes one from words in 9 to 10; a
+`minimax-h3-image` model takes 32, 49 and 10. The first still after another model adds the
+loading of its own, about 10 seconds. At 4 megapixels a change takes about twice as long
+(46 and 49 seconds). ComfyUI grew to 27 GB with the `p-h3-image` model, which brings a small
+text encoder, and to 35 GB with the `minimax-h3-image` model, which was run with the large
+text encoder of the video model. Between a video model and an image model ComfyUI let go in
+2.8 to 3.2 seconds, and never held two models.
+
+A still is a job like a video: it waits in the same queue, asks for the GPU as the same
+tenant, lies under a label and has a place in the label's order. It is no part of the
+video joined from the label, and the player on the page passes it by.
+
 ## Choosing the video model
 
 With more than one model under `model.choices`, the form has a select, モデル, and every job
@@ -351,6 +470,12 @@ A job that swaps models shows モデルを入れ替えています while ComfyUI
 part of generating. Jobs with different models in the queue are made in the order they were
 given, each swap as above.
 
+Image models are part of this. For a still the select lists the image models, and is on
+the one that was last sent to ComfyUI. A video model makes way for an image model, an image
+model for a video model, and one image model for another, in the way described above: the
+models are told apart by their files. Where the settings name one video model and no image
+model, video-desk never asks ComfyUI to let go of anything.
+
 ## How long a video is
 
 The videos have 24 frames a second, and H3 makes them in lengths of 17k + 5 frames (22, 39,
@@ -389,8 +514,9 @@ A label marked R18 is a zone, for videos that must not turn up among the others:
 - `GET /api/labels` does list the R18 labels, with their names and `"r18": true`, so that a
   program can tell which labels to leave alone without looking inside.
 - Their files lie apart, under `r18/` in the state directory: `r18/jobs/<job>/` holds the
-  job's record, its pictures and its video (`video.mp4`). The jobs of the other labels are
-  in `jobs/<job>/`, and their videos stay in ComfyUI's output directory.
+  job's record, its pictures and what it made (`video.mp4`, or `still.png` for a still). The
+  jobs of the other labels are in `jobs/<job>/`, and their videos and stills stay in
+  ComfyUI's output directory.
 - What video-desk put into ComfyUI for them is taken back when the job ends, whether it was
   made, failed or was stopped. The video is moved out of the output directory, where tools
   such as depot-server would list it. The pictures uploaded for the job are written over
@@ -594,7 +720,7 @@ says so (`label`). Write the label out again once it is as you want it.
 
 | Request | Meaning |
 | --- | --- |
-| `GET /api/info` | The lengths on offer, the number of reference pictures allowed, the frames per second of the videos, whether a depot is set (`depot`), whether `ffmpeg` was found (`ffmpeg`), how long a pause of a joined video is (`pause_seconds`), the video models on offer (`models`: `name`, `unet`, `steps`, `sampler`, `scheduler`) and the name of the one offered first (`default_model`) |
+| `GET /api/info` | The lengths on offer, the number of reference pictures allowed, the frames per second of the videos, whether a depot is set (`depot`), whether `ffmpeg` was found (`ffmpeg`), how long a pause of a joined video is (`pause_seconds`), the video models on offer (`models`: `name`, `unet`, `steps`, `sampler`, `scheduler`) and the name of the one offered first (`default_model`), the image models on offer for stills (`image_models`, as the settings name them; empty when there are none) with the name of the one offered first (`default_image_model`, or `null`), and how many pictures a still takes (`max_still_pictures`) |
 | `GET /api/labels` | Every label, in the order of the tabs: `id`, `name`, `r18`, `jobs`, the number of jobs under it, and `videos`, the number of finished videos among them |
 | `POST /api/labels` | Adds a label. JSON `{"name", "r18"}`; `r18` is `false` when left out. `201` with the label |
 | `PATCH /api/labels/{id}` | Renames a label or marks it R18 or not. JSON with `name`, `r18` or both |
@@ -606,13 +732,14 @@ says so (`label`). Write the label out again once it is as you want it.
 | `PUT /api/labels/{id}/order` | Puts the label's jobs in an order. JSON `{"jobs": ["<id>", …]}`. Answers as `GET` does |
 | `GET /api/jobs` | The jobs outside the R18 labels, newest first |
 | `GET /api/jobs?label={id}` | The jobs under one label, R18 or not, in the order of the label, with `videos` and `pauses` as above. `404` for a label that does not exist |
-| `POST /api/jobs` | Orders a video (multipart form, below). `201` with the job |
+| `POST /api/jobs` | Orders a video, or a still (multipart form, below). `201` with the job |
 | `POST /api/prompts` | Has the LLM write the prompt of an order, and makes no job (the same form). `200` with `{"prompt", "gist", "left_out"}` |
 | `POST /api/translate` | Translates a passage of a prompt into Japanese or into English. JSON `{"text", "to", "context", "replaces"}`. `200` with `{"text", "lost"}` |
 | `PATCH /api/jobs/{id}` | Changes a job. JSON with `label` (the id of the label it is put under), `pause` (`true` or `false`: whether a joined video pauses after its video) or both |
 | `POST /api/jobs/{id}/cancel` | Stops a job that waits or runs |
 | `DELETE /api/jobs/{id}` | Deletes a finished job. `409` while it is under way |
-| `GET /api/jobs/{id}/video` | The video, with range requests |
+| `GET /api/jobs/{id}/video` | The video, with range requests. `404` for a still |
+| `GET /api/jobs/{id}/still` | The still, a PNG; with `?download` it is sent to be saved as `<id>.png`. `404` for a video |
 | `GET /api/jobs/{id}/pictures/{file}` | A picture of the job (`first.png`), or its small copy (`first.thumb.jpg`) |
 | `GET /api/depot/pictures`, `GET /api/depot/thumb/{source}/{path}` | The pictures of the depot, for the picker |
 | `GET /healthz`, `GET /api/health` | Liveness |
@@ -621,14 +748,16 @@ Fields of `POST /api/jobs`:
 
 | Field | Meaning |
 | --- | --- |
-| `instruction` | What the video should show. Required, unless `prompt` is given |
-| `prompt` | The prompt for the video model, used as it is: the LLM is not asked, and nothing is added. `instruction` is then kept as your own words. Without an `instruction` the prompt is taken for it, and the job is a `raw` one |
+| `kind` | `video`, or `still` for a still; left out for a video |
+| `instruction` | What the video or the still should show. Required, unless `prompt` is given |
+| `prompt` | The prompt for the model, used as it is: the LLM is not asked, and nothing is added. `instruction` is then kept as your own words. Without an `instruction` the prompt is taken for it, and the job is a `raw` one |
 | `raw` | `true` to use `instruction` as the prompt as it is. Not looked at when `prompt` is given |
-| `seconds`, `shape` | One of the lengths on offer; `wide`, `tall` or `square` |
+| `seconds`, `shape` | One of the lengths on offer; `wide`, `tall` or `square`. A still has no length, and takes its shape from the picture it changes when it has one |
 | `seed` | A number; left out for a fresh one |
 | `label` | The id of the label the job goes under; left out for `default` |
-| `model` | The name of the video model; left out for the one `GET /api/info` names in `default_model` |
-| `first`, `last`, `ref` (repeatable) | A file, or `job:<id>/<file>` for a picture of an earlier job, or `depot:<source>/<path>` |
+| `model` | The name of the video model; left out for the one `GET /api/info` names in `default_model`. For a still, the name of an image model, or left out for `default_image_model` |
+| `first`, `last`, `ref` (repeatable) | A file, or `job:<id>/<file>` for a picture of an earlier job, or `still:<id>` for the still an earlier job made, or `depot:<source>/<path>`. A still takes no `first` and no `last` |
+| `base` | For a still: the picture it changes, given as the other pictures are. Left out, the still is made from the words alone |
 
 A browser sends the line breaks of a form as CR LF; `instruction` and `prompt` are read with LF.
 
@@ -636,8 +765,18 @@ A browser sends the line breaks of a form as CR LF; `instruction` and `prompt` a
 curl -s localhost:5018/api/jobs -F instruction='猫が窓の外を見て、こちらへ振り向く' -F first=@cat.png
 ```
 
-`POST /api/prompts` takes the same form and reads `instruction` (required), `seconds`,
-`shape`, `seed`, `first`, `last` and `ref` from it; the other fields are not looked at. It
+A still, changed from a picture, and a video that begins with that still:
+
+```sh
+curl -s localhost:5018/api/jobs -F kind=still -F instruction='猫の毛を白くする' -F base=@cat.png
+# answers {"id":"20261125-153012-2abc","kind":"still",…}; once it is done:
+curl -s -o white-cat.png localhost:5018/api/jobs/20261125-153012-2abc/still
+curl -s localhost:5018/api/jobs -F instruction='猫が振り向く' -F first=still:20261125-153012-2abc
+```
+
+`POST /api/prompts` takes the same form and reads `instruction` (required), `kind`,
+`seconds`, `shape`, `seed`, `first`, `last`, `base` and `ref` from it; the other fields are
+not looked at. It
 answers with the `prompt` a job of that order would be made from, with `gist`, the steps
 said back in the language of the instruction, and with `left_out`, the parts of the
 instruction that reached no step. An order that would be refused is refused in the same
@@ -682,15 +821,20 @@ A job has a `phase`: `queued`, `writing` (the prompt), `waiting` (for the GPU, w
 and the ends `done`, `failed` and `cancelled`. A failed job
 says where it stopped in `failure.at` (`llm`, `gpu`, `comfyui` or `interrupted`) and why in
 `failure.message`. An order that is not taken answers `400` with `{"error", "message"}`, and
-`"slot"` when a picture is the reason; a `model` that is not on offer is `no_such_model`.
+`"slot"` when a picture is the reason; a `model` that is not on offer is `no_such_model`, a
+still on a desk without image models `stills_not_offered`, and a picture in a slot that
+what is ordered does not have (`base` for a video, `first` or `last` for a still)
+`picture_misplaced`.
 `wording` is `given` for a job that was ordered with a `prompt` beside its instruction, and
 `written` for every other one; a `given` job has its `prompt` from the start and no `gist`.
 A job names the model it is made with in `model`, as `GET /api/info` lists it (`null` for a
-job from before there was a choice). `took` holds the seconds each step took; `took.swapping`
+job from before there was a choice, and for a still). `kind` is `video` or `still`. A still
+names its image model in `image_model`, has 0 `seconds`, and holds the picture it changes
+in `pictures.base`. `took` holds the seconds each step took; `took.swapping`
 is `null` unless ComfyUI let go of another model for the job, and is set from the moment it
-is asked to. A job names its label in `label` and its video in
-`video`: the path under ComfyUI's output directory, or `video.mp4` when the video lies with
-the job. `place` is where it stands under its label: the jobs are listed from the smallest
+is asked to. A job names its label in `label` and what it made in
+`video`: the path under ComfyUI's output directory, or `video.mp4` (for a still, `still.png`)
+when it lies with the job. `place` is where it stands under its label: the jobs are listed from the smallest
 to the largest, and 0 is a job from before the order could be changed. `pause` is whether a
 video joined from its label pauses after its video.
 
@@ -718,6 +862,30 @@ marking the default label R18 or deleting it (`default_label`).
 
 ## Limits
 
+- A still that changes a frame of a video is not a clean copy of it at a larger size. The
+  frame has 0.4 megapixels, and the steps along its edges stay visible at 2 or 4.
+- What a still is to keep is told to the image model, not enforced: colours and small
+  things beside the change can shift, and a reflection in a window may follow the change
+  or not.
+- The size of a still is that of its model in the settings (`megapixels`); it cannot be
+  chosen for one order.
+- The reference pictures stay in the form when it is switched between a video and a still.
+  When more are there than the order takes, the page says how many to take out, and sends
+  nothing.
+- A picture is recorded at the size it is seen at (a photograph that its EXIF data turns by
+  a quarter has its sides the other way round in its file). Its small copy on the page and
+  the copy the LLM looks at are not turned.
+- Reference pictures without a picture to change are counted from `<Picture 1>`. A
+  `p-h3-image` model takes the first of them for the picture to change: that is how its
+  node reads its pictures.
+- A still takes eight pictures, the one to change among them. More than two were not tried
+  on the machine this was measured on.
+- Text in a still comes out right only when it is short. Long or small text turns into
+  shapes that look like letters (the makers of both families say so).
+- A still is no part of the video joined from its label, of the player on the page, or of
+  the pauses. It keeps its place in the order of the label, and the videos around it are
+  joined as if it were not there.
+- The page shows a still at its full size; a PNG of 4 megapixels is several megabytes.
 - One video is made at a time. Work queued in ComfyUI by other means runs before or after it;
   a job waits behind it and counts that time as generating.
 - A restart of video-desk marks the job under way as interrupted. ComfyUI still finishes it and

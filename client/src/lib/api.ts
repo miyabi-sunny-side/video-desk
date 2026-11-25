@@ -25,6 +25,27 @@ export interface Model {
   scheduler: string;
 }
 
+/** An image model on offer, for stills, and how it is sampled. */
+export interface ImageModel {
+  /** What the page calls it. */
+  name: string;
+  /** Which of ComfyUI's image nodes it is made for. */
+  family: "minimax-h3-image" | "p-h3-image";
+  unet: string;
+  text_encoder: string;
+  vae: string;
+  sampler: string;
+  /** The steps and the scheduler of the one family, the sigmas of the other. */
+  steps: number | null;
+  scheduler: string | null;
+  sigmas: number[] | null;
+  /** How large a still is made, in megapixels. */
+  megapixels: number;
+}
+
+/** What a job makes. */
+export type Kind = "video" | "still";
+
 export interface Job {
   id: string;
   created_unix: number;
@@ -33,7 +54,13 @@ export interface Job {
   seconds: number;
   shape: Shape;
   seed: number;
-  pictures: { first: Picture | null; last: Picture | null; refs: Picture[] };
+  pictures: {
+    first: Picture | null;
+    last: Picture | null;
+    /** The picture a still changes. */
+    base: Picture | null;
+    refs: Picture[];
+  };
   phase: Phase;
   phase_since_unix: number;
   waiting_for: string[];
@@ -54,8 +81,12 @@ export interface Job {
   label: string;
   /** The video joined from the label pauses after this job's video. */
   pause: boolean;
-  /** The video model it is made with; `null` for a job from before there was a choice. */
+  /** The video model it is made with; `null` for a job from before there was a choice, and for a still. */
   model: Model | null;
+  /** What it makes. A still has no length (`seconds` is 0), and `video` names its picture. */
+  kind: Kind;
+  /** The image model a still is made with. */
+  image_model: ImageModel | null;
 }
 
 /** A tab the jobs are sorted under. The jobs of an R18 label are listed only under its name. */
@@ -100,6 +131,12 @@ export interface Info {
   models: Model[];
   /** The name of the one offered first: the one ComfyUI was sent last. */
   default_model: string;
+  /** The image models on offer. None: the desk makes videos only. */
+  image_models: ImageModel[];
+  /** The name of the one offered first for a still. */
+  default_image_model: string | null;
+  /** How many pictures one still takes, the one to change among them. */
+  max_still_pictures: number;
 }
 
 export interface DepotPicture {

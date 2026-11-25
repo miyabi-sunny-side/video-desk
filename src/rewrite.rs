@@ -39,6 +39,8 @@ pub struct Sight {
 pub enum Role {
     First,
     Last,
+    /// The picture a still changes: the first of the pictures its prompt counts.
+    Base,
     /// The number the prompt calls the picture by, from 1.
     Reference(usize),
 }
@@ -50,10 +52,11 @@ pub fn tag(n: usize) -> String {
 }
 
 impl Role {
-    fn announce(self) -> String {
+    pub(crate) fn announce(self) -> String {
         match self {
             Self::First => "First frame:".into(),
             Self::Last => "Last frame:".into(),
+            Self::Base => format!("The picture to change, {}:", tag(1)),
             Self::Reference(n) => format!("Reference image {}:", tag(n)),
         }
     }
@@ -267,43 +270,51 @@ impl Written {
     /// Every step said back in the user's language, one sentence after the other.
     #[must_use]
     pub fn said(&self) -> String {
-        self.steps
-            .iter()
-            // a step cut out of the middle of a sentence is said back with its comma
-            .map(|step| step.back.trim_end_matches(['、', '，', ',', ' ']))
-            .filter(|back| !back.is_empty())
-            .map(|back| {
-                if back.ends_with(['。', '！', '？', '!', '?', '.']) {
-                    back.to_owned()
-                } else {
-                    format!("{back}。")
-                }
-            })
-            .collect()
+        said(self.steps.iter().map(|step| step.back.as_str()))
     }
 
     /// What the user reads to check the answer against their `request`: every step said back in
     /// their language, and the parts of the request that reached no step.
     #[must_use]
     pub fn gist(&self, request: &str) -> String {
-        let said = self.said();
-        let missed = self.left_out(request);
-        let note = if missed.is_empty() {
-            String::new()
-        } else {
-            format!("（prompt に入らなかった部分: {}）", quoted(&missed))
-        };
-        [said, note]
-            .iter()
-            .filter(|part| !part.is_empty())
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join("\n")
+        gist(&self.said(), &self.left_out(request))
     }
 }
 
+/// What was said back, one sentence after the other.
+pub(crate) fn said<'a>(backs: impl Iterator<Item = &'a str>) -> String {
+    // what was cut out of the middle of a sentence is said back with its comma
+    backs
+        .map(|back| back.trim_end_matches(['、', '，', ',', ' ']))
+        .filter(|back| !back.is_empty())
+        .map(|back| {
+            if back.ends_with(['。', '！', '？', '!', '?', '.']) {
+                back.to_owned()
+            } else {
+                format!("{back}。")
+            }
+        })
+        .collect()
+}
+
+/// What the user reads to check an answer: what it `said` back, and the parts of the
+/// request it `missed`.
+pub(crate) fn gist(said: &str, missed: &[String]) -> String {
+    let note = if missed.is_empty() {
+        String::new()
+    } else {
+        format!("（prompt に入らなかった部分: {}）", quoted(missed))
+    };
+    [said, note.as_str()]
+        .iter()
+        .filter(|part| !part.is_empty())
+        .copied()
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// `texts` in the brackets the user's language quotes with: 「a」「b」.
-fn quoted(texts: &[String]) -> String {
+pub(crate) fn quoted(texts: &[String]) -> String {
     texts
         .iter()
         .fold(String::new(), |all, text| all + "「" + text + "」")
@@ -415,7 +426,7 @@ fn clock(tenths: u32) -> String {
 }
 
 /// `text`, closed with a full stop when it ends in a letter or a digit.
-fn sentence(text: &str) -> String {
+pub(crate) fn sentence(text: &str) -> String {
     if text.ends_with(|last: char| last.is_ascii_alphanumeric()) {
         format!("{text}.")
     } else {
@@ -424,7 +435,7 @@ fn sentence(text: &str) -> String {
 }
 
 /// `text` on one line, with single spaces.
-fn one_line(text: Option<&str>) -> String {
+pub(crate) fn one_line(text: Option<&str>) -> String {
     text.unwrap_or("")
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -433,25 +444,15 @@ fn one_line(text: Option<&str>) -> String {
 
 /// English `text` on one line, with the quotes of English: the LLM now and then closes a spoken
 /// line with the bracket it stood in.
-fn english(text: Option<&str>) -> String {
+pub(crate) fn english(text: Option<&str>) -> String {
     one_line(text).replace(['「', '」'], "\"")
 }
 
 /// Reads a reply. A reply without a step is refused: it would make a video in which nothing
 /// the user asked for happens.
 pub fn read(reply: &Value) -> Result<Written, String> {
-    let choice = &reply["choices"][0];
-    let text = choice["message"]["content"].as_str().unwrap_or("").trim();
-    if text.is_empty() {
-        return Err(format!(
-            "the LLM returned no text (finish_reason: {})",
-            choice["finish_reason"]
-        ));
-    }
-    let start = text.find('{').ok_or_else(|| brief("no JSON in", text))?;
-    let end = text.rfind('}').ok_or_else(|| brief("no JSON in", text))?;
-    let data: Value = serde_json::from_str(text.get(start..=end).unwrap_or(""))
-        .map_err(|e| brief(&format!("unreadable JSON ({e}) in"), text))?;
+    let (data, text) = answer(reply)?;
+    let text = text.as_str();
     let told: Vec<(String, Step)> = data["steps"]
         .as_array()
         .map(|steps| steps.iter().filter_map(step).collect())
@@ -473,12 +474,34 @@ pub fn read(reply: &Value) -> Result<Written, String> {
         camera: english(data["camera"].as_str()),
         keeps: english(data["keeps"].as_str()),
         sounds: english(data["sounds"].as_str()),
-        shows: (1..)
-            .map_while(|n| data["pictures"].get(tag(n)))
-            .map(shown)
-            .collect(),
+        shows: shows(&data["pictures"]),
         quoted,
     })
+}
+
+/// The JSON object of a reply, and the reply's text for a message about it.
+pub(crate) fn answer(reply: &Value) -> Result<(Value, String), String> {
+    let choice = &reply["choices"][0];
+    let text = choice["message"]["content"].as_str().unwrap_or("").trim();
+    if text.is_empty() {
+        return Err(format!(
+            "the LLM returned no text (finish_reason: {})",
+            choice["finish_reason"]
+        ));
+    }
+    let start = text.find('{').ok_or_else(|| brief("no JSON in", text))?;
+    let end = text.rfind('}').ok_or_else(|| brief("no JSON in", text))?;
+    let data = serde_json::from_str(text.get(start..=end).unwrap_or(""))
+        .map_err(|e| brief(&format!("unreadable JSON ({e}) in"), text))?;
+    Ok((data, text.to_owned()))
+}
+
+/// What each picture shows, in the pictures' order, up to the first one that is not named.
+pub(crate) fn shows(pictures: &Value) -> Vec<String> {
+    (1..)
+        .map_while(|n| pictures.get(tag(n)))
+        .map(shown)
+        .collect()
 }
 
 /// A step of the reply with the user's words it carries, unless it says nothing.
@@ -507,7 +530,7 @@ fn shown(entry: &Value) -> String {
         .to_owned()
 }
 
-fn brief(what: &str, text: &str) -> String {
+pub(crate) fn brief(what: &str, text: &str) -> String {
     let head: String = text.chars().take(200).collect();
     format!("{what} the LLM's reply: {head}")
 }

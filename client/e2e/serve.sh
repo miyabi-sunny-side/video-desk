@@ -1,7 +1,8 @@
 #!/bin/sh
 # Starts the stand-ins (../tests/support/fakes.py) and the real server for the page tests.
 # usage: serve.sh ROOT PORT [one] — the stand-ins listen on PORT+1 to PORT+4. The desk
-# offers two video models; with "one" it is given the settings of a single model.
+# offers two video models, and two image models for stills; with "one" it is given the
+# settings of a single video model and of no image model.
 set -eu
 ROOT=$1
 PORT=$2
@@ -10,7 +11,26 @@ if [ "${3:-}" = one ]; then
   steps: 8
   sampler: euler
   scheduler: simple"
+  IMAGE_MODELS=""
 else
+  IMAGE_MODELS="image:
+  megapixels: 2
+  choices:
+    - name: 画像 A
+      family: minimax-h3-image
+      unet: image-a.safetensors
+      text_encoder: te.safetensors
+      vae: image-a-vae.safetensors
+      steps: 6
+      sampler: euler
+      scheduler: simple
+    - name: 画像 B（名前の長い、もう 1 つの系統のもの）
+      family: p-h3-image
+      unet: image-b.safetensors
+      text_encoder: image-b-te.safetensors
+      vae: image-b-vae.safetensors
+      sampler: euler
+      sigmas: [1.0, 0.9, 0.5, 0.0]"
   VIDEO_MODELS="  choices:
     - name: 本体 A
       unet: model-a.safetensors
@@ -43,5 +63,6 @@ model:
 $VIDEO_MODELS
 video:
   max_refs: 3
+$IMAGE_MODELS
 YAML
 PORT=$PORT LOG_LEVEL=warn exec cargo run -q --manifest-path "$HERE/../../Cargo.toml" -- "$ROOT/desk.yaml" --state "$ROOT/state"

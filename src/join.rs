@@ -7,7 +7,7 @@
 //! [`fit_args`] when they differ, or when the joined video pauses after one of them
 //! ([`Clip::pause`]). Nothing here touches a file or starts a process.
 use crate::{
-    job::{Job, Phase},
+    job::{Job, Kind, Phase},
     order,
 };
 use serde_json::Value;
@@ -84,7 +84,7 @@ pub const PROBE: [&str; 8] = [
 pub fn sequence<'a>(jobs: &'a [Job], label: &str) -> Vec<&'a Job> {
     order::arranged(jobs, label)
         .into_iter()
-        .filter(|job| job.phase == Phase::Done && job.video.is_some())
+        .filter(|job| job.kind == Kind::Video && job.phase == Phase::Done && job.video.is_some())
         .collect()
 }
 
@@ -378,6 +378,19 @@ mod tests {
 
     fn ids(jobs: &[&Job]) -> Vec<String> {
         jobs.iter().map(|job| job.id.clone()).collect()
+    }
+
+    #[test]
+    fn a_still_is_no_part_of_the_joined_video() {
+        let mut still = made("still", 12, "study");
+        still.kind = Kind::Still;
+        still.video = Some("video/desk/still_00001_.png".into());
+        let jobs = [
+            made("first", 10, "study"),
+            still,
+            made("second", 20, "study"),
+        ];
+        assert_eq!(ids(&sequence(&jobs, "study")), ["first", "second"]);
     }
 
     #[test]

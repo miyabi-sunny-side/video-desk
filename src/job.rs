@@ -1,5 +1,9 @@
-//! One request for a video and where it stands.
-use crate::{config::Choice, label, shot::Shape};
+//! One request for a video, or for a still, and where it stands.
+use crate::{
+    config::{Choice, ImageChoice},
+    label,
+    shot::Shape,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,10 +42,33 @@ pub fn thumb(file: &str) -> String {
     format!("{stem}.thumb.jpg")
 }
 
+/// What a job makes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    #[default]
+    Video,
+    /// One picture, made by an image model: from words, or from a picture that is changed.
+    Still,
+}
+
+impl Kind {
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "video" => Some(Self::Video),
+            "still" => Some(Self::Still),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Slot {
     First,
     Last,
+    /// The picture a still changes.
+    Base,
     /// From 1, the number the prompt calls the picture by.
     Reference(usize),
 }
@@ -53,6 +80,7 @@ impl Slot {
         match self {
             Self::First => format!("first.{ext}"),
             Self::Last => format!("last.{ext}"),
+            Self::Base => format!("base.{ext}"),
             Self::Reference(n) => format!("ref{n}.{ext}"),
         }
     }
@@ -63,6 +91,7 @@ impl Slot {
         match self {
             Self::First => "first".into(),
             Self::Last => "last".into(),
+            Self::Base => "base".into(),
             Self::Reference(n) => format!("ref{n}"),
         }
     }
@@ -72,11 +101,15 @@ impl Slot {
 pub struct Pictures {
     pub first: Option<Picture>,
     pub last: Option<Picture>,
+    /// The picture a still changes. `None` for a video, and for a still made from words.
+    #[serde(default)]
+    pub base: Option<Picture>,
     pub refs: Vec<Picture>,
 }
 
 impl Pictures {
-    /// Every picture with its slot, in the order the LLM and the page see them.
+    /// Every picture with its slot, in the order the LLM and the page see them. For a still
+    /// that is also the order its model counts them in: the picture to change is the first.
     #[must_use]
     pub fn all(&self) -> Vec<(Slot, &Picture)> {
         let mut all = Vec::new();
@@ -85,6 +118,9 @@ impl Pictures {
         }
         if let Some(last) = &self.last {
             all.push((Slot::Last, last));
+        }
+        if let Some(base) = &self.base {
+            all.push((Slot::Base, base));
         }
         for (n, picture) in self.refs.iter().enumerate() {
             all.push((Slot::Reference(n + 1), picture));
@@ -175,7 +211,8 @@ pub struct Job {
     /// The LLM's account of the video, in the user's language.
     #[serde(default)]
     pub gist: Option<String>,
-    /// The video: relative to ComfyUI's output directory, or [`KEPT`] when it lies with the job.
+    /// What was made, the video or the still: relative to ComfyUI's output directory, or
+    /// [`KEPT`] or [`KEPT_STILL`] when it lies with the job.
     #[serde(default)]
     pub video: Option<String>,
     #[serde(default)]
@@ -200,6 +237,12 @@ pub struct Job {
     /// `None` in the records from before there was a choice.
     #[serde(default)]
     pub model: Option<Choice>,
+    /// What the job makes. A video in the records from before there were stills.
+    #[serde(default)]
+    pub kind: Kind,
+    /// The image model a still is made with, as the settings had it when it was ordered.
+    #[serde(default)]
+    pub image_model: Option<ImageChoice>,
     /// The job's files are in the R18 place. Not written down: it is where the job was found.
     #[serde(skip)]
     pub zoned: bool,
@@ -215,6 +258,15 @@ impl Job {
             self.prompt.as_deref()
         } else {
             None
+        }
+    }
+
+    /// The name of what the job made, once that lies with the job.
+    #[must_use]
+    pub fn kept(&self) -> &'static str {
+        match self.kind {
+            Kind::Video => KEPT,
+            Kind::Still => KEPT_STILL,
         }
     }
 
@@ -269,7 +321,8 @@ pub fn interrupt(job: &mut Job, now_unix: u64) {
     }
 }
 
-/// Where ComfyUI saves a job's video, without the counter and the extension.
+/// Where ComfyUI saves what a job makes, without the counter and the extension. A still is
+/// saved beside the videos: one place holds what the desk had ComfyUI save.
 #[must_use]
 pub fn prefix(id: &str) -> String {
     format!("video/desk/{id}")
@@ -286,6 +339,8 @@ pub fn owns(video: &str) -> bool {
 
 /// The name of a video that lies with its job, in the job's directory.
 pub const KEPT: &str = "video.mp4";
+/// The name of a still that lies with its job.
+pub const KEPT_STILL: &str = "still.png";
 
 /// Where a job's video lies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -299,7 +354,7 @@ pub enum Place {
 /// Where the video a job names lies. `None` for a name this desk never gives.
 #[must_use]
 pub fn place(video: &str) -> Option<Place> {
-    if video == KEPT {
+    if video == KEPT || video == KEPT_STILL {
         Some(Place::Kept)
     } else {
         owns(video).then_some(Place::Output)
@@ -342,6 +397,8 @@ pub(crate) fn sample(id: &str, phase: Phase) -> Job {
         place: 0,
         pause: true,
         model: None,
+        kind: Kind::Video,
+        image_model: None,
         zoned: false,
     }
 }
@@ -414,8 +471,8 @@ mod tests {
         };
         let pictures = Pictures {
             first: Some(picture("first.png")),
-            last: None,
             refs: vec![picture("ref1.jpg"), picture("ref2.png")],
+            ..Pictures::default()
         };
         let slots: Vec<Slot> = pictures.all().iter().map(|(slot, _)| *slot).collect();
         assert_eq!(slots, [Slot::First, Slot::Reference(1), Slot::Reference(2)]);
@@ -578,5 +635,97 @@ mod tests {
         assert_eq!(kept["label"], label::DEFAULT);
         let read: Job = serde_json::from_value(kept).expect("readable");
         assert!(!read.zoned, "found again by its place");
+    }
+
+    fn image_choice() -> ImageChoice {
+        ImageChoice {
+            name: "画像 B".into(),
+            family: crate::config::Family::PH3Image,
+            unet: "image-b.safetensors".into(),
+            text_encoder: "image-b-te.safetensors".into(),
+            vae: "image-b-vae.safetensors".into(),
+            sampler: "euler".into(),
+            steps: None,
+            scheduler: None,
+            sigmas: Some(vec![1.0, 0.5, 0.0]),
+            megapixels: 2.0,
+        }
+    }
+
+    #[test]
+    fn a_job_from_before_the_stills_is_a_video() {
+        let old = serde_json::json!({
+            "id": "a", "created_unix": 1, "instruction": "x", "raw": false, "seconds": 5,
+            "shape": "tall", "seed": 3, "pictures": {"first": null, "last": null, "refs": []},
+            "phase": "done", "phase_since_unix": 2
+        });
+        let job: Job = serde_json::from_value(old).expect("readable");
+        assert_eq!(job.kind, Kind::Video);
+        assert_eq!(job.image_model, None);
+        assert_eq!(job.pictures.base, None, "no picture to change");
+        assert_eq!(job.kept(), KEPT);
+    }
+
+    #[test]
+    fn a_still_is_written_down_with_its_kind_and_the_image_model_it_is_made_with() {
+        let mut job = sample("a", Phase::Queued);
+        job.kind = Kind::Still;
+        job.image_model = Some(image_choice());
+        job.pictures.base = Some(Picture {
+            file: "base.png".into(),
+            width: 864,
+            height: 480,
+        });
+        let kept = serde_json::to_value(&job).expect("a job is JSON");
+        assert_eq!(kept["kind"], "still");
+        assert_eq!(kept["model"], serde_json::Value::Null, "no video model");
+        assert_eq!(kept["image_model"]["name"], "画像 B");
+        assert_eq!(kept["image_model"]["family"], "p-h3-image");
+        assert_eq!(
+            kept["image_model"]["sigmas"],
+            serde_json::json!([1.0, 0.5, 0.0])
+        );
+        assert_eq!(kept["pictures"]["base"]["file"], "base.png");
+        let read: Job = serde_json::from_value(kept).expect("readable");
+        assert_eq!(read, job);
+        assert_eq!(job.kept(), KEPT_STILL);
+        assert_eq!(
+            serde_json::to_value(sample("b", Phase::Queued)).expect("JSON")["kind"],
+            "video"
+        );
+    }
+
+    #[test]
+    fn the_picture_a_still_changes_comes_before_its_reference_pictures() {
+        let picture = |file: &str| Picture {
+            file: file.into(),
+            width: 1,
+            height: 1,
+        };
+        let pictures = Pictures {
+            base: Some(picture("base.png")),
+            refs: vec![picture("ref1.jpg")],
+            ..Pictures::default()
+        };
+        let slots: Vec<Slot> = pictures.all().iter().map(|(slot, _)| *slot).collect();
+        assert_eq!(slots, [Slot::Base, Slot::Reference(1)]);
+        assert_eq!(Slot::Base.file("webp"), "base.webp");
+        assert_eq!(Slot::Base.name(), "base");
+        assert!(pictures.has("base.png") && pictures.has("base.thumb.jpg"));
+    }
+
+    #[test]
+    fn a_still_lies_in_comfyuis_output_or_with_its_job_like_a_video() {
+        assert_eq!(place("video/desk/j1_00001_.png"), Some(Place::Output));
+        assert_eq!(place(KEPT_STILL), Some(Place::Kept));
+        assert_eq!(place("jobs/still.png"), None);
+        assert!(saved_for("j1", "j1_00001_.png"));
+    }
+
+    #[test]
+    fn a_kinds_name_is_read() {
+        assert_eq!(Kind::parse("video"), Some(Kind::Video));
+        assert_eq!(Kind::parse("still"), Some(Kind::Still));
+        assert_eq!(Kind::parse("picture"), None);
     }
 }

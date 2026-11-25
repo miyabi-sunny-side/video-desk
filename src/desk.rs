@@ -1,7 +1,7 @@
 //! The desk: the jobs, the labels they are under, their files, and the one worker that makes
-//! the videos in turn.
+//! the videos and the stills in turn.
 //!
-//! The jobs of an R18 label lie apart from the others, under [`ZONE`], with their videos: a
+//! The jobs of an R18 label lie apart from the others, under [`ZONE`], with what they made: a
 //! tool that reads files can leave that directory alone without opening it.
 mod export;
 
@@ -9,14 +9,16 @@ pub use export::{At, Export, Step, Stopped, Unstarted};
 
 use crate::{
     comfy::{Comfy, Progress},
-    config::{Choice, Config},
+    config::{Choice, Config, ImageChoice, STILL_PICTURES},
+    depict,
     gpu::{Asked, Switch},
-    job::{self, Failure, Job, Phase, Picture, Pictures, Place, Slot, Stage, Wording},
+    job::{self, Failure, Job, Kind, Phase, Picture, Pictures, Place, Slot, Stage, Wording},
     join,
     label::{self, Label, Shelf},
     model::{self, Before, Held},
     order, picture, rewrite,
     shot::{self, Shape, Shot},
+    still::{self, Still},
     translate,
 };
 use serde::Serialize;
@@ -59,12 +61,19 @@ pub enum Source {
         source: String,
         path: String,
     },
+    /// The still an earlier job made.
+    Still {
+        id: String,
+    },
 }
 
 impl Source {
-    /// Reads `job:<id>/<file>` and `depot:<source>/<path>`.
+    /// Reads `job:<id>/<file>`, `still:<id>` and `depot:<source>/<path>`.
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
+        if let Some(id) = text.strip_prefix("still:") {
+            return job::is_id(id).then(|| Self::Still { id: id.to_owned() });
+        }
         if let Some(rest) = text.strip_prefix("job:") {
             let (id, file) = rest.split_once('/')?;
             return (job::is_id(id) && !file.is_empty() && !file.contains('/')).then(|| {
@@ -86,6 +95,8 @@ impl Source {
 /// What the page asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Order {
+    /// What is made: a video, or a still.
+    pub kind: Kind,
     pub instruction: String,
     pub raw: bool,
     pub seconds: u32,
@@ -93,12 +104,15 @@ pub struct Order {
     pub seed: Option<u64>,
     pub first: Option<Source>,
     pub last: Option<Source>,
+    /// The picture a still changes.
+    pub base: Option<Source>,
     pub refs: Vec<Source>,
     /// The label the job goes under; the default label when none is named.
     pub label: Option<String>,
-    /// The name of the video model it is made with; the one offered first when none is named.
+    /// The name of the model it is made with, a video model or, for a still, an image
+    /// model; the one offered first when none is named.
     pub model: Option<String>,
-    /// The prompt for the video model, to be used as it is; the LLM writes one when none comes.
+    /// The prompt for the model, to be used as it is; the LLM writes one when none comes.
     pub prompt: Option<String>,
 }
 
@@ -187,6 +201,7 @@ fn role(slot: Slot) -> rewrite::Role {
     match slot {
         Slot::First => rewrite::Role::First,
         Slot::Last => rewrite::Role::Last,
+        Slot::Base => rewrite::Role::Base,
         Slot::Reference(n) => rewrite::Role::Reference(n),
     }
 }
@@ -203,8 +218,12 @@ pub enum Refusal {
         message: String,
     },
     NoSuchLabel,
-    /// No video model of that name is on offer.
+    /// No model of that name is on offer for what is ordered.
     NoSuchModel,
+    /// The settings name no image model: the desk makes videos only.
+    StillsNotOffered,
+    /// A picture was handed in for a slot that what is ordered does not have.
+    Misplaced(&'static str),
     Storage(String),
 }
 
@@ -300,6 +319,8 @@ pub struct Desk {
     held: Mutex<Held>,
     /// The video model ComfyUI was sent last: the one the page offers first.
     last: Mutex<Option<Choice>>,
+    /// The image model ComfyUI was sent last: the one the page offers first for a still.
+    last_still: Mutex<Option<ImageChoice>>,
     /// Where the videos of a label are joined before they are sent to the depot, and where
     /// those of an R18 label are.
     exports_dir: PathBuf,
@@ -416,6 +437,7 @@ impl Desk {
         });
         let http = reqwest::Client::new();
         let last = model::last_sent(&jobs).cloned();
+        let last_still = model::last_still(&jobs).cloned();
         let desk = Self {
             comfy: Comfy::new(http.clone(), &config.comfyui),
             switch: config.gpu.clone().map(|gpu| Switch::new(http.clone(), gpu)),
@@ -431,6 +453,7 @@ impl Desk {
             borrowed: AtomicBool::new(false),
             held: Mutex::new(Held::Unknown),
             last: Mutex::new(last),
+            last_still: Mutex::new(last_still),
             exports_dir: state.join(export::DIR),
             zone_exports_dir: state.join(ZONE).join(export::DIR),
             exports: Mutex::new(export::Ledger::default()),
@@ -581,7 +604,26 @@ impl Desk {
         (choices, first)
     }
 
-    /// Notes what the desk knows about the video model in ComfyUI's memory.
+    /// The image models on offer, and the one among them that is offered first: the one
+    /// ComfyUI was sent last. `None` when the settings offer no stills.
+    #[must_use]
+    pub fn image_models(&self) -> Option<(&[ImageChoice], &ImageChoice)> {
+        let choices = &self.config.image.as_ref()?.choices;
+        let last = self
+            .last_still
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let first = model::offered(choices, last.as_ref())?;
+        Some((choices, first))
+    }
+
+    /// How many models the settings offer, video models and image models together.
+    fn on_offer(&self) -> usize {
+        let images = self.config.image.as_ref();
+        self.config.model.choices.len() + images.map_or(0, |image| image.choices.len())
+    }
+
+    /// Notes what the desk knows about the model in ComfyUI's memory.
     fn holds(&self, held: Held) {
         *self
             .held
@@ -790,15 +832,15 @@ impl Desk {
                 .filter(|video| job::place(video) == Some(Place::Output));
             if let Some(video) = saved {
                 let from = self.config.output_dir.join(video);
-                let kept = self.dir(job).join(job::KEPT);
+                let kept = self.dir(job).join(job.kept());
                 match carry(&from, &kept) {
                     Ok(()) => {
-                        job.video = Some(job::KEPT.into());
+                        job.video = Some(job.kept().into());
                         self.save(job);
                     }
                     // it was taken in before, and the server stopped before the job said so
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound && kept.is_file() => {
-                        job.video = Some(job::KEPT.into());
+                        job.video = Some(job.kept().into());
                         self.save(job);
                     }
                     // nothing to take in: someone removed the video
@@ -867,17 +909,19 @@ impl Desk {
         job.pictures.has(file).then(|| self.dir(&job).join(file))
     }
 
-    /// The file of a job's video.
+    /// The file a job made, when the job is one of `kind`: its video, or its still.
     #[must_use]
-    pub fn video(&self, id: &str) -> Option<PathBuf> {
-        self.video_of(&self.job(id)?)
+    pub fn made(&self, id: &str, kind: Kind) -> Option<PathBuf> {
+        let job = self.job(id).filter(|job| job.kind == kind)?;
+        self.video_of(&job)
     }
 
+    /// Where what a job made lies, a video or a still.
     fn video_of(&self, job: &Job) -> Option<PathBuf> {
         let video = job.video.as_deref()?;
         Some(match job::place(video)? {
             Place::Output => self.config.output_dir.join(video),
-            Place::Kept => self.dir(job).join(job::KEPT),
+            Place::Kept => self.dir(job).join(job.kept()),
         })
     }
 
@@ -892,6 +936,14 @@ impl Desk {
                     return Err("that picture is gone".into());
                 }
                 self.read(&id, &file).map_err(|e| e.to_string())
+            }
+            Source::Still { id } => {
+                let made = self
+                    .job(&id)
+                    .filter(|job| job.kind == Kind::Still && job.phase == Phase::Done)
+                    .and_then(|job| self.video_of(&job))
+                    .ok_or("that still is gone")?;
+                std::fs::read(made).map_err(|e| e.to_string())
             }
             Source::Depot { source, path } => {
                 let depot = self.config.depot.as_ref().ok_or("no depot is set")?;
@@ -940,19 +992,47 @@ impl Desk {
         .map_err(refuse)
     }
 
-    /// Whether a video of the order's length, with as many reference pictures, is on offer.
+    /// Whether what is ordered is on offer: a video of the order's length, with as many
+    /// reference pictures, or a still with as many pictures. Each takes the pictures of its
+    /// own slots only.
     fn offers(&self, order: &Order) -> Result<(), Refusal> {
-        if !self.config.video.seconds.contains(&order.seconds) {
-            return Err(Refusal::SecondsNotOffered(order.seconds));
-        }
-        if order.refs.len() > self.config.video.max_refs {
-            return Err(Refusal::TooManyRefs(self.config.video.max_refs));
+        match order.kind {
+            Kind::Video => {
+                if order.base.is_some() {
+                    return Err(Refusal::Misplaced("base"));
+                }
+                if !self.config.video.seconds.contains(&order.seconds) {
+                    return Err(Refusal::SecondsNotOffered(order.seconds));
+                }
+                if order.refs.len() > self.config.video.max_refs {
+                    return Err(Refusal::TooManyRefs(self.config.video.max_refs));
+                }
+            }
+            Kind::Still => {
+                if self.config.image.is_none() {
+                    return Err(Refusal::StillsNotOffered);
+                }
+                for (slot, given) in [("first", &order.first), ("last", &order.last)] {
+                    if given.is_some() {
+                        return Err(Refusal::Misplaced(slot));
+                    }
+                }
+                let room = STILL_PICTURES - usize::from(order.base.is_some());
+                if order.refs.len() > room {
+                    return Err(Refusal::TooManyRefs(room));
+                }
+            }
         }
         Ok(())
     }
 
     /// A picture of an order that is not kept, as the LLM looks at it.
-    async fn sight(&self, slot: Slot, source: Source) -> Result<rewrite::Sight, Refusal> {
+    async fn sight(
+        &self,
+        slot: Slot,
+        role: rewrite::Role,
+        source: Source,
+    ) -> Result<rewrite::Sight, Refusal> {
         let refuse = |message: String| Refusal::Picture {
             slot: slot.name(),
             message,
@@ -966,13 +1046,13 @@ impl Desk {
         .map_err(|e| refuse(e.to_string()))?
         .map_err(refuse)?;
         Ok(rewrite::Sight {
-            role: role(slot),
+            role,
             data_url: picture::data_url(&small),
         })
     }
 
-    /// Has the LLM write the prompt of an order without making its video: nothing is kept,
-    /// and no job is queued. The order's label, model and prompt are not looked at.
+    /// Has the LLM write the prompt of an order without making it: nothing is kept, and no
+    /// job is queued. The order's label, model and prompt are not looked at.
     pub async fn draft(&self, order: Order) -> Result<Draft, Undrafted> {
         let instruction = order.instruction.trim().to_owned();
         if instruction.is_empty() {
@@ -980,19 +1060,47 @@ impl Desk {
         }
         self.offers(&order).map_err(Undrafted::Refused)?;
         let refs = order.refs.len();
-        let slots = [(Slot::First, order.first), (Slot::Last, order.last)]
-            .into_iter()
-            .filter_map(|(slot, source)| Some((slot, source?)))
-            .chain(
-                order
-                    .refs
-                    .into_iter()
-                    .enumerate()
-                    .map(|(n, source)| (Slot::Reference(n + 1), source)),
-            );
+        let based = order.base.is_some();
+        let slots = [
+            (Slot::First, order.first),
+            (Slot::Last, order.last),
+            (Slot::Base, order.base),
+        ]
+        .into_iter()
+        .filter_map(|(slot, source)| Some((slot, source?)))
+        .chain(
+            order
+                .refs
+                .into_iter()
+                .enumerate()
+                .map(|(n, source)| (Slot::Reference(n + 1), source)),
+        );
+        // a still counts its pictures from the one it changes
+        let roles: Vec<rewrite::Role> = match order.kind {
+            Kind::Video => Vec::new(),
+            Kind::Still => depict::roles(based, refs),
+        };
         let mut sights = Vec::new();
-        for (slot, source) in slots {
-            sights.push(self.sight(slot, source).await.map_err(Undrafted::Refused)?);
+        for (n, (slot, source)) in slots.enumerate() {
+            let role = roles.get(n).copied().unwrap_or_else(|| role(slot));
+            let sight = self.sight(slot, role, source).await;
+            sights.push(sight.map_err(Undrafted::Refused)?);
+        }
+        let seed = order.seed.unwrap_or_else(fresh_seed) % 0xffff_ffff;
+        if order.kind == Kind::Still {
+            let ask = depict::Ask {
+                instruction: &instruction,
+                shape: (!based).then_some(order.shape),
+                sights: &sights,
+                seed,
+                missed: &[],
+            };
+            let written = self.depict(&ask).await.map_err(Undrafted::Llm)?;
+            return Ok(Draft {
+                prompt: depict::with_tags(&written.prompt(), sights.len(), &written.shows),
+                gist: written.said(),
+                left_out: written.left_out(&instruction),
+            });
         }
         let written = self
             .write(&rewrite::Ask {
@@ -1000,7 +1108,7 @@ impl Desk {
                 seconds: order.seconds,
                 shape: order.shape,
                 sights: &sights,
-                seed: order.seed.unwrap_or_else(fresh_seed) % 0xffff_ffff,
+                seed,
                 missed: &[],
             })
             .await
@@ -1067,21 +1175,42 @@ impl Desk {
         best.ok_or(Untranslated::Llm(refused))
     }
 
+    /// The model an order is made with: a video model, or for a still an image model. The
+    /// one it names, or the one offered first when it names none.
+    fn chosen(
+        &self,
+        kind: Kind,
+        named: Option<&str>,
+    ) -> Result<(Option<Choice>, Option<ImageChoice>), Refusal> {
+        Ok(match kind {
+            Kind::Video => {
+                let last = self
+                    .last
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let choices = &self.config.model.choices;
+                let asked = model::asked(choices, named, last.as_ref());
+                (Some(asked.ok_or(Refusal::NoSuchModel)?.clone()), None)
+            }
+            Kind::Still => {
+                let last = self
+                    .last_still
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let image = self.config.image.as_ref();
+                let choices = &image.ok_or(Refusal::StillsNotOffered)?.choices;
+                let asked = model::asked(choices, named, last.as_ref());
+                (None, Some(asked.ok_or(Refusal::NoSuchModel)?.clone()))
+            }
+        })
+    }
+
     /// Takes an order: keeps its pictures and puts the job at the end of the queue.
     pub async fn order(&self, order: Order) -> Result<Job, Refusal> {
         let worded = Worded::of(&order.instruction, order.raw, order.prompt.as_deref())
             .ok_or(Refusal::InstructionEmpty)?;
         self.offers(&order)?;
-        let model = {
-            let last = self
-                .last
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let choices = &self.config.model.choices;
-            model::asked(choices, order.model.as_deref(), last.as_ref())
-                .ok_or(Refusal::NoSuchModel)?
-                .clone()
-        };
+        let (model, image_model) = self.chosen(order.kind, order.model.as_deref())?;
         let label = order.label.unwrap_or_else(label::default_id);
         let zoned = self
             .lock()
@@ -1099,6 +1228,9 @@ impl Desk {
             if let Some(source) = order.last {
                 pictures.last = Some(self.keep(&dir, Slot::Last, source).await?);
             }
+            if let Some(source) = order.base {
+                pictures.base = Some(self.keep(&dir, Slot::Base, source).await?);
+            }
             for (n, source) in order.refs.into_iter().enumerate() {
                 pictures
                     .refs
@@ -1114,14 +1246,20 @@ impl Desk {
                 return Err(refusal);
             }
         };
+        // a still has no length, and the shape of the picture it changes
+        let (seconds, shape) = match (order.kind, &pictures.base) {
+            (Kind::Video, _) => (order.seconds, order.shape),
+            (Kind::Still, None) => (0, order.shape),
+            (Kind::Still, Some(base)) => (0, Shape::of(base.width, base.height)),
+        };
         let mut job = Job {
             id,
             created_unix: now(),
             created_micros: now_micros(),
             instruction: worded.instruction,
             raw: worded.raw,
-            seconds: order.seconds,
-            shape: order.shape,
+            seconds,
+            shape,
             seed: order.seed.unwrap_or_else(fresh_seed),
             pictures,
             phase: Phase::Queued,
@@ -1141,7 +1279,9 @@ impl Desk {
             prompt_id: None,
             place: 0,
             pause: true,
-            model: Some(model),
+            model,
+            kind: order.kind,
+            image_model,
             zoned,
         };
         self.admit(&mut job)?;
@@ -1289,7 +1429,7 @@ impl Desk {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             match outcome {
                 Some(Ok(video)) => {
-                    info!(job = %job.id, video, "done");
+                    info!(job = %job.id, made = video, "done");
                     self.finish(&job.id, video);
                 }
                 Some(Err(failure)) => {
@@ -1446,11 +1586,12 @@ impl Desk {
     }
 
     /// Has ComfyUI let go of the model it holds when that is, or may be, another one than
-    /// the job's `unet`: ComfyUI does not do so by itself, and two video models do not fit
-    /// into the memory one of them fills. A job that swaps waits, and says from when on and
-    /// for how long. Nothing is done where one model is on offer: there is none to swap.
+    /// the job's `unet`: ComfyUI does not do so by itself, and two models do not fit into
+    /// the memory one of them fills, be they video models, image models or one of each. A
+    /// job that swaps waits, and says from when on and for how long. Nothing is done where
+    /// one model is on offer: there is none to swap.
     async fn make_room(&self, job: &Job, unet: &str) -> Result<(), String> {
-        if self.config.model.choices.len() < 2 {
+        if self.on_offer() < 2 {
             return Ok(());
         }
         let held = self
@@ -1511,7 +1652,7 @@ impl Desk {
     }
 
     /// Sends a request to the LLM and answers with its reply.
-    async fn chat(&self, body: &Value) -> Result<Value, String> {
+    async fn chat(&self, body: &(impl Serialize + ?Sized)) -> Result<Value, String> {
         let llm = &self.config.llm;
         let response = self
             .http
@@ -1537,8 +1678,13 @@ impl Desk {
 
     /// The pictures of a job, as the LLM looks at them.
     async fn sights(&self, job: &Job) -> Result<Vec<rewrite::Sight>, String> {
+        // a still counts its pictures from the one it changes
+        let roles: Vec<rewrite::Role> = match job.kind {
+            Kind::Video => Vec::new(),
+            Kind::Still => depict::roles(job.pictures.base.is_some(), job.pictures.refs.len()),
+        };
         let mut sights = Vec::new();
-        for (slot, kept) in job.pictures.all() {
+        for (n, (slot, kept)) in job.pictures.all().into_iter().enumerate() {
             let bytes = self
                 .read(&job.id, &kept.file)
                 .map_err(|e| format!("{}: {e}", kept.file))?;
@@ -1547,7 +1693,7 @@ impl Desk {
                     .await
                     .map_err(|e| e.to_string())??;
             sights.push(rewrite::Sight {
-                role: role(slot),
+                role: roles.get(n).copied().unwrap_or_else(|| role(slot)),
                 data_url: picture::data_url(&small),
             });
         }
@@ -1560,26 +1706,62 @@ impl Desk {
     /// `ask` is the first request; the ones after it differ in their seed and in what they
     /// name as missing.
     async fn write(&self, ask: &rewrite::Ask<'_>) -> Result<rewrite::Written, String> {
+        let model = self.config.llm.model.as_deref();
+        self.carried(
+            |attempt, missed| {
+                let again = rewrite::Ask {
+                    seed: ask.seed + attempt,
+                    missed,
+                    ..ask.clone()
+                };
+                rewrite::body(model, &again)
+            },
+            rewrite::read,
+            |written| written.left_out(ask.instruction),
+        )
+        .await
+    }
+
+    /// Asks the LLM for the parts of the prompt of a still, as [`Self::write`] does for a
+    /// video.
+    async fn depict(&self, ask: &depict::Ask<'_>) -> Result<depict::Written, String> {
+        let model = self.config.llm.model.as_deref();
+        self.carried(
+            |attempt, missed| {
+                let again = depict::Ask {
+                    seed: ask.seed + attempt,
+                    missed,
+                    ..ask.clone()
+                };
+                depict::body(model, &again)
+            },
+            depict::read,
+            |written| written.left_out(ask.instruction),
+        )
+        .await
+    }
+
+    /// Has the LLM carry an instruction over, and asks again while its answer leaves words
+    /// out. `body` makes the request of an attempt, told what the last answer left out;
+    /// `read` reads a reply, and `left_out` finds what an answer left out.
+    async fn carried<W, B: Serialize>(
+        &self,
+        body: impl Fn(u64, &[String]) -> B,
+        read: impl Fn(&Value) -> Result<W, String>,
+        left_out: impl Fn(&W) -> Vec<String>,
+    ) -> Result<W, String> {
         let mut last = String::new();
-        let mut best: Option<(usize, rewrite::Written)> = None;
+        let mut best: Option<(usize, W)> = None;
         let mut missed = Vec::new();
         for attempt in 0..rewrite::TRIES {
-            let body = rewrite::body(
-                self.config.llm.model.as_deref(),
-                &rewrite::Ask {
-                    seed: ask.seed + attempt,
-                    missed: &missed,
-                    ..ask.clone()
-                },
-            );
             // an LLM that fails when asked again leaves the answer it gave before
-            let reply = match self.chat(&body).await {
+            let reply = match self.chat(&body(attempt, &missed)).await {
                 Ok(reply) => reply,
                 Err(e) => return best.map(|(_, written)| written).ok_or(e),
             };
-            match rewrite::read(&reply) {
+            match read(&reply) {
                 Ok(written) => {
-                    missed = written.left_out(ask.instruction);
+                    missed = left_out(&written);
                     let size: usize = missed.iter().map(String::len).sum();
                     if size == 0 {
                         return Ok(written);
@@ -1592,6 +1774,42 @@ impl Desk {
             }
         }
         best.map(|(_, written)| written).ok_or(last)
+    }
+
+    /// Has the LLM write the prompt of a job, and answers with it and with what the user
+    /// reads to check it.
+    async fn worded(&self, job: &Job) -> Result<(String, String), String> {
+        let sights = self.sights(job).await?;
+        let seed = job.seed % 0xffff_ffff;
+        let pictures = job.pictures.all().len();
+        match job.kind {
+            Kind::Video => {
+                let ask = rewrite::Ask {
+                    instruction: &job.instruction,
+                    seconds: job.seconds,
+                    shape: job.shape,
+                    sights: &sights,
+                    seed,
+                    missed: &[],
+                };
+                let written = self.write(&ask).await?;
+                let refs = job.pictures.refs.len();
+                let prompt = rewrite::with_tags(&written.prompt(job.seconds), refs, &written.shows);
+                Ok((prompt, written.gist(&job.instruction)))
+            }
+            Kind::Still => {
+                let ask = depict::Ask {
+                    instruction: &job.instruction,
+                    shape: job.pictures.base.is_none().then_some(job.shape),
+                    sights: &sights,
+                    seed,
+                    missed: &[],
+                };
+                let written = self.depict(&ask).await?;
+                let prompt = depict::with_tags(&written.prompt(), pictures, &written.shows);
+                Ok((prompt, written.gist(&job.instruction)))
+            }
+        }
     }
 
     /// Uploads a job's pictures to ComfyUI and answers with the names to load them by.
@@ -1613,31 +1831,14 @@ impl Desk {
         Ok(names)
     }
 
-    /// Makes one video and answers with its file, relative to ComfyUI's output directory.
+    /// Makes one video, or one still, and answers with its file, relative to ComfyUI's output
+    /// directory.
     async fn make(&self, job: &Job, ran: &Mutex<Ran>) -> Result<String, Failure> {
         let prompt = if let Some(ready) = job.ready() {
             ready.to_owned()
         } else {
             let started = Instant::now();
-            let llm = failure(Stage::Llm);
-            let sights = self.sights(job).await.map_err(&llm)?;
-            let written = self
-                .write(&rewrite::Ask {
-                    instruction: &job.instruction,
-                    seconds: job.seconds,
-                    shape: job.shape,
-                    sights: &sights,
-                    seed: job.seed % 0xffff_ffff,
-                    missed: &[],
-                })
-                .await
-                .map_err(&llm)?;
-            let prompt = rewrite::with_tags(
-                &written.prompt(job.seconds),
-                job.pictures.refs.len(),
-                &written.shows,
-            );
-            let gist = written.gist(&job.instruction);
+            let (prompt, gist) = self.worded(job).await.map_err(failure(Stage::Llm))?;
             self.update(&job.id, |job| {
                 job.gist = Some(gist).filter(|gist| !gist.is_empty());
                 job.took.writing = Some(started.elapsed().as_secs_f64());
@@ -1647,72 +1848,132 @@ impl Desk {
         self.update(&job.id, |job| job.prompt = Some(prompt.clone()));
 
         // made with the model it was ordered with; a record without one is never made again
-        let choice = job.model.clone().unwrap_or_else(|| self.models().1.clone());
         let comfyui = failure(Stage::Comfyui);
+        let with = match job.kind {
+            Kind::Video => {
+                With::Video(job.model.clone().unwrap_or_else(|| self.models().1.clone()))
+            }
+            Kind::Still => {
+                let first = || self.image_models().map(|(_, first)| first.clone());
+                let choice = job.image_model.clone().or_else(first);
+                With::Still(choice.ok_or_else(|| comfyui("no image model is on offer".into()))?)
+            }
+        };
         if let Some(switch) = &self.switch {
             self.take_gpu(job, switch)
                 .await
                 .map_err(failure(Stage::Gpu))?;
         }
-        self.make_room(job, &choice.unet).await.map_err(&comfyui)?;
+        self.make_room(job, with.unet()).await.map_err(&comfyui)?;
 
         let started = Instant::now();
         self.update(&job.id, |job| job.enter(Phase::Generating, now()));
         let names = self.hand_over(job, ran).await.map_err(&comfyui)?;
-        let mut names = names.into_iter();
-        let first = job.pictures.first.as_ref().and_then(|_| names.next());
-        let last = job.pictures.last.as_ref().and_then(|_| names.next());
-        let refs: Vec<String> = names.collect();
-        let prefix = job::prefix(&job.id);
-        let graph = shot::graph(
-            &self.config.model,
-            &choice,
-            &Shot {
-                prompt: &prompt,
-                seed: job.seed,
-                seconds: job.seconds,
-                shape: job.shape,
-                megapixels: self.config.video.megapixels,
-                first: first.as_deref(),
-                last: last.as_deref(),
-                refs: &refs,
-                prefix: &prefix,
-            },
-        );
+        let graph = self.graph(job, &with, &prompt, names);
         // from here on ComfyUI holds this model, or is about to
-        self.holds(Held::Unet(choice.unet.clone()));
+        self.holds(Held::Unet(with.unet().to_owned()));
         let id = self.comfy.submit(&graph).await.map_err(&comfyui)?;
-        *self
-            .last
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(choice);
+        match with {
+            With::Video(choice) => {
+                *self
+                    .last
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(choice);
+            }
+            With::Still(choice) => {
+                *self
+                    .last_still
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(choice);
+            }
+        }
         ran.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .prompt = Some(id.clone());
         self.update(&job.id, |job| job.prompt_id = Some(id.clone()));
+        let made = self.awaited(&id).await.map_err(&comfyui)?;
+        self.update(&job.id, |job| {
+            job.took.generating = Some(started.elapsed().as_secs_f64());
+        });
+        Ok(made)
+    }
+
+    /// The graph ComfyUI is asked for a job with: that of a video, or that of a still of
+    /// the family of its image model. `names` are the job's pictures as ComfyUI knows
+    /// them, in the order of [`Pictures::all`].
+    fn graph(&self, job: &Job, with: &With, prompt: &str, names: Vec<String>) -> Value {
+        let mut names = names.into_iter();
+        let first = job.pictures.first.as_ref().and_then(|_| names.next());
+        let last = job.pictures.last.as_ref().and_then(|_| names.next());
+        let base = job.pictures.base.as_ref().and_then(|_| names.next());
+        let refs: Vec<String> = names.collect();
+        let prefix = job::prefix(&job.id);
+        match with {
+            With::Video(choice) => shot::graph(
+                &self.config.model,
+                choice,
+                &Shot {
+                    prompt,
+                    seed: job.seed,
+                    seconds: job.seconds,
+                    shape: job.shape,
+                    megapixels: self.config.video.megapixels,
+                    first: first.as_deref(),
+                    last: last.as_deref(),
+                    refs: &refs,
+                    prefix: &prefix,
+                },
+            ),
+            With::Still(choice) => still::graph(
+                choice,
+                &Still {
+                    prompt,
+                    seed: job.seed,
+                    shape: job.shape,
+                    base: base.as_deref(),
+                    refs: &refs,
+                    prefix: &prefix,
+                },
+            ),
+        }
+    }
+
+    /// Waits until ComfyUI has made prompt `id`, and answers with the file it saved for the
+    /// desk, relative to its output directory.
+    async fn awaited(&self, id: &str) -> Result<String, String> {
         let mut misses = 0;
         let files = loop {
             tokio::time::sleep(POLL).await;
-            match self.comfy.progress(&id).await {
+            match self.comfy.progress(id).await {
                 Ok(Progress::Working) => misses = 0,
                 Ok(Progress::Done(files)) => break files,
-                Ok(Progress::Failed(message)) => return Err(comfyui(message)),
+                Ok(Progress::Failed(message)) => return Err(message),
                 Err(e) => {
                     misses += 1;
                     if misses >= MISSES {
-                        return Err(comfyui(format!("ComfyUI stopped answering: {e}")));
+                        return Err(format!("ComfyUI stopped answering: {e}"));
                     }
                 }
             }
         };
-        let video = files
-            .into_iter()
-            .find(|file| job::owns(file))
-            .ok_or_else(|| comfyui("ComfyUI finished without saving a video".into()))?;
-        self.update(&job.id, |job| {
-            job.took.generating = Some(started.elapsed().as_secs_f64());
-        });
-        Ok(video)
+        let made = files.into_iter().find(|file| job::owns(file));
+        made.ok_or_else(|| "ComfyUI finished without saving what it made".into())
+    }
+}
+
+/// The model a job is made with.
+enum With {
+    Video(Choice),
+    Still(ImageChoice),
+}
+
+impl With {
+    /// The file of the model itself: what ComfyUI holds once the job is queued.
+    fn unet(&self) -> &str {
+        match self {
+            Self::Video(choice) => &choice.unet,
+            Self::Still(choice) => &choice.unet,
+        }
     }
 }
 
@@ -1787,6 +2048,19 @@ mod tests {
                 path: "video/a b.png".into()
             })
         );
+    }
+
+    #[test]
+    fn the_still_of_an_earlier_job_is_a_source() {
+        assert_eq!(
+            Source::parse("still:20261124-153012-2abc"),
+            Some(Source::Still {
+                id: "20261124-153012-2abc".into()
+            })
+        );
+        for bad in ["still:", "still:a/b", "still:../x", "still:a.png"] {
+            assert_eq!(Source::parse(bad), None, "{bad:?}");
+        }
     }
 
     #[test]

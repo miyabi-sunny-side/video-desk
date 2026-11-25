@@ -31,6 +31,8 @@
     "chevrons-down",
     "play",
     "play-filled",
+    "download",
+    "corner-up-right",
   ] as const;
 </script>
 
@@ -161,6 +163,13 @@
       points="6 3 20 12 6 21 6 3"
       fill={name === "play-filled" ? "currentColor" : "none"}
     />
+  {:else if name === "download"}
+    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+    <polyline points="7 10 12 15 17 10" />
+    <line x1="12" y1="15" x2="12" y2="3" />
+  {:else if name === "corner-up-right"}
+    <polyline points="15 14 20 9 15 4" />
+    <path d="M4 20v-7a4 4 0 0 1 4-4h12" />
   {/if}
 </svg>
 

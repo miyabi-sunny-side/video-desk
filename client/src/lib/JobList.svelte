@@ -23,10 +23,12 @@
     fps,
     pauseSeconds,
     playing = null,
+    stills = false,
     onfrom,
     onarrange,
     onpause,
     onframe,
+    onuse,
     onagain,
     onedit,
     oncancel,
@@ -51,7 +53,11 @@
     onarrange: (ids: string[], moved: string) => void;
     /** The joined video is to pause after a job's video, or not to. */
     onpause: (job: Job, pause: boolean) => void;
-    onframe: (job: Job, end: "first" | "last", file: File) => void;
+    /** The desk makes stills. */
+    stills?: boolean;
+    onframe: (job: Job, end: "first" | "last" | "base", file: File) => void;
+    /** The still a job made is used next. */
+    onuse: (job: Job, as: "base" | "first" | "last" | "ref") => void;
     onagain: (job: Job) => void;
     onedit: (job: Job, words: "instruction" | "prompt") => void;
     oncancel: (job: Job) => void;
@@ -294,9 +300,11 @@
         small={drag !== null}
         {pauseSeconds}
         playing={playing === job.id}
+        {stills}
         onfrom={onfrom ? () => onfrom(job) : undefined}
         onpause={(pause) => onpause(job, pause)}
         onframe={(end, file) => onframe(job, end, file)}
+        onuse={(as) => onuse(job, as)}
         onagain={() => onagain(job)}
         onedit={(words) => onedit(job, words)}
         oncancel={() => oncancel(job)}

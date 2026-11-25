@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import type { HTMLButtonAttributes } from "svelte/elements";
 
   import type { Job } from "./api";
@@ -27,9 +28,11 @@
     small = false,
     pauseSeconds,
     playing = false,
+    stills = false,
     onfrom,
     onpause,
     onframe,
+    onuse,
     onagain,
     onedit,
     oncancel,
@@ -61,8 +64,12 @@
     onfrom?: () => void;
     /** The joined video is to pause after this video, or not to. */
     onpause: (pause: boolean) => void;
-    /** The frame the video shows was cut out, to be one end of the next video. */
-    onframe: (end: "first" | "last", file: File) => void;
+    /** The desk makes stills: a frame can become the picture a still changes. */
+    stills?: boolean;
+    /** The frame the video shows was cut out, to be one end of the next video, or the picture the next still changes. */
+    onframe: (end: "first" | "last" | "base", file: File) => void;
+    /** The still the job made is used next: changed once more, or as a picture of the next video. */
+    onuse: (as: "base" | "first" | "last" | "ref") => void;
     /** Order the same thing once more. */
     onagain: () => void;
     /** Put the job's words (or its written prompt) back into the form. */
@@ -74,12 +81,31 @@
   } = $props();
 
   const standing = $derived(status(job, now, usual));
-  const made = $derived(madeWith(job));
+  const with_ = $derived(madeWith(job));
   const finished = $derived(
     ["done", "failed", "cancelled"].includes(job.phase),
   );
+  const still = $derived(job.kind === "still");
+  /** Where the still the job made is fetched from. */
+  const made = $derived(`/api/jobs/${job.id}/still`);
+  /** What the still is used as next is being chosen. */
+  let using = $state(false);
+  let uses = $state<HTMLElement | undefined>();
+
+  /** Opens what the still can be used as next, or closes it. Its choices stand before what opens them: the focus goes on to the first. */
+  async function toggleUse() {
+    using = !using;
+    if (using) {
+      await tick();
+      uses?.querySelector("button")?.focus();
+    }
+  }
   const pictures = $derived(
     [
+      job.pictures.base && {
+        label: "元の絵",
+        file: job.pictures.base.file,
+      },
       job.pictures.first && {
         label: "最初の絵",
         file: job.pictures.first.file,
@@ -133,7 +159,7 @@
   }
 
   /** Cuts the frame on screen out as a PNG, at the size the video was made in. */
-  async function cut(end: "first" | "last") {
+  async function cut(end: "first" | "last" | "base") {
     if (!video) {
       return;
     }
@@ -200,7 +226,36 @@
       </button>
     {/if}
   </div>
-  {#if job.phase === "done"}
+  {#if job.phase === "done" && still}
+    <a class="still" href={made} target="_blank" rel="noreferrer">
+      <img src={made} alt="出来た静止画（別の窓で開く）" loading="lazy" />
+    </a>
+    {#if using && !small}
+      <div
+        class="cut"
+        role="group"
+        aria-label="この静止画を次に使う"
+        bind:this={uses}
+      >
+        <span class="ends">
+          {#if stills}
+            <button class="btn" type="button" onclick={() => onuse("base")}>
+              元の絵にする
+            </button>
+          {/if}
+          <button class="btn" type="button" onclick={() => onuse("first")}>
+            最初の絵にする
+          </button>
+          <button class="btn" type="button" onclick={() => onuse("last")}>
+            最後の絵にする
+          </button>
+          <button class="btn" type="button" onclick={() => onuse("ref")}>
+            設定画にする
+          </button>
+        </span>
+      </div>
+    {/if}
+  {:else if job.phase === "done"}
     <!-- svelte-ignore a11y_media_has_caption -->
     <video
       class={job.shape}
@@ -243,6 +298,11 @@
           <button class="btn" type="button" onclick={() => void cut("last")}>
             最後の絵にする
           </button>
+          {#if stills}
+            <button class="btn" type="button" onclick={() => void cut("base")}>
+              静止画にする
+            </button>
+          {/if}
         </span>
       </div>
     {/if}
@@ -272,7 +332,9 @@
 
     <div class="foot">
       <span class="meta">
-        {when(job.created_unix, new Date(now * 1000))}・{job.seconds} 秒
+        {when(job.created_unix, new Date(now * 1000))}・{still
+          ? "静止画"
+          : `${job.seconds} 秒`}
       </span>
       {#each pictures as picture (picture.file)}
         <img
@@ -292,7 +354,27 @@
         >
           <Icon name="tag" />
         </button>
-        {#if job.phase === "done"}
+        {#if job.phase === "done" && still}
+          <button
+            class="icon-btn"
+            type="button"
+            aria-label="次に使う"
+            title="次に使う"
+            aria-expanded={using}
+            onclick={() => void toggleUse()}
+          >
+            <Icon name="corner-up-right" />
+          </button>
+          <a
+            class="icon-btn"
+            href={`${made}?download`}
+            download={`${job.id}.png`}
+            aria-label="保存する"
+            title="保存する"
+          >
+            <Icon name="download" />
+          </a>
+        {:else if job.phase === "done"}
           <button
             class="icon-btn"
             type="button"
@@ -338,7 +420,7 @@
       </span>
     </div>
 
-    {#if job.failure || job.prompt || job.gist || made}
+    {#if job.failure || job.prompt || job.gist || with_}
       <details>
         <summary>詳しく</summary>
         {#if job.failure}
@@ -350,9 +432,9 @@
         {#if job.prompt}
           <pre>{job.prompt}</pre>
         {/if}
-        {#if made}
+        {#if with_}
           <div class="detail-foot">
-            <span class="meta made">{made}</span>
+            <span class="meta made">{with_}</span>
             {#if finished && job.prompt}
               <button
                 class="btn"
@@ -498,6 +580,21 @@
     &.square
       aspect-ratio: 1
 
+  // The still a job made: all of it, in the shape it has, as wide as the job. It opens in a
+  // window of its own at its full size.
+  .still
+    display: block
+    background: #000
+
+    img
+      display: block
+      width: 100%
+      max-height: 70vh
+      object-fit: contain
+
+    &:focus-visible
+      outline-offset: -2px
+
   .cut
     display: flex
     flex-wrap: wrap
@@ -637,12 +734,21 @@
       justify-content: center
       padding: 0
 
-    video
+    video, .still
       grid-column: 2
       width: auto
       height: 46px
       margin-left: var(--sp-2)
       border-radius: var(--radius-sm)
+
+    .still
+      overflow: hidden
+      // the row is being dragged: a press on the picture opens nothing
+      pointer-events: none
+
+      img
+        width: auto
+        height: 100%
 
     .body
       grid-column: 3

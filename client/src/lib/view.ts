@@ -1,9 +1,10 @@
-import type { Info, Job, Shape, Stage } from "./api";
+import type { Info, Job, Kind, Shape, Stage } from "./api";
 
-/** A picture chosen for a slot: a file from this computer, a picture of an earlier job, or one in the depot. */
+/** A picture chosen for a slot: a file from this computer, a picture of an earlier job, the still an earlier job made, or one in the depot. */
 export type Pick =
   | { kind: "file"; file: File; url: string }
   | { kind: "job"; id: string; file: string }
+  | { kind: "still"; id: string }
   | { kind: "depot"; source: string; path: string };
 
 /** What the LLM said about the prompt it wrote for the form. */
@@ -18,6 +19,8 @@ export interface Wrote {
 
 /** What the form holds. */
 export interface Draft {
+  /** What is ordered: a video, or a still. */
+  kind: Kind;
   instruction: string;
   /** The video is made with the prompt of the form as it is; the LLM is not asked when it is ordered. */
   edit: boolean;
@@ -33,13 +36,18 @@ export interface Draft {
   seed: string;
   /** The name of the video model. */
   model: string;
+  /** The name of the image model a still is made with. Empty where none is on offer. */
+  imageModel: string;
   first: Pick | null;
   last: Pick | null;
+  /** The picture a still changes. */
+  base: Pick | null;
   refs: Pick[];
 }
 
 export function emptyDraft(info: Info): Draft {
   return {
+    kind: "video",
     instruction: "",
     edit: false,
     prompt: "",
@@ -49,10 +57,24 @@ export function emptyDraft(info: Info): Draft {
     shape: "wide",
     seed: "",
     model: info.default_model,
+    imageModel: info.default_image_model ?? "",
     first: null,
     last: null,
+    base: null,
     refs: [],
   };
+}
+
+/** What the form orders for a draft of `kind`: a still only where the desk offers stills. A still can be put back into the form of a desk whose settings name no image model any more. */
+export function formKind(kind: Kind, info: Info): Kind {
+  return info.image_models.length > 0 ? kind : "video";
+}
+
+/** How many reference pictures the order of the draft takes: a still counts the picture it changes among its pictures. */
+export function refsRoom(draft: Draft, info: Info): number {
+  return draft.kind === "still"
+    ? info.max_still_pictures - (draft.base ? 1 : 0)
+    : info.max_refs;
 }
 
 /**
@@ -78,13 +100,39 @@ export function modelFor(job: Job, info: Info, otherwise: string): string {
   return still ? still.name : otherwise;
 }
 
+/**
+ * The name of the image model a still is made with once more: its own, as far as it is
+ * still on offer, else `otherwise`. As for a video model, a model is its file.
+ */
+export function imageModelFor(job: Job, info: Info, otherwise: string): string {
+  const made = job.image_model;
+  if (!made) {
+    return otherwise;
+  }
+  const sameFile = info.image_models.filter(
+    (model) => model.unet === made.unet,
+  );
+  const still =
+    sameFile.find((model) => model.name === made.name) ?? sameFile[0];
+  return still ? still.name : otherwise;
+}
+
 /** What a job is made with, for its details: the seed, once the prompt is there, and the model with how it is sampled. */
 export function madeWith(job: Job): string {
   const model = job.model;
+  const image = job.image_model;
+  // the steps of a model that is sampled along its sigmas lie between them
+  const steps = image?.steps ?? (image?.sigmas?.length ?? 1) - 1;
+  const sampled =
+    image &&
+    [`${steps} step`, image.sampler, image.scheduler, `${image.megapixels}MP`]
+      .filter((part) => part)
+      .join("・");
   return [
     job.prompt === null ? null : `seed ${job.seed}`,
     model &&
       `${model.name}（${model.steps} step・${model.sampler}・${model.scheduler}）`,
+    image && `${image.name}（${sampled}）`,
   ]
     .filter((part) => part)
     .join("・");
@@ -101,29 +149,34 @@ function ownPrompt(job: Job): string | null {
 /**
  * A new draft from a job: its words, pictures and settings. With `words` "prompt" the
  * prompt the job was made with comes along to be changed; a prompt the job was ordered
- * with comes along either way. `model`: the one the form shows, for a job whose own is not
- * on offer.
+ * with comes along either way. `model` and `imageModel`: the ones the form shows, for a
+ * job whose own is not on offer, or that is of the other kind.
  */
 export function draftFrom(
   job: Job,
   words: "instruction" | "prompt",
   info: Info,
   model: string,
+  imageModel: string = info.default_image_model ?? "",
 ): Draft {
   const pick = (file: string): Pick => ({ kind: "job", id: job.id, file });
   const prompt = ownPrompt(job) ?? (words === "prompt" ? job.prompt : null);
   return {
+    kind: job.kind,
     instruction: job.raw ? "" : job.instruction,
     edit: prompt !== null,
     prompt: prompt ?? "",
     filled: prompt ?? "",
     wrote: null,
-    seconds: job.seconds,
+    // a still has no length: the form keeps one that is on offer
+    seconds: job.kind === "still" ? info.default_seconds : job.seconds,
     shape: job.shape,
     seed: "",
     model: modelFor(job, info, model),
+    imageModel: imageModelFor(job, info, imageModel),
     first: job.pictures.first ? pick(job.pictures.first.file) : null,
     last: job.pictures.last ? pick(job.pictures.last.file) : null,
+    base: job.pictures.base ? pick(job.pictures.base.file) : null,
     refs: job.pictures.refs.map((picture) => pick(picture.file)),
   };
 }
@@ -182,6 +235,8 @@ export function pickThumb(pick: Pick): string {
       return pick.url;
     case "job":
       return `/api/jobs/${pick.id}/pictures/${thumbName(pick.file)}`;
+    case "still":
+      return `/api/jobs/${pick.id}/still`;
     case "depot":
       return `/api/depot/thumb/${encodeURIComponent(pick.source)}/${encodePath(pick.path)}`;
   }
@@ -193,26 +248,44 @@ function pickValue(pick: Pick): File | string {
       return pick.file;
     case "job":
       return `job:${pick.id}/${pick.file}`;
+    case "still":
+      return `still:${pick.id}`;
     case "depot":
       return `depot:${pick.source}/${pick.path}`;
   }
 }
 
-/** What the LLM is told of an order: the words, the length, the shape, the seed and the pictures. */
+/**
+ * What the LLM is told of an order: the words, the seed and the pictures; of a video its
+ * length and its shape as well, of a still its kind, and its shape where it has no picture
+ * to change. An order that names no kind is a video.
+ */
 function told(draft: Draft): [string, File | string][] {
-  const fields: [string, File | string][] = [
-    ["instruction", draft.instruction],
-    ["seconds", String(draft.seconds)],
-    ["shape", draft.shape],
-  ];
+  const still = draft.kind === "still";
+  const fields: [string, File | string][] = [];
+  if (still) {
+    fields.push(["kind", "still"]);
+  }
+  fields.push(["instruction", draft.instruction]);
+  if (!still) {
+    fields.push(["seconds", String(draft.seconds)]);
+  }
+  if (!still || !draft.base) {
+    fields.push(["shape", draft.shape]);
+  }
   if (draft.seed.trim() !== "") {
     fields.push(["seed", draft.seed.trim()]);
   }
-  if (draft.first) {
-    fields.push(["first", pickValue(draft.first)]);
-  }
-  if (draft.last) {
-    fields.push(["last", pickValue(draft.last)]);
+  const slots: [string, Pick | null][] = still
+    ? [["base", draft.base]]
+    : [
+        ["first", draft.first],
+        ["last", draft.last],
+      ];
+  for (const [slot, pick] of slots) {
+    if (pick) {
+      fields.push([slot, pickValue(pick)]);
+    }
   }
   for (const pick of draft.refs) {
     fields.push(["ref", pickValue(pick)]);
@@ -235,13 +308,17 @@ export function promptForm(draft: Draft): FormData {
 
 /** What a prompt is written from: the LLM writes another one when this is another. */
 export function writtenFrom(draft: Draft): string {
-  const pictures = [draft.first, draft.last, ...draft.refs].map((pick) =>
+  const still = draft.kind === "still";
+  const slots = still ? [draft.base] : [draft.first, draft.last];
+  const pictures = [...slots, ...draft.refs].map((pick) =>
     pick?.kind === "file" ? pick.url : pick,
   );
   return JSON.stringify([
+    draft.kind,
     draft.instruction.trim(),
-    draft.seconds,
-    draft.shape,
+    // a still has no length, and the shape of the picture it changes
+    still ? null : draft.seconds,
+    still && draft.base ? null : draft.shape,
     draft.seed.trim(),
     pictures,
   ]);
@@ -258,17 +335,27 @@ export function overwrites(draft: Draft): boolean {
 }
 
 /** Why the form cannot be ordered as it is, where the page knows before the server is asked. */
-export function unready(draft: Draft): string | null {
-  return draft.edit && draft.prompt.trim() === ""
-    ? "prompt が空です。書くか、「prompt を書かせる」で書かせてください"
-    : null;
+export function unready(draft: Draft, info: Info): string | null {
+  if (draft.edit && draft.prompt.trim() === "") {
+    return "prompt が空です。書くか、「prompt を書かせる」で書かせてください";
+  }
+  // the reference pictures stay in the form when what is ordered is changed, and a
+  // picture to change takes the place of one: more may be there than this order takes
+  const room = refsRoom(draft, info);
+  const over = draft.refs.length - room;
+  if (over > 0) {
+    const based =
+      draft.kind === "still" && draft.base ? "元の絵が在る時、" : "";
+    return `${based}設定画は ${room} 枚までです（${over} 枚を外してください）`;
+  }
+  return null;
 }
 
 /** The body of `POST /api/jobs`, for a job under `label`. With a prompt of its own, the prompt goes along as it is. */
 export function orderForm(draft: Draft, label: string): FormData {
   const form = formOf(told(draft));
   form.set("label", label);
-  form.set("model", draft.model);
+  form.set("model", draft.kind === "still" ? draft.imageModel : draft.model);
   if (draft.edit) {
     form.set("prompt", draft.prompt);
   }
@@ -296,12 +383,18 @@ export function clock(seconds: number): string {
   return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
 }
 
-/** Whether two jobs take their time the same way: the same file, sampled in as many steps. */
+/** Whether two jobs take their time the same way: of one kind, made with the same file, sampled in as many steps or at the same size. */
 function sameModel(a: Job, b: Job): boolean {
-  return a.model?.unet === b.model?.unet && a.model?.steps === b.model?.steps;
+  return (
+    a.kind === b.kind &&
+    a.model?.unet === b.model?.unet &&
+    a.model?.steps === b.model?.steps &&
+    a.image_model?.unet === b.image_model?.unet &&
+    a.image_model?.megapixels === b.image_model?.megapixels
+  );
 }
 
-/** How long videos like `like` usually took to generate: the median of the finished ones of its length and its model. */
+/** How long jobs like `like` usually took to generate: the median of the finished ones of its kind, its length and its model. */
 export function usual(jobs: Job[], like: Job): number | null {
   const times = jobs
     .filter(
@@ -329,8 +422,10 @@ const FAILURES: Record<Stage, string> = {
   interrupted: "サーバーが止まったため中断しました",
 };
 
-export function failureText(stage: Stage): string {
-  return FAILURES[stage];
+export function failureText(stage: Stage, kind: Kind = "video"): string {
+  return stage === "comfyui" && kind === "still"
+    ? "ComfyUI で静止画を作れませんでした"
+    : FAILURES[stage];
 }
 
 export interface Status {
@@ -381,7 +476,7 @@ export function status(
       return { text: "止めました", tone: "muted" };
     case "failed":
       return {
-        text: failureText(job.failure?.at ?? "interrupted"),
+        text: failureText(job.failure?.at ?? "interrupted", job.kind),
         tone: "danger",
       };
   }
@@ -394,6 +489,9 @@ export function unfinished(jobs: Job[]): boolean {
 }
 
 function slotName(slot: string | null): string {
+  if (slot === "base") {
+    return "元の絵";
+  }
   if (slot === "first") {
     return "最初の絵";
   }
@@ -409,10 +507,15 @@ export function refusalText(
   error: string,
   slot: string | null,
   message: string,
+  kind: Kind = "video",
 ): string {
   switch (error) {
     case "instruction_empty":
-      return "どんな動画にするかを書いてください";
+      return kind === "still"
+        ? "どんな絵にするかを書いてください"
+        : "どんな動画にするかを書いてください";
+    case "stills_not_offered":
+      return "この受付では静止画を作れません（設定に画像のモデルがありません）";
     case "seconds_not_offered":
       return "その長さは選べません";
     case "too_many_refs":
