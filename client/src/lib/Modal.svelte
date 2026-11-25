@@ -24,6 +24,10 @@
   });
 
   function onkeydown(event: KeyboardEvent) {
+    // a key that ends or gives up a conversion of the input method is not for the window
+    if (event.isComposing) {
+      return;
+    }
     if (event.key === "Escape") {
       event.preventDefault();
       onclose();
@@ -32,18 +36,24 @@
     if (event.key !== "Tab" || !dialog) {
       return;
     }
+    // what cannot take the focus now is no end of the round
     const focusables = dialog.querySelectorAll<HTMLElement>(
-      "button, a[href], input, select, textarea",
+      "button:enabled, a[href], input:enabled, select:enabled, textarea:enabled",
     );
     if (focusables.length === 0) {
       return;
     }
     const first = focusables[0];
     const last = focusables[focusables.length - 1];
-    if (event.shiftKey && document.activeElement === first) {
+    const active = document.activeElement;
+    if (!dialog.contains(active)) {
+      // what had the focus is gone, or cannot be pressed any more: back into the window
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+    } else if (event.shiftKey && (active === first || active === dialog)) {
       event.preventDefault();
       last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
+    } else if (!event.shiftKey && active === last) {
       event.preventDefault();
       first.focus();
     }

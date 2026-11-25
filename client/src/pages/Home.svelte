@@ -14,6 +14,7 @@
     postOrder,
     putOrder,
     startExport,
+    writePrompt,
     type Export,
     type Job,
     type Shape,
@@ -33,6 +34,7 @@
   import Picker from "../lib/Picker.svelte";
   import { sequence, taken } from "../lib/preview";
   import Preview from "../lib/Preview.svelte";
+  import PromptEditor from "../lib/PromptEditor.svelte";
   import { refreshLabels, shelf } from "../lib/shelf.svelte";
   import Slot from "../lib/Slot.svelte";
   import {
@@ -41,9 +43,14 @@
     emptyDraft,
     leftText,
     orderForm,
+    outdated,
+    overwrites,
+    promptForm,
     refusalText,
     scrollToShow,
     unfinished,
+    unready,
+    writtenFrom,
     type Draft,
     type Pick,
   } from "../lib/view";
@@ -105,6 +112,23 @@
   let shown = 0;
   let sending = $state(false);
   let problem = $state<string | null>(null);
+  /** The LLM is writing the prompt of the form, and what breaks that off. */
+  let writing = $state(false);
+  let writer: AbortController | null = null;
+  /** Why no prompt was written. */
+  let writeProblem = $state<{ text: string; reason: string | null } | null>(
+    null,
+  );
+  /** What the user is asked before something takes the place of a prompt they wrote: the question, and what a yes does. */
+  let question = $state<{
+    title: string;
+    text: string;
+    yes: string;
+    run: () => void;
+  } | null>(null);
+  /** Where the focus goes back to when that question is closed. */
+  let questionBack: HTMLElement | null = null;
+  let editor = $state<PromptEditor | undefined>();
   let now = $state(Date.now() / 1000);
   /** The slot a picture is being chosen for. */
   let choosing = $state<Target | null>(null);
@@ -177,6 +201,8 @@
         [draft, shelved] = [shelved ?? emptyDraft(info), draft];
         draft.model = model;
         problem = null;
+        // a prompt that is being written is for the form that was put aside
+        leaveWriting();
       }
       formOf = { id, r18: label.r18 };
     });
@@ -470,11 +496,109 @@
     void showForm();
   }
 
-  async function order(ordered: Draft) {
-    sending = true;
+  /** Gives up what is under way about the prompt of the form: the form is another one now. */
+  function leaveWriting() {
+    writer?.abort();
+    writeProblem = null;
+    question = null;
+  }
+
+  /** Asks before the prompt the user wrote is replaced. */
+  function ask(asked: NonNullable<typeof question>) {
+    questionBack = document.activeElement as HTMLElement | null;
+    question = asked;
+  }
+
+  /** Closes the question. The focus goes back to what asked it. */
+  function closeQuestion() {
+    question = null;
+    questionBack?.focus();
+    questionBack = null;
+  }
+
+  function answerYes() {
+    const run = question?.run;
+    closeQuestion();
+    run?.();
+  }
+
+  /** Has the LLM write the prompt of the form. Asks first when that would take the place of words the user wrote. */
+  function askWrite() {
+    if (draft && overwrites(draft)) {
+      ask({
+        title: "prompt を書き直す",
+        text: "今の prompt は、新しく書かれた文に置き換わります。",
+        yes: "書き直す",
+        run: () => void write(),
+      });
+    } else {
+      void write();
+    }
+  }
+
+  /** Has the LLM write the prompt of the form, and puts it where it is changed. No video is made. */
+  async function write() {
+    if (!draft || writing) {
+      return;
+    }
+    // the form it is written for: by the time it arrives, another may be shown
+    const target = draft;
+    const from = writtenFrom(target);
+    const mine = new AbortController();
+    writer = mine;
+    writing = true;
+    writeProblem = null;
+    // what an order lacked may be just what is being written
     problem = null;
     try {
+      const written = await writePrompt(promptForm(target), mine.signal);
+      if (target === draft) {
+        target.prompt = written.prompt;
+        target.filled = written.prompt;
+        target.wrote = {
+          gist: written.gist,
+          leftOut: written.left_out,
+          from,
+        };
+        // on into the prompt, unless the user has gone on with something else meanwhile
+        if (editor?.awaited()) {
+          await tick();
+          editor.focus();
+        }
+      }
+    } catch (error) {
+      if (!mine.signal.aborted) {
+        if (error instanceof Refused && error.error === "llm_unavailable") {
+          writeProblem = {
+            text: "prompt を書けませんでした",
+            reason: error.message,
+          };
+        } else {
+          writeProblem = {
+            text:
+              error instanceof Refused
+                ? refusalText(error.error, error.slot, error.message)
+                : "送れませんでした。もう一度試してください",
+            reason: null,
+          };
+        }
+      }
+    } finally {
+      writing = false;
+      writer = null;
+    }
+  }
+
+  async function order(ordered: Draft) {
+    problem = unready(ordered);
+    if (problem !== null) {
+      return;
+    }
+    sending = true;
+    try {
       const job = await postOrder(orderForm(ordered, shelf.current));
+      // the prompt is on the job now: nothing of it is lost when the form gets another
+      ordered.filled = ordered.prompt;
       if (job.label === shelf.current) {
         outdate();
         // a new job goes last: it is joined after the others
@@ -494,32 +618,60 @@
     }
   }
 
-  function onsubmit(event: SubmitEvent) {
-    event.preventDefault();
-    if (draft && !sending) {
+  /** The form is ordered with its prompt, and that prompt is still being written. */
+  const unwritten = $derived(writing && (draft?.edit ?? false));
+
+  /** Orders what the form holds, unless it is being sent, or waits for its prompt. */
+  function submit() {
+    if (draft && !sending && !unwritten) {
       void order(draft);
     }
+  }
+
+  function onsubmit(event: SubmitEvent) {
+    event.preventDefault();
+    submit();
   }
 
   function onkeydown(event: KeyboardEvent) {
     if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
       event.preventDefault();
-      if (draft && !sending) {
-        void order(draft);
-      }
+      submit();
     }
   }
 
+  /** Puts a job back into the form to be changed. Asks first when that would take the place of a prompt the user wrote. */
   function edit(job: Job, from: "instruction" | "prompt") {
-    if (draft) {
-      [draft.first, draft.last, ...draft.refs].forEach(release);
-    }
     if (!info || !draft) {
       return;
     }
-    draft = draftFrom(job, from, info, draft.model);
+    const next = draftFrom(job, from, info, draft.model);
+    if (overwrites(draft) && next.prompt !== draft.prompt) {
+      ask({
+        title: "prompt を置き換える",
+        text: "今の prompt は、この動画の内容に置き換わります。",
+        yes: "置き換える",
+        run: () => putBack(next, from),
+      });
+    } else {
+      putBack(next, from);
+    }
+  }
+
+  /** Makes `next` the form, and brings what is to be changed into sight. */
+  function putBack(next: Draft, from: "instruction" | "prompt") {
+    if (draft) {
+      [draft.first, draft.last, ...draft.refs].forEach(release);
+    }
+    leaveWriting();
+    draft = next;
     problem = null;
-    void showForm().then(() => words?.focus({ preventScroll: true }));
+    // to the prompt when that is what was asked for, or all the job has
+    const toPrompt =
+      next.edit && (from === "prompt" || next.instruction === "");
+    void showForm().then(() =>
+      toPrompt ? editor?.focus() : words?.focus({ preventScroll: true }),
+    );
   }
 
   /** The new orders that are still to be kept, by label: until the server has one, what it answers for the label is the order that was. */
@@ -736,10 +888,36 @@
         bind:value={draft.instruction}
         rows="4"
         aria-label="どんな動画にするか"
-        placeholder={draft.raw
-          ? "動画の prompt（このまま使われます）"
-          : "どんな動画にしますか（日本語で書けます）"}
+        placeholder="どんな動画にしますか（日本語で書けます）"
         {onkeydown}></textarea>
+
+      <label class="switch">
+        <input
+          type="checkbox"
+          role="switch"
+          bind:checked={draft.edit}
+          onchange={() => (problem = null)}
+        />
+        <span class="track" aria-hidden="true"></span>
+        <span>prompt を直してから作る</span>
+      </label>
+      {#if draft.edit}
+        <!-- made anew with the form: the caret, and a window open over the prompt, belong to
+             the form they were opened for -->
+        {#key draft}
+          <PromptEditor
+            bind:this={editor}
+            bind:value={draft.prompt}
+            wrote={draft.wrote}
+            {writing}
+            problem={writeProblem}
+            outdated={outdated(draft)}
+            onwrite={askWrite}
+            onstop={() => writer?.abort()}
+            {onkeydown}
+          />
+        {/key}
+      {/if}
 
       <div class="slots">
         <Slot
@@ -821,7 +999,11 @@
               </select>
             </label>
           {/if}
-          <button class="btn primary" type="submit" disabled={sending}>
+          <button
+            class="btn primary"
+            type="submit"
+            disabled={sending || unwritten}
+          >
             作る
           </button>
         </div>
@@ -829,10 +1011,6 @@
 
       <details class="more">
         <summary>詳しい設定</summary>
-        <label class="check">
-          <input type="checkbox" bind:checked={draft.raw} />
-          書いた文をそのまま prompt にする（Gemma に書き直させない）
-        </label>
         <label class="seed">
           seed
           <input
@@ -990,6 +1168,20 @@
   </Modal>
 {/if}
 
+{#if question}
+  <Modal title={question.title} onclose={closeQuestion}>
+    <p class="confirm">{question.text}</p>
+    <div class="actions">
+      <button class="btn" type="button" data-autofocus onclick={closeQuestion}>
+        やめる
+      </button>
+      <button class="btn danger" type="button" onclick={answerYes}>
+        {question.yes}
+      </button>
+    </div>
+  </Modal>
+{/if}
+
 {#if moving}
   {@const job = moving}
   <Modal title="ラベルを移す" onclose={closeMove}>
@@ -1125,6 +1317,54 @@
 
     &::placeholder
       color: var(--c-muted)
+
+  // What chooses between the two ways to a video stands right under the words: off, the
+  // words are all there is to write; on, the prompt shows below to be written and changed.
+  .switch
+    display: flex
+    align-items: center
+    gap: var(--sp-2)
+    width: fit-content
+    max-width: 100%
+    font-size: var(--fs-sm)
+    cursor: pointer
+
+    input
+      position: absolute
+      opacity: 0
+      pointer-events: none
+
+    .track
+      flex-shrink: 0
+      position: relative
+      width: 36px
+      height: 20px
+      border: 1px solid var(--c-border)
+      border-radius: var(--radius-full)
+      background: var(--c-surface-raised)
+
+      &::after
+        content: ""
+        position: absolute
+        top: 3px
+        left: 3px
+        width: 12px
+        height: 12px
+        border-radius: var(--radius-full)
+        background: var(--c-muted)
+        transition: transform 120ms
+
+    input:checked + .track
+      border-color: var(--c-accent)
+      background: var(--c-accent-subtle)
+
+      &::after
+        background: var(--c-accent)
+        transform: translateX(16px)
+
+    input:focus-visible + .track
+      outline: 2px solid var(--c-accent)
+      outline-offset: 2px
 
   .slots
     display: grid

@@ -26,10 +26,17 @@ gpu-switch (SWITCH_PORT)
   release_busy  while present, POST /api/release answers 409: the tenant is in the middle of a job
 LLM (LLM_PORT)
   llm_reply     the content of the next replies (absent: the parts of a prompt, with the request
-                in the scene and handed whole to the first step)
+                in the scene and handed whole to the first step; for a passage to translate,
+                the passage after "訳: " or "EN: ")
   llm_forgets   a part of the request that is handed to no step, until the LLM is told so
+  llm_loses     a part of a passage that its translation does not keep, until the LLM is told so
   llm_deaf      while present, being told changes nothing
   llm_down      while present, answers 500
+  llm_once      the next request is answered, and the LLM is down from then on (the flag is
+                removed, and llm_down is set)
+  An answer is cut off where the room the request gives it (max_tokens, a letter for a
+  token) ends, as the real one's is: what is left is no JSON.
+  llm_hold      while present, a request is not answered
 depot (DEPOT_PORT)
   serves depot.json as /api/items and DIR/depot/ as /files/ and /thumbs/. Takes labels
   (PUT /api/labels/{name}) and files (PUT /api/files/{source}/{path}) as depot-server v0.1.1
@@ -304,11 +311,23 @@ class Llm(Base):
         content = data["messages"][1]["content"]
         texts = [part["text"] for part in content if part["type"] == "text"]
         images = [part["image_url"]["url"][:23] for part in content if part["type"] == "image_url"]
-        note(self.service, "POST", self.path, {"texts": texts, "images": images, "seed": data.get("seed"), "model": data.get("model")})
+        passage = next((text.split("\n", 1)[1] for text in texts if text.startswith("The passage:")), None)
+        noted = {"texts": texts, "images": images, "seed": data.get("seed"), "model": data.get("model")}
+        if passage is not None:
+            # which way a passage goes is told by what the LLM is told about its job
+            noted["to"] = "ja" if "into Japanese" in data["messages"][0]["content"].split(".")[0] else "en"
+        note(self.service, "POST", self.path, noted)
+        while flag("llm_hold"):
+            time.sleep(0.05)
         if flag("llm_down"):
             return self.answer({"error": "overloaded"}, 500)
         if flag("llm_reply"):
             reply = open(path("llm_reply")).read()
+        elif passage is not None:
+            told = any(text.startswith("Your last answer did not keep") for text in texts) and not flag("llm_deaf")
+            if flag("llm_loses") and not told:
+                passage = passage.replace(open(path("llm_loses")).read(), "")
+            reply = json.dumps({"text": ("訳: " if noted["to"] == "ja" else "EN: ") + passage}, ensure_ascii=False)
         else:
             request = next(text for text in texts if text.startswith("The request:")).split("\n", 1)[1]
             told = any(text.startswith("Your last answer left") for text in texts) and not flag("llm_deaf")
@@ -319,7 +338,11 @@ class Llm(Base):
                      {"words": words[-1] if len(words) > 1 else "", "does": "It happens.", "how": "", "seconds": 3, "back": ""}]
             reply = json.dumps({"pictures": shows, "setting": [], "scene": f"A video of: {request}", "steps": steps,
                                 "camera": "A static camera.", "keeps": "Everything else.", "sounds": "A soft thud. No speech."}, ensure_ascii=False)
-        self.answer({"choices": [{"message": {"content": reply}, "finish_reason": "stop"}]})
+        if flag("llm_once"):
+            os.remove(path("llm_once"))
+            open(path("llm_down"), "w").close()
+        room = data.get("max_tokens") or len(reply)
+        self.answer({"choices": [{"message": {"content": reply[:room]}, "finish_reason": "stop" if len(reply) <= room else "length"}]})
 
 
 depot_labels = {}  # name -> whether it is R18

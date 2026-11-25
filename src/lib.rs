@@ -15,5 +15,6 @@ pub mod order;
 pub mod picture;
 pub mod rewrite;
 pub mod shot;
+pub mod translate;
 
 pub use http::app;

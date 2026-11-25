@@ -264,12 +264,10 @@ impl Written {
         left_out(request, &self.quoted)
     }
 
-    /// What the user reads to check the answer against their `request`: every step said back in
-    /// their language, and the parts of the request that reached no step.
+    /// Every step said back in the user's language, one sentence after the other.
     #[must_use]
-    pub fn gist(&self, request: &str) -> String {
-        let said: String = self
-            .steps
+    pub fn said(&self) -> String {
+        self.steps
             .iter()
             // a step cut out of the middle of a sentence is said back with its comma
             .map(|step| step.back.trim_end_matches(['、', '，', ',', ' ']))
@@ -281,7 +279,14 @@ impl Written {
                     format!("{back}。")
                 }
             })
-            .collect();
+            .collect()
+    }
+
+    /// What the user reads to check the answer against their `request`: every step said back in
+    /// their language, and the parts of the request that reached no step.
+    #[must_use]
+    pub fn gist(&self, request: &str) -> String {
+        let said = self.said();
         let missed = self.left_out(request);
         let note = if missed.is_empty() {
             String::new()
@@ -881,6 +886,11 @@ mod tests {
         assert_eq!(
             said.gist("ゆっくりと猫が振り向いて、一度だけ鳴く"),
             "猫が振り向きます。一度だけ鳴きます。それから座り。\n（prompt に入らなかった部分: 「ゆっくりと」「一度だけ鳴く」）"
+        );
+        assert_eq!(
+            said.said(),
+            "猫が振り向きます。一度だけ鳴きます。それから座り。",
+            "the steps alone, for what tells the missing parts apart"
         );
         assert_eq!(written(vec![step("It rains.", "", 1.0)]).gist(""), "");
     }

@@ -18,6 +18,9 @@ const FLAGS = [
   "hold",
   "comfy_slow",
   "llm_down",
+  "llm_hold",
+  "llm_loses",
+  "llm_deaf",
   "comfy_error",
   "gpu_busy",
   "owner",
@@ -34,6 +37,79 @@ const PNG = Buffer.from(
 
 const words = (page: Page) =>
   page.getByRole("textbox", { name: "どんな動画にするか" });
+/** The switch under the words: on, the video is made with the prompt of the form as it is. */
+const editing = (page: Page) =>
+  page.getByRole("switch", { name: "prompt を直してから作る" });
+/** Switches it with the mouse: its label is what is pressed. */
+const switchEditing = (page: Page) =>
+  page.getByText("prompt を直してから作る").click();
+/** Where the prompt is written and changed. */
+const prompt = (page: Page) =>
+  page.getByRole("textbox", { name: "動画の prompt" });
+/** What has the LLM write the prompt. */
+const write = (page: Page) =>
+  page.getByRole("button", { name: "prompt を書かせる" });
+/** What opens the window that translates a passage of the prompt anew. */
+const again = (page: Page) =>
+  page.getByRole("button", { name: "訳し直す", exact: true });
+/** That window, and what it holds. */
+const retranslate = (page: Page) =>
+  page.getByRole("dialog", { name: "訳し直す" });
+const japanese = (page: Page) =>
+  retranslate(page).getByRole("textbox", { name: "日本語の訳" });
+const toEnglish = (page: Page) =>
+  retranslate(page).getByRole("button", { name: "英語にする" });
+const replace = (page: Page) =>
+  retranslate(page).getByRole("button", { name: "置き換える" });
+
+/** The prompts ComfyUI was asked to make videos from, in the order it was asked. */
+function made(): string[] {
+  return calls("comfyui", "/prompt").map((call) => {
+    const body = call.body as {
+      prompt: Record<string, { inputs: { prompt: string } }>;
+    };
+    return body.prompt["133"].inputs.prompt;
+  });
+}
+
+/** What the LLM was asked: every request, with the texts it was given. */
+function asked(): { texts: string[]; to?: string }[] {
+  return calls("llm", "/v1/chat/completions").map(
+    (call) => call.body as { texts: string[]; to?: string },
+  );
+}
+
+/** What is selected in the prompt, or where its caret is. */
+async function selected(page: Page): Promise<string | number> {
+  return prompt(page).evaluate((box: HTMLTextAreaElement) =>
+    box.selectionStart === box.selectionEnd
+      ? box.selectionStart
+      : box.value.slice(box.selectionStart, box.selectionEnd),
+  );
+}
+
+/** Selects `part` of the prompt as a mouse would: pressed at its beginning and let go at its end. */
+async function select(page: Page, part: string) {
+  await prompt(page).evaluate((box: HTMLTextAreaElement, part) => {
+    const at = box.value.indexOf(part);
+    box.focus();
+    box.setSelectionRange(at, at + part.length);
+  }, part);
+  // the page learns of it as it does of a selection made by hand
+  await page.keyboard.up("Shift");
+}
+
+/** Puts the caret of the prompt on line `n` (from 0) with the keyboard, `along` letters in. */
+async function caretOn(page: Page, n: number, along = 0) {
+  await prompt(page).focus();
+  await page.keyboard.press("Control+Home");
+  for (let line = 0; line < n; line += 1) {
+    await page.keyboard.press("ArrowDown");
+  }
+  for (let letter = 0; letter < along; letter += 1) {
+    await page.keyboard.press("ArrowRight");
+  }
+}
 const make = (page: Page) =>
   page.getByRole("button", { name: "作る", exact: true });
 const cards = (page: Page) =>
@@ -161,8 +237,8 @@ async function order(page: Page, text: string) {
   await expect(cards(page).last().locator("video")).toBeVisible();
 }
 
-function set(flag: string) {
-  writeFileSync(join(ROOT, flag), "");
+function set(flag: string, content = "") {
+  writeFileSync(join(ROOT, flag), content);
 }
 
 function clear(flag: string) {
@@ -641,15 +717,601 @@ test("a job is put back into the form to be changed, with its prompt if wanted",
     slot(page, "最後の絵").getByRole("button", { name: "最後の絵を替える" }),
   ).toBeVisible();
 
+  // with its prompt: the words stay the words, and the prompt is there to be changed
+  await expect(editing(page)).not.toBeChecked();
   await card.getByText("詳しく").click();
   await card.getByRole("button", { name: "この prompt を直して作る" }).click();
-  await expect(words(page)).toHaveValue(/^A video of: 猫が振り向く/);
+  await expect(words(page)).toHaveValue("猫が振り向く");
+  await expect(editing(page)).toBeChecked();
+  await expect(prompt(page)).toHaveValue(/^A video of: 猫が振り向く/);
+  await expect(prompt(page)).toBeFocused();
+  const changed = `${await prompt(page).inputValue()}\nmusic: a slow piano`;
+  await prompt(page).fill(changed);
+  await prompt(page).press("Control+Enter");
+  await expect(cards(page)).toHaveCount(2);
+  const second = cards(page).nth(1);
+  await expect(second.locator("video")).toBeVisible();
+  await expect(second.locator(".words")).toHaveText("猫が振り向く");
+  expect(asked(), "the LLM is not asked for a prompt that came along").toHaveLength(1);
+  expect(made()[1]).toBe(changed);
+
+  // made once more, it is made with the prompt it was ordered with
+  await second.getByRole("button", { name: "同じ内容でもう一度作る" }).click();
+  await expect(cards(page)).toHaveCount(3);
+  await expect(cards(page).last().locator("video")).toBeVisible();
+  expect(asked()).toHaveLength(1);
+  expect(made()[2]).toBe(changed);
+
+  // put back by its words, a job that was ordered with a prompt brings that along too
+  await prompt(page).fill("");
+  await second.getByRole("button", { name: "直して作る", exact: true }).click();
+  await expect(words(page)).toHaveValue("猫が振り向く");
+  await expect(words(page)).toBeFocused();
+  await expect(prompt(page)).toHaveValue(changed);
+  // and a job the LLM wrote for comes back without one
+  await cards(page)
+    .first()
+    .getByRole("button", { name: "直して作る", exact: true })
+    .click();
+  await expect(editing(page)).not.toBeChecked();
+  await expect(prompt(page)).toHaveCount(0);
+
+  // a prompt the user wrote, which is on no job, is not replaced without a question
+  await switchEditing(page);
+  await prompt(page).fill("A prompt written by hand.");
+  const pencil = second.getByRole("button", { name: "直して作る", exact: true });
+  await pencil.click();
+  const question = page.getByRole("dialog", { name: "prompt を置き換える" });
+  await expect(question).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect(question).toBeHidden();
+  await expect(pencil).toBeFocused();
+  await expect(prompt(page)).toHaveValue("A prompt written by hand.");
+  await pencil.click();
+  await question.getByRole("button", { name: "置き換える" }).click();
+  await expect(question).toBeHidden();
+  await expect(prompt(page)).toHaveValue(changed);
+  await expect(words(page)).toBeFocused();
+  // put there by the page, it is replaced as it was before: it is still on its job
+  await cards(page)
+    .first()
+    .getByRole("button", { name: "直して作る", exact: true })
+    .click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(editing(page)).not.toBeChecked();
+});
+
+test("a prompt that arrives while the user writes elsewhere does not take the focus", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await words(page).fill("猫が振り向く");
+  await switchEditing(page);
+  set("llm_hold");
+  await write(page).click();
+  await expect(page.locator("form").getByRole("status")).toHaveText(
+    "prompt を書いています",
+  );
+  await words(page).focus();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.type("。そして");
+  clear("llm_hold");
+  await expect(prompt(page)).toHaveValue(/Timeline:/);
+  await expect(words(page)).toBeFocused();
+  await page.keyboard.type("鳴く");
+  await expect(words(page)).toHaveValue("猫が振り向く。そして鳴く");
+  await expect(prompt(page)).not.toHaveValue(/鳴く/);
+
+  // asked for with the keyboard and waited for, the prompt takes the focus; a failure leaves
+  // it on the button, which is the one that was pressed
+  await write(page).focus();
+  await page.keyboard.press("Enter");
+  await expect(prompt(page)).toBeFocused();
+  set("llm_down");
+  await write(page).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("form").getByRole("alert")).toContainText(
+    "prompt を書けませんでした",
+  );
+  await expect(write(page)).toBeFocused();
+});
+
+test("the focus stays in the window that translates, whatever is pressed in it", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await switchEditing(page);
+  await prompt(page).fill("The cat turns. It purrs.");
+  await caretOn(page, 0, 2);
+  await page.keyboard.press("Tab");
+  await expect(again(page)).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(japanese(page)).toBeFocused();
+  await expect(japanese(page)).toHaveValue("訳: The cat turns.");
+
+  // by its button, which cannot be pressed while the LLM writes
+  await page.keyboard.press("Tab");
+  await expect(toEnglish(page)).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(replace(page)).toBeFocused();
+
+  // a failure leaves the focus in the window, on what is to be corrected
+  set("llm_down");
+  await page.keyboard.press("Shift+Tab");
+  await expect(toEnglish(page)).toBeFocused();
+  await page.keyboard.press("Space");
+  await expect(retranslate(page).getByRole("alert")).toContainText(
+    "英語にできませんでした",
+  );
+  await expect(japanese(page)).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(toEnglish(page)).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(
+    retranslate(page).getByRole("button", { name: "閉じる" }),
+  ).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(prompt(page)).toBeFocused();
+
+  // read again by its button, which goes when it is pressed
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  await expect(retranslate(page).getByRole("alert")).toContainText(
+    "訳せませんでした",
+  );
+  await page.keyboard.press("Tab");
+  const retry = retranslate(page).getByRole("button", { name: "もう一度訳す" });
+  await expect(retry).toBeFocused();
+  clear("llm_down");
+  await page.keyboard.press("Enter");
+  await expect(japanese(page)).toHaveValue("訳: The cat turns.");
+  await expect(japanese(page)).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(
+    retranslate(page).getByRole("button", { name: "閉じる" }),
+  ).toBeFocused();
+});
+
+test("a passage too long to be translated is said to be", async ({ page }) => {
+  await page.goto("/");
+  await switchEditing(page);
+  const long = "The cat turns its head and looks out of the window ".repeat(45);
+  await prompt(page).fill(long);
+  await caretOn(page, 0, 2);
+  await again(page).click();
+  await expect(retranslate(page).getByRole("alert")).toContainText(
+    "長すぎて訳せません。短い範囲を選んでください",
+  );
+  await expect(
+    retranslate(page).getByRole("button", { name: "もう一度訳す" }),
+  ).toHaveCount(0);
+  expect(asked()).toHaveLength(0);
+  await page.keyboard.press("Escape");
+  await expect(prompt(page)).toHaveValue(long);
+});
+
+test("the switch under the words shows the prompt, which is written, changed and made into the video", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await expect(editing(page)).not.toBeChecked();
+  await expect(prompt(page)).toHaveCount(0);
+  await expect(write(page)).toHaveCount(0);
+  // what was a checkbox among the settings is the switch now
   await page.getByText("詳しい設定").click();
-  await expect(page.getByRole("checkbox")).toBeChecked();
-  await words(page).press("Control+Enter");
+  await expect(page.locator("form").getByRole("checkbox")).toHaveCount(0);
+  await page.getByText("詳しい設定").click();
+
+  await words(page).fill("猫が振り向く");
+  await switchEditing(page);
+  await expect(editing(page)).toBeChecked();
+  await expect(prompt(page)).toBeVisible();
+  await expect(prompt(page)).toHaveValue("");
+  await expect(again(page)).toBeDisabled();
+
+  // written, and not made
+  await write(page).click();
+  await expect(prompt(page)).toHaveValue(
+    /^A video of: 猫が振り向く\n\nTimeline:\n- \[0s-2s\] It begins\. Slowly\./,
+  );
+  await expect(prompt(page)).toBeFocused();
+  expect(asked()).toHaveLength(1);
+  expect(made()).toHaveLength(0);
+  await expect(cards(page)).toHaveCount(0);
+  const listed = await page.request.get("/api/jobs?label=default");
+  expect(((await listed.json()) as Listed).jobs).toHaveLength(0);
+  // the steps said back are there to be read, closed
+  const said = page.getByText("「猫が振り向く」の動画です。");
+  await expect(said).toBeHidden();
+  await page.getByText("書かれた手順を日本語で読む").click();
+  await expect(said).toBeVisible();
+  await shot(page, "prompt-written-dark");
+
+  // changed, and made as it stands
+  const written = await prompt(page).inputValue();
+  const changed = written.replace(
+    "It begins. Slowly.",
+    "The cat turns its head slowly.",
+  );
+  await prompt(page).fill(changed);
+  await make(page).click();
+  const card = cards(page).last();
+  await expect(card.locator("video")).toBeVisible();
+  await expect(card.locator(".words")).toHaveText("猫が振り向く");
+  expect(asked(), "not asked again").toHaveLength(1);
+  expect(made()).toEqual([changed]);
+  await card.getByText("詳しく").click();
+  await expect(card.locator("pre")).toHaveText(changed);
+
+  // switched off, the prompt is out of sight and kept; the words alone are ordered as ever
+  await switchEditing(page);
+  await expect(prompt(page)).toHaveCount(0);
+  await make(page).click();
   await expect(cards(page)).toHaveCount(2);
   await expect(cards(page).last().locator("video")).toBeVisible();
-  expect(calls("llm", "/v1/chat/completions")).toHaveLength(1);
+  expect(asked()).toHaveLength(2);
+  expect(made()[1]).toBe(written);
+  await switchEditing(page);
+  await expect(prompt(page)).toHaveValue(changed);
+
+  // without words, the prompt is all there is: made as it is
+  await words(page).fill("");
+  await prompt(page).fill("A cat sleeps on a sofa.");
+  await make(page).click();
+  await expect(cards(page)).toHaveCount(3);
+  await expect(cards(page).last().locator("video")).toBeVisible();
+  await expect(cards(page).last().locator(".words")).toHaveText(
+    "A cat sleeps on a sofa.",
+  );
+  expect(asked()).toHaveLength(2);
+  expect(made()[2]).toBe("A cat sleeps on a sofa.");
+  // put back, such words go where the prompt is written
+  await cards(page)
+    .last()
+    .getByRole("button", { name: "直して作る", exact: true })
+    .click();
+  await expect(words(page)).toHaveValue("");
+  await expect(prompt(page)).toHaveValue("A cat sleeps on a sofa.");
+  await expect(prompt(page)).toBeFocused();
+});
+
+test("a prompt the user changed is not written over without a question", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await words(page).fill("猫が振り向く");
+  await switchEditing(page);
+  await write(page).click();
+  await expect(prompt(page)).toHaveValue(/Timeline:/);
+  const written = await prompt(page).inputValue();
+
+  // as the LLM wrote it, it is written anew at once
+  await write(page).click();
+  await expect.poll(() => asked().length).toBe(2);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  // changed: asked first, and left alone unless the answer is yes
+  await prompt(page).fill(`${written}\nThe cat blinks.`);
+  await write(page).click();
+  const question = page.getByRole("dialog", { name: "prompt を書き直す" });
+  await expect(question).toBeVisible();
+  await expect(question.getByRole("button", { name: "やめる" })).toBeFocused();
+  await shot(page, "prompt-rewrite-question-dark", true);
+  await page.keyboard.press("Enter");
+  await expect(question).toBeHidden();
+  await expect(write(page)).toBeFocused();
+  await expect(prompt(page)).toHaveValue(`${written}\nThe cat blinks.`);
+  expect(asked()).toHaveLength(2);
+  await write(page).click();
+  await page.keyboard.press("Escape");
+  await expect(question).toBeHidden();
+  await expect(prompt(page)).toHaveValue(`${written}\nThe cat blinks.`);
+  expect(asked()).toHaveLength(2);
+
+  await write(page).click();
+  await question.getByRole("button", { name: "書き直す" }).click();
+  await expect(question).toBeHidden();
+  await expect(prompt(page)).toHaveValue(written);
+  expect(asked()).toHaveLength(3);
+
+  // a change to the order after that is said: the prompt does not follow it by itself
+  const note = page.getByText("指示や絵を変えた分は、書かせ直すと prompt に入ります");
+  await expect(note).toBeHidden();
+  await page.getByText("8 秒", { exact: true }).click();
+  await expect(note).toBeVisible();
+  await write(page).click();
+  await expect(prompt(page)).toHaveValue(/- \[3\.2s-8s\] It happens\./);
+  await expect(note).toBeHidden();
+});
+
+test("writing a prompt shows that it is under way, is broken off, and says why it failed", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await switchEditing(page);
+
+  // nothing to write from
+  await write(page).click();
+  const problem = page.locator("form").getByRole("alert");
+  await expect(problem).toHaveText("どんな動画にするかを書いてください");
+  expect(asked()).toHaveLength(0);
+
+  // an order with a prompt of its own that has none
+  await words(page).fill("猫が振り向く");
+  await make(page).click();
+  await expect(problem.last()).toHaveText(
+    "prompt が空です。書くか、「prompt を書かせる」で書かせてください",
+  );
+  await expect(cards(page)).toHaveCount(0);
+
+  // under way: said, not to be ordered meanwhile, and broken off
+  set("llm_hold");
+  await write(page).click();
+  const status = page.locator("form").getByRole("status");
+  await expect(status).toHaveText("prompt を書いています");
+  await expect(make(page)).toBeDisabled();
+  await expect(write(page)).toHaveCount(0);
+  await shot(page, "prompt-writing-dark");
+  // switched off meanwhile, the words alone can be ordered: nothing waits for the prompt
+  await switchEditing(page);
+  await expect(make(page)).toBeEnabled();
+  await switchEditing(page);
+  await expect(make(page)).toBeDisabled();
+  await expect(status).toHaveText("prompt を書いています");
+  await page.getByRole("button", { name: "やめる" }).click();
+  await expect(status).toHaveCount(0);
+  await expect(write(page)).toBeVisible();
+  await expect(make(page)).toBeEnabled();
+  clear("llm_hold");
+  await expect(prompt(page)).toHaveValue("");
+  await expect(page.locator("form").getByText("書けませんでした")).toHaveCount(
+    0,
+  );
+
+  // a failure says what went wrong, and why behind a fold
+  set("llm_down");
+  await write(page).click();
+  await expect(problem.first()).toContainText("prompt を書けませんでした");
+  await expect(page.getByText("HTTP 500")).toBeHidden();
+  await problem.first().getByText("詳しく").click();
+  await expect(problem.first()).toContainText("HTTP 500");
+  await shot(page, "prompt-failed-dark");
+  clear("llm_down");
+  await write(page).click();
+  await expect(prompt(page)).toHaveValue(/Timeline:/);
+  await expect(page.locator("form").getByRole("alert")).toHaveCount(0);
+
+  // words the LLM handed to no step are told with the prompt
+  set("llm_forgets", "ゆっくり");
+  set("llm_deaf");
+  await words(page).fill("猫がゆっくり振り向く");
+  await write(page).click();
+  await expect(
+    page.getByText("prompt に入らなかった部分: 「ゆっくり」"),
+  ).toBeVisible();
+  await expect(cards(page)).toHaveCount(0);
+});
+
+test("a selected passage of the prompt is translated, written anew from its Japanese, and replaced", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await words(page).fill("猫が振り向く");
+  await switchEditing(page);
+  await write(page).click();
+  await expect(prompt(page)).toHaveValue(/Timeline:/);
+  const written = await prompt(page).inputValue();
+
+  await select(page, "It begins. Slowly.");
+  await expect(again(page)).toBeEnabled();
+  await again(page).click();
+  await expect(retranslate(page)).toBeVisible();
+  await expect(retranslate(page).getByLabel("今の英文")).toHaveText(
+    "It begins. Slowly.",
+  );
+  await expect(japanese(page)).toHaveValue("訳: It begins. Slowly.");
+  await expect(japanese(page)).toBeFocused();
+  await expect(replace(page)).toBeDisabled();
+  expect(asked().at(-1)).toMatchObject({
+    to: "ja",
+    texts: [
+      `The prompt the passage belongs to:\n${written}`,
+      "The passage:\nIt begins. Slowly.",
+    ],
+  });
+  await shot(page, "retranslate-read-dark", true);
+
+  await japanese(page).fill("猫がゆっくり振り向く。");
+  await toEnglish(page).click();
+  const english = retranslate(page).getByLabel("新しい英文");
+  await expect(english).toHaveText("EN: 猫がゆっくり振り向く。");
+  await expect(replace(page)).toBeFocused();
+  expect(asked().at(-1)).toMatchObject({
+    to: "en",
+    texts: [
+      `The prompt the passage belongs to:\n${written}`,
+      "The English passage it takes the place of:\nIt begins. Slowly.",
+      "The passage:\n猫がゆっくり振り向く。",
+    ],
+  });
+  await shot(page, "retranslate-written-dark", true);
+  // the Japanese changed after that: what was written from it is no longer on offer
+  await japanese(page).press("End");
+  await japanese(page).pressSequentially("二度。");
+  await expect(english).toHaveCount(0);
+  await expect(replace(page)).toBeDisabled();
+  await toEnglish(page).click();
+  await expect(english).toHaveText("EN: 猫がゆっくり振り向く。二度。");
+
+  await replace(page).click();
+  await expect(retranslate(page)).toBeHidden();
+  const replaced = written.replace(
+    "It begins. Slowly.",
+    "EN: 猫がゆっくり振り向く。二度。",
+  );
+  await expect(prompt(page)).toHaveValue(replaced);
+  await expect(prompt(page)).toBeFocused();
+  expect(await selected(page)).toBe("EN: 猫がゆっくり振り向く。二度。");
+  // undone as typing is
+  await page.keyboard.press("Control+z");
+  await expect(prompt(page)).toHaveValue(written);
+  await page.keyboard.press("Control+Shift+z");
+  await expect(prompt(page)).toHaveValue(replaced);
+
+  // the video is made from the prompt as it stands then
+  await make(page).click();
+  await expect(cards(page).last().locator("video")).toBeVisible();
+  expect(made()).toEqual([replaced]);
+});
+
+test("with the caret alone the passage is its sentence, or the step of its line; closing the window changes nothing", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await words(page).fill("猫が振り向く");
+  await switchEditing(page);
+  await write(page).click();
+  await expect(prompt(page)).toHaveValue(/Timeline:/);
+  const written = await prompt(page).inputValue();
+
+  // in a line of the timeline: its whole step, without its time
+  await caretOn(page, 3, 4);
+  await expect(again(page)).toBeEnabled();
+  await again(page).click();
+  await expect(retranslate(page).getByLabel("今の英文")).toHaveText(
+    "It begins. Slowly.",
+  );
+  await expect(japanese(page)).toHaveValue("訳: It begins. Slowly.");
+  // closed: nothing is changed, and the passage is shown where it is
+  await page.keyboard.press("Escape");
+  await expect(retranslate(page)).toBeHidden();
+  await expect(prompt(page)).toHaveValue(written);
+  await expect(prompt(page)).toBeFocused();
+  expect(await selected(page)).toBe("It begins. Slowly.");
+  await again(page).click();
+  await retranslate(page).getByRole("button", { name: "閉じる" }).last().click();
+  await expect(retranslate(page)).toBeHidden();
+  await expect(prompt(page)).toHaveValue(written);
+
+  // a click into the first paragraph: the sentence the caret is in
+  await prompt(page).click({ position: { x: 40, y: 22 } });
+  await expect(again(page)).toBeEnabled();
+  await again(page).click();
+  await expect(retranslate(page).getByLabel("今の英文")).toHaveText(
+    "A video of: 猫が振り向く",
+  );
+  await page.keyboard.press("Escape");
+
+  // on a heading, and outside the prompt, there is nothing to translate
+  await caretOn(page, 2);
+  await expect(again(page)).toBeDisabled();
+  await caretOn(page, 3);
+  await expect(again(page)).toBeEnabled();
+  await words(page).focus();
+  await expect(again(page)).toBeDisabled();
+});
+
+test("a translation that fails is said and asked for again; what it did not keep is told", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await switchEditing(page);
+  await prompt(page).fill('The boy says "また明日！" to the girl of <Picture 1>.');
+  await caretOn(page, 0, 3);
+
+  set("llm_down");
+  await again(page).click();
+  const alert = retranslate(page).getByRole("alert");
+  await expect(alert).toContainText("訳せませんでした");
+  await expect(japanese(page)).toHaveValue("");
+  await shot(page, "retranslate-failed-dark", true);
+  clear("llm_down");
+  await retranslate(page).getByRole("button", { name: "もう一度訳す" }).click();
+  await expect(japanese(page)).toHaveValue(
+    '訳: The boy says "また明日！" to the girl of <Picture 1>.',
+  );
+  await expect(alert).toHaveCount(0);
+
+  // an LLM that drops the spoken line, and does not listen when it is told
+  set("llm_deaf");
+  await japanese(page).fill("少年が<Picture 1>の少女に「また明日！」と言う。");
+  set("llm_loses", "「また明日！」");
+  await toEnglish(page).click();
+  await expect(retranslate(page).getByLabel("新しい英文")).toHaveText(
+    "EN: 少年が<Picture 1>の少女にと言う。",
+  );
+  await expect(
+    retranslate(page).getByText("訳に残らなかった部分: また明日！"),
+  ).toBeVisible();
+  await shot(page, "retranslate-lost-dark", true);
+
+  // writing English fails: said, and the passage stays as it is
+  set("llm_down");
+  await toEnglish(page).click();
+  await expect(alert).toContainText("英語にできませんでした");
+  await expect(replace(page)).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(prompt(page)).toHaveValue(
+    'The boy says "また明日！" to the girl of <Picture 1>.',
+  );
+});
+
+test("the prompt is written, translated anew and ordered with the keyboard alone", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await words(page).focus();
+  await page.keyboard.type("猫が振り向く");
+  await page.keyboard.press("Tab");
+  await expect(editing(page)).toBeFocused();
+  await page.keyboard.press("Space");
+  await expect(editing(page)).toBeChecked();
+  await page.keyboard.press("Tab");
+  await expect(write(page)).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(prompt(page)).toHaveValue(/Timeline:/);
+  await expect(prompt(page)).toBeFocused();
+  const written = await prompt(page).inputValue();
+
+  // to the second step, and on to the button that follows the prompt
+  await caretOn(page, 4);
+  await page.keyboard.press("Tab");
+  await expect(again(page)).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(japanese(page)).toBeFocused();
+  await expect(japanese(page)).toHaveValue("訳: It happens.");
+  await page.keyboard.press("Control+a");
+  await page.keyboard.type("猫が一度だけ鳴く。");
+  await page.keyboard.press("Control+Enter");
+  await expect(replace(page)).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(retranslate(page)).toBeHidden();
+  await expect(prompt(page)).toBeFocused();
+  const replaced = written.replace("It happens.", "EN: 猫が一度だけ鳴く。");
+  await expect(prompt(page)).toHaveValue(replaced);
+
+  // the window keeps the focus within itself, and gives it back when it is left
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  await expect(japanese(page)).toBeFocused();
+  await expect(japanese(page)).toHaveValue("訳: EN: 猫が一度だけ鳴く。");
+  await page.keyboard.press("Shift+Tab");
+  await expect(
+    retranslate(page).getByRole("button", { name: "閉じる" }),
+  ).toBeFocused();
+  // what cannot be pressed yet is no part of the round
+  await page.keyboard.press("Shift+Tab");
+  await expect(toEnglish(page)).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(
+    retranslate(page).getByRole("button", { name: "閉じる" }),
+  ).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(prompt(page)).toBeFocused();
+
+  await page.keyboard.press("Control+Enter");
+  await expect(cards(page).last().locator("video")).toBeVisible();
+  expect(made()).toEqual([replaced]);
 });
 
 test("a video is made with the model chosen in the form, which then offers that one first", async ({
@@ -792,6 +1454,9 @@ test("the form is worked with the keyboard alone", async ({ page }) => {
   await page.goto("/");
   await words(page).focus();
   await page.keyboard.type("猫");
+  // past the switch, which is left off: the words alone are ordered
+  await page.keyboard.press("Tab");
+  await expect(editing(page)).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(slot(page, "最初の絵").getByRole("button")).toBeFocused();
   await page.keyboard.press("Tab");
@@ -906,6 +1571,80 @@ test("what is written under an R18 tab does not show under the other tabs", asyn
   await addLabel(page, "解説");
   await expect(tab(page, "解説")).toHaveAttribute("aria-selected", "true");
   await expect(words(page)).toHaveValue("猫が窓の外を見る");
+});
+
+test("a prompt written under an R18 tab does not show under the other tabs", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await addLabel(page, "別室", "R18");
+  await words(page).fill("犬が庭を走る");
+  await switchEditing(page);
+  await write(page).click();
+  await expect(prompt(page)).toHaveValue(/^A video of: 犬が庭を走る/);
+  await page.getByText("書かれた手順を日本語で読む").click();
+  await expect(page.getByText("「犬が庭を走る」の動画です。")).toBeVisible();
+
+  // the other side has its own switch, and its own prompt
+  await tab(page, "未分類").click();
+  await expect(editing(page)).not.toBeChecked();
+  await expect(prompt(page)).toHaveCount(0);
+  await expect(page.getByText("犬が庭を走る")).toHaveCount(0);
+  await switchEditing(page);
+  await expect(prompt(page)).toHaveValue("");
+  await expect(page.getByText("書かれた手順を日本語で読む")).toHaveCount(0);
+  await tab(page, "別室 R18").click();
+  await expect(prompt(page)).toHaveValue(/^A video of: 犬が庭を走る/);
+
+  // a prompt that is still being written when the tab is left arrives nowhere
+  set("llm_hold");
+  await prompt(page).fill("");
+  await write(page).click();
+  await expect(page.locator("form").getByRole("status")).toHaveText(
+    "prompt を書いています",
+  );
+  await tab(page, "未分類").click();
+  await expect(page.locator("form").getByRole("status")).toHaveCount(0);
+  await expect(write(page)).toBeVisible();
+  clear("llm_hold");
+  await words(page).fill("猫が窓の外を見る");
+  await write(page).click();
+  await expect(prompt(page)).toHaveValue(/^A video of: 猫が窓の外を見る/);
+  await tab(page, "別室 R18").click();
+  await expect(prompt(page)).toHaveValue("");
+  await expect(page.locator("form").getByRole("alert")).toHaveCount(0);
+});
+
+test("the window over the prompt is gone when its form gives way to the other side's", async ({
+  page,
+  request,
+}) => {
+  await page.goto("/");
+  await switchEditing(page);
+  await prompt(page).fill("Plain prompt sentence. Another plain one.");
+  await addLabel(page, "別室", "R18");
+  await switchEditing(page);
+  await prompt(page).fill("A dog runs in a garden. It barks twice.");
+  await caretOn(page, 0, 3);
+  await again(page).click();
+  await expect(japanese(page)).toHaveValue("訳: A dog runs in a garden.");
+
+  // the label is deleted from another page: its tab is gone, and what was open under it
+  const { labels } = (await (
+    await request.get("/api/labels")
+  ).json()) as Labels;
+  const zone = labels.find((label) => label.name === "別室")!;
+  await request.delete(`/api/labels/${zone.id}`);
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event("visibilitychange")),
+  );
+  await expect(tab(page, "未分類")).toHaveAttribute("aria-selected", "true");
+  await expect(retranslate(page)).toHaveCount(0);
+  await expect(prompt(page)).toHaveValue(
+    "Plain prompt sentence. Another plain one.",
+  );
+  await expect(page.getByText("A dog runs")).toHaveCount(0);
+  await expect(again(page)).toBeDisabled();
 });
 
 test("a video is put under another label from its card", async ({ page }) => {
@@ -1601,6 +2340,103 @@ for (const theme of ["dark", "light"] as const) {
       await page.keyboard.press("Escape");
       await page.mouse.up();
       await expect(pauseMark(page, 1)).toHaveAttribute("aria-pressed", "false");
+    });
+  }
+}
+
+for (const theme of ["dark", "light"] as const) {
+  for (const width of [1280, 400, 320]) {
+    test(`the prompt and the window that translates it fit: ${theme}, ${width}px`, async ({
+      page,
+    }) => {
+      const long =
+        "キーボードを打っていた彼女が、足先で床を軽く蹴って椅子ごと20cmほど下がり、もう一度蹴って椅子を回してこちらへ向き直り、控えめに微笑んで「お疲れ様です」と言う";
+      await page.emulateMedia({ colorScheme: theme });
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto("/");
+      await model(page).selectOption(MODEL_B);
+      /** Where the model and the main button stand, and that they stand in one row, the model at the left. */
+      const row = async () => {
+        const select = (await model(page).boundingBox())!;
+        const button = (await make(page).boundingBox())!;
+        expect(select.x).toBeGreaterThanOrEqual(0);
+        expect(select.x + select.width).toBeLessThanOrEqual(button.x);
+        expect(button.x + button.width).toBeLessThanOrEqual(width);
+        expect(
+          Math.abs(
+            select.y + select.height / 2 - (button.y + button.height / 2),
+          ),
+        ).toBeLessThan(2);
+        return { select, button };
+      };
+      const before = await row();
+      await shot(page, `form-${theme}-${width}`);
+
+      // the switch on, a long prompt written, and what the LLM left out told
+      set("llm_forgets", "控えめに微笑んで");
+      set("llm_deaf");
+      await words(page).fill(long.repeat(2));
+      await switchEditing(page);
+      await write(page).click();
+      await expect(prompt(page)).toHaveValue(/Timeline:/);
+      await expect(page.getByText(/^prompt に入らなかった部分/)).toBeVisible();
+      await page.getByText("書かれた手順を日本語で読む").click();
+      await page.getByText("8 秒", { exact: true }).click();
+      await expect(
+        page.getByText("指示や絵を変えた分は、書かせ直すと prompt に入ります"),
+      ).toBeVisible();
+      expect(await overflow(page)).toBeLessThanOrEqual(0);
+      for (const button of [write(page), again(page)]) {
+        const at = (await button.boundingBox())!;
+        expect(at.x).toBeGreaterThanOrEqual(0);
+        expect(at.x + at.width).toBeLessThanOrEqual(width);
+      }
+      // the model and the main button are where they were, one row further down
+      const after = await row();
+      expect(after.select.x).toBe(before.select.x);
+      expect(after.select.width).toBe(before.select.width);
+      expect(after.button.x).toBe(before.button.x);
+      expect(after.button.width).toBe(before.button.width);
+      await shot(page, `prompt-${theme}-${width}`);
+
+      // the window over it: a long passage read, and written anew
+      await caretOn(page, 0, 3);
+      await again(page).click();
+      await expect(japanese(page)).toHaveValue(/^訳: A video of: /);
+      await japanese(page).fill(long);
+      await toEnglish(page).click();
+      await expect(replace(page)).toBeFocused();
+      expect(await overflow(page)).toBeLessThanOrEqual(0);
+      const dialog = (await retranslate(page).boundingBox())!;
+      expect(dialog.x).toBeGreaterThanOrEqual(0);
+      expect(dialog.x + dialog.width).toBeLessThanOrEqual(width);
+      expect(dialog.y).toBeGreaterThanOrEqual(0);
+      expect(dialog.y + dialog.height).toBeLessThanOrEqual(800);
+      for (const button of [toEnglish(page), replace(page)]) {
+        const at = (await button.boundingBox())!;
+        expect(at.x).toBeGreaterThanOrEqual(dialog.x);
+        expect(at.x + at.width).toBeLessThanOrEqual(dialog.x + dialog.width);
+      }
+      await shot(page, `retranslate-${theme}-${width}`, true);
+      await replace(page).click();
+      await expect(retranslate(page)).toBeHidden();
+      expect(await overflow(page)).toBeLessThanOrEqual(0);
+
+      // the question before a changed prompt is written over
+      await write(page).click();
+      await expect(
+        page.getByRole("dialog", { name: "prompt を書き直す" }),
+      ).toBeVisible();
+      expect(await overflow(page)).toBeLessThanOrEqual(0);
+      await shot(page, `prompt-rewrite-${theme}-${width}`, true);
+      await page.keyboard.press("Escape");
+
+      // made: the card of a job that came with its prompt fits as the others do
+      await make(page).click();
+      await expect(cards(page).last().locator("video")).toBeVisible();
+      await cards(page).last().getByText("詳しく").click();
+      expect(await overflow(page)).toBeLessThanOrEqual(0);
+      await shot(page, `prompt-made-${theme}-${width}`);
     });
   }
 }

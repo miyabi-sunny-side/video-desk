@@ -6,11 +6,27 @@ export type Pick =
   | { kind: "job"; id: string; file: string }
   | { kind: "depot"; source: string; path: string };
 
+/** What the LLM said about the prompt it wrote for the form. */
+export interface Wrote {
+  /** The steps of the instruction, said back in the user's language. */
+  gist: string;
+  /** The parts of the instruction that reached no step. */
+  leftOut: string[];
+  /** What it was written from ({@link writtenFrom}). */
+  from: string;
+}
+
 /** What the form holds. */
 export interface Draft {
   instruction: string;
-  /** The words are the prompt as they are; the LLM is not asked. */
-  raw: boolean;
+  /** The video is made with the prompt of the form as it is; the LLM is not asked when it is ordered. */
+  edit: boolean;
+  /** The prompt for the video model, as the form shows it to be changed. */
+  prompt: string;
+  /** The prompt as the page last put it there, written by the LLM or taken from a job: what differs from it, the user wrote. */
+  filled: string;
+  /** What the LLM said about the prompt it last wrote for this form. */
+  wrote: Wrote | null;
   seconds: number;
   shape: Shape;
   /** Empty for a fresh seed. */
@@ -25,7 +41,10 @@ export interface Draft {
 export function emptyDraft(info: Info): Draft {
   return {
     instruction: "",
-    raw: false,
+    edit: false,
+    prompt: "",
+    filled: "",
+    wrote: null,
     seconds: info.default_seconds,
     shape: "wide",
     seed: "",
@@ -71,7 +90,20 @@ export function madeWith(job: Job): string {
     .join("・");
 }
 
-/** A new draft from a job: its words (or the prompt written from them), pictures and settings. `model`: the one the form shows, for a job whose own is not on offer. */
+/** The prompt a job was ordered with: the one that came beside its words, or the words themselves. `null` when the LLM wrote it. */
+function ownPrompt(job: Job): string | null {
+  if (job.raw) {
+    return job.instruction;
+  }
+  return job.wording === "given" ? job.prompt : null;
+}
+
+/**
+ * A new draft from a job: its words, pictures and settings. With `words` "prompt" the
+ * prompt the job was made with comes along to be changed; a prompt the job was ordered
+ * with comes along either way. `model`: the one the form shows, for a job whose own is not
+ * on offer.
+ */
 export function draftFrom(
   job: Job,
   words: "instruction" | "prompt",
@@ -79,10 +111,13 @@ export function draftFrom(
   model: string,
 ): Draft {
   const pick = (file: string): Pick => ({ kind: "job", id: job.id, file });
-  const prompt = words === "prompt" ? job.prompt : null;
+  const prompt = ownPrompt(job) ?? (words === "prompt" ? job.prompt : null);
   return {
-    instruction: prompt ?? job.instruction,
-    raw: prompt !== null || job.raw,
+    instruction: job.raw ? "" : job.instruction,
+    edit: prompt !== null,
+    prompt: prompt ?? "",
+    filled: prompt ?? "",
+    wrote: null,
     seconds: job.seconds,
     shape: job.shape,
     seed: "",
@@ -163,26 +198,79 @@ function pickValue(pick: Pick): File | string {
   }
 }
 
-/** The body of `POST /api/jobs`, for a job under `label`. */
-export function orderForm(draft: Draft, label: string): FormData {
-  const form = new FormData();
-  form.set("label", label);
-  form.set("instruction", draft.instruction);
-  form.set("raw", String(draft.raw));
-  form.set("seconds", String(draft.seconds));
-  form.set("shape", draft.shape);
+/** What the LLM is told of an order: the words, the length, the shape, the seed and the pictures. */
+function told(draft: Draft): [string, File | string][] {
+  const fields: [string, File | string][] = [
+    ["instruction", draft.instruction],
+    ["seconds", String(draft.seconds)],
+    ["shape", draft.shape],
+  ];
   if (draft.seed.trim() !== "") {
-    form.set("seed", draft.seed.trim());
+    fields.push(["seed", draft.seed.trim()]);
   }
-  form.set("model", draft.model);
   if (draft.first) {
-    form.set("first", pickValue(draft.first));
+    fields.push(["first", pickValue(draft.first)]);
   }
   if (draft.last) {
-    form.set("last", pickValue(draft.last));
+    fields.push(["last", pickValue(draft.last)]);
   }
   for (const pick of draft.refs) {
-    form.append("ref", pickValue(pick));
+    fields.push(["ref", pickValue(pick)]);
+  }
+  return fields;
+}
+
+function formOf(fields: [string, File | string][]): FormData {
+  const form = new FormData();
+  for (const [name, value] of fields) {
+    form.append(name, value);
+  }
+  return form;
+}
+
+/** The body of `POST /api/prompts`: the order as the LLM is told it. */
+export function promptForm(draft: Draft): FormData {
+  return formOf(told(draft));
+}
+
+/** What a prompt is written from: the LLM writes another one when this is another. */
+export function writtenFrom(draft: Draft): string {
+  const pictures = [draft.first, draft.last, ...draft.refs].map((pick) =>
+    pick?.kind === "file" ? pick.url : pick,
+  );
+  return JSON.stringify([
+    draft.instruction.trim(),
+    draft.seconds,
+    draft.shape,
+    draft.seed.trim(),
+    pictures,
+  ]);
+}
+
+/** Whether the order was changed since the LLM wrote its prompt: the prompt does not follow such a change by itself. */
+export function outdated(draft: Draft): boolean {
+  return draft.wrote !== null && draft.wrote.from !== writtenFrom(draft);
+}
+
+/** Whether another prompt in its place would take words the user wrote: the prompt is not as the page put it there. */
+export function overwrites(draft: Draft): boolean {
+  return draft.prompt.trim() !== "" && draft.prompt !== draft.filled;
+}
+
+/** Why the form cannot be ordered as it is, where the page knows before the server is asked. */
+export function unready(draft: Draft): string | null {
+  return draft.edit && draft.prompt.trim() === ""
+    ? "prompt が空です。書くか、「prompt を書かせる」で書かせてください"
+    : null;
+}
+
+/** The body of `POST /api/jobs`, for a job under `label`. With a prompt of its own, the prompt goes along as it is. */
+export function orderForm(draft: Draft, label: string): FormData {
+  const form = formOf(told(draft));
+  form.set("label", label);
+  form.set("model", draft.model);
+  if (draft.edit) {
+    form.set("prompt", draft.prompt);
   }
   return form;
 }

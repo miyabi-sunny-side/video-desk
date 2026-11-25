@@ -11,12 +11,13 @@ use crate::{
     comfy::{Comfy, Progress},
     config::{Choice, Config},
     gpu::{Asked, Switch},
-    job::{self, Failure, Job, Phase, Picture, Pictures, Place, Slot, Stage},
+    job::{self, Failure, Job, Phase, Picture, Pictures, Place, Slot, Stage, Wording},
     join,
     label::{self, Label, Shelf},
     model::{self, Before, Held},
     order, picture, rewrite,
     shot::{self, Shape, Shot},
+    translate,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -97,6 +98,97 @@ pub struct Order {
     pub label: Option<String>,
     /// The name of the video model it is made with; the one offered first when none is named.
     pub model: Option<String>,
+    /// The prompt for the video model, to be used as it is; the LLM writes one when none comes.
+    pub prompt: Option<String>,
+}
+
+/// What an order's words are, and which of them the video model is given.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Worded {
+    /// What the user wrote.
+    instruction: String,
+    /// The instruction is the prompt as it is.
+    raw: bool,
+    /// The prompt the order came with, beside its instruction.
+    prompt: Option<String>,
+}
+
+impl Worded {
+    /// Reads the words of an order. A prompt that comes with an instruction is used as it is
+    /// and the instruction stays what the user wrote; one that comes alone is words used as
+    /// they are. `None` when there is nothing to make a video of.
+    fn of(instruction: &str, raw: bool, prompt: Option<&str>) -> Option<Self> {
+        let words = instruction.trim();
+        let prompt = prompt.map(str::trim).filter(|prompt| !prompt.is_empty());
+        match (words.is_empty(), prompt) {
+            (true, None) => None,
+            (true, Some(prompt)) => Some(Self {
+                instruction: prompt.to_owned(),
+                raw: true,
+                prompt: None,
+            }),
+            (false, prompt) => Some(Self {
+                instruction: words.to_owned(),
+                raw: raw && prompt.is_none(),
+                prompt: prompt.map(str::to_owned),
+            }),
+        }
+    }
+}
+
+/// A prompt the LLM wrote for an order that is not made yet: the page shows it to be changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Draft {
+    pub prompt: String,
+    /// The steps of the instruction, said back in the user's language.
+    pub gist: String,
+    /// The parts of the instruction that reached no step.
+    pub left_out: Vec<String>,
+}
+
+/// Why no prompt was written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Undrafted {
+    Refused(Refusal),
+    /// The LLM did not write one.
+    Llm(String),
+}
+
+/// A passage of a prompt to translate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Passage {
+    pub text: String,
+    pub to: translate::To,
+    /// The prompt it stands in.
+    pub context: String,
+    /// The English passage a translation into English takes the place of.
+    pub replaces: String,
+}
+
+/// A passage in the other language.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Translated {
+    pub text: String,
+    /// The spoken words and picture tags of the passage that the translation did not keep.
+    pub lost: Vec<String>,
+}
+
+/// Why a passage was not translated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Untranslated {
+    Empty,
+    TooLong,
+    /// The LLM did not translate it.
+    Llm(String),
+}
+
+/// What a picture is to the LLM, by the slot it was handed in for.
+fn role(slot: Slot) -> rewrite::Role {
+    match slot {
+        Slot::First => rewrite::Role::First,
+        Slot::Last => rewrite::Role::Last,
+        Slot::Reference(n) => rewrite::Role::Reference(n),
+    }
 }
 
 /// Why an order was not taken.
@@ -848,18 +940,138 @@ impl Desk {
         .map_err(refuse)
     }
 
-    /// Takes an order: keeps its pictures and puts the job at the end of the queue.
-    pub async fn order(&self, order: Order) -> Result<Job, Refusal> {
-        let instruction = order.instruction.trim().to_owned();
-        if instruction.is_empty() {
-            return Err(Refusal::InstructionEmpty);
-        }
+    /// Whether a video of the order's length, with as many reference pictures, is on offer.
+    fn offers(&self, order: &Order) -> Result<(), Refusal> {
         if !self.config.video.seconds.contains(&order.seconds) {
             return Err(Refusal::SecondsNotOffered(order.seconds));
         }
         if order.refs.len() > self.config.video.max_refs {
             return Err(Refusal::TooManyRefs(self.config.video.max_refs));
         }
+        Ok(())
+    }
+
+    /// A picture of an order that is not kept, as the LLM looks at it.
+    async fn sight(&self, slot: Slot, source: Source) -> Result<rewrite::Sight, Refusal> {
+        let refuse = |message: String| Refusal::Picture {
+            slot: slot.name(),
+            message,
+        };
+        let bytes = self.bytes(source).await.map_err(refuse)?;
+        let small = tokio::task::spawn_blocking(move || {
+            picture::inspect(&bytes)?;
+            picture::jpeg(&bytes, picture::SIGHT_EDGE)
+        })
+        .await
+        .map_err(|e| refuse(e.to_string()))?
+        .map_err(refuse)?;
+        Ok(rewrite::Sight {
+            role: role(slot),
+            data_url: picture::data_url(&small),
+        })
+    }
+
+    /// Has the LLM write the prompt of an order without making its video: nothing is kept,
+    /// and no job is queued. The order's label, model and prompt are not looked at.
+    pub async fn draft(&self, order: Order) -> Result<Draft, Undrafted> {
+        let instruction = order.instruction.trim().to_owned();
+        if instruction.is_empty() {
+            return Err(Undrafted::Refused(Refusal::InstructionEmpty));
+        }
+        self.offers(&order).map_err(Undrafted::Refused)?;
+        let refs = order.refs.len();
+        let slots = [(Slot::First, order.first), (Slot::Last, order.last)]
+            .into_iter()
+            .filter_map(|(slot, source)| Some((slot, source?)))
+            .chain(
+                order
+                    .refs
+                    .into_iter()
+                    .enumerate()
+                    .map(|(n, source)| (Slot::Reference(n + 1), source)),
+            );
+        let mut sights = Vec::new();
+        for (slot, source) in slots {
+            sights.push(self.sight(slot, source).await.map_err(Undrafted::Refused)?);
+        }
+        let written = self
+            .write(&rewrite::Ask {
+                instruction: &instruction,
+                seconds: order.seconds,
+                shape: order.shape,
+                sights: &sights,
+                seed: order.seed.unwrap_or_else(fresh_seed) % 0xffff_ffff,
+                missed: &[],
+            })
+            .await
+            .map_err(Undrafted::Llm)?;
+        Ok(Draft {
+            prompt: rewrite::with_tags(&written.prompt(order.seconds), refs, &written.shows),
+            gist: written.said(),
+            left_out: written.left_out(&instruction),
+        })
+    }
+
+    /// Has the LLM translate a passage of a prompt. A translation that did not keep a spoken
+    /// line or a picture tag is asked for again; the one that lost the least is handed out,
+    /// and says what it lost.
+    pub async fn translate(&self, passage: &Passage) -> Result<Translated, Untranslated> {
+        let text = passage.text.trim();
+        if text.is_empty() {
+            return Err(Untranslated::Empty);
+        }
+        if text.chars().count() > translate::LONGEST {
+            return Err(Untranslated::TooLong);
+        }
+        let seed = fresh_seed() % 0xffff_ffff;
+        let mut refused = String::new();
+        let mut best: Option<Translated> = None;
+        let mut lost = Vec::new();
+        for attempt in 0..translate::TRIES {
+            let body = translate::body(
+                self.config.llm.model.as_deref(),
+                &translate::Ask {
+                    text,
+                    to: passage.to,
+                    context: translate::around(passage.context.trim()),
+                    replaces: passage.replaces.trim(),
+                    seed: seed + attempt,
+                    lost: &lost,
+                },
+            );
+            // an LLM that fails when asked again leaves the answer it gave before
+            let reply = match self.chat(&body).await {
+                Ok(reply) => reply,
+                Err(e) => return best.ok_or(Untranslated::Llm(e)),
+            };
+            match translate::read(&reply, passage.to) {
+                Ok(translation) => {
+                    lost = translate::lost(text, &translation);
+                    let translated = Translated {
+                        text: translation,
+                        lost: lost.clone(),
+                    };
+                    if lost.is_empty() {
+                        return Ok(translated);
+                    }
+                    if best
+                        .as_ref()
+                        .is_none_or(|best| lost.len() < best.lost.len())
+                    {
+                        best = Some(translated);
+                    }
+                }
+                Err(e) => refused = e,
+            }
+        }
+        best.ok_or(Untranslated::Llm(refused))
+    }
+
+    /// Takes an order: keeps its pictures and puts the job at the end of the queue.
+    pub async fn order(&self, order: Order) -> Result<Job, Refusal> {
+        let worded = Worded::of(&order.instruction, order.raw, order.prompt.as_deref())
+            .ok_or(Refusal::InstructionEmpty)?;
+        self.offers(&order)?;
         let model = {
             let last = self
                 .last
@@ -906,8 +1118,8 @@ impl Desk {
             id,
             created_unix: now(),
             created_micros: now_micros(),
-            instruction,
-            raw: order.raw,
+            instruction: worded.instruction,
+            raw: worded.raw,
             seconds: order.seconds,
             shape: order.shape,
             seed: order.seed.unwrap_or_else(fresh_seed),
@@ -916,7 +1128,12 @@ impl Desk {
             phase_since_unix: now(),
             waiting_for: Vec::new(),
             failure: None,
-            prompt: None,
+            wording: if worded.prompt.is_some() {
+                Wording::Given
+            } else {
+                Wording::Written
+            },
+            prompt: worded.prompt,
             gist: None,
             video: None,
             took: job::Took::default(),
@@ -1040,7 +1257,7 @@ impl Desk {
         drop(running);
         let job = self.update(&id, |job| {
             job.enter(
-                if job.raw {
+                if job.ready().is_some() {
                     Phase::Waiting
                 } else {
                     Phase::Writing
@@ -1293,10 +1510,33 @@ impl Desk {
         Ok(())
     }
 
-    /// Asks the LLM for the parts of the prompt. An answer that leaves words of the instruction
-    /// out is not taken at once: the LLM is asked again and told which. When it runs out of
-    /// tries, the answer that left out the least is used, and the job says what is missing.
-    async fn write(&self, job: &Job) -> Result<rewrite::Written, String> {
+    /// Sends a request to the LLM and answers with its reply.
+    async fn chat(&self, body: &Value) -> Result<Value, String> {
+        let llm = &self.config.llm;
+        let response = self
+            .http
+            .post(format!("{}/chat/completions", llm.url))
+            .json(body)
+            .timeout(WRITING)
+            .send()
+            .await
+            .map_err(|e| format!("the LLM at {} did not answer: {e}", llm.url))?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let text: String = response
+                .text()
+                .await
+                .unwrap_or_default()
+                .chars()
+                .take(300)
+                .collect();
+            return Err(format!("the LLM answered HTTP {status}: {text}"));
+        }
+        response.json().await.map_err(|e| e.to_string())
+    }
+
+    /// The pictures of a job, as the LLM looks at them.
+    async fn sights(&self, job: &Job) -> Result<Vec<rewrite::Sight>, String> {
         let mut sights = Vec::new();
         for (slot, kept) in job.pictures.all() {
             let bytes = self
@@ -1307,53 +1547,39 @@ impl Desk {
                     .await
                     .map_err(|e| e.to_string())??;
             sights.push(rewrite::Sight {
-                role: match slot {
-                    Slot::First => rewrite::Role::First,
-                    Slot::Last => rewrite::Role::Last,
-                    Slot::Reference(n) => rewrite::Role::Reference(n),
-                },
+                role: role(slot),
                 data_url: picture::data_url(&small),
             });
         }
-        let llm = &self.config.llm;
+        Ok(sights)
+    }
+
+    /// Asks the LLM for the parts of the prompt. An answer that leaves words of the instruction
+    /// out is not taken at once: the LLM is asked again and told which. When it runs out of
+    /// tries, the answer that left out the least is used: what is missing is told with it.
+    /// `ask` is the first request; the ones after it differ in their seed and in what they
+    /// name as missing.
+    async fn write(&self, ask: &rewrite::Ask<'_>) -> Result<rewrite::Written, String> {
         let mut last = String::new();
         let mut best: Option<(usize, rewrite::Written)> = None;
         let mut missed = Vec::new();
         for attempt in 0..rewrite::TRIES {
             let body = rewrite::body(
-                llm.model.as_deref(),
+                self.config.llm.model.as_deref(),
                 &rewrite::Ask {
-                    instruction: &job.instruction,
-                    seconds: job.seconds,
-                    shape: job.shape,
-                    sights: &sights,
-                    seed: (job.seed % 0xffff_ffff) + attempt,
+                    seed: ask.seed + attempt,
                     missed: &missed,
+                    ..ask.clone()
                 },
             );
-            let response = self
-                .http
-                .post(format!("{}/chat/completions", llm.url))
-                .json(&body)
-                .timeout(WRITING)
-                .send()
-                .await
-                .map_err(|e| format!("the LLM at {} did not answer: {e}", llm.url))?;
-            if !response.status().is_success() {
-                let status = response.status();
-                let text: String = response
-                    .text()
-                    .await
-                    .unwrap_or_default()
-                    .chars()
-                    .take(300)
-                    .collect();
-                return Err(format!("the LLM answered HTTP {status}: {text}"));
-            }
-            let reply: Value = response.json().await.map_err(|e| e.to_string())?;
+            // an LLM that fails when asked again leaves the answer it gave before
+            let reply = match self.chat(&body).await {
+                Ok(reply) => reply,
+                Err(e) => return best.map(|(_, written)| written).ok_or(e),
+            };
             match rewrite::read(&reply) {
                 Ok(written) => {
-                    missed = written.left_out(&job.instruction);
+                    missed = written.left_out(ask.instruction);
                     let size: usize = missed.iter().map(String::len).sum();
                     if size == 0 {
                         return Ok(written);
@@ -1389,11 +1615,23 @@ impl Desk {
 
     /// Makes one video and answers with its file, relative to ComfyUI's output directory.
     async fn make(&self, job: &Job, ran: &Mutex<Ran>) -> Result<String, Failure> {
-        let prompt = if job.raw {
-            job.instruction.clone()
+        let prompt = if let Some(ready) = job.ready() {
+            ready.to_owned()
         } else {
             let started = Instant::now();
-            let written = self.write(job).await.map_err(failure(Stage::Llm))?;
+            let llm = failure(Stage::Llm);
+            let sights = self.sights(job).await.map_err(&llm)?;
+            let written = self
+                .write(&rewrite::Ask {
+                    instruction: &job.instruction,
+                    seconds: job.seconds,
+                    shape: job.shape,
+                    sights: &sights,
+                    seed: job.seed % 0xffff_ffff,
+                    missed: &[],
+                })
+                .await
+                .map_err(&llm)?;
             let prompt = rewrite::with_tags(
                 &written.prompt(job.seconds),
                 job.pictures.refs.len(),
@@ -1481,6 +1719,57 @@ impl Desk {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_order_is_worded_by_its_prompt_when_it_brings_one() {
+        let worded = |instruction: &str, raw: bool, prompt: Option<&str>| {
+            Worded::of(instruction, raw, prompt).map(|w| (w.instruction, w.raw, w.prompt))
+        };
+        assert_eq!(
+            worded(" 猫が振り向く\n", false, None),
+            Some(("猫が振り向く".into(), false, None)),
+            "the LLM writes the prompt"
+        );
+        assert_eq!(
+            worded("A cat turns.", true, None),
+            Some(("A cat turns.".into(), true, None)),
+            "the words are the prompt"
+        );
+        assert_eq!(
+            worded("猫が振り向く", false, Some("\nA cat turns its head. \n")),
+            Some((
+                "猫が振り向く".into(),
+                false,
+                Some("A cat turns its head.".into())
+            )),
+            "the prompt as it is, and the words kept as the user's"
+        );
+        assert_eq!(
+            worded("猫が振り向く", true, Some("A cat turns its head.")),
+            Some((
+                "猫が振り向く".into(),
+                false,
+                Some("A cat turns its head.".into())
+            )),
+            "with a prompt, the words are not it"
+        );
+        assert_eq!(
+            worded("  ", false, Some("A cat turns its head.")),
+            Some(("A cat turns its head.".into(), true, None)),
+            "a prompt without words is words used as they are"
+        );
+        assert_eq!(
+            worded("猫が振り向く", false, Some("  ")),
+            Some(("猫が振り向く".into(), false, None)),
+            "an empty prompt is none"
+        );
+        assert_eq!(worded("", false, None), None);
+        assert_eq!(
+            worded(" ", true, Some("\n")),
+            None,
+            "nothing to make a video of"
+        );
+    }
 
     #[test]
     fn a_picture_can_come_from_an_earlier_job_or_from_the_depot() {

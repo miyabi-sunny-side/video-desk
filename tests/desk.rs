@@ -336,6 +336,42 @@ impl Rig {
         (status, response.json().await.unwrap())
     }
 
+    /// Asks for the prompt of an order without ordering it.
+    async fn drafted(&self, form: Form) -> (u16, Value) {
+        let response = self
+            .http
+            .post(self.url("/api/prompts"))
+            .multipart(form)
+            .send()
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        (status, response.json().await.unwrap())
+    }
+
+    /// Asks for a passage to be translated.
+    async fn translated(&self, asked: Value) -> (u16, Value) {
+        self.send(reqwest::Method::POST, "/api/translate", asked)
+            .await
+    }
+
+    /// Every file and directory the desk keeps, under its state directory.
+    fn kept(&self) -> Vec<PathBuf> {
+        fn under(dir: &std::path::Path, found: &mut Vec<PathBuf>) {
+            for entry in std::fs::read_dir(dir).into_iter().flatten() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    under(&path, found);
+                }
+                found.push(path);
+            }
+        }
+        let mut found = Vec::new();
+        under(&self.path("state"), &mut found);
+        found.sort();
+        found
+    }
+
     /// Orders a video and answers with the job's id.
     async fn ordered(&self, form: Form) -> String {
         let (status, job) = self.order(form).await;
@@ -1054,6 +1090,424 @@ async fn the_pictures_of_an_earlier_job_can_be_used_again() {
         "the LLM is not asked for a raw prompt"
     );
     assert_eq!(rig.graph()["133"]["inputs"]["prompt"], "今度は手を振る");
+}
+
+#[tokio::test]
+async fn a_prompt_is_written_for_an_order_that_is_not_made() {
+    let rig = Rig::new().await;
+    let before = rig.kept();
+    let form = words(" 猫が振り向く\n")
+        .text("seconds", "3")
+        .text("seed", "42")
+        .text("label", "default")
+        .part("first", file(png(64, 36), "a.png"))
+        .part("ref", file(png(80, 40), "sheet.png"));
+    let (status, draft) = rig.drafted(form).await;
+    assert_eq!(status, 200, "{draft}");
+    assert_eq!(
+        draft,
+        json!({
+            "prompt": "The thing 1 looks as shown in <Picture 1>.\n\
+                       \n\
+                       A video of: 猫が振り向く\n\
+                       \n\
+                       Timeline:\n\
+                       - [0s-1.2s] It begins. Slowly.\n\
+                       - [1.2s-3s] It happens.\n\
+                       \n\
+                       Style & Constraints:\n\
+                       - Camera: A static camera.\n\
+                       - Consistency: Everything else.\n\
+                       - Audio: A soft thud. No speech.\n\
+                       \n\
+                       non_diegetic_music: N/A",
+            "gist": "「猫が振り向く」の動画です。",
+            "left_out": [],
+        }),
+        "the prompt a job of this order would be made with"
+    );
+    let asked = rig.posts("llm", "/v1/chat/completions");
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(
+        asked[0]["texts"],
+        json!([
+            "Length of the video: 3 seconds. Frame: 16:9, landscape.",
+            "First frame:",
+            "Reference image <Picture 1>:",
+            "The request:\n猫が振り向く"
+        ])
+    );
+    assert_eq!(
+        asked[0]["images"].as_array().unwrap().len(),
+        2,
+        "the LLM sees the pictures"
+    );
+    assert_eq!(asked[0]["seed"], 42, "the seed of the order");
+
+    assert!(rig.listed(None).await.is_empty(), "no job was queued");
+    assert_eq!(rig.labels().await[0]["jobs"], 0);
+    assert_eq!(
+        rig.kept(),
+        before,
+        "nothing was kept, not even the pictures"
+    );
+    assert!(rig.calls("comfyui").is_empty(), "ComfyUI was not asked");
+    assert!(rig.calls("gpu-switch").is_empty(), "nor was the GPU");
+}
+
+#[tokio::test]
+async fn a_written_prompt_tells_what_it_left_out() {
+    let rig = Rig::new().await;
+    rig.set("llm_forgets", "ゆっくり振り向いて、");
+    rig.set("llm_deaf", "");
+    let (status, draft) = rig
+        .drafted(words("猫がゆっくり振り向いて、一度だけ鳴く"))
+        .await;
+    assert_eq!(status, 200, "{draft}");
+    assert_eq!(draft["left_out"], json!(["ゆっくり振り向いて"]));
+    assert_eq!(
+        draft["gist"], "「猫がゆっくり振り向いて、一度だけ鳴く」の動画です。",
+        "the steps said back, without the note a job carries"
+    );
+    assert!(
+        draft["prompt"].as_str().unwrap().contains("Timeline:"),
+        "written all the same: {draft}"
+    );
+    assert_eq!(
+        rig.posts("llm", "/v1/chat/completions").len(),
+        3,
+        "asked again as for a job"
+    );
+}
+
+#[tokio::test]
+async fn a_prompt_that_cannot_be_written_is_refused_with_the_reason() {
+    let rig = Rig::new().await;
+    for (form, error) in [
+        (words("   "), "instruction_empty"),
+        (
+            Form::new().text("prompt", "A cat turns."),
+            "instruction_empty",
+        ),
+        (words("猫").text("seconds", "4"), "seconds_not_offered"),
+        (
+            (0..10).fold(words("猫"), |form, n| {
+                form.part("ref", file(png(4, 4), &format!("{n}.png")))
+            }),
+            "too_many_refs",
+        ),
+        (words("猫").text("shape", "round"), "invalid"),
+    ] {
+        let (status, refused) = rig.drafted(form).await;
+        assert_eq!(status, 400, "{refused}");
+        assert_eq!(refused["error"], error, "{refused}");
+    }
+    let (status, refused) = rig
+        .drafted(words("猫").part("last", file(b"not a picture".to_vec(), "notes.txt")))
+        .await;
+    assert_eq!(status, 400);
+    assert_eq!(refused["error"], "picture_unusable");
+    assert_eq!(refused["slot"], "last");
+    assert!(
+        rig.posts("llm", "/v1/chat/completions").is_empty(),
+        "the LLM is not asked for an order that would be refused"
+    );
+
+    rig.set("llm_down", "");
+    let (status, refused) = rig.drafted(words("猫")).await;
+    assert_eq!(status, 502, "{refused}");
+    assert_eq!(refused["error"], "llm_unavailable");
+    assert!(
+        refused["message"].as_str().unwrap().contains("HTTP 500"),
+        "{refused}"
+    );
+}
+
+#[tokio::test]
+async fn an_order_that_brings_its_prompt_is_made_with_it_as_it_is() {
+    let mut rig = Rig::two().await;
+    let prompt = "A cat sits on a sofa.\n\nTimeline:\n- [0s-5s] The cat turns its head.";
+    let form = with_model("猫が振り向く", "本体 B")
+        .text("prompt", format!("\n{prompt}\n"))
+        .part("ref", file(png(80, 40), "sheet.png"));
+    let (status, job) = rig.order(form).await;
+    assert_eq!(status, 201, "{job}");
+    let id = job["id"].as_str().unwrap();
+    assert_eq!(job["instruction"], "猫が振り向く", "the user's own words");
+    assert_eq!(job["raw"], false, "which are not the prompt");
+    assert_eq!(job["wording"], "given");
+    assert_eq!(job["prompt"], prompt, "there from the start");
+
+    let done = rig.reaches(id, "done").await;
+    assert!(
+        rig.posts("llm", "/v1/chat/completions").is_empty(),
+        "the LLM is not asked"
+    );
+    let graph = rig.graph();
+    assert_eq!(graph["133"]["class_type"], "MiniMaxH3ReferenceToVideo");
+    assert_eq!(
+        graph["133"]["inputs"]["prompt"], prompt,
+        "nothing is added: no line about music, no sentence for the reference picture"
+    );
+    assert_eq!(graph["136"]["inputs"]["unet_name"], "model-b.safetensors");
+    assert_eq!(
+        done["model"]["name"], "本体 B",
+        "made with the model it names"
+    );
+    assert_eq!(done["instruction"], "猫が振り向く");
+    assert_eq!(done["prompt"], prompt);
+    assert_eq!(done["gist"], Value::Null, "nothing was said back");
+    assert_eq!(done["took"]["writing"], Value::Null);
+
+    rig.stop_server();
+    rig.start_server().await;
+    let kept = rig.job(id).await;
+    assert_eq!(kept["wording"], "given", "kept with the job");
+    assert_eq!(kept["prompt"], prompt);
+}
+
+#[tokio::test]
+async fn a_prompt_that_comes_without_words_is_words_used_as_they_are() {
+    let rig = Rig::new().await;
+    let (status, job) = rig
+        .order(Form::new().text("prompt", "A cat turns its head."))
+        .await;
+    assert_eq!(status, 201, "{job}");
+    assert_eq!(job["instruction"], "A cat turns its head.");
+    assert_eq!(job["raw"], true);
+    assert_eq!(job["wording"], "written");
+    let done = rig.reaches(job["id"].as_str().unwrap(), "done").await;
+    assert_eq!(done["prompt"], "A cat turns its head.");
+    assert_eq!(
+        rig.graph()["133"]["inputs"]["prompt"],
+        "A cat turns its head."
+    );
+    assert!(rig.posts("llm", "/v1/chat/completions").is_empty());
+
+    // an empty prompt is none: the LLM writes one
+    let id = rig.ordered(words("猫が振り向く").text("prompt", " ")).await;
+    let done = rig.reaches(&id, "done").await;
+    assert_eq!(done["wording"], "written");
+    assert_eq!(rig.posts("llm", "/v1/chat/completions").len(), 1);
+    assert!(
+        done["prompt"].as_str().unwrap().contains("Timeline:"),
+        "{done}"
+    );
+}
+
+#[tokio::test]
+async fn a_passage_of_a_prompt_is_translated_both_ways() {
+    let rig = Rig::new().await;
+    let before = rig.kept();
+    let passage = "The boy says \"また明日！\" to the girl of <Picture 1>.";
+    let prompt = format!("A boy stands at a gate.\n\nTimeline:\n- [0s-5s] {passage}");
+    let (status, read) = rig
+        .translated(json!({"text": format!(" {passage}\n"), "to": "ja", "context": prompt}))
+        .await;
+    assert_eq!(status, 200, "{read}");
+    assert_eq!(read, json!({"text": format!("訳: {passage}"), "lost": []}));
+
+    let written = "少年が<Picture 1>の少女に「また明日！」と大きな声で言う。";
+    let (status, back) = rig
+        .translated(json!({"text": written, "to": "en", "context": prompt, "replaces": passage}))
+        .await;
+    assert_eq!(status, 200, "{back}");
+    assert_eq!(
+        back,
+        json!({
+            "text": "EN: 少年が<Picture 1>の少女に\"また明日！\"と大きな声で言う。",
+            "lost": [],
+        }),
+        "the spoken line in the quotes of English"
+    );
+
+    let asked = rig.posts("llm", "/v1/chat/completions");
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert_eq!(asked[0]["to"], "ja");
+    assert_eq!(
+        asked[0]["texts"],
+        json!([
+            format!("The prompt the passage belongs to:\n{prompt}"),
+            format!("The passage:\n{passage}"),
+        ])
+    );
+    assert_eq!(asked[1]["to"], "en");
+    assert_eq!(
+        asked[1]["texts"],
+        json!([
+            format!("The prompt the passage belongs to:\n{prompt}"),
+            format!("The English passage it takes the place of:\n{passage}"),
+            format!("The passage:\n{written}"),
+        ])
+    );
+    assert!(rig.listed(None).await.is_empty(), "no job was queued");
+    assert_eq!(rig.kept(), before, "nothing was kept");
+    assert!(rig.calls("comfyui").is_empty(), "ComfyUI was not asked");
+    assert!(rig.calls("gpu-switch").is_empty(), "nor was the GPU");
+}
+
+#[tokio::test]
+async fn a_translation_that_did_not_keep_a_tag_is_asked_for_again_and_says_so_when_it_stays_lost() {
+    let rig = Rig::new().await;
+    let passage = "The girl of <Picture 1> waves.";
+    rig.set("llm_loses", "<Picture 1>");
+    let (status, read) = rig.translated(json!({"text": passage, "to": "ja"})).await;
+    assert_eq!(status, 200, "{read}");
+    assert_eq!(
+        read,
+        json!({"text": format!("訳: {passage}"), "lost": []}),
+        "kept the second time"
+    );
+    let asked = rig.posts("llm", "/v1/chat/completions");
+    assert_eq!(asked.len(), 2, "asked again: {asked:?}");
+    assert_eq!(
+        asked[0]["texts"],
+        json!([format!("The passage:\n{passage}")])
+    );
+    assert_eq!(
+        asked[1]["texts"][1],
+        "Your last answer did not keep these parts as they are: 「<Picture 1>」. Copy them into \
+         the translation unchanged."
+    );
+
+    // an LLM that does not listen
+    rig.set("llm_deaf", "");
+    let (status, read) = rig.translated(json!({"text": passage, "to": "ja"})).await;
+    assert_eq!(status, 200, "{read}");
+    assert_eq!(
+        read,
+        json!({"text": "訳: The girl of  waves.", "lost": ["<Picture 1>"]}),
+        "handed out all the same, with what it lost"
+    );
+    assert_eq!(
+        rig.posts("llm", "/v1/chat/completions").len(),
+        2 + 2,
+        "two tries"
+    );
+}
+
+#[tokio::test]
+async fn the_longest_passage_is_translated_whole() {
+    let rig = Rig::new().await;
+    // the stand-in cuts its answer off where the room it was given ends, as the real one does
+    let passage = "The cat turns its head. ".repeat(83) + "It purrs";
+    assert_eq!(passage.chars().count(), 2000);
+    let (status, read) = rig.translated(json!({"text": passage, "to": "ja"})).await;
+    assert_eq!(status, 200, "{read}");
+    assert_eq!(read["text"], format!("訳: {passage}"));
+}
+
+#[tokio::test]
+async fn a_translation_that_lost_something_is_handed_out_when_asking_again_fails() {
+    let rig = Rig::new().await;
+    let passage = "The girl of <Picture 1> waves.";
+    rig.set("llm_loses", "<Picture 1>");
+    // the LLM answers once, and is down from then on
+    rig.set("llm_once", "");
+    let (status, read) = rig.translated(json!({"text": passage, "to": "ja"})).await;
+    assert_eq!(status, 200, "{read}");
+    assert_eq!(
+        read,
+        json!({"text": "訳: The girl of  waves.", "lost": ["<Picture 1>"]}),
+        "what there is, with what it lost"
+    );
+    assert_eq!(rig.posts("llm", "/v1/chat/completions").len(), 2);
+
+    // the same for a prompt: the answer that left words out is used when the next one fails
+    rig.clear("llm_down");
+    rig.set("llm_forgets", "ゆっくり振り向いて、");
+    rig.set("llm_once", "");
+    let (status, draft) = rig
+        .drafted(words("猫がゆっくり振り向いて、一度だけ鳴く"))
+        .await;
+    assert_eq!(status, 200, "{draft}");
+    assert_eq!(draft["left_out"], json!(["ゆっくり振り向いて"]));
+
+    // with nothing to hand out, the failure is told
+    let (status, refused) = rig.translated(json!({"text": passage, "to": "ja"})).await;
+    assert_eq!(status, 502, "{refused}");
+}
+
+#[tokio::test]
+async fn a_prompt_that_comes_with_an_order_under_an_r18_label_stays_in_the_zone() {
+    let rig = Rig::new().await;
+    let zone = rig.label("別室", true).await;
+    let prompt = "A lighthouse keeper climbs the stairs with a lantern.";
+    let id = rig
+        .ordered(
+            words("灯台守がランタンを持って階段を上る")
+                .text("prompt", prompt)
+                .text("label", zone.clone()),
+        )
+        .await;
+    rig.reaches(&id, "done").await;
+    assert_eq!(rig.listed(Some(&zone)).await, std::slice::from_ref(&id));
+    assert!(
+        rig.listed(None).await.is_empty(),
+        "not in the list that names no label"
+    );
+    let state = rig.path("state");
+    for text in [id.as_str(), prompt, "灯台守"] {
+        assert_eq!(
+            naming(&state, text),
+            Vec::<PathBuf>::new(),
+            "{text}: nothing of the job outside the zone"
+        );
+    }
+    // the log names the job by its id, and says nothing of what it holds
+    let log = std::fs::read_to_string(rig.path("server.log")).unwrap();
+    for text in [prompt, "灯台守"] {
+        assert!(!log.contains(text), "{text}: not in the log");
+    }
+    assert!(
+        state.join(format!("r18/jobs/{id}/job.json")).is_file(),
+        "the record is in the zone"
+    );
+}
+
+#[tokio::test]
+async fn a_passage_that_cannot_be_translated_is_refused_with_the_reason() {
+    let rig = Rig::new().await;
+    for (asked, error) in [
+        (json!({"text": "  ", "to": "ja"}), "text_empty"),
+        (
+            json!({"text": "門".repeat(2001), "to": "en"}),
+            "text_too_long",
+        ),
+    ] {
+        let (status, refused) = rig.translated(asked).await;
+        assert_eq!(status, 400, "{refused}");
+        assert_eq!(refused["error"], error, "{refused}");
+    }
+    for asked in [
+        json!({"text": "He waves.", "to": "fr"}),
+        json!({"text": "He waves."}),
+        json!({"text": "He waves.", "to": "ja", "tone": "polite"}),
+    ] {
+        let (status, _) = rig.translated(asked.clone()).await;
+        assert!((400..500).contains(&status), "{asked}: {status}");
+    }
+    assert!(
+        rig.posts("llm", "/v1/chat/completions").is_empty(),
+        "the LLM is not asked"
+    );
+
+    // a prompt too long to be read along is left out, and the passage translated without it
+    let (status, read) = rig
+        .translated(json!({"text": "He waves.", "to": "ja", "context": "門".repeat(12001)}))
+        .await;
+    assert_eq!(status, 200, "{read}");
+    assert_eq!(
+        rig.posts("llm", "/v1/chat/completions")[0]["texts"],
+        json!(["The passage:\nHe waves."])
+    );
+
+    rig.set("llm_down", "");
+    let (status, refused) = rig
+        .translated(json!({"text": "He waves.", "to": "ja"}))
+        .await;
+    assert_eq!(status, 502, "{refused}");
+    assert_eq!(refused["error"], "llm_unavailable");
 }
 
 #[tokio::test]
@@ -2121,6 +2575,7 @@ async fn a_job_file_from_before_the_labels_is_under_the_default_label() {
     assert_eq!(job["label"], "default");
     assert_eq!(job["instruction"], "猫が振り向く");
     assert_eq!(job["model"], Value::Null, "nothing is known of its model");
+    assert_eq!(job["wording"], "written", "it brought no prompt");
     assert_eq!(
         rig.offered().await,
         "unet",

@@ -39,6 +39,8 @@ export interface Job {
   waiting_for: string[];
   failure: { at: Stage; message: string } | null;
   prompt: string | null;
+  /** How it comes by its prompt: `given` when the prompt came with the order, beside the instruction. */
+  wording: "written" | "given";
   gist: string | null;
   video: string | null;
   took: {
@@ -160,28 +162,37 @@ export async function fetchLabels(): Promise<Label[]> {
   return (await json<{ labels: Label[] }>(await fetch("/api/labels"))).labels;
 }
 
-/** Sends JSON; an answer that is not a success is thrown as `Refused`. */
-async function send<T>(
-  method: string,
-  url: string,
-  body?: unknown,
-): Promise<T> {
-  const response = await fetch(url, {
-    method,
-    headers: body === undefined ? {} : { "Content-Type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+/** The answer of a request, or `Refused` thrown with the server's reason when it is not a success. */
+async function taken<T>(response: Response): Promise<T> {
   if (response.ok) {
     return (response.status === 204 ? undefined : await response.json()) as T;
   }
   const problem = (await response.json().catch(() => ({}))) as {
     error?: string;
     message?: string;
+    slot?: string | null;
   };
   throw new Refused(
     problem.error ?? "http",
     problem.message ?? `HTTP ${response.status}`,
-    null,
+    problem.slot ?? null,
+  );
+}
+
+/** Sends JSON; an answer that is not a success is thrown as `Refused`. */
+async function send<T>(
+  method: string,
+  url: string,
+  body?: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
+  return taken<T>(
+    await fetch(url, {
+      method,
+      headers: body === undefined ? {} : { "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal,
+    }),
   );
 }
 
@@ -240,20 +251,48 @@ export async function fetchDepot(): Promise<DepotPicture[]> {
 }
 
 export async function postOrder(form: FormData): Promise<Job> {
-  const response = await fetch("/api/jobs", { method: "POST", body: form });
-  if (response.ok) {
-    return (await response.json()) as Job;
-  }
-  const problem = (await response.json().catch(() => ({}))) as {
-    error?: string;
-    message?: string;
-    slot?: string | null;
-  };
-  throw new Refused(
-    problem.error ?? "http",
-    problem.message ?? `HTTP ${response.status}`,
-    problem.slot ?? null,
+  return taken<Job>(await fetch("/api/jobs", { method: "POST", body: form }));
+}
+
+/** A prompt the LLM wrote for an order, without a video being made. */
+export interface Written {
+  prompt: string;
+  /** The steps of the instruction, said back in the user's language. */
+  gist: string;
+  /** The parts of the instruction that reached no step. */
+  left_out: string[];
+}
+
+/** Has the LLM write the prompt of an order. `form` is the order (`promptForm`). */
+export async function writePrompt(
+  form: FormData,
+  signal: AbortSignal,
+): Promise<Written> {
+  return taken<Written>(
+    await fetch("/api/prompts", { method: "POST", body: form, signal }),
   );
+}
+
+/** A passage in the other language. */
+export interface Translation {
+  text: string;
+  /** The spoken words and picture tags of the passage that the translation did not keep. */
+  lost: string[];
+}
+
+/** Has the LLM translate a passage of a prompt, into Japanese or into English. */
+export async function translate(
+  asked: {
+    text: string;
+    to: "ja" | "en";
+    /** The prompt the passage stands in. */
+    context: string;
+    /** The English passage a translation into English takes the place of. */
+    replaces?: string;
+  },
+  signal: AbortSignal,
+): Promise<Translation> {
+  return send<Translation>("POST", "/api/translate", asked, signal);
 }
 
 export async function cancelJob(id: string): Promise<void> {

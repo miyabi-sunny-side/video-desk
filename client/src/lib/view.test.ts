@@ -15,6 +15,11 @@ import {
   madeWith,
   modelFor,
   orderForm,
+  overwrites,
+  promptForm,
+  outdated,
+  unready,
+  writtenFrom,
   pickThumb,
   refusalText,
   scrollToShow,
@@ -41,6 +46,7 @@ function job(patch: Partial<Job> = {}): Job {
     waiting_for: [],
     failure: null,
     prompt: "A cat turns.",
+    wording: "written",
     gist: "猫が振り向きます。",
     video: "video/desk/20261124-153012-2abc_00001_.mp4",
     took: { writing: 8, waiting: 6, swapping: null, generating: 160 },
@@ -274,7 +280,10 @@ describe("drafts", () => {
   it("start from the defaults the server offers", () => {
     expect(emptyDraft(INFO)).toEqual({
       instruction: "",
-      raw: false,
+      edit: false,
+      prompt: "",
+      filled: "",
+      wrote: null,
       seconds: 5,
       shape: "wide",
       seed: "",
@@ -328,7 +337,10 @@ describe("drafts", () => {
     });
     expect(draftFrom(made, "instruction", INFO, "本体 B")).toEqual({
       instruction: "猫が振り向く",
-      raw: false,
+      edit: false,
+      prompt: "",
+      filled: "",
+      wrote: null,
       seconds: 8,
       shape: "tall",
       seed: "",
@@ -339,10 +351,13 @@ describe("drafts", () => {
     });
   });
 
-  it("can take over the written prompt instead, to be used as it is", () => {
+  it("can take over the written prompt beside the words, to be changed", () => {
     const draft = draftFrom(job(), "prompt", INFO, "本体 B");
-    expect(draft.instruction).toBe("A cat turns.");
-    expect(draft.raw).toBe(true);
+    expect(draft.instruction).toBe("猫が振り向く");
+    expect(draft.prompt).toBe("A cat turns.");
+    expect(draft.filled, "nothing the user wrote").toBe("A cat turns.");
+    expect(draft.edit).toBe(true);
+    // a job that never got as far as a prompt has only its words
     const unwritten = draftFrom(
       job({ prompt: null }),
       "prompt",
@@ -350,13 +365,99 @@ describe("drafts", () => {
       "本体 B",
     );
     expect(unwritten.instruction).toBe("猫が振り向く");
-    expect(unwritten.raw).toBe(false);
+    expect(unwritten.prompt).toBe("");
+    expect(unwritten.edit).toBe(false);
   });
 
-  it("keep a raw job raw", () => {
+  it("take over the prompt a job came with, whichever way the job is put back", () => {
+    const given = job({ wording: "given", prompt: "A cat turns its head." });
+    for (const words of ["instruction", "prompt"] as const) {
+      const draft = draftFrom(given, words, INFO, "本体 B");
+      expect(draft.instruction).toBe("猫が振り向く");
+      expect(draft.prompt).toBe("A cat turns its head.");
+      expect(draft.edit).toBe(true);
+    }
+  });
+
+  it("put the words of a job that were its prompt where the prompt is written", () => {
+    const raw = job({ raw: true, instruction: "A cat turns.", prompt: null });
+    for (const words of ["instruction", "prompt"] as const) {
+      const draft = draftFrom(raw, words, INFO, "本体 B");
+      expect(draft.instruction).toBe("");
+      expect(draft.prompt).toBe("A cat turns.");
+      expect(draft.edit).toBe(true);
+    }
+  });
+});
+
+describe("what the LLM wrote for the form", () => {
+  const wrote = (draft: Draft) => ({
+    gist: "",
+    leftOut: [],
+    from: writtenFrom(draft),
+  });
+
+  it("is outdated once the order it was written from is another", () => {
+    const file = new File(["x"], "a.png");
+    const draft: Draft = {
+      ...emptyDraft(INFO),
+      instruction: "猫が振り向く",
+      edit: true,
+      first: { kind: "file", file, url: "blob:1" },
+    };
+    expect(outdated(draft), "nothing was written").toBe(false);
+    draft.prompt = "A cat turns.";
+    draft.wrote = wrote(draft);
+    expect(outdated(draft)).toBe(false);
+    // what the LLM is not told changes nothing
     expect(
-      draftFrom(job({ raw: true }), "instruction", INFO, "本体 B").raw,
-    ).toBe(true);
+      outdated({ ...draft, prompt: "A cat turns twice.", model: "本体 A" }),
+    ).toBe(false);
+    expect(outdated({ ...draft, instruction: " 猫が振り向く\n" })).toBe(false);
+    for (const change of [
+      { instruction: "猫が二度振り向く" },
+      { seconds: 8 },
+      { shape: "tall" as const },
+      { seed: "7" },
+      { first: null },
+      { first: { kind: "file" as const, file, url: "blob:2" } },
+      { last: { kind: "job" as const, id: "j1", file: "last.png" } },
+      { refs: [{ kind: "depot" as const, source: "a", path: "b.png" }] },
+    ]) {
+      expect(outdated({ ...draft, ...change }), JSON.stringify(change)).toBe(
+        true,
+      );
+    }
+  });
+
+  it("is replaced without a question unless words the user wrote would go", () => {
+    const draft: Draft = { ...emptyDraft(INFO), edit: true };
+    expect(overwrites(draft), "an empty prompt").toBe(false);
+    expect(overwrites({ ...draft, prompt: "  \n" })).toBe(false);
+    expect(overwrites({ ...draft, prompt: "A cat turns." })).toBe(true);
+    // as the page put it there: written by the LLM, or taken from a job
+    const filled = { ...draft, prompt: "A cat turns.", filled: "A cat turns." };
+    expect(overwrites(filled)).toBe(false);
+    expect(overwrites({ ...filled, prompt: "A cat turns twice." })).toBe(true);
+    expect(
+      overwrites(draftFrom(job(), "prompt", INFO, "本体 B")),
+      "the prompt of a job is still on the job",
+    ).toBe(false);
+  });
+});
+
+describe("unready", () => {
+  it("names what an order with a prompt of its own still lacks", () => {
+    const draft: Draft = { ...emptyDraft(INFO), instruction: "猫が振り向く" };
+    expect(unready(draft)).toBeNull();
+    expect(
+      unready({ ...draft, edit: true, prompt: "A cat turns." }),
+    ).toBeNull();
+    expect(unready({ ...draft, edit: true, prompt: " \n" })).toBe(
+      "prompt が空です。書くか、「prompt を書かせる」で書かせてください",
+    );
+    // without a prompt of its own the server says what is missing
+    expect(unready({ ...draft, instruction: "" })).toBeNull();
   });
 });
 
@@ -396,26 +497,29 @@ describe("pickThumb", () => {
 });
 
 describe("orderForm", () => {
+  const file = new File(["x"], "a.png", { type: "image/png" });
+  const draft: Draft = {
+    instruction: "猫が振り向く",
+    edit: false,
+    prompt: "A cat turns its head.",
+    filled: "",
+    wrote: null,
+    seconds: 8,
+    shape: "square",
+    seed: " 7 ",
+    model: "本体 A",
+    first: { kind: "file", file, url: "blob:1" },
+    last: { kind: "job", id: "j1", file: "last.png" },
+    refs: [
+      { kind: "depot", source: "comfyui", path: "a/b.png" },
+      { kind: "job", id: "j1", file: "ref1.png" },
+    ],
+  };
+
   it("carries the words, the settings and each picture in its slot", () => {
-    const file = new File(["x"], "a.png", { type: "image/png" });
-    const draft: Draft = {
-      instruction: "猫が振り向く",
-      raw: true,
-      seconds: 8,
-      shape: "square",
-      seed: " 7 ",
-      model: "本体 A",
-      first: { kind: "file", file, url: "blob:1" },
-      last: { kind: "job", id: "j1", file: "last.png" },
-      refs: [
-        { kind: "depot", source: "comfyui", path: "a/b.png" },
-        { kind: "job", id: "j1", file: "ref1.png" },
-      ],
-    };
     const form = orderForm(draft, "20261125-101500-2abc");
     expect(form.get("label")).toBe("20261125-101500-2abc");
     expect(form.get("instruction")).toBe("猫が振り向く");
-    expect(form.get("raw")).toBe("true");
     expect(form.get("seconds")).toBe("8");
     expect(form.get("shape")).toBe("square");
     expect(form.get("seed")).toBe("7");
@@ -428,12 +532,45 @@ describe("orderForm", () => {
     ]);
   });
 
+  it("carries the prompt only when the order is made with a prompt of its own", () => {
+    expect(orderForm(draft, "default").has("prompt")).toBe(false);
+    const form = orderForm({ ...draft, edit: true }, "default");
+    expect(form.get("prompt")).toBe("A cat turns its head.");
+    expect(form.get("instruction")).toBe("猫が振り向く");
+    // the words may be missing: the server takes the prompt for them
+    const alone = orderForm(
+      { ...draft, edit: true, instruction: "" },
+      "default",
+    );
+    expect(alone.get("instruction")).toBe("");
+    expect(alone.get("prompt")).toBe("A cat turns its head.");
+  });
+
   it("leaves out what was not given", () => {
     const form = orderForm(emptyDraft(INFO), "default");
-    expect(form.get("raw")).toBe("false");
+    expect(form.has("raw")).toBe(false);
+    expect(form.has("prompt")).toBe(false);
     expect(form.has("seed")).toBe(false);
     expect(form.has("first")).toBe(false);
     expect(form.getAll("ref")).toEqual([]);
+  });
+
+  it("asks for a prompt with what the LLM is told, and no more", () => {
+    const form = promptForm({ ...draft, edit: true });
+    expect([...form.keys()].sort()).toEqual([
+      "first",
+      "instruction",
+      "last",
+      "ref",
+      "ref",
+      "seconds",
+      "seed",
+      "shape",
+    ]);
+    expect(form.get("instruction")).toBe("猫が振り向く");
+    expect(form.get("seconds")).toBe("8");
+    expect(form.get("seed")).toBe("7");
+    expect(form.getAll("ref")).toHaveLength(2);
   });
 });
 

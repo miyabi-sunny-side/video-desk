@@ -130,6 +130,18 @@ pub struct Took {
     pub generating: Option<f64>,
 }
 
+/// How a job comes by its prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Wording {
+    /// It is written from the instruction: by the LLM, or, for a `raw` job, by taking the
+    /// instruction as it is.
+    #[default]
+    Written,
+    /// It came with the order, beside the instruction, and is used as it is.
+    Given,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Job {
     pub id: String,
@@ -153,9 +165,13 @@ pub struct Job {
     pub waiting_for: Vec<String>,
     #[serde(default)]
     pub failure: Option<Failure>,
-    /// What the video model was given.
+    /// What the video model was given. A job that came with its prompt has it from the start.
     #[serde(default)]
     pub prompt: Option<String>,
+    /// How the job comes by its prompt. `Written` in the records from before an order could
+    /// bring one.
+    #[serde(default)]
+    pub wording: Wording,
     /// The LLM's account of the video, in the user's language.
     #[serde(default)]
     pub gist: Option<String>,
@@ -190,6 +206,18 @@ pub struct Job {
 }
 
 impl Job {
+    /// The prompt of a job the LLM is not asked for: the one it came with, or its own words.
+    #[must_use]
+    pub fn ready(&self) -> Option<&str> {
+        if self.raw {
+            Some(&self.instruction)
+        } else if self.wording == Wording::Given {
+            self.prompt.as_deref()
+        } else {
+            None
+        }
+    }
+
     pub fn enter(&mut self, phase: Phase, now_unix: u64) {
         self.phase = phase;
         self.phase_since_unix = now_unix;
@@ -305,6 +333,7 @@ pub(crate) fn sample(id: &str, phase: Phase) -> Job {
         waiting_for: Vec::new(),
         failure: None,
         prompt: None,
+        wording: Wording::Written,
         gist: None,
         video: None,
         took: Took::default(),
@@ -320,6 +349,36 @@ pub(crate) fn sample(id: &str, phase: Phase) -> Job {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_job_that_came_with_its_prompt_needs_no_llm() {
+        let written = sample("a", Phase::Queued);
+        assert_eq!(written.ready(), None, "the LLM writes it");
+        let raw = Job {
+            raw: true,
+            ..sample("b", Phase::Queued)
+        };
+        assert_eq!(
+            raw.ready(),
+            Some("猫が振り向く"),
+            "its words are the prompt"
+        );
+        let given = Job {
+            wording: Wording::Given,
+            prompt: Some("A cat turns around.".into()),
+            ..sample("c", Phase::Queued)
+        };
+        assert_eq!(given.ready(), Some("A cat turns around."));
+        let made = Job {
+            prompt: Some("A cat turns around.".into()),
+            ..sample("d", Phase::Done)
+        };
+        assert_eq!(
+            made.ready(),
+            None,
+            "a prompt the LLM wrote is not one to begin with"
+        );
+    }
 
     #[test]
     fn done_failed_and_cancelled_are_the_ends() {

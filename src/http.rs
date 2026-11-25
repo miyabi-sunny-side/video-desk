@@ -1,10 +1,14 @@
 //! The JSON API and the compiled page.
 use crate::{
     depot,
-    desk::{Desk, Export, Missing, Order, Refusal, Source, Unchanged, Unstarted},
+    desk::{
+        Desk, Export, Missing, Order, Passage, Refusal, Source, Unchanged, Undrafted, Unstarted,
+        Untranslated,
+    },
     join,
     label::{self, Label},
     shot::Shape,
+    translate,
 };
 use axum::{
     Json, Router,
@@ -42,6 +46,8 @@ pub fn app(desk: Arc<Desk>) -> Router {
         .route("/jobs/{id}/cancel", post(cancel))
         .route("/jobs/{id}/video", get(video))
         .route("/jobs/{id}/pictures/{file}", get(picture))
+        .route("/prompts", post(write_prompt))
+        .route("/translate", post(translate_passage))
         .route("/depot/pictures", get(depot_pictures))
         .route("/depot/thumb/{source}/{*path}", get(depot_thumb))
         .fallback(api_not_found);
@@ -368,13 +374,16 @@ struct Form {
     refs: Vec<Source>,
     label: Option<String>,
     model: Option<String>,
+    prompt: Option<String>,
 }
 
 /// Places one text field of the order form.
 fn field(form: &mut Form, name: &str, value: &str) -> Result<(), String> {
     let bad = || format!("{name}: {value:?} is not understood");
+    // a browser sends the line breaks of a form as CR LF: the user typed LF
+    let typed = || value.replace("\r\n", "\n");
     match name {
-        "instruction" => value.clone_into(&mut form.instruction),
+        "instruction" => form.instruction = typed(),
         "raw" => form.raw = matches!(value, "true" | "1" | "on"),
         "seconds" => form.seconds = Some(value.parse().map_err(|_| bad())?),
         "shape" => form.shape = Shape::parse(value).ok_or_else(bad)?,
@@ -385,6 +394,7 @@ fn field(form: &mut Form, name: &str, value: &str) -> Result<(), String> {
         "ref" => form.refs.push(Source::parse(value).ok_or_else(bad)?),
         "label" => form.label = Some(value.to_owned()),
         "model" => form.model = Some(value.to_owned()),
+        "prompt" => form.prompt = Some(typed()),
         _ => return Err(format!("unknown field {name:?}")),
     }
     Ok(())
@@ -425,38 +435,31 @@ fn refusal(refusal: Refusal) -> Response {
         .into_response()
 }
 
-async fn order(State(desk): State<Arc<Desk>>, mut multipart: Multipart) -> Response {
+/// Reads the form an order comes in.
+async fn read_order(desk: &Desk, mut multipart: Multipart) -> Result<Order, Response> {
     let invalid = |message: String| problem(StatusCode::BAD_REQUEST, "invalid", message);
     let mut form = Form::default();
-    loop {
-        let part = match multipart.next_field().await {
-            Ok(Some(part)) => part,
-            Ok(None) => break,
-            Err(e) => return invalid(e.to_string()),
-        };
+    while let Some(part) = multipart
+        .next_field()
+        .await
+        .map_err(|e| invalid(e.to_string()))?
+    {
         let name = part.name().unwrap_or("").to_owned();
         if part.file_name().is_some() {
-            let bytes = match part.bytes().await {
-                Ok(bytes) => Source::Upload(bytes.to_vec()),
-                Err(e) => return invalid(e.to_string()),
-            };
+            let bytes = part.bytes().await.map_err(|e| invalid(e.to_string()))?;
+            let bytes = Source::Upload(bytes.to_vec());
             match name.as_str() {
                 "first" => form.first = Some(bytes),
                 "last" => form.last = Some(bytes),
                 "ref" => form.refs.push(bytes),
-                _ => return invalid(format!("unknown file field {name:?}")),
+                _ => return Err(invalid(format!("unknown file field {name:?}"))),
             }
             continue;
         }
-        let value = match part.text().await {
-            Ok(value) => value,
-            Err(e) => return invalid(e.to_string()),
-        };
-        if let Err(message) = field(&mut form, &name, &value) {
-            return invalid(message);
-        }
+        let value = part.text().await.map_err(|e| invalid(e.to_string()))?;
+        field(&mut form, &name, &value).map_err(invalid)?;
     }
-    let order = Order {
+    Ok(Order {
         instruction: form.instruction,
         raw: form.raw,
         seconds: form.seconds.unwrap_or(desk.config.video.default_seconds),
@@ -467,10 +470,76 @@ async fn order(State(desk): State<Arc<Desk>>, mut multipart: Multipart) -> Respo
         refs: form.refs,
         label: form.label,
         model: form.model,
+        prompt: form.prompt,
+    })
+}
+
+async fn order(State(desk): State<Arc<Desk>>, multipart: Multipart) -> Response {
+    let order = match read_order(&desk, multipart).await {
+        Ok(order) => order,
+        Err(invalid) => return invalid,
     };
     match desk.order(order).await {
         Ok(job) => (StatusCode::CREATED, Json(job)).into_response(),
         Err(refused) => refusal(refused),
+    }
+}
+
+/// The answer when the LLM did not do what it was asked for.
+fn llm_unavailable(message: String) -> Response {
+    problem(StatusCode::BAD_GATEWAY, "llm_unavailable", message)
+}
+
+/// Writes the prompt of an order and makes no video: the form is the one of an order.
+async fn write_prompt(State(desk): State<Arc<Desk>>, multipart: Multipart) -> Response {
+    let order = match read_order(&desk, multipart).await {
+        Ok(order) => order,
+        Err(invalid) => return invalid,
+    };
+    match desk.draft(order).await {
+        Ok(draft) => Json(draft).into_response(),
+        Err(Undrafted::Refused(refused)) => refusal(refused),
+        Err(Undrafted::Llm(message)) => llm_unavailable(message),
+    }
+}
+
+/// A passage of a prompt, and the language it is translated into.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ToTranslate {
+    text: String,
+    to: translate::To,
+    /// The prompt the passage stands in.
+    #[serde(default)]
+    context: String,
+    /// The English passage a translation into English takes the place of.
+    #[serde(default)]
+    replaces: String,
+}
+
+async fn translate_passage(
+    State(desk): State<Arc<Desk>>,
+    Json(asked): Json<ToTranslate>,
+) -> Response {
+    let passage = Passage {
+        text: asked.text,
+        to: asked.to,
+        context: asked.context,
+        replaces: asked.replaces,
+    };
+    match desk.translate(&passage).await {
+        Ok(translated) => Json(translated).into_response(),
+        Err(Untranslated::Empty) => problem(
+            StatusCode::BAD_REQUEST,
+            "text_empty",
+            "give the passage to translate",
+        ),
+        Err(Untranslated::TooLong) => problem(
+            StatusCode::BAD_REQUEST,
+            "text_too_long",
+            format!("a passage has at most {} letters", translate::LONGEST),
+        ),
+        Err(Untranslated::Llm(message)) => llm_unavailable(message),
     }
 }
 
@@ -634,11 +703,17 @@ mod tests {
             ("ref", "job:20261124-153012-2abc/ref1.png"),
             ("label", "20261125-101500-2abc"),
             ("model", "本体 B"),
+            ("prompt", "A cat turns its head.\n"),
         ] {
             field(&mut form, name, value).expect(name);
         }
         assert_eq!(form.label.as_deref(), Some("20261125-101500-2abc"));
         assert_eq!(form.model.as_deref(), Some("本体 B"));
+        assert_eq!(
+            form.prompt.as_deref(),
+            Some("A cat turns its head.\n"),
+            "as it was sent"
+        );
         assert_eq!(form.instruction, "猫が振り向く");
         assert!(form.raw, "raw");
         assert_eq!(form.seconds, Some(8));
@@ -646,6 +721,24 @@ mod tests {
         assert_eq!(form.seed, Some(42));
         assert!(form.first.is_some() && form.last.is_none(), "slots");
         assert_eq!(form.refs.len(), 2, "in the order given");
+    }
+
+    #[test]
+    fn the_line_breaks_a_browser_sends_are_the_ones_the_user_typed() {
+        // a form sent by a browser carries every line break as CR LF
+        let mut form = Form::default();
+        field(&mut form, "instruction", "猫が振り向く。\r\n一度だけ鳴く。").expect("instruction");
+        field(
+            &mut form,
+            "prompt",
+            "A cat.\r\n\r\nTimeline:\r\n- It turns.\n",
+        )
+        .expect("prompt");
+        assert_eq!(form.instruction, "猫が振り向く。\n一度だけ鳴く。");
+        assert_eq!(
+            form.prompt.as_deref(),
+            Some("A cat.\n\nTimeline:\n- It turns.\n")
+        );
     }
 
     #[test]
