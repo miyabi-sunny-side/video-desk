@@ -14,6 +14,10 @@ It was made for [MiniMax H3](https://huggingface.co/MiniMaxAI/MiniMax-H3) and mo
 from it, whose ComfyUI workflows are a screen of nodes: writing a long English prompt by hand
 and rewiring nodes for each combination of pictures is the work this page takes over.
 
+The settings can offer several video models. The form then has a select for the model, and
+video-desk has ComfyUI let go of the model it holds before a video is made with another one
+(["Choosing the video model"](#choosing-the-video-model)).
+
 The videos are sorted under labels, the tabs in the title row. A label can be marked R18:
 its videos are then shown and listed only under that label
 (["Labels and the R18 zone"](#labels-and-the-r18-zone)). The videos of a label are listed in an
@@ -31,8 +35,8 @@ It has no authentication: run it on a home network you trust and do not publish 
 ## Requirements
 
 - ComfyUI with the MiniMax H3 nodes (`MiniMaxH3ImageToVideo`, `MiniMaxH3ReferenceToVideo`,
-  `MiniMaxH3AddGuide`; they are part of ComfyUI itself) and four model files in its `models`
-  directory: the video model as `.safetensors` in `diffusion_models`, the text encoder in
+  `MiniMaxH3AddGuide`; they are part of ComfyUI itself) and the model files in its `models`
+  directory: one or more video models as `.safetensors` in `diffusion_models`, the text encoder in
   `text_encoders`, and the video and audio VAE in `vae`. The text encoder and the VAEs are in
   [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3). If ComfyUI's own H3
   workflow makes a video with these files, video-desk can use them
@@ -91,12 +95,15 @@ in sight; on a narrower one the form comes first and the videos follow below it.
   A video takes up to nine 設定画: the empty 設定画 slot takes several at once (mark them in the
   depot and press "N 枚を入れる", or choose or drop several files). They are numbered in the
   order they go in.
+- モデル is the video model, when the settings offer more than one
+  (["Choosing the video model"](#choosing-the-video-model)). When the page is opened it is on
+  the model that was used last.
 - 長さ is the length in seconds, 向き the shape of the frame (横 16:9, 縦 9:16, 正方形 1:1).
   1 秒 is for a pose that is held a moment longer, or for a short bridge between a first and a
   last picture; it lasts a little less than a second
   (["How long a video is"](#how-long-a-video-is)).
 - Each job shows its state and your steps said back in your language, then the video. 詳しく opens
-  the written prompt and, for a failure, the reason.
+  the written prompt, the seed and the model it was made with and, for a failure, the reason.
   The icons order the same thing once more, put the job back into the form to change it, and delete it.
 - The videos of a tab are listed first to last, and a new one goes last. Take a video by the
   grip at its left edge and drop it at another place, or put the focus on the grip and press
@@ -149,10 +156,10 @@ depot: http://127.0.0.1:5015         # optional: depot-server, to pick pictures 
                                      # write the joined videos of a label to
 
 model:                               # file names as ComfyUI's loader nodes list them
-  unet: your_h3_video_model.safetensors
   text_encoder: qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors
   video_vae: minimax_h3_video_vae_fp16.safetensors
   audio_vae: minimax_h3_audio_vae_fp32.safetensors
+  unet: your_h3_video_model.safetensors
   steps: 8
   sampler: euler
   scheduler: simple
@@ -165,6 +172,32 @@ video:                               # optional; these are the defaults
 ```
 
 Unknown keys are refused. The file is read once, at start.
+
+To offer several video models, write them as a list under `model.choices` in place of
+`unet`, `steps`, `sampler` and `scheduler`. The text encoder and the two VAEs are shared by
+all of them:
+
+```yaml
+model:
+  text_encoder: qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors
+  video_vae: minimax_h3_video_vae_fp16.safetensors
+  audio_vae: minimax_h3_audio_vae_fp32.safetensors
+  choices:
+    - name: Fast                     # what the page calls it; the file's name when left out
+      unet: your_h3_video_model.safetensors
+      steps: 8
+      sampler: euler
+      scheduler: simple
+    - name: Careful
+      unet: another_h3_video_model.safetensors
+      steps: 20
+      sampler: euler
+      scheduler: simple
+```
+
+The names must differ. One file may be listed twice under two names, to offer it with other
+steps or another sampler. A file with `unet`, `steps`, `sampler` and `scheduler` directly
+under `model` offers that one model, named after its file; writing both forms is refused.
 
 ## What a job does
 
@@ -190,19 +223,64 @@ Unknown keys are refused. The file is read once, at start.
    is added to your words.
 3. **GPU.** With `gpu` set, gpu-switch is asked for the GPU. While another tenant is in the
    middle of a job the page says which one, and the request is repeated until it is granted.
-4. **Video.** The pictures are uploaded to ComfyUI and a graph is queued. Without reference
+4. **Model.** When ComfyUI holds another video model than the job's, or may do, it is made to
+   let go of it first (["Choosing the video model"](#choosing-the-video-model)).
+5. **Video.** The pictures are uploaded to ComfyUI and a graph is queued. Without reference
    pictures the first and last pictures go to `MiniMaxH3ImageToVideo`; with them
    `MiniMaxH3ReferenceToVideo` takes the references and the two ends are pinned to frame 0 and
    frame -1 with `MiniMaxH3AddGuide`. The video is saved as `video/desk/<job>_00001_.mp4` in
    ComfyUI's output directory. Under an R18 label it is taken out of there as soon as it is
    made ([below](#labels-and-the-r18-zone)). The length goes to the model as a number of
    frames (["How long a video is"](#how-long-a-video-is)).
-5. **Giving back.** Jobs run one at a time, oldest first. When the queue is empty, the GPU is
+6. **Giving back.** Jobs run one at a time, oldest first. When the queue is empty, the GPU is
    given back — unless the tenant owned it before the first job asked, which means someone is
    using ComfyUI by hand.
 
 Stopping a job takes its prompt out of ComfyUI's queue and interrupts it when it is running.
 Deleting a job removes its pictures and its video.
+
+## Choosing the video model
+
+With more than one model under `model.choices`, the form has a select, モデル, and every job
+is made with the model that was chosen for it. When the page is opened the select is on the
+model that was last sent to ComfyUI, which is the one ComfyUI holds unless the GPU went
+elsewhere since; before any job it is the first of the list. From then on it stays as you
+set it, under every tab. A job says what it is made with under 詳しく: the name of the
+model, its steps, sampler and scheduler, as the settings had them when it was ordered. The
+icon that orders the same thing once more uses the job's own model, and putting a job back
+into the form sets the select to it; for a job whose model is no longer in the settings the
+select stays as it is. With a single model there is no select.
+
+ComfyUI keeps a video model in memory once it has loaded it, and does not let go of it when
+a job asks for another one. Two of them need more memory than a machine that fits one has:
+on the machine this was measured on (62 GB, no swap), ComfyUI grew to 36 GB with one 22 GB
+model. So where several models are on offer, video-desk keeps track of the file ComfyUI
+holds and, before it queues a job, decides:
+
+| What video-desk knows | What it does |
+| --- | --- |
+| The last job it sent ComfyUI was made with this model | Nothing |
+| gpu-switch says that it has just handed the GPU to the tenant (`changed`), so ComfyUI was started or emptied | Nothing |
+| The last job it sent ComfyUI was made with another model | Has ComfyUI let go (below) |
+| Nothing: video-desk has just started, it has given the GPU back since, or the tenant had the GPU already when it was granted | The same, in case it is another model |
+
+To have ComfyUI let go, video-desk sends `POST /free` with `unload_models` and `free_memory`
+and watches the memory ComfyUI reports as free in `GET /system_stats` (`vram_free` of the
+cards plus `ram_free` of the machine) every half second. ComfyUI answers before it lets go,
+and its worker may not have heard at all: it reads such requests once after each prompt and
+then sleeps until it is woken, so a request that arrives in between is acted on only after
+the next prompt was taken, with its model beside the old one. For this reason the request is
+repeated while no memory has come back, which wakes a worker that sleeps, and the job is
+queued once the free memory has grown and then not grown for two readings in a row (growth
+of less than 512 MiB does not count). When nothing comes back, the wait ends after two
+readings where no model is known to be there, and after ten where one is; it never lasts
+more than 30 seconds. That is a second with nothing to let go of, and was about three
+seconds (2.6 to 3.3) with a 22 GB model, whose memory was back after 1.7.
+
+A job that swaps models shows モデルを入れ替えています while ComfyUI lets go, and then
+生成中 with "モデルの読み込みを含む" in place of the usual time: the new model is loaded as
+part of generating. Jobs with different models in the queue are made in the order they were
+given, each swap as above.
 
 ## How long a video is
 
@@ -445,7 +523,7 @@ says so (`label`). Write the label out again once it is as you want it.
 
 | Request | Meaning |
 | --- | --- |
-| `GET /api/info` | The lengths on offer, the number of reference pictures allowed, the frames per second of the videos, whether a depot is set (`depot`), whether `ffmpeg` was found (`ffmpeg`), and how long a pause of a joined video is (`pause_seconds`) |
+| `GET /api/info` | The lengths on offer, the number of reference pictures allowed, the frames per second of the videos, whether a depot is set (`depot`), whether `ffmpeg` was found (`ffmpeg`), how long a pause of a joined video is (`pause_seconds`), the video models on offer (`models`: `name`, `unet`, `steps`, `sampler`, `scheduler`) and the name of the one offered first (`default_model`) |
 | `GET /api/labels` | Every label, in the order of the tabs: `id`, `name`, `r18`, `jobs`, the number of jobs under it, and `videos`, the number of finished videos among them |
 | `POST /api/labels` | Adds a label. JSON `{"name", "r18"}`; `r18` is `false` when left out. `201` with the label |
 | `PATCH /api/labels/{id}` | Renames a label or marks it R18 or not. JSON with `name`, `r18` or both |
@@ -475,6 +553,7 @@ Fields of `POST /api/jobs`:
 | `seconds`, `shape` | One of the lengths on offer; `wide`, `tall` or `square` |
 | `seed` | A number; left out for a fresh one |
 | `label` | The id of the label the job goes under; left out for `default` |
+| `model` | The name of the video model; left out for the one `GET /api/info` names in `default_model` |
 | `first`, `last`, `ref` (repeatable) | A file, or `job:<id>/<file>` for a picture of an earlier job, or `depot:<source>/<path>` |
 
 ```sh
@@ -491,11 +570,16 @@ curl -s localhost:5018/api/jobs -F instruction='猫が振り向く' -F label=202
 curl -s 'localhost:5018/api/jobs?label=20261125-101500-2abc'
 ```
 
-A job has a `phase`: `queued`, `writing` (the prompt), `waiting` (for the GPU; `waiting_for`
-names who is busy), `generating`, and the ends `done`, `failed` and `cancelled`. A failed job
+A job has a `phase`: `queued`, `writing` (the prompt), `waiting` (for the GPU, with
+`waiting_for` naming who is busy, and for ComfyUI to let go of another model), `generating`,
+and the ends `done`, `failed` and `cancelled`. A failed job
 says where it stopped in `failure.at` (`llm`, `gpu`, `comfyui` or `interrupted`) and why in
 `failure.message`. An order that is not taken answers `400` with `{"error", "message"}`, and
-`"slot"` when a picture is the reason. A job names its label in `label` and its video in
+`"slot"` when a picture is the reason; a `model` that is not on offer is `no_such_model`.
+A job names the model it is made with in `model`, as `GET /api/info` lists it (`null` for a
+job from before there was a choice). `took` holds the seconds each step took; `took.swapping`
+is `null` unless ComfyUI let go of another model for the job, and is set from the moment it
+is asked to. A job names its label in `label` and its video in
 `video`: the path under ComfyUI's output directory, or `video.mp4` when the video lies with
 the job. `place` is where it stands under its label: the jobs are listed from the smallest
 to the largest, and 0 is a job from before the order could be changed. `pause` is whether a
@@ -589,7 +673,24 @@ marking the default label R18 or deleting it (`default_label`).
   happens in the moment the depot has just taken the whole file: delete that item in the depot.
 - Making the depot's label R18 holds for everything under that label in the depot, also for
   items that were put there earlier under an ordinary label of the same name.
-- The settings name one model. To use another, change the file and restart.
+- What ComfyUI holds is what video-desk sent it. A prompt that reaches ComfyUI by other
+  means while the tenant keeps the GPU, such as from ComfyUI's own page or from a script
+  that runs as the same tenant, may load another model that video-desk does not know of:
+  its next job with the model it sent last is then loaded beside that one. After
+  video-desk has given the GPU back, and when it has just started, it does not rely on
+  what it sent.
+- Whether ComfyUI has let go is read from the memory it reports as free, which other
+  programs change as well. A ComfyUI that neither reports it nor acts on two requests half
+  a second apart is taken to hold nothing where no model is known to be there.
+- After a restart of video-desk the first job has ComfyUI let go of its models even when it
+  holds the right one, which is then loaded again. With a single model in the settings
+  ComfyUI is never asked to let go.
+- Loading a model is not told apart from generating: the page cannot say when one ends and
+  the other begins. The usual time shown while a video is made is that of the finished
+  videos of its length and model, and includes the loading where they loaded one.
+- The select is set when the page is opened. A page that stays open does not follow the
+  model another page has used since.
+- The models on offer are read at start. To change them, change the file and restart.
 - The video model is loaded with `UNETLoader`. GGUF files, which need a different loader node,
   are not supported.
 - A written prompt never asks for background music. To have some, put the job's prompt back

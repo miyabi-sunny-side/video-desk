@@ -286,7 +286,7 @@
         {job}
         {now}
         {fps}
-        usual={usual(jobs, job.seconds)}
+        usual={usual(jobs, job)}
         number={number > 0 ? number : null}
         grip={gripOf(job)}
         fixed={jobs.length < 2}

@@ -5,14 +5,25 @@ usage: fakes.py DIR COMFY_PORT SWITCH_PORT LLM_PORT DEPOT_PORT
 ComfyUI (COMFY_PORT). Videos are "saved" as copies of sample.mp4 under DIR/output, uploaded
 pictures are kept under DIR/input. A prompt that is interrupted leaves the queue a moment
 later, as the real one does between two steps, and is in the history only from then on.
+It holds the video model of every prompt it was given, as the real one does, until POST /free
+has it let go of them all, which takes effect a moment after the answer. GET /system_stats
+tells the memory it has free, which grows when a model leaves, and DIR/most_held the most
+models it held at once. The switch below starts it empty when it hands the GPU to a tenant
+that did not have it, and stops it when the GPU is given back.
   sample        the file under DIR that is saved in place of sample.mp4
   hold          while present, queued prompts stay unfinished
   comfy_reject  while present, POST /prompt answers 400 with a node error
   comfy_error   while present, a prompt ends with an execution error
   comfy_down    while present, every request answers 503
+  comfy_slow    while present, a model that is let go of takes its time: the free memory
+                grows at every look, and the model is in memory until the flag is gone
+  comfy_unheard the next POST /free is answered and not heard (the flag is removed): the
+                real one reads such a request once after each prompt and then sleeps until
+                it is woken. It is acted on after the next prompt was taken, or when asked again
 gpu-switch (SWITCH_PORT)
   owner         the current owner (absent: nobody)
   gpu_busy      while present, POST /api/switch answers 409 with the tenant "render" busy
+  release_busy  while present, POST /api/release answers 409: the tenant is in the middle of a job
 LLM (LLM_PORT)
   llm_reply     the content of the next replies (absent: the parts of a prompt, with the request
                 in the scene and handed whole to the first step)
@@ -50,6 +61,12 @@ queued = [0]  # how many prompts were queued so far
 graphs = {}  # id -> the graph it was queued with
 stopped = {}  # id -> when the interrupted prompt leaves the queue and enters the history
 LEAVES_AFTER = 0.3
+held = set()  # the video models in memory, by file
+letting_go = [None]  # when POST /free takes effect
+most_held = [0]
+leaving = [0]  # how often the memory was looked at while a model was slow to leave
+unheard = [False]  # a POST /free that was not heard is still to be acted on
+GIB = 1 << 30
 
 
 REF_NAMES = {f"ref_images.ref_image_{n}" for n in range(9)}
@@ -96,12 +113,59 @@ class Base(http.server.BaseHTTPRequestHandler):
         return data
 
 
+def settle():
+    """Lets go of the models once a POST /free has taken effect."""
+    with lock:
+        if letting_go[0] is not None and time.time() >= letting_go[0] and not flag("comfy_slow"):
+            held.clear()
+            letting_go[0] = None
+            leaving[0] = 0
+
+
+def free_memory():
+    """What GET /system_stats says: a model takes most of the card and of the machine."""
+    settle()
+    with lock:
+        if held and letting_go[0] is not None and flag("comfy_slow"):
+            leaving[0] += 1
+        gone = GIB * leaving[0]
+        vram, ram = (GIB, 4 * GIB + gone) if held else (15 * GIB, 30 * GIB)
+    # the real one reserves next to nothing through torch, with a model or without
+    return {"system": {"ram_total": 62 * GIB, "ram_free": ram},
+            "devices": [{"vram_total": 16 * GIB, "vram_free": vram, "torch_vram_total": GIB // 8}]}
+
+
+def hold(unet):
+    """Loads a video model beside the ones in memory."""
+    settle()
+    with lock:
+        held.add(unet)
+        if len(held) > most_held[0]:
+            most_held[0] = len(held)
+            with open(path("most_held"), "w") as f:
+                f.write(str(most_held[0]))
+        if unheard[0]:
+            # read only now, after the prompt was taken: too late for the model that was to go
+            unheard[0] = False
+            held.clear()
+
+
+def empty():
+    """ComfyUI was started anew, or stopped: it holds nothing."""
+    with lock:
+        held.clear()
+        letting_go[0] = None
+        unheard[0] = False
+
+
 class Comfy(Base):
     service = "comfyui"
 
     def do_GET(self):
         if flag("comfy_down"):
             return self.answer({}, 503)
+        if self.path == "/system_stats":
+            return self.answer(free_memory())
         if self.path.startswith("/history/"):
             pid = self.path.rsplit("/", 1)[1]
             if pid not in prompts:
@@ -163,6 +227,15 @@ class Comfy(Base):
                     if pid not in stopped or time.time() >= stopped[pid]:
                         prompts.pop(pid, None)
             return self.answer({})
+        if self.path == "/free":
+            if flag("comfy_unheard"):
+                os.remove(path("comfy_unheard"))
+                unheard[0] = True
+            elif data.get("unload_models"):
+                with lock:
+                    unheard[0] = False
+                    letting_go[0] = time.time() + LEAVES_AFTER
+            return self.answer({})
         if self.path == "/interrupt":
             with lock:
                 if data.get("prompt_id") in prompts:
@@ -172,6 +245,7 @@ class Comfy(Base):
             if flag("comfy_reject"):
                 return self.answer({"error": {"type": "prompt_outputs_failed_validation", "message": "Prompt outputs failed validation"},
                                     "node_errors": {"136": {"class_type": "UNETLoader", "errors": [{"message": "Value not in list", "details": "unet_name"}]}}}, 400)
+            hold(data["prompt"]["136"]["inputs"]["unet_name"])
             with lock:
                 queued[0] += 1
                 pid = f"p{queued[0]}"
@@ -202,13 +276,23 @@ class Switch(Base):
         if self.path == "/api/switch":
             if flag("gpu_busy"):
                 return self.answer({"error": "busy", "message": "in the middle of a job: render", "busy": ["render"]}, 409)
+            before = self.owner()
+            changed = before != data["to"]
+            if changed:
+                # as the real one: what the tenant runs is started, or emptied of the last one's work
+                empty()
             with open(path("owner"), "w") as f:
                 f.write(data["to"])
-            return self.answer({"to": data["to"], "owner": data["to"], "freed": True})
+            return self.answer({"from": before, "to": data["to"], "owner": data["to"], "changed": changed, "freed": True})
         if self.path == "/api/release":
-            if self.owner() == data.get("tenant"):
+            if flag("release_busy"):
+                return self.answer({"error": "busy", "message": "in the middle of a job: video", "busy": ["video"]}, 409)
+            before = self.owner()
+            changed = before == data.get("tenant")
+            if changed:
                 os.remove(path("owner"))
-            return self.answer({"to": None, "owner": self.owner(), "freed": True})
+                empty()
+            return self.answer({"from": before, "to": None, "owner": self.owner(), "changed": changed, "freed": True})
         self.answer({}, 404)
 
 

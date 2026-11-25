@@ -16,6 +16,7 @@ test.describe.configure({ mode: "serial" });
 
 const FLAGS = [
   "hold",
+  "comfy_slow",
   "llm_down",
   "comfy_error",
   "gpu_busy",
@@ -68,6 +69,21 @@ interface Listed {
 
 interface Labels {
   labels: { id: string; name: string; r18: boolean; jobs: number }[];
+}
+
+/** The select of the form that names the video model. */
+const model = (page: Page) => page.getByRole("combobox", { name: "モデル" });
+/** The second of the two models the desk under test offers: its name is a long one. */
+const MODEL_B = "本体 B（丁寧に作る・名前の長いもの）";
+
+/** The files of the video models ComfyUI was asked to make videos with, in the order it was asked. */
+function unets(): string[] {
+  return calls("comfyui", "/prompt").map((call) => {
+    const body = call.body as {
+      prompt: Record<string, { inputs: { unet_name: string } }>;
+    };
+    return body.prompt["136"].inputs.unet_name;
+  });
 }
 
 /** The grip of the `n`th card (from 0): what its job is taken by to be put at another place. */
@@ -636,6 +652,107 @@ test("a job is put back into the form to be changed, with its prompt if wanted",
   expect(calls("llm", "/v1/chat/completions")).toHaveLength(1);
 });
 
+test("a video is made with the model chosen in the form, which then offers that one first", async ({
+  page,
+}) => {
+  // the GPU is the tenant's already, so that ComfyUI keeps its model between two videos
+  writeFileSync(join(ROOT, "owner"), "video");
+  await page.goto("/");
+  await expect(model(page).getByRole("option")).toHaveText(["本体 A", MODEL_B]);
+  await model(page).selectOption("本体 A");
+  await order(page, "一本目");
+  expect(unets()).toEqual(["model-a.safetensors"]);
+
+  // another model: ComfyUI lets go of the one it holds first, and the card says so
+  set("comfy_slow");
+  await words(page).fill("二本目");
+  await model(page).focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(model(page)).toHaveValue(MODEL_B);
+  await words(page).press("Control+Enter");
+  const card = cards(page).filter({ hasText: "二本目" });
+  await expect(card.getByRole("status")).toHaveText("モデルを入れ替えています");
+  expect(unets()).toHaveLength(1);
+  // a video that waits its turn tells its model too, before it has a prompt
+  await words(page).fill("三本目");
+  await make(page).click();
+  const waiting = cards(page).last();
+  await expect(waiting.getByRole("status")).toHaveText("順番待ち");
+  await waiting.getByText("詳しく").click();
+  await expect(waiting.locator(".made")).toHaveText(
+    "本体 B（丁寧に作る・名前の長いもの）（20 step・lcm・beta）",
+  );
+  await waiting.getByRole("button", { name: "止める" }).click();
+  await expect(waiting.getByRole("status")).toHaveText("止めました");
+  set("hold");
+  clear("comfy_slow");
+  await expect(card.getByRole("status")).toHaveText(
+    /生成中 \d+:\d\d（モデルの読み込みを含む）$/,
+  );
+  clear("hold");
+  await expect(card.locator("video")).toBeVisible();
+  expect(unets()).toEqual(["model-a.safetensors", "model-b.safetensors"]);
+  await card.getByText("詳しく").click();
+  await expect(card.locator(".made")).toHaveText(
+    /^seed \d+・本体 B（丁寧に作る・名前の長いもの）（20 step・lcm・beta）$/,
+  );
+
+  // the form keeps what was chosen, and a page that is opened anew offers it first
+  await expect(model(page)).toHaveValue(MODEL_B);
+  await page.reload();
+  await expect(model(page)).toHaveValue(MODEL_B);
+  await expect(cards(page)).toHaveCount(3);
+
+  // the choice goes along to an R18 tab, whose form is otherwise its own
+  await model(page).selectOption("本体 A");
+  await words(page).fill("こちらの文");
+  await addLabel(page, "別室", "R18");
+  await expect(tab(page, "別室 R18")).toHaveAttribute("aria-selected", "true");
+  await expect(words(page)).toHaveValue("");
+  await expect(model(page)).toHaveValue("本体 A");
+  await model(page).selectOption(MODEL_B);
+  await tab(page, "未分類").click();
+  await expect(words(page)).toHaveValue("こちらの文");
+  await expect(model(page)).toHaveValue(MODEL_B);
+});
+
+test("a video is made once more with its own model, and put back into the form with it", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await model(page).selectOption(MODEL_B);
+  await order(page, "一本目");
+  await model(page).selectOption("本体 A");
+  await order(page, "二本目");
+  expect(unets()).toEqual(["model-b.safetensors", "model-a.safetensors"]);
+
+  // once more: with the model of the video, whatever the form says
+  await cards(page)
+    .first()
+    .getByRole("button", { name: "同じ内容でもう一度作る" })
+    .click();
+  await expect(cards(page)).toHaveCount(3);
+  await expect(cards(page).last().locator("video")).toBeVisible();
+  expect(unets()[2]).toBe("model-b.safetensors");
+  await expect(model(page)).toHaveValue("本体 A");
+
+  // changed and made: the form takes the model of the video along with its words
+  await words(page).fill("");
+  await cards(page)
+    .first()
+    .getByRole("button", { name: "直して作る", exact: true })
+    .click();
+  await expect(words(page)).toHaveValue("一本目");
+  await expect(model(page)).toHaveValue(MODEL_B);
+  await model(page).selectOption("本体 A");
+  await cards(page).first().getByText("詳しく").click();
+  await cards(page)
+    .first()
+    .getByRole("button", { name: "この prompt を直して作る" })
+    .click();
+  await expect(model(page)).toHaveValue(MODEL_B);
+});
+
 test("an order without words is refused, and a job is deleted after a question", async ({
   page,
 }) => {
@@ -685,9 +802,17 @@ test("the form is worked with the keyboard alone", async ({ page }) => {
   await expect(page.getByRole("radio", { name: "3 秒" })).toBeChecked();
   await page.keyboard.press("Tab");
   await page.keyboard.press("Tab");
+  // the model: the arrows go through the ones on offer
+  await expect(model(page)).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("ArrowDown");
+  await expect(model(page)).toHaveValue(MODEL_B);
+  await page.keyboard.press("Tab");
   await expect(make(page)).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(cards(page).last()).toContainText("3 秒");
+  await expect(cards(page).last().locator("video")).toBeVisible();
+  expect(unets()).toEqual(["model-b.safetensors"]);
 });
 
 test("a label is a tab: its videos are listed under it and new ones go into it", async ({
@@ -1852,8 +1977,13 @@ for (const theme of ["dark", "light"] as const) {
       expect(await overflow(page)).toBeLessThanOrEqual(0);
       await shot(page, `picker-many-${theme}-${width}`);
       await refs.getByRole("button", { name: "2 枚を入れる" }).click();
-      // the shortest length, so that its card is among those measured
+      // the shortest length, so that its card is among those measured, and the model
+      // with the long name, in the form and on the card
       await page.getByText("1 秒", { exact: true }).click();
+      await model(page).selectOption(MODEL_B);
+      const select = (await model(page).boundingBox())!;
+      expect(select.x).toBeGreaterThanOrEqual(0);
+      expect(select.x + select.width).toBeLessThanOrEqual(width);
       await make(page).click();
       await expect(cards(page).last().locator("video")).toBeVisible();
       await expect(cards(page).last()).toContainText("・1 秒");
@@ -2072,9 +2202,8 @@ async function note(page: Page) {
         'input[type="range"]',
       );
       if (player && slider) {
-        const back = player.querySelector<HTMLVideoElement>(
-          "video:not(.front)",
-        );
+        const back =
+          player.querySelector<HTMLVideoElement>("video:not(.front)");
         notes.push({
           at: performance.timeOrigin + performance.now(),
           time: slider.valueAsNumber,
@@ -2303,7 +2432,9 @@ test("the videos of a label play one after the other as they would be joined", a
   }
 
   // at its end the stage shows the last picture; played again, it begins anew
-  await expect(player(page).getByRole("button", { name: "再生" })).toBeFocused();
+  await expect(
+    player(page).getByRole("button", { name: "再生" }),
+  ).toBeFocused();
   await shot(page, "preview-ended");
   await player(page).getByRole("button", { name: "再生" }).click();
   await expect(player(page)).toHaveAttribute("data-state", "playing");
@@ -2446,11 +2577,9 @@ test("the player follows the list as it is changed", async ({ page }) => {
   const into = (await stands(page)) - (first + 1 + second);
   await grip(page, 2).focus();
   await page.keyboard.press("ArrowUp");
-  await expect.poll(() => listed(page)).toEqual([
-    "一本目の動画",
-    "三本目の動画",
-    "二本目の動画",
-  ]);
+  await expect
+    .poll(() => listed(page))
+    .toEqual(["一本目の動画", "三本目の動画", "二本目の動画"]);
   await expect(fromMark(page, 1)).toHaveAttribute("aria-current", "true");
   await expect.poll(() => stands(page)).toBeCloseTo(first + 1 + into, 2);
   await expect.poll(() => onStage(page)).toBe("blue");
@@ -2683,7 +2812,11 @@ test("videos whose lengths do not add up evenly are found where they begin", asy
       (slider, { key, times }) => {
         for (let n = 0; n < times; n++) {
           slider.dispatchEvent(
-            new KeyboardEvent("keydown", { key, shiftKey: true, bubbles: true }),
+            new KeyboardEvent("keydown", {
+              key,
+              shiftKey: true,
+              bubbles: true,
+            }),
           );
         }
       },
@@ -2803,11 +2936,9 @@ for (const theme of ["dark", "light"] as const) {
       await grip(page, 2).focus();
       await page.keyboard.press("ArrowUp");
       await page.keyboard.press("ArrowUp");
-      await expect.poll(() => listed(page)).toEqual([
-        "三本目の動画",
-        "一本目の動画",
-        "二本目の動画",
-      ]);
+      await expect
+        .poll(() => listed(page))
+        .toEqual(["三本目の動画", "一本目の動画", "二本目の動画"]);
       await position(page).fill("0.5");
       await expect.poll(() => onStage(page)).toBe("blue");
       const frame = (await player(page).locator(".stage").boundingBox())!;

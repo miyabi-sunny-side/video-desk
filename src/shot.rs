@@ -1,5 +1,5 @@
 //! One video as ComfyUI is asked for it: the graph of nodes, wired like the saved workflows.
-use crate::config::Model;
+use crate::config::{Choice, Model};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -116,12 +116,12 @@ fn frame(graph: &mut Map<String, Value>, key: &str, image: &str) -> Value {
 }
 
 /// The models and the size of the frame.
-fn loaders(g: &mut Map<String, Value>, model: &Model, shot: &Shot) {
+fn loaders(g: &mut Map<String, Value>, model: &Model, choice: &Choice, shot: &Shot) {
     node(
         g,
         UNET,
         "UNETLoader",
-        json!({"unet_name": model.unet, "weight_dtype": "default"}),
+        json!({"unet_name": choice.unet, "weight_dtype": "default"}),
     );
     node(
         g,
@@ -203,11 +203,12 @@ fn take(g: &mut Map<String, Value>, shot: &Shot) -> Value {
     conditioning
 }
 
-/// The graph for `POST /prompt`.
+/// The graph for `POST /prompt`: `shot`, made with the video model `choice` and the files
+/// every choice shares.
 #[must_use]
-pub fn graph(model: &Model, shot: &Shot) -> Value {
+pub fn graph(model: &Model, choice: &Choice, shot: &Shot) -> Value {
     let mut g = Map::new();
-    loaders(&mut g, model, shot);
+    loaders(&mut g, model, choice, shot);
     let conditioning = take(&mut g, shot);
     node(
         &mut g,
@@ -219,13 +220,13 @@ pub fn graph(model: &Model, shot: &Shot) -> Value {
         &mut g,
         "128",
         "BasicScheduler",
-        json!({"model": link(UNET, 0), "scheduler": model.scheduler, "steps": model.steps, "denoise": 1.0}),
+        json!({"model": link(UNET, 0), "scheduler": choice.scheduler, "steps": choice.steps, "denoise": 1.0}),
     );
     node(
         &mut g,
         "127",
         "KSamplerSelect",
-        json!({"sampler_name": model.sampler}),
+        json!({"sampler_name": choice.sampler}),
     );
     node(
         &mut g,
@@ -276,15 +277,30 @@ pub fn graph(model: &Model, shot: &Shot) -> Value {
 mod tests {
     use super::*;
 
+    fn choice(unet: &str, steps: u32, sampler: &str, scheduler: &str) -> Choice {
+        Choice {
+            name: unet.into(),
+            unet: unet.into(),
+            steps,
+            sampler: sampler.into(),
+            scheduler: scheduler.into(),
+        }
+    }
+
+    /// The graph for `shot`, made with the first of two models on offer.
+    fn graph(shot: &Shot) -> Value {
+        super::graph(&model(), &model().choices[0], shot)
+    }
+
     fn model() -> Model {
         Model {
-            unet: "unet.safetensors".into(),
             text_encoder: "te.safetensors".into(),
             video_vae: "vae.safetensors".into(),
             audio_vae: "audio.safetensors".into(),
-            steps: 8,
-            sampler: "euler".into(),
-            scheduler: "simple".into(),
+            choices: vec![
+                choice("unet.safetensors", 8, "euler", "simple"),
+                choice("model-b.safetensors", 20, "lcm", "beta"),
+            ],
         }
     }
 
@@ -348,7 +364,7 @@ mod tests {
 
     #[test]
     fn words_alone_make_a_video_without_any_picture() {
-        let g = graph(&model(), &shot(None, None, &[]));
+        let g = graph(&shot(None, None, &[]));
         assert_eq!(g[TAKE]["class_type"], "MiniMaxH3ImageToVideo");
         let inputs = g[TAKE]["inputs"].as_object().expect("inputs");
         assert!(
@@ -369,7 +385,7 @@ mod tests {
 
     #[test]
     fn the_first_and_last_pictures_become_the_ends_of_the_video() {
-        let g = graph(&model(), &shot(Some("a.png"), Some("b.png"), &[]));
+        let g = graph(&shot(Some("a.png"), Some("b.png"), &[]));
         assert_eq!(g[TAKE]["class_type"], "MiniMaxH3ImageToVideo");
         assert_eq!(g[TAKE]["inputs"]["first_frame"], json!(["fit_first", 0]));
         assert_eq!(g[TAKE]["inputs"]["last_frame"], json!(["fit_last", 0]));
@@ -384,7 +400,7 @@ mod tests {
 
     #[test]
     fn one_end_can_be_given_alone() {
-        let g = graph(&model(), &shot(None, Some("b.png"), &[]));
+        let g = graph(&shot(None, Some("b.png"), &[]));
         let inputs = g[TAKE]["inputs"].as_object().expect("inputs");
         assert!(!inputs.contains_key("first_frame"), "{inputs:?}");
         assert_eq!(inputs["last_frame"], json!(["fit_last", 0]));
@@ -394,7 +410,7 @@ mod tests {
     #[test]
     fn reference_pictures_are_numbered_and_the_ends_are_pinned_after_them() {
         let refs = ["sheet.png".to_owned(), "room.png".to_owned()];
-        let g = graph(&model(), &shot(Some("a.png"), Some("b.png"), &refs));
+        let g = graph(&shot(Some("a.png"), Some("b.png"), &refs));
         assert_eq!(g[TAKE]["class_type"], "MiniMaxH3ReferenceToVideo");
         let take = &g[TAKE]["inputs"];
         // the node counts its pictures from 0; the prompt calls the first one <Picture 1>
@@ -421,13 +437,13 @@ mod tests {
     #[test]
     fn reference_pictures_alone_need_no_guide() {
         let refs = ["sheet.png".to_owned()];
-        let g = graph(&model(), &shot(None, None, &refs));
+        let g = graph(&shot(None, None, &refs));
         assert_eq!(g["130"]["inputs"]["conditioning"], json!([TAKE, 0]));
         assert!(
             g.get("pin_first").is_none() && g.get("pin_last").is_none(),
             "no guide"
         );
-        let only_last = graph(&model(), &shot(None, Some("b.png"), &refs));
+        let only_last = graph(&shot(None, Some("b.png"), &refs));
         assert_eq!(
             only_last["pin_last"]["inputs"]["positive"],
             json!([TAKE, 0])
@@ -443,7 +459,7 @@ mod tests {
         let mut tall = shot(None, None, &[]);
         tall.shape = Shape::Tall;
         tall.seconds = 3;
-        let g = graph(&model(), &tall);
+        let g = graph(&tall);
         assert_eq!(g[UNET]["inputs"]["unet_name"], "unet.safetensors");
         assert_eq!(g[TEXT_ENCODER]["inputs"]["clip_name"], "te.safetensors");
         assert_eq!(g[VIDEO_VAE]["inputs"]["vae_name"], "vae.safetensors");
@@ -462,13 +478,31 @@ mod tests {
     }
 
     #[test]
+    fn the_video_model_that_was_chosen_is_loaded_and_sampled_its_own_way() {
+        let (model, none) = (model(), shot(None, None, &[]));
+        let g = super::graph(&model, &model.choices[1], &none);
+        assert_eq!(g[UNET]["inputs"]["unet_name"], "model-b.safetensors");
+        assert_eq!(g["128"]["inputs"]["steps"], 20);
+        assert_eq!(g["128"]["inputs"]["scheduler"], "beta");
+        assert_eq!(g["127"]["inputs"]["sampler_name"], "lcm");
+        // the files every choice shares, and the rest of the graph, are the same
+        assert_eq!(g[TEXT_ENCODER]["inputs"]["clip_name"], "te.safetensors");
+        let mut other = graph(&none);
+        other[UNET]["inputs"]["unet_name"] = "model-b.safetensors".into();
+        other["128"]["inputs"]["steps"] = 20.into();
+        other["128"]["inputs"]["scheduler"] = "beta".into();
+        other["127"]["inputs"]["sampler_name"] = "lcm".into();
+        assert_eq!(g, other, "nothing else depends on the choice");
+    }
+
+    #[test]
     fn every_link_leads_to_a_node_of_the_graph() {
         let refs = ["sheet.png".to_owned()];
         let none: [String; 0] = [];
         for refs in [&none[..], &refs[..]] {
             for first in [None, Some("a.png")] {
                 for last in [None, Some("b.png")] {
-                    let g = graph(&model(), &shot(first, last, refs));
+                    let g = graph(&shot(first, last, refs));
                     for (from, input, to) in links(&g) {
                         assert!(
                             g.get(&to).is_some(),

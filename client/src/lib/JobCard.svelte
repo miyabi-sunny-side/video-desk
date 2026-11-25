@@ -9,6 +9,7 @@
     frameCount,
     frameName,
     frameTime,
+    madeWith,
     status,
     thumbName,
     when,
@@ -73,6 +74,7 @@
   } = $props();
 
   const standing = $derived(status(job, now, usual));
+  const made = $derived(madeWith(job));
   const finished = $derived(
     ["done", "failed", "cancelled"].includes(job.phase),
   );
@@ -336,7 +338,7 @@
       </span>
     </div>
 
-    {#if job.failure || job.prompt || job.gist}
+    {#if job.failure || job.prompt || job.gist || made}
       <details>
         <summary>詳しく</summary>
         {#if job.failure}
@@ -347,9 +349,11 @@
         {/if}
         {#if job.prompt}
           <pre>{job.prompt}</pre>
+        {/if}
+        {#if made}
           <div class="detail-foot">
-            <span class="meta">seed {job.seed}</span>
-            {#if finished}
+            <span class="meta made">{made}</span>
+            {#if finished && job.prompt}
               <button
                 class="btn"
                 type="button"
@@ -563,6 +567,12 @@
     font-size: var(--fs-xs)
     font-variant-numeric: tabular-nums
     white-space: nowrap
+
+  // what the job was made with: a long name of a model wraps
+  .made
+    min-width: 0
+    overflow-wrap: anywhere
+    white-space: normal
 
   .used
     width: 48px

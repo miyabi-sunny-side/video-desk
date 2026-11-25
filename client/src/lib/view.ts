@@ -15,6 +15,8 @@ export interface Draft {
   shape: Shape;
   /** Empty for a fresh seed. */
   seed: string;
+  /** The name of the video model. */
+  model: string;
   first: Pick | null;
   last: Pick | null;
   refs: Pick[];
@@ -27,14 +29,55 @@ export function emptyDraft(info: Info): Draft {
     seconds: info.default_seconds,
     shape: "wide",
     seed: "",
+    model: info.default_model,
     first: null,
     last: null,
     refs: [],
   };
 }
 
-/** A new draft from a job: its words (or the prompt written from them), pictures and settings. */
-export function draftFrom(job: Job, words: "instruction" | "prompt"): Draft {
+/**
+ * The name of the model a job is made with once more: its own, as far as it is still on
+ * offer, else `otherwise`. A model is its file: the one of the same name and file, else the
+ * one that samples the file in the same way, else the first that loads the file.
+ */
+export function modelFor(job: Job, info: Info, otherwise: string): string {
+  const made = job.model;
+  if (!made) {
+    return otherwise;
+  }
+  const sameFile = info.models.filter((model) => model.unet === made.unet);
+  const still =
+    sameFile.find((model) => model.name === made.name) ??
+    sameFile.find(
+      (model) =>
+        model.steps === made.steps &&
+        model.sampler === made.sampler &&
+        model.scheduler === made.scheduler,
+    ) ??
+    sameFile[0];
+  return still ? still.name : otherwise;
+}
+
+/** What a job is made with, for its details: the seed, once the prompt is there, and the model with how it is sampled. */
+export function madeWith(job: Job): string {
+  const model = job.model;
+  return [
+    job.prompt === null ? null : `seed ${job.seed}`,
+    model &&
+      `${model.name}（${model.steps} step・${model.sampler}・${model.scheduler}）`,
+  ]
+    .filter((part) => part)
+    .join("・");
+}
+
+/** A new draft from a job: its words (or the prompt written from them), pictures and settings. `model`: the one the form shows, for a job whose own is not on offer. */
+export function draftFrom(
+  job: Job,
+  words: "instruction" | "prompt",
+  info: Info,
+  model: string,
+): Draft {
   const pick = (file: string): Pick => ({ kind: "job", id: job.id, file });
   const prompt = words === "prompt" ? job.prompt : null;
   return {
@@ -43,6 +86,7 @@ export function draftFrom(job: Job, words: "instruction" | "prompt"): Draft {
     seconds: job.seconds,
     shape: job.shape,
     seed: "",
+    model: modelFor(job, info, model),
     first: job.pictures.first ? pick(job.pictures.first.file) : null,
     last: job.pictures.last ? pick(job.pictures.last.file) : null,
     refs: job.pictures.refs.map((picture) => pick(picture.file)),
@@ -130,6 +174,7 @@ export function orderForm(draft: Draft, label: string): FormData {
   if (draft.seed.trim() !== "") {
     form.set("seed", draft.seed.trim());
   }
+  form.set("model", draft.model);
   if (draft.first) {
     form.set("first", pickValue(draft.first));
   }
@@ -163,10 +208,20 @@ export function clock(seconds: number): string {
   return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
 }
 
-/** How long videos of this length usually took to generate: the median of the finished ones. */
-export function usual(jobs: Job[], seconds: number): number | null {
+/** Whether two jobs take their time the same way: the same file, sampled in as many steps. */
+function sameModel(a: Job, b: Job): boolean {
+  return a.model?.unet === b.model?.unet && a.model?.steps === b.model?.steps;
+}
+
+/** How long videos like `like` usually took to generate: the median of the finished ones of its length and its model. */
+export function usual(jobs: Job[], like: Job): number | null {
   const times = jobs
-    .filter((job) => job.phase === "done" && job.seconds === seconds)
+    .filter(
+      (job) =>
+        job.phase === "done" &&
+        job.seconds === like.seconds &&
+        sameModel(job, like),
+    )
     .map((job) => job.took.generating)
     .filter((time): time is number => time !== null)
     .sort((a, b) => a - b);
@@ -207,18 +262,29 @@ export function status(
       return { text: "順番待ち", tone: "muted" };
     case "writing":
       return { text: "prompt を書いています", tone: "busy" };
-    case "waiting":
+    case "waiting": {
+      // a job that swaps says so from the moment ComfyUI is asked to let go
+      const handing =
+        job.took.swapping === null
+          ? "GPU を切り替えています"
+          : "モデルを入れ替えています";
       return {
         text:
           job.waiting_for.length > 0
             ? `${job.waiting_for.join("・")} の仕事が終わるのを待っています`
-            : "GPU を切り替えています",
+            : handing,
         tone: "busy",
       };
+    }
     case "generating": {
       const elapsed = clock(nowUnix - job.phase_since_unix);
+      // after a swap the model is loaded first: the usual time does not tell how long
       const usually =
-        usualSeconds === null ? "" : `（いつもは約 ${clock(usualSeconds)}）`;
+        job.took.swapping !== null
+          ? "（モデルの読み込みを含む）"
+          : usualSeconds === null
+            ? ""
+            : `（いつもは約 ${clock(usualSeconds)}）`;
       return { text: `生成中 ${elapsed}${usually}`, tone: "busy" };
     }
     case "done":
@@ -265,6 +331,8 @@ export function refusalText(
       return "設定画が多すぎます";
     case "no_such_label":
       return "このラベルはもうありません。ほかのタブを開いてください";
+    case "no_such_model":
+      return "そのモデルは選べなくなりました。ページを読み込み直してください";
     case "picture_unusable":
       return `${slotName(slot)}を読めません（PNG・JPEG・WebP の絵を選んでください）`;
     default:

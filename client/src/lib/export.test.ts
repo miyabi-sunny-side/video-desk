@@ -16,6 +16,8 @@ const info = (patch: Partial<Info> = {}): Info => ({
   depot: true,
   ffmpeg: true,
   pause_seconds: 1,
+  models: [],
+  default_model: "",
   ...patch,
 });
 

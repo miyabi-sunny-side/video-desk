@@ -1,5 +1,5 @@
 //! One request for a video and where it stands.
-use crate::{label, shot::Shape};
+use crate::{config::Choice, label, shot::Shape};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,6 +123,10 @@ pub struct Failure {
 pub struct Took {
     pub writing: Option<f64>,
     pub waiting: Option<f64>,
+    /// How long ComfyUI took to let go of another video model, from the moment it was
+    /// asked: the job waits meanwhile. `None` when it held no other one. After a swap the
+    /// job loads its own model, which `generating` includes.
+    pub swapping: Option<f64>,
     pub generating: Option<f64>,
 }
 
@@ -176,6 +180,10 @@ pub struct Job {
     /// from before it could be switched off.
     #[serde(default = "paused")]
     pub pause: bool,
+    /// The video model the job is made with, as the settings had it when it was ordered.
+    /// `None` in the records from before there was a choice.
+    #[serde(default)]
+    pub model: Option<Choice>,
     /// The job's files are in the R18 place. Not written down: it is where the job was found.
     #[serde(skip)]
     pub zoned: bool,
@@ -304,6 +312,7 @@ pub(crate) fn sample(id: &str, phase: Phase) -> Job {
         prompt_id: None,
         place: 0,
         pause: true,
+        model: None,
         zoned: false,
     }
 }
@@ -427,6 +436,41 @@ mod tests {
         assert_eq!(job.prompt_id, None);
         assert_eq!(job.place, 0, "a job from before the order could be changed");
         assert!(job.pause, "a job from before the pauses is paused after");
+        assert_eq!(job.model, None, "a job from before there was a choice");
+    }
+
+    #[test]
+    fn the_times_of_a_job_from_before_the_swaps_are_read() {
+        let took: Took = serde_json::from_value(serde_json::json!({
+            "writing": 9.5, "waiting": 1.0, "generating": 180.0
+        }))
+        .expect("readable");
+        assert_eq!(took.swapping, None, "no swap is known of");
+        assert_eq!(took.generating, Some(180.0));
+    }
+
+    #[test]
+    fn the_model_a_job_is_made_with_is_written_down_with_its_values() {
+        let mut job = sample("a", Phase::Queued);
+        job.model = Some(Choice {
+            name: "本体 B".into(),
+            unet: "model-b.safetensors".into(),
+            steps: 20,
+            sampler: "euler".into(),
+            scheduler: "beta".into(),
+        });
+        job.took.swapping = Some(2.5);
+        let kept = serde_json::to_value(&job).expect("a job is JSON");
+        assert_eq!(
+            kept["model"],
+            serde_json::json!({
+                "name": "本体 B", "unet": "model-b.safetensors", "steps": 20,
+                "sampler": "euler", "scheduler": "beta"
+            })
+        );
+        assert_eq!(kept["took"]["swapping"], 2.5);
+        let read: Job = serde_json::from_value(kept).expect("readable");
+        assert_eq!(read, job);
     }
 
     #[test]

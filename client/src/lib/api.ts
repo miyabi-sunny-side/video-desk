@@ -15,6 +15,16 @@ export interface Picture {
   height: number;
 }
 
+/** A video model on offer, and how it is sampled. */
+export interface Model {
+  /** What the page calls it. */
+  name: string;
+  unet: string;
+  steps: number;
+  sampler: string;
+  scheduler: string;
+}
+
 export interface Job {
   id: string;
   created_unix: number;
@@ -34,12 +44,16 @@ export interface Job {
   took: {
     writing: number | null;
     waiting: number | null;
+    /** How long ComfyUI took to let go of another model, set from the moment it is asked; `null` when it held none. */
+    swapping: number | null;
     generating: number | null;
   };
   /** The id of the label the job is under. */
   label: string;
   /** The video joined from the label pauses after this job's video. */
   pause: boolean;
+  /** The video model it is made with; `null` for a job from before there was a choice. */
+  model: Model | null;
 }
 
 /** A tab the jobs are sorted under. The jobs of an R18 label are listed only under its name. */
@@ -80,6 +94,10 @@ export interface Info {
   ffmpeg: boolean;
   /** How long a joined video pauses after a video that asks for it, in seconds. */
   pause_seconds: number;
+  /** The video models on offer. */
+  models: Model[];
+  /** The name of the one offered first: the one ComfyUI was sent last. */
+  default_model: string;
 }
 
 export interface DepotPicture {

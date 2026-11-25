@@ -98,7 +98,10 @@ fn not_found() -> Response {
 
 async fn info(State(desk): State<Arc<Desk>>) -> Json<Value> {
     let video = &desk.config.video;
+    let (models, first) = desk.models();
     Json(json!({
+        "models": models,
+        "default_model": first.name,
         "seconds": video.seconds,
         "default_seconds": video.default_seconds,
         "max_refs": video.max_refs,
@@ -364,6 +367,7 @@ struct Form {
     last: Option<Source>,
     refs: Vec<Source>,
     label: Option<String>,
+    model: Option<String>,
 }
 
 /// Places one text field of the order form.
@@ -380,6 +384,7 @@ fn field(form: &mut Form, name: &str, value: &str) -> Result<(), String> {
         "last" => form.last = Some(Source::parse(value).ok_or_else(bad)?),
         "ref" => form.refs.push(Source::parse(value).ok_or_else(bad)?),
         "label" => form.label = Some(value.to_owned()),
+        "model" => form.model = Some(value.to_owned()),
         _ => return Err(format!("unknown field {name:?}")),
     }
     Ok(())
@@ -404,6 +409,11 @@ fn refusal(refusal: Refusal) -> Response {
         ),
         Refusal::Picture { slot, message } => ("picture_unusable", message, Some(slot)),
         Refusal::NoSuchLabel => ("no_such_label", "no such label".to_owned(), None),
+        Refusal::NoSuchModel => (
+            "no_such_model",
+            "no video model of that name is on offer".to_owned(),
+            None,
+        ),
         Refusal::Storage(message) => {
             return problem(StatusCode::INTERNAL_SERVER_ERROR, "storage", message);
         }
@@ -456,6 +466,7 @@ async fn order(State(desk): State<Arc<Desk>>, mut multipart: Multipart) -> Respo
         last: form.last,
         refs: form.refs,
         label: form.label,
+        model: form.model,
     };
     match desk.order(order).await {
         Ok(job) => (StatusCode::CREATED, Json(job)).into_response(),
@@ -622,10 +633,12 @@ mod tests {
             ("ref", "depot:comfyui/a.png"),
             ("ref", "job:20261124-153012-2abc/ref1.png"),
             ("label", "20261125-101500-2abc"),
+            ("model", "本体 B"),
         ] {
             field(&mut form, name, value).expect(name);
         }
         assert_eq!(form.label.as_deref(), Some("20261125-101500-2abc"));
+        assert_eq!(form.model.as_deref(), Some("本体 B"));
         assert_eq!(form.instruction, "猫が振り向く");
         assert!(form.raw, "raw");
         assert_eq!(form.seconds, Some(8));

@@ -9,11 +9,12 @@ pub use export::{At, Export, Step, Stopped, Unstarted};
 
 use crate::{
     comfy::{Comfy, Progress},
-    config::Config,
+    config::{Choice, Config},
     gpu::{Asked, Switch},
     job::{self, Failure, Job, Phase, Picture, Pictures, Place, Slot, Stage},
     join,
     label::{self, Label, Shelf},
+    model::{self, Before, Held},
     order, picture, rewrite,
     shot::{self, Shape, Shot},
 };
@@ -94,6 +95,8 @@ pub struct Order {
     pub refs: Vec<Source>,
     /// The label the job goes under; the default label when none is named.
     pub label: Option<String>,
+    /// The name of the video model it is made with; the one offered first when none is named.
+    pub model: Option<String>,
 }
 
 /// Why an order was not taken.
@@ -108,6 +111,8 @@ pub enum Refusal {
         message: String,
     },
     NoSuchLabel,
+    /// No video model of that name is on offer.
+    NoSuchModel,
     Storage(String),
 }
 
@@ -199,6 +204,10 @@ pub struct Desk {
     switch: Option<Switch>,
     /// The GPU was not ours before a job asked for it, so it is given back when the queue is empty.
     borrowed: AtomicBool,
+    /// The video model ComfyUI holds, as far as the desk knows.
+    held: Mutex<Held>,
+    /// The video model ComfyUI was sent last: the one the page offers first.
+    last: Mutex<Option<Choice>>,
     /// Where the videos of a label are joined before they are sent to the depot, and where
     /// those of an R18 label are.
     exports_dir: PathBuf,
@@ -314,6 +323,7 @@ impl Desk {
             ))
         });
         let http = reqwest::Client::new();
+        let last = model::last_sent(&jobs).cloned();
         let desk = Self {
             comfy: Comfy::new(http.clone(), &config.comfyui),
             switch: config.gpu.clone().map(|gpu| Switch::new(http.clone(), gpu)),
@@ -327,6 +337,8 @@ impl Desk {
             running: Mutex::new(None),
             http,
             borrowed: AtomicBool::new(false),
+            held: Mutex::new(Held::Unknown),
+            last: Mutex::new(last),
             exports_dir: state.join(export::DIR),
             zone_exports_dir: state.join(ZONE).join(export::DIR),
             exports: Mutex::new(export::Ledger::default()),
@@ -461,6 +473,28 @@ impl Desk {
             return Err(Unchanged::Storage(e.to_string()));
         }
         Ok(arrangement(jobs, label))
+    }
+
+    /// The video models on offer, and the one among them that is offered first: the one
+    /// ComfyUI was sent last, which it holds still unless the GPU went elsewhere since.
+    #[must_use]
+    pub fn models(&self) -> (&[Choice], &Choice) {
+        let choices = &self.config.model.choices;
+        let last = self
+            .last
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // the settings are refused without a model
+        let first = model::offered(choices, last.as_ref()).unwrap_or(&choices[0]);
+        (choices, first)
+    }
+
+    /// Notes what the desk knows about the video model in ComfyUI's memory.
+    fn holds(&self, held: Held) {
+        *self
+            .held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = held;
     }
 
     /// How many jobs there are, under all the labels.
@@ -826,6 +860,16 @@ impl Desk {
         if order.refs.len() > self.config.video.max_refs {
             return Err(Refusal::TooManyRefs(self.config.video.max_refs));
         }
+        let model = {
+            let last = self
+                .last
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let choices = &self.config.model.choices;
+            model::asked(choices, order.model.as_deref(), last.as_ref())
+                .ok_or(Refusal::NoSuchModel)?
+                .clone()
+        };
         let label = order.label.unwrap_or_else(label::default_id);
         let zoned = self
             .lock()
@@ -880,6 +924,7 @@ impl Desk {
             prompt_id: None,
             place: 0,
             pause: true,
+            model: Some(model),
             zoned,
         };
         self.admit(&mut job)?;
@@ -1171,11 +1216,81 @@ impl Desk {
         }
         if let Some(switch) = &self.switch {
             match switch.give_back().await {
-                Ok(()) => info!("gave the GPU back"),
+                Ok(()) => {
+                    info!("gave the GPU back");
+                    // whoever has the GPU next may load any model
+                    self.holds(Held::Unknown);
+                }
                 // Someone else queued work on it in the meantime; it is theirs to give back.
+                // ComfyUI goes on as it is.
                 Err(e) => warn!("the GPU was not given back: {e}"),
             }
         }
+    }
+
+    /// Has ComfyUI let go of the model it holds when that is, or may be, another one than
+    /// the job's `unet`: ComfyUI does not do so by itself, and two video models do not fit
+    /// into the memory one of them fills. A job that swaps waits, and says from when on and
+    /// for how long. Nothing is done where one model is on offer: there is none to swap.
+    async fn make_room(&self, job: &Job, unet: &str) -> Result<(), String> {
+        if self.config.model.choices.len() < 2 {
+            return Ok(());
+        }
+        let held = self
+            .held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let before = model::before(&held, unet);
+        if before == Before::AsItIs {
+            return Ok(());
+        }
+        // not known until ComfyUI has let go: the job may be stopped before
+        self.holds(Held::Unknown);
+        let swaps = before == Before::Swap;
+        if swaps {
+            self.update(&job.id, |job| {
+                job.enter(Phase::Waiting, now());
+                job.took.swapping = Some(0.0);
+            });
+        }
+        let started = Instant::now();
+        self.comfy.free(swaps).await?;
+        let seconds = started.elapsed().as_secs_f64();
+        info!(job = %job.id, seconds, "ComfyUI let go of the model it held");
+        if swaps {
+            self.update(&job.id, |job| job.took.swapping = Some(seconds));
+        }
+        self.holds(Held::Nothing);
+        Ok(())
+    }
+
+    /// Asks gpu-switch for the GPU, for as long as others are in the middle of a job on it.
+    async fn take_gpu(&self, job: &Job, switch: &Switch) -> Result<(), String> {
+        let started = Instant::now();
+        self.update(&job.id, |job| job.enter(Phase::Waiting, now()));
+        if !switch.ours().await? {
+            self.borrowed.store(true, Ordering::SeqCst);
+        }
+        let changed = loop {
+            match switch.take().await? {
+                Asked::Granted { changed } => break changed,
+                Asked::Busy(names) => {
+                    self.update(&job.id, |job| job.waiting_for = names);
+                    tokio::time::sleep(ASK_AGAIN).await;
+                }
+            }
+        };
+        if changed {
+            // the switch has just started ComfyUI, or had it let go of what another tenant
+            // loaded. A tenant that had the GPU already may have used ComfyUI in any way.
+            self.holds(Held::Nothing);
+        }
+        self.update(&job.id, |job| {
+            job.waiting_for.clear();
+            job.took.waiting = Some(started.elapsed().as_secs_f64());
+        });
+        Ok(())
     }
 
     /// Asks the LLM for the parts of the prompt. An answer that leaves words of the instruction
@@ -1293,29 +1408,18 @@ impl Desk {
         };
         self.update(&job.id, |job| job.prompt = Some(prompt.clone()));
 
+        // made with the model it was ordered with; a record without one is never made again
+        let choice = job.model.clone().unwrap_or_else(|| self.models().1.clone());
+        let comfyui = failure(Stage::Comfyui);
         if let Some(switch) = &self.switch {
-            let started = Instant::now();
-            self.update(&job.id, |job| job.enter(Phase::Waiting, now()));
-            if !switch.ours().await.map_err(failure(Stage::Gpu))? {
-                self.borrowed.store(true, Ordering::SeqCst);
-            }
-            loop {
-                match switch.take().await.map_err(failure(Stage::Gpu))? {
-                    Asked::Granted => break,
-                    Asked::Busy(names) => {
-                        self.update(&job.id, |job| job.waiting_for = names);
-                        tokio::time::sleep(ASK_AGAIN).await;
-                    }
-                }
-            }
-            self.update(&job.id, |job| {
-                job.took.waiting = Some(started.elapsed().as_secs_f64());
-            });
+            self.take_gpu(job, switch)
+                .await
+                .map_err(failure(Stage::Gpu))?;
         }
+        self.make_room(job, &choice.unet).await.map_err(&comfyui)?;
 
         let started = Instant::now();
         self.update(&job.id, |job| job.enter(Phase::Generating, now()));
-        let comfyui = failure(Stage::Comfyui);
         let names = self.hand_over(job, ran).await.map_err(&comfyui)?;
         let mut names = names.into_iter();
         let first = job.pictures.first.as_ref().and_then(|_| names.next());
@@ -1324,6 +1428,7 @@ impl Desk {
         let prefix = job::prefix(&job.id);
         let graph = shot::graph(
             &self.config.model,
+            &choice,
             &Shot {
                 prompt: &prompt,
                 seed: job.seed,
@@ -1336,7 +1441,13 @@ impl Desk {
                 prefix: &prefix,
             },
         );
+        // from here on ComfyUI holds this model, or is about to
+        self.holds(Held::Unet(choice.unet.clone()));
         let id = self.comfy.submit(&graph).await.map_err(&comfyui)?;
+        *self
+            .last
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(choice);
         ran.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .prompt = Some(id.clone());

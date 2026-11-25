@@ -67,6 +67,8 @@ struct Setup {
     /// Whether it is told about the depot.
     depot: bool,
     ffmpeg: Ffmpeg,
+    /// Whether it offers two video models, 本体 A and 本体 B, instead of one.
+    two: bool,
 }
 
 impl Default for Setup {
@@ -75,9 +77,31 @@ impl Default for Setup {
             switch: true,
             depot: true,
             ffmpeg: Ffmpeg::Real,
+            two: false,
         }
     }
 }
+
+/// The video model of the settings that offer one.
+const ONE: &str = "  unet: unet.safetensors
+  steps: 8
+  sampler: euler
+  scheduler: simple
+";
+
+/// The video models of the settings that offer two.
+const TWO: &str = "  choices:
+    - name: 本体 A
+      unet: model-a.safetensors
+      steps: 8
+      sampler: euler
+      scheduler: simple
+    - name: 本体 B
+      unet: model-b.safetensors
+      steps: 20
+      sampler: lcm
+      scheduler: beta
+";
 
 /// Where a program is, as the shell would find it.
 fn on_path(program: &str) -> PathBuf {
@@ -123,6 +147,15 @@ impl Rig {
         .await
     }
 
+    /// A desk that offers two video models.
+    async fn two() -> Self {
+        Self::set_up(Setup {
+            two: true,
+            ..Setup::default()
+        })
+        .await
+    }
+
     async fn set_up(setup: Setup) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let http = reqwest::Client::new();
@@ -157,7 +190,8 @@ impl Rig {
             String::new()
         };
         let yaml = format!(
-            "comfyui: http://127.0.0.1:{comfy}\noutput_dir: {output}\n{gpu}llm:\n  url: http://127.0.0.1:{llm}/v1\n{depot}model:\n  unet: unet.safetensors\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n  steps: 8\n  sampler: euler\n  scheduler: simple\n",
+            "comfyui: http://127.0.0.1:{comfy}\noutput_dir: {output}\n{gpu}llm:\n  url: http://127.0.0.1:{llm}/v1\n{depot}model:\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n{video}",
+            video = if setup.two { TWO } else { ONE },
             comfy = ports[0],
             output = dir.path().join("output").display(),
             llm = ports[2],
@@ -522,6 +556,54 @@ impl Rig {
 
     fn graph(&self) -> Value {
         self.posts("comfyui", "/prompt").last().unwrap()["prompt"].clone()
+    }
+
+    /// What ComfyUI was asked about its video models, in the order it was asked: "free" for
+    /// letting go of them all, asked once or several times in a row, and the file of the
+    /// model for each prompt.
+    fn swaps(&self) -> Vec<String> {
+        let asked = |call: Value| match call["path"].as_str() {
+            Some("/free") => Some("free".to_owned()),
+            Some("/prompt") => {
+                let unet = &call["body"]["prompt"]["136"]["inputs"]["unet_name"];
+                Some(unet.as_str().unwrap().to_owned())
+            }
+            _ => None,
+        };
+        let calls = self.calls("comfyui").into_iter();
+        let mut swaps: Vec<String> = calls.filter_map(asked).collect();
+        swaps.dedup_by(|next, last| next == "free" && last == "free");
+        swaps
+    }
+
+    /// Queues a video in ComfyUI as another program would, made with the model of `unet`.
+    async fn elsewhere(&self, unet: &str) {
+        let graph = json!({
+            "136": {"class_type": "UNETLoader", "inputs": {"unet_name": unet}},
+            "92": {"class_type": "SaveVideo", "inputs": {"filename_prefix": "video/other/x"}},
+        });
+        let queued = self
+            .http
+            .post(format!("http://127.0.0.1:{}/prompt", self.comfy))
+            .json(&json!({"prompt": graph}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            queued.status(),
+            200,
+            "ComfyUI took the other program's video"
+        );
+    }
+
+    /// The most video models the stand-in for ComfyUI held at once.
+    fn most_held(&self) -> String {
+        std::fs::read_to_string(self.path("most_held")).unwrap_or_default()
+    }
+
+    /// The model the desk offers first, as it tells the page.
+    async fn offered(&self) -> Value {
+        self.get("/api/info").await.1["default_model"].clone()
     }
 
     /// Orders a video under a label and waits until it is made. Answers with the job's id.
@@ -1268,7 +1350,385 @@ async fn the_page_is_told_what_can_be_ordered() {
         .unwrap();
     assert_eq!(
         info,
-        json!({"seconds": [1, 3, 5, 8], "default_seconds": 5, "max_refs": 9, "fps": 24, "depot": true, "ffmpeg": true, "pause_seconds": 1.0})
+        json!({
+            "seconds": [1, 3, 5, 8], "default_seconds": 5, "max_refs": 9, "fps": 24,
+            "depot": true, "ffmpeg": true, "pause_seconds": 1.0,
+            "models": [{"name": "unet", "unet": "unet.safetensors", "steps": 8, "sampler": "euler", "scheduler": "simple"}],
+            "default_model": "unet",
+        })
+    );
+}
+
+/// An order for a video made with the model of that name.
+fn with_model(instruction: &str, model: &str) -> Form {
+    words(instruction).text("model", model.to_owned())
+}
+
+#[tokio::test]
+async fn a_video_is_made_with_the_model_its_order_names() {
+    let rig = Rig::two().await;
+    let (_, info) = rig.get("/api/info").await;
+    assert_eq!(
+        info["models"],
+        json!([
+            {"name": "本体 A", "unet": "model-a.safetensors", "steps": 8, "sampler": "euler", "scheduler": "simple"},
+            {"name": "本体 B", "unet": "model-b.safetensors", "steps": 20, "sampler": "lcm", "scheduler": "beta"},
+        ])
+    );
+    assert_eq!(info["default_model"], "本体 A", "the first, before any job");
+
+    let id = rig.ordered(with_model("猫が振り向く", "本体 B")).await;
+    let job = rig.reaches(&id, "done").await;
+    let graph = rig.graph();
+    assert_eq!(graph["136"]["inputs"]["unet_name"], "model-b.safetensors");
+    assert_eq!(graph["128"]["inputs"]["steps"], 20);
+    assert_eq!(graph["128"]["inputs"]["scheduler"], "beta");
+    assert_eq!(graph["127"]["inputs"]["sampler_name"], "lcm");
+    assert_eq!(graph["137"]["inputs"]["clip_name"], "te.safetensors");
+    assert_eq!(
+        job["model"], info["models"][1],
+        "the job says what it was made with"
+    );
+    let kept: Value = serde_json::from_str(
+        &std::fs::read_to_string(rig.path(&format!("state/jobs/{id}/job.json"))).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(kept["model"], info["models"][1], "and so does its record");
+
+    let (status, refused) = rig.order(with_model("猫", "本体 C")).await;
+    assert_eq!(status, 400, "{refused}");
+    assert_eq!(refused["error"], "no_such_model");
+    let (status, refused) = rig.order(with_model("猫", "model-a.safetensors")).await;
+    assert_eq!((status, &refused["error"]), (400, &json!("no_such_model")));
+}
+
+#[tokio::test]
+async fn the_model_that_was_sent_to_comfyui_last_is_offered_first() {
+    let mut rig = Rig::two().await;
+    rig.set("llm_down", "");
+    let unsent = rig.ordered(with_model("届かない", "本体 B")).await;
+    rig.reaches(&unsent, "failed").await;
+    rig.clear("llm_down");
+    assert_eq!(rig.offered().await, "本体 A", "it never reached ComfyUI");
+    rig.set("comfy_reject", "");
+    let refused = rig.ordered(with_model("断られる", "本体 B")).await;
+    rig.reaches(&refused, "failed").await;
+    rig.clear("comfy_reject");
+    assert_eq!(rig.offered().await, "本体 A", "ComfyUI did not take it");
+
+    let id = rig.ordered(with_model("猫が振り向く", "本体 B")).await;
+    rig.reaches(&id, "done").await;
+    assert_eq!(rig.offered().await, "本体 B");
+    // an order that names no model is made with it
+    let unnamed = rig.ordered(words("猫が座る")).await;
+    let job = rig.reaches(&unnamed, "done").await;
+    assert_eq!(job["model"]["name"], "本体 B");
+    assert_eq!(
+        rig.graph()["136"]["inputs"]["unet_name"],
+        "model-b.safetensors"
+    );
+
+    // the jobs' records tell it to a desk that starts again
+    rig.stop_server();
+    rig.start_server().await;
+    assert_eq!(rig.offered().await, "本体 B");
+}
+
+#[tokio::test]
+async fn comfyui_lets_go_of_a_model_only_before_a_job_with_another_one() {
+    let rig = Rig::two().await;
+    rig.set("hold", "");
+    let mut ids = Vec::new();
+    for (words, model) in [
+        ("一本目", "本体 A"),
+        ("二本目", "本体 A"),
+        ("三本目", "本体 B"),
+        ("四本目", "本体 B"),
+        ("五本目", "本体 A"),
+    ] {
+        ids.push(rig.ordered(with_model(words, model)).await);
+    }
+    rig.reaches(&ids[0], "generating").await;
+    rig.clear("hold");
+    let mut swapped = Vec::new();
+    for id in &ids {
+        let job = rig.reaches(id, "done").await;
+        swapped.push(job["took"]["swapping"].as_f64().is_some_and(|s| s > 0.0));
+    }
+    assert_eq!(
+        rig.swaps(),
+        [
+            "model-a.safetensors",
+            "model-a.safetensors",
+            "free",
+            "model-b.safetensors",
+            "model-b.safetensors",
+            "free",
+            "model-a.safetensors",
+        ],
+        "nothing is asked of a ComfyUI the switch has just started, nor between two jobs with one model"
+    );
+    let asked = rig.posts("comfyui", "/free");
+    assert_eq!(asked.len(), 2, "once for each swap: {asked:?}");
+    assert_eq!(
+        asked[0],
+        json!({"unload_models": true, "free_memory": true})
+    );
+    assert_eq!(
+        swapped,
+        [false, false, true, false, true],
+        "the jobs say so"
+    );
+    assert_eq!(rig.most_held(), "1", "never two models at once");
+}
+
+#[tokio::test]
+async fn a_swap_is_waited_for_and_shown_and_can_be_stopped() {
+    let rig = Rig::two().await;
+    rig.set("hold", "");
+    let first = rig.ordered(with_model("一本目", "本体 A")).await;
+    let second = rig.ordered(with_model("二本目", "本体 B")).await;
+    let third = rig.ordered(with_model("三本目", "本体 B")).await;
+    rig.reaches(&first, "generating").await;
+    rig.set("comfy_slow", "");
+    rig.clear("hold");
+    rig.reaches(&first, "done").await;
+
+    // ComfyUI has answered, and the first model is still leaving: the job is not queued beside it
+    rig.posted("comfyui", "/free").await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let job = rig.job(&second).await;
+    assert_eq!(job["phase"], "waiting");
+    assert_eq!(job["took"]["swapping"], 0.0, "it says that it swaps");
+    assert_eq!(job["waiting_for"], json!([]), "nobody else is waited for");
+    assert_eq!(rig.swaps(), ["model-a.safetensors", "free"]);
+
+    // stopped in the middle: what ComfyUI holds is not known, so the next job makes sure
+    let stopped = rig
+        .http
+        .post(rig.url(&format!("/api/jobs/{second}/cancel")))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stopped.status(), 200);
+    rig.reaches(&second, "cancelled").await;
+    let asked = rig.posts("comfyui", "/free").len();
+    rig.clear("comfy_slow");
+    let job = rig.reaches(&third, "done").await;
+    assert!(
+        rig.posts("comfyui", "/free").len() > asked,
+        "asked again for the next job"
+    );
+    assert_eq!(
+        rig.swaps(),
+        ["model-a.safetensors", "free", "model-b.safetensors"]
+    );
+    assert_eq!(
+        job["took"]["swapping"],
+        Value::Null,
+        "it is not known what was let go of"
+    );
+    assert_eq!(rig.most_held(), "1");
+}
+
+#[tokio::test]
+async fn what_comfyui_holds_is_made_sure_of_when_the_desk_cannot_know() {
+    // the GPU is the tenant's already: someone may have used ComfyUI, with any model
+    let mut rig = Rig::two().await;
+    rig.set("owner", "video");
+    let id = rig.ordered(with_model("一本目", "本体 A")).await;
+    let job = rig.reaches(&id, "done").await;
+    assert_eq!(rig.swaps(), ["free", "model-a.safetensors"]);
+    assert_eq!(
+        job["took"]["swapping"],
+        Value::Null,
+        "nothing is known of another model"
+    );
+    let id = rig.ordered(with_model("二本目", "本体 A")).await;
+    rig.reaches(&id, "done").await;
+    assert_eq!(
+        rig.swaps(),
+        ["free", "model-a.safetensors", "model-a.safetensors"],
+        "the desk sent the first job itself"
+    );
+
+    // a desk that starts again knows nothing
+    rig.stop_server();
+    rig.start_server().await;
+    let id = rig.ordered(with_model("三本目", "本体 A")).await;
+    rig.reaches(&id, "done").await;
+    assert_eq!(rig.swaps().len(), 5, "{:?}", rig.swaps());
+    assert_eq!(rig.swaps()[3..], ["free", "model-a.safetensors"]);
+}
+
+#[tokio::test]
+async fn a_gpu_that_was_given_back_and_is_found_taken_is_not_trusted() {
+    let rig = Rig::two().await;
+    let id = rig.ordered(with_model("一本目", "本体 A")).await;
+    rig.reaches(&id, "done").await;
+    rig.posted("gpu-switch", "/api/release").await;
+    // handed over anew, ComfyUI holds nothing
+    let id = rig.ordered(with_model("二本目", "本体 B")).await;
+    rig.reaches(&id, "done").await;
+    assert_eq!(rig.swaps(), ["model-a.safetensors", "model-b.safetensors"]);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while rig.posts("gpu-switch", "/api/release").len() < 2 {
+        assert!(Instant::now() < deadline, "the GPU was not given back");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // someone took the GPU for the tenant in the meantime
+    rig.set("owner", "video");
+    let id = rig.ordered(with_model("三本目", "本体 B")).await;
+    rig.reaches(&id, "done").await;
+    assert_eq!(
+        rig.swaps(),
+        [
+            "model-a.safetensors",
+            "model-b.safetensors",
+            "free",
+            "model-b.safetensors"
+        ]
+    );
+    assert_eq!(rig.most_held(), "1", "the switch stops ComfyUI in between");
+}
+
+#[tokio::test]
+async fn a_gpu_another_program_took_for_the_tenant_while_the_desk_waited_is_not_trusted() {
+    let rig = Rig::two().await;
+    rig.set("gpu_busy", "");
+    let id = rig.ordered(with_model("猫が振り向く", "本体 B")).await;
+    rig.reaches(&id, "waiting").await;
+    rig.posted("gpu-switch", "/api/switch").await;
+    // the other tenant ends; a script of this tenant gets the GPU first and makes a video
+    rig.set("owner", "video");
+    rig.elsewhere("model-a.safetensors").await;
+    rig.clear("gpu_busy");
+    let job = rig.reaches(&id, "done").await;
+    assert_eq!(
+        rig.swaps(),
+        ["model-a.safetensors", "free", "model-b.safetensors"],
+        "the tenant had the GPU when it was granted: ComfyUI may hold anything"
+    );
+    assert_eq!(rig.most_held(), "1");
+    assert_eq!(
+        job["took"]["swapping"],
+        Value::Null,
+        "the desk did not know of it"
+    );
+}
+
+#[tokio::test]
+async fn a_comfyui_that_did_not_hear_is_asked_again() {
+    let rig = Rig::two().await;
+    rig.set("owner", "video");
+    let id = rig.ordered(with_model("一本目", "本体 A")).await;
+    rig.reaches(&id, "done").await;
+    let before = rig.posts("comfyui", "/free").len();
+    rig.set("comfy_unheard", "");
+    let id = rig.ordered(with_model("二本目", "本体 B")).await;
+    let job = rig.reaches(&id, "done").await;
+    assert_eq!(
+        rig.posts("comfyui", "/free").len() - before,
+        2,
+        "the request that was not heard, and one more"
+    );
+    assert_eq!(
+        rig.swaps(),
+        ["free", "model-a.safetensors", "free", "model-b.safetensors"]
+    );
+    assert_eq!(
+        rig.most_held(),
+        "1",
+        "the first model had gone when the second came"
+    );
+    assert!(job["took"]["swapping"].as_f64().unwrap() >= 1.0, "{job}");
+}
+
+#[tokio::test]
+async fn a_gpu_that_could_not_be_given_back_keeps_its_model() {
+    let rig = Rig::two().await;
+    rig.set("hold", "");
+    rig.set("release_busy", "");
+    let stopped = rig.ordered(with_model("一本目", "本体 A")).await;
+    rig.reaches(&stopped, "generating").await;
+    rig.posted("comfyui", "/prompt").await;
+    let cancel = rig.url(&format!("/api/jobs/{stopped}/cancel"));
+    assert_eq!(rig.http.post(cancel).send().await.unwrap().status(), 200);
+    rig.reaches(&stopped, "cancelled").await;
+    // the switch refuses: the stopped prompt is still leaving ComfyUI's queue
+    rig.posted("gpu-switch", "/api/release").await;
+    rig.clear("hold");
+    let id = rig.ordered(with_model("二本目", "本体 A")).await;
+    rig.reaches(&id, "done").await;
+    assert_eq!(
+        rig.swaps(),
+        ["model-a.safetensors", "model-a.safetensors"],
+        "ComfyUI went on with the model the desk gave it"
+    );
+}
+
+#[tokio::test]
+async fn a_desk_with_one_model_asks_comfyui_to_let_go_of_nothing() {
+    let mut rig = Rig::new().await;
+    rig.set("owner", "video");
+    let id = rig.ordered(words("一本目")).await;
+    rig.reaches(&id, "done").await;
+    rig.stop_server();
+    rig.start_server().await;
+    let id = rig.ordered(words("二本目")).await;
+    rig.reaches(&id, "done").await;
+    assert_eq!(
+        rig.swaps(),
+        ["unet.safetensors", "unet.safetensors"],
+        "as before there was a choice"
+    );
+}
+
+#[tokio::test]
+async fn without_a_switch_the_first_job_makes_sure_and_the_next_ones_swap() {
+    let rig = Rig::set_up(Setup {
+        switch: false,
+        two: true,
+        ..Setup::default()
+    })
+    .await;
+    for (words, model) in [
+        ("一本目", "本体 B"),
+        ("二本目", "本体 B"),
+        ("三本目", "本体 A"),
+    ] {
+        let id = rig.ordered(with_model(words, model)).await;
+        rig.reaches(&id, "done").await;
+    }
+    assert_eq!(
+        rig.swaps(),
+        [
+            "free",
+            "model-b.safetensors",
+            "model-b.safetensors",
+            "free",
+            "model-a.safetensors"
+        ]
+    );
+    assert_eq!(rig.most_held(), "1");
+}
+
+#[tokio::test]
+async fn a_failure_to_let_go_of_a_model_fails_the_job() {
+    let rig = Rig::set_up(Setup {
+        switch: false,
+        two: true,
+        ..Setup::default()
+    })
+    .await;
+    rig.set("comfy_down", "");
+    let id = rig.ordered(words("猫").text("raw", "true")).await;
+    let job = rig.reaches(&id, "failed").await;
+    assert_eq!(job["failure"]["at"], "comfyui");
+    let message = job["failure"]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("ComfyUI did not let go of the model it held"),
+        "it failed before anything was sent: {message}"
     );
 }
 
@@ -1660,6 +2120,12 @@ async fn a_job_file_from_before_the_labels_is_under_the_default_label() {
     let job = rig.job(id).await;
     assert_eq!(job["label"], "default");
     assert_eq!(job["instruction"], "猫が振り向く");
+    assert_eq!(job["model"], Value::Null, "nothing is known of its model");
+    assert_eq!(
+        rig.offered().await,
+        "unet",
+        "and nothing of what was sent last"
+    );
     assert_eq!(
         rig.labels().await,
         [json!({"id": "default", "name": "未分類", "r18": false, "jobs": 1, "videos": 1})]

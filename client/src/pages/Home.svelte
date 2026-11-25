@@ -172,7 +172,10 @@
     }
     untrack(() => {
       if (info && formOf && formOf.id !== id && formOf.r18 !== label.r18) {
+        // the model is no part of what was written: it goes along to the other side
+        const model = draft?.model ?? info.default_model;
         [draft, shelved] = [shelved ?? emptyDraft(info), draft];
+        draft.model = model;
         problem = null;
       }
       formOf = { id, r18: label.r18 };
@@ -511,7 +514,10 @@
     if (draft) {
       [draft.first, draft.last, ...draft.refs].forEach(release);
     }
-    draft = draftFrom(job, from);
+    if (!info || !draft) {
+      return;
+    }
+    draft = draftFrom(job, from, info, draft.model);
     problem = null;
     void showForm().then(() => words?.focus({ preventScroll: true }));
   }
@@ -804,9 +810,21 @@
             </label>
           {/each}
         </fieldset>
-        <button class="btn primary" type="submit" disabled={sending}>
-          作る
-        </button>
+        <div class="go">
+          {#if info.models.length > 1}
+            <label class="model">
+              <span>モデル</span>
+              <select bind:value={draft.model}>
+                {#each info.models as model (model.name)}
+                  <option value={model.name}>{model.name}</option>
+                {/each}
+              </select>
+            </label>
+          {/if}
+          <button class="btn primary" type="submit" disabled={sending}>
+            作る
+          </button>
+        </div>
       </div>
 
       <details class="more">
@@ -922,7 +940,10 @@
             onarrange={arrange}
             onpause={pause}
             onframe={useFrame}
-            onagain={(job) => void order(draftFrom(job, "instruction"))}
+            onagain={(job) =>
+              void order(
+                draftFrom(job, "instruction", info, draft?.model ?? ""),
+              )}
             onedit={edit}
             oncancel={(job) => void cancel(job)}
             ondelete={(job) => (deleting = job)}
@@ -1160,8 +1181,44 @@
       outline: 2px solid var(--c-accent)
       outline-offset: 2px
 
-  .primary
+  // What makes the video: the model, when there is a choice, and the button. They stay
+  // together at the right, on a row of their own when the row is full.
+  .go
+    display: flex
+    align-items: center
+    gap: var(--sp-4)
+    min-width: 0
+    max-width: 100%
     margin-left: auto
+
+  // The model's name comes from the settings, so it is a select, which cuts a name that
+  // is too long for the row.
+  .model
+    display: flex
+    align-items: center
+    gap: var(--sp-2)
+    min-width: 0
+
+    span
+      flex-shrink: 0
+      color: var(--c-muted)
+      font-size: var(--fs-sm)
+
+    select
+      min-width: 0
+      max-width: 100%
+      padding: var(--sp-1) var(--sp-2)
+      border: 1px solid var(--c-border)
+      border-radius: var(--radius-sm)
+      background: var(--c-surface-raised)
+      color: var(--c-on-surface)
+      font: inherit
+      font-size: var(--fs-sm)
+      line-height: 1.6
+      text-overflow: ellipsis
+
+  .primary
+    flex-shrink: 0
     padding: 10px var(--sp-5)
     border-color: var(--c-accent)
     background: var(--c-accent)

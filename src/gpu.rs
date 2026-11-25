@@ -5,7 +5,9 @@ use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Asked {
-    Granted,
+    /// The tenant has the GPU. `changed`: it did not have it before this request, so the
+    /// switch has just started what the tenant runs, or emptied it of another tenant's work.
+    Granted { changed: bool },
     /// The titles of the tenants in the middle of a job.
     Busy(Vec<String>),
 }
@@ -13,7 +15,9 @@ pub enum Asked {
 /// Reads the answer to `POST /api/switch`. `tenants` is the list from `GET /api/status`, for titles.
 pub fn asked(status: u16, body: &Value, tenants: &Value) -> Result<Asked, String> {
     if (200..300).contains(&status) {
-        return Ok(Asked::Granted);
+        return Ok(Asked::Granted {
+            changed: body["changed"] == true,
+        });
     }
     if status == 409 && body["error"] == "busy" {
         let title = |id: &str| {
@@ -119,9 +123,21 @@ mod tests {
 
     #[test]
     fn a_switch_that_was_made_is_granted() {
+        let handed = json!({"from": "render", "to": "video", "owner": "video", "changed": true});
+        assert_eq!(
+            asked(200, &handed, &Value::Null),
+            Ok(Asked::Granted { changed: true })
+        );
+        // the tenant had it already: whatever it runs was not touched
+        let kept = json!({"from": "video", "to": "video", "owner": "video", "changed": false});
+        assert_eq!(
+            asked(200, &kept, &Value::Null),
+            Ok(Asked::Granted { changed: false })
+        );
         assert_eq!(
             asked(200, &json!({"to": "video"}), &Value::Null),
-            Ok(Asked::Granted)
+            Ok(Asked::Granted { changed: false }),
+            "an answer that does not say is not taken for a handover"
         );
     }
 

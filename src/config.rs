@@ -1,5 +1,5 @@
 //! The settings file: where the other services are and which models make the video.
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -40,16 +40,149 @@ pub struct Llm {
     pub model: Option<String>,
 }
 
+/// The models a video is made with. The text encoder and the two VAEs are shared; the video
+/// model itself is one of `choices`.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "ModelFile")]
 pub struct Model {
-    pub unet: String,
     pub text_encoder: String,
     pub video_vae: String,
     pub audio_vae: String,
+    /// The video models on offer, in the order they are written. At least one.
+    pub choices: Vec<Choice>,
+}
+
+/// One video model on offer, and how it is sampled.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct Choice {
+    /// What the page calls it. No two on offer have the same name.
+    pub name: String,
+    pub unet: String,
     pub steps: u32,
     pub sampler: String,
     pub scheduler: String,
+}
+
+/// `model` as it is written: with one video model beside the shared files, or with a list.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModelFile {
+    text_encoder: String,
+    video_vae: String,
+    audio_vae: String,
+    unet: Option<String>,
+    steps: Option<u32>,
+    sampler: Option<String>,
+    scheduler: Option<String>,
+    choices: Option<Vec<ChoiceFile>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChoiceFile {
+    name: Option<String>,
+    unet: String,
+    steps: u32,
+    sampler: String,
+    scheduler: String,
+}
+
+/// The name a model has when the file gives it none: its file, without the directory and the
+/// extension.
+fn file_stem(unet: &str) -> &str {
+    let file = unet.rsplit('/').next().unwrap_or(unet);
+    file.rsplit_once('.').map_or(file, |(stem, _)| stem)
+}
+
+/// Checks one model on offer. `at` is how the file names it, for the message.
+fn choice(at: &str, written: ChoiceFile) -> Result<Choice, String> {
+    let name = match written.name {
+        Some(name) => name.trim().to_owned(),
+        None => file_stem(&written.unet).to_owned(),
+    };
+    for (key, value) in [
+        ("unet", &written.unet),
+        ("name", &name),
+        ("sampler", &written.sampler),
+        ("scheduler", &written.scheduler),
+    ] {
+        if value.is_empty() {
+            return Err(format!("{at}.{key} is empty"));
+        }
+    }
+    if written.steps == 0 {
+        return Err(format!("{at}.steps is 0"));
+    }
+    Ok(Choice {
+        name,
+        unet: written.unet,
+        steps: written.steps,
+        sampler: written.sampler,
+        scheduler: written.scheduler,
+    })
+}
+
+impl TryFrom<ModelFile> for Model {
+    type Error = String;
+
+    fn try_from(file: ModelFile) -> Result<Self, String> {
+        for (key, value) in [
+            ("text_encoder", &file.text_encoder),
+            ("video_vae", &file.video_vae),
+            ("audio_vae", &file.audio_vae),
+        ] {
+            if value.is_empty() {
+                return Err(format!("model.{key} is empty"));
+            }
+        }
+        let alone = (file.unet, file.steps, file.sampler, file.scheduler);
+        let choices = match (file.choices, alone) {
+            (Some(list), (None, None, None, None)) => {
+                if list.is_empty() {
+                    return Err("model.choices is empty".into());
+                }
+                let checked = list
+                    .into_iter()
+                    .enumerate()
+                    .map(|(n, written)| choice(&format!("model.choices[{}]", n + 1), written));
+                checked.collect::<Result<Vec<_>, _>>()?
+            }
+            (Some(_), _) => {
+                return Err(
+                    "model: write unet, steps, sampler and scheduler under each of choices, or leave choices out; not both"
+                        .into(),
+                );
+            }
+            (None, (None, None, None, None)) => {
+                return Err("model.choices is missing: the video models on offer".into());
+            }
+            (None, (unet, steps, sampler, scheduler)) => {
+                let missing = |key: &str| format!("model.{key} is missing");
+                let written = ChoiceFile {
+                    name: None,
+                    unet: unet.ok_or_else(|| missing("unet"))?,
+                    steps: steps.ok_or_else(|| missing("steps"))?,
+                    sampler: sampler.ok_or_else(|| missing("sampler"))?,
+                    scheduler: scheduler.ok_or_else(|| missing("scheduler"))?,
+                };
+                vec![choice("model", written)?]
+            }
+        };
+        for (n, one) in choices.iter().enumerate() {
+            if choices[..n].iter().any(|other| other.name == one.name) {
+                return Err(format!(
+                    "model.choices: two models are named {:?}",
+                    one.name
+                ));
+            }
+        }
+        Ok(Self {
+            text_encoder: file.text_encoder,
+            video_vae: file.video_vae,
+            audio_vae: file.audio_vae,
+            choices,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -113,22 +246,6 @@ pub fn parse(yaml: &str, home: Option<&str>) -> Result<Config, String> {
             "output_dir: {} is not an absolute path",
             config.output_dir.display()
         ));
-    }
-    let model = &config.model;
-    for (name, value) in [
-        ("unet", &model.unet),
-        ("text_encoder", &model.text_encoder),
-        ("video_vae", &model.video_vae),
-        ("audio_vae", &model.audio_vae),
-        ("sampler", &model.sampler),
-        ("scheduler", &model.scheduler),
-    ] {
-        if value.is_empty() {
-            return Err(format!("model.{name} is empty"));
-        }
-    }
-    if model.steps == 0 {
-        return Err("model.steps is 0".into());
     }
     let video = &config.video;
     if !(0.1..=2.0).contains(&video.megapixels) {
@@ -202,7 +319,118 @@ mod tests {
             })
         );
         assert_eq!(config.video, Video::default());
-        assert_eq!(config.model.steps, 8);
+        assert_eq!(config.model.text_encoder, "te.safetensors");
+        assert_eq!(
+            config.model.choices,
+            [Choice {
+                name: "unet".into(),
+                unet: "unet.safetensors".into(),
+                steps: 8,
+                sampler: "euler".into(),
+                scheduler: "simple".into(),
+            }],
+            "one model, named after its file"
+        );
+    }
+
+    /// The sample with its one model replaced by a list of them.
+    fn offering(choices: &str) -> String {
+        SAMPLE
+            .replace(
+                "  unet: unet.safetensors\n",
+                &if choices.is_empty() {
+                    String::new()
+                } else {
+                    format!("  choices:\n{choices}")
+                },
+            )
+            .replace("  steps: 8\n  sampler: euler\n  scheduler: simple\n", "")
+    }
+
+    const TWO: &str = "    - name: 本体 A
+      unet: model-a.safetensors
+      steps: 8
+      sampler: lcm
+      scheduler: simple
+    - unet: sub/model-b.safetensors
+      steps: 20
+      sampler: euler
+      scheduler: beta
+";
+
+    #[test]
+    fn several_models_are_offered_in_the_order_they_are_written() {
+        let config = parse(&offering(TWO), Some("/h")).expect("two models");
+        assert_eq!(config.model.video_vae, "vae.safetensors", "shared");
+        assert_eq!(
+            config.model.choices,
+            [
+                Choice {
+                    name: "本体 A".into(),
+                    unet: "model-a.safetensors".into(),
+                    steps: 8,
+                    sampler: "lcm".into(),
+                    scheduler: "simple".into(),
+                },
+                Choice {
+                    name: "model-b".into(),
+                    unet: "sub/model-b.safetensors".into(),
+                    steps: 20,
+                    sampler: "euler".into(),
+                    scheduler: "beta".into(),
+                },
+            ],
+            "a model without a name is called by its file"
+        );
+    }
+
+    #[test]
+    fn mistakes_in_the_models_on_offer_are_named() {
+        let home = Some("/h");
+        refused(&offering("    []\n"), home, "model.choices is empty");
+        refused(
+            &SAMPLE.replace("  steps: 8\n", &format!("  steps: 8\n  choices:\n{TWO}")),
+            home,
+            "not both",
+        );
+        refused(
+            &SAMPLE.replace("  sampler: euler\n", ""),
+            home,
+            "model.sampler",
+        );
+        refused(&offering(""), home, "model.choices is missing");
+        refused(
+            &offering(&TWO.replace("steps: 20", "steps: 0")),
+            home,
+            "model.choices[2].steps",
+        );
+        refused(
+            &offering(&TWO.replace("unet: model-a.safetensors", "unet: ''")),
+            home,
+            "model.choices[1].unet",
+        );
+        refused(
+            &offering(&TWO.replace("name: 本体 A", "name: ' '")),
+            home,
+            "model.choices[1].name",
+        );
+        refused(
+            &offering(&TWO.replace("name: 本体 A", "name: model-b")),
+            home,
+            "two models are named \"model-b\"",
+        );
+        refused(
+            &offering(&TWO.replace("      sampler: lcm\n", "      sampler: lcm\n      cfg: 1\n")),
+            home,
+            "cfg",
+        );
+        let same_file = TWO.replace("sub/model-b.safetensors", "model-a.safetensors");
+        let config = parse(
+            &offering(&same_file.replace("- unet", "- name: 本体 A 20\n      unet")),
+            home,
+        )
+        .expect("one file may be offered with other settings");
+        assert_eq!(config.model.choices[1].unet, config.model.choices[0].unet);
     }
 
     #[test]
