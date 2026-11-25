@@ -11,6 +11,8 @@ import {
   menuPlace,
   saveLabel,
   stepTab,
+  zoneLine,
+  zoneWarning,
 } from "./labels";
 
 const label = (id: string, patch: Partial<Label> = {}): Label => ({
@@ -19,6 +21,7 @@ const label = (id: string, patch: Partial<Label> = {}): Label => ({
   r18: false,
   jobs: 0,
   videos: 0,
+  depot_mark: null,
   ...patch,
 });
 
@@ -118,5 +121,51 @@ describe("hiddenTabs", () => {
       before: false,
       after: false,
     });
+  });
+});
+
+const owed = (failure: string | null, name = "a"): Label["depot_mark"] => ({
+  name,
+  failure,
+});
+
+describe("zoneLine", () => {
+  it("says nothing while the label owes the depot nothing", () => {
+    expect(zoneLine(label("a", { r18: true }))).toBeNull();
+  });
+
+  it("tells a depot that is being asked apart from one that failed and is asked again", () => {
+    const asking = zoneLine(label("a", { r18: true, depot_mark: owed(null) }));
+    const failed = zoneLine(
+      label("a", { r18: true, depot_mark: owed("the depot did not answer") }),
+    );
+    expect(asking?.tone).toBe("busy");
+    expect(failed?.tone).toBe("danger");
+    expect(asking?.text).toContain("depot");
+    expect(failed?.text).toContain("depot");
+    expect(failed?.text).not.toBe(asking?.text);
+  });
+
+  it("names the depot's label only when the label was renamed since", () => {
+    const same = zoneLine(
+      label("a", { name: "猫", r18: true, depot_mark: owed("x", "猫") }),
+    );
+    const renamed = zoneLine(
+      label("a", { name: "犬", r18: true, depot_mark: owed("x", "猫") }),
+    );
+    expect(same?.text).not.toContain("猫");
+    expect(renamed?.text).toContain("「猫」");
+  });
+});
+
+describe("zoneWarning", () => {
+  it("marks a tab only while the depot failed its label", () => {
+    expect(zoneWarning(label("a", { r18: true }))).toBeNull();
+    expect(
+      zoneWarning(label("a", { r18: true, depot_mark: owed(null) })),
+    ).toBeNull();
+    expect(
+      zoneWarning(label("a", { r18: true, depot_mark: owed("x") })),
+    ).toContain("depot");
   });
 });

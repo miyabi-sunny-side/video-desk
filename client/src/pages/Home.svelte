@@ -34,7 +34,7 @@
   import Icon from "../lib/Icon.svelte";
   import JobList from "../lib/JobList.svelte";
   import { keeper } from "../lib/keep";
-  import { labelProblem } from "../lib/labels";
+  import { labelProblem, zoneLine } from "../lib/labels";
   import Modal from "../lib/Modal.svelte";
   import Picker from "../lib/Picker.svelte";
   import { closesStage, sequence, sources, taken } from "../lib/preview";
@@ -116,6 +116,12 @@
       ? exportBlock(info, { ...label, videos: played.length })
       : null;
   });
+  /** The label of the open tab, as the labels were read last. */
+  const opened = $derived(
+    shelf.labels?.find((label) => label.id === shelf.current) ?? null,
+  );
+  /** Where making the depot's label R18 stands, for the open tab's label made R18. */
+  const zoning = $derived(opened ? zoneLine(opened) : null);
   /** The new order of the list was not kept. */
   let orderProblem = $state<string | null>(null);
   /** The version of video-desk that answers, when it is another than the page was built for and the page was not read anew: it holds something of the user's. */
@@ -366,10 +372,16 @@
       if (document.hidden) {
         return;
       }
+      // the depot is being asked to make a label R18: what it answers is read soon
+      const asking = shelf.labels?.some(
+        (label) =>
+          label.depot_mark !== null && label.depot_mark.failure === null,
+      );
       if (
         !jobs ||
         unfinished(jobs) ||
         exportRunning(exported) ||
+        asking ||
         polls % IDLE_EVERY === 0
       ) {
         void load();
@@ -1275,6 +1287,25 @@
           <p class="stale" role="status">最新の状態を読み込めていません</p>
         {/if}
 
+        {#if zoning}
+          <div class="zoning" role="group" aria-label="depot のラベル">
+            <p class="export-line" class:danger={zoning.tone === "danger"}>
+              {#if zoning.tone === "busy"}
+                <span class="spinner" aria-hidden="true"></span>
+              {:else}
+                <Icon name="alert-triangle" />
+              {/if}
+              <span role="status">{zoning.text}</span>
+            </p>
+            {#if opened?.depot_mark?.failure}
+              <details>
+                <summary>詳しく</summary>
+                <p class="reason">{opened.depot_mark.failure}</p>
+              </details>
+            {/if}
+          </div>
+        {/if}
+
         {#if exportShown}
           {@const { line, reason } = exportShown}
           <div class="export" role="group" aria-label="depot への書き出し">
@@ -1769,8 +1800,9 @@
     p
       margin: 0
 
-  // What became of writing the label's videos to the depot: there only while there is something to tell.
-  .export
+  // What became of writing the label's videos to the depot, and of making the depot's label R18
+  // with the label: there only while there is something to tell.
+  .export, .zoning
     display: flex
     flex-wrap: wrap
     align-items: center
@@ -1814,6 +1846,13 @@
 
     &.danger
       color: var(--c-danger)
+
+  // the sign stays beside the words, which wrap beside it
+  .zoning .export-line
+    flex-wrap: nowrap
+
+    :global(.icon)
+      flex-shrink: 0
 
   .export-actions
     display: flex

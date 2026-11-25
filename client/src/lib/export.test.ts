@@ -30,6 +30,7 @@ const label = (videos: number): Label => ({
   r18: false,
   jobs: videos + 1,
   videos,
+  depot_mark: null,
 });
 
 const exported = (patch: Partial<Export> = {}): Export => ({

@@ -137,6 +137,8 @@ export interface Label {
   jobs: number;
   /** How many of them are finished videos: the ones an export joins. */
   videos: number;
+  /** The depot's label the label, made R18, still owes it to make R18 too: its name, and why the depot did not the last time it was asked. `null` when it owes nothing. */
+  depot_mark: { name: string; failure: string | null } | null;
 }
 
 /** Where the writing of a label's videos to the depot stands. */

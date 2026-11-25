@@ -178,9 +178,12 @@ fn no_such_label() -> Response {
 }
 
 /// A label as the API shows it, with the number of jobs under it and the number of
-/// finished videos among them.
-fn shown(label: &Label, jobs: usize, videos: usize) -> Value {
-    json!({"id": label.id, "name": label.name, "r18": label.r18, "jobs": jobs, "videos": videos})
+/// finished videos among them, and the depot's label it still owes it to make R18.
+fn shown(desk: &Desk, label: &Label, jobs: usize, videos: usize) -> Value {
+    json!({
+        "id": label.id, "name": label.name, "r18": label.r18, "jobs": jobs, "videos": videos,
+        "depot_mark": desk.depot_mark(label),
+    })
 }
 
 /// The answer to a change that was not made. `named`: the request named the label in its path.
@@ -228,7 +231,7 @@ async fn labels(State(desk): State<Arc<Desk>>) -> Json<Value> {
     let labels: Vec<Value> = desk
         .labels()
         .iter()
-        .map(|(label, jobs, videos)| shown(label, *jobs, *videos))
+        .map(|(label, jobs, videos)| shown(&desk, label, *jobs, *videos))
         .collect();
     Json(json!({"labels": labels}))
 }
@@ -243,7 +246,7 @@ struct NewLabel {
 
 async fn add_label(State(desk): State<Arc<Desk>>, Json(new): Json<NewLabel>) -> Response {
     match desk.add_label(&new.name, new.r18) {
-        Ok(label) => (StatusCode::CREATED, Json(shown(&label, 0, 0))).into_response(),
+        Ok(label) => (StatusCode::CREATED, Json(shown(&desk, &label, 0, 0))).into_response(),
         Err(refused) => unchanged(refused, false),
     }
 }
@@ -267,7 +270,7 @@ async fn change_label(
                 .into_iter()
                 .find(|(other, ..)| other.id == label.id)
                 .map_or((0, 0), |(_, jobs, videos)| (jobs, videos));
-            Json(shown(&label, jobs, videos)).into_response()
+            Json(shown(&desk, &label, jobs, videos)).into_response()
         }
         Err(refused) => unchanged(refused, true),
     }

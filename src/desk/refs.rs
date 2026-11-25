@@ -10,7 +10,10 @@
 //! Under an R18 label the depot's label is made R18 before anything else is asked, and the
 //! picture is sent into the zone with `zone=r18`. A picture chosen from the depot is copied
 //! there rather than given the label, which would take it out of every other list.
-use super::{Desk, export::refused};
+use super::{
+    Desk,
+    export::{refused, unanswered},
+};
 use crate::{
     depot::{self, Filing},
     picture,
@@ -22,11 +25,6 @@ use tracing::{info, warn};
 
 /// How long the depot may take to answer one request about a picture.
 const ASKING: Duration = Duration::from_mins(1);
-
-/// Why the depot did not answer, without the address: it names the picture.
-fn unanswered(e: reqwest::Error) -> String {
-    format!("the depot did not answer: {}", e.without_url())
-}
 
 /// Why the depot's pictures of a label are not listed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

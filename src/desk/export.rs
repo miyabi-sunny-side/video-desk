@@ -272,6 +272,19 @@ fn write_down(run: &Run) -> std::io::Result<()> {
     keep_file(&run.kept, &serde_json::to_vec(&kept)?)
 }
 
+/// Why the depot did not answer, with what lay behind it, and without the address: it names
+/// a label or a picture.
+pub(super) fn unanswered(e: reqwest::Error) -> String {
+    let e = e.without_url();
+    let mut said = vec![format!("the depot did not answer: {e}")];
+    let mut cause = std::error::Error::source(&e);
+    while let Some(behind) = cause {
+        said.push(behind.to_string());
+        cause = behind.source();
+    }
+    said.join(": ")
+}
+
 /// What the depot answered to a request it did not carry out.
 pub(super) async fn refused(response: reqwest::Response) -> String {
     let status = response.status();
@@ -639,14 +652,14 @@ impl Desk {
             .timeout(MARKING)
             .send()
             .await
-            .map_err(|e| format!("the depot did not answer: {e}"))?;
+            .map_err(unanswered)?;
         if !response.status().is_success() {
             return Err(refused(response).await);
         }
         let label: Value = response.json().await.map_err(|e| e.to_string())?;
         match (label["name"].as_str(), label["r18"].as_bool()) {
             (Some(name), Some(true)) => Ok(name.to_owned()),
-            _ => Err("the depot did not make the label R18; nothing was sent".into()),
+            _ => Err("the depot did not make the label R18".into()),
         }
     }
 

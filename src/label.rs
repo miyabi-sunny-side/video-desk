@@ -25,6 +25,12 @@ pub struct Label {
     pub name: String,
     #[serde(default)]
     pub r18: bool,
+    /// The name of the depot's label that is still to be made R18 because this label was made
+    /// R18: the name the label had then, under which what it wrote to the depot, and left
+    /// there, lies. Written down with the label, in the same moment it becomes R18, so that it
+    /// is done also when the desk stops first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depot_mark: Option<String>,
 }
 
 /// Why the labels were not changed.
@@ -81,11 +87,12 @@ impl Shelf {
             id: DEFAULT.into(),
             name: DEFAULT_NAME.into(),
             r18: false,
+            depot_mark: None,
         }])
     }
 
     /// Reads what [`Shelf::json`] wrote. The default label is put back when it is missing,
-    /// and is not R18 whatever the file says.
+    /// and is not R18 whatever the file says. A label that is not R18 owes the depot nothing.
     pub fn read(text: &str) -> Result<Self, String> {
         let kept: Kept = serde_json::from_str(text).map_err(|e| e.to_string())?;
         let mut shelf = Self(Vec::new());
@@ -97,6 +104,9 @@ impl Shelf {
                 return Err(format!("two labels have the id {:?}", label.id));
             }
             label.r18 &= label.id != DEFAULT;
+            if !label.r18 {
+                label.depot_mark = None;
+            }
             shelf.0.push(label);
         }
         if shelf.get(DEFAULT).is_none() {
@@ -162,17 +172,25 @@ impl Shelf {
         if self.taken(&name, &id) {
             return Err(Refusal::NameTaken);
         }
-        let label = Label { id, name, r18 };
+        let label = Label {
+            id,
+            name,
+            r18,
+            depot_mark: None,
+        };
         self.0.push(label.clone());
         Ok(label)
     }
 
-    /// Gives a label another name, or makes it R18 or not.
+    /// Gives a label another name, or makes it R18 or not. A label that becomes R18 owes it
+    /// to the depot (`depot`: one is set) that the depot's label of the name the label had
+    /// until then is made R18 too; one that is made ordinary owes it nothing any more.
     pub fn change(
         &mut self,
         id: &str,
         text: Option<&str>,
         r18: Option<bool>,
+        depot: bool,
     ) -> Result<Label, Refusal> {
         let name = text.map(name).transpose()?;
         if name.as_deref().is_some_and(|name| self.taken(name, id)) {
@@ -186,13 +204,43 @@ impl Shelf {
             .iter_mut()
             .find(|label| label.id == id)
             .ok_or(Refusal::NoSuchLabel)?;
-        if let Some(name) = name {
-            label.name = name;
-        }
+        let was = label.r18;
+        let before = std::mem::take(&mut label.name);
+        label.name = name.unwrap_or_else(|| before.clone());
         if let Some(r18) = r18 {
             label.r18 = r18;
         }
+        if !label.r18 {
+            label.depot_mark = None;
+        } else if !was && depot {
+            label.depot_mark = Some(before);
+        }
         Ok(label.clone())
+    }
+
+    /// The labels that owe the depot that its label of a name is made R18: the id of each,
+    /// and that name.
+    #[must_use]
+    pub fn owed(&self) -> Vec<(String, String)> {
+        let owing = self.0.iter().filter_map(|label| {
+            let name = label.depot_mark.clone()?;
+            Some((label.id.clone(), name))
+        });
+        owing.collect()
+    }
+
+    /// Notes that label `id` owes the depot nothing more for `name`. Answers whether it did:
+    /// a label that was made ordinary, or ordinary and R18 again under another name, in the
+    /// meantime is left as it is.
+    pub fn marked(&mut self, id: &str, name: &str) -> bool {
+        let owing = self.0.iter_mut().find(|label| label.id == id);
+        match owing {
+            Some(label) if label.depot_mark.as_deref() == Some(name) => {
+                label.depot_mark = None;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Removes a label that `jobs` jobs are under.
@@ -238,6 +286,7 @@ impl Shelf {
                 id: id.clone(),
                 name,
                 r18: true,
+                depot_mark: None,
             });
         }
         id
@@ -271,7 +320,8 @@ mod tests {
             [Label {
                 id: DEFAULT.into(),
                 name: "未分類".into(),
-                r18: false
+                r18: false,
+                depot_mark: None,
             }]
         );
         assert_eq!(default_id(), DEFAULT);
@@ -304,26 +354,29 @@ mod tests {
     #[test]
     fn a_label_gets_another_name_or_becomes_r18_or_not() {
         let mut shelf = shelf();
-        let renamed = shelf.change("work", Some(" 講座 "), None).expect("renamed");
+        let renamed = shelf
+            .change("work", Some(" 講座 "), None, true)
+            .expect("renamed");
         assert_eq!((renamed.name.as_str(), renamed.r18), ("講座", false));
-        let zoned = shelf.change("work", None, Some(true)).expect("zoned");
+        let zoned = shelf.change("work", None, Some(true), true).expect("zoned");
         assert_eq!((zoned.name.as_str(), zoned.r18), ("講座", true));
         let both = shelf
-            .change("work", Some("解説"), Some(false))
+            .change("work", Some("解説"), Some(false), true)
             .expect("both at once");
         assert_eq!((both.name.as_str(), both.r18), ("解説", false));
         shelf
-            .change("work", Some("解説"), None)
+            .change("work", Some("解説"), None, true)
             .expect("its own name is not taken");
         assert_eq!(shelf.get("work"), Some(&both));
 
         assert_eq!(
-            shelf.change("work", Some("夜"), Some(true)),
+            shelf.change("work", Some("夜"), Some(true), true),
             Err(Refusal::NameTaken)
         );
         assert!(!shelf.r18("work"), "a refused change changes nothing");
+        assert!(shelf.owed().is_empty(), "nor owes anything");
         assert_eq!(
-            shelf.change("nowhere", Some("x"), None),
+            shelf.change("nowhere", Some("x"), None, true),
             Err(Refusal::NoSuchLabel)
         );
     }
@@ -332,11 +385,11 @@ mod tests {
     fn the_default_label_is_renamed_but_never_r18_and_never_removed() {
         let mut shelf = shelf();
         shelf
-            .change(DEFAULT, Some("ふつう"), Some(false))
+            .change(DEFAULT, Some("ふつう"), Some(false), true)
             .expect("renamed");
         assert_eq!(names(&shelf)[0], "ふつう");
         assert_eq!(
-            shelf.change(DEFAULT, None, Some(true)),
+            shelf.change(DEFAULT, None, Some(true), true),
             Err(Refusal::DefaultLabel)
         );
         assert_eq!(shelf.remove(DEFAULT, 0), Err(Refusal::DefaultLabel));
@@ -415,6 +468,99 @@ mod tests {
     }
 
     #[test]
+    fn a_label_made_r18_owes_the_depot_its_label_of_the_name_it_had() {
+        let mut shelf = shelf();
+        let zoned = shelf
+            .change("work", None, Some(true), true)
+            .expect("made R18");
+        assert_eq!(zoned.depot_mark.as_deref(), Some("解説"));
+        assert_eq!(shelf.owed(), [("work".to_owned(), "解説".to_owned())]);
+        // renamed meanwhile: what lies in the depot lies under the old name
+        let renamed = shelf
+            .change("work", Some("講座"), None, true)
+            .expect("renamed");
+        assert_eq!(renamed.depot_mark.as_deref(), Some("解説"));
+        // renamed and made R18 at once: the name it had until then
+        let mut other = Shelf::new();
+        other.add("a".into(), "朝", false).expect("a label");
+        let both = other
+            .change("a", Some("昼"), Some(true), true)
+            .expect("both");
+        assert_eq!(
+            (both.name.as_str(), both.depot_mark.as_deref()),
+            ("昼", Some("朝"))
+        );
+    }
+
+    #[test]
+    fn a_label_owes_the_depot_nothing_without_one_or_once_it_is_ordinary() {
+        let mut shelf = shelf();
+        let zoned = shelf
+            .change("work", None, Some(true), false)
+            .expect("made R18");
+        assert_eq!(zoned.depot_mark, None, "no depot is set");
+        assert!(shelf.owed().is_empty());
+
+        let mut shelf = self::shelf();
+        shelf
+            .change("work", None, Some(true), true)
+            .expect("made R18");
+        let open = shelf
+            .change("work", None, Some(false), true)
+            .expect("made ordinary");
+        assert_eq!(open.depot_mark, None, "the depot's label is left as it is");
+        assert!(shelf.owed().is_empty());
+        // an R18 label made R18 again owes nothing new
+        let night = shelf
+            .change("night", None, Some(true), true)
+            .expect("R18 already");
+        assert_eq!(night.depot_mark, None);
+        // added as an R18 label: nothing of it lies in the depot under an ordinary label
+        let added = shelf.add("new".into(), "新", true).expect("added");
+        assert_eq!(added.depot_mark, None);
+    }
+
+    #[test]
+    fn what_was_owed_is_done_only_for_the_name_it_was_owed_for() {
+        let mut shelf = shelf();
+        shelf
+            .change("work", None, Some(true), true)
+            .expect("made R18");
+        assert!(!shelf.marked("work", "講座"), "another name");
+        assert!(!shelf.marked("night", "解説"), "another label");
+        assert_eq!(shelf.owed().len(), 1);
+        assert!(shelf.marked("work", "解説"));
+        assert_eq!(
+            shelf.get("work").map(|label| label.depot_mark.clone()),
+            Some(None)
+        );
+        assert!(shelf.owed().is_empty());
+        assert!(!shelf.marked("work", "解説"), "done once");
+    }
+
+    #[test]
+    fn what_is_owed_the_depot_is_written_down_with_the_labels() {
+        let mut shelf = shelf();
+        shelf
+            .change("work", None, Some(true), true)
+            .expect("made R18");
+        let json = shelf.json();
+        assert!(json.contains(r#""depot_mark":"解説""#), "{json}");
+        assert_eq!(Shelf::read(&json), Ok(shelf.clone()));
+        shelf.marked("work", "解説");
+        assert!(
+            !shelf.json().contains("depot_mark"),
+            "left out when nothing is owed"
+        );
+        // the file of an earlier version, and one that holds a mark for an ordinary label
+        let read = Shelf::read(
+            r#"{"labels": [{"id": "a", "name": "A", "r18": true}, {"id": "b", "name": "B", "depot_mark": "B"}]}"#,
+        )
+        .expect("readable");
+        assert!(read.owed().is_empty(), "{read:?}");
+    }
+
+    #[test]
     fn a_job_found_in_the_r18_place_without_its_label_stays_in_an_r18_label() {
         let mut shelf = shelf();
         assert_eq!(shelf.recover("gone"), "gone");
@@ -440,7 +586,9 @@ mod tests {
         assert!(shelf.r18(&id), "{id}");
         assert!(!shelf.r18("work"), "the ordinary label stays as it was");
         // nor does the label for such jobs, once someone has made it an ordinary one
-        shelf.change(&id, None, Some(false)).expect("made ordinary");
+        shelf
+            .change(&id, None, Some(false), true)
+            .expect("made ordinary");
         let other = shelf.recover("work");
         assert_ne!(other, id);
         assert!(shelf.r18(&other) && job::is_id(&other), "{other}");

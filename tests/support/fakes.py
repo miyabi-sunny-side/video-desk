@@ -63,6 +63,7 @@ depot (DEPOT_PORT)
   depot_full           while present, an upload answers 500
   depot_ask_hold       while present, GET /api/items/{source}/{path} is not answered: for every
                        path, or for those that hold what the flag holds
+  depot_labels_hold    while present, GET /api/labels is not answered
 
 Every request is appended to DIR/calls as one JSON object per line. "ready" is printed when
 all four ports are bound; a port that is taken ends the process instead.
@@ -564,6 +565,8 @@ class Depot(Base):
                 found = [item for item in depot_list(catalog()) if (item["source"], item["path"]) == (source, rel)]
             return self.answer(found[0]) if found else self.answer({"error": "not found"}, 404)
         if self.path == "/api/labels":
+            while flag("depot_labels_hold"):
+                time.sleep(0.05)
             with lock:
                 known = catalog()
                 items = depot_list(known)

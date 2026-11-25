@@ -7,7 +7,13 @@
     type Label,
   } from "./api";
   import Icon from "./Icon.svelte";
-  import { DEFAULT_LABEL, hiddenTabs, labelProblem, stepTab } from "./labels";
+  import {
+    DEFAULT_LABEL,
+    hiddenTabs,
+    labelProblem,
+    stepTab,
+    zoneWarning,
+  } from "./labels";
   import Menu, { type MenuItem } from "./Menu.svelte";
   import Modal from "./Modal.svelte";
   import { previewBlock } from "./preview";
@@ -311,6 +317,12 @@
         {#if label.r18}
           <span class="r18-mark">R18</span>
         {/if}
+        {#if zoneWarning(label)}
+          {@const warning = zoneWarning(label)}
+          <span class="unzoned" role="img" aria-label={warning} title={warning}>
+            <Icon name="alert-triangle" />
+          </span>
+        {/if}
       </button>
     {/each}
   </div>
@@ -490,6 +502,12 @@
   .name
     overflow: hidden
     text-overflow: ellipsis
+
+  // the depot did not make its label of the name R18 yet
+  .unzoned
+    display: inline-flex
+    flex-shrink: 0
+    color: var(--c-danger)
 
   .add
     flex-shrink: 0

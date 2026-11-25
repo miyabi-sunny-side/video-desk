@@ -9,6 +9,7 @@ const label = (id: string, r18 = false): Label => ({
   r18,
   jobs: 0,
   videos: 0,
+  depot_mark: null,
 });
 
 describe("otherLabels", () => {

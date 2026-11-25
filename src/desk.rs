@@ -5,9 +5,11 @@
 //! tool that reads files can leave that directory alone without opening it.
 mod export;
 mod refs;
+mod zoning;
 
 pub use export::{At, Export, Step, Stopped, Unstarted};
 pub use refs::Unlisted;
+pub use zoning::DepotMark;
 
 use crate::{
     comfy::{Comfy, Progress, Unsent},
@@ -420,6 +422,10 @@ pub struct Desk {
     writing: Mutex<Option<Writing>>,
     /// Wakes the worker that leaves the reference pictures of new jobs in the depot.
     filings: Notify,
+    /// Wakes the worker that makes the depot's labels R18 after the labels that were made R18,
+    /// and why the depot did not do so the last time it was asked, by the label's id.
+    zonings: Notify,
+    zoning_failures: Mutex<zoning::Failures>,
     http: reqwest::Client,
     comfy: Comfy,
     switch: Option<Switch>,
@@ -596,6 +602,8 @@ impl Desk {
             words: Notify::new(),
             writing: Mutex::new(None),
             filings: Notify::new(),
+            zonings: Notify::new(),
+            zoning_failures: Mutex::new(zoning::Failures::new()),
             http,
             borrowed: AtomicBool::new(borrowed_file.is_file()),
             borrowed_file,
@@ -846,7 +854,7 @@ impl Desk {
         let mut book = self.lock();
         let Book { jobs, shelf } = &mut *book;
         let before = shelf.clone();
-        let label = shelf.change(id, name, r18)?;
+        let label = shelf.change(id, name, r18, self.config.depot.is_some())?;
         if before.get(id) != Some(&label) {
             // before a file is moved: what an export has joined may belong in a zone now
             self.stop_exports(|order| order.label == id);
@@ -877,6 +885,8 @@ impl Desk {
                 self.owe_if_made(job);
             }
         }
+        // what the label owes the depot, or no longer owes it, is seen to
+        self.rezone();
         Ok(label)
     }
 
@@ -1915,13 +1925,15 @@ impl Desk {
     }
 
     /// The workers: one has the LLM write the prompts of the jobs, one at a time, as soon as
-    /// they are ordered; one leaves their reference pictures in the depot; the last makes the
-    /// takes one at a time, for as long as the server runs. Each begins with what a stopped
-    /// server left under way: the prompts and the pictures still to send, the exports, and
-    /// the take it was making.
+    /// they are ordered; one leaves their reference pictures in the depot; one makes the
+    /// depot's labels R18 after the labels that were made R18; the last makes the takes one
+    /// at a time, for as long as the server runs. Each begins with what a stopped server left
+    /// under way: the prompts and the pictures still to send, the depot's labels still to
+    /// make R18, the exports, and the take it was making.
     pub async fn run(self: Arc<Self>) {
         tokio::spawn(self.clone().word());
         tokio::spawn(self.clone().file());
+        tokio::spawn(self.clone().zone_depot());
         self.resume_exports();
         loop {
             // A take a stopped server left under way may still be in ComfyUI, waiting to load

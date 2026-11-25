@@ -2323,7 +2323,9 @@ async fn labels_are_added_renamed_and_removed() {
     let rig = Rig::new().await;
     assert_eq!(
         rig.labels().await,
-        [json!({"id": "default", "name": "未分類", "r18": false, "jobs": 0, "videos": 0})]
+        [
+            json!({"id": "default", "name": "未分類", "r18": false, "jobs": 0, "videos": 0, "depot_mark": null})
+        ]
     );
     let lessons = rig.label(" 解説 ", false).await;
     let id = rig
@@ -2332,7 +2334,7 @@ async fn labels_are_added_renamed_and_removed() {
     assert_eq!(rig.reaches(&id, "done").await["label"], lessons.as_str());
     assert_eq!(
         rig.labels().await[1],
-        json!({"id": lessons, "name": "解説", "r18": false, "jobs": 1, "videos": 1})
+        json!({"id": lessons, "name": "解説", "r18": false, "jobs": 1, "videos": 1, "depot_mark": null})
     );
 
     let patch = reqwest::Method::PATCH;
@@ -2368,7 +2370,9 @@ async fn labels_are_added_renamed_and_removed() {
     assert_eq!(status, 204, "an empty label goes");
     assert_eq!(
         rig.labels().await,
-        [json!({"id": "default", "name": "ふだん", "r18": false, "jobs": 1, "videos": 1})]
+        [
+            json!({"id": "default", "name": "ふだん", "r18": false, "jobs": 1, "videos": 1, "depot_mark": null})
+        ]
     );
 }
 
@@ -2488,7 +2492,7 @@ async fn the_jobs_of_an_r18_label_are_listed_only_under_its_name_and_lie_apart()
     assert_eq!(rig.listed(Some("default")).await, [plain.as_str()]);
     assert_eq!(
         rig.labels().await[1],
-        json!({"id": zone, "name": "夜", "r18": true, "jobs": 1, "videos": 1}),
+        json!({"id": zone, "name": "夜", "r18": true, "jobs": 1, "videos": 1, "depot_mark": null}),
         "the label itself is named to everyone, so that it can be left alone"
     );
 
@@ -2700,7 +2704,9 @@ async fn a_job_file_from_before_the_labels_is_under_the_default_label() {
     );
     assert_eq!(
         rig.labels().await,
-        [json!({"id": "default", "name": "未分類", "r18": false, "jobs": 1, "videos": 1})]
+        [
+            json!({"id": "default", "name": "未分類", "r18": false, "jobs": 1, "videos": 1, "depot_mark": null})
+        ]
     );
     for path in ["video", "pictures/first.png"] {
         let response = rig
@@ -2737,7 +2743,7 @@ async fn a_job_in_the_r18_place_whose_label_is_gone_stays_in_an_r18_label() {
     );
     assert_eq!(
         rig.labels().await[1],
-        json!({"id": zone, "name": "R18", "r18": true, "jobs": 1, "videos": 1})
+        json!({"id": zone, "name": "R18", "r18": true, "jobs": 1, "videos": 1, "depot_mark": null})
     );
     assert_eq!(rig.listed(Some(&zone)).await, [id]);
 }
@@ -6069,7 +6075,7 @@ mod refs {
 
     /// Puts a picture in the depot, as another program would have: `threejs/<name>`, under
     /// `labels`, made at `ms`.
-    fn in_depot(rig: &Rig, pictures: &[(&str, &[&str], u64, &[u8])]) {
+    pub(super) fn in_depot(rig: &Rig, pictures: &[(&str, &[&str], u64, &[u8])]) {
         std::fs::create_dir_all(rig.path("depot/threejs")).unwrap();
         let mut items = Vec::new();
         for (name, labels, ms, bytes) in pictures {
@@ -6480,6 +6486,339 @@ mod refs {
             "the depot's zone is not asked for: {:?}",
             asked(&rig)
         );
+    }
+}
+
+/// A label made R18 takes what was written to the depot under its name, and the reference
+/// pictures left there, into the depot's zone.
+mod zoning {
+    use super::refs::{asked, coloured, filed, in_depot, sha8};
+    use super::*;
+
+    /// Makes a label R18, or ordinary, and answers with the label.
+    pub(super) async fn make_r18(rig: &Rig, id: &str, r18: bool) -> Value {
+        let path = format!("/api/labels/{id}");
+        let (status, label) = rig
+            .send(reqwest::Method::PATCH, &path, json!({"r18": r18}))
+            .await;
+        assert_eq!(status, 200, "{label}");
+        label
+    }
+
+    /// What label `id` still owes the depot, as the list of the labels says.
+    async fn owed(rig: &Rig, id: &str) -> Value {
+        let labels = rig.labels().await;
+        let label = labels.iter().find(|label| label["id"] == id).unwrap();
+        label["depot_mark"].clone()
+    }
+
+    /// Waits until label `id` owes the depot nothing.
+    pub(super) async fn settled(rig: &Rig, id: &str) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let owed = owed(rig, id).await;
+            if owed.is_null() {
+                return;
+            }
+            assert!(Instant::now() < deadline, "still owed: {owed}");
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    }
+
+    /// Waits until the depot failed label `id`, and answers with why.
+    async fn failed(rig: &Rig, id: &str) -> String {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let owed = owed(rig, id).await;
+            if let Some(why) = owed["failure"].as_str() {
+                return why.to_owned();
+            }
+            assert!(Instant::now() < deadline, "no failure: {owed}");
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    }
+
+    /// The items the stand-in for the depot lists, as `<source>/<path>`: those outside its
+    /// zone, or with `label` those under that label.
+    pub(super) async fn depot_list(rig: &Rig, label: Option<&str>) -> Vec<String> {
+        let mut url =
+            reqwest::Url::parse(&format!("http://127.0.0.1:{}/api/items", rig.depot)).unwrap();
+        if let Some(label) = label {
+            url.query_pairs_mut().append_pair("label", label);
+        }
+        let list: Value = rig
+            .http
+            .get(url)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let items = list["items"].as_array().unwrap().iter();
+        let mut listed: Vec<String> = items
+            .map(|item| {
+                format!(
+                    "{}/{}",
+                    item["source"].as_str().unwrap(),
+                    item["path"].as_str().unwrap()
+                )
+            })
+            .collect();
+        listed.sort();
+        listed
+    }
+
+    /// How often the depot was asked to make a label what it is: `PUT /api/labels/…`.
+    pub(super) fn marks(rig: &Rig) -> usize {
+        let asked = asked(rig);
+        asked
+            .iter()
+            .filter(|call| call.starts_with("PUT /api/labels/"))
+            .count()
+    }
+
+    /// A label under which a video was written out and a reference picture of a file left, in
+    /// the depot: its id, and the name of the picture there.
+    pub(super) async fn sent_under(rig: &Rig, name: &str) -> (String, String) {
+        let label = rig.label(name, false).await;
+        let cat = coloured([200, 120, 30]);
+        let id = rig
+            .ordered(
+                words("猫が振り向く")
+                    .text("label", label.clone())
+                    .part("ref", file(cat.clone(), "猫.png")),
+            )
+            .await;
+        rig.reaches(&id, "done").await;
+        filed(rig, &id).await;
+        (label, format!("video-desk/refs/猫-{}.png", sha8(&cat)))
+    }
+
+    #[tokio::test]
+    async fn what_a_label_wrote_and_left_in_the_depot_goes_into_its_zone_when_the_label_is_made_r18()
+     {
+        let rig = Rig::new().await;
+        // a picture another program put there, chosen from the depot as a reference picture
+        in_depot(&rig, &[("office.png", &[], 1, &coloured([90, 90, 200]))]);
+        let (label, picture) = sent_under(&rig, "猫の部屋").await;
+        let id = rig
+            .ordered(
+                words("猫が執務室にいる")
+                    .text("label", label.clone())
+                    .text("ref", "depot:threejs/office.png"),
+            )
+            .await;
+        rig.reaches(&id, "done").await;
+        filed(&rig, &id).await;
+        let (status, started) = rig.export(&label).await;
+        assert_eq!(status, 202, "{started}");
+        rig.exported(&label, "done").await;
+        let ours = depot_list(&rig, Some("猫の部屋")).await;
+        assert_eq!(ours.len(), 3, "{ours:?}");
+        assert!(ours.contains(&picture) && ours.contains(&"threejs/office.png".to_owned()));
+        let video = ours
+            .iter()
+            .find(|item| !item.contains("/refs/") && item.starts_with("video-desk/"))
+            .unwrap()
+            .clone();
+        let outside = depot_list(&rig, None).await;
+        assert!(
+            ours.iter().all(|item| outside.contains(item)),
+            "{outside:?}"
+        );
+
+        let before = asked(&rig).len();
+        let changed = make_r18(&rig, &label, true).await;
+        assert_eq!(changed["r18"], true);
+        assert_eq!(
+            changed["depot_mark"],
+            json!({"name": "猫の部屋", "failure": null}),
+            "the depot is still to be told"
+        );
+        settled(&rig, &label).await;
+        assert_eq!(
+            asked(&rig)[before..],
+            ["GET /api/labels", "PUT /api/labels/猫の部屋"],
+            "the depot's label of that name is made R18"
+        );
+        let put = rig.calls("depot").into_iter().last().unwrap();
+        assert_eq!(put["body"], json!({"r18": true}));
+        assert_eq!(rig.depot_labels().await["猫の部屋"], true);
+        // gone from the list that names no label, there under the label's own name
+        let outside = depot_list(&rig, None).await;
+        for item in [&video, &picture, &"threejs/office.png".to_owned()] {
+            assert!(!outside.contains(item), "{item} in {outside:?}");
+        }
+        assert_eq!(depot_list(&rig, Some("猫の部屋")).await, ours);
+    }
+
+    #[tokio::test]
+    async fn a_label_the_depot_does_not_have_or_has_made_r18_is_asked_nothing_more() {
+        let rig = Rig::new().await;
+        let quiet = rig.label("静かな部屋", false).await;
+        let before = asked(&rig).len();
+        make_r18(&rig, &quiet, true).await;
+        settled(&rig, &quiet).await;
+        assert_eq!(asked(&rig)[before..], ["GET /api/labels"]);
+        assert_eq!(
+            rig.depot_labels().await.get("静かな部屋"),
+            None,
+            "no empty R18 label is made"
+        );
+
+        rig.set(
+            "depot_catalog.json",
+            &json!({"labels": {"別室": true}, "items": []}).to_string(),
+        );
+        let zoned = rig.label("別室", false).await;
+        let before = asked(&rig).len();
+        make_r18(&rig, &zoned, true).await;
+        settled(&rig, &zoned).await;
+        assert_eq!(
+            asked(&rig)[before..],
+            ["GET /api/labels"],
+            "R18 there already"
+        );
+        // added as an R18 label, or renamed: nothing to make R18
+        let added = rig.label("夜の部屋", true).await;
+        assert_eq!(owed(&rig, &added).await, Value::Null);
+        let (status, _) = rig
+            .send(
+                reqwest::Method::PATCH,
+                &format!("/api/labels/{quiet}"),
+                json!({"name": "静かな部屋 2"}),
+            )
+            .await;
+        assert_eq!(status, 200);
+        assert_eq!(owed(&rig, &quiet).await, Value::Null);
+        assert_eq!(marks(&rig), 0);
+    }
+
+    #[tokio::test]
+    async fn a_depot_that_refuses_is_asked_again_and_the_label_is_r18_meanwhile() {
+        let rig = Rig::new().await;
+        let (label, picture) = sent_under(&rig, "猫の部屋").await;
+        let job = rig.listed(Some(&label)).await[0].clone();
+        rig.set("depot_label_refused", "");
+        let changed = make_r18(&rig, &label, true).await;
+        assert_eq!(changed["r18"], true, "the change is made");
+        let why = failed(&rig, &label).await;
+        assert!(why.contains("HTTP 500"), "{why}");
+        assert!(
+            rig.path(&format!("state/r18/jobs/{job}/job.json"))
+                .is_file(),
+            "the jobs are in the zone"
+        );
+        assert!(!rig.listed(None).await.contains(&job));
+        let said = rig.logged(&label);
+        assert!(
+            said.iter()
+                .any(|line| line.contains("WARN") && line.contains("not made R18")),
+            "{said:?}"
+        );
+        assert!(
+            !said
+                .iter()
+                .any(|line| line.contains("HTTP 500") || line.contains("catalog")),
+            "the reason is on the label, not in the log: {said:?}"
+        );
+        assert!(depot_list(&rig, None).await.contains(&picture));
+
+        // the depot answers again: asked again by itself
+        rig.clear("depot_label_refused");
+        settled(&rig, &label).await;
+        assert_eq!(rig.depot_labels().await["猫の部屋"], true);
+        assert!(!depot_list(&rig, None).await.contains(&picture));
+        let said = rig.logged(&label);
+        assert!(
+            said.iter()
+                .any(|line| line.contains("INFO") && line.contains("made R18")),
+            "{said:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_depot_that_does_not_answer_is_asked_again_once_it_does() {
+        let mut rig = Rig::new().await;
+        let (label, picture) = sent_under(&rig, "猫の部屋").await;
+        let address = format!("depot: http://127.0.0.1:{}\n", rig.depot);
+        let yaml = std::fs::read_to_string(rig.path("desk.yaml")).unwrap();
+        // the desk reaches the depot through a port that is closed now
+        let gone = free_port();
+        rig.stop_server();
+        let closed = yaml.replace(&address, &format!("depot: http://127.0.0.1:{gone}\n"));
+        std::fs::write(rig.path("desk.yaml"), closed).unwrap();
+        rig.start_server().await;
+        make_r18(&rig, &label, true).await;
+        let why = failed(&rig, &label).await;
+        assert!(why.contains("did not answer"), "{why}");
+        assert!(why.contains("refused"), "and why: {why}");
+        // and through the depot again after a restart: what is owed is still owed
+        rig.stop_server();
+        std::fs::write(rig.path("desk.yaml"), yaml).unwrap();
+        rig.start_server().await;
+        settled(&rig, &label).await;
+        assert_eq!(rig.depot_labels().await["猫の部屋"], true);
+        assert!(!depot_list(&rig, None).await.contains(&picture));
+    }
+
+    #[tokio::test]
+    async fn a_label_made_ordinary_again_before_the_depot_took_it_owes_the_depot_nothing() {
+        let rig = Rig::new().await;
+        let (label, picture) = sent_under(&rig, "猫の部屋").await;
+        rig.set("depot_label_refused", "");
+        make_r18(&rig, &label, true).await;
+        failed(&rig, &label).await;
+        let open = make_r18(&rig, &label, false).await;
+        assert_eq!(open["depot_mark"], Value::Null);
+        assert_eq!(owed(&rig, &label).await, Value::Null);
+        rig.clear("depot_label_refused");
+        let refused = marks(&rig);
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        assert_eq!(marks(&rig), refused, "{:?}", asked(&rig));
+        assert_eq!(rig.depot_labels().await["猫の部屋"], false);
+        assert!(depot_list(&rig, None).await.contains(&picture));
+        let kept = std::fs::read_to_string(rig.path("state/labels.json")).unwrap();
+        assert!(!kept.contains("depot_mark"), "{kept}");
+    }
+
+    #[tokio::test]
+    async fn a_label_made_ordinary_while_the_depot_is_asked_is_left_ordinary_there() {
+        let rig = Rig::new().await;
+        let (label, picture) = sent_under(&rig, "猫の部屋").await;
+        rig.set("depot_labels_hold", "");
+        let before = asked(&rig).len();
+        make_r18(&rig, &label, true).await;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !asked(&rig)[before..].contains(&"GET /api/labels".to_owned()) {
+            assert!(Instant::now() < deadline, "{:?}", asked(&rig));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        make_r18(&rig, &label, false).await;
+        rig.clear("depot_labels_hold");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(marks(&rig), 0, "{:?}", asked(&rig));
+        assert_eq!(rig.depot_labels().await["猫の部屋"], false);
+        assert!(depot_list(&rig, None).await.contains(&picture));
+    }
+
+    #[tokio::test]
+    async fn without_a_depot_a_label_made_r18_asks_nothing_and_fails_nothing() {
+        let rig = Rig::set_up(Setup {
+            depot: false,
+            ..Setup::default()
+        })
+        .await;
+        let label = rig.label("猫の部屋", false).await;
+        let changed = make_r18(&rig, &label, true).await;
+        assert_eq!(changed["r18"], true);
+        assert_eq!(changed["depot_mark"], Value::Null);
+        assert_eq!(owed(&rig, &label).await, Value::Null);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(rig.calls("depot").is_empty());
+        let kept = std::fs::read_to_string(rig.path("state/labels.json")).unwrap();
+        assert!(!kept.contains("depot_mark"), "{kept}");
     }
 }
 
@@ -7760,6 +8099,44 @@ mod restart {
             .count();
         assert_eq!(puts, 2, "each once: {:?}", asked(&rig));
         assert!(record(&rig, &id).get("filing").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_label_made_r18_just_before_a_kill_has_the_depot_follow_once_the_desk_starts_again() {
+        use super::refs::asked;
+        use super::zoning::{depot_list, make_r18, marks, sent_under, settled};
+        let mut rig = Rig::new().await;
+        let (label, picture) = sent_under(&rig, "猫の部屋").await;
+        // the desk is killed while it asks the depot about its labels
+        rig.set("depot_labels_hold", "");
+        let before = asked(&rig).len();
+        make_r18(&rig, &label, true).await;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !asked(&rig)[before..].contains(&"GET /api/labels".to_owned()) {
+            assert!(Instant::now() < deadline, "{:?}", asked(&rig));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let kept = std::fs::read_to_string(rig.path("state/labels.json")).unwrap();
+        assert!(
+            kept.contains(r#""depot_mark":"猫の部屋""#),
+            "written down with the label: {kept}"
+        );
+        rig.kill_server(KILL);
+        rig.clear("depot_labels_hold");
+        rig.start_server().await;
+        settled(&rig, &label).await;
+        assert_eq!(marks(&rig), 1, "{:?}", asked(&rig));
+        assert_eq!(rig.depot_labels().await["猫の部屋"], true);
+        assert!(!depot_list(&rig, None).await.contains(&picture));
+        let kept = std::fs::read_to_string(rig.path("state/labels.json")).unwrap();
+        assert!(!kept.contains("depot_mark"), "{kept}");
+
+        // started again: nothing is owed, and nothing is asked
+        let asked_before = asked(&rig).len();
+        rig.kill_server(KILL);
+        rig.start_server().await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(asked(&rig).len(), asked_before, "{:?}", asked(&rig));
     }
 
     /// What a record says of a failure.

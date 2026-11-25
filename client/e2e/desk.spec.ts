@@ -28,6 +28,7 @@ const FLAGS = [
   "depot_full",
   "depot_label_refused",
   "depot_ask_hold",
+  "depot_labels_hold",
   "sample",
   "sample_still",
   "comfy_lacks",
@@ -2855,6 +2856,95 @@ test("a failed export says where it stopped and is tried again; an R18 label goe
   await expect(
     exportRow(page).getByRole("link", { name: "depot で見る" }),
   ).toHaveAttribute("href", /\/view\/video-desk\/r18\//);
+});
+
+/** What the page says, under the open tab, about making the depot's label R18 with its label. */
+const zoningRow = (page: Page) =>
+  page.getByRole("group", { name: "depot のラベル" });
+
+/** Whether the stand-in for the depot holds its label `name` as an R18 one; `undefined` when it has no such label. */
+function depotR18(name: string): boolean | undefined {
+  const file = join(ROOT, "depot_catalog.json");
+  if (!existsSync(file)) {
+    return undefined;
+  }
+  const known = JSON.parse(readFileSync(file, "utf8")) as {
+    labels: Record<string, boolean>;
+  };
+  return known.labels[name];
+}
+
+/** Puts an ordinary label in the stand-in for the depot, as one that videos were written to. */
+function inDepot(name: string) {
+  writeFileSync(
+    join(ROOT, "depot_catalog.json"),
+    JSON.stringify({ labels: { [name]: false }, items: [] }),
+  );
+}
+
+test("a label made R18 has the depot make its label of the name R18, and says so while it asks", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await addLabel(page, "講座");
+  await order(page, "猫が窓の外を見る");
+  inDepot("講座");
+  // the depot does not answer for a while
+  set("depot_labels_hold");
+  await tab(page, "講座").click({ button: "right" });
+  await menu(page).getByRole("menuitem", { name: "R18 にする" }).click();
+  await expect(zoningRow(page).getByRole("status")).toHaveText(
+    "depot のラベルを R18 にしています",
+  );
+  await expect(zoningRow(page).locator(".spinner")).toBeVisible();
+  await expect(tab(page, "講座 R18")).toBeVisible();
+  await shot(page, "zoning-asking");
+  clear("depot_labels_hold");
+  await expect(zoningRow(page)).toHaveCount(0);
+  expect(depotR18("講座")).toBe(true);
+  expect(depotPuts()).toEqual(["/api/labels/講座"]);
+  await expect(tab(page, "講座 R18")).toBeVisible();
+});
+
+test("a depot that does not make the label R18 is told on the tab and under it, and is asked again", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await addLabel(page, "講座");
+  await order(page, "猫が窓の外を見る");
+  await addLabel(page, "別の棚");
+  inDepot("講座");
+  set("depot_label_refused");
+  // made R18 from the menu of a tab that is not open
+  await tab(page, "講座").click({ button: "right" });
+  await menu(page).getByRole("menuitem", { name: "R18 にする" }).click();
+  await expect(tab(page, "別の棚")).toHaveAttribute("aria-selected", "true");
+  const warned = tab(page, "講座 R18 depot のラベルを R18 にできていません");
+  await expect(warned).toBeVisible({ timeout: 10_000 });
+  await expect(zoningRow(page)).toHaveCount(0);
+  await warned.click();
+  await expect(zoningRow(page).getByRole("status")).toHaveText(
+    "depot のラベルを R18 にできていません。やり直しています",
+  );
+  await zoningRow(page).getByText("詳しく").click();
+  await expect(zoningRow(page)).toContainText("HTTP 500");
+  await expect(cards(page)).toHaveCount(1);
+  for (const theme of ["dark", "light"] as const) {
+    for (const width of [1280, 800, 400, 320]) {
+      await page.emulateMedia({ colorScheme: theme });
+      await page.setViewportSize({ width, height: 800 });
+      expect(await overflow(page)).toBeLessThanOrEqual(0);
+      const row = (await zoningRow(page).boundingBox())!;
+      expect(row.x).toBeGreaterThanOrEqual(0);
+      expect(row.x + row.width).toBeLessThanOrEqual(width);
+      await shot(page, `zoning-failed-${theme}-${width}`);
+    }
+  }
+  // the depot answers again: the label is made R18 there without a word from the user
+  clear("depot_label_refused");
+  await expect(zoningRow(page)).toHaveCount(0, { timeout: 40_000 });
+  await expect(tab(page, "講座 R18")).toBeVisible();
+  expect(depotR18("講座")).toBe(true);
 });
 
 test("without a depot or without ffmpeg the player says why nothing can be written, beside its button", async ({
