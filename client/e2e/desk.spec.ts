@@ -27,6 +27,7 @@ const FLAGS = [
   "depot_hold",
   "depot_full",
   "depot_label_refused",
+  "depot_ask_hold",
   "sample",
   "sample_still",
   "comfy_lacks",
@@ -123,6 +124,9 @@ const cards = (page: Page) =>
   page.getByRole("list", { name: "作った動画" }).getByRole("listitem");
 const slot = (page: Page, name: string, options: { exact?: boolean } = {}) =>
   page.getByRole("group", { name, ...options });
+/** A tab of the window a reference picture is chosen in: 同ラベル, 別ラベル or depot. */
+const stockTab = (picker: Locator, name: string) =>
+  picker.getByRole("tab", { name, exact: true });
 /** A tab by its whole name: an R18 label's ends in "R18". */
 const tab = (page: Page, name: string) =>
   page.getByRole("tab", { name, exact: true });
@@ -315,6 +319,8 @@ async function overflow(page: Page): Promise<number> {
 test.beforeEach(async ({ request }) => {
   FLAGS.forEach(clear);
   clear("calls");
+  // the depot begins anew: what earlier tests sent to it, and its labels, are forgotten
+  clear("depot_catalog.json");
   mkdirSync(join(ROOT, "depot/threejs"), { recursive: true });
   writeFileSync(join(ROOT, "depot/threejs/office.png"), PNG);
   writeFileSync(join(ROOT, "depot/threejs/other.png"), PNG);
@@ -435,6 +441,7 @@ test("pictures are chosen from files and from the depot, and go with the order",
 
   await slot(page, "設定画").getByRole("button").click();
   const refs = page.getByRole("dialog", { name: "設定画を選ぶ" });
+  await stockTab(refs, "depot").click();
   await refs.getByRole("searchbox").fill("moca");
   await expect(refs.getByRole("listitem")).toHaveCount(1);
   await shot(page, "picker-dark");
@@ -518,6 +525,7 @@ test("several reference pictures go in at once, from the depot and from files", 
   // Two from the depot, marked in the order they will be numbered.
   await slot(page, "設定画").getByRole("button").click();
   const picker = page.getByRole("dialog", { name: "設定画を選ぶ" });
+  await stockTab(picker, "depot").click();
   const put = picker.getByRole("button", { name: /枚を入れる$/ });
   await expect(put).toBeDisabled();
   const office = picker.getByRole("button", { name: "執務室" });
@@ -566,6 +574,7 @@ test("several reference pictures go in at once, from the depot and from files", 
     .getByRole("button", { name: "設定画 1を替える" })
     .click();
   await expect(put).toHaveCount(0);
+  await stockTab(picker, "depot").click();
   await office.click();
   await expect(picker).toHaveCount(0);
   await expect(page.getByRole("group", { name: /^設定画/ })).toHaveCount(3);
@@ -2990,6 +2999,7 @@ for (const theme of ["dark", "light"] as const) {
       await page.getByRole("button", { name: "執務室" }).click();
       await slot(page, "設定画").getByRole("button").click();
       const refs = page.getByRole("dialog", { name: "設定画を選ぶ" });
+      await stockTab(refs, "depot").click();
       await refs.getByRole("button", { name: "執務室" }).click();
       await refs.getByRole("button", { name: "threejs/other.png" }).click();
       expect(await overflow(page)).toBeLessThanOrEqual(0);
@@ -4427,6 +4437,7 @@ test("frames go after the reference pictures there, as far as the order has room
   await order(page, "一本目");
   await slot(page, "設定画").getByRole("button").click();
   const picker = page.getByRole("dialog", { name: "設定画を選ぶ" });
+  await stockTab(picker, "depot").click();
   await picker.getByRole("button", { name: "執務室" }).click();
   await picker.getByRole("button", { name: "1 枚を入れる" }).click();
   const card = cards(page).last();
@@ -4502,6 +4513,7 @@ test("a still is used next as a picture of what the form orders, which goes on o
   const base = (await shown(page, "元画像").getAttribute("src"))!;
   await slot(page, "設定画").getByRole("button").click();
   const picker = page.getByRole("dialog", { name: "設定画を選ぶ" });
+  await stockTab(picker, "depot").click();
   await picker.getByRole("button", { name: "執務室" }).click();
   await picker.getByRole("button", { name: "1 枚を入れる" }).click();
   await sendTo(next, "設定画").click();
@@ -6321,6 +6333,335 @@ for (const theme of ["dark", "light"] as const) {
       await pictured(page);
       await shot(page, `takes-open-${theme}-${width}`);
       clear("hold");
+    });
+  }
+}
+
+/** Puts pictures in the stand-in for the depot under labels, as another program or an earlier order would have: `threejs/<path>`, made at `ms`. `labels` says which labels the depot has, and whether each is R18. */
+function depotHas(
+  labels: Record<string, boolean>,
+  items: {
+    path: string;
+    title: string;
+    labels: string[];
+    ms: number;
+    buffer?: Buffer;
+  }[],
+) {
+  mkdirSync(join(ROOT, "depot/threejs"), { recursive: true });
+  for (const item of items) {
+    writeFileSync(join(ROOT, "depot/threejs", item.path), item.buffer ?? PNG);
+  }
+  writeFileSync(
+    join(ROOT, "depot_catalog.json"),
+    JSON.stringify({
+      labels,
+      items: items.map((item) => ({
+        kind: "image",
+        source: "threejs",
+        path: item.path,
+        title: item.title,
+        labels: item.labels,
+        modified_ms: item.ms,
+        trashed_ms: null,
+        width: 32,
+        height: 18,
+      })),
+    }),
+  );
+}
+
+/** The names of the pictures a window to choose them in shows, in their order. */
+async function pictureNames(picker: Locator): Promise<string[]> {
+  return picker
+    .getByRole("listitem")
+    .getByRole("button")
+    .evaluateAll((buttons) =>
+      buttons.map((button) => button.getAttribute("aria-label") ?? ""),
+    );
+}
+
+test("the window of a reference picture opens on the pictures of the open label, in three tabs", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await slot(page, "設定画").getByRole("button").click();
+  const picker = page.getByRole("dialog", { name: "設定画を選ぶ" });
+  await expect(picker.getByRole("tab")).toHaveText([
+    "同ラベル",
+    "別ラベル",
+    "depot",
+  ]);
+  await expect(stockTab(picker, "同ラベル")).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  const files = picker.getByRole("button", { name: "ファイルから" });
+  await expect(files).toBeFocused();
+  await expect(picker.getByRole("searchbox")).toBeVisible();
+  // the tabs, then the row of the file and the filter, then the pictures
+  const tabs = (await picker.getByRole("tablist").boundingBox())!;
+  const bar = (await files.boundingBox())!;
+  expect(tabs.y + tabs.height).toBeLessThanOrEqual(bar.y);
+  // nothing under the label yet: a line says so, and a file can still be chosen
+  await expect(picker.getByRole("tabpanel")).toContainText("まだありません");
+  await expect(files).toBeEnabled();
+  await shot(page, "picker-same-empty-dark", true);
+
+  // the keyboard: back to the tabs, and the arrows move among them and open them
+  await page.keyboard.press("Shift+Tab");
+  await expect(stockTab(picker, "同ラベル")).toBeFocused();
+  await page.keyboard.press("ArrowRight");
+  await expect(stockTab(picker, "別ラベル")).toBeFocused();
+  await expect(stockTab(picker, "別ラベル")).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await expect(picker.getByRole("tabpanel")).toContainText(
+    "ほかのラベルがありません",
+  );
+  await page.keyboard.press("ArrowRight");
+  await expect(stockTab(picker, "depot")).toBeFocused();
+  await expect(picker.getByRole("button", { name: "執務室" })).toBeVisible();
+  await page.keyboard.press("ArrowRight");
+  await expect(stockTab(picker, "同ラベル")).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expect(stockTab(picker, "depot")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(picker).toHaveCount(0);
+
+  // the window of the first frame is as it was: no tabs, the depot's pictures
+  await slot(page, "開始画").getByRole("button").click();
+  const first = page.getByRole("dialog", { name: "開始画を選ぶ" });
+  await expect(first.getByRole("button", { name: "執務室" })).toBeVisible();
+  await expect(first.getByRole("tablist")).toHaveCount(0);
+  await expect(first.getByRole("tab")).toHaveCount(0);
+  await expect(first.getByRole("button", { name: "ファイルから" })).toBeFocused();
+});
+
+test("a file that was a reference picture of an order is offered under its label the next time", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await words(page).fill("猫が振り向く");
+  await slot(page, "設定画").getByRole("button").click();
+  const picker = page.getByRole("dialog", { name: "設定画を選ぶ" });
+  const chooser = page.waitForEvent("filechooser");
+  await picker.getByRole("button", { name: "ファイルから" }).click();
+  await (
+    await chooser
+  ).setFiles({ name: "猫.png", mimeType: "image/png", buffer: TALL_PNG });
+  await make(page).click();
+  await expect(cards(page).last()).toHaveAttribute("data-phase", "done");
+  // it went to the depot, under the name of the label and titled after the file
+  const sent = () =>
+    depotPuts().filter((put) => put.startsWith("/api/files/video-desk/refs/"));
+  await expect.poll(sent).toHaveLength(1);
+  expect(sent()[0]).toMatch(
+    /^\/api\/files\/video-desk\/refs\/猫-[0-9a-f]{8}\.png\?label=未分類&title=猫\.png$/,
+  );
+
+  // the next window of a reference picture has it under the label
+  await slot(page, "設定画", { exact: true }).last().getByRole("button").click();
+  const again = page.getByRole("dialog", { name: "設定画を選ぶ" });
+  const cat = again.getByRole("button", { name: "猫.png" });
+  await expect(cat).toBeVisible();
+  expect(await pictureNames(again)).toEqual(["猫.png"]);
+  await cat.click();
+  await again.getByRole("button", { name: "1 枚を入れる" }).click();
+  await expect(shown(page, "設定画 2")).toHaveAttribute(
+    "src",
+    /^\/api\/depot\/thumb\/video-desk\/refs\/%E7%8C%AB-[0-9a-f]{8}\.png$/,
+  );
+  // ordered with it, the picture is not sent again
+  await make(page).click();
+  await expect(cards(page)).toHaveCount(2);
+  await expect(cards(page).last()).toHaveAttribute("data-phase", "done");
+  const { jobs } = (await (
+    await page.request.get("/api/jobs?label=default")
+  ).json()) as { jobs: Kept[] };
+  expect(jobs.at(-1)?.pictures.refs).toHaveLength(2);
+  await expect
+    .poll(() =>
+      depotPuts().filter((put) => put.startsWith("/api/files/")).length,
+    )
+    .toBe(1);
+});
+
+test("the depot tab lists the pictures the window listed before, in the same order", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await slot(page, "開始画").getByRole("button").click();
+  const first = page.getByRole("dialog", { name: "開始画を選ぶ" });
+  await expect(first.getByRole("button", { name: "執務室" })).toBeVisible();
+  const before = await pictureNames(first);
+  expect(before).toEqual(["執務室", "threejs/other.png"]);
+  await page.keyboard.press("Escape");
+
+  await slot(page, "設定画").getByRole("button").click();
+  const refs = page.getByRole("dialog", { name: "設定画を選ぶ" });
+  await stockTab(refs, "depot").click();
+  await expect(refs.getByRole("button", { name: "執務室" })).toBeVisible();
+  expect(await pictureNames(refs)).toEqual(before);
+});
+
+test("another label's pictures are chosen by its name, and an ordinary label offers no R18 one", async ({
+  page,
+}) => {
+  depotHas({ りんご: false, 別室: true }, [
+    { path: "apple.png", title: "りんごの絵", labels: ["りんご"], ms: 5 },
+    { path: "night.png", title: "夜の絵", labels: ["別室"], ms: 6 },
+  ]);
+  await page.goto("/");
+  await addLabel(page, "りんご");
+  await addLabel(page, "別室", "R18");
+  await addLabel(page, "猫の部屋");
+  await tab(page, "猫の部屋").click();
+  await slot(page, "設定画").getByRole("button").click();
+  const picker = page.getByRole("dialog", { name: "設定画を選ぶ" });
+  await stockTab(picker, "別ラベル").click();
+  const which = picker.getByRole("combobox", { name: "ラベル" });
+  // the labels besides the open one, without the R18 one
+  await expect(which.locator("option")).toHaveText(["未分類", "りんご"]);
+  // the first of them has no picture in the depot
+  await expect(picker.getByRole("tabpanel")).toContainText("まだありません");
+  await which.selectOption({ label: "りんご" });
+  await expect(picker.getByRole("button", { name: "りんごの絵" })).toBeVisible();
+  expect(await pictureNames(picker)).toEqual(["りんごの絵"]);
+  // the select stands within the window, on its own row above the file and the filter
+  const box = (await which.boundingBox())!;
+  const files = (await picker
+    .getByRole("button", { name: "ファイルから" })
+    .boundingBox())!;
+  expect(box.y + box.height).toBeLessThanOrEqual(files.y);
+  await shot(page, "picker-other-dark", true);
+  await page.keyboard.press("Escape");
+
+  // under the R18 label: its own pictures, and every other label to choose from
+  await tab(page, "別室 R18").click();
+  await slot(page, "設定画").getByRole("button").click();
+  const zoned = page.getByRole("dialog", { name: "設定画を選ぶ" });
+  await expect(zoned.getByRole("button", { name: "夜の絵" })).toBeVisible();
+  await stockTab(zoned, "別ラベル").click();
+  await expect(
+    zoned.getByRole("combobox", { name: "ラベル" }).locator("option"),
+  ).toHaveText(["未分類", "りんご", "猫の部屋"]);
+});
+
+test("the filter works on the open tab, and pictures marked under two tabs go in together", async ({
+  page,
+}) => {
+  depotHas({ 未分類: false }, [
+    { path: "cat.png", title: "猫の絵", labels: ["未分類"], ms: 9 },
+  ]);
+  await page.goto("/");
+  await slot(page, "設定画").getByRole("button").click();
+  const picker = page.getByRole("dialog", { name: "設定画を選ぶ" });
+  const cat = picker.getByRole("button", { name: "猫の絵" });
+  const office = picker.getByRole("button", { name: "執務室" });
+  await expect(cat).toBeVisible();
+  expect(await pictureNames(picker)).toEqual(["猫の絵"]);
+  // a word of a picture that is under another tab finds nothing here
+  await picker.getByRole("searchbox").fill("執務");
+  await expect(picker.getByRole("tabpanel")).toContainText("絵がありません");
+  await stockTab(picker, "depot").click();
+  await expect(office).toBeVisible();
+  expect(await pictureNames(picker)).toEqual(["執務室"]);
+  await picker.getByRole("searchbox").fill("");
+
+  // one under the depot tab, one under the label's: both go in, in the order they were marked
+  await office.click();
+  await stockTab(picker, "同ラベル").click();
+  await cat.click();
+  await expect(cat).toHaveText("2");
+  await stockTab(picker, "depot").click();
+  await expect(office).toHaveAttribute("aria-pressed", "true");
+  await picker.getByRole("button", { name: "2 枚を入れる" }).click();
+  await expect(picker).toHaveCount(0);
+  await expect(shown(page, "設定画 1")).toHaveAttribute(
+    "src",
+    "/api/depot/thumb/threejs/office.png",
+  );
+  await expect(shown(page, "設定画 2")).toHaveAttribute(
+    "src",
+    "/api/depot/thumb/threejs/cat.png",
+  );
+});
+
+test("a video in the making says about how long such a video takes", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await order(page, "一本目");
+  set("hold");
+  await words(page).fill("二本目");
+  await make(page).click();
+  const second = cards(page).last();
+  await expect(second.getByRole("status")).toHaveText(
+    /生成中 \d+:\d\d（およそ \d+:\d\d）$/,
+  );
+  await expect(page.locator("body")).not.toContainText("いつもは");
+  await shot(page, "generating-about-dark");
+});
+
+for (const theme of ["dark", "light"] as const) {
+  for (const width of [1280, 800, 400, 320]) {
+    test(`the window of a reference picture fits, with each of its tabs: ${theme}, ${width}px`, async ({
+      page,
+    }) => {
+      const long = "背景と小物と人物の見た目をまとめたラベル";
+      depotHas({ 未分類: false, [long]: false }, [
+        ...[1, 2, 3, 4, 5].map((n) => ({
+          path: `same-${n}.png`,
+          title: `同じラベルの絵 ${n}`,
+          labels: ["未分類"],
+          ms: 10 + n,
+          buffer: n % 2 === 0 ? TALL_PNG : PNG,
+        })),
+        ...[1, 2].map((n) => ({
+          path: `other-${n}.png`,
+          title: `別のラベルの絵 ${n}`,
+          labels: [long],
+          ms: 20 + n,
+        })),
+      ]);
+      await page.emulateMedia({ colorScheme: theme });
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto("/");
+      await addLabel(page, long);
+      await tab(page, "未分類").click();
+      await slot(page, "設定画").getByRole("button").click();
+      const picker = page.getByRole("dialog", { name: "設定画を選ぶ" });
+      for (const [name, file] of [
+        ["同ラベル", "same"],
+        ["別ラベル", "other"],
+        ["depot", "depot"],
+      ] as const) {
+        await stockTab(picker, name).click();
+        await expect(picker.getByRole("listitem").first()).toBeVisible();
+        expect(await overflow(page)).toBeLessThanOrEqual(0);
+        // the tabs and every control stay inside the window
+        const frame = (await picker.boundingBox())!;
+        for (const part of [
+          picker.getByRole("tablist"),
+          picker.getByRole("button", { name: "ファイルから" }),
+          picker.getByRole("searchbox"),
+          picker.getByRole("button", { name: /枚を入れる$/ }),
+          ...(name === "別ラベル"
+            ? [picker.getByRole("combobox", { name: "ラベル" })]
+            : []),
+        ]) {
+          const box = (await part.boundingBox())!;
+          expect(box.x).toBeGreaterThanOrEqual(frame.x);
+          expect(box.x + box.width).toBeLessThanOrEqual(
+            frame.x + frame.width + 0.5,
+          );
+        }
+        // the picture shows the tabs at rest, without the hover of the pointer
+        await page.mouse.move(1, 799);
+        await shot(page, `picker-${file}-${theme}-${width}`, true);
+      }
     });
   }
 }

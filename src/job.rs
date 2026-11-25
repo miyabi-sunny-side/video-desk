@@ -33,6 +33,12 @@ pub struct Picture {
     pub file: String,
     pub width: u32,
     pub height: u32,
+    /// The name of the file it was handed in as. `None` in the records of older versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The item of the depot it was chosen from, as `<source>/<path>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depot: Option<String>,
 }
 
 /// The name of the small copy the page shows for `file`.
@@ -313,6 +319,11 @@ pub struct Job {
     /// label. Done once no take of it is under way or waits.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub pictures_left: bool,
+    /// The files of its reference pictures that are still to be left in the depot, under the
+    /// name of its label: written down when the job is ordered, and put away one by one as
+    /// they are sent, or all at once when the depot did not take one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub filing: Vec<String>,
     /// The job's files are in the R18 place. Not written down: it is where the job was found.
     #[serde(skip)]
     pub zoned: bool,
@@ -356,6 +367,8 @@ struct Record {
     last_take: u32,
     #[serde(default)]
     pictures_left: bool,
+    #[serde(default)]
+    filing: Vec<String>,
     // the take of a record from before there were takes
     #[serde(default)]
     seed: Option<u64>,
@@ -425,6 +438,7 @@ impl TryFrom<Record> for Job {
             last_take: record.last_take.max(numbered),
             // what a job owed then was its pictures as well
             pictures_left: record.pictures_left || (earlier && record.owed.leftovers),
+            filing: record.filing,
             takes,
             zoned: false,
         })
@@ -811,6 +825,7 @@ pub(crate) fn sample(id: &str, phase: Phase) -> Job {
         chosen: None,
         last_take: 1,
         pictures_left: false,
+        filing: Vec::new(),
         zoned: false,
     }
 }
@@ -906,6 +921,8 @@ mod tests {
             file: file.into(),
             width: 1,
             height: 1,
+            name: None,
+            depot: None,
         };
         let pictures = Pictures {
             first: Some(picture("first.png")),
@@ -1301,6 +1318,48 @@ mod tests {
     }
 
     #[test]
+    fn what_is_left_to_send_to_the_depot_and_where_a_picture_came_from_are_kept() {
+        let mut job = sample("a", Phase::Queued);
+        job.filing = vec!["ref1.png".into(), "ref2.jpg".into()];
+        job.pictures.refs = vec![
+            Picture {
+                file: "ref1.png".into(),
+                width: 1,
+                height: 1,
+                name: Some("猫.png".into()),
+                depot: None,
+            },
+            Picture {
+                file: "ref2.jpg".into(),
+                width: 1,
+                height: 1,
+                name: Some("a.jpg".into()),
+                depot: Some("threejs/b/a.jpg".into()),
+            },
+        ];
+        let kept = serde_json::to_value(&job).expect("a job is JSON");
+        assert_eq!(kept["filing"], serde_json::json!(["ref1.png", "ref2.jpg"]));
+        assert_eq!(kept["pictures"]["refs"][0]["name"], "猫.png");
+        assert!(kept["pictures"]["refs"][0].get("depot").is_none(), "{kept}");
+        assert_eq!(kept["pictures"]["refs"][1]["depot"], "threejs/b/a.jpg");
+        let read: Job = serde_json::from_value(kept).expect("readable");
+        assert_eq!(read, job);
+
+        // as the versions before wrote them: nothing left to send, pictures of no known name
+        let mut earlier = serde_json::to_value(sample("b", Phase::Done)).expect("JSON");
+        assert!(
+            earlier.get("filing").is_none(),
+            "while it is owed only: {earlier}"
+        );
+        earlier["pictures"]["first"] =
+            serde_json::json!({"file": "first.png", "width": 2, "height": 1});
+        let read: Job = serde_json::from_value(earlier).expect("readable");
+        assert!(read.filing.is_empty());
+        let first = read.pictures.first.expect("a picture");
+        assert_eq!((first.name, first.depot), (None, None));
+    }
+
+    #[test]
     fn a_record_without_takes_or_a_phase_is_not_read() {
         let mut empty = serde_json::to_value(sample("a", Phase::Done)).expect("JSON");
         empty["takes"] = serde_json::json!([]);
@@ -1525,6 +1584,8 @@ mod tests {
             file: "base.png".into(),
             width: 864,
             height: 480,
+            name: None,
+            depot: None,
         });
         let kept = serde_json::to_value(&job).expect("a job is JSON");
         assert_eq!(kept["kind"], "still");
@@ -1552,6 +1613,8 @@ mod tests {
             file: file.into(),
             width: 1,
             height: 1,
+            name: None,
+            depot: None,
         };
         let pictures = Pictures {
             base: Some(picture("base.png")),

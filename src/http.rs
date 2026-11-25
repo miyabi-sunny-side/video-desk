@@ -3,7 +3,7 @@ use crate::{
     depot,
     desk::{
         self, Desk, Export, Missing, Order, Passage, Refusal, Source, Unchanged, Undrafted,
-        Unstarted, Untranslated,
+        Unlisted, Unstarted, Untranslated,
     },
     job::{self, Job, Kind},
     label::{self, Label},
@@ -601,9 +601,13 @@ async fn read_order(desk: &Desk, mut multipart: Multipart) -> Result<Order, Resp
         .map_err(|e| invalid(e.to_string()))?
     {
         let name = part.name().unwrap_or("").to_owned();
-        if part.file_name().is_some() {
+        if let Some(file) = part.file_name() {
+            let handed = Some(file.to_owned());
             let bytes = part.bytes().await.map_err(|e| invalid(e.to_string()))?;
-            let bytes = Source::Upload(bytes.to_vec());
+            let bytes = Source::Upload {
+                bytes: bytes.to_vec(),
+                name: handed,
+            };
             match name.as_str() {
                 "first" => form.first = Some(bytes),
                 "last" => form.last = Some(bytes),
@@ -831,39 +835,96 @@ pub fn pictures_of(items: &Value) -> Vec<Value> {
         .collect()
 }
 
-async fn depot(desk: &Desk, segments: &[&str]) -> Result<reqwest::Response, Response> {
-    let unavailable =
-        |message: String| problem(StatusCode::BAD_GATEWAY, "depot_unavailable", message);
-    let base = desk
-        .config
-        .depot
-        .as_ref()
-        .ok_or_else(|| problem(StatusCode::NOT_FOUND, "no_depot", "no depot is set"))?;
-    let mut url = reqwest::Url::parse(base).map_err(|e| unavailable(e.to_string()))?;
-    url.path_segments_mut()
-        .map_err(|()| unavailable("the depot URL cannot hold a path".into()))?
-        .extend(segments);
-    let response = reqwest::Client::new()
+fn depot_unavailable(message: String) -> Response {
+    problem(StatusCode::BAD_GATEWAY, "depot_unavailable", message)
+}
+
+/// The answer when the settings name no depot.
+fn no_depot() -> Response {
+    problem(StatusCode::NOT_FOUND, "no_depot", "no depot is set")
+}
+
+/// Asks the depot; any answer it gives.
+async fn ask_depot(url: reqwest::Url) -> Result<reqwest::Response, Response> {
+    reqwest::Client::new()
         .get(url)
         .timeout(Duration::from_secs(30))
         .send()
         .await
-        .map_err(|e| unavailable(e.to_string()))?;
+        .map_err(|e| depot_unavailable(e.to_string()))
+}
+
+async fn depot(desk: &Desk, segments: &[&str]) -> Result<reqwest::Response, Response> {
+    let mut url = reqwest::Url::parse(desk.config.depot.as_deref().ok_or_else(no_depot)?)
+        .map_err(|e| depot_unavailable(e.to_string()))?;
+    url.path_segments_mut()
+        .map_err(|()| depot_unavailable("the depot URL cannot hold a path".into()))?
+        .extend(segments);
+    let response = ask_depot(url).await?;
     if response.status().is_success() {
         Ok(response)
     } else {
-        Err(unavailable(format!("HTTP {}", response.status())))
+        Err(depot_unavailable(format!("HTTP {}", response.status())))
     }
 }
 
-async fn depot_pictures(State(desk): State<Arc<Desk>>) -> Response {
-    let response = match depot(&desk, &["api", "items"]).await {
-        Ok(response) => response,
-        Err(problem) => return problem,
+/// What a list of the depot's pictures is asked for: those under the depot's label that has
+/// the name of label `label`, when it is given, by a page that is under label `from`.
+#[derive(Deserialize)]
+struct Labelled {
+    label: Option<String>,
+    from: Option<String>,
+}
+
+/// The pictures of the depot's label `name`; none when the depot has no such label, or when
+/// it is R18 there and `r18`, which says whether the label it is listed for is, is not.
+async fn labelled_pictures(desk: &Desk, name: &str, r18: bool) -> Result<Value, Response> {
+    let base = desk.config.depot.as_deref().ok_or_else(no_depot)?;
+    let none = json!({"items": []});
+    if !r18 {
+        // an ordinary label lists no picture of the depot's zone
+        let labels = depot(desk, &["api", "labels"]).await?;
+        let labels: Value = labels
+            .json()
+            .await
+            .map_err(|e| depot_unavailable(e.to_string()))?;
+        if depot::zoned(&labels, name) != Some(false) {
+            return Ok(none);
+        }
+    }
+    let response = ask_depot(depot::items_url(base, name).map_err(depot_unavailable)?).await?;
+    match response.status() {
+        reqwest::StatusCode::NOT_FOUND => Ok(none),
+        status if status.is_success() => response
+            .json()
+            .await
+            .map_err(|e| depot_unavailable(e.to_string())),
+        status => Err(depot_unavailable(format!("HTTP {status}"))),
+    }
+}
+
+async fn depot_pictures(State(desk): State<Arc<Desk>>, Query(asked): Query<Labelled>) -> Response {
+    let items = match asked.label {
+        None => match depot(&desk, &["api", "items"]).await {
+            Ok(response) => response
+                .json::<Value>()
+                .await
+                .map_err(|e| depot_unavailable(e.to_string())),
+            Err(problem) => Err(problem),
+        },
+        Some(label) => match desk.depot_label(&label, asked.from.as_deref()) {
+            Ok((name, r18)) => labelled_pictures(&desk, &depot::label_name(&name), r18).await,
+            Err(Unlisted::NoSuchLabel) => Err(no_such_label()),
+            Err(Unlisted::Zoned) => Err(problem(
+                StatusCode::BAD_REQUEST,
+                "label_zoned",
+                "the pictures of an R18 label are not listed under an ordinary one",
+            )),
+        },
     };
-    match response.json::<Value>().await {
+    match items {
         Ok(items) => Json(json!({"pictures": pictures_of(&items)})).into_response(),
-        Err(e) => problem(StatusCode::BAD_GATEWAY, "depot_unavailable", e.to_string()),
+        Err(problem) => problem,
     }
 }
 

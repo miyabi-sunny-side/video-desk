@@ -1358,6 +1358,9 @@
   <Picker
     title={pickerTitle(choosing)}
     room={room(choosing)}
+    stocks={choosing !== null && typeof choosing !== "string"}
+    labels={shelf.labels ?? []}
+    current={shelf.current}
     onfiles={filesInstead}
     onpick={chosen}
     onclose={() => {

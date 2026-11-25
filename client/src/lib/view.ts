@@ -556,7 +556,7 @@ export function status(
           ? "（モデルの読み込みを含む）"
           : usualSeconds === null
             ? ""
-            : `（いつもは約 ${clock(usualSeconds)}）`;
+            : `（およそ ${clock(usualSeconds)}）`;
       return { text: `生成中 ${elapsed}${usually}`, tone: "busy" };
     }
     case "done":

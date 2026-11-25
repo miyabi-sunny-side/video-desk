@@ -1077,10 +1077,10 @@ async fn pictures_reach_the_llm_and_comfyui() {
     assert_eq!(
         job["pictures"],
         json!({
-            "first": {"file": "first.png", "width": 64, "height": 36},
-            "last": {"file": "last.png", "width": 64, "height": 36},
+            "first": {"file": "first.png", "width": 64, "height": 36, "name": "a.png"},
+            "last": {"file": "last.png", "width": 64, "height": 36, "name": "b.png"},
             "base": null,
-            "refs": [{"file": "ref1.png", "width": 80, "height": 40}],
+            "refs": [{"file": "ref1.png", "width": 80, "height": 40, "name": "sheet.png"}],
         })
     );
 
@@ -1642,7 +1642,9 @@ async fn a_picture_can_be_picked_from_the_depot() {
     let job = rig.reaches(&id, "done").await;
     assert_eq!(
         job["pictures"]["first"],
-        json!({"file": "first.png", "width": 48, "height": 32})
+        json!({"file": "first.png", "width": 48, "height": 32, "name": "絵.png",
+               "depot": "comfyui/sub dir/絵.png"}),
+        "named after the item it came from"
     );
     let (status, refused) = rig
         .order(words("猫").text("last", "depot:comfyui/missing.png"))
@@ -3963,8 +3965,8 @@ async fn a_picture_is_changed_into_a_still_by_an_image_model() {
         job["pictures"],
         json!({
             "first": null, "last": null,
-            "base": {"file": "base.png", "width": 864, "height": 480},
-            "refs": [{"file": "ref1.png", "width": 80, "height": 40}],
+            "base": {"file": "base.png", "width": 864, "height": 480, "name": "frame.png"},
+            "refs": [{"file": "ref1.png", "width": 80, "height": 40, "name": "hat.png"}],
         })
     );
 
@@ -4428,8 +4430,8 @@ async fn a_still_becomes_a_picture_of_the_next_job() {
     let job = rig.reaches(&next, "done").await;
     assert_eq!(
         job["pictures"]["base"],
-        json!({"file": "base.png", "width": 96, "height": 54}),
-        "a copy of its own"
+        json!({"file": "base.png", "width": 96, "height": 54, "name": format!("{made}.png")}),
+        "a copy of its own, named as the still is saved"
     );
     // the first picture of the next video, and one of its reference pictures
     let video = rig
@@ -5933,6 +5935,554 @@ mod takes {
     }
 }
 
+/// The reference pictures an order leaves in the depot, and the depot's pictures of a label.
+mod refs {
+    use super::*;
+
+    /// A picture of one colour: each colour is another picture to the depot.
+    pub(super) fn coloured(rgb: [u8; 3]) -> Vec<u8> {
+        let mut out = Vec::new();
+        image::RgbImage::from_pixel(24, 16, image::Rgb(rgb))
+            .write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        out
+    }
+
+    /// The first eight hex digits of the SHA-256 of `bytes`.
+    pub(super) fn sha8(bytes: &[u8]) -> String {
+        use sha2::Digest;
+        let digest = sha2::Sha256::digest(bytes);
+        format!(
+            "{:08x}",
+            u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]])
+        )
+    }
+
+    /// What the stand-in for the depot was sent or had changed: its items, by `<source>/<path>`.
+    pub(super) fn depot_items(rig: &Rig) -> serde_json::Map<String, Value> {
+        let known: Value = std::fs::read(rig.path("depot_catalog.json")).map_or_else(
+            |_| json!({"items": []}),
+            |text| serde_json::from_slice(&text).unwrap(),
+        );
+        known["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| {
+                let key = format!(
+                    "{}/{}",
+                    item["source"].as_str().unwrap(),
+                    item["path"].as_str().unwrap()
+                );
+                (key, item.clone())
+            })
+            .collect()
+    }
+
+    /// The requests the depot got, as `<method> <path>` with the query, decoded, in order.
+    pub(super) fn asked(rig: &Rig) -> Vec<String> {
+        rig.calls("depot")
+            .iter()
+            .map(|call| {
+                let path = call["path"].as_str().unwrap().replace('+', " ");
+                let path = reqwest::Url::parse(&format!("http://d{path}")).unwrap();
+                let query = path.query().map(|query| {
+                    let pairs = reqwest::Url::parse(&format!("http://d/?{query}")).unwrap();
+                    let pairs: Vec<String> = pairs
+                        .query_pairs()
+                        .map(|(k, v)| format!("{k}={v}"))
+                        .collect();
+                    format!("?{}", pairs.join("&"))
+                });
+                let segments: Vec<String> = path
+                    .path()
+                    .split('/')
+                    .map(|part| {
+                        reqwest::Url::parse(&format!("http://d/?x={part}"))
+                            .unwrap()
+                            .query_pairs()
+                            .next()
+                            .map(|(_, v)| v.into_owned())
+                            .unwrap_or_default()
+                    })
+                    .collect();
+                format!(
+                    "{} {}{}",
+                    call["method"].as_str().unwrap(),
+                    segments.join("/"),
+                    query.unwrap_or_default()
+                )
+            })
+            .collect()
+    }
+
+    /// Waits until job `id` has left its reference pictures in the depot, or tried to.
+    pub(super) async fn filed(rig: &Rig, id: &str) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let job = rig.job(id).await;
+            if job.is_object() && job.get("filing").is_none() {
+                return job;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the pictures were not sent: {job}"
+            );
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    }
+
+    /// Waits until every take of job `id` has ended.
+    async fn all_ended(rig: &Rig, id: &str) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let job = rig.job(id).await;
+            let takes = job["takes"].as_array().cloned().unwrap_or_default();
+            if !takes.is_empty() && takes.iter().all(|take| take["phase"] == "done") {
+                return job;
+            }
+            assert!(Instant::now() < deadline, "the takes did not end: {job}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// The pictures the desk lists for the picker, with the query it is given.
+    async fn listed(rig: &Rig, query: &str) -> (u16, Value) {
+        rig.get(&format!("/api/depot/pictures{query}")).await
+    }
+
+    /// The paths of a list of pictures.
+    fn paths(list: &Value) -> Vec<String> {
+        list["pictures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|picture| {
+                format!(
+                    "{}/{}",
+                    picture["source"].as_str().unwrap(),
+                    picture["path"].as_str().unwrap()
+                )
+            })
+            .collect()
+    }
+
+    /// Puts a picture in the depot, as another program would have: `threejs/<name>`, under
+    /// `labels`, made at `ms`.
+    fn in_depot(rig: &Rig, pictures: &[(&str, &[&str], u64, &[u8])]) {
+        std::fs::create_dir_all(rig.path("depot/threejs")).unwrap();
+        let mut items = Vec::new();
+        for (name, labels, ms, bytes) in pictures {
+            std::fs::write(rig.path(&format!("depot/threejs/{name}")), bytes).unwrap();
+            items.push(json!({"kind": "image", "source": "threejs", "path": name, "modified_ms": ms,
+                              "trashed_ms": null, "title": null, "labels": labels, "width": 24, "height": 16}));
+        }
+        rig.set("depot.json", &json!({"items": items}).to_string());
+    }
+
+    #[tokio::test]
+    async fn the_reference_pictures_of_an_order_are_left_in_the_depot_under_the_name_of_its_label()
+    {
+        let rig = Rig::new().await;
+        let label = rig.label("猫の部屋", false).await;
+        let cat = coloured([200, 120, 30]);
+        let apple = coloured([30, 160, 60]);
+        let order = || {
+            words("猫がりんごを見る")
+                .text("label", label.clone())
+                .part("first", file(coloured([0, 0, 200]), "始め.png"))
+                .part("ref", file(cat.clone(), "猫.png"))
+                .part("ref", file(apple.clone(), "りんご.png"))
+        };
+        let id = rig.ordered(order()).await;
+        filed(&rig, &id).await;
+        let items = depot_items(&rig);
+        let cat_path = format!("refs/猫-{}.png", sha8(&cat));
+        let apple_path = format!("refs/りんご-{}.png", sha8(&apple));
+        for (path, title, bytes) in [
+            (&cat_path, "猫.png", &cat),
+            (&apple_path, "りんご.png", &apple),
+        ] {
+            let item = &items[&format!("video-desk/{path}")];
+            assert_eq!(item["labels"], json!(["猫の部屋"]), "{item}");
+            assert_eq!(item["title"], title, "{item}");
+            let sent = std::fs::read(rig.path(&format!("depot_store/video-desk/{path}"))).unwrap();
+            assert_eq!(&sent, bytes, "the picture as it was handed in");
+        }
+        assert_eq!(items.len(), 2, "the reference pictures only: {items:?}");
+        let record =
+            std::fs::read_to_string(rig.path(&format!("state/jobs/{id}/job.json"))).unwrap();
+        assert!(
+            !record.contains("filing"),
+            "nothing is left to send: {record}"
+        );
+
+        // the same pictures again: the depot has them
+        let again = rig.ordered(order()).await;
+        filed(&rig, &again).await;
+        assert_eq!(depot_items(&rig).len(), 2);
+        let sent = |rig: &Rig| {
+            asked(rig)
+                .iter()
+                .filter(|call| call.starts_with("PUT /api/files/"))
+                .count()
+        };
+        assert_eq!(sent(&rig), 2, "{:?}", asked(&rig));
+
+        // more takes of the job send nothing
+        all_ended(&rig, &id).await;
+        let before = rig.calls("depot").len();
+        for _ in 0..3 {
+            let (status, job) = rig
+                .send(
+                    reqwest::Method::POST,
+                    &format!("/api/jobs/{id}/takes"),
+                    json!({}),
+                )
+                .await;
+            assert_eq!(status, 201, "{job}");
+        }
+        let job = all_ended(&rig, &id).await;
+        assert_eq!(job["takes"].as_array().unwrap().len(), 4);
+        assert_eq!(rig.calls("depot").len(), before, "{:?}", asked(&rig));
+    }
+
+    #[tokio::test]
+    async fn a_still_leaves_its_reference_pictures_and_not_the_picture_it_changes() {
+        let rig = Rig::stills().await;
+        let base = coloured([10, 10, 10]);
+        let cat = coloured([200, 120, 30]);
+        let id = rig
+            .ordered(
+                words("猫を白くする")
+                    .text("kind", "still")
+                    .part("base", file(base, "元.png"))
+                    .part("ref", file(cat.clone(), "猫.png")),
+            )
+            .await;
+        filed(&rig, &id).await;
+        let items = depot_items(&rig);
+        let keys: Vec<&String> = items.keys().collect();
+        assert_eq!(keys, [&format!("video-desk/refs/猫-{}.png", sha8(&cat))]);
+        assert_eq!(
+            items[keys[0].as_str()]["labels"],
+            json!(["未分類"]),
+            "the default label"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_picture_from_the_depot_is_given_the_label_where_it_is() {
+        let rig = Rig::new().await;
+        let office = coloured([90, 90, 200]);
+        in_depot(&rig, &[("office.png", &["背景"], 2, &office)]);
+        let label = rig.label("猫の部屋", false).await;
+        let id = rig
+            .ordered(
+                words("猫が執務室にいる")
+                    .text("label", label)
+                    .text("ref", "depot:threejs/office.png"),
+            )
+            .await;
+        filed(&rig, &id).await;
+        let calls = asked(&rig);
+        assert!(
+            calls.contains(&"PATCH /api/items/threejs/office.png".to_owned()),
+            "{calls:?}"
+        );
+        assert!(
+            !calls.iter().any(|call| call.starts_with("PUT ")),
+            "no copy: {calls:?}"
+        );
+        let patched = rig
+            .calls("depot")
+            .into_iter()
+            .find(|call| call["method"] == "PATCH")
+            .unwrap();
+        assert_eq!(patched["body"], json!({"add_labels": ["猫の部屋"]}));
+        assert_eq!(
+            depot_items(&rig)["threejs/office.png"]["labels"],
+            json!(["背景", "猫の部屋"])
+        );
+
+        // used again from the job, under another label: the same item
+        let again = rig
+            .ordered(words("猫が座る").text("ref", format!("job:{id}/ref1.png")))
+            .await;
+        filed(&rig, &again).await;
+        assert!(
+            !asked(&rig).iter().any(|call| call.starts_with("PUT ")),
+            "{:?}",
+            asked(&rig)
+        );
+        assert_eq!(
+            depot_items(&rig)["threejs/office.png"]["labels"],
+            json!(["背景", "猫の部屋", "未分類"])
+        );
+    }
+
+    #[tokio::test]
+    async fn under_an_r18_label_the_depots_label_is_made_r18_before_the_picture_is_sent_into_the_zone()
+     {
+        let rig = Rig::new().await;
+        let zone = rig.label("別室", true).await;
+        let cat = coloured([200, 120, 30]);
+        let id = rig
+            .ordered(
+                words("猫が振り向く")
+                    .text("label", zone)
+                    .part("ref", file(cat.clone(), "猫.png")),
+            )
+            .await;
+        filed(&rig, &id).await;
+        let path = format!("r18/refs/猫-{}.png", sha8(&cat));
+        let calls = asked(&rig);
+        let marked = calls.iter().position(|call| call == "PUT /api/labels/別室");
+        let sent = calls.iter().position(|call| {
+            call == &format!("PUT /api/files/video-desk/{path}?label=別室&title=猫.png&zone=r18")
+        });
+        assert!(
+            marked.is_some() && sent.is_some() && marked < sent,
+            "first the label: {calls:?}"
+        );
+        assert_eq!(
+            calls[0], "PUT /api/labels/別室",
+            "before anything else: {calls:?}"
+        );
+        assert_eq!(rig.depot_labels().await["別室"], true);
+        assert_eq!(
+            depot_items(&rig)[&format!("video-desk/{path}")]["labels"],
+            json!(["別室"])
+        );
+        // not in the list that names no label
+        let (_, open) = rig
+            .http
+            .get(format!("http://127.0.0.1:{}/api/items", rig.depot))
+            .send()
+            .await
+            .map(|r| (0, r))
+            .unwrap();
+        let open: Value = open.json().await.unwrap();
+        assert_eq!(open["items"], json!([]), "{open}");
+        assert!(
+            rig.logged(&id)
+                .iter()
+                .all(|line| !line.contains("猫") && !line.contains("別室")),
+            "{:?}",
+            rig.logged(&id)
+        );
+    }
+
+    #[tokio::test]
+    async fn under_an_r18_label_a_picture_from_the_depot_is_copied_into_the_zone_and_left_where_it_was()
+     {
+        let rig = Rig::new().await;
+        let office = coloured([90, 90, 200]);
+        in_depot(&rig, &[("office.png", &["背景"], 2, &office)]);
+        let zone = rig.label("別室", true).await;
+        let id = rig
+            .ordered(
+                words("猫が執務室にいる")
+                    .text("label", zone.clone())
+                    .text("ref", "depot:threejs/office.png"),
+            )
+            .await;
+        filed(&rig, &id).await;
+        let calls = asked(&rig);
+        assert!(
+            !calls.iter().any(|call| call.starts_with("PATCH ")),
+            "the item keeps its labels: {calls:?}"
+        );
+        let copy = format!("r18/refs/office-{}.png", sha8(&office));
+        assert!(
+            calls.contains(&format!(
+                "PUT /api/files/video-desk/{copy}?label=別室&title=office.png&zone=r18"
+            )),
+            "{calls:?}"
+        );
+        let items = depot_items(&rig);
+        assert!(
+            !items.contains_key("threejs/office.png"),
+            "untouched: {items:?}"
+        );
+
+        // the copy, chosen again under the label, is the one item
+        let again = rig
+            .ordered(
+                words("猫が座る")
+                    .text("label", zone)
+                    .text("ref", format!("depot:video-desk/{copy}")),
+            )
+            .await;
+        filed(&rig, &again).await;
+        let puts = asked(&rig)
+            .iter()
+            .filter(|call| call.starts_with("PUT /api/files/"))
+            .count();
+        assert_eq!(puts, 1, "{:?}", asked(&rig));
+    }
+
+    #[tokio::test]
+    async fn without_a_depot_nothing_is_sent() {
+        let rig = Rig::set_up(Setup {
+            depot: false,
+            ..Setup::default()
+        })
+        .await;
+        let id = rig
+            .ordered(words("猫が振り向く").part("ref", file(coloured([200, 120, 30]), "猫.png")))
+            .await;
+        let job = rig.reaches(&id, "done").await;
+        assert!(job.get("filing").is_none(), "{job}");
+        assert!(rig.calls("depot").is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_order_without_reference_pictures_sends_nothing() {
+        let rig = Rig::new().await;
+        let id = rig
+            .ordered(words("猫が振り向く").part("first", file(coloured([200, 120, 30]), "猫.png")))
+            .await;
+        let job = rig.reaches(&id, "done").await;
+        assert!(job.get("filing").is_none(), "{job}");
+        assert!(rig.calls("depot").is_empty(), "{:?}", asked(&rig));
+    }
+
+    #[tokio::test]
+    async fn a_depot_that_refuses_or_does_not_answer_holds_up_nothing_and_is_said_in_the_log() {
+        let mut rig = Rig::new().await;
+        let cat = coloured([200, 120, 30]);
+        let order = || words("猫が振り向く").part("ref", file(cat.clone(), "猫.png"));
+        rig.set("depot_full", "");
+        let id = rig.ordered(order()).await;
+        rig.reaches(&id, "done").await;
+        filed(&rig, &id).await;
+        let said = rig.logged(&id);
+        assert!(
+            said.iter().any(|line| line.contains("WARN")
+                && line.contains("reference pictures were not left in the depot")
+                && line.contains("500")),
+            "{said:?}"
+        );
+        assert!(depot_items(&rig).is_empty());
+        let record =
+            std::fs::read_to_string(rig.path(&format!("state/jobs/{id}/job.json"))).unwrap();
+        assert!(!record.contains("filing"), "tried once: {record}");
+
+        // the picture used again, once the depot takes it
+        rig.clear("depot_full");
+        let again = rig.ordered(order()).await;
+        filed(&rig, &again).await;
+        assert_eq!(depot_items(&rig).len(), 1);
+
+        // a depot that does not answer
+        rig.stop_server();
+        let yaml = std::fs::read_to_string(rig.path("desk.yaml")).unwrap();
+        let gone = format!("depot: http://127.0.0.1:{}\n", free_port());
+        let yaml = yaml.replace(&format!("depot: http://127.0.0.1:{}\n", rig.depot), &gone);
+        std::fs::write(rig.path("desk.yaml"), yaml).unwrap();
+        rig.start_server().await;
+        let lost = rig.ordered(order()).await;
+        rig.reaches(&lost, "done").await;
+        filed(&rig, &lost).await;
+        let said = rig.logged(&lost);
+        assert!(
+            said.iter()
+                .any(|line| line.contains("WARN") && line.contains("the depot did not answer")),
+            "{said:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_depots_pictures_of_a_label_are_those_under_its_name_there() {
+        let rig = Rig::new().await;
+        let picture = coloured([90, 90, 200]);
+        in_depot(
+            &rig,
+            &[
+                ("office.png", &["猫の部屋"], 3, &picture),
+                ("night.png", &["背景"], 2, &picture),
+                ("door.png", &["猫の部屋", "背景"], 1, &picture),
+            ],
+        );
+        let label = rig.label("猫の部屋", false).await;
+        let (status, all) = listed(&rig, "").await;
+        assert_eq!(status, 200, "{all}");
+        assert_eq!(
+            paths(&all),
+            [
+                "threejs/office.png",
+                "threejs/night.png",
+                "threejs/door.png"
+            ],
+            "as before"
+        );
+        assert!(asked(&rig).contains(&"GET /api/items".to_owned()));
+        // the depot's label is made by an order with a reference picture
+        rig.set(
+            "depot_catalog.json",
+            &json!({"labels": {"猫の部屋": false, "背景": false}, "items": []}).to_string(),
+        );
+        let (status, mine) = listed(&rig, &format!("?label={label}&from={label}")).await;
+        assert_eq!(status, 200, "{mine}");
+        assert_eq!(paths(&mine), ["threejs/office.png", "threejs/door.png"]);
+        assert!(
+            asked(&rig).contains(&"GET /api/items?label=猫の部屋".to_owned()),
+            "{:?}",
+            asked(&rig)
+        );
+        let (_, other) = listed(&rig, "?label=default").await;
+        assert_eq!(
+            other["pictures"],
+            json!([]),
+            "a label the depot does not have: {other}"
+        );
+        let (status, _) = listed(&rig, "?label=20990101-000000-0000").await;
+        assert_eq!(status, 404);
+        let (status, _) = listed(&rig, &format!("?label={label}&from=20990101-000000-0000")).await;
+        assert_eq!(status, 404);
+    }
+
+    #[tokio::test]
+    async fn an_ordinary_label_lists_no_picture_of_an_r18_one() {
+        let rig = Rig::new().await;
+        let picture = coloured([90, 90, 200]);
+        in_depot(
+            &rig,
+            &[
+                ("office.png", &["別室"], 1, &picture),
+                ("day.png", &["猫の部屋"], 2, &picture),
+            ],
+        );
+        rig.set(
+            "depot_catalog.json",
+            &json!({"labels": {"別室": true, "猫の部屋": true}, "items": []}).to_string(),
+        );
+        let open = rig.label("猫の部屋", false).await;
+        let zone = rig.label("別室", true).await;
+        let (status, refused) = listed(&rig, &format!("?label={zone}&from={open}")).await;
+        assert_eq!(status, 400, "{refused}");
+        assert_eq!(refused["error"], "label_zoned");
+        let (status, zoned) = listed(&rig, &format!("?label={zone}&from={zone}")).await;
+        assert_eq!(status, 200, "{zoned}");
+        assert_eq!(
+            paths(&zoned),
+            ["threejs/office.png"],
+            "under the R18 label itself"
+        );
+        let (status, _) = listed(&rig, &format!("?label={open}&from={zone}")).await;
+        assert_eq!(status, 200, "the others, under an R18 label");
+        // a label that is ordinary here and R18 in the depot
+        let (_, mine) = listed(&rig, &format!("?label={open}&from={open}")).await;
+        assert_eq!(mine["pictures"], json!([]), "{mine}");
+        assert!(
+            !asked(&rig).contains(&"GET /api/items?label=猫の部屋".to_owned()),
+            "the depot's zone is not asked for: {:?}",
+            asked(&rig)
+        );
+    }
+}
+
 mod restart {
     use super::*;
 
@@ -7164,6 +7714,52 @@ mod restart {
             written.push((id, label, phase, dir, text, failure_of(&job)));
         }
         written
+    }
+
+    #[tokio::test]
+    async fn reference_pictures_cut_off_by_a_kill_are_sent_when_the_desk_starts_again() {
+        use super::refs::{asked, coloured, depot_items, filed, sha8};
+        let mut rig = Rig::new().await;
+        let cat = coloured([200, 120, 30]);
+        let apple = coloured([30, 160, 60]);
+        let second = format!("refs/りんご-{}.png", sha8(&apple));
+        // the first is sent; the desk is killed while it sends the second
+        rig.set("depot_ask_hold", &second);
+        let id = rig
+            .ordered(
+                words("猫がりんごを見る")
+                    .part("ref", file(cat.clone(), "猫.png"))
+                    .part("ref", file(apple.clone(), "りんご.png")),
+            )
+            .await;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !asked(&rig).contains(&format!("GET /api/items/video-desk/{second}")) {
+            assert!(Instant::now() < deadline, "{:?}", asked(&rig));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            record(&rig, &id)["filing"],
+            json!(["ref2.png"]),
+            "what is left to send is written down as it goes"
+        );
+        rig.kill_server(KILL);
+        rig.clear("depot_ask_hold");
+        rig.start_server().await;
+        filed(&rig, &id).await;
+        let items = depot_items(&rig);
+        for path in [format!("refs/猫-{}.png", sha8(&cat)), second] {
+            assert_eq!(
+                items[&format!("video-desk/{path}")]["labels"],
+                json!(["未分類"]),
+                "{path}"
+            );
+        }
+        let puts = asked(&rig)
+            .iter()
+            .filter(|call| call.starts_with("PUT /api/files/"))
+            .count();
+        assert_eq!(puts, 2, "each once: {:?}", asked(&rig));
+        assert!(record(&rig, &id).get("filing").is_none());
     }
 
     /// What a record says of a failure.

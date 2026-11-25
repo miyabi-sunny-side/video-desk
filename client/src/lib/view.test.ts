@@ -319,7 +319,7 @@ describe("status", () => {
       tone: "busy",
     });
     expect(status(generating, 1083, 160).text).toBe(
-      "生成中 1:23（いつもは約 2:40）",
+      "生成中 1:23（およそ 2:40）",
     );
     expect(status(generating, 990, null).text).toBe("生成中 0:00");
   });

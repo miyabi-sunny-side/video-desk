@@ -49,13 +49,20 @@ LLM (LLM_PORT)
   llm_hold      while present, a request is not answered
   DIR/llm_most holds the most requests the LLM had at once
 depot (DEPOT_PORT)
-  serves depot.json as /api/items and DIR/depot/ as /files/ and /thumbs/. Takes labels
-  (PUT /api/labels/{name}) and files (PUT /api/files/{source}/{path}) as depot-server v0.1.1
-  does, refusing what it refuses; the files are kept under DIR/depot_store.
+  lists the items of depot.json, with what was sent to it, as depot-server v0.1.1 does:
+  GET /api/items leaves out the items under an R18 label, GET /api/items?label={name} lists
+  those under one label (404 for one it does not have), GET /api/items/{source}/{path} answers
+  one item. Serves DIR/depot/ and DIR/depot_store/ as /files/ and /thumbs/. Takes labels
+  (PUT /api/labels/{name}), files (PUT /api/files/{source}/{path}) and labels put on an item
+  (PATCH /api/items/{source}/{path} with add_labels), refusing what the real one refuses; the
+  files are kept under DIR/depot_store, what it knows of them and of the labels in
+  DIR/depot_catalog.json (remove it to begin anew).
   depot_label_refused  while present, PUT /api/labels answers 500
   depot_label_plain    while present, PUT /api/labels leaves the label an ordinary one
   depot_hold           while present, an upload is not answered
   depot_full           while present, an upload answers 500
+  depot_ask_hold       while present, GET /api/items/{source}/{path} is not answered: for every
+                       path, or for those that hold what the flag holds
 
 Every request is appended to DIR/calls as one JSON object per line. "ready" is printed when
 all four ports are bound; a port that is taken ends the process instead.
@@ -478,8 +485,33 @@ class Llm(Base):
         self.answer({"choices": [{"message": {"content": reply[:room]}, "finish_reason": "stop" if len(reply) <= room else "length"}]})
 
 
-depot_labels = {}  # name -> whether it is R18
-depot_items = []  # what was uploaded: source, path, labels
+def catalog():
+    """What the depot knows: its labels (name -> whether it is R18) and the items it was sent
+    or changed. Read under the lock."""
+    try:
+        with open(path("depot_catalog.json")) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {"labels": {}, "items": []}
+
+
+def keep_catalog(known):
+    with open(path("depot_catalog.json"), "w") as f:
+        json.dump(known, f, ensure_ascii=False)
+
+
+def depot_list(known):
+    """Every item: those of depot.json, with what was sent or changed in their place."""
+    listed = json.load(open(path("depot.json")))["items"] if flag("depot.json") else []
+    changed = {(item["source"], item["path"]) for item in known["items"]}
+    return [item for item in listed if (item["source"], item["path"]) not in changed] + known["items"]
+
+
+def png_size(data):
+    """The width and height of a PNG; None for anything else."""
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return struct.unpack(">II", data[16:24])
+    return None, None
 
 
 def depot_label(value):
@@ -509,19 +541,70 @@ class Depot(Base):
 
     def do_GET(self):
         note(self.service, "GET", self.path)
-        if self.path == "/api/items":
-            return self.answer(open(path("depot.json"), "rb").read() if flag("depot.json") else {"items": []})
+        url = urllib.parse.urlsplit(self.path)
+        if url.path == "/api/items":
+            with lock:
+                known = catalog()
+                items = depot_list(known)
+            zone = {name for name, r18 in known["labels"].items() if r18}
+            named = dict(urllib.parse.parse_qsl(url.query)).get("label")
+            if named is None:
+                listed = [item for item in items if not zone & set(item.get("labels", []))]
+            elif named not in known["labels"] and not any(named in item.get("labels", []) for item in items):
+                return self.answer({"error": "no such label"}, 404)
+            else:
+                # an ordinary label lists none of the items it shares with an R18 one
+                listed = [item for item in items if named in item.get("labels", []) and (named in zone or not zone & set(item["labels"]))]
+            return self.answer({"items": listed, "sources": []})
+        if url.path.startswith("/api/items/"):
+            source, _, rel = urllib.parse.unquote(url.path[len("/api/items/"):]).partition("/")
+            while flag("depot_ask_hold") and open(path("depot_ask_hold")).read().strip() in rel:
+                time.sleep(0.05)
+            with lock:
+                found = [item for item in depot_list(catalog()) if (item["source"], item["path"]) == (source, rel)]
+            return self.answer(found[0]) if found else self.answer({"error": "not found"}, 404)
         if self.path == "/api/labels":
             with lock:
-                labels = [{"name": name, "r18": r18, "items": sum(name in item["labels"] for item in depot_items)} for name, r18 in depot_labels.items()]
+                known = catalog()
+                items = depot_list(known)
+            labels = [{"name": name, "r18": r18, "items": sum(name in item.get("labels", []) for item in items)} for name, r18 in known["labels"].items()]
             return self.answer({"labels": labels})
         if self.path.startswith("/view/"):
             return self.answer(b"<!doctype html><title>depot</title>", kind="text/html")
         match = re.match(r"/(files|thumbs)/(.+)", urllib.parse.unquote(self.path))
-        file = match and path(os.path.join("depot", match.group(2)))
-        if file and os.path.isfile(file):
-            return self.answer(open(file, "rb").read(), kind="image/png")
+        for place in ("depot", "depot_store"):
+            file = match and path(os.path.join(place, match.group(2)))
+            if file and os.path.isfile(file):
+                return self.answer(open(file, "rb").read(), kind="image/png")
         self.answer({"error": "not found"}, 404)
+
+    def do_PATCH(self):
+        url = urllib.parse.urlsplit(self.path)
+        body = self.json()
+        if not url.path.startswith("/api/items/"):
+            return self.answer({"error": "not found"}, 404)
+        source, _, rel = urllib.parse.unquote(url.path[len("/api/items/"):]).partition("/")
+        unknown = set(body) - {"title", "note", "labels", "add_labels", "remove_labels", "source", "path"}
+        if unknown:
+            return self.answer({"error": f"unknown field {sorted(unknown)[0]!r}"}, 400)
+        added = []
+        for one in body.get("add_labels", []):
+            label, refused = depot_label(one)
+            if refused:
+                return self.answer({"error": refused}, 400)
+            added.append(label)
+        with lock:
+            known = catalog()
+            found = [item for item in depot_list(known) if (item["source"], item["path"]) == (source, rel)]
+            if not found:
+                return self.answer({"error": "not found"}, 404)
+            item = dict(found[0])
+            item["labels"] = item.get("labels", []) + [label for label in added if label not in item.get("labels", [])]
+            for label in added:
+                known["labels"].setdefault(label, False)
+            known["items"] = [one for one in known["items"] if (one["source"], one["path"]) != (source, rel)] + [item]
+            keep_catalog(known)
+        return self.answer(item)
 
     def upload(self):
         """The body of a request, sent whole or in chunks."""
@@ -546,17 +629,20 @@ class Depot(Base):
             if flag("depot_label_refused"):
                 return self.answer({"error": "the catalog could not be written"}, 500)
             with lock:
-                if body.get("r18") is False and depot_labels.get(name):
+                known = catalog()
+                labels = known["labels"]
+                if body.get("r18") is False and labels.get(name):
                     return self.answer({"error": f"label {name!r} is R18"}, 409)
-                depot_labels[name] = depot_labels.get(name, False) or (body.get("r18") is True and not flag("depot_label_plain"))
-                items = sum(name in item["labels"] for item in depot_items)
-                return self.answer({"name": name, "r18": depot_labels[name], "items": items})
+                labels[name] = labels.get(name, False) or (body.get("r18") is True and not flag("depot_label_plain"))
+                keep_catalog(known)
+                items = sum(name in item.get("labels", []) for item in depot_list(known))
+                return self.answer({"name": name, "r18": labels[name], "items": items})
         if url.path.startswith("/api/files/"):
             data = self.upload()
             note(self.service, "PUT", self.path, {"bytes": len(data)})
             source, _, rel = urllib.parse.unquote(url.path[len("/api/files/"):]).partition("/")
             rel = depot_path(rel)
-            labels, zone = [], False
+            labels, zone, title = [], False, None
             for key, value in urllib.parse.parse_qsl(url.query, keep_blank_values=True):
                 if key == "label":
                     for one in value.split(","):
@@ -566,12 +652,16 @@ class Depot(Base):
                         labels.append(label)
                 elif key == "zone" and value == "r18":
                     zone = True
-                elif key not in ("title", "note"):
+                elif key == "title":
+                    if len(value.strip()) > 200:
+                        return self.answer({"error": "text may have at most 200 characters"}, 400)
+                    title = value.strip() or None
+                elif key != "note":
                     return self.answer({"error": f"unknown parameter {key!r}; use label, title, note or zone"}, 400)
             if not source or rel is None:
                 return self.answer({"error": "no such file"}, 400)
             with lock:
-                if zone and not any(depot_labels.get(label) for label in labels):
+                if zone and not any(catalog()["labels"].get(label) for label in labels):
                     return self.answer({"error": "none of the labels is R18"}, 409)
             if not data:
                 return self.answer({"error": "the file is empty"}, 400)
@@ -583,15 +673,19 @@ class Depot(Base):
             os.makedirs(os.path.dirname(file), exist_ok=True)
             with open(file, "wb") as f:
                 f.write(data)
+            width, height = png_size(data)
+            image = os.path.splitext(rel)[1].lower() in (".png", ".jpg", ".jpeg", ".webp")
+            item = {"source": source, "path": rel, "kind": "image" if image else "video", "labels": labels, "title": title,
+                    "modified_ms": int(time.time() * 1000), "trashed_ms": None, "width": width, "height": height}
             with lock:
+                known = catalog()
                 for label in labels:
-                    depot_labels.setdefault(label, False)
+                    known["labels"].setdefault(label, False)
                 # like the real one: a file sent under a name that is taken replaces it
-                depot_items[:] = [item for item in depot_items if (item["source"], item["path"]) != (source, rel)]
-                depot_items.append({"source": source, "path": rel, "labels": labels})
+                known["items"] = [one for one in known["items"] if (one["source"], one["path"]) != (source, rel)] + [item]
+                keep_catalog(known)
             host = self.headers.get("Host")
             named = urllib.parse.quote(f"{source}/{rel}")
-            item = {"source": source, "path": rel, "kind": "video", "labels": labels}
             return self.answer({"item": item, "url": f"http://{host}/files/{named}", "page": f"http://{host}/view/{named}"}, 201)
         self.answer({"error": "not found"}, 404)
 

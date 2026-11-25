@@ -334,9 +334,10 @@ export async function moveJob(id: string, label: string): Promise<Job> {
   return send<Job>("PATCH", `/api/jobs/${id}`, { label });
 }
 
-export async function fetchDepot(): Promise<DepotPicture[]> {
+/** The pictures of the depot, newest first: all of them, or with `query` those of one label (see `depotQuery`). */
+export async function fetchDepot(query = ""): Promise<DepotPicture[]> {
   const list = await json<{ pictures: DepotPicture[] }>(
-    await fetch("/api/depot/pictures"),
+    await fetch(`/api/depot/pictures${query}`),
   );
   return list.pictures;
 }

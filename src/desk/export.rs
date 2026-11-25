@@ -273,7 +273,7 @@ fn write_down(run: &Run) -> std::io::Result<()> {
 }
 
 /// What the depot answered to a request it did not carry out.
-async fn refused(response: reqwest::Response) -> String {
+pub(super) async fn refused(response: reqwest::Response) -> String {
     let status = response.status();
     let body = response.text().await.unwrap_or_default();
     let said = serde_json::from_str::<Value>(&body)
@@ -631,7 +631,7 @@ impl Desk {
     }
 
     /// Makes the depot's label R18 and answers with its name as the depot keeps it.
-    async fn mark(&self, depot: &str, name: &str) -> Result<String, String> {
+    pub(super) async fn mark(&self, depot: &str, name: &str) -> Result<String, String> {
         let response = self
             .http
             .put(depot::label_url(depot, name)?)
@@ -658,7 +658,7 @@ impl Desk {
         video: &Path,
     ) -> Result<Option<String>, String> {
         let path = depot::item_path(&depot::file_name(&order.name, &order.stamp), order.r18);
-        let url = depot::upload_url(&order.depot, &path, label, order.r18)?;
+        let url = depot::upload_url(&order.depot, &path, label, order.r18, None)?;
         let file = tokio::fs::File::open(video)
             .await
             .map_err(|e| e.to_string())?;

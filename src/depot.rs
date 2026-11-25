@@ -61,19 +61,150 @@ pub fn label_url(depot: &str, name: &str) -> Result<Url, String> {
     Ok(url)
 }
 
-/// The address a file is sent to (`PUT`). With `r18` the depot is asked to refuse the file
-/// unless `label` is an R18 label there.
-pub fn upload_url(depot: &str, path: &str, label: &str, r18: bool) -> Result<Url, String> {
+/// The address a file is sent to (`PUT`), with its `title` when it has one. With `r18` the
+/// depot is asked to refuse the file unless `label` is an R18 label there.
+pub fn upload_url(
+    depot: &str,
+    path: &str,
+    label: &str,
+    r18: bool,
+    title: Option<&str>,
+) -> Result<Url, String> {
     let mut url = Url::parse(depot).map_err(|e| format!("the depot's address: {e}"))?;
     url.path_segments_mut()
         .map_err(|()| "the depot's address cannot hold a path")?
         .extend(["api", "files", SOURCE])
         .extend(path.split('/'));
     url.query_pairs_mut().append_pair("label", label);
+    if let Some(title) = title {
+        url.query_pairs_mut().append_pair("title", title);
+    }
     if r18 {
         url.query_pairs_mut().append_pair("zone", ZONE);
     }
     Ok(url)
+}
+
+/// The directory, under the source, that holds the reference pictures orders were given.
+pub const REFS: &str = "refs";
+
+/// What leaving a reference picture in the depot comes to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Filing {
+    /// The label is put on the item the picture came from.
+    Label { source: String, path: String },
+    /// The picture is sent to `path` under [`SOURCE`], titled `title`, unless it is there.
+    Upload { path: String, title: String },
+}
+
+/// Where a reference picture of `bytes`, handed in as the file `name`, lies under the
+/// source: in [`REFS`], named after the file and the first eight hex digits of the SHA-256
+/// of the picture, with `ext`, what the picture is. In [`ZONE`] when it comes from an R18
+/// label.
+#[must_use]
+pub fn ref_path(name: &str, bytes: &[u8], ext: &str, r18: bool) -> String {
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(bytes);
+    let content = format!(
+        "{:08x}",
+        u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]])
+    );
+    // the part before the extension; a name that is all extension (".png") has none
+    let stem = match name.rsplit_once('.') {
+        Some((stem, _)) if !stem.is_empty() => stem,
+        _ => name,
+    };
+    // a picture that comes back under the name it was given here keeps it
+    let stem = stem
+        .strip_suffix(content.as_str())
+        .and_then(|stem| stem.strip_suffix('-'))
+        .unwrap_or(stem);
+    let mut kept = String::new();
+    for c in stem.chars().filter(|c| !c.is_control()) {
+        let c = match c {
+            '/' => '／',
+            '\\' => '＼',
+            '.' if kept.is_empty() => '．',
+            c => c,
+        };
+        if kept.len() + c.len_utf8() > STEM {
+            break;
+        }
+        kept.push(c);
+    }
+    if kept.is_empty() || kept == "．" {
+        kept.clear();
+        kept.push_str("ref");
+    }
+    item_path(&format!("{REFS}/{kept}-{content}.{ext}"), r18)
+}
+
+/// The most bytes of a file's name, before the extension, that the name of its reference
+/// picture keeps: with the rest, it stays within the 255 a file name has.
+const STEM: usize = 200;
+/// The most characters of a title the depot takes.
+const TITLE: usize = 200;
+
+/// The title of a reference picture in the depot: the name of the file it was handed in as.
+#[must_use]
+pub fn ref_title(name: &str) -> String {
+    name.trim().chars().take(TITLE).collect()
+}
+
+/// What is done to leave a reference picture in the depot under a label. `from`: the item of
+/// the depot it was chosen from, as its source and path. An item gets the label of an
+/// ordinary label where it is. One that gets an R18 label would be in the zone from then on,
+/// and gone from every other list: a copy of it is sent into the zone instead, unless it is
+/// one of those copies already.
+#[must_use]
+pub fn filing(
+    from: Option<(&str, &str)>,
+    name: &str,
+    bytes: &[u8],
+    ext: &str,
+    r18: bool,
+) -> Filing {
+    let zoned =
+        |source: &str, path: &str| source == SOURCE && path.starts_with(&format!("{ZONE}/"));
+    match from {
+        Some((source, path)) if !r18 || zoned(source, path) => Filing::Label {
+            source: source.to_owned(),
+            path: path.to_owned(),
+        },
+        _ => Filing::Upload {
+            path: ref_path(name, bytes, ext, r18),
+            title: ref_title(name),
+        },
+    }
+}
+
+/// The address of one item (`GET`, `PATCH`).
+pub fn item_url(depot: &str, source: &str, path: &str) -> Result<Url, String> {
+    let mut url = Url::parse(depot).map_err(|e| format!("the depot's address: {e}"))?;
+    url.path_segments_mut()
+        .map_err(|()| "the depot's address cannot hold a path")?
+        .extend(["api", "items", source])
+        .extend(path.split('/'));
+    Ok(url)
+}
+
+/// The address of the list of the items under a label.
+pub fn items_url(depot: &str, label: &str) -> Result<Url, String> {
+    let mut url = Url::parse(depot).map_err(|e| format!("the depot's address: {e}"))?;
+    url.path_segments_mut()
+        .map_err(|()| "the depot's address cannot hold a path")?
+        .extend(["api", "items"]);
+    url.query_pairs_mut().append_pair("label", label);
+    Ok(url)
+}
+
+/// Whether the depot's label `name` is R18, as `GET /api/labels` answered; `None` when the
+/// depot has no such label.
+#[must_use]
+pub fn zoned(labels: &serde_json::Value, name: &str) -> Option<bool> {
+    let labels = labels["labels"].as_array()?;
+    let label = labels.iter().find(|label| label["name"] == name)?;
+    Some(label["r18"].as_bool().unwrap_or(false))
 }
 
 /// An address of the depot as the browser that asked can open it. The depot answers with
@@ -161,15 +292,224 @@ mod tests {
 
     #[test]
     fn a_file_is_sent_with_its_label_and_asks_for_the_zone_only_from_an_r18_label() {
-        let plain = upload_url("http://d:5015", "a b-1.mp4", "a b", false).expect("an address");
+        let plain =
+            upload_url("http://d:5015", "a b-1.mp4", "a b", false, None).expect("an address");
         assert_eq!(
             plain.as_str(),
             "http://d:5015/api/files/video-desk/a%20b-1.mp4?label=a+b"
         );
-        let zoned = upload_url("http://d:5015", "r18/夜-1.mp4", "夜", true).expect("an address");
+        let zoned =
+            upload_url("http://d:5015", "r18/夜-1.mp4", "夜", true, None).expect("an address");
         assert_eq!(
             zoned.as_str(),
             "http://d:5015/api/files/video-desk/r18/%E5%A4%9C-1.mp4?label=%E5%A4%9C&zone=r18"
+        );
+    }
+
+    // the SHA-256 of "abc" begins with ba7816bf
+    const ABC: &[u8] = b"abc";
+
+    #[test]
+    fn a_reference_picture_is_named_after_its_file_and_its_content() {
+        assert_eq!(
+            ref_path("猫.png", ABC, "png", false),
+            "refs/猫-ba7816bf.png"
+        );
+        assert_eq!(
+            ref_path("cat.final.JPEG", ABC, "jpg", false),
+            "refs/cat.final-ba7816bf.jpg",
+            "the extension is that of what the picture is"
+        );
+        assert_eq!(
+            ref_path("cat", ABC, "webp", false),
+            "refs/cat-ba7816bf.webp"
+        );
+        assert_eq!(
+            ref_path("猫.png", ABC, "png", true),
+            "r18/refs/猫-ba7816bf.png",
+            "apart, under an R18 label"
+        );
+        assert_ne!(
+            ref_path("猫.png", ABC, "png", false),
+            ref_path("猫.png", b"abd", "png", false),
+            "another picture of the same name"
+        );
+    }
+
+    #[test]
+    fn a_reference_picture_is_one_file_in_no_directory_of_its_own() {
+        assert_eq!(
+            ref_path("a/b\\c.png", ABC, "png", false),
+            "refs/a／b＼c-ba7816bf.png"
+        );
+        assert_eq!(
+            ref_path(".hidden.png", ABC, "png", false),
+            "refs/．hidden-ba7816bf.png",
+            "the depot takes no hidden file"
+        );
+        assert_eq!(
+            ref_path(".png", ABC, "png", false),
+            "refs/．png-ba7816bf.png"
+        );
+        assert_eq!(
+            ref_path("a\u{7}b\n.png", ABC, "png", false),
+            "refs/ab-ba7816bf.png",
+            "no control character"
+        );
+        for nameless in ["", ".", "\u{7}.png"] {
+            assert_eq!(
+                ref_path(nameless, ABC, "png", false),
+                "refs/ref-ba7816bf.png",
+                "{nameless:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_long_name_is_cut_to_what_a_file_name_holds() {
+        let long = format!("{}.png", "猫".repeat(200));
+        let path = ref_path(&long, ABC, "png", false);
+        let file = path.strip_prefix("refs/").expect("under refs");
+        assert!(file.len() <= 255, "{} bytes", file.len());
+        assert!(
+            file.starts_with("猫猫猫") && file.ends_with("猫-ba7816bf.png"),
+            "{file}"
+        );
+    }
+
+    #[test]
+    fn a_picture_named_after_its_content_already_is_not_named_twice() {
+        assert_eq!(
+            ref_path("猫-ba7816bf.png", ABC, "png", true),
+            "r18/refs/猫-ba7816bf.png"
+        );
+        assert_eq!(
+            ref_path("猫-00000000.png", ABC, "png", false),
+            "refs/猫-00000000-ba7816bf.png",
+            "a number that is not its content's stays"
+        );
+    }
+
+    #[test]
+    fn the_title_of_a_reference_picture_is_its_file_name() {
+        assert_eq!(ref_title(" 猫.png "), "猫.png");
+        assert_eq!(ref_title(&"a".repeat(250)).chars().count(), 200);
+        assert_eq!(ref_title(&"猫".repeat(250)), "猫".repeat(200));
+    }
+
+    #[test]
+    fn a_picture_from_the_depot_is_labelled_where_it_is_and_copied_into_the_zone() {
+        assert_eq!(
+            filing(Some(("threejs", "a/猫.png")), "猫.png", ABC, "png", false),
+            Filing::Label {
+                source: "threejs".into(),
+                path: "a/猫.png".into(),
+            },
+            "an ordinary label is put on the picture itself"
+        );
+        assert_eq!(
+            filing(Some(("threejs", "a/猫.png")), "猫.png", ABC, "png", true),
+            Filing::Upload {
+                path: "r18/refs/猫-ba7816bf.png".into(),
+                title: "猫.png".into(),
+            },
+            "an R18 label would take the picture away from every other list"
+        );
+        assert_eq!(
+            filing(
+                Some((SOURCE, "r18/refs/猫-ba7816bf.png")),
+                "猫-ba7816bf.png",
+                ABC,
+                "png",
+                true
+            ),
+            Filing::Label {
+                source: SOURCE.into(),
+                path: "r18/refs/猫-ba7816bf.png".into(),
+            },
+            "one of the copies in the zone is in it already"
+        );
+        assert_eq!(
+            filing(
+                Some((SOURCE, "refs/猫-ba7816bf.png")),
+                "猫-ba7816bf.png",
+                ABC,
+                "png",
+                true
+            ),
+            Filing::Upload {
+                path: "r18/refs/猫-ba7816bf.png".into(),
+                title: "猫-ba7816bf.png".into(),
+            },
+            "an ordinary one is not"
+        );
+    }
+
+    #[test]
+    fn a_picture_from_elsewhere_is_sent() {
+        for r18 in [false, true] {
+            assert_eq!(
+                filing(None, "猫.png", ABC, "png", r18),
+                Filing::Upload {
+                    path: item_path("refs/猫-ba7816bf.png", r18),
+                    title: "猫.png".into(),
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn an_item_is_named_by_its_source_and_its_path() {
+        let url = item_url("http://d:5015", "video-desk", "r18/refs/夜 a.png").expect("an address");
+        assert_eq!(
+            url.as_str(),
+            "http://d:5015/api/items/video-desk/r18/refs/%E5%A4%9C%20a.png"
+        );
+        assert!(
+            item_url("not an address", "a", "b").is_err(),
+            "a bad setting"
+        );
+    }
+
+    #[test]
+    fn the_list_of_a_label_names_it() {
+        let url = items_url("http://d:5015", "a b,c").expect("an address");
+        assert_eq!(url.as_str(), "http://d:5015/api/items?label=a+b%2Cc");
+    }
+
+    #[test]
+    fn a_reference_picture_is_sent_with_its_title() {
+        let url = upload_url(
+            "http://d:5015",
+            "refs/猫-1.png",
+            "解説",
+            false,
+            Some("猫 & 犬.png"),
+        )
+        .expect("an address");
+        assert_eq!(
+            url.as_str(),
+            "http://d:5015/api/files/video-desk/refs/%E7%8C%AB-1.png?label=%E8%A7%A3%E8%AA%AC&title=%E7%8C%AB+%26+%E7%8A%AC.png"
+        );
+    }
+
+    #[test]
+    fn the_depot_says_which_of_its_labels_are_r18() {
+        let labels = serde_json::json!({"labels": [
+            {"name": "解説", "r18": false, "items": 3},
+            {"name": "夜", "r18": true, "items": 1},
+        ]});
+        assert_eq!(zoned(&labels, "解説"), Some(false));
+        assert_eq!(zoned(&labels, "夜"), Some(true));
+        assert_eq!(
+            zoned(&labels, "朝"),
+            None,
+            "a label the depot does not have"
+        );
+        assert_eq!(
+            zoned(&serde_json::json!({}), "解説"),
+            None,
+            "an answer without labels"
         );
     }
 

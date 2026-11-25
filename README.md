@@ -119,6 +119,13 @@ first and the videos follow below it.
   A video takes up to nine 設定画: the empty 設定画 slot takes several at once (mark them in the
   depot and press "N 枚を入れる", or choose or drop several files). They are numbered in the
   order they go in.
+- The window of a 設定画 has three tabs. 同ラベル, which it opens on, lists the pictures under
+  the depot's label that has the name of the open label, where the 設定画 of earlier orders
+  under it are kept ([Reference pictures in the depot](#reference-pictures-in-the-depot)): a
+  picture from the web that you used once is there from then on. 別ラベル lists those of
+  another label, chosen in a select (under an ordinary label, one of the other ordinary
+  ones), and depot those of the whole depot, as the window of the other slots does. Pictures
+  marked under different tabs go in together.
 - モデル is the video model, when the settings offer more than one
   (["Choosing the video model"](#choosing-the-video-model)). When the page is opened it is on
   the model that was used last.
@@ -317,7 +324,9 @@ switch for stills, and an order for one is refused.
 ## What a job does
 
 1. **Pictures.** Each picture is checked (PNG, JPEG or WebP) and kept with the job under the
-   state directory, together with a small copy for the page.
+   state directory, together with a small copy for the page. With a depot in the settings,
+   the reference pictures are left there as well
+   ([Reference pictures in the depot](#reference-pictures-in-the-depot)).
 2. **Prompt.** The LLM gets your words, the length, the shape and the pictures (at most 1024 px
    on the longer side), each announced as the first frame, the last frame or reference picture
    `<Picture N>`. The LLM does not write the prompt. It answers with the parts: what each
@@ -442,6 +451,9 @@ Besides the jobs:
   (`exports/<label>.json`, or `r18/exports/<label>.json` for an R18 label). An
   export that was under way is begun anew, and its file is sent under the same name: the
   depot replaces it, and holds it once.
+- **Reference pictures.** The reference pictures of a job that are still to be left in the
+  depot are listed in its record (`filing`), and the rest of them are sent when video-desk
+  starts again ([Reference pictures in the depot](#reference-pictures-in-the-depot)).
 - **R18 labels.** A job of an R18 label notes on its record that what it left in ComfyUI is
   still to be taken back ([below](#labels-and-the-r18-zone)), until that is done. What was
   left half-done, or did not reach ComfyUI, is finished when video-desk starts again, once
@@ -719,6 +731,9 @@ A label marked R18 is a zone, for videos that must not turn up among the others:
   ["Limits"](#limits) says what this does not reach.
 - On the page, what you write into the form under an R18 tab stays with the R18 tabs, the
   prompt box included: under the other tabs the form holds what you wrote there.
+- The reference pictures of its jobs go into the depot's zone, under `r18/refs/`
+  ([below](#reference-pictures-in-the-depot)). The window of a 設定画 under an ordinary tab
+  does not offer the R18 labels.
 - Writing a prompt for the form and translating a passage keep nothing: the words go to the
   LLM and come back to the page, and neither a file nor a job is made.
 - The log names a job of an R18 label by its id and does not say why it failed. The reason
@@ -879,6 +894,37 @@ label is R18 by then, the depot is told to make its label R18, in case it had ta
 file (which then lies outside `r18/` in the depot's store). If the depot does not, the export
 says so (`label`). Write the label out again once it is as you want it.
 
+## Reference pictures in the depot
+
+With `depot` in the settings, the reference pictures (設定画) of every order are left in
+depot-server, under the depot's label that has the name of the job's label: the window of a
+設定画 lists them under 同ラベル from then on. The first picture, the last picture and the
+picture a still changes are not.
+
+- **Once for a job**, when it is ordered. The order is answered at once and the pictures are
+  sent after it; a take added to the job sends nothing.
+- **A file, a picture of an earlier job or a still** goes to the source `video-desk` as
+  `refs/<name>-<hash>.<ext>`: the name of the file it was handed in as without its
+  extension, the first eight hex digits of the SHA-256 of the picture, and the extension of
+  what the picture is (`png`, `jpg` or `webp`); `/`, `\` and a `.` at the start of the name
+  are written with their full-width forms. Its title in the depot is the name of the file. A
+  picture the depot has there already is not sent again, only given the label when it lacks
+  it. A picture of an earlier job keeps the name and the depot item it came with; a still is
+  named `<job>.png`, or `<job>-<n>.png` for take `n` from 2 on.
+- **A picture from the depot** is given the label where it is. Nothing is copied.
+- **Under an R18 label** the depot is told to make its label of that name R18 before anything
+  else, and the picture is sent to `r18/refs/…` with `zone=r18`, as an export is
+  ([Joining a label's videos](#joining-a-labels-videos)). A picture from the depot is copied
+  there rather than given the label, because an R18 label would take it out of every other
+  list. One of those copies, chosen again, is given the label where it is.
+- **When the depot does not take them,** because it does not answer or refuses, the job goes
+  on, and the log has a warning that names the job and, under an ordinary label, the
+  reason. The pictures are tried again when an order uses them again.
+- **Listing them.** `GET /api/depot/pictures?label=<id>` lists the depot's label of that
+  name. Under an ordinary label nothing of the depot's zone is listed: a label that is R18
+  in the depot lists nothing, and asking for an R18 label of video-desk from an ordinary one
+  (`from=<id>`) is refused.
+
 ## HTTP API
 
 | Request | Meaning |
@@ -908,7 +954,8 @@ says so (`label`). Write the label out again once it is as you want it.
 | `GET /api/jobs/{id}/still` | The still of the take in use, a PNG; with `?download` it is sent to be saved as `<id>.png`. `404` for a video |
 | `GET /api/jobs/{id}/takes/{n}/video`, `GET /api/jobs/{id}/takes/{n}/still` | The video, or the still, of take `n` once it is done; a still is saved as `<id>-<n>.png` |
 | `GET /api/jobs/{id}/pictures/{file}` | A picture of the job (`first.png`), or its small copy (`first.thumb.jpg`) |
-| `GET /api/depot/pictures`, `GET /api/depot/thumb/{source}/{path}` | The pictures of the depot, for the picker |
+| `GET /api/depot/pictures` | The pictures of the depot for the picker, newest first, up to 300. With `label={id}`, those under the depot's label that has the name of that label: none when the depot has no such label, or when it is R18 there and the label is not. `from={id}` names the label the page is under: an R18 `label` from an ordinary one answers `400` with `label_zoned`. `404` for a label that does not exist |
+| `GET /api/depot/thumb/{source}/{path}` | The small copy of a picture of the depot |
 | `GET /healthz`, `GET /api/health` | Liveness |
 
 Fields of `POST /api/jobs`:
@@ -994,6 +1041,11 @@ curl -s localhost:5018/api/labels -H 'Content-Type: application/json' -d '{"name
 curl -s localhost:5018/api/jobs -F instruction='猫が振り向く' -F label=20261125-101500-2abc
 curl -s 'localhost:5018/api/jobs?label=20261125-101500-2abc'
 ```
+
+A picture of a job (in `pictures`) has its `file`, `width` and `height`, and, where they are
+known, `name`, the name of the file it was handed in as, and `depot`, the item of the depot it
+was chosen from (`<source>/<path>`). `filing` lists the files of the reference pictures that
+are still to be left in the depot, and is left out once there are none.
 
 A job holds what is made: `instruction`, `pictures`, `prompt`, `model` and so on, and
 `takes`, each with its number `n`, `seed`, `phase`, `phase_since_unix`, `waiting_for`,
@@ -1169,6 +1221,14 @@ marking the default label R18 or deleting it (`default_label`).
   happens in the moment the depot has just taken the whole file: delete that item in the depot.
 - Making the depot's label R18 holds for everything under that label in the depot, also for
   items that were put there earlier under an ordinary label of the same name.
+- The reference pictures in the depot stay under the name a label had when they were sent.
+  Renaming a label does not rename the depot's label, and 同ラベル lists what is under the
+  new name only.
+- Reference pictures that were left in the depot under an ordinary label stay there when the
+  job is put under an R18 label, or its label is made R18, afterwards: the depot's label is
+  made R18 with the next order that sends a picture under it, or an export of it.
+- A reference picture is told apart by its name as well as its content: the same picture
+  handed in under another name is another item in the depot.
 - What ComfyUI holds is what video-desk sent it. A prompt that reaches ComfyUI by other
   means while the tenant keeps the GPU, such as from ComfyUI's own page or from a script
   that runs as the same tenant, may load another model that video-desk does not know of:

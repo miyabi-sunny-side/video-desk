@@ -4,8 +4,10 @@
 //! The jobs of an R18 label lie apart from the others, under [`ZONE`], with what they made: a
 //! tool that reads files can leave that directory alone without opening it.
 mod export;
+mod refs;
 
 pub use export::{At, Export, Step, Stopped, Unstarted};
+pub use refs::Unlisted;
 
 use crate::{
     comfy::{Comfy, Progress, Unsent},
@@ -114,22 +116,17 @@ struct Borrowed {
 /// Where a picture comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
-    Upload(Vec<u8>),
+    /// A file handed in with the order, and the name it was handed in as.
+    Upload {
+        bytes: Vec<u8>,
+        name: Option<String>,
+    },
     /// A picture of an earlier job.
-    Job {
-        id: String,
-        file: String,
-    },
+    Job { id: String, file: String },
     /// A picture in depot-server.
-    Depot {
-        source: String,
-        path: String,
-    },
+    Depot { source: String, path: String },
     /// The still an earlier job made: that of its take `take`, or of the take it uses.
-    Still {
-        id: String,
-        take: Option<u32>,
-    },
+    Still { id: String, take: Option<u32> },
 }
 
 impl Source {
@@ -163,6 +160,13 @@ impl Source {
             path: path.to_owned(),
         })
     }
+}
+
+/// Where a picture of an order came from: the name of the file it was handed in as, and the
+/// item of the depot it was chosen from, as `<source>/<path>`.
+struct Origin {
+    name: Option<String>,
+    depot: Option<String>,
 }
 
 /// What the page asks for.
@@ -414,6 +418,8 @@ pub struct Desk {
     /// Wakes the worker that has the LLM write the prompts.
     words: Notify,
     writing: Mutex<Option<Writing>>,
+    /// Wakes the worker that leaves the reference pictures of new jobs in the depot.
+    filings: Notify,
     http: reqwest::Client,
     comfy: Comfy,
     switch: Option<Switch>,
@@ -589,6 +595,7 @@ impl Desk {
             running: Mutex::new(None),
             words: Notify::new(),
             writing: Mutex::new(None),
+            filings: Notify::new(),
             http,
             borrowed: AtomicBool::new(borrowed_file.is_file()),
             borrowed_file,
@@ -1109,25 +1116,48 @@ impl Desk {
         })
     }
 
-    async fn bytes(&self, source: Source) -> Result<Vec<u8>, String> {
+    /// The picture a source gives, and where it came from: the name of its file, and the item
+    /// of the depot it was chosen from. A picture of an earlier job came from where that one did.
+    async fn bytes(&self, source: Source) -> Result<(Vec<u8>, Origin), String> {
         match source {
-            Source::Upload(bytes) => Ok(bytes),
+            Source::Upload { bytes, name } => Ok((bytes, Origin { name, depot: None })),
             Source::Job { id, file } => {
-                let known = self
-                    .job(&id)
-                    .is_some_and(|job| job.pictures.all().iter().any(|(_, p)| p.file == file));
-                if !known {
-                    return Err("that picture is gone".into());
-                }
-                self.read(&id, &file).map_err(|e| e.to_string())
+                let known = self.job(&id).and_then(|job| {
+                    let all = job.pictures.all();
+                    let (_, picture) = all.iter().find(|(_, p)| p.file == file)?;
+                    Some(Origin {
+                        name: picture.name.clone(),
+                        depot: picture.depot.clone(),
+                    })
+                });
+                let origin = known.ok_or("that picture is gone")?;
+                let bytes = self.read(&id, &file).map_err(|e| e.to_string())?;
+                Ok((bytes, origin))
             }
             Source::Still { id, take } => {
                 let made = self
                     .made(&id, take, Kind::Still)
                     .ok_or("that still is gone")?;
-                std::fs::read(made).map_err(|e| e.to_string())
+                // named as it is saved from the page
+                let n = take.or_else(|| Some(self.job(&id)?.using()?.n));
+                let name = match n {
+                    Some(n) if n > 1 => format!("{id}-{n}.png"),
+                    _ => format!("{id}.png"),
+                };
+                let bytes = std::fs::read(made).map_err(|e| e.to_string())?;
+                Ok((
+                    bytes,
+                    Origin {
+                        name: Some(name),
+                        depot: None,
+                    },
+                ))
             }
             Source::Depot { source, path } => {
+                let origin = Origin {
+                    name: path.rsplit('/').next().map(str::to_owned),
+                    depot: Some(format!("{source}/{path}")),
+                };
                 let depot = self.config.depot.as_ref().ok_or("no depot is set")?;
                 let mut url = reqwest::Url::parse(depot).map_err(|e| e.to_string())?;
                 url.path_segments_mut()
@@ -1145,7 +1175,8 @@ impl Desk {
                 if !response.status().is_success() {
                     return Err(format!("the depot answered HTTP {}", response.status()));
                 }
-                Ok(response.bytes().await.map_err(|e| e.to_string())?.to_vec())
+                let bytes = response.bytes().await.map_err(|e| e.to_string())?.to_vec();
+                Ok((bytes, origin))
             }
         }
     }
@@ -1155,7 +1186,7 @@ impl Desk {
             slot: slot.name(),
             message,
         };
-        let bytes = self.bytes(source).await.map_err(refuse)?;
+        let (bytes, origin) = self.bytes(source).await.map_err(refuse)?;
         let dir = dir.to_owned();
         tokio::task::spawn_blocking(move || -> Result<Picture, String> {
             let kind = picture::inspect(&bytes)?;
@@ -1167,6 +1198,8 @@ impl Desk {
                 file,
                 width: kind.width,
                 height: kind.height,
+                name: origin.name,
+                depot: origin.depot,
             })
         })
         .await
@@ -1219,7 +1252,7 @@ impl Desk {
             slot: slot.name(),
             message,
         };
-        let bytes = self.bytes(source).await.map_err(refuse)?;
+        let (bytes, _) = self.bytes(source).await.map_err(refuse)?;
         let small = tokio::task::spawn_blocking(move || {
             picture::inspect(&bytes)?;
             picture::jpeg(&bytes, picture::SIGHT_EDGE)
@@ -1447,6 +1480,12 @@ impl Desk {
             (Kind::Still, None) => (0, order.shape),
             (Kind::Still, Some(base)) => (0, Shape::of(base.width, base.height)),
         };
+        // the reference pictures are left in the depot once for the job: its takes have the
+        // same pictures
+        let filing = match self.config.depot {
+            Some(_) => pictures.refs.iter().map(|kept| kept.file.clone()).collect(),
+            None => Vec::new(),
+        };
         let micros = now_micros();
         let mut job = Job {
             id,
@@ -1473,12 +1512,14 @@ impl Desk {
             chosen: None,
             last_take: 0,
             pictures_left: false,
+            filing,
             zoned,
         };
         job.add_take(order.seed.unwrap_or_else(fresh_seed), micros, now());
         self.admit(&mut job)?;
         self.words.notify_one();
         self.wake.notify_one();
+        self.filings.notify_one();
         Ok(job)
     }
 
@@ -1874,11 +1915,13 @@ impl Desk {
     }
 
     /// The workers: one has the LLM write the prompts of the jobs, one at a time, as soon as
-    /// they are ordered; the other makes the takes one at a time, for as long as the server
-    /// runs. It begins with what a stopped server left under way: the exports, and the take
-    /// it was making.
+    /// they are ordered; one leaves their reference pictures in the depot; the last makes the
+    /// takes one at a time, for as long as the server runs. Each begins with what a stopped
+    /// server left under way: the prompts and the pictures still to send, the exports, and
+    /// the take it was making.
     pub async fn run(self: Arc<Self>) {
         tokio::spawn(self.clone().word());
+        tokio::spawn(self.clone().file());
         self.resume_exports();
         loop {
             // A take a stopped server left under way may still be in ComfyUI, waiting to load
