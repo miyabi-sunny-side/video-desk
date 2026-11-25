@@ -84,9 +84,11 @@ GIB = 1 << 30
 REF_NAMES = {f"ref_images.ref_image_{n}" for n in range(9)}
 # prompt id -> (the node, an input it does not have)
 unknown = {}
-# the pictures each image node takes: the first counts a hundred from 0, the second names nine
+# the pictures each image node takes: the first counts a hundred from 0, the second names
+# nine, the third sixteen
 IMAGE_NAMES = {"MiniMaxH3ImageConditioning": {f"images.image_{n}" for n in range(100)},
-               "PH3ImageConditioning": {f"images.image_{n}" for n in range(1, 10)}}
+               "PH3ImageConditioning": {f"images.image_{n}" for n in range(1, 10)},
+               "TextEncodeQwenImage21": {f"images.image_{n}" for n in range(1, 17)}}
 stills = set()  # the prompts whose graph saves a picture
 
 
@@ -286,6 +288,22 @@ class Comfy(Base):
             if flag("comfy_reject"):
                 return self.answer({"error": {"type": "prompt_outputs_failed_validation", "message": "Prompt outputs failed validation"},
                                     "node_errors": {"136": {"class_type": "UNETLoader", "errors": [{"message": "Value not in list", "details": "unet_name"}]}}}, 400)
+            # like the real one: a node it does not have, or a file a loader does not list, is
+            # refused before anything is queued or loaded
+            # (the flag names how the classes of a pack of nodes begin; the first node of the
+            # graph that is one of them is the one the answer names)
+            pack = open(path("comfy_lacks")).read().strip() if flag("comfy_lacks") else None
+            lacks = next((node["class_type"] for node in data["prompt"].values() if pack and node["class_type"].startswith(pack)), None)
+            if lacks:
+                return self.answer({"error": {"type": "missing_node_type", "message": f"Node '{lacks}' not found. The custom node may not be installed.",
+                                              "details": "Node ID '#1'", "extra_info": {"class_type": lacks}}, "node_errors": {}}, 400)
+            unlisted = open(path("comfy_unlisted")).read().strip() if flag("comfy_unlisted") else None
+            for number, node in data["prompt"].items():
+                for name, value in node["inputs"].items():
+                    if unlisted is not None and value == unlisted:
+                        return self.answer({"error": {"type": "prompt_outputs_failed_validation", "message": "Prompt outputs failed validation"},
+                                            "node_errors": {number: {"class_type": node["class_type"], "errors": [
+                                                {"type": "value_not_in_list", "message": "Value not in list", "details": f"{name}: '{value}' not in []"}]}}}, 400)
             hold(one(data["prompt"], "unet_name", "UNETLoader"))
             with lock:
                 queued[0] += 1
@@ -375,7 +393,8 @@ class Llm(Base):
             request = next(text for text in texts if text.startswith("The request:")).split("\n", 1)[1]
             told = any(text.startswith("Your last answer left") for text in texts) and not flag("llm_deaf")
             words = request.split(open(path("llm_forgets")).read(), 1) if flag("llm_forgets") and not told else [request]
-            tags = [f"<Picture {n}>" for n in range(1, 1 + len(images))]
+            # the pictures under the tags the request names them by
+            tags = list(schema.get("properties", {}).get("pictures", {}).get("properties", {}))
             parts = [{"words": words[0], "says": f"Make it: {request}", "looks": "It looks new.", "back": f"「{request}」の絵です。"},
                      {"words": words[-1] if len(words) > 1 else "", "says": "Keep the light.", "looks": "", "back": ""}]
             if not tags:

@@ -12,6 +12,7 @@
 use crate::{
     rewrite::{self, Role, Sight},
     shot::Shape,
+    tags::Tags,
 };
 use serde::Serialize;
 use serde_json::{Value, json, value::RawValue};
@@ -27,12 +28,25 @@ pub struct Ask<'a> {
     pub instruction: &'a str,
     /// The shape of a still made without a picture to change; with one, the still has its shape.
     pub shape: Option<Shape>,
-    /// The pictures, in the order the prompt counts them: [`Role::Base`] is `<Picture 1>`,
+    /// The pictures, in the order the prompt counts them: [`Role::Base`] is the first,
     /// and a [`Role::Reference`] carries the number of its own tag.
     pub sights: &'a [Sight],
     pub seed: u64,
     /// The parts of the instruction the last answer left out ([`Written::left_out`]).
     pub missed: &'a [String],
+    /// The form of the tags the image model reads its pictures under.
+    pub tags: Tags,
+}
+
+/// What the LLM is told about its job: how a still with `pictures` pictures is asked for,
+/// the tags in the form the image model reads.
+fn system(pictures: usize, tags: Tags) -> String {
+    if pictures == 0 {
+        return NEW.to_owned();
+    }
+    // the text names the pictures in the one form, and any picture as number N
+    let any = |tags: Tags| tags.tag(0).replace('0', "N");
+    tags.rewritten(&CHANGE.replace(&any(Tags::Picture), &any(tags)))
 }
 
 /// The body for `POST /chat/completions`.
@@ -74,7 +88,7 @@ pub fn body(model: Option<&str>, ask: &Ask) -> Body {
         content.push(json!({"type": "text", "text": format!("Frame: {}.", shape.words())}));
     }
     for sight in ask.sights {
-        content.push(json!({"type": "text", "text": sight.role.announce()}));
+        content.push(json!({"type": "text", "text": sight.role.announce_in(ask.tags)}));
         content.push(json!({"type": "image_url", "image_url": {"url": sight.data_url}}));
     }
     content.push(json!({
@@ -92,11 +106,10 @@ pub fn body(model: Option<&str>, ask: &Ask) -> Body {
         }));
     }
     let pictures = ask.sights.len();
-    let system = if pictures == 0 { NEW } else { CHANGE };
     Body {
         model: model.map(str::to_owned),
         messages: json!([
-            {"role": "system", "content": system},
+            {"role": "system", "content": system(pictures, ask.tags)},
             {"role": "user", "content": content},
         ]),
         max_tokens: 2048,
@@ -110,7 +123,7 @@ pub fn body(model: Option<&str>, ask: &Ask) -> Body {
             json_schema: Named {
                 name: "still_prompt",
                 strict: true,
-                schema: schema(pictures),
+                schema: schema(pictures, ask.tags),
             },
         },
     }
@@ -136,7 +149,7 @@ fn object(properties: &[(&str, String)]) -> String {
 /// takes from `pictures` pictures, what each shows, the parts and what stays; for one from
 /// words alone, the parts and the style. A part goes from the user's own words to their
 /// translation and back.
-fn schema(pictures: usize) -> Box<RawValue> {
+fn schema(pictures: usize, tags: Tags) -> Box<RawValue> {
     const TEXT: &str = r#"{"type":"string"}"#;
     let text = |key| (key, TEXT.to_owned());
     // how a part looks is asked for only where a picture is changed
@@ -146,7 +159,7 @@ fn schema(pictures: usize) -> Box<RawValue> {
         object(&[text("words"), text("says"), text("back")])
     };
     let parts = format!(r#"{{"type":"array","minItems":1,"items":{part}}}"#);
-    let tags: Vec<String> = (1..=pictures).map(rewrite::tag).collect();
+    let tags: Vec<String> = (1..=pictures).map(|n| tags.tag(n)).collect();
     let shown: Vec<(&str, String)> = tags.iter().map(|tag| text(tag.as_str())).collect();
     let schema = if pictures > 0 {
         object(&[
@@ -258,9 +271,9 @@ fn closed(text: &str) -> String {
     }
 }
 
-/// Reads a reply. A reply without a part is refused: it would make a picture of nothing the
-/// user asked for.
-pub fn read(reply: &Value) -> Result<Written, String> {
+/// Reads a reply to a request that named the pictures by `tags`. A reply without a part is
+/// refused: it would make a picture of nothing the user asked for.
+pub fn read(reply: &Value, tags: Tags) -> Result<Written, String> {
     let (data, text) = rewrite::answer(reply)?;
     let told: Vec<(String, Part)> = data["parts"]
         .as_array()
@@ -279,7 +292,7 @@ pub fn read(reply: &Value) -> Result<Written, String> {
         parts: told.into_iter().map(|(_, part)| part).collect(),
         keeps: rewrite::english(data["keeps"].as_str()),
         style: rewrite::english(data["style"].as_str()),
-        shows: rewrite::shows(&data["pictures"]),
+        shows: rewrite::shows(&data["pictures"], tags),
         quoted,
     })
 }
@@ -297,13 +310,15 @@ fn part(entry: &Value) -> Option<(String, Part)> {
     })
 }
 
-/// Makes sure the prompt names every picture: one that is never named is not looked at by
-/// the image model. A missing tag is introduced in a sentence at the start, by what the LLM
-/// said its picture shows (`shows`, in the pictures' order).
+/// Makes sure the prompt names every picture by a tag of the form the image model reads
+/// (`tags`): one that is never named so is not looked at by the model. A tag of the other
+/// form is rewritten. A missing tag is introduced in a sentence at the start, by what the
+/// LLM said its picture shows (`shows`, in the pictures' order).
 #[must_use]
-pub fn with_tags(prompt: &str, pictures: usize, shows: &[String]) -> String {
+pub fn with_tags(prompt: &str, pictures: usize, shows: &[String], tags: Tags) -> String {
+    let prompt = tags.rewritten(prompt);
     let named = (1..=pictures)
-        .map(rewrite::tag)
+        .map(|n| tags.tag(n))
         .enumerate()
         .filter(|(_, tag)| !prompt.contains(tag.as_str()))
         .map(
@@ -312,14 +327,11 @@ pub fn with_tags(prompt: &str, pictures: usize, shows: &[String]) -> String {
                 None => format!("{tag} is a picture to go by."),
             },
         );
-    named
-        .chain([prompt.to_owned()])
-        .collect::<Vec<_>>()
-        .join(" ")
+    named.chain([prompt.clone()]).collect::<Vec<_>>().join(" ")
 }
 
 /// The roles of a still's pictures, in the order its prompt counts them: with a picture to
-/// change that is `<Picture 1>` and the reference pictures follow; without one the reference
+/// change that is the first and the reference pictures follow; without one the reference
 /// pictures are counted from 1.
 #[must_use]
 pub fn roles(base: bool, refs: usize) -> Vec<Role> {
@@ -346,6 +358,7 @@ mod tests {
             sights,
             seed: 11,
             missed: &[],
+            tags: Tags::Picture,
         }
     }
 
@@ -501,7 +514,8 @@ mod tests {
 
     #[test]
     fn the_parts_are_read_from_the_reply() {
-        let written = read(&reply(&json!({
+        let written = read(
+            &reply(&json!({
             "pictures": {"<Picture 1>": "the cat in <Picture 1>", "<Picture 2>": " the red hat "},
             "parts": [
                 {"words": "猫の毛を白くして、", "says": " Change the fur of the cat\nto white. ",
@@ -510,7 +524,9 @@ mod tests {
                 {"words": "「ねこ」と書く", "says": "Write 「ねこ」 on the wall", "looks": "", "back": "壁に「ねこ」と書きます"},
             ],
             "keeps": " Everything else stays\nas in <Picture 1>. ",
-        })))
+            })),
+            Tags::Picture,
+        )
         .expect("readable");
         assert_eq!(
             written.parts,
@@ -538,10 +554,16 @@ mod tests {
             json!({"parts": [{"words": "猫", "says": "", "looks": "White."}]}),
             json!({"prompt": "A white cat."}),
         ] {
-            assert!(read(&reply(&content)).is_err(), "accepted {content}");
+            assert!(
+                read(&reply(&content), Tags::Picture).is_err(),
+                "accepted {content}"
+            );
         }
         let cut = json!({"choices": [{"message": {"content": "{\"parts\": [{\"wor"}, "finish_reason": "length"}]});
-        assert!(read(&cut).is_err(), "an answer that was cut off");
+        assert!(
+            read(&cut, Tags::Picture).is_err(),
+            "an answer that was cut off"
+        );
     }
 
     #[test]
@@ -675,6 +697,9 @@ mod tests {
             String::new(),
         ];
         let named = "Give the cat in <Picture 1> the hat from <Picture 2>.";
+        let with_tags = |prompt: &str, pictures: usize, shows: &[String]| {
+            with_tags(prompt, pictures, shows, Tags::Picture)
+        };
         assert_eq!(with_tags(named, 2, &shows), named, "already named");
         assert_eq!(with_tags("A cat.", 0, &[]), "A cat.");
         assert_eq!(
@@ -708,6 +733,117 @@ mod tests {
         assert_eq!(
             written.gist(request),
             "猫の毛を白くします。リボンを結びます。\n（prompt に入らなかった部分: 「首に赤いリボンを結ぶ」）"
+        );
+    }
+
+    #[test]
+    fn a_model_of_another_form_of_tags_is_asked_for_in_its_own_tags() {
+        let sights = [
+            sight(Role::Base, "data:a"),
+            sight(Role::Reference(2), "data:b"),
+        ];
+        let asked = Ask {
+            tags: Tags::Image,
+            ..ask(None, &sights)
+        };
+        let (body, schema) = sent(None, &asked);
+        assert_eq!(
+            texts(&body),
+            [
+                "The picture to change, <image1>:",
+                "Reference image <image2>:",
+                "The request:\n猫の毛を白くする"
+            ]
+        );
+        let schema: Value = serde_json::from_str(&schema).expect("JSON");
+        assert_eq!(
+            schema["properties"]["pictures"]["required"],
+            json!(["<image1>", "<image2>"]),
+            "each picture is named under the tag the model reads"
+        );
+        // what the LLM is told about its job names the pictures in the same form
+        let system = body["messages"][0]["content"].as_str().expect("text");
+        assert!(
+            !system.contains("<Picture"),
+            "a tag of the other form in {system}"
+        );
+        for said in [
+            "\"The picture to change, <image1>\"",
+            "\"Reference image <imageN>\"",
+            "written exactly as given: <image1>, <image2>, ...",
+            "\"Change the fur of the cat in <image1> to white.\"",
+        ] {
+            assert!(system.contains(said), "{said} is not in {system}");
+        }
+        // the other form is told as it always was
+        let (plain, _) = sent(None, &ask(None, &sights));
+        assert_eq!(plain["messages"][0]["content"], CHANGE);
+        // words alone name no picture
+        let (new, _) = sent(
+            None,
+            &Ask {
+                tags: Tags::Image,
+                ..ask(Some(Shape::Wide), &[])
+            },
+        );
+        assert_eq!(new["messages"][0]["content"], NEW);
+    }
+
+    #[test]
+    fn a_reply_is_read_under_the_tags_it_was_asked_for_in() {
+        let written = read(
+            &reply(&json!({
+                "pictures": {"<image1>": "the cat in <image1>", "<image2>": "the red hat"},
+                "parts": [{"words": "猫", "says": "Change the cat of <image1>.", "looks": "", "back": ""}],
+                "keeps": "Everything else stays as in <image1>.",
+            })),
+            Tags::Image,
+        )
+        .expect("readable");
+        assert_eq!(written.shows, ["the cat", "the red hat"]);
+        assert_eq!(
+            written.prompt(),
+            "Change the cat of <image1>. Everything else stays as in <image1>."
+        );
+        // an LLM that repeats a tag in the other form after the name of a picture
+        let mixed = read(
+            &reply(&json!({
+                "pictures": {"<image1>": "the cat in <Picture 1>", "<image2>": "the red hat shown in <Picture 2>"},
+                "parts": [{"words": "猫", "says": "Change the cat.", "looks": "", "back": ""}],
+                "keeps": "",
+            })),
+            Tags::Image,
+        )
+        .expect("readable");
+        assert_eq!(mixed.shows, ["the cat", "the red hat"]);
+    }
+
+    #[test]
+    fn pictures_are_named_in_the_form_the_model_reads_whatever_the_prompt_came_in() {
+        let shows = ["the cat".to_owned(), "the red hat".to_owned()];
+        assert_eq!(
+            with_tags("Make the cat white.", 2, &shows, Tags::Image),
+            "<image1> shows the cat. <image2> shows the red hat. Make the cat white.",
+            "a picture the prompt forgot"
+        );
+        assert_eq!(
+            with_tags(
+                "Give the cat in <Picture 1> the hat.",
+                2,
+                &shows,
+                Tags::Image
+            ),
+            "<image2> shows the red hat. Give the cat in <image1> the hat.",
+            "a tag of the other form names its picture: it is rewritten, and not named again"
+        );
+        assert_eq!(
+            with_tags(
+                "Give the cat in <image1> the hat of <image2>.",
+                2,
+                &shows,
+                Tags::Picture
+            ),
+            "Give the cat in <Picture 1> the hat of <Picture 2>."
         );
     }
 }

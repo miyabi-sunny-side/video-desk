@@ -29,6 +29,7 @@ const FLAGS = [
   "depot_label_refused",
   "sample",
   "sample_still",
+  "comfy_lacks",
 ];
 // A 32x18 PNG.
 const PNG = Buffer.from(
@@ -3816,8 +3817,11 @@ const stillPrompt = (page: Page) =>
 /** The still a card shows. */
 const picture = (card: ReturnType<typeof cards>) =>
   card.getByRole("img", { name: /^出来た静止画/ });
-/** The second of the two image models the desk under test offers: its name is a long one. */
+/** The second of the image models the desk under test offers: its name is a long one. */
 const IMAGE_B = "画像 B（名前の長い、もう 1 つの系統のもの）";
+/** The models of the third family: the one reads its pictures under `<image1>`, as does the other, whose name is a long one. */
+const IMAGE_Q = "画像 Q";
+const IMAGE_Q_FULL = "画像 Q 35（多い step で丁寧に作る、名前の長いもの）";
 
 type Graph = Record<
   string,
@@ -3886,7 +3890,12 @@ test("the form orders a video or a still, and shows what each takes", async ({
   await expect(slot(page, "最初の絵")).toHaveCount(0);
   await expect(slot(page, "最後の絵")).toHaveCount(0);
   await expect(slot(page, "設定画", { exact: true })).toBeVisible();
-  await expect(model(page).getByRole("option")).toHaveText(["画像 A", IMAGE_B]);
+  await expect(model(page).getByRole("option")).toHaveText([
+    "画像 A",
+    IMAGE_B,
+    IMAGE_Q,
+    IMAGE_Q_FULL,
+  ]);
 
   // with a picture to change, the still has its shape
   await pictureInto(page, "元の絵", "元の絵を選ぶ");
@@ -4310,6 +4319,237 @@ for (const theme of ["dark", "light"] as const) {
       } else {
         expect(form.y + form.height).toBeLessThanOrEqual(list.y + 1);
       }
+    });
+  }
+}
+
+test("a still is made by a model of the third family, which reads its pictures under its own tags", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await pickKind(page, "静止画");
+  await stillWords(page).fill("猫に帽子をかぶせる");
+  await pictureInto(page, "元の絵", "元の絵を選ぶ");
+  await pictureInto(page, "設定画", "設定画を選ぶ");
+  await model(page).selectOption(IMAGE_Q);
+  await make(page).click();
+  const card = cards(page).last();
+  await expect(picture(card)).toBeVisible();
+  await expect
+    .poll(() =>
+      picture(card).evaluate((img: HTMLImageElement) => img.naturalWidth),
+    )
+    .toBe(64);
+
+  // the LLM is told the pictures by the tags of the model, and so is ComfyUI
+  expect(asked().at(-1)!.texts).toEqual([
+    "The picture to change, <image1>:",
+    "Reference image <image2>:",
+    "The request:\n猫に帽子をかぶせる",
+  ]);
+  const graph = graphs().at(-1)!;
+  expect(graph["133"].class_type).toBe("TextEncodeQwenImage21");
+  expect(graph["133"].inputs["images.image_1"]).toBeTruthy();
+  expect(graph["133"].inputs["images.image_2"]).toBeTruthy();
+  expect(graph["133"].inputs.prompt).toMatch(
+    /^<image1> shows the thing 1\. <image2> shows the thing 2\. /,
+  );
+  expect(graph["136"].inputs.unet_name).toBe("image-q.safetensors");
+  expect(
+    Object.values(graph).map((node) => node.class_type),
+    "decoded by the pixel head",
+  ).toContain("QwenImage21PixelDecode");
+
+  await card.getByText("詳しく").click();
+  await expect(card.locator(".made")).toHaveText(
+    /^seed \d+・画像 Q（3 step・euler・2MP・PixelHead）$/,
+  );
+  await expect(card.locator("pre")).toContainText(
+    "<image1> shows the thing 1.",
+  );
+
+  // put back with its prompt to be changed: the model, and the prompt in the tags it reads
+  await model(page).selectOption("画像 A");
+  await card.getByRole("button", { name: "この prompt を直して作る" }).click();
+  await expect(model(page)).toHaveValue(IMAGE_Q);
+  await expect(stillWords(page)).toHaveValue("猫に帽子をかぶせる");
+  await expect(stillPrompt(page)).toHaveValue(
+    /^<image1> shows the thing 1\. <image2> shows the thing 2\. /,
+  );
+});
+
+test("a prompt written for one image model is made by another: its tags are rewritten for it", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await pickKind(page, "静止画");
+  await stillWords(page).fill("猫の毛を白くする");
+  await pictureInto(page, "元の絵", "元の絵を選ぶ");
+  await model(page).selectOption("画像 A");
+  await switchEditing(page);
+  await write(page).click();
+  await expect(stillPrompt(page)).toHaveValue(
+    /^<Picture 1> shows the thing 1\./,
+  );
+  const written = await stillPrompt(page).inputValue();
+
+  // another model is chosen: the prompt stays as the user sees it, and nothing asks to
+  // write it anew
+  await model(page).selectOption(IMAGE_Q);
+  await expect(stillPrompt(page)).toHaveValue(written);
+  await expect(
+    page.getByText("指示や絵を変えた分は、書かせ直すと prompt に入ります"),
+  ).toHaveCount(0);
+  await make(page).click();
+  const card = cards(page).last();
+  await expect(picture(card)).toBeVisible();
+  // ComfyUI is sent the tags the model reads, and the card shows what was sent
+  const sent = written.replaceAll("<Picture 1>", "<image1>");
+  expect(made().at(-1)).toBe(sent);
+  expect(graphs().at(-1)!["133"].class_type).toBe("TextEncodeQwenImage21");
+  await card.getByText("詳しく").click();
+  await expect(card.locator("pre")).toHaveText(sent);
+  expect(
+    asked().filter((one) => !one.to),
+    "the LLM wrote once",
+  ).toHaveLength(1);
+
+  // written for the model of the third family, the prompt has its tags from the start
+  await write(page).click();
+  await expect(stillPrompt(page)).toHaveValue(/^<image1> shows the thing 1\./);
+  // and is made by a model of the other form in that one's tags
+  await model(page).selectOption(IMAGE_B);
+  await make(page).click();
+  await expect(cards(page)).toHaveCount(2);
+  await expect(picture(cards(page).last())).toBeVisible();
+  expect(made().at(-1)).toBe(written);
+  expect(graphs().at(-1)!["133"].class_type).toBe("PH3ImageConditioning");
+});
+
+test("the prompt of a still of the third family is written, translated anew and made", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await pickKind(page, "静止画");
+  await stillWords(page).fill("猫の毛を白くする");
+  await pictureInto(page, "元の絵", "元の絵を選ぶ");
+  await model(page).selectOption(IMAGE_Q);
+  await switchEditing(page);
+  await write(page).click();
+  const written =
+    "<image1> shows the thing 1. Make it: 猫の毛を白くする. It looks new. Keep the light. Everything else stays.";
+  await expect(stillPrompt(page)).toHaveValue(written);
+
+  // the sentence that names the picture is translated anew: its tag is kept both ways
+  await stillPrompt(page).evaluate((box: HTMLTextAreaElement) => {
+    const passage = "<image1> shows the thing 1.";
+    box.focus();
+    box.setSelectionRange(0, passage.length);
+  });
+  await page.keyboard.up("Shift");
+  await again(page).click();
+  await expect(japanese(page)).toHaveValue("訳: <image1> shows the thing 1.");
+  // an LLM that drops the tag is asked again, and keeps it then
+  set("llm_loses", "<image1>");
+  await japanese(page).fill("<image1> は白い猫です。");
+  await toEnglish(page).click();
+  await expect(retranslate(page).getByLabel("新しい英文")).toHaveText(
+    "EN: <image1> は白い猫です。",
+  );
+  await expect(retranslate(page).getByText(/訳に残らなかった部分/)).toHaveCount(
+    0,
+  );
+  clear("llm_loses");
+  await replace(page).click();
+  const changed = written.replace(
+    "<image1> shows the thing 1.",
+    "EN: <image1> は白い猫です。",
+  );
+  await expect(stillPrompt(page)).toHaveValue(changed);
+
+  await make(page).click();
+  await expect(picture(cards(page).last())).toBeVisible();
+  expect(made(), "as it stood in the form").toEqual([changed]);
+  expect(graphs().at(-1)!["133"].class_type).toBe("TextEncodeQwenImage21");
+});
+
+test("a ComfyUI that lacks the pixel head says so on the card", async ({
+  page,
+}) => {
+  set("comfy_lacks", "QwenImage21Pixel");
+  await page.goto("/");
+  await pickKind(page, "静止画");
+  await stillWords(page).fill("猫の毛を白くする");
+  await model(page).selectOption(IMAGE_Q);
+  await make(page).click();
+  const failed = cards(page).last();
+  await expect(failed.getByRole("status")).toHaveText(
+    "ComfyUI で静止画を作れませんでした",
+  );
+  await failed.getByText("詳しく").click();
+  await expect(failed).toContainText(
+    "Node 'QwenImage21PixelDecode' not found. The custom node may not be installed.",
+  );
+  // a model that is decoded by the VAE is made all the same
+  await model(page).selectOption(IMAGE_Q_FULL);
+  await make(page).click();
+  await expect(cards(page)).toHaveCount(2);
+  await expect(picture(cards(page).last())).toBeVisible();
+});
+
+for (const theme of ["dark", "light"] as const) {
+  for (const width of [1280, 400, 320]) {
+    test(`stills of the third family fit, in the form and in the list: ${theme}, ${width}px`, async ({
+      page,
+    }) => {
+      await page.emulateMedia({ colorScheme: theme });
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto("/");
+      await pickKind(page, "静止画");
+      await stillWords(page).fill(
+        "窓辺に座っている猫の毛を真っ白にして、首に赤くて大きいリボンを結ぶ",
+      );
+      await pictureInto(page, "元の絵", "元の絵を選ぶ");
+      await pictureInto(page, "設定画", "設定画を選ぶ");
+      await model(page).selectOption(IMAGE_Q_FULL);
+      // the model and the main button stand in one row, within the page
+      const select = (await model(page).boundingBox())!;
+      const button = (await make(page).boundingBox())!;
+      expect(select.x).toBeGreaterThanOrEqual(0);
+      expect(select.x + select.width).toBeLessThanOrEqual(button.x);
+      expect(button.x + button.width).toBeLessThanOrEqual(width);
+      await make(page).click();
+      const card = cards(page).last();
+      await expect(picture(card)).toBeVisible();
+      // what it was made with: the longest such line, and the prompt with its tags
+      await card.getByText("詳しく").click();
+      await expect(card.locator(".made")).toHaveText(
+        /（35 step・er_sde・simple・1MP・CFG 5・LoRA 1）$/,
+      );
+      await expect(card.locator("pre")).toContainText("<image1> shows");
+      expect(await overflow(page)).toBeLessThanOrEqual(0);
+
+      // a still the pixel head could not make, with what ComfyUI said
+      set("comfy_lacks", "QwenImage21Pixel");
+      await model(page).selectOption(IMAGE_Q);
+      await make(page).click();
+      const failed = cards(page).last();
+      await expect(failed.getByRole("status")).toHaveText(
+        "ComfyUI で静止画を作れませんでした",
+      );
+      await failed.getByText("詳しく").click();
+      await expect(failed).toContainText(
+        "The custom node may not be installed.",
+      );
+      expect(await overflow(page)).toBeLessThanOrEqual(0);
+      await shot(page, `stills-third-${theme}-${width}`);
+
+      // the prompt of a still of the family, written into the form
+      await switchEditing(page);
+      await write(page).click();
+      await expect(stillPrompt(page)).toHaveValue(/^<image1> shows/);
+      expect(await overflow(page)).toBeLessThanOrEqual(0);
+      await shot(page, `still-third-prompt-${theme}-${width}`);
     });
   }
 }

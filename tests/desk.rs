@@ -80,6 +80,11 @@ enum Offer {
     /// One video model, and two image models for stills, 画像 A and 画像 B, one of each
     /// family.
     Stills,
+    /// The same, and image models of the third family: 画像 Q, sampled along sigmas and
+    /// decoded by a pixel head; two of one file, 画像 Q 8, in a few steps with a `LoRA`, and
+    /// 画像 Q 35, in many steps without it, led by the prompt, decoded by the VAE; and 画像 Q
+    /// 小, which names a pixel head for stills that are too small for one.
+    Qwen,
 }
 
 impl Default for Setup {
@@ -112,6 +117,47 @@ const STILLS: &str = "image:
       vae: image-b-vae.safetensors
       sampler: euler
       sigmas: [1.0, 0.9, 0.5, 0.0]
+";
+
+/// The image models of the third family, after the ones of [`STILLS`].
+const QWEN: &str = "    - name: 画像 Q
+      family: qwen-image-2.1
+      unet: image-q.safetensors
+      text_encoder: image-q-te.safetensors
+      vae: image-q-vae.safetensors
+      sampler: euler
+      sigmas: [1.0, 0.9, 0.5, 0.0]
+      pixel_head: head.safetensors
+    - name: 画像 Q 8
+      family: qwen-image-2.1
+      unet: image-q-full.safetensors
+      text_encoder: image-q-te.safetensors
+      vae: image-q-vae.safetensors
+      sampler: euler
+      steps: 8
+      scheduler: simple
+      pixel_head: head.safetensors
+      loras:
+        - file: fast.safetensors
+    - name: 画像 Q 35
+      family: qwen-image-2.1
+      unet: image-q-full.safetensors
+      text_encoder: image-q-te.safetensors
+      vae: image-q-vae.safetensors
+      sampler: er_sde
+      steps: 35
+      scheduler: simple
+      cfg: 5
+      megapixels: 1
+    - name: 画像 Q 小
+      family: qwen-image-2.1
+      unet: image-q.safetensors
+      text_encoder: image-q-te.safetensors
+      vae: image-q-vae.safetensors
+      sampler: euler
+      sigmas: [1.0, 0.9, 0.5, 0.0]
+      pixel_head: head.safetensors
+      megapixels: 0.5
 ";
 
 /// The video model of the settings that offer one.
@@ -188,6 +234,15 @@ impl Rig {
         .await
     }
 
+    /// A desk that offers image models of all three families.
+    async fn qwen() -> Self {
+        Self::set_up(Setup {
+            offer: Offer::Qwen,
+            ..Setup::default()
+        })
+        .await
+    }
+
     /// A desk that offers two video models.
     async fn two() -> Self {
         Self::set_up(Setup {
@@ -233,10 +288,10 @@ impl Rig {
         let yaml = format!(
             "comfyui: http://127.0.0.1:{comfy}\noutput_dir: {output}\n{gpu}llm:\n  url: http://127.0.0.1:{llm}/v1\n{depot}model:\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n{video}{stills}",
             video = if setup.offer == Offer::Two { TWO } else { ONE },
-            stills = if setup.offer == Offer::Stills {
-                STILLS
-            } else {
-                ""
+            stills = match setup.offer {
+                Offer::Stills => STILLS.to_owned(),
+                Offer::Qwen => format!("{STILLS}{QWEN}"),
+                Offer::One | Offer::Two => String::new(),
             },
             comfy = ports[0],
             output = dir.path().join("output").display(),
@@ -4576,4 +4631,542 @@ async fn a_failed_still_says_where_it_happened() {
         1,
         "it never got to ComfyUI"
     );
+}
+
+impl Rig {
+    /// The inputs of the one node of a class in the graph ComfyUI was sent last.
+    fn node(&self, class: &str) -> Value {
+        let graph = self.graph();
+        let mut found = graph
+            .as_object()
+            .unwrap()
+            .values()
+            .filter(|node| node["class_type"] == class);
+        let node = found
+            .next()
+            .unwrap_or_else(|| panic!("no {class}: {:?}", self.classes()));
+        assert!(found.next().is_none(), "more than one {class}");
+        node["inputs"].clone()
+    }
+}
+
+#[tokio::test]
+async fn a_still_of_the_third_family_names_its_pictures_by_the_tags_its_model_reads() {
+    let rig = Rig::qwen().await;
+    let form = still("猫の毛を白くする")
+        .text("seed", "42")
+        .text("model", "画像 Q")
+        .part("base", file(png(864, 480), "frame.png"))
+        .part("ref", file(png(80, 40), "hat.png"));
+    let id = rig.ordered(form).await;
+    let job = rig.reaches(&id, "done").await;
+    assert_eq!(job["image_model"]["family"], "qwen-image-2.1");
+    assert_eq!(job["image_model"]["pixel_head"], "head.safetensors");
+    assert_eq!(job["shape"], "wide", "the shape of the picture it changes");
+
+    // the LLM is told the pictures by the tags of the model, and answers under them
+    let asked = &rig.posts("llm", "/v1/chat/completions")[0];
+    assert_eq!(
+        asked["texts"],
+        json!([
+            "The picture to change, <image1>:",
+            "Reference image <image2>:",
+            "The request:\n猫の毛を白くする"
+        ])
+    );
+    assert_eq!(
+        job["prompt"],
+        "<image1> shows the thing 1. <image2> shows the thing 2. \
+         Make it: 猫の毛を白くする. It looks new. Keep the light. Everything else stays.",
+        "every picture is named, in the form the model reads"
+    );
+
+    // ComfyUI is given the graph of the family
+    let graph = rig.graph();
+    assert_eq!(graph["136"]["inputs"]["unet_name"], "image-q.safetensors");
+    assert_eq!(graph["137"]["inputs"]["type"], "qwen_image");
+    assert_eq!(graph["133"]["class_type"], "TextEncodeQwenImage21");
+    let take = &graph["133"]["inputs"];
+    assert_eq!(take["prompt"], job["prompt"]);
+    assert_eq!(take["negative_prompt"], "");
+    assert_eq!(take["resolution"], 1408, "2 megapixels");
+    assert_eq!(take["images.image_1"], json!(["load_1", 0]));
+    assert_eq!(take["images.image_2"], json!(["load_2", 0]));
+    assert_eq!(rig.uploaded().len(), 2);
+    assert_eq!(rig.node("CFGGuider")["cfg"], 1.0);
+    assert_eq!(rig.node("ManualSigmas")["sigmas"], "1, 0.9, 0.5, 0");
+    assert_eq!(rig.node("RandomNoise")["noise_seed"], 42);
+    assert_eq!(
+        rig.node("QwenImage21PixelHeadLoader")["head_name"],
+        "head.safetensors"
+    );
+    assert_eq!(
+        rig.node("QwenImage21PixelDecode")["samples"],
+        json!(["129", 0])
+    );
+    assert_eq!(graph["129"]["inputs"]["latent_image"], json!(["133", 2]));
+    let classes = rig.classes();
+    assert!(
+        !classes.iter().any(|class| class == "VAEDecode"),
+        "{classes:?}"
+    );
+
+    // the still is kept and served like any other
+    assert_eq!(job["video"], format!("video/desk/{id}_00001_.png"));
+    let (status, kind, _) = rig.fetched(&format!("/api/jobs/{id}/still")).await;
+    assert_eq!((status, kind.as_str()), (200, "image/png"));
+}
+
+#[tokio::test]
+async fn a_model_in_steps_is_asked_of_comfyui_with_its_guidance_and_its_loras() {
+    let rig = Rig::qwen().await;
+    let id = rig
+        .ordered(
+            still("窓辺で眠る猫")
+                .text("shape", "tall")
+                .text("model", "画像 Q 35"),
+        )
+        .await;
+    let job = rig.reaches(&id, "done").await;
+    assert_eq!(job["image_model"]["cfg"], 5.0);
+    let graph = rig.graph();
+    assert_eq!(
+        graph["136"]["inputs"]["unet_name"],
+        "image-q-full.safetensors"
+    );
+    assert_eq!(
+        rig.node("QwenImage21Cache")["model"],
+        json!(["136", 0]),
+        "no LoRA"
+    );
+    assert_eq!(rig.node("CFGGuider")["cfg"], 5.0);
+    assert_eq!(rig.node("KSamplerSelect")["sampler_name"], "er_sde");
+    assert_eq!(graph["133"]["inputs"]["negative_prompt"], " ");
+    assert_eq!(graph["133"]["inputs"]["resolution"], 1024, "1 megapixel");
+    let scheduler = rig.node("BasicScheduler");
+    assert_eq!(
+        (&scheduler["steps"], &scheduler["scheduler"]),
+        (&json!(35), &json!("simple"))
+    );
+    // from words alone: in the shape that was asked for, and no picture goes to ComfyUI
+    assert_eq!(
+        rig.node("EmptyLatentImage"),
+        json!({"width": 768, "height": 1376, "batch_size": 1})
+    );
+    assert!(rig.uploaded().is_empty());
+    assert!(graph["133"]["inputs"].get("images.image_1").is_none());
+    // the VAE makes the picture, saved without its alpha
+    assert_eq!(rig.node("VAEDecode")["samples"], json!(["129", 0]));
+    assert_eq!(rig.node("SaveImage")["images"], json!(["opaque", 0]));
+    assert_eq!(graph["opaque"]["class_type"], "SplitImageWithAlpha");
+
+    // the same file in a few steps: its LoRA lies between the model and its cache
+    let id = rig
+        .ordered(still("窓辺で眠る猫").text("model", "画像 Q 8"))
+        .await;
+    let job = rig.reaches(&id, "done").await;
+    assert_eq!(
+        job["image_model"]["loras"],
+        json!([{"file": "fast.safetensors", "strength": 1.0}])
+    );
+    let lora = rig.node("LoraLoaderModelOnly");
+    assert_eq!(
+        lora,
+        json!({"model": ["136", 0], "lora_name": "fast.safetensors", "strength_model": 1.0})
+    );
+    assert_eq!(rig.node("QwenImage21Cache")["model"], json!(["lora_1", 0]));
+    assert_eq!(rig.node("CFGGuider")["cfg"], 1.0);
+    assert_eq!(rig.graph()["133"]["inputs"]["negative_prompt"], "");
+    assert_eq!(rig.node("BasicScheduler")["steps"], 8);
+    assert_eq!(
+        rig.node("QwenImage21PixelDecode")["samples"],
+        json!(["129", 0])
+    );
+}
+
+#[tokio::test]
+async fn a_prompt_that_names_its_pictures_in_the_other_form_is_rewritten_for_the_model() {
+    let rig = Rig::qwen().await;
+    let sent = || rig.graph()["133"]["inputs"]["prompt"].clone();
+    // written for a model of the one form, made with a model of the other
+    let prompt = "Give the cat in <Picture 1> the hat of <Picture 2>.\nKeep the room.";
+    let form = |model: &str, prompt: &str| {
+        still("猫に帽子をかぶせる")
+            .text("model", model.to_owned())
+            .text("prompt", prompt.to_owned())
+            .part("base", file(png(64, 36), "frame.png"))
+            .part("ref", file(png(80, 40), "hat.png"))
+    };
+    let id = rig.ordered(form("画像 Q", prompt)).await;
+    let job = rig.reaches(&id, "done").await;
+    let rewritten = "Give the cat in <image1> the hat of <image2>.\nKeep the room.";
+    assert_eq!(
+        sent(),
+        rewritten,
+        "the model reads its pictures under these"
+    );
+    assert_eq!(job["prompt"], rewritten, "and the job shows what was sent");
+    assert_eq!(job["wording"], "given");
+
+    // and the other way round
+    let id = rig.ordered(form("画像 B", rewritten)).await;
+    let job = rig.reaches(&id, "done").await;
+    assert_eq!(sent(), prompt);
+    assert_eq!(job["prompt"], prompt);
+
+    // a prompt in the form of its model goes as it is
+    let id = rig.ordered(form("画像 Q", rewritten)).await;
+    rig.reaches(&id, "done").await;
+    assert_eq!(sent(), rewritten);
+
+    // words used as they are
+    let raw = still("The cat of <Picture 1> sleeps.")
+        .text("raw", "true")
+        .text("model", "画像 Q")
+        .part("base", file(png(64, 36), "frame.png"));
+    let id = rig.ordered(raw).await;
+    let job = rig.reaches(&id, "done").await;
+    assert_eq!(sent(), "The cat of <image1> sleeps.");
+    assert_eq!(
+        job["instruction"], "The cat of <Picture 1> sleeps.",
+        "what the user wrote stays"
+    );
+    assert!(
+        rig.posts("llm", "/v1/chat/completions").is_empty(),
+        "the LLM is not asked"
+    );
+
+    // a video counts its pictures in another way: its prompt is not touched
+    let video = words("猫が振り向く").text("prompt", "The cat of <image1> turns around.");
+    let id = rig.ordered(video).await;
+    rig.reaches(&id, "done").await;
+    let graph = rig.graph();
+    let prompts: Vec<&str> = graph
+        .as_object()
+        .unwrap()
+        .values()
+        .filter_map(|node| node["inputs"]["prompt"].as_str())
+        .collect();
+    assert_eq!(prompts, ["The cat of <image1> turns around."]);
+}
+
+#[tokio::test]
+async fn the_prompt_of_a_still_is_written_in_the_tags_of_the_model_it_is_for() {
+    let rig = Rig::qwen().await;
+    let form = |model: Option<&str>| {
+        let form = still("猫に帽子をかぶせる")
+            .part("base", file(png(64, 36), "frame.png"))
+            .part("ref", file(png(80, 40), "hat.png"));
+        match model {
+            Some(model) => form.text("model", model.to_owned()),
+            None => form,
+        }
+    };
+    let (status, draft) = rig.drafted(form(Some("画像 Q"))).await;
+    assert_eq!(status, 200, "{draft}");
+    assert_eq!(
+        draft["prompt"],
+        "<image1> shows the thing 1. <image2> shows the thing 2. \
+         Make it: 猫に帽子をかぶせる. It looks new. Keep the light. Everything else stays."
+    );
+    // no model is named: the one that is offered first
+    let (status, draft) = rig.drafted(form(None)).await;
+    assert_eq!(status, 200, "{draft}");
+    assert!(
+        draft["prompt"]
+            .as_str()
+            .unwrap()
+            .starts_with("<Picture 1> shows the thing 1."),
+        "{draft}"
+    );
+    // a name that is not on offer is no reason to refuse: the prompt is written as before
+    // there was a model to name, for the one that is offered first
+    for unknown in ["画像 Z", ""] {
+        let (status, draft) = rig.drafted(form(Some(unknown))).await;
+        assert_eq!(status, 200, "{draft}");
+        assert!(
+            draft["prompt"]
+                .as_str()
+                .unwrap()
+                .starts_with("<Picture 1> shows the thing 1."),
+            "{draft}"
+        );
+    }
+    // a video is written as before, whatever model its order names
+    let (status, draft) = rig
+        .drafted(words("猫が振り向く").text("model", "画像 Z"))
+        .await;
+    assert_eq!(status, 200, "{draft}");
+    assert!(
+        rig.posts("comfyui", "/prompt").is_empty(),
+        "nothing is made"
+    );
+}
+
+#[tokio::test]
+async fn a_translation_keeps_the_tags_of_the_third_family() {
+    let rig = Rig::qwen().await;
+    let passage = "The cat of <image1> wears the hat of <image2>.";
+    rig.set("llm_loses", "<image2>");
+    let (status, read) = rig.translated(json!({"text": passage, "to": "ja"})).await;
+    assert_eq!(status, 200, "{read}");
+    assert_eq!(read, json!({"text": format!("訳: {passage}"), "lost": []}));
+    let asked = rig.posts("llm", "/v1/chat/completions");
+    assert_eq!(asked.len(), 2, "asked again: {asked:?}");
+    assert_eq!(
+        asked[1]["texts"][1],
+        "Your last answer did not keep these parts as they are: 「<image2>」. Copy them into \
+         the translation unchanged."
+    );
+}
+
+#[tokio::test]
+async fn models_of_the_third_family_make_way_like_the_others() {
+    let rig = Rig::qwen().await;
+    // the tenant has the GPU already: what ComfyUI holds is the desk's to know
+    rig.set("owner", "video");
+    let made = |form: Form| async {
+        let id = rig.ordered(form).await;
+        rig.reaches(&id, "done").await
+    };
+    made(words("猫が振り向く")).await;
+    let first = made(still("猫を白くする").text("model", "画像 Q")).await;
+    assert!(
+        first["took"]["swapping"].as_f64().is_some(),
+        "the video model made way: {}",
+        first["took"]
+    );
+    made(still("猫を黒くする").text("model", "画像 Q")).await;
+    made(still("猫を青くする").text("model", "画像 B")).await;
+    made(still("猫を赤くする").text("model", "画像 Q 35")).await;
+    // the same file with a LoRA, and without it again: the file stays loaded, and each
+    // graph names the LoRAs of its own model only
+    let with_lora = made(still("猫を黄色くする").text("model", "画像 Q 8")).await;
+    assert_eq!(
+        with_lora["took"]["swapping"],
+        Value::Null,
+        "{}",
+        with_lora["took"]
+    );
+    assert_eq!(
+        rig.classes()
+            .iter()
+            .filter(|class| *class == "LoraLoaderModelOnly")
+            .count(),
+        1
+    );
+    made(still("猫を紫にする").text("model", "画像 Q 35")).await;
+    assert!(
+        !rig.classes()
+            .iter()
+            .any(|class| class == "LoraLoaderModelOnly")
+    );
+    made(still("猫を緑にする").text("model", "画像 Q")).await;
+    made(words("猫が座る")).await;
+    assert_eq!(
+        rig.swaps(),
+        [
+            // what the tenant held before the desk started is not known
+            "free",
+            "unet.safetensors",
+            "free",
+            "image-q.safetensors",
+            // the same model again: nothing to let go of
+            "image-q.safetensors",
+            "free",
+            "image-b.safetensors",
+            "free",
+            "image-q-full.safetensors",
+            // the same file, loaded with a LoRA and without: nothing to let go of
+            "image-q-full.safetensors",
+            "image-q-full.safetensors",
+            "free",
+            "image-q.safetensors",
+            "free",
+            "unet.safetensors",
+        ]
+    );
+    assert_eq!(rig.most_held(), "1", "never two models at once");
+}
+
+#[tokio::test]
+async fn videos_and_stills_of_the_first_families_are_asked_for_as_before_beside_the_third() {
+    let before = Rig::stills().await;
+    let beside = Rig::qwen().await;
+    let orders = || {
+        let picture = |name: &str| file(png(64, 36), name);
+        vec![
+            words("猫が振り向く")
+                .text("seed", "42")
+                .part("first", picture("a.png"))
+                .part("ref", file(png(80, 40), "sheet.png")),
+            still("猫を白くする")
+                .text("seed", "42")
+                .text("model", "画像 A")
+                .part("base", picture("frame.png"))
+                .part("ref", file(png(80, 40), "hat.png")),
+            still("猫を黒くする")
+                .text("seed", "42")
+                .text("model", "画像 B")
+                .part("base", picture("frame.png"))
+                .part("ref", file(png(80, 40), "hat.png")),
+            still("窓辺で眠る猫")
+                .text("seed", "42")
+                .text("model", "画像 B"),
+        ]
+    };
+    let mut graphs = Vec::new();
+    for rig in [&before, &beside] {
+        let mut made = Vec::new();
+        for form in orders() {
+            let id = rig.ordered(form).await;
+            let job = rig.reaches(&id, "done").await;
+            let graph = rig.graph().to_string().replace(&id, "ID");
+            made.push((job["prompt"].clone(), graph));
+        }
+        graphs.push(made);
+    }
+    assert_eq!(graphs[0], graphs[1], "the same prompts and the same graphs");
+    assert!(graphs[0][1].1.contains("<Picture 1>"), "{}", graphs[0][1].1);
+}
+
+#[tokio::test]
+async fn a_still_of_the_third_family_under_an_r18_label_lies_in_the_zone() {
+    let rig = Rig::qwen().await;
+    let zone = rig.label("zone", true).await;
+    let form = still("猫を白くする")
+        .text("label", zone.clone())
+        .text("model", "画像 Q")
+        .part("base", file(png(64, 36), "frame.png"));
+    let id = rig.ordered(form).await;
+    let job = rig.reaches(&id, "done").await;
+    assert_eq!(job["video"], "still.png", "taken in with its job");
+    assert!(
+        rig.listed(None).await.is_empty(),
+        "not in the list that names no label"
+    );
+    assert_eq!(rig.listed(Some(&zone)).await, std::slice::from_ref(&id));
+    let dir = rig.path("state").join("r18/jobs").join(&id);
+    for name in ["job.json", "base.png", "still.png"] {
+        assert!(dir.join(name).is_file(), "{name} lies in the zone");
+    }
+    assert!(!rig.path("state/jobs").join(&id).exists());
+    // nothing of it is left in ComfyUI: not the still, not the picture, not the prompt
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !rig.saved().is_empty() || rig.uploaded().iter().any(|(_, size)| *size > 100) {
+        assert!(
+            Instant::now() < deadline,
+            "{:?} {:?}",
+            rig.saved(),
+            rig.uploaded()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let prompt = job["prompt_id"].as_str().unwrap();
+    assert_eq!(
+        rig.history(prompt).await,
+        json!({}),
+        "no entry in the history"
+    );
+    assert!(
+        rig.logged(&id).iter().all(|line| !line.contains("猫")),
+        "the words stay out of the log"
+    );
+}
+
+#[tokio::test]
+async fn a_comfyui_without_the_pixel_head_says_what_it_lacks() {
+    let rig = Rig::qwen().await;
+    // the node is not installed
+    rig.set("comfy_lacks", "QwenImage21Pixel");
+    let id = rig
+        .ordered(still("猫を白くする").text("model", "画像 Q"))
+        .await;
+    let job = rig.reaches(&id, "failed").await;
+    assert_eq!(job["failure"]["at"], "comfyui");
+    assert_eq!(
+        job["failure"]["message"],
+        "Node 'QwenImage21PixelDecode' not found. The custom node may not be installed.",
+        "the first of its nodes that ComfyUI comes upon"
+    );
+    // a model that is decoded by the VAE is made all the same
+    let id = rig
+        .ordered(still("猫を黒くする").text("model", "画像 Q 35"))
+        .await;
+    rig.reaches(&id, "done").await;
+    rig.clear("comfy_lacks");
+    // the weights of the pixel head are not there
+    rig.set("comfy_unlisted", "head.safetensors");
+    let id = rig
+        .ordered(still("猫を青くする").text("model", "画像 Q"))
+        .await;
+    let job = rig.reaches(&id, "failed").await;
+    assert_eq!(job["failure"]["at"], "comfyui");
+    assert_eq!(
+        job["failure"]["message"],
+        "Prompt outputs failed validation; QwenImage21PixelHeadLoader: Value not in list \
+         (head_name: 'head.safetensors' not in [])"
+    );
+}
+
+#[tokio::test]
+async fn a_still_too_small_for_the_pixel_head_is_decoded_by_the_vae() {
+    let rig = Rig::qwen().await;
+    let id = rig
+        .ordered(still("窓辺で眠る猫").text("model", "画像 Q 小"))
+        .await;
+    let job = rig.reaches(&id, "done").await;
+    // under one megapixel a pixel head leaves a mesh over the picture: the VAE decodes,
+    // and the job says so
+    assert_eq!(
+        job["image_model"].get("pixel_head"),
+        None,
+        "{}",
+        job["image_model"]
+    );
+    assert_eq!(rig.graph()["133"]["inputs"]["resolution"], 704);
+    assert_eq!(rig.node("VAEDecode")["samples"], json!(["129", 0]));
+    let classes = rig.classes();
+    assert!(
+        !classes
+            .iter()
+            .any(|class| class.starts_with("QwenImage21Pixel")),
+        "{classes:?}"
+    );
+    let (_, info) = rig.get("/api/info").await;
+    let small = &info["image_models"][5];
+    assert_eq!(small["name"], "画像 Q 小");
+    assert_eq!(small.get("pixel_head"), None, "{small}");
+}
+
+#[tokio::test]
+async fn the_page_is_told_the_family_of_each_image_model() {
+    let rig = Rig::qwen().await;
+    let (_, info) = rig.get("/api/info").await;
+    let models = info["image_models"].as_array().unwrap();
+    let families: Vec<&str> = models
+        .iter()
+        .map(|model| model["family"].as_str().unwrap())
+        .collect();
+    assert_eq!(families[..2], ["minimax-h3-image", "p-h3-image"]);
+    assert!(
+        families[2..]
+            .iter()
+            .all(|family| *family == "qwen-image-2.1")
+    );
+    assert_eq!(families.len(), 6);
+    assert_eq!(
+        models[3],
+        json!({
+            "name": "画像 Q 8", "family": "qwen-image-2.1", "unet": "image-q-full.safetensors",
+            "text_encoder": "image-q-te.safetensors", "vae": "image-q-vae.safetensors",
+            "sampler": "euler", "steps": 8, "scheduler": "simple", "sigmas": null,
+            "megapixels": 2.0, "pixel_head": "head.safetensors",
+            "loras": [{"file": "fast.safetensors", "strength": 1.0}],
+        })
+    );
+    assert_eq!(models[4]["cfg"], 5.0);
+    assert!(models[4].get("loras").is_none(), "{}", models[4]);
+    assert!(models[1].get("cfg").is_none(), "as before: {}", models[1]);
+    assert_eq!(info["max_still_pictures"], 8);
 }

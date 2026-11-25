@@ -4,7 +4,7 @@
 //! by one, the camera, the sounds) and [`Written::prompt`] puts them together, so a part cannot be
 //! lost between what the LLM understood and what the video model reads. With each step the LLM
 //! copies the user's own words it carries, and [`left_out`] finds the words it copied nowhere.
-use crate::shot::Shape;
+use crate::{shot::Shape, tags::Tags};
 use serde_json::{Map, Value, json};
 
 /// What the LLM is told about its job.
@@ -45,19 +45,24 @@ pub enum Role {
     Reference(usize),
 }
 
-/// The tag a prompt uses for reference picture `n` (from 1).
+/// The tag a prompt for the video model uses for reference picture `n` (from 1).
 #[must_use]
 pub fn tag(n: usize) -> String {
-    format!("<Picture {n}>")
+    Tags::Picture.tag(n)
 }
 
 impl Role {
     pub(crate) fn announce(self) -> String {
+        self.announce_in(Tags::Picture)
+    }
+
+    /// The line a picture is announced by, its tag in the form the model reads.
+    pub(crate) fn announce_in(self, tags: Tags) -> String {
         match self {
             Self::First => "First frame:".into(),
             Self::Last => "Last frame:".into(),
-            Self::Base => format!("The picture to change, {}:", tag(1)),
-            Self::Reference(n) => format!("Reference image {}:", tag(n)),
+            Self::Base => format!("The picture to change, {}:", tags.tag(1)),
+            Self::Reference(n) => format!("Reference image {}:", tags.tag(n)),
         }
     }
 }
@@ -474,7 +479,7 @@ pub fn read(reply: &Value) -> Result<Written, String> {
         camera: english(data["camera"].as_str()),
         keeps: english(data["keeps"].as_str()),
         sounds: english(data["sounds"].as_str()),
-        shows: shows(&data["pictures"]),
+        shows: shows(&data["pictures"], Tags::Picture),
         quoted,
     })
 }
@@ -497,10 +502,11 @@ pub(crate) fn answer(reply: &Value) -> Result<(Value, String), String> {
 }
 
 /// What each picture shows, in the pictures' order, up to the first one that is not named.
-pub(crate) fn shows(pictures: &Value) -> Vec<String> {
+/// The pictures are named under their tags, in the form the LLM was asked for.
+pub(crate) fn shows(pictures: &Value, tags: Tags) -> Vec<String> {
     (1..)
-        .map_while(|n| pictures.get(tag(n)))
-        .map(shown)
+        .map_while(|n| pictures.get(tags.tag(n)))
+        .map(|entry| shown(entry, tags))
         .collect()
 }
 
@@ -519,9 +525,10 @@ fn step(entry: &Value) -> Option<(String, Step)> {
 }
 
 /// What a reference picture shows, without the tag the LLM sometimes repeats after it.
-fn shown(entry: &Value) -> String {
-    let text = entry.as_str().unwrap_or("");
-    let name = text.split("<Picture").next().unwrap_or("").trim();
+fn shown(entry: &Value, tags: Tags) -> String {
+    // a tag the LLM repeats is cut off whichever form it wrote it in
+    let text = tags.rewritten(entry.as_str().unwrap_or(""));
+    let name = text.split(tags.begins()).next().unwrap_or("").trim();
     ["as shown in", "shown in", "in"]
         .iter()
         .find_map(|tail| name.strip_suffix(tail))

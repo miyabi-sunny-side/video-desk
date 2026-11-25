@@ -51,12 +51,17 @@ It has no authentication: run it on a home network you trust and do not publish 
   `text_encoders`, and the video and audio VAE in `vae`. The text encoder and the VAEs are in
   [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3). If ComfyUI's own H3
   workflow makes a video with these files, video-desk can use them
-- Optional, for stills: an image model of one of two families, with its text encoder and
+- Optional, for stills: an image model of one of three families, with its text encoder and
   its VAE. `minimax-h3-image` is
   [MiniMax H3-Image](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image) (node
   `MiniMaxH3ImageConditioning`), `p-h3-image` is P-H3-Image, also called
   [P-Image-OSS](https://huggingface.co/PrunaAI/P-Image-OSS-Comfy) (node
-  `PH3ImageConditioning`). The nodes are part of ComfyUI itself
+  `PH3ImageConditioning`), and `qwen-image-2.1` is
+  [Qwen-Image 2.1](https://github.com/QwenLM/Qwen-Image-2.1) (nodes `TextEncodeQwenImage21`
+  and `QwenImage21Cache`). The nodes are part of ComfyUI itself
+- Optional, for a `qwen-image-2.1` model that names a `pixel_head`: the custom node
+  [ComfyUI-QwenImage21-PixelHead](https://github.com/Wither033/ComfyUI-QwenImage21-PixelHead)
+  in ComfyUI, and the weights of the head in `models/pixel_heads`
 - ComfyUI's output directory readable from the machine video-desk runs on (the videos and
   the stills are served from it)
 - An OpenAI-compatible chat API that takes pictures (`image_url` parts) and a JSON schema
@@ -250,12 +255,49 @@ image:
       sampler: euler
       sigmas: [1.0, 0.984753, 0.967905, 0.951688, 0.925372, 0.881923, 0.810083, 0.528718, 0.0]
       megapixels: 2                  # optional: a size of its own
+    - name: Turbo image
+      family: qwen-image-2.1         # sampled along sigmas, or in steps by a scheduler
+      unet: your_qwen_image_2.1_turbo_model.safetensors
+      text_encoder: qwen3vl_8b_int8_convrot.safetensors
+      vae: qwen_image_2.1_vae_bf16.safetensors
+      sampler: euler
+      sigmas: [1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0.0]
+      pixel_head: qwen_image_2.1_pixel_head_v03_bf16.safetensors   # optional
+      megapixels: 2
+    - name: Careful image
+      family: qwen-image-2.1
+      unet: your_qwen_image_2.1_model.safetensors
+      text_encoder: qwen3vl_8b_int8_convrot.safetensors
+      vae: qwen_image_2.1_vae_bf16.safetensors
+      sampler: euler
+      steps: 35                      # in the place of sigmas
+      scheduler: simple
+      cfg: 5                         # optional: the guidance; 1 when left out
+      loras:                         # optional: applied to the model in this order
+        - file: your_lora.safetensors
+          strength: 0.8              # optional: 1 when left out
 ```
 
 A `minimax-h3-image` model needs `steps` and `scheduler`, a `p-h3-image` model its `sigmas`,
-each smaller than the one before, down to 0; the keys of the other family are refused. The
-names must differ among the image models. Without `image` video-desk makes videos only: the
-form has no switch for stills, and an order for one is refused.
+each smaller than the one before, down to 0; the keys of the other family are refused.
+
+A `qwen-image-2.1` model is sampled in one of the two ways: write its `sigmas`, or `steps`
+and `scheduler`, not both. Three more keys are its own and refused for the other families:
+
+- `cfg`, from 0 to 100. Where it is not 1, the negative prompt is one space and not empty,
+  as the makers of such models ask for.
+- `pixel_head`, the weights of a pixel head. With it the picture is made from the last
+  layer of the model, which is faster than decoding with the VAE and needs less memory;
+  without it, and for stills smaller than 1 megapixel ([Limits](#limits)), the VAE decodes.
+- `loras`, each a `file` in ComfyUI's `models/loras` and a `strength` from -100 to 100.
+
+Its `megapixels` give the side of a square of that size, rounded down to a multiple of 64
+pixels and at most 2048, the largest the model makes: 1 gives 1024, 2 gives 1408, and 4
+gives 2048. More than 4 counts as 4.
+
+The names must differ among the image models. Two of them may load one file, for example
+with and without a LoRA. Without `image` video-desk makes videos only: the form has no
+switch for stills, and an order for one is refused.
 
 ## What a job does
 
@@ -349,7 +391,8 @@ is for checking a passage of the prompt and saying it again:
    window (Esc, the cross, or a click beside it) changes nothing.
 
 Spoken words, which stand in quotes in their original language, and the tags of the
-reference pictures (`<Picture 1>`) are not translated. A translation that did not keep one
+pictures (`<Picture 1>`, or `<image1>` in a prompt for a `qwen-image-2.1` model) are not
+translated. A translation that did not keep one
 of them is asked for once more; when it is still missing then, the window says which.
 
 ## Making a still
@@ -364,9 +407,21 @@ and has no length.
   frame of a video.
 - **Without one**, the still is made from your words alone, in the shape you choose (向き).
 
-The prompt counts the pictures: the one to change is `<Picture 1>`, the reference pictures
-follow as `<Picture 2>`, `<Picture 3>` and so on, eight pictures at most. In your words you
-can point at them as you like ("2 枚目の絵の帽子").
+The prompt counts the pictures: the one to change is the first, the reference pictures
+follow, eight pictures at most. In your words you can point at them as you like ("2 枚目の
+絵の帽子"). In the prompt each picture has a tag, and the families of models read two forms
+of it:
+
+| Family | The picture to change | The reference pictures |
+| --- | --- | --- |
+| `minimax-h3-image`, `p-h3-image` | `<Picture 1>` | `<Picture 2>`, `<Picture 3>`, … |
+| `qwen-image-2.1` | `<image1>` | `<image2>`, `<image3>`, … |
+
+The LLM writes the tags in the form of the model the order names. A prompt you write or
+change yourself may use either form: when a still is sent to ComfyUI, tags of the other
+form are rewritten into the form its model reads, so a prompt that was written for one
+model can be made with another, and the job shows the prompt as it was sent. The prompt
+of a video is not touched: a video counts its pictures in another way.
 
 **From a video.** Under a finished video, the scissors step through its frames. 静止画にする
 puts the frame on screen into 元の絵 and switches the form to 静止画; write what to change
@@ -385,13 +440,14 @@ and told on the job. A still has no timeline and no line about music; its prompt
 paragraph:
 
 - When pictures come with the order, each thing you ask for becomes an instruction
-  ("Change the fur of the cat in `<Picture 1>` to white.") followed by a sentence on how
+  ("Change the fur of the cat in `<Picture 1>` to white.", or "… in `<image1>` …" for a
+  `qwen-image-2.1` model) followed by a sentence on how
   what is changed or added looks, and the paragraph ends with what stays as it is.
 - From words alone, each thing you say becomes a sentence that describes it, and nothing is
   added but a last sentence on the medium when you name none.
 
-These two forms were chosen by making the same orders in several forms with both families
-of models. Told without how the change looks, an image model added three halves of an egg
+These two forms were chosen by making the same orders in several forms with the
+`minimax-h3-image` and the `p-h3-image` model. Told without how the change looks, an image model added three halves of an egg
 for "two eggs"; told as a narration of the finished picture, both dropped things that were
 to stay. From words alone it was the other way round: with details the LLM added, a
 watercolour came out as a photograph and three apples as two.
@@ -401,7 +457,7 @@ for a video (["Changing the prompt before the video is made"](#changing-the-prom
 A prompt that was written for a video is not rewritten when the form is switched to a
 still, or the other way round: the page says that the order has changed since.
 
-**The graph.** The pictures are uploaded and one of two graphs is queued, by the family of
+**The graph.** The pictures are uploaded and one of three graphs is queued, by the family of
 the model. For `minimax-h3-image`: `MiniMaxH3ImageConditioning`, sampled by `KSampler` at
 CFG 1 with the model's steps and scheduler; the picture to change is scaled to the size of
 the model and every picture onto a grid of 32 pixels. For `p-h3-image`:
@@ -409,7 +465,20 @@ the model and every picture onto a grid of 32 pixels. For `p-h3-image`:
 sigmas (`ManualSigmas`, `SamplerCustomAdvanced`); the picture to change is scaled to the
 size of the model, and that size is named to the node, which then takes in the reference
 pictures at no more than it. Without a picture to change, `ResolutionSelector` gives the size for
-the shape. The still is saved as `video/desk/<job>_00001_.png` in ComfyUI's output
+the shape.
+
+For `qwen-image-2.1`: `UNETLoader`, the model's LoRAs (`LoraLoaderModelOnly`) and
+`QwenImage21Cache`, then `TextEncodeQwenImage21` with the prompt, the pictures as they are
+and the side of the still (`resolution`): the node brings every picture to that size and
+onto a grid of 32 pixels, and says how large the still of a picture to change is. Without
+a picture to change, `EmptyLatentImage` has the size of the shape, counted as the node
+counts it. The model is sampled by `SamplerCustomAdvanced` with `CFGGuider`, along its
+sigmas (`ManualSigmas`) or in its steps (`BasicScheduler`). With a `pixel_head`,
+`QwenImage21PixelHeadTap` stands before the sampler and `QwenImage21PixelDecode` makes the
+picture; without one `VAEDecode` does, and `SplitImageWithAlpha` takes away the alpha
+channel the VAE of this family adds. Either way the still is an opaque PNG.
+
+The still is saved as `video/desk/<job>_00001_.png` in ComfyUI's output
 directory, beside the videos, and under an R18 label it is taken out of there as a video
 is ([below](#labels-and-the-r18-zone)).
 
@@ -422,6 +491,16 @@ loading of its own, about 10 seconds. At 4 megapixels a change takes about twice
 text encoder, and to 35 GB with the `minimax-h3-image` model, which was run with the large
 text encoder of the video model. Between a video model and an image model ComfyUI let go in
 2.8 to 3.2 seconds, and never held two models.
+
+On the same machine a quantized `qwen-image-2.1` model that is sampled along eight sigmas
+changes a frame of a video in 35 to 37 seconds at 2 megapixels (1888 by 1056), 53 with one
+reference picture, and makes a still from words in 21 to 22 seconds, or in 14 at 1
+megapixel (the text encoder runs again for each new prompt). A model of the family that is
+sampled in 8 steps with a LoRA makes a still of 1 megapixel from words in 7 seconds, one in
+35 steps at a guidance of 5 in 44. Decoded by the pixel head or by the VAE, the still is
+the same picture. ComfyUI grew to 18 to 20 GB, and 17 GB of memory stayed free. The same
+file without a LoRA, with one, and without it again made the first picture again, pixel
+for pixel, and was not loaded a second time.
 
 A still is a job like a video: it waits in the same queue, asks for the GPU as the same
 tenant, lies under a label and has a place in the label's order. It is no part of the
@@ -775,8 +854,10 @@ curl -s localhost:5018/api/jobs -F instruction='猫が振り向く' -F first=sti
 ```
 
 `POST /api/prompts` takes the same form and reads `instruction` (required), `kind`,
-`seconds`, `shape`, `seed`, `first`, `last`, `base` and `ref` from it; the other fields are
-not looked at. It
+`seconds`, `shape`, `seed`, `first`, `last`, `base` and `ref` from it, and for a still
+`model`: the prompt names the pictures by the tags that image model reads (those of the
+model offered first when none is named, or the name is not on offer). The other fields
+are not looked at. It
 answers with the `prompt` a job of that order would be made from, with `gist`, the steps
 said back in the language of the instruction, and with `left_out`, the parts of the
 instruction that reached no step. An order that would be refused is refused in the same
@@ -875,13 +956,30 @@ marking the default label R18 or deleting it (`default_label`).
 - A picture is recorded at the size it is seen at (a photograph that its EXIF data turns by
   a quarter has its sides the other way round in its file). Its small copy on the page and
   the copy the LLM looks at are not turned.
-- Reference pictures without a picture to change are counted from `<Picture 1>`. A
-  `p-h3-image` model takes the first of them for the picture to change: that is how its
-  node reads its pictures.
-- A still takes eight pictures, the one to change among them. More than two were not tried
-  on the machine this was measured on.
+- Reference pictures without a picture to change are counted from the first tag
+  (`<Picture 1>` or `<image1>`). A `p-h3-image` model takes the first of them for the
+  picture to change: that is how its node reads its pictures.
+- A still takes eight pictures, the one to change among them, whatever its model: the node
+  of `qwen-image-2.1` would take sixteen. More than two were not tried on the machine this
+  was measured on.
+- Only the tags of a still are rewritten for its model, and only tags that are written out
+  in full (`<Picture 2>`, `<image2>`). A prompt that comes with an order names every
+  picture itself: the desk adds no tag to it, and a picture the prompt does not name is
+  not used as the user means it.
+- A `qwen-image-2.1` model makes as many pixels as a square of 2048 at most (a wide still
+  is 2720 by 1536 then): `megapixels` above 4 count as 4. Its stills are opaque; the alpha
+  channel the family can make is dropped.
+- A pixel head is used only for stills of 1 megapixel or more. Below that the desk has
+  the VAE decode, because a pixel head left a mesh all over a photographic picture of 0.4
+  megapixels (864 by 480), where the VAE left none; at 1 megapixel and above the two gave
+  the same picture.
+- Two image models that load one file, with different LoRAs or without, count as one model
+  when ComfyUI is asked to let go: the file stays loaded, and ComfyUI applies the LoRAs of
+  each job.
+- When ComfyUI lacks the pixel head node or the weights a model names, it refuses the
+  still; the job fails, and its details say what ComfyUI said.
 - Text in a still comes out right only when it is short. Long or small text turns into
-  shapes that look like letters (the makers of both families say so).
+  shapes that look like letters (the makers of `minimax-h3-image` and `p-h3-image` say so).
 - A still is no part of the video joined from its label, of the player on the page, or of
   the pauses. It keeps its place in the order of the label, and the videos around it are
   joined as if it were not there.

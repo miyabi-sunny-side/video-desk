@@ -30,17 +30,23 @@ export interface ImageModel {
   /** What the page calls it. */
   name: string;
   /** Which of ComfyUI's image nodes it is made for. */
-  family: "minimax-h3-image" | "p-h3-image";
+  family: "minimax-h3-image" | "p-h3-image" | "qwen-image-2.1";
   unet: string;
   text_encoder: string;
   vae: string;
   sampler: string;
-  /** The steps and the scheduler of the one family, the sigmas of the other. */
+  /** The steps and the scheduler of a model that is sampled in steps, the sigmas of one that is sampled along them. */
   steps: number | null;
   scheduler: string | null;
   sigmas: number[] | null;
   /** How large a still is made, in megapixels. */
   megapixels: number;
+  /** How far a `qwen-image-2.1` model is led by the prompt; 1 when there is none. */
+  cfg?: number;
+  /** The weights that make the picture in the place of the VAE, for a `qwen-image-2.1` model. */
+  pixel_head?: string;
+  /** The LoRAs a `qwen-image-2.1` model is loaded with. */
+  loras?: { file: string; strength: number }[];
 }
 
 /** What a job makes. */

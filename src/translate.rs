@@ -2,8 +2,9 @@
 //! the prompt says, and into English from what the user wrote in its place.
 //!
 //! A translation may not touch two things: the words someone speaks, which stand in quotes in
-//! their original language, and the tags of the reference pictures. [`lost`] finds the ones a
-//! translation did not keep.
+//! their original language, and the tags of the pictures, in either form ([`crate::tags`]).
+//! [`lost`] finds the ones a translation did not keep.
+use crate::tags::{self, Tags};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -63,6 +64,22 @@ fn room(text: &str) -> usize {
     (2 * text.chars().count()).max(LEAST_ROOM)
 }
 
+/// What the LLM is told about translating into `to`. The tag it is shown has the form of
+/// the tags of the passage, or of the prompt around it.
+fn system(ask: &Ask) -> String {
+    let told = match ask.to {
+        To::Ja => TO_JAPANESE,
+        To::En => TO_ENGLISH,
+    };
+    let form = [ask.text, ask.replaces, ask.context]
+        .into_iter()
+        .find_map(Tags::of);
+    match form {
+        Some(Tags::Image) => Tags::Image.rewritten(told),
+        Some(Tags::Picture) | None => told.to_owned(),
+    }
+}
+
 /// The body for `POST /chat/completions`.
 #[must_use]
 pub fn body(model: Option<&str>, ask: &Ask) -> Value {
@@ -96,13 +113,7 @@ pub fn body(model: Option<&str>, ask: &Ask) -> Value {
         .collect();
     let mut body = json!({
         "messages": [
-            {
-                "role": "system",
-                "content": match ask.to {
-                    To::Ja => TO_JAPANESE,
-                    To::En => TO_ENGLISH,
-                },
-            },
+            {"role": "system", "content": system(ask)},
             {"role": "user", "content": content},
         ],
         "max_tokens": room(ask.text),
@@ -162,15 +173,8 @@ pub fn read(reply: &Value, to: To) -> Result<String, String> {
 /// The marks that open a quote, each with the one that closes it.
 const QUOTES: [(char, char); 4] = [('"', '"'), ('“', '”'), ('「', '」'), ('『', '』')];
 
-/// The tag of a reference picture that `text` begins with: `<Picture 12>`.
-fn tag_at(text: &str) -> Option<&str> {
-    let digits = text.strip_prefix("<Picture ")?;
-    let count = digits.bytes().take_while(u8::is_ascii_digit).count();
-    (count > 0 && digits[count..].starts_with('>')).then(|| &text[..="<Picture ".len() + count])
-}
-
-/// What a translation of `text` has to keep as it is: the tags of the reference pictures, and
-/// the words that stand in quotes. Each is named once, the tags first.
+/// What a translation of `text` has to keep as it is: the tags of the pictures, and the
+/// words that stand in quotes. Each is named once, the tags first.
 #[must_use]
 pub fn fixed(text: &str) -> Vec<String> {
     let mut tags: Vec<String> = Vec::new();
@@ -183,7 +187,7 @@ pub fn fixed(text: &str) -> Vec<String> {
     let mut rest = text;
     while let Some(letter) = rest.chars().next() {
         let after = &rest[letter.len_utf8()..];
-        if let Some(tag) = tag_at(rest) {
+        if let Some(tag) = tags::at(rest) {
             keep(&mut tags, tag);
             rest = &rest[tag.len()..];
             continue;
@@ -405,5 +409,56 @@ mod tests {
             ["<Picture 1>", "また明日！"]
         );
         assert!(lost("He waves.", "手を振ります。").is_empty());
+    }
+
+    #[test]
+    fn tags_of_either_form_are_kept() {
+        assert_eq!(
+            fixed("The cat of <image1> wears the hat of <image12>, as in <Picture 2>."),
+            ["<image1>", "<image12>", "<Picture 2>"]
+        );
+        assert_eq!(
+            lost(
+                "Change the cat of <image1> and keep <image2>.",
+                "<image1> の猫を変えて、<Picture 2> は残します。"
+            ),
+            ["<image2>"],
+            "a tag in the other form is another tag"
+        );
+    }
+
+    #[test]
+    fn the_llm_is_shown_a_tag_in_the_form_the_passage_uses() {
+        for to in [To::Ja, To::En] {
+            let system = |asked: &Ask| {
+                let body = body(None, asked);
+                body["messages"][0]["content"]
+                    .as_str()
+                    .expect("text")
+                    .to_owned()
+            };
+            let told = match to {
+                To::Ja => TO_JAPANESE,
+                To::En => TO_ENGLISH,
+            };
+            assert_eq!(
+                system(&ask("The girl of <Picture 1> waves.", to)),
+                told,
+                "as it always was"
+            );
+            assert_eq!(system(&ask("The girl waves.", to)), told, "no tag at all");
+            let other = system(&ask("The cat of <image2> sleeps.", to));
+            assert!(
+                other.contains("A tag such as <image1> names a picture."),
+                "{other}"
+            );
+            assert!(!other.contains("<Picture"), "{other}");
+            // the prompt around the passage tells the form as well
+            let around = Ask {
+                context: "Change the cat of <image1>. Keep the room.",
+                ..ask("部屋はそのまま。", to)
+            };
+            assert!(system(&around).contains("<image1>"));
+        }
     }
 }

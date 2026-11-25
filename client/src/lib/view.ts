@@ -125,7 +125,15 @@ export function madeWith(job: Job): string {
   const steps = image?.steps ?? (image?.sigmas?.length ?? 1) - 1;
   const sampled =
     image &&
-    [`${steps} step`, image.sampler, image.scheduler, `${image.megapixels}MP`]
+    [
+      `${steps} step`,
+      image.sampler,
+      image.scheduler,
+      `${image.megapixels}MP`,
+      image.cfg !== undefined && image.cfg !== 1 && `CFG ${image.cfg}`,
+      image.pixel_head && "PixelHead",
+      image.loras?.length && `LoRA ${image.loras.length}`,
+    ]
       .filter((part) => part)
       .join("・");
   return [
@@ -301,9 +309,13 @@ function formOf(fields: [string, File | string][]): FormData {
   return form;
 }
 
-/** The body of `POST /api/prompts`: the order as the LLM is told it. */
+/** The body of `POST /api/prompts`: the order as the LLM is told it. A still names its image model: the prompt names the pictures by the tags that model reads. */
 export function promptForm(draft: Draft): FormData {
-  return formOf(told(draft));
+  const form = formOf(told(draft));
+  if (draft.kind === "still" && draft.imageModel !== "") {
+    form.set("model", draft.imageModel);
+  }
+  return form;
 }
 
 /** What a prompt is written from: the LLM writes another one when this is another. */

@@ -1,5 +1,6 @@
 //! The settings file: where the other services are, and which models make the videos and
 //! the stills.
+use crate::tags::Tags;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -206,6 +207,10 @@ pub enum Family {
     /// `PH3ImageConditioning`: sampled along sigmas that are written down.
     #[serde(rename = "p-h3-image")]
     PH3Image,
+    /// `TextEncodeQwenImage21`: sampled along sigmas that are written down, or in a number
+    /// of steps by a scheduler.
+    #[serde(rename = "qwen-image-2.1")]
+    QwenImage21,
 }
 
 impl Family {
@@ -215,6 +220,16 @@ impl Family {
         match self {
             Self::MinimaxH3Image => "minimax-h3-image",
             Self::PH3Image => "p-h3-image",
+            Self::QwenImage21 => "qwen-image-2.1",
+        }
+    }
+
+    /// The form of the tags a prompt for a model of the family names its pictures by.
+    #[must_use]
+    pub fn tags(self) -> Tags {
+        match self {
+            Self::MinimaxH3Image | Self::PH3Image => Tags::Picture,
+            Self::QwenImage21 => Tags::Image,
         }
     }
 }
@@ -233,13 +248,57 @@ pub struct ImageChoice {
     pub text_encoder: String,
     pub vae: String,
     pub sampler: String,
-    /// The number of steps and the scheduler of a `minimax-h3-image` model.
+    /// The number of steps and the scheduler of a `minimax-h3-image` model, or of a
+    /// `qwen-image-2.1` model that has no sigmas.
     pub steps: Option<u32>,
     pub scheduler: Option<String>,
-    /// The sigmas of a `p-h3-image` model, from the first step to 0.
+    /// The sigmas of a `p-h3-image` model, from the first step to 0, or of a
+    /// `qwen-image-2.1` model that has no steps.
     pub sigmas: Option<Vec<f64>>,
     /// How large a still is made: a picture to change is brought to this size first.
     pub megapixels: f64,
+    /// How far a `qwen-image-2.1` model is led away from what it makes without the prompt;
+    /// 1 when none is written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cfg: Option<f64>,
+    /// The weights that make the picture of what a `qwen-image-2.1` model sampled, in the
+    /// place of the VAE. None, whatever the settings name, for a model whose stills are
+    /// smaller than a pixel head draws cleanly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pixel_head: Option<String>,
+    /// The `LoRAs` a `qwen-image-2.1` model is loaded with, in the order they are applied.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub loras: Vec<Lora>,
+}
+
+/// A `LoRA`, and how much of it is applied.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+pub struct Lora {
+    pub file: String,
+    pub strength: f64,
+}
+
+/// The side of the largest square a `qwen-image-2.1` model makes, in pixels.
+pub const LARGEST_SIDE: u32 = 2048;
+/// The megapixels of that square: a `qwen-image-2.1` model is no larger.
+const LARGEST_MEGAPIXELS: f64 = 4.0;
+/// The side of the smallest square a pixel head draws cleanly: on smaller pictures it
+/// leaves a mesh all over, where the VAE leaves none.
+const SMALLEST_HEADED_SIDE: u32 = 1024;
+/// The strength `LoraLoaderModelOnly` takes.
+const STRENGTH: std::ops::RangeInclusive<f64> = -100.0..=100.0;
+
+/// The side of a square of `megapixels`, in pixels, as a `qwen-image-2.1` model is told the
+/// size of a still: a multiple of 64 that is not larger than asked for (1024 for 1, 1408
+/// for 2), and not larger than the model makes.
+#[must_use]
+pub fn resolution(megapixels: f64) -> u32 {
+    const GRID: f64 = 64.0;
+    let side = ((megapixels.max(0.0).sqrt() * 1024.0) / GRID).floor() * GRID;
+    // in range: the cast keeps the value
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let side = side.clamp(GRID, f64::from(LARGEST_SIDE)) as u32;
+    side
 }
 
 /// How large a still is made when the settings do not say: what the makers tuned for.
@@ -268,7 +327,20 @@ struct ImageChoiceFile {
     scheduler: Option<String>,
     sigmas: Option<Vec<f64>>,
     megapixels: Option<f64>,
+    cfg: Option<f64>,
+    pixel_head: Option<String>,
+    loras: Option<Vec<LoraFile>>,
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LoraFile {
+    file: String,
+    strength: Option<f64>,
+}
+
+/// The guidance `CFGGuider` takes.
+const GUIDANCE: std::ops::RangeInclusive<f64> = 0.0..=100.0;
 
 /// Whether sigmas lead a sampler from noise to the picture: two at least, each smaller than
 /// the one before, down to 0.
@@ -281,24 +353,9 @@ fn descend(sigmas: &[f64]) -> bool {
         && sigmas.last().is_some_and(|last| *last == 0.0)
 }
 
-/// Checks one image model on offer. `at` is how the file names it, for the message;
-/// `shared` the size of a model that names none.
-fn image_choice(at: &str, written: ImageChoiceFile, shared: f64) -> Result<ImageChoice, String> {
-    let name = match written.name {
-        Some(name) => name.trim().to_owned(),
-        None => file_stem(&written.unet).to_owned(),
-    };
-    for (key, value) in [
-        ("unet", &written.unet),
-        ("name", &name),
-        ("text_encoder", &written.text_encoder),
-        ("vae", &written.vae),
-        ("sampler", &written.sampler),
-    ] {
-        if value.is_empty() {
-            return Err(format!("{at}.{key} is empty"));
-        }
-    }
+/// Checks how a model is sampled: each family in its own way. `at` is how the file names
+/// the model, for the message.
+fn sampled(at: &str, written: &ImageChoiceFile) -> Result<(), String> {
     let family = written.family.name();
     match written.family {
         Family::MinimaxH3Image => {
@@ -335,7 +392,115 @@ fn image_choice(at: &str, written: ImageChoiceFile, shared: f64) -> Result<Image
                 }
             }
         }
+        Family::QwenImage21 => match (&written.sigmas, written.steps, &written.scheduler) {
+            (Some(sigmas), None, None) => {
+                if !descend(sigmas) {
+                    return Err(format!(
+                        "{at}.sigmas: each smaller than the one before, down to 0"
+                    ));
+                }
+            }
+            (Some(_), _, _) => {
+                return Err(format!(
+                    "{at}.sigmas: a {family} model is sampled along its sigmas, or in steps by a scheduler; not both"
+                ));
+            }
+            (None, None, None) => {
+                return Err(format!(
+                    "{at}: a {family} model needs its sigmas, or steps and a scheduler"
+                ));
+            }
+            (None, steps, scheduler) => {
+                if steps.is_none_or(|steps| steps == 0) {
+                    return Err(format!(
+                        "{at}.steps: a {family} model without sigmas needs a number of steps"
+                    ));
+                }
+                if scheduler.as_deref().is_none_or(str::is_empty) {
+                    return Err(format!(
+                        "{at}.scheduler: a {family} model without sigmas needs a scheduler"
+                    ));
+                }
+            }
+        },
     }
+    Ok(())
+}
+
+/// Checks what only a `qwen-image-2.1` model takes, and answers with its `LoRAs`. `at` is
+/// how the file names the model, for the message.
+fn extras(at: &str, written: &mut ImageChoiceFile) -> Result<Vec<Lora>, String> {
+    if written.family != Family::QwenImage21 {
+        for (key, given) in [
+            ("cfg", written.cfg.is_some()),
+            ("pixel_head", written.pixel_head.is_some()),
+            ("loras", written.loras.is_some()),
+        ] {
+            if given {
+                return Err(format!(
+                    "{at}.{key}: a {} model takes none; only a {} model does",
+                    written.family.name(),
+                    Family::QwenImage21.name()
+                ));
+            }
+        }
+    }
+    if written.cfg.is_some_and(|cfg| !GUIDANCE.contains(&cfg)) {
+        return Err(format!(
+            "{at}.cfg: outside {} to {}",
+            GUIDANCE.start(),
+            GUIDANCE.end()
+        ));
+    }
+    if written.pixel_head.as_deref().is_some_and(str::is_empty) {
+        return Err(format!("{at}.pixel_head is empty"));
+    }
+    let mut loras = Vec::new();
+    for (n, lora) in written.loras.take().into_iter().flatten().enumerate() {
+        let at = format!("{at}.loras[{}]", n + 1);
+        if lora.file.is_empty() {
+            return Err(format!("{at}.file is empty"));
+        }
+        let strength = lora.strength.unwrap_or(1.0);
+        if !STRENGTH.contains(&strength) {
+            return Err(format!(
+                "{at}.strength: {strength} is outside {} to {}",
+                STRENGTH.start(),
+                STRENGTH.end()
+            ));
+        }
+        loras.push(Lora {
+            file: lora.file,
+            strength,
+        });
+    }
+    Ok(loras)
+}
+
+/// Checks one image model on offer. `at` is how the file names it, for the message;
+/// `shared` the size of a model that names none.
+fn image_choice(
+    at: &str,
+    mut written: ImageChoiceFile,
+    shared: f64,
+) -> Result<ImageChoice, String> {
+    let name = match &written.name {
+        Some(name) => name.trim().to_owned(),
+        None => file_stem(&written.unet).to_owned(),
+    };
+    for (key, value) in [
+        ("unet", &written.unet),
+        ("name", &name),
+        ("text_encoder", &written.text_encoder),
+        ("vae", &written.vae),
+        ("sampler", &written.sampler),
+    ] {
+        if value.is_empty() {
+            return Err(format!("{at}.{key} is empty"));
+        }
+    }
+    let loras = extras(at, &mut written)?;
+    sampled(at, &written)?;
     let megapixels = written.megapixels.unwrap_or(shared);
     if !STILL_SIZES.contains(&megapixels) {
         return Err(format!(
@@ -344,6 +509,15 @@ fn image_choice(at: &str, written: ImageChoiceFile, shared: f64) -> Result<Image
             STILL_SIZES.end()
         ));
     }
+    let (megapixels, pixel_head) = if written.family == Family::QwenImage21 {
+        // no larger than the family makes; and decoded by the VAE where the still is
+        // smaller than a pixel head draws cleanly
+        let megapixels = megapixels.min(LARGEST_MEGAPIXELS);
+        let headed = resolution(megapixels) >= SMALLEST_HEADED_SIDE;
+        (megapixels, written.pixel_head.filter(|_| headed))
+    } else {
+        (megapixels, written.pixel_head)
+    };
     Ok(ImageChoice {
         name,
         family: written.family,
@@ -355,6 +529,9 @@ fn image_choice(at: &str, written: ImageChoiceFile, shared: f64) -> Result<Image
         scheduler: written.scheduler,
         sigmas: written.sigmas,
         megapixels,
+        cfg: written.cfg,
+        pixel_head,
+        loras,
     })
 }
 
@@ -754,6 +931,9 @@ mod tests {
                     scheduler: Some("simple".into()),
                     sigmas: None,
                     megapixels: 2.0,
+                    cfg: None,
+                    pixel_head: None,
+                    loras: Vec::new(),
                 },
                 ImageChoice {
                     name: "image-b".into(),
@@ -766,6 +946,9 @@ mod tests {
                     scheduler: None,
                     sigmas: Some(vec![1.0, 0.9, 0.5, 0.0]),
                     megapixels: 1.5,
+                    cfg: None,
+                    pixel_head: None,
+                    loras: Vec::new(),
                 },
             ],
             "a model without a name is called by its file, one without a size has the shared one"
@@ -869,6 +1052,273 @@ mod tests {
             "      sampler: euler\n      sigmas",
             "      cfg: 1\n      sampler: euler\n      sigmas",
             "cfg",
+        );
+    }
+
+    const QWEN: &str = "  megapixels: 2
+  choices:
+    - name: 画像 Q
+      family: qwen-image-2.1
+      unet: image-q.safetensors
+      text_encoder: image-q-te.safetensors
+      vae: image-q-vae.safetensors
+      sampler: euler
+      sigmas: [1.0, 0.9, 0.5, 0.0]
+      pixel_head: head.safetensors
+    - name: 画像 Q 35
+      family: qwen-image-2.1
+      unet: image-q-full.safetensors
+      text_encoder: image-q-te.safetensors
+      vae: image-q-vae.safetensors
+      sampler: euler
+      steps: 35
+      scheduler: simple
+      cfg: 5
+      megapixels: 1
+      loras:
+        - file: sub/fast.safetensors
+          strength: 0.8
+        - file: look.safetensors
+";
+
+    #[test]
+    fn a_model_of_the_third_family_is_sampled_along_sigmas_or_in_steps() {
+        let image = parse(&with_images(QWEN), Some("/h"))
+            .expect("two models of the third family")
+            .image
+            .expect("stills are on offer");
+        let turbo = &image.choices[0];
+        assert_eq!(turbo.family, Family::QwenImage21);
+        assert_eq!(turbo.sigmas, Some(vec![1.0, 0.9, 0.5, 0.0]));
+        assert_eq!((turbo.steps, turbo.scheduler.as_deref()), (None, None));
+        assert_eq!(turbo.cfg, None, "left to the graph: 1");
+        assert_eq!(turbo.pixel_head.as_deref(), Some("head.safetensors"));
+        assert!(turbo.loras.is_empty());
+        let full = &image.choices[1];
+        assert_eq!(
+            (full.steps, full.scheduler.as_deref()),
+            (Some(35), Some("simple"))
+        );
+        assert_eq!(full.sigmas, None);
+        assert_eq!(full.cfg, Some(5.0));
+        assert_eq!(full.pixel_head, None, "decoded by the VAE");
+        assert_eq!(
+            full.loras,
+            [
+                Lora {
+                    file: "sub/fast.safetensors".into(),
+                    strength: 0.8
+                },
+                Lora {
+                    file: "look.safetensors".into(),
+                    strength: 1.0
+                },
+            ],
+            "in the order they are written; a LoRA without a strength has all of it"
+        );
+    }
+
+    #[test]
+    fn mistakes_in_a_model_of_the_third_family_are_named() {
+        let home = Some("/h");
+        let bad = |from: &str, to: &str, part: &str| {
+            assert!(QWEN.contains(from), "{from:?} is in the sample");
+            refused(&with_images(&QWEN.replace(from, to)), home, part);
+        };
+        // sigmas, or steps and a scheduler: one of the two
+        bad(
+            "      sigmas: [1.0, 0.9, 0.5, 0.0]\n",
+            "      sigmas: [1.0, 0.9, 0.5, 0.0]\n      steps: 8\n      scheduler: simple\n",
+            "image.choices[1].sigmas",
+        );
+        bad(
+            "      sigmas: [1.0, 0.9, 0.5, 0.0]\n",
+            "",
+            "image.choices[1]: a qwen-image-2.1 model needs",
+        );
+        bad(
+            "sigmas: [1.0, 0.9, 0.5, 0.0]",
+            "sigmas: [0.5, 1.0, 0.0]",
+            "image.choices[1].sigmas",
+        );
+        bad(
+            "      scheduler: simple\n",
+            "",
+            "image.choices[2].scheduler",
+        );
+        bad("      steps: 35\n", "", "image.choices[2].steps");
+        bad("steps: 35", "steps: 0", "image.choices[2].steps");
+        bad("cfg: 5", "cfg: -1", "image.choices[2].cfg");
+        bad("cfg: 5", "cfg: 100.5", "image.choices[2].cfg");
+        bad(
+            "strength: 0.8",
+            "strength: 101",
+            "image.choices[2].loras[1].strength",
+        );
+        bad(
+            "strength: 0.8",
+            "strength: -100.5",
+            "image.choices[2].loras[1].strength",
+        );
+        bad("cfg: 5", "cfg: .nan", "image.choices[2].cfg");
+        bad(
+            "pixel_head: head.safetensors",
+            "pixel_head: ''",
+            "image.choices[1].pixel_head",
+        );
+        bad(
+            "file: look.safetensors",
+            "file: ''",
+            "image.choices[2].loras[2].file",
+        );
+        bad(
+            "strength: 0.8",
+            "strength: .inf",
+            "image.choices[2].loras[1].strength",
+        );
+        bad("strength: 0.8", "weight: 0.8", "weight");
+        bad("      loras:\n", "      loras: []\n      extra:\n", "extra");
+    }
+
+    #[test]
+    fn a_pixel_head_is_left_out_where_the_still_is_smaller_than_it_draws_cleanly() {
+        let sized = |megapixels: &str| {
+            let yaml = QWEN.replace(
+                "      pixel_head: head.safetensors\n",
+                &format!("      pixel_head: head.safetensors\n      megapixels: {megapixels}\n"),
+            );
+            let image = parse(&with_images(&yaml), Some("/h")).expect("valid").image;
+            image.expect("stills").choices.swap_remove(0)
+        };
+        for small in ["0.25", "0.5", "0.99"] {
+            let choice = sized(small);
+            assert_eq!(
+                choice.pixel_head, None,
+                "{small} megapixels: under 1 the head draws a mesh over the picture, the VAE does not"
+            );
+            assert!(resolution(choice.megapixels) < 1024);
+        }
+        for large in ["1", "2", "4"] {
+            assert_eq!(
+                sized(large).pixel_head.as_deref(),
+                Some("head.safetensors"),
+                "{large} megapixels"
+            );
+        }
+    }
+
+    #[test]
+    fn a_model_of_the_third_family_is_no_larger_than_the_family_makes() {
+        let yaml = QWEN.replace("megapixels: 1\n", "megapixels: 16\n");
+        let image = parse(&with_images(&yaml), Some("/h")).expect("valid").image;
+        let choices = image.expect("stills").choices;
+        assert!(
+            (choices[1].megapixels - 4.0).abs() < f64::EPSILON,
+            "{}",
+            choices[1].megapixels
+        );
+        assert_eq!(resolution(choices[1].megapixels), LARGEST_SIDE);
+        // the other families are as large as they are written
+        let yaml = STILLS.replace("megapixels: 1.5", "megapixels: 16");
+        let image = parse(&with_images(&yaml), Some("/h")).expect("valid").image;
+        assert!((image.expect("stills").choices[1].megapixels - 16.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn what_only_the_third_family_takes_is_refused_for_the_others() {
+        let home = Some("/h");
+        for (key, written) in [
+            ("cfg", "      cfg: 1\n"),
+            ("pixel_head", "      pixel_head: head.safetensors\n"),
+            ("loras", "      loras:\n        - file: look.safetensors\n"),
+        ] {
+            for (n, sampler) in [
+                (1, "      sampler: euler\n      scheduler"),
+                (2, "      sampler: euler\n      sigmas"),
+            ] {
+                assert!(STILLS.contains(sampler), "{sampler:?} is in the sample");
+                let yaml = STILLS.replace(sampler, &format!("{written}{sampler}"));
+                refused(
+                    &with_images(&yaml),
+                    home,
+                    &format!("image.choices[{n}].{key}"),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_models_of_the_third_family_read_their_pictures_under_tags_of_another_form() {
+        assert_eq!(Family::MinimaxH3Image.tags(), Tags::Picture);
+        assert_eq!(Family::PH3Image.tags(), Tags::Picture);
+        assert_eq!(Family::QwenImage21.tags(), Tags::Image);
+        assert_eq!(Family::QwenImage21.name(), "qwen-image-2.1");
+    }
+
+    #[test]
+    fn megapixels_give_the_side_of_a_square_of_that_size() {
+        for (megapixels, side) in [
+            (1.0, 1024),
+            (2.0, 1408),
+            (4.0, 2048),
+            (0.25, 512),
+            (1.5, 1216),
+            (3.0, 1728),
+            (16.0, 2048),
+        ] {
+            assert_eq!(resolution(megapixels), side, "{megapixels} megapixels");
+        }
+    }
+
+    #[test]
+    fn a_model_is_written_down_without_what_its_family_does_not_take() {
+        let image = parse(&with_images(STILLS), Some("/h"))
+            .expect("valid")
+            .image;
+        let kept = serde_json::to_value(&image.expect("stills").choices[1]).expect("JSON");
+        let keys: Vec<&str> = kept
+            .as_object()
+            .expect("an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "family",
+                "megapixels",
+                "name",
+                "sampler",
+                "scheduler",
+                "sigmas",
+                "steps",
+                "text_encoder",
+                "unet",
+                "vae"
+            ],
+            "as before there was a third family"
+        );
+        // and a record from before is read
+        let read: ImageChoice = serde_json::from_value(kept).expect("an old record");
+        assert_eq!(
+            (read.cfg, read.pixel_head, read.loras.len()),
+            (None, None, 0)
+        );
+
+        let image = parse(&with_images(QWEN), Some("/h")).expect("valid").image;
+        let choices = image.expect("stills").choices;
+        let kept = serde_json::to_value(&choices[1]).expect("JSON");
+        assert_eq!(kept["family"], "qwen-image-2.1");
+        assert_eq!(kept["cfg"], 5.0);
+        assert_eq!(kept["loras"][0]["file"], "sub/fast.safetensors");
+        assert_eq!(kept["loras"][1]["strength"], 1.0);
+        let read: ImageChoice = serde_json::from_value(kept).expect("its own record");
+        assert_eq!(read, choices[1]);
+        let turbo = serde_json::to_value(&choices[0]).expect("JSON");
+        assert_eq!(turbo["pixel_head"], "head.safetensors");
+        assert!(
+            turbo.get("cfg").is_none() && turbo.get("loras").is_none(),
+            "{turbo}"
         );
     }
 }

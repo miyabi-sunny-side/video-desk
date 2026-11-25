@@ -1,8 +1,8 @@
 #!/bin/sh
 # Starts the stand-ins (../tests/support/fakes.py) and the real server for the page tests.
 # usage: serve.sh ROOT PORT [one] — the stand-ins listen on PORT+1 to PORT+4. The desk
-# offers two video models, and two image models for stills; with "one" it is given the
-# settings of a single video model and of no image model.
+# offers two video models, and four image models for stills, of three families; with "one"
+# it is given the settings of a single video model and of no image model.
 set -eu
 ROOT=$1
 PORT=$2
@@ -30,7 +30,28 @@ else
       text_encoder: image-b-te.safetensors
       vae: image-b-vae.safetensors
       sampler: euler
-      sigmas: [1.0, 0.9, 0.5, 0.0]"
+      sigmas: [1.0, 0.9, 0.5, 0.0]
+    - name: 画像 Q
+      family: qwen-image-2.1
+      unet: image-q.safetensors
+      text_encoder: image-q-te.safetensors
+      vae: image-q-vae.safetensors
+      sampler: euler
+      sigmas: [1.0, 0.9, 0.5, 0.0]
+      pixel_head: head.safetensors
+    - name: 画像 Q 35（多い step で丁寧に作る、名前の長いもの）
+      family: qwen-image-2.1
+      unet: image-q-full.safetensors
+      text_encoder: image-q-te.safetensors
+      vae: image-q-vae.safetensors
+      sampler: er_sde
+      steps: 35
+      scheduler: simple
+      cfg: 5
+      megapixels: 1
+      loras:
+        - file: look.safetensors
+          strength: 0.8"
   VIDEO_MODELS="  choices:
     - name: 本体 A
       unet: model-a.safetensors

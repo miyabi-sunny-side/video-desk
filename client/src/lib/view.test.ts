@@ -107,6 +107,34 @@ const IMAGE_B = {
   sigmas: [1, 0.9, 0.5, 0],
   megapixels: 4,
 };
+const IMAGE_Q = {
+  name: "画像 Q",
+  family: "qwen-image-2.1" as const,
+  unet: "image-q.safetensors",
+  text_encoder: "image-q-te.safetensors",
+  vae: "image-q-vae.safetensors",
+  sampler: "euler",
+  steps: null,
+  scheduler: null,
+  sigmas: [1, 0.9, 0.5, 0],
+  megapixels: 2,
+  pixel_head: "head.safetensors",
+};
+const IMAGE_Q_FULL = {
+  ...IMAGE_Q,
+  name: "画像 Q 35",
+  unet: "image-q-full.safetensors",
+  steps: 35,
+  scheduler: "simple",
+  sigmas: null,
+  megapixels: 1,
+  cfg: 5,
+  pixel_head: undefined,
+  loras: [
+    { file: "fast.safetensors", strength: 0.8 },
+    { file: "look.safetensors", strength: 1 },
+  ],
+};
 
 const MODEL_A = {
   name: "本体 A",
@@ -806,6 +834,7 @@ describe("stills", () => {
       ["seed", "7"],
       ["base", "file:frame.png"],
       ["ref", "still:20261124-153012-2abc"],
+      ["model", "画像 B"],
     ]);
   });
 
@@ -884,6 +913,35 @@ describe("stills", () => {
     expect(madeWith(still({ image_model: IMAGE_A }))).toBe(
       "seed 42・画像 A（6 step・euler・simple・2MP）",
     );
+  });
+
+  it("name what a model of the third family is led by, loaded with and decoded by", () => {
+    expect(madeWith(still({ image_model: IMAGE_Q }))).toBe(
+      "seed 42・画像 Q（3 step・euler・2MP・PixelHead）",
+    );
+    expect(madeWith(still({ image_model: IMAGE_Q_FULL }))).toBe(
+      "seed 42・画像 Q 35（35 step・euler・simple・1MP・CFG 5・LoRA 2）",
+    );
+    // a guidance of 1 leads nowhere: it is what a model without one has
+    expect(
+      madeWith(still({ image_model: { ...IMAGE_Q, cfg: 1, loras: [] } })),
+    ).toBe("seed 42・画像 Q（3 step・euler・2MP・PixelHead）");
+  });
+
+  it("have their prompt written for the image model of the form", () => {
+    const draft = { ...emptyDraft(INFO), kind: "still" as const };
+    const asked = (form: FormData) => form.get("model");
+    expect(
+      asked(promptForm({ ...draft, instruction: "猫", imageModel: "画像 Q" })),
+      "the tags of a prompt have the form its model reads",
+    ).toBe("画像 Q");
+    expect(
+      asked(promptForm({ ...draft, kind: "video", instruction: "猫" })),
+      "a video is written the same for every model",
+    ).toBeNull();
+    // another model reads the same prompt: the desk rewrites its tags when it is ordered
+    const wrote = writtenFrom({ ...draft, imageModel: "画像 Q" });
+    expect(writtenFrom({ ...draft, imageModel: "画像 B" })).toBe(wrote);
   });
 
   it("are shown and handed on as pictures", () => {

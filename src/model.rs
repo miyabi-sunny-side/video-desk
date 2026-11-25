@@ -47,6 +47,8 @@ impl Offer for ImageChoice {
     fn sampled_like(&self, other: &Self) -> bool {
         (self.steps, &self.sampler, &self.scheduler, &self.sigmas)
             == (other.steps, &other.sampler, &other.scheduler, &other.sigmas)
+            && (self.cfg, &self.pixel_head, &self.loras)
+                == (other.cfg, &other.pixel_head, &other.loras)
     }
 }
 
@@ -160,6 +162,9 @@ mod tests {
             scheduler: None,
             sigmas: Some(vec![1.0, 0.5, 0.0]),
             megapixels: 2.0,
+            cfg: None,
+            pixel_head: None,
+            loras: Vec::new(),
         }
     }
 
@@ -215,6 +220,46 @@ mod tests {
             "the last still that was sent"
         );
         assert_eq!(last_still(&jobs[..1]), None);
+    }
+
+    #[test]
+    fn two_image_models_of_one_file_are_told_apart_by_what_they_are_loaded_and_led_with() {
+        let plain = image("画像 B", "image-b.safetensors");
+        let with_lora = ImageChoice {
+            name: "画像 B 速い".into(),
+            loras: vec![crate::config::Lora {
+                file: "fast.safetensors".into(),
+                strength: 1.0,
+            }],
+            ..plain.clone()
+        };
+        let led = ImageChoice {
+            name: "画像 B 丁寧".into(),
+            cfg: Some(5.0),
+            ..plain.clone()
+        };
+        let headed = ImageChoice {
+            name: "画像 B 頭".into(),
+            pixel_head: Some("head.safetensors".into()),
+            ..plain.clone()
+        };
+        let offered = [
+            plain.clone(),
+            with_lora.clone(),
+            led.clone(),
+            headed.clone(),
+        ];
+        // a record whose name is gone from the settings is the one that is sampled alike
+        for made in [&with_lora, &led, &headed] {
+            let renamed = ImageChoice {
+                name: "旧い名前".into(),
+                ..made.clone()
+            };
+            assert_eq!(
+                asked(&offered, None, Some(&renamed)).map(|choice| choice.name.as_str()),
+                Some(made.name.as_str())
+            );
+        }
     }
 
     #[test]

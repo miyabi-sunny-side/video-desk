@@ -19,6 +19,7 @@ use crate::{
     order, picture, rewrite,
     shot::{self, Shape, Shot},
     still::{self, Still},
+    tags::Tags,
     translate,
 };
 use serde::Serialize;
@@ -1052,13 +1053,24 @@ impl Desk {
     }
 
     /// Has the LLM write the prompt of an order without making it: nothing is kept, and no
-    /// job is queued. The order's label, model and prompt are not looked at.
+    /// job is queued. The order's label and prompt are not looked at, and of its model only
+    /// the form of the tags an image model reads its pictures under: a name that is not on
+    /// offer is as good as none.
     pub async fn draft(&self, order: Order) -> Result<Draft, Undrafted> {
         let instruction = order.instruction.trim().to_owned();
         if instruction.is_empty() {
             return Err(Undrafted::Refused(Refusal::InstructionEmpty));
         }
         self.offers(&order).map_err(Undrafted::Refused)?;
+        let tags = match order.kind {
+            Kind::Video => Tags::Picture,
+            Kind::Still => {
+                let named = self.chosen(Kind::Still, order.model.as_deref());
+                let offered = || self.chosen(Kind::Still, None);
+                let (_, image) = named.or_else(|_| offered()).map_err(Undrafted::Refused)?;
+                image.map_or(Tags::Picture, |choice| choice.family.tags())
+            }
+        };
         let refs = order.refs.len();
         let based = order.base.is_some();
         let slots = [
@@ -1094,10 +1106,12 @@ impl Desk {
                 sights: &sights,
                 seed,
                 missed: &[],
+                tags,
             };
             let written = self.depict(&ask).await.map_err(Undrafted::Llm)?;
+            let pictures = sights.len();
             return Ok(Draft {
-                prompt: depict::with_tags(&written.prompt(), sights.len(), &written.shows),
+                prompt: depict::with_tags(&written.prompt(), pictures, &written.shows, tags),
                 gist: written.said(),
                 left_out: written.left_out(&instruction),
             });
@@ -1735,7 +1749,7 @@ impl Desk {
                 };
                 depict::body(model, &again)
             },
-            depict::read,
+            |reply| depict::read(reply, ask.tags),
             |written| written.left_out(ask.instruction),
         )
         .await
@@ -1798,17 +1812,36 @@ impl Desk {
                 Ok((prompt, written.gist(&job.instruction)))
             }
             Kind::Still => {
+                let tags = self.tags(job);
                 let ask = depict::Ask {
                     instruction: &job.instruction,
                     shape: job.pictures.base.is_none().then_some(job.shape),
                     sights: &sights,
                     seed,
                     missed: &[],
+                    tags,
                 };
                 let written = self.depict(&ask).await?;
-                let prompt = depict::with_tags(&written.prompt(), pictures, &written.shows);
+                let prompt = depict::with_tags(&written.prompt(), pictures, &written.shows, tags);
                 Ok((prompt, written.gist(&job.instruction)))
             }
+        }
+    }
+
+    /// The image model a still is made with: the one it was ordered with; a record without
+    /// one is made with the one offered first.
+    fn image_model(&self, job: &Job) -> Option<ImageChoice> {
+        let first = || self.image_models().map(|(_, first)| first.clone());
+        job.image_model.clone().or_else(first)
+    }
+
+    /// The form of the tags the model of a job reads its pictures under.
+    fn tags(&self, job: &Job) -> Tags {
+        match job.kind {
+            Kind::Video => Tags::Picture,
+            Kind::Still => self
+                .image_model(job)
+                .map_or(Tags::Picture, |choice| choice.family.tags()),
         }
     }
 
@@ -1845,6 +1878,12 @@ impl Desk {
             });
             prompt
         };
+        // an image model sees a picture only under a tag of its own form: a prompt that
+        // was written for a model of the other form says the same once its tags are
+        let prompt = match job.kind {
+            Kind::Video => prompt,
+            Kind::Still => self.tags(job).rewritten(&prompt),
+        };
         self.update(&job.id, |job| job.prompt = Some(prompt.clone()));
 
         // made with the model it was ordered with; a record without one is never made again
@@ -1854,8 +1893,7 @@ impl Desk {
                 With::Video(job.model.clone().unwrap_or_else(|| self.models().1.clone()))
             }
             Kind::Still => {
-                let first = || self.image_models().map(|(_, first)| first.clone());
-                let choice = job.image_model.clone().or_else(first);
+                let choice = self.image_model(job);
                 With::Still(choice.ok_or_else(|| comfyui("no image model is on offer".into()))?)
             }
         };

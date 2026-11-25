@@ -1,12 +1,13 @@
 //! One still as ComfyUI is asked for it: the graph of nodes, wired like the workflows of the
-//! two families of image models.
+//! families of image models.
 //!
-//! Both take a prompt and pictures the prompt calls `<Picture 1>`, `<Picture 2>`, ...: the
-//! picture to change is the first, the reference pictures follow. With a picture to change
-//! the still has its shape, at the size of the model; without one it is made from the words
-//! alone, in the shape that was asked for.
+//! All take a prompt and pictures the prompt names by their tags, `<Picture 1>`,
+//! `<Picture 2>`, ... or `<image1>`, `<image2>`, ... ([`Family::tags`]): the picture to
+//! change is the first, the reference pictures follow. With a picture to change the still
+//! has its shape, at the size of the model; without one it is made from the words alone, in
+//! the shape that was asked for.
 use crate::{
-    config::{Family, ImageChoice},
+    config::{self, Family, ImageChoice},
     shot::Shape,
 };
 use serde_json::{Map, Value, json};
@@ -124,6 +125,8 @@ fn pictures(g: &mut Map<String, Value>, choice: &ImageChoice, still: &Still) -> 
                 );
                 picture = link(&fit, 0);
             }
+            // has a graph of its own: [`qwen`]
+            Family::QwenImage21 => {}
             Family::PH3Image => {
                 if changed {
                     node(
@@ -150,6 +153,8 @@ fn pictures(g: &mut Map<String, Value>, choice: &ImageChoice, still: &Still) -> 
 /// sampler that makes the still of them.
 fn sampler(g: &mut Map<String, Value>, choice: &ImageChoice, still: &Still, take: Value) {
     match choice.family {
+        // has a graph of its own: [`qwen`]
+        Family::QwenImage21 => {}
         Family::MinimaxH3Image => {
             node(g, TAKE, "MiniMaxH3ImageConditioning", take);
             node(
@@ -223,6 +228,10 @@ fn sampler(g: &mut Map<String, Value>, choice: &ImageChoice, still: &Still, take
 #[must_use]
 pub fn graph(choice: &ImageChoice, still: &Still) -> Value {
     let mut g = Map::new();
+    if choice.family == Family::QwenImage21 {
+        qwen(&mut g, choice, still);
+        return Value::Object(g);
+    }
     loaders(&mut g, choice, still);
     let taken = pictures(&mut g, choice, still);
     // With a picture to change the still has its size; without one, the size of the shape.
@@ -259,6 +268,225 @@ pub fn graph(choice: &ImageChoice, still: &Still) -> Value {
     Value::Object(g)
 }
 
+/// The size of a still of `shape` that is as large as a square of `side`: both sides on the
+/// grid, as `TextEncodeQwenImage21` sizes a picture of that shape.
+#[must_use]
+pub fn size(shape: Shape, side: u32) -> (u32, u32) {
+    let (wide, high) = match shape {
+        Shape::Wide => (16.0, 9.0),
+        Shape::Tall => (9.0, 16.0),
+        Shape::Square => (1.0, 1.0),
+    };
+    let ratio: f64 = wide / high;
+    let grid = f64::from(GRID);
+    let on_grid = |pixels: f64| {
+        // a few thousand at most: the cast keeps the value
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let pixels = ((pixels / grid).round_ties_even() * grid).max(grid) as u32;
+        pixels
+    };
+    let side = f64::from(side);
+    (on_grid(side * ratio.sqrt()), on_grid(side / ratio.sqrt()))
+}
+
+/// The model of a `qwen-image-2.1` still: loaded, its `LoRAs` applied in their order,
+/// cached, and tapped where a pixel head makes the picture. Answers with the model as its
+/// steps are counted for, and as it is sampled.
+fn qwen_model(g: &mut Map<String, Value>, choice: &ImageChoice) -> (Value, Value) {
+    node(
+        g,
+        UNET,
+        "UNETLoader",
+        json!({"unet_name": choice.unet, "weight_dtype": "default"}),
+    );
+    let mut model = link(UNET, 0);
+    for (n, lora) in choice.loras.iter().enumerate() {
+        let id = format!("lora_{}", n + 1);
+        node(
+            g,
+            &id,
+            "LoraLoaderModelOnly",
+            json!({"model": model, "lora_name": lora.file, "strength_model": lora.strength}),
+        );
+        model = link(&id, 0);
+    }
+    node(
+        g,
+        "cache",
+        "QwenImage21Cache",
+        json!({"model": model, "device": "auto", "dtype": "default"}),
+    );
+    let cached = link("cache", 0);
+    if choice.pixel_head.is_none() {
+        return (cached.clone(), cached);
+    }
+    node(
+        g,
+        "tap",
+        "QwenImage21PixelHeadTap",
+        json!({"model": cached}),
+    );
+    (cached, link("tap", 0))
+}
+
+/// The prompt and the pictures as a `qwen-image-2.1` model takes them, led by `cfg`.
+/// Answers with the latent the still is sampled in: with a picture to change the still has
+/// its size, which the node says; without one, the size of the shape.
+fn qwen_take(g: &mut Map<String, Value>, choice: &ImageChoice, still: &Still, cfg: f64) -> Value {
+    node(
+        g,
+        TEXT_ENCODER,
+        "CLIPLoader",
+        json!({"clip_name": choice.text_encoder, "type": "qwen_image", "device": "default"}),
+    );
+    let pictures: Vec<&str> = still
+        .base
+        .into_iter()
+        .chain(still.refs.iter().map(String::as_str))
+        .collect();
+    // the VAE reads the pictures, and makes the still where no pixel head does
+    if !pictures.is_empty() || choice.pixel_head.is_none() {
+        node(g, VAE, "VAELoader", json!({"vae_name": choice.vae}));
+    }
+    let side = config::resolution(choice.megapixels);
+    let mut take = json!({
+        "clip": link(TEXT_ENCODER, 0),
+        "prompt": still.prompt,
+        // an empty one would lead away from nothing: the makers of the models say to
+        // write a space where the guidance is not 1
+        "negative_prompt": if (cfg - 1.0).abs() < f64::EPSILON { "" } else { " " },
+        "resolution": side,
+    });
+    if !pictures.is_empty() {
+        take["vae"] = link(VAE, 0);
+    }
+    // the pictures as they are: the node brings each to the size it is told
+    for (n, image) in pictures.iter().enumerate() {
+        let load = format!("load_{}", n + 1);
+        node(g, &load, "LoadImage", json!({"image": image}));
+        take[format!("images.image_{}", n + 1)] = link(&load, 0);
+    }
+    node(g, TAKE, "TextEncodeQwenImage21", take);
+    if still.base.is_some() {
+        return link(TAKE, 2);
+    }
+    let (width, height) = size(still.shape, side);
+    node(
+        g,
+        SIZE,
+        "EmptyLatentImage",
+        json!({"width": width, "height": height, "batch_size": 1}),
+    );
+    link(SIZE, 0)
+}
+
+/// The graph of a still of a `qwen-image-2.1` model, wired like the workflows ComfyUI
+/// brings for the family.
+///
+/// The model is sampled along the sigmas that are written down, or in steps by a
+/// scheduler. The picture is made of what was sampled by a pixel head, which reads it off
+/// the last layer of the model, or by the VAE.
+fn qwen(g: &mut Map<String, Value>, choice: &ImageChoice, still: &Still) {
+    const GUIDER: &str = "130";
+    const SIGMAS: &str = "128";
+    const DECODED: &str = "126";
+    let cfg = choice.cfg.unwrap_or(1.0);
+    let (cached, model) = qwen_model(g, choice);
+    let latent = qwen_take(g, choice, still, cfg);
+    node(
+        g,
+        GUIDER,
+        "CFGGuider",
+        json!({
+            "model": model,
+            "positive": link(TAKE, 0),
+            "negative": link(TAKE, 1),
+            "cfg": cfg,
+        }),
+    );
+    match &choice.sigmas {
+        Some(sigmas) => node(
+            g,
+            SIGMAS,
+            "ManualSigmas",
+            json!({"sigmas": written(sigmas)}),
+        ),
+        None => node(
+            g,
+            SIGMAS,
+            "BasicScheduler",
+            json!({
+                "model": cached,
+                "scheduler": choice.scheduler.as_deref().unwrap_or("simple"),
+                "steps": choice.steps.unwrap_or(1),
+                "denoise": 1.0,
+            }),
+        ),
+    }
+    node(
+        g,
+        "127",
+        "KSamplerSelect",
+        json!({"sampler_name": choice.sampler}),
+    );
+    node(g, "131", "RandomNoise", json!({"noise_seed": still.seed}));
+    node(
+        g,
+        SAMPLED,
+        "SamplerCustomAdvanced",
+        json!({
+            "noise": link("131", 0),
+            "guider": link(GUIDER, 0),
+            "sampler": link("127", 0),
+            "sigmas": link(SIGMAS, 0),
+            "latent_image": latent,
+        }),
+    );
+
+    // the picture, without its alpha: the model makes one, and a still is not see-through
+    let picture = if let Some(head) = &choice.pixel_head {
+        node(
+            g,
+            "head",
+            "QwenImage21PixelHeadLoader",
+            json!({"head_name": head, "precision": "bf16_trunk_fp32_out"}),
+        );
+        node(
+            g,
+            DECODED,
+            "QwenImage21PixelDecode",
+            json!({
+                "samples": link(SAMPLED, 0),
+                "pixel_head": link("head", 0),
+                "pixel_tap": link("tap", 1),
+                "output_scale": "auto",
+                "tile_mode": "auto",
+            }),
+        );
+        link(DECODED, 0)
+    } else {
+        node(
+            g,
+            DECODED,
+            "VAEDecode",
+            json!({"samples": link(SAMPLED, 0), "vae": link(VAE, 0)}),
+        );
+        node(
+            g,
+            "opaque",
+            "SplitImageWithAlpha",
+            json!({"image": link(DECODED, 0)}),
+        );
+        link("opaque", 0)
+    };
+    node(
+        g,
+        "9",
+        "SaveImage",
+        json!({"images": picture, "filename_prefix": still.prefix}),
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -275,6 +503,9 @@ mod tests {
             scheduler: Some("simple".into()),
             sigmas: None,
             megapixels: 2.0,
+            cfg: None,
+            pixel_head: None,
+            loras: Vec::new(),
         }
     }
 
@@ -290,6 +521,9 @@ mod tests {
             scheduler: None,
             sigmas: Some(vec![1.0, 0.984_753, 0.5, 0.0]),
             megapixels: 4.0,
+            cfg: None,
+            pixel_head: None,
+            loras: Vec::new(),
         }
     }
 
@@ -493,6 +727,289 @@ mod tests {
                             "{from}.{input} leads to a missing node {to}"
                         );
                     }
+                }
+            }
+        }
+    }
+
+    /// A model of the third family: the fast one, sampled along sigmas, decoded by a pixel head.
+    fn turbo() -> ImageChoice {
+        ImageChoice {
+            name: "画像 Q".into(),
+            family: Family::QwenImage21,
+            unet: "image-q.safetensors".into(),
+            text_encoder: "image-q-te.safetensors".into(),
+            vae: "image-q-vae.safetensors".into(),
+            sampler: "euler".into(),
+            steps: None,
+            scheduler: None,
+            sigmas: Some(vec![1.0, 0.978_453, 0.5, 0.0]),
+            megapixels: 2.0,
+            cfg: None,
+            pixel_head: Some("head.safetensors".into()),
+            loras: Vec::new(),
+        }
+    }
+
+    /// One that is sampled in steps, led by the prompt, with `LoRAs`, and decoded by the VAE.
+    fn full() -> ImageChoice {
+        ImageChoice {
+            name: "画像 Q 35".into(),
+            unet: "image-q-full.safetensors".into(),
+            steps: Some(35),
+            scheduler: Some("simple".into()),
+            sigmas: None,
+            megapixels: 1.0,
+            cfg: Some(5.0),
+            pixel_head: None,
+            loras: vec![
+                config::Lora {
+                    file: "sub/fast.safetensors".into(),
+                    strength: 0.8,
+                },
+                config::Lora {
+                    file: "look.safetensors".into(),
+                    strength: 1.0,
+                },
+            ],
+            ..turbo()
+        }
+    }
+
+    /// The ids of the nodes of a class.
+    fn of_class<'a>(graph: &'a Value, class: &str) -> Vec<&'a str> {
+        let nodes = graph.as_object().expect("a graph is an object").iter();
+        nodes
+            .filter(|(_, node)| node["class_type"] == class)
+            .map(|(id, _)| id.as_str())
+            .collect()
+    }
+
+    /// The one node of a class.
+    fn only<'a>(graph: &'a Value, class: &str) -> &'a Value {
+        let ids = of_class(graph, class);
+        assert_eq!(ids.len(), 1, "one {class} in {:?}", classes(graph));
+        &graph[ids[0]]
+    }
+
+    #[test]
+    fn a_model_of_the_third_family_takes_the_prompt_the_pictures_and_the_size() {
+        let refs = ["hat.png".to_owned(), "room.png".to_owned()];
+        let g = graph(&turbo(), &still(Some("frame.png"), &refs));
+        assert_eq!(g[UNET]["class_type"], "UNETLoader");
+        assert_eq!(g[UNET]["inputs"]["unet_name"], "image-q.safetensors");
+        assert_eq!(
+            g[TEXT_ENCODER]["inputs"]["clip_name"],
+            "image-q-te.safetensors"
+        );
+        assert_eq!(g[TEXT_ENCODER]["inputs"]["type"], "qwen_image");
+        assert_eq!(g[TAKE]["class_type"], "TextEncodeQwenImage21");
+        let take = &g[TAKE]["inputs"];
+        assert_eq!(take["clip"], json!([TEXT_ENCODER, 0]));
+        assert_eq!(take["prompt"], "Make the cat white.");
+        assert_eq!(
+            take["negative_prompt"], "",
+            "nothing leads away from it at cfg 1"
+        );
+        assert_eq!(take["resolution"], 1408, "2 megapixels");
+        // the pictures as they are: the node brings each to the size it is told
+        assert_eq!(take["images.image_1"], json!(["load_1", 0]));
+        assert_eq!(take["images.image_2"], json!(["load_2", 0]));
+        assert_eq!(take["images.image_3"], json!(["load_3", 0]));
+        assert!(take.get("images.image_4").is_none(), "{take}");
+        assert_eq!(g["load_1"]["inputs"]["image"], "frame.png");
+        assert_eq!(g["load_3"]["inputs"]["image"], "room.png");
+        assert!(
+            !classes(&g)
+                .iter()
+                .any(|class| class.contains("Scale") || class.contains("Resize")),
+            "{:?}",
+            classes(&g)
+        );
+        // the pictures are read by the VAE, also where a pixel head makes the still
+        assert_eq!(g[VAE]["inputs"]["vae_name"], "image-q-vae.safetensors");
+        assert_eq!(take["vae"], json!([VAE, 0]));
+        // the still is as large as the picture it changes: the node says how large that is
+        assert_eq!(g[SAMPLED]["inputs"]["latent_image"], json!([TAKE, 2]));
+        assert!(of_class(&g, "EmptyLatentImage").is_empty());
+    }
+
+    #[test]
+    fn the_fast_model_is_sampled_along_its_sigmas_and_decoded_by_the_pixel_head() {
+        let g = graph(&turbo(), &still(Some("frame.png"), &[]));
+        // the model: loaded, cached, tapped
+        let cache = only(&g, "QwenImage21Cache");
+        assert_eq!(
+            cache["inputs"],
+            json!({"model": [UNET, 0], "device": "auto", "dtype": "default"})
+        );
+        let cached = of_class(&g, "QwenImage21Cache")[0];
+        let tap = of_class(&g, "QwenImage21PixelHeadTap")[0];
+        assert_eq!(g[tap]["inputs"], json!({"model": [cached, 0]}));
+        assert!(of_class(&g, "LoraLoaderModelOnly").is_empty());
+        let guider = only(&g, "CFGGuider");
+        assert_eq!(guider["inputs"]["model"], json!([tap, 0]));
+        assert_eq!(guider["inputs"]["positive"], json!([TAKE, 0]));
+        assert_eq!(guider["inputs"]["negative"], json!([TAKE, 1]));
+        assert_eq!(guider["inputs"]["cfg"], 1.0);
+        // sampled along what is written down
+        let sigmas = of_class(&g, "ManualSigmas")[0];
+        assert_eq!(g[sigmas]["inputs"]["sigmas"], "1, 0.978453, 0.5, 0");
+        assert!(of_class(&g, "BasicScheduler").is_empty());
+        assert_eq!(g[SAMPLED]["class_type"], "SamplerCustomAdvanced");
+        let sampled = &g[SAMPLED]["inputs"];
+        assert_eq!(sampled["sigmas"], json!([sigmas, 0]));
+        assert_eq!(sampled["guider"], json!([of_class(&g, "CFGGuider")[0], 0]));
+        let noise = of_class(&g, "RandomNoise")[0];
+        assert_eq!(sampled["noise"], json!([noise, 0]));
+        assert_eq!(g[noise]["inputs"]["noise_seed"], 7);
+        let select = of_class(&g, "KSamplerSelect")[0];
+        assert_eq!(sampled["sampler"], json!([select, 0]));
+        assert_eq!(g[select]["inputs"]["sampler_name"], "euler");
+        // the picture comes from the pixel head, and not from the VAE
+        let head = of_class(&g, "QwenImage21PixelHeadLoader")[0];
+        assert_eq!(
+            g[head]["inputs"],
+            json!({"head_name": "head.safetensors", "precision": "bf16_trunk_fp32_out"})
+        );
+        let decode = of_class(&g, "QwenImage21PixelDecode")[0];
+        assert_eq!(
+            g[decode]["inputs"],
+            json!({
+                "samples": [SAMPLED, 0],
+                "pixel_head": [head, 0],
+                "pixel_tap": [tap, 1],
+                "output_scale": "auto",
+                "tile_mode": "auto",
+            })
+        );
+        assert!(of_class(&g, "VAEDecode").is_empty());
+        let save = only(&g, "SaveImage");
+        assert_eq!(
+            save["inputs"]["images"],
+            json!([decode, 0]),
+            "the picture without its alpha"
+        );
+        assert_eq!(save["inputs"]["filename_prefix"], "video/desk/j1");
+    }
+
+    #[test]
+    fn a_model_in_steps_is_led_by_the_prompt_loaded_with_its_loras_and_decoded_by_the_vae() {
+        let g = graph(&full(), &still(Some("frame.png"), &[]));
+        // the LoRAs in their order, between the model and its cache
+        let loras = of_class(&g, "LoraLoaderModelOnly");
+        assert_eq!(loras.len(), 2);
+        let first = loras
+            .iter()
+            .find(|id| g[**id]["inputs"]["model"] == json!([UNET, 0]))
+            .expect("one is applied to the model as it is loaded");
+        assert_eq!(g[*first]["inputs"]["lora_name"], "sub/fast.safetensors");
+        assert_eq!(g[*first]["inputs"]["strength_model"], 0.8);
+        let second = loras.iter().find(|id| *id != first).expect("two");
+        assert_eq!(g[*second]["inputs"]["model"], json!([first, 0]));
+        assert_eq!(g[*second]["inputs"]["lora_name"], "look.safetensors");
+        assert_eq!(g[*second]["inputs"]["strength_model"], 1.0);
+        let cached = of_class(&g, "QwenImage21Cache")[0];
+        assert_eq!(g[cached]["inputs"]["model"], json!([second, 0]));
+        // no pixel head: nothing taps the model
+        assert!(of_class(&g, "QwenImage21PixelHeadTap").is_empty());
+        assert!(of_class(&g, "QwenImage21PixelDecode").is_empty());
+        let guider = only(&g, "CFGGuider");
+        assert_eq!(guider["inputs"]["model"], json!([cached, 0]));
+        assert_eq!(guider["inputs"]["cfg"], 5.0);
+        assert_eq!(
+            g[TAKE]["inputs"]["negative_prompt"], " ",
+            "one space: an empty one would not lead away from anything"
+        );
+        assert_eq!(g[TAKE]["inputs"]["resolution"], 1024, "1 megapixel");
+        // in steps, by the scheduler
+        assert!(of_class(&g, "ManualSigmas").is_empty());
+        let scheduler = of_class(&g, "BasicScheduler")[0];
+        assert_eq!(
+            g[scheduler]["inputs"],
+            json!({"model": [cached, 0], "scheduler": "simple", "steps": 35, "denoise": 1.0})
+        );
+        assert_eq!(g[SAMPLED]["inputs"]["sigmas"], json!([scheduler, 0]));
+        // the VAE makes the picture, and what it makes is saved without its alpha
+        let decode = of_class(&g, "VAEDecode")[0];
+        assert_eq!(
+            g[decode]["inputs"],
+            json!({"samples": [SAMPLED, 0], "vae": [VAE, 0]})
+        );
+        let opaque = of_class(&g, "SplitImageWithAlpha")[0];
+        assert_eq!(g[opaque]["inputs"], json!({"image": [decode, 0]}));
+        assert_eq!(
+            only(&g, "SaveImage")["inputs"]["images"],
+            json!([opaque, 0])
+        );
+    }
+
+    #[test]
+    fn words_alone_make_a_still_of_the_third_family_in_the_shape_that_was_asked_for() {
+        let refs = ["hat.png".to_owned()];
+        let none: [String; 0] = [];
+        for refs in [&none[..], &refs[..]] {
+            let g = graph(&turbo(), &still(None, refs));
+            let empty = of_class(&g, "EmptyLatentImage")[0];
+            assert_eq!(
+                g[empty]["inputs"],
+                json!({"width": 1056, "height": 1888, "batch_size": 1}),
+                "tall, 2 megapixels"
+            );
+            assert_eq!(g[SAMPLED]["inputs"]["latent_image"], json!([empty, 0]));
+            let take = &g[TAKE]["inputs"];
+            assert_eq!(take["images.image_1"].is_null(), refs.is_empty(), "{take}");
+            // no picture, nothing for the VAE to read: the pixel head needs none
+            assert_eq!(take.get("vae").is_none(), refs.is_empty(), "{take}");
+            assert_eq!(of_class(&g, "VAELoader").is_empty(), refs.is_empty());
+        }
+        // decoded by the VAE, it is loaded whatever comes with the words
+        let g = graph(&full(), &still(None, &[]));
+        assert_eq!(
+            only(&g, "VAELoader")["inputs"]["vae_name"],
+            "image-q-vae.safetensors"
+        );
+        assert!(g[TAKE]["inputs"].get("vae").is_none(), "no picture to read");
+    }
+
+    #[test]
+    fn a_shape_is_sized_like_a_picture_of_that_shape() {
+        assert_eq!(size(Shape::Square, 1024), (1024, 1024));
+        assert_eq!(
+            size(Shape::Wide, 1408),
+            (1888, 1056),
+            "as a frame of a video comes out"
+        );
+        assert_eq!(size(Shape::Tall, 1408), (1056, 1888));
+        assert_eq!(size(Shape::Wide, 2048), (2720, 1536));
+        assert_eq!(size(Shape::Square, 512), (512, 512));
+        // a side that falls between two lines of the grid goes to the even one, as the
+        // node rounds
+        assert_eq!(size(Shape::Wide, 704), (928, 512));
+        assert_eq!(size(Shape::Tall, 1216), (896, 1632));
+        assert_eq!(size(Shape::Wide, 1728), (2304, 1280));
+    }
+
+    #[test]
+    fn every_link_of_a_graph_of_the_third_family_leads_to_a_node() {
+        let refs = ["hat.png".to_owned(), "room.png".to_owned()];
+        let none: [String; 0] = [];
+        let mut sigmas_and_vae = turbo();
+        sigmas_and_vae.pixel_head = None;
+        let mut steps_and_head = full();
+        steps_and_head.pixel_head = Some("head.safetensors".into());
+        for choice in [turbo(), full(), sigmas_and_vae, steps_and_head] {
+            for refs in [&none[..], &refs[..]] {
+                for base in [None, Some("frame.png")] {
+                    let g = graph(&choice, &still(base, refs));
+                    for (from, input, to) in links(&g) {
+                        assert!(
+                            g.get(&to).is_some(),
+                            "{from}.{input} leads to a missing node {to}"
+                        );
+                    }
+                    assert_eq!(of_class(&g, "SaveImage").len(), 1);
+                    assert_eq!(of_class(&g, "UNETLoader").len(), 1);
                 }
             }
         }

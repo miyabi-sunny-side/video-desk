@@ -649,6 +649,9 @@ mod tests {
             scheduler: None,
             sigmas: Some(vec![1.0, 0.5, 0.0]),
             megapixels: 2.0,
+            cfg: None,
+            pixel_head: None,
+            loras: Vec::new(),
         }
     }
 
