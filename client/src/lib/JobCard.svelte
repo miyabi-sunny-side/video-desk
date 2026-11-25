@@ -54,7 +54,7 @@
     fixed?: boolean;
     /** This is the row that is being dragged. */
     held?: boolean;
-    /** A row is being dragged: every job is one short row, so that the places are near each other. */
+    /** A row is being dragged: every job is folded into its row, so that the places are near each other. */
     small?: boolean;
     /** How long the joined video pauses after a video that asks for it, in seconds. */
     pauseSeconds: number;
@@ -79,6 +79,19 @@
     /** Put the job under another label. */
     onmove: () => void;
   } = $props();
+
+  /** The job was opened with its row. Every job begins folded, and is not opened by itself. */
+  let open = $state(false);
+  /** What the job holds is shown under its row: it is open, and no row is being dragged. */
+  const shown = $derived(open && !small);
+
+  /** Opens the job, or folds it into its row. A video that is folded stops. */
+  function toggle() {
+    open = !open;
+    if (!open) {
+      video?.pause();
+    }
+  }
 
   const standing = $derived(status(job, now, usual));
   const with_ = $derived(madeWith(job));
@@ -180,25 +193,13 @@
 
 <li
   class="job"
+  class:open={shown}
   class:held
-  class:small
   class:playing
   id={`job-${job.id}`}
   data-phase={job.phase}
 >
   <div class="rail">
-    {#if onfrom && number !== null && !small}
-      <button
-        class="from"
-        type="button"
-        aria-label="この動画から再生する"
-        title="この動画から再生する"
-        aria-current={playing ? "true" : undefined}
-        onclick={onfrom}
-      >
-        <Icon name={playing ? "play-filled" : "play"} />
-      </button>
-    {/if}
     <button
       class="grip"
       type="button"
@@ -208,14 +209,49 @@
       disabled={fixed}
       {...grip}
     >
-      {#if number !== null}
-        <span class="number">{number}</span>
-      {/if}
-      <Icon name="grip-vertical" />
+      <span class="face">
+        {#if number !== null}
+          <span class="number">{number}</span>
+        {/if}
+        <Icon name="grip-vertical" />
+      </span>
     </button>
-    {#if number !== null && !small}
+  </div>
+
+  <!-- The row opens the job and folds it: all of it but the grip and the marks is this
+       button, which lies under the words and the picture. It is called by what the row says. -->
+  <button
+    class="toggle"
+    type="button"
+    aria-expanded={shown}
+    aria-labelledby={`line-${job.id}`}
+    onclick={toggle}
+  ></button>
+  <div class="line" id={`line-${job.id}`}>
+    {#if standing.text}
+      <p
+        class="state-line"
+        class:danger={standing.tone === "danger"}
+        class:busy={standing.tone === "busy"}
+        role="status"
+      >
+        {#if standing.tone === "busy"}
+          <span class="spinner" aria-hidden="true"></span>
+        {:else if standing.tone === "danger"}
+          <Icon name="alert-triangle" />
+        {/if}
+        <span>{standing.text}</span>
+      </p>
+    {/if}
+    <p class="words">{job.instruction}</p>
+    {#if shown && !finished && job.gist}
+      <p class="gist">{job.gist}</p>
+    {/if}
+  </div>
+  <div class="marks">
+    {#if number !== null}
       <button
-        class="pause"
+        class="sign pause"
         type="button"
         aria-pressed={job.pause}
         aria-label={pauseName(pauseSeconds)}
@@ -225,42 +261,64 @@
         <Icon name={job.pause ? "pause" : "chevrons-down"} />
       </button>
     {/if}
-  </div>
-  {#if job.phase === "done" && still}
-    <a class="still" href={made} target="_blank" rel="noreferrer">
-      <img src={made} alt="出来た静止画（別の窓で開く）" loading="lazy" />
-    </a>
-    {#if using && !small}
-      <div
-        class="cut"
-        role="group"
-        aria-label="この静止画を次に使う"
-        bind:this={uses}
+    {#if onfrom && number !== null}
+      <button
+        class="sign from"
+        type="button"
+        aria-label="この動画から再生する"
+        title="この動画から再生する"
+        aria-current={playing ? "true" : undefined}
+        onclick={onfrom}
       >
-        <span class="ends">
-          {#if stills}
-            <button class="btn" type="button" onclick={() => onuse("base")}>
-              元の絵にする
+        <Icon name={playing ? "play-filled" : "play"} />
+      </button>
+    {/if}
+    <span class="chevron" aria-hidden="true">
+      <Icon name={shown ? "chevron-up" : "chevron-down"} />
+    </span>
+  </div>
+
+  {#if job.phase === "done" && still}
+    {#if shown}
+      <a class="still" href={made} target="_blank" rel="noreferrer">
+        <img src={made} alt="出来た静止画（別の窓で開く）" loading="lazy" />
+      </a>
+      {#if using}
+        <div
+          class="cut"
+          role="group"
+          aria-label="この静止画を次に使う"
+          bind:this={uses}
+        >
+          <span class="ends">
+            {#if stills}
+              <button class="btn" type="button" onclick={() => onuse("base")}>
+                元の絵にする
+              </button>
+            {/if}
+            <button class="btn" type="button" onclick={() => onuse("first")}>
+              最初の絵にする
             </button>
-          {/if}
-          <button class="btn" type="button" onclick={() => onuse("first")}>
-            最初の絵にする
-          </button>
-          <button class="btn" type="button" onclick={() => onuse("last")}>
-            最後の絵にする
-          </button>
-          <button class="btn" type="button" onclick={() => onuse("ref")}>
-            設定画にする
-          </button>
-        </span>
-      </div>
+            <button class="btn" type="button" onclick={() => onuse("last")}>
+              最後の絵にする
+            </button>
+            <button class="btn" type="button" onclick={() => onuse("ref")}>
+              設定画にする
+            </button>
+          </span>
+        </div>
+      {/if}
+    {:else}
+      <img class="thumb" src={made} alt="" loading="lazy" />
     {/if}
   {:else if job.phase === "done"}
+    <!-- one video, the small picture of the folded row or the player of the open job: it
+         keeps where it was as the job is opened and folded -->
     <!-- svelte-ignore a11y_media_has_caption -->
     <video
-      class={job.shape}
+      class={[job.shape, !shown && "thumb"]}
       src={`/api/jobs/${job.id}/video`}
-      controls={!small}
+      controls={shown}
       loop
       playsinline
       preload="metadata"
@@ -268,7 +326,7 @@
       bind:currentTime={time}
       bind:duration
     ></video>
-    {#if cutting && !small}
+    {#if cutting && shown}
       <div class="cut" role="group" aria-label="コマを切り出す">
         <button
           class="icon-btn"
@@ -308,155 +366,139 @@
     {/if}
   {/if}
 
-  <div class="body">
-    {#if standing.text}
-      <p
-        class="state-line"
-        class:danger={standing.tone === "danger"}
-        class:busy={standing.tone === "busy"}
-        role="status"
-      >
-        {#if standing.tone === "busy"}
-          <span class="spinner" aria-hidden="true"></span>
-        {:else if standing.tone === "danger"}
-          <Icon name="alert-triangle" />
-        {/if}
-        <span>{standing.text}</span>
-      </p>
-    {/if}
+  {#if shown}
+    <div class="body">
+      <div class="foot">
+        <span class="meta">
+          {when(job.created_unix, new Date(now * 1000))}・{still
+            ? "静止画"
+            : `${job.seconds} 秒`}
+        </span>
+        {#each pictures as picture (picture.file)}
+          <img
+            class="used"
+            src={`/api/jobs/${job.id}/pictures/${thumbName(picture.file)}`}
+            alt={picture.label}
+            title={picture.label}
+          />
+        {/each}
+        <span class="actions">
+          <button
+            class="icon-btn"
+            type="button"
+            aria-label="ラベルを移す"
+            title="ラベルを移す"
+            onclick={onmove}
+          >
+            <Icon name="tag" />
+          </button>
+          {#if job.phase === "done" && still}
+            <button
+              class="icon-btn"
+              type="button"
+              aria-label="次に使う"
+              title="次に使う"
+              aria-expanded={using}
+              onclick={() => void toggleUse()}
+            >
+              <Icon name="corner-up-right" />
+            </button>
+            <a
+              class="icon-btn"
+              href={`${made}?download`}
+              download={`${job.id}.png`}
+              aria-label="保存する"
+              title="保存する"
+            >
+              <Icon name="download" />
+            </a>
+          {:else if job.phase === "done"}
+            <button
+              class="icon-btn"
+              type="button"
+              aria-label="コマを切り出す"
+              title="コマを切り出す"
+              aria-expanded={cutting}
+              onclick={toggleCut}
+            >
+              <Icon name="scissors" />
+            </button>
+          {/if}
+          {#if finished}
+            <button
+              class="icon-btn"
+              type="button"
+              aria-label="同じ内容でもう一度作る"
+              title="同じ内容でもう一度作る"
+              onclick={onagain}
+            >
+              <Icon name="refresh-cw" />
+            </button>
+            <button
+              class="icon-btn"
+              type="button"
+              aria-label="直して作る"
+              title="直して作る"
+              onclick={() => onedit("instruction")}
+            >
+              <Icon name="pencil" />
+            </button>
+            <button
+              class="icon-btn"
+              type="button"
+              aria-label="消す"
+              title="消す"
+              onclick={ondelete}
+            >
+              <Icon name="trash" />
+            </button>
+          {:else}
+            <button class="btn" type="button" onclick={oncancel}>止める</button>
+          {/if}
+        </span>
+      </div>
 
-    <p class="words">{job.instruction}</p>
-    {#if !finished && job.gist}
-      <p class="gist">{job.gist}</p>
-    {/if}
-
-    <div class="foot">
-      <span class="meta">
-        {when(job.created_unix, new Date(now * 1000))}・{still
-          ? "静止画"
-          : `${job.seconds} 秒`}
-      </span>
-      {#each pictures as picture (picture.file)}
-        <img
-          class="used"
-          src={`/api/jobs/${job.id}/pictures/${thumbName(picture.file)}`}
-          alt={picture.label}
-          title={picture.label}
-        />
-      {/each}
-      <span class="actions">
-        <button
-          class="icon-btn"
-          type="button"
-          aria-label="ラベルを移す"
-          title="ラベルを移す"
-          onclick={onmove}
-        >
-          <Icon name="tag" />
-        </button>
-        {#if job.phase === "done" && still}
-          <button
-            class="icon-btn"
-            type="button"
-            aria-label="次に使う"
-            title="次に使う"
-            aria-expanded={using}
-            onclick={() => void toggleUse()}
-          >
-            <Icon name="corner-up-right" />
-          </button>
-          <a
-            class="icon-btn"
-            href={`${made}?download`}
-            download={`${job.id}.png`}
-            aria-label="保存する"
-            title="保存する"
-          >
-            <Icon name="download" />
-          </a>
-        {:else if job.phase === "done"}
-          <button
-            class="icon-btn"
-            type="button"
-            aria-label="コマを切り出す"
-            title="コマを切り出す"
-            aria-expanded={cutting}
-            onclick={toggleCut}
-          >
-            <Icon name="scissors" />
-          </button>
-        {/if}
-        {#if finished}
-          <button
-            class="icon-btn"
-            type="button"
-            aria-label="同じ内容でもう一度作る"
-            title="同じ内容でもう一度作る"
-            onclick={onagain}
-          >
-            <Icon name="refresh-cw" />
-          </button>
-          <button
-            class="icon-btn"
-            type="button"
-            aria-label="直して作る"
-            title="直して作る"
-            onclick={() => onedit("instruction")}
-          >
-            <Icon name="pencil" />
-          </button>
-          <button
-            class="icon-btn"
-            type="button"
-            aria-label="消す"
-            title="消す"
-            onclick={ondelete}
-          >
-            <Icon name="trash" />
-          </button>
-        {:else}
-          <button class="btn" type="button" onclick={oncancel}>止める</button>
-        {/if}
-      </span>
+      {#if job.failure || job.prompt || job.gist || with_}
+        <details>
+          <summary>詳しく</summary>
+          {#if job.failure}
+            <p class="reason">{job.failure.message}</p>
+          {/if}
+          {#if finished && job.gist}
+            <p class="said">{job.gist}</p>
+          {/if}
+          {#if job.prompt}
+            <pre>{job.prompt}</pre>
+          {/if}
+          {#if with_}
+            <div class="detail-foot">
+              <span class="meta made">{with_}</span>
+              {#if finished && job.prompt}
+                <button
+                  class="btn"
+                  type="button"
+                  onclick={() => onedit("prompt")}
+                >
+                  この prompt を直して作る
+                </button>
+              {/if}
+            </div>
+          {/if}
+        </details>
+      {/if}
     </div>
-
-    {#if job.failure || job.prompt || job.gist || with_}
-      <details>
-        <summary>詳しく</summary>
-        {#if job.failure}
-          <p class="reason">{job.failure.message}</p>
-        {/if}
-        {#if finished && job.gist}
-          <p class="said">{job.gist}</p>
-        {/if}
-        {#if job.prompt}
-          <pre>{job.prompt}</pre>
-        {/if}
-        {#if with_}
-          <div class="detail-foot">
-            <span class="meta made">{with_}</span>
-            {#if finished && job.prompt}
-              <button
-                class="btn"
-                type="button"
-                onclick={() => onedit("prompt")}
-              >
-                この prompt を直して作る
-              </button>
-            {/if}
-          </div>
-        {/if}
-      </details>
-    {/if}
-  </div>
+  {/if}
 </li>
 
 <style lang="sass">
-  // The left edge of the job, over its whole height, is its rail: the grip, and under it
-  // what the joined video does where this video ends. The rest lies beside it.
+  // A job is folded into one row: the grip at its left edge, then a small picture, what it
+  // says and its marks. Open, what it holds lies under the row: the video or the still, the
+  // frame that is cut out, and the foot. The grip runs down the whole of the left edge.
   .job
     display: grid
-    grid-template-columns: 36px minmax(0, 1fr)
+    grid-template-columns: 36px auto minmax(0, 1fr) auto
+    // the row is 64px high with the border, folded or open
+    grid-template-rows: minmax(62px, auto) auto auto auto
     border: 1px solid var(--c-border)
     border-radius: var(--radius-md)
     background: var(--c-surface-raised)
@@ -464,9 +506,6 @@
     // a job that is brought into view is not left under the header, nor under a stage that
     // stays in sight above the list (--stuck)
     scroll-margin: calc(var(--header-h) + var(--stuck, 0px) + var(--sp-3)) 0 var(--sp-3)
-
-    > :not(.rail)
-      grid-column: 2
 
     &.held
       border-color: var(--c-accent)
@@ -479,20 +518,20 @@
   .rail
     display: flex
     flex-direction: column
-    grid-row: 1 / span 3
+    grid-area: 1 / 1 / -1 / 2
 
-    // the line between the rail and the rest belongs to its buttons: each is 36px wide
+    // the line between the rail and the rest belongs to the grip, which is 36px wide
     > button
       border: none
       border-right: 1px solid var(--c-border)
 
+  // What the grip shows stands in the middle of the row, and stays there as the job opens.
   .grip
     display: flex
     flex: 1
     flex-direction: column
     align-items: center
-    gap: var(--sp-1)
-    padding: var(--sp-2) 0
+    padding: 0
     background: transparent
     color: var(--c-muted)
     cursor: grab
@@ -512,52 +551,16 @@
       :global(.icon)
         opacity: 0.5
 
+  .face
+    display: flex
+    flex-direction: column
+    align-items: center
+    justify-content: center
+    gap: var(--sp-1)
+    height: 62px
+
   .held .grip
     cursor: grabbing
-
-  // Plays the videos one after the other from this one on. The one that is on the stage is
-  // told by the filled icon; it has the accent as well.
-  .from
-    display: flex
-    flex-shrink: 0
-    align-items: center
-    justify-content: center
-    height: 36px
-    padding: 0
-    background: transparent
-    color: var(--c-muted)
-    cursor: pointer
-
-    &[aria-current]
-      color: var(--c-accent)
-
-    &:hover
-      background: var(--c-hover-1)
-
-    &:focus-visible
-      outline-offset: -2px
-
-  // Where the video ends: whether the joined video pauses there, or goes straight on. Told
-  // by the icon; the one that goes on is fainter as well.
-  .pause
-    display: flex
-    flex-shrink: 0
-    align-items: center
-    justify-content: center
-    height: 36px
-    padding: 0
-    background: transparent
-    color: var(--c-on-surface)
-    cursor: pointer
-
-    &[aria-pressed="false"]
-      color: var(--c-muted)
-
-    &:hover
-      background: var(--c-hover-1)
-
-    &:focus-visible
-      outline-offset: -2px
 
   .number
     color: var(--c-on-surface)
@@ -565,11 +568,126 @@
     font-variant-numeric: tabular-nums
     line-height: 1.4
 
+  // The row itself, under what it says and its small picture: pressed anywhere but on the
+  // grip and the marks, it opens the job or folds it.
+  .toggle
+    grid-area: 1 / 2 / 2 / -1
+    padding: 0
+    border: none
+    background: transparent
+    cursor: pointer
+
+    &:hover
+      background: var(--c-hover-1)
+
+    &:focus-visible
+      outline-offset: -2px
+
+  // What lies over the row lets a press through to it.
+  .thumb, .line
+    pointer-events: none
+
+  // Where the job stands and what it was ordered with: a line each, cut short, while it is
+  // folded; all of the words once it is open.
+  .line
+    display: flex
+    flex-direction: column
+    grid-area: 1 / 3 / 2 / 4
+    align-self: center
+    min-width: 0
+    padding: var(--sp-2) var(--sp-3)
+
+  .open .line
+    gap: var(--sp-1)
+
+  .job:not(.open)
+    .words, .state-line span
+      overflow: hidden
+      text-overflow: ellipsis
+      white-space: nowrap
+
+    .state-line span
+      min-width: 0
+
+  // The marks at the end of the row, and the chevron that tells whether the job is open.
+  // They stand in the middle of the folded row, and stay there as the job opens.
+  .marks
+    display: flex
+    grid-area: 1 / 4 / 2 / 5
+    align-self: start
+    margin: 13px var(--sp-1) 0 0
+    pointer-events: none
+
+    > button
+      pointer-events: auto
+
+  .sign, .chevron
+    display: flex
+    flex-shrink: 0
+    align-items: center
+    justify-content: center
+    width: 36px
+    height: 36px
+
+  .sign
+    padding: 0
+    border: none
+    border-radius: var(--radius-sm)
+    background: transparent
+    cursor: pointer
+
+    &:hover
+      background: var(--c-hover-1)
+
+    &:focus-visible
+      outline-offset: -2px
+
+  .chevron
+    color: var(--c-muted)
+
+  // Where the video ends: whether the joined video pauses there, or goes straight on. Told
+  // by the icon; the one that goes on is fainter as well.
+  .pause
+    color: var(--c-on-surface)
+
+    &[aria-pressed="false"]
+      color: var(--c-muted)
+
+  // Plays the videos one after the other from this one on. The one that is on the stage is
+  // told by the filled icon; it has the accent as well.
+  .from
+    color: var(--c-muted)
+
+    &[aria-current]
+      color: var(--c-accent)
+
+  // The small picture of a folded row: the first frame of the video, or the still.
+  .thumb
+    grid-area: 1 / 2 / 2 / 3
+    align-self: center
+    width: auto
+    max-width: 82px
+    height: 46px
+    margin-left: var(--sp-2)
+    border-radius: var(--radius-sm)
+    background: #000
+    object-fit: cover
+
+  // A narrow row keeps its room for the words.
+  @media (max-width: 359.98px)
+    .thumb
+      display: none
+
+  video:not(.thumb), .still
+    grid-area: 2 / 2 / 3 / -1
+
   video
     display: block
-    width: 100%
-    max-height: 70vh
-    background: #000
+
+    &:not(.thumb)
+      width: 100%
+      max-height: 70vh
+      background: #000
 
     &.wide
       aspect-ratio: 16 / 9
@@ -598,6 +716,7 @@
   .cut
     display: flex
     flex-wrap: wrap
+    grid-area: 3 / 2 / 4 / -1
     align-items: center
     gap: var(--sp-1)
     padding: var(--sp-2) var(--sp-3)
@@ -619,8 +738,9 @@
   .body
     display: flex
     flex-direction: column
+    grid-area: 4 / 2 / 5 / -1
     gap: var(--sp-2)
-    padding: var(--sp-3)
+    padding: var(--sp-2) var(--sp-3) var(--sp-3)
 
   p
     margin: 0
@@ -719,47 +839,4 @@
     justify-content: space-between
     gap: var(--sp-2)
     margin-top: var(--sp-2)
-
-  // While a row is dragged: the grip, a small picture of the video and one line of words.
-  .job.small
-    grid-template-columns: 36px auto minmax(0, 1fr)
-    align-items: center
-    height: 64px
-
-    .rail
-      grid-row: 1
-      align-self: stretch
-
-    .grip
-      justify-content: center
-      padding: 0
-
-    video, .still
-      grid-column: 2
-      width: auto
-      height: 46px
-      margin-left: var(--sp-2)
-      border-radius: var(--radius-sm)
-
-    .still
-      overflow: hidden
-      // the row is being dragged: a press on the picture opens nothing
-      pointer-events: none
-
-      img
-        width: auto
-        height: 100%
-
-    .body
-      grid-column: 3
-      gap: 0
-      padding: var(--sp-2) var(--sp-3)
-
-    .words, .state-line span
-      overflow: hidden
-      text-overflow: ellipsis
-      white-space: nowrap
-
-    .gist, .foot, details
-      display: none
 </style>

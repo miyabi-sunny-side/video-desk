@@ -1329,8 +1329,9 @@
   .move-problem
     margin-top: var(--sp-3)
 
-  // One column on a narrow window: the form, then the videos. Two from 960px: the videos on
-  // the left, and the form on the right, where it stays in sight while the videos scroll.
+  // One column on a narrow window: the form, then the videos. Two halves of the whole window
+  // from 800px: the videos on the left, and the form on the right, where it stays in sight
+  // while the videos scroll.
   .desk
     display: grid
     grid-template-columns: minmax(0, 1fr)
@@ -1365,21 +1366,17 @@
 
   // On a narrow window that is high enough the stage stays under the header, and the list
   // scrolls below it.
-  @media (max-width: 959.98px) and (min-height: 640px)
+  @media (max-width: 799.98px) and (min-height: 640px)
     .screen
       position: sticky
       top: var(--header-h)
       z-index: 2
 
-  @media (min-width: 960px)
+  @media (min-width: 800px)
     .desk
-      grid-template-columns: minmax(0, 1fr) 420px
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr)
       align-items: start
-      max-width: 1240px
-
-    // the stage is the larger side, and the list beside it a column of small videos
-    .desk.previewing
-      grid-template-columns: 420px minmax(0, 1fr)
+      max-width: none
 
     .screen
       grid-column: 2

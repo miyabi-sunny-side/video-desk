@@ -1,9 +1,16 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 
 import { ONE_URL } from "../playwright.config";
 
 // A desk whose settings name a single video model: there is nothing to choose.
 test.use({ baseURL: ONE_URL });
+
+/** Opens a card with its row: every card begins folded. */
+async function unfold(card: Locator) {
+  const row = card.locator(":scope > .toggle");
+  await row.click();
+  await expect(row).toHaveAttribute("aria-expanded", "true");
+}
 
 test("a desk with one model offers no choice, and makes its videos with that one", async ({
   page,
@@ -19,6 +26,7 @@ test("a desk with one model offers no choice, and makes its videos with that one
   const cards = page.getByRole("list", { name: "作った動画" });
   const card = cards.getByRole("listitem").last();
   await expect(card.locator("video")).toBeVisible();
+  await unfold(card);
   await card.getByText("詳しく").click();
   await expect(card.locator(".made")).toHaveText(
     /^seed \d+・unet（8 step・euler・simple）$/,
@@ -49,6 +57,7 @@ test("a desk without image models offers no still", async ({ page }) => {
     .filter({ hasText: "猫があくびをする" });
   await expect(card.locator("video")).toBeVisible();
   // a frame becomes an end of the next video, and nothing else
+  await unfold(card);
   await card.getByRole("button", { name: "コマを切り出す" }).click();
   const cut = card.getByRole("group", { name: "コマを切り出す" });
   await expect(

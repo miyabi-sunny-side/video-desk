@@ -181,6 +181,16 @@ const mark = (page: Page) => page.locator(".mark");
 const pauseMark = (page: Page, n: number) =>
   cards(page).nth(n).getByRole("button", { name: "この動画の後で 1 秒止める" });
 
+/** The row of a card: pressed anywhere but on its grip and its marks, it opens the card or folds it. */
+const opener = (card: Locator) => card.locator(":scope > .toggle");
+/** Opens a card with its row, unless it is open: every card begins folded. */
+async function unfold(card: Locator) {
+  if ((await opener(card).getAttribute("aria-expanded")) !== "true") {
+    await opener(card).click();
+  }
+  await expect(opener(card)).toHaveAttribute("aria-expanded", "true");
+}
+
 /** The words of the videos the joined video of the default label pauses after, as the server keeps them. */
 async function pausing(page: Page): Promise<string[]> {
   const list = await page.request.get("/api/jobs?label=default");
@@ -237,12 +247,13 @@ async function addLabel(page: Page, name: string, kind = "普通") {
   await expect(dialog).toBeHidden();
 }
 
-/** Orders a video under the open tab and waits until it plays. */
+/** Orders a video under the open tab and waits until it is made: its card holds it, folded. */
 async function order(page: Page, text: string) {
   await words(page).fill(text);
   await make(page).click();
   await expect(cards(page).last()).toContainText(text);
-  await expect(cards(page).last().locator("video")).toBeVisible();
+  await expect(cards(page).last()).toHaveAttribute("data-phase", "done");
+  await expect(cards(page).last().locator("video")).toHaveCount(1);
 }
 
 function set(flag: string, content = "") {
@@ -395,6 +406,7 @@ test("words become a video that plays on the page", async ({ page }) => {
 
   // The words stay in the form to be adjusted, and the prompt can be read.
   await expect(words(page)).toHaveValue("猫が窓の外を見て、こちらへ振り向く");
+  await unfold(card);
   await card.getByText("詳しく").click();
   await expect(card).toContainText(
     "A video of: 猫が窓の外を見て、こちらへ振り向く",
@@ -444,6 +456,7 @@ test("pictures are chosen from files and from the depot, and go with the order",
 
   const card = cards(page).last();
   await expect(card.locator("video")).toBeVisible();
+  await unfold(card);
   await expect(card.getByAltText("最初の絵")).toBeVisible();
   await expect(card.getByAltText("設定画 1")).toBeVisible();
   await expect(card).toContainText("8 秒");
@@ -478,6 +491,7 @@ test("a video of one second is chosen and ordered", async ({ page }) => {
 
   const card = cards(page).last();
   await expect(card.locator("video")).toBeVisible();
+  await unfold(card);
   await expect(card).toContainText("・1 秒");
   const asked = calls("llm", "/v1/chat/completions")[0].body as {
     texts: string[];
@@ -561,6 +575,7 @@ test("several reference pictures go in at once, from the depot and from files", 
   await expect(page.getByRole("alert")).toHaveCount(0);
   const card = cards(page).last();
   await expect(card.locator("video")).toBeVisible();
+  await unfold(card);
   for (const name of ["設定画 1", "設定画 2", "設定画 3"]) {
     await expect(card.getByAltText(name)).toBeVisible();
   }
@@ -583,6 +598,8 @@ test("a frame of a finished video becomes the first or the last picture of the n
   page,
   request,
 }) => {
+  // the open card, its frames and the form are all in sight: nothing is scrolled to press them
+  await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto("/");
   await words(page).fill("一本目");
   await page.getByText("縦", { exact: true }).click();
@@ -591,6 +608,7 @@ test("a frame of a finished video becomes the first or the last picture of the n
   await expect(card.locator("video")).toBeVisible();
   await page.getByText("横", { exact: true }).click();
 
+  await unfold(card);
   await card.getByRole("button", { name: "コマを切り出す" }).click();
   const cut = card.getByRole("group", { name: "コマを切り出す" });
   const at = cut.getByRole("status", { name: "コマ" });
@@ -658,10 +676,12 @@ test("a video in the making shows where it stands and can be stopped", async ({
 
   const [first, second] = [cards(page).nth(0), cards(page).nth(1)];
   await expect(first.getByRole("status")).toContainText(/生成中 \d:\d\d/);
+  await unfold(first);
   await expect(first).toContainText("「一本目」の動画です。");
   await expect(second.getByRole("status")).toHaveText("順番待ち");
   await shot(page, "generating-dark");
 
+  await unfold(second);
   await second.getByRole("button", { name: "止める" }).click();
   await expect(second.getByRole("status")).toHaveText("止めました");
   await first.getByRole("button", { name: "止める" }).click();
@@ -693,6 +713,7 @@ test("a failure says what went wrong, and the order can be made again", async ({
   await expect(failed.getByRole("status")).toHaveText(
     "prompt を書けませんでした",
   );
+  await unfold(failed);
   await failed.getByText("詳しく").click();
   await expect(failed).toContainText("HTTP 500");
   await shot(page, "failed-dark");
@@ -718,6 +739,7 @@ test("a job is put back into the form to be changed, with its prompt if wanted",
   await slot(page, "最後の絵")
     .getByRole("button", { name: "最後の絵を外す" })
     .click();
+  await unfold(card);
   await card.getByRole("button", { name: "直して作る", exact: true }).click();
   await expect(words(page)).toHaveValue("猫が振り向く");
   await expect(words(page)).toBeFocused();
@@ -747,6 +769,7 @@ test("a job is put back into the form to be changed, with its prompt if wanted",
   expect(made()[1]).toBe(changed);
 
   // made once more, it is made with the prompt it was ordered with
+  await unfold(second);
   await second.getByRole("button", { name: "同じ内容でもう一度作る" }).click();
   await expect(cards(page)).toHaveCount(3);
   await expect(cards(page).last().locator("video")).toBeVisible();
@@ -954,6 +977,7 @@ test("the switch under the words shows the prompt, which is written, changed and
   await expect(card.locator(".words")).toHaveText("猫が振り向く");
   expect(asked(), "not asked again").toHaveLength(1);
   expect(made()).toEqual([changed]);
+  await unfold(card);
   await card.getByText("詳しく").click();
   await expect(card.locator("pre")).toHaveText(changed);
 
@@ -980,6 +1004,7 @@ test("the switch under the words shows the prompt, which is written, changed and
   expect(asked()).toHaveLength(2);
   expect(made()[2]).toBe("A cat sleeps on a sofa.");
   // put back, such words go where the prompt is written
+  await unfold(cards(page).last());
   await cards(page)
     .last()
     .getByRole("button", { name: "直して作る", exact: true })
@@ -1361,6 +1386,7 @@ test("a video is made with the model chosen in the form, which then offers that 
   await make(page).click();
   const waiting = cards(page).last();
   await expect(waiting.getByRole("status")).toHaveText("順番待ち");
+  await unfold(waiting);
   await waiting.getByText("詳しく").click();
   await expect(waiting.locator(".made")).toHaveText(
     "本体 B（丁寧に作る・名前の長いもの）（20 step・lcm・beta）",
@@ -1375,6 +1401,7 @@ test("a video is made with the model chosen in the form, which then offers that 
   clear("hold");
   await expect(card.locator("video")).toBeVisible();
   expect(unets()).toEqual(["model-a.safetensors", "model-b.safetensors"]);
+  await unfold(card);
   await card.getByText("詳しく").click();
   await expect(card.locator(".made")).toHaveText(
     /^seed \d+・本体 B（丁寧に作る・名前の長いもの）（20 step・lcm・beta）$/,
@@ -1410,6 +1437,7 @@ test("a video is made once more with its own model, and put back into the form w
   expect(unets()).toEqual(["model-b.safetensors", "model-a.safetensors"]);
 
   // once more: with the model of the video, whatever the form says
+  await unfold(cards(page).first());
   await cards(page)
     .first()
     .getByRole("button", { name: "同じ内容でもう一度作る" })
@@ -1450,6 +1478,7 @@ test("an order without words is refused, and a job is deleted after a question",
   const card = cards(page).last();
   await expect(card.locator("video")).toBeVisible();
 
+  await unfold(card);
   await card.getByRole("button", { name: "消す" }).click();
   const dialog = page.getByRole("dialog", { name: "動画を消す" });
   await dialog.getByRole("button", { name: "やめる" }).click();
@@ -1496,8 +1525,9 @@ test("the form is worked with the keyboard alone", async ({ page }) => {
   await page.keyboard.press("Tab");
   await expect(make(page)).toBeFocused();
   await page.keyboard.press("Enter");
-  await expect(cards(page).last()).toContainText("3 秒");
   await expect(cards(page).last().locator("video")).toBeVisible();
+  await unfold(cards(page).last());
+  await expect(cards(page).last()).toContainText("3 秒");
   expect(unets()).toEqual(["model-b.safetensors"]);
 });
 
@@ -1508,6 +1538,7 @@ test("a label is a tab: its videos are listed under it and new ones go into it",
   await expect(tab(page, "未分類")).toHaveAttribute("aria-selected", "true");
   await order(page, "猫が窓の外を見る");
   // every video has the label icon; with one label it says there is nowhere to move to yet
+  await unfold(cards(page).last());
   await cards(page)
     .last()
     .getByRole("button", { name: "ラベルを移す" })
@@ -1669,8 +1700,9 @@ test("the window over the prompt is gone when its form gives way to the other si
 });
 
 /**
- * What the mouse would press at the middle of each field and button of `dialog`, where that
- * is not the window: none, when the window is in front of everything on the page.
+ * What the mouse would press on each field and button of `dialog` (near its left end, at its
+ * middle and near its right end), where that is not the window: none, when the window is in
+ * front of everything on the page.
  */
 async function under(dialog: Locator): Promise<string[]> {
   const found: string[] = [];
@@ -1680,36 +1712,37 @@ async function under(dialog: Locator): Promise<string[]> {
       continue;
     }
     const box = (await part.boundingBox())!;
-    const hit = await dialog.evaluate(
-      (inside, [x, y]) => {
-        const hit = document.elementFromPoint(x, y);
-        return hit !== null && inside.contains(hit)
-          ? null
-          : (hit?.outerHTML.slice(0, 80) ?? "nothing");
-      },
-      [box.x + box.width / 2, box.y + box.height / 2],
-    );
-    if (hit !== null) {
-      const name = await part.evaluate(
-        (node) => node.getAttribute("aria-label") ?? node.textContent?.trim(),
+    for (const along of [0.1, 0.5, 0.9]) {
+      const hit = await dialog.evaluate(
+        (inside, [x, y]) => {
+          const hit = document.elementFromPoint(x, y);
+          return hit !== null && inside.contains(hit)
+            ? null
+            : (hit?.outerHTML.slice(0, 80) ?? "nothing");
+        },
+        [box.x + box.width * along, box.y + box.height / 2],
       );
-      found.push(`${name} is under ${hit}`);
+      if (hit !== null) {
+        const name = await part.evaluate(
+          (node) => node.getAttribute("aria-label") ?? node.textContent?.trim(),
+        );
+        found.push(`${name} is under ${hit}`);
+      }
     }
   }
   return found;
 }
 
-/** The card (from 0) whose video lies behind the middle of `target`; -1 for none. */
+/** The card (from 0) whose video lies behind the middle line of `target`, across part of its width; -1 for none. */
 async function behind(page: Page, target: Locator): Promise<number> {
   const box = (await target.boundingBox())!;
-  const x = box.x + box.width / 2;
   const y = box.y + box.height / 2;
   const videos = await cards(page).locator("video").all();
   for (const [n, video] of videos.entries()) {
     const at = (await video.boundingBox())!;
     if (
-      x >= at.x &&
-      x <= at.x + at.width &&
+      at.x < box.x + box.width * 0.9 &&
+      at.x + at.width > box.x + box.width * 0.1 &&
       y >= at.y &&
       y <= at.y + at.height
     ) {
@@ -1772,11 +1805,20 @@ async function translateOver(
   return replaced;
 }
 
-/** Orders three videos, and has the LLM write a prompt to be changed before the next one. */
-async function videosAndPrompt(page: Page) {
-  await order(page, "一本目の動画");
-  await order(page, "二本目の動画");
-  await order(page, "三本目の動画");
+/** Orders `count` videos and opens them, and has the LLM write a prompt to be changed before the next one. */
+async function videosAndPrompt(page: Page, count = 3) {
+  const names = [
+    "一本目の動画",
+    "二本目の動画",
+    "三本目の動画",
+    "四本目の動画",
+  ];
+  for (const name of names.slice(0, count)) {
+    await order(page, name);
+  }
+  for (let n = 0; n < count; n += 1) {
+    await unfold(cards(page).nth(n));
+  }
   await words(page).fill("猫が振り向く");
   await switchEditing(page);
   await write(page).click();
@@ -1849,11 +1891,13 @@ for (const width of [900, 800, 400, 320]) {
     await page.emulateMedia({ colorScheme: "dark" });
     await page.setViewportSize({ width, height: 800 });
     await page.goto("/");
-    await videosAndPrompt(page);
+    // on a window split into halves the videos are smaller: the list is made long enough
+    // for the second and the third to be scrolled behind the window
+    await videosAndPrompt(page, 4);
     const passage = await translateOver(
       page,
       "It begins. Slowly.",
-      0,
+      1,
       "猫がゆっくり振り向く。",
       `retranslate-over-videos-dark-${width}`,
     );
@@ -1861,7 +1905,7 @@ for (const width of [900, 800, 400, 320]) {
     await translateOver(
       page,
       passage,
-      1,
+      2,
       "猫が二度振り向く。",
       `retranslate-over-videos-light-${width}`,
     );
@@ -1878,6 +1922,9 @@ test("every other window opens in front of the videos, and closes on Escape", as
   await order(page, "一本目の動画");
   await order(page, "二本目の動画");
   await order(page, "三本目の動画");
+  for (const n of [0, 1, 2]) {
+    await unfold(cards(page).nth(n));
+  }
 
   const first = slot(page, "最初の絵").getByRole("button");
   const add = page.getByRole("button", { name: "ラベルを足す" });
@@ -1922,6 +1969,7 @@ test("a video is put under another label from its card", async ({ page }) => {
   await tab(page, "未分類").click();
   await order(page, "猫が窓の外を見る");
 
+  await unfold(cards(page).last());
   const label = cards(page)
     .last()
     .getByRole("button", { name: "ラベルを移す" });
@@ -1967,7 +2015,10 @@ test("the videos of a label are put in another order with the mouse, and stay so
     await expect(grip(page, n)).toHaveText(String(n + 1));
   }
 
-  // the third is taken by its grip and dropped before the first
+  // the third is taken by its grip and dropped before the first; the first, open, is a
+  // row while it is held
+  await unfold(cards(page).nth(0));
+  await expect(cards(page).nth(0).locator("video")).toHaveAttribute("controls");
   await take(page, 2);
   await expect(cards(page).nth(0).locator("video")).not.toHaveAttribute(
     "controls",
@@ -1995,7 +2046,10 @@ test("the videos of a label are put in another order with the mouse, and stay so
   await expect(grip(page, 0)).toHaveText("1");
   await expect(cards(page).nth(0)).toContainText("三本目");
   await expect(cards(page).nth(0)).toBeInViewport();
-  await expect(cards(page).nth(0).locator("video")).toHaveAttribute("controls");
+  await expect(cards(page).nth(1).locator("video")).toHaveAttribute("controls");
+  await expect(cards(page).nth(0).locator("video")).not.toHaveAttribute(
+    "controls",
+  );
   expect(await kept(page)).toEqual(["三本目", "一本目", "二本目"]);
   await shot(page, "sorted");
 
@@ -2108,9 +2162,15 @@ test("the order is changed with the keyboard", async ({ page }) => {
     .poll(() => kept(page))
     .toEqual(["作れなかった物", "一本目", "二本目"]);
 
-  // the other things on a card are still reached by the keyboard, after the grip
+  // the other things on a card are still reached by the keyboard, after the grip: its row,
+  // its mark, and once it is open its video
+  await page.keyboard.press("Tab");
+  await expect(opener(cards(page).nth(2))).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(pauseMark(page, 2)).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Tab");
   await page.keyboard.press("Tab");
   await expect(cards(page).nth(2).locator("video")).toBeFocused();
 });
@@ -2220,6 +2280,8 @@ test("on a low window the words of the form come into sight and keep their heigh
   await page.goto("/");
   await order(page, "一本目");
   await order(page, "二本目");
+  await unfold(cards(page).nth(0));
+  await unfold(cards(page).nth(1));
   const header = (await page.locator("header").boundingBox())!;
   const edit = (n: number) =>
     cards(page).nth(n).getByRole("button", { name: "直して作る" });
@@ -2286,11 +2348,14 @@ test("the mark at the end of a video says whether the joined video pauses there,
     "title",
     "つないだ動画は、この動画の後で 1 秒止まります",
   );
-  // the mark lies at the end of the video's rail: under the grip, at the left edge
+  // the mark lies in the row of the video, after its words
+  const row = (await cards(page).nth(0).boundingBox())!;
+  const said = (await cards(page).nth(0).locator(".words").boundingBox())!;
   const rail = (await grip(page, 0).boundingBox())!;
   const at = (await pauseMark(page, 0).boundingBox())!;
-  expect(at.x).toBe(rail.x);
-  expect(at.y).toBeGreaterThanOrEqual(rail.y + rail.height);
+  expect(at.x).toBeGreaterThanOrEqual(said.x + said.width);
+  expect(at.y).toBeGreaterThanOrEqual(row.y);
+  expect(at.y + at.height).toBeLessThanOrEqual(row.y + 64);
   expect([rail.width, at.width, at.height], "36px, like the grip").toEqual([
     36, 36, 36,
   ]);
@@ -2312,8 +2377,9 @@ test("the mark at the end of a video says whether the joined video pauses there,
   await expect(pauseMark(page, 0)).toHaveAttribute("aria-pressed", "false");
   await expect(pauseMark(page, 1)).toHaveAttribute("aria-pressed", "true");
 
-  // with the keyboard: the mark follows the grip, and Space and Enter switch it
+  // with the keyboard: the mark follows the grip and the row, and Space and Enter switch it
   await grip(page, 1).focus();
+  await page.keyboard.press("Tab");
   await page.keyboard.press("Tab");
   await expect(pauseMark(page, 1)).toBeFocused();
   await page.keyboard.press("Space");
@@ -2326,6 +2392,8 @@ test("the mark at the end of a video says whether the joined video pauses there,
 
   // the pause goes with its video to another place
   await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Shift+Tab");
+  await expect(grip(page, 1)).toBeFocused();
   await page.keyboard.press("ArrowUp");
   await expect
     .poll(() => listed(page))
@@ -2466,6 +2534,7 @@ test("a pause that was on its way when its video was deleted is not complained a
     await route.continue();
   });
   await pauseMark(page, 0).click();
+  await unfold(cards(page).nth(0));
   await cards(page).nth(0).getByRole("button", { name: "消す" }).click();
   await page
     .getByRole("dialog", { name: "動画を消す" })
@@ -2601,9 +2670,12 @@ for (const theme of ["dark", "light"] as const) {
       await page.keyboard.press("Tab");
       await expect(pauseMark(page, 0)).toBeFocused();
       await shot(page, `pauses-focus-${theme}-${width}`, true);
-      // a card in hand: the rows are short, and carry no marks
+      // a card in hand: the rows are as short as ever, their marks within the window
       await take(page, 1, 300);
-      await expect(pauseMark(page, 0)).toHaveCount(0);
+      for (const n of [0, 1, 2]) {
+        const at = (await pauseMark(page, n).boundingBox())!;
+        expect(at.x + at.width).toBeLessThanOrEqual(width);
+      }
       expect(await overflow(page)).toBeLessThanOrEqual(0);
       await page.keyboard.press("Escape");
       await page.mouse.up();
@@ -2701,7 +2773,8 @@ for (const theme of ["dark", "light"] as const) {
 
       // made: the card of a job that came with its prompt fits as the others do
       await make(page).click();
-      await expect(cards(page).last().locator("video")).toBeVisible();
+      await expect(cards(page).last()).toHaveAttribute("data-phase", "done");
+      await unfold(cards(page).last());
       await cards(page).last().getByText("詳しく").click();
       expect(await overflow(page)).toBeLessThanOrEqual(0);
       await shot(page, `prompt-made-${theme}-${width}`);
@@ -2815,6 +2888,7 @@ test("the menu of a tab renames the label, makes it R18 or not, and deletes it",
   await expect(tab(page, "講座")).toBeVisible();
 
   // emptied, it is deleted, and the default label takes its place
+  await unfold(cards(page).last());
   await cards(page).last().getByRole("button", { name: "消す" }).click();
   await page
     .getByRole("dialog", { name: "動画を消す" })
@@ -3089,14 +3163,15 @@ for (const theme of ["dark", "light"] as const) {
       expect(select.x).toBeGreaterThanOrEqual(0);
       expect(select.x + select.width).toBeLessThanOrEqual(width);
       await make(page).click();
-      await expect(cards(page).last().locator("video")).toBeVisible();
+      await expect(cards(page).last()).toHaveAttribute("data-phase", "done");
+      await unfold(cards(page).last());
       await expect(cards(page).last()).toContainText("・1 秒");
       // two columns on a wide window, the videos on the left; one column on a narrow one
       const form = (await page.locator("form").boundingBox())!;
       const list = (await page
         .getByRole("list", { name: "作った動画" })
         .boundingBox())!;
-      if (width >= 960) {
+      if (width >= 800) {
         expect(list.x + list.width).toBeLessThanOrEqual(form.x);
         expect(Math.abs(list.y - form.y)).toBeLessThan(8);
       } else {
@@ -3118,6 +3193,7 @@ for (const theme of ["dark", "light"] as const) {
       );
       clear("comfy_error");
       for (const card of await cards(page).all()) {
+        await unfold(card);
         await card.getByText("詳しく").click();
       }
       expect(await overflow(page)).toBeLessThanOrEqual(0);
@@ -3130,7 +3206,7 @@ for (const theme of ["dark", "light"] as const) {
       await shot(page, `sorting-${theme}-${width}`, true);
       await page.keyboard.press("Escape");
       await page.mouse.up();
-      if (width >= 960) {
+      if (width >= 800) {
         // the form stays in sight while the videos scroll
         await page.evaluate(() =>
           window.scrollTo(0, document.body.scrollHeight),
@@ -3689,6 +3765,7 @@ test("the player follows the list as it is changed", async ({ page }) => {
   await expect.poll(() => onStage(page)).toBe("blue");
 
   // the video on the stage is deleted: the one that stands where it stood shows, from its beginning
+  await unfold(cards(page).nth(1));
   await cards(page).nth(1).getByRole("button", { name: "消す" }).click();
   await page
     .getByRole("dialog", { name: "動画を消す" })
@@ -3701,6 +3778,7 @@ test("the player follows the list as it is changed", async ({ page }) => {
   await expect.poll(() => stands(page)).toBeCloseTo(first + 1, 2);
 
   // a video is put back into the form to be changed: the form takes the place of the stage
+  await unfold(cards(page).first());
   await cards(page).first().getByRole("button", { name: "直して作る" }).click();
   await expect(player(page)).toHaveCount(0);
   await expect(words(page)).toBeFocused();
@@ -3711,6 +3789,7 @@ test("the player follows the list as it is changed", async ({ page }) => {
   await play(page);
   await player(page).getByRole("button", { name: "一時停止" }).click();
   await position(page).fill("0.5");
+  await unfold(cards(page).first());
   await cards(page)
     .first()
     .getByRole("button", { name: "同じ内容でもう一度作る" })
@@ -3725,12 +3804,14 @@ test("the player follows the list as it is changed", async ({ page }) => {
   await expect(fromMark(page, 0)).toHaveAttribute("aria-current", "true");
 
   // no video is left: the stage closes
-  for (const _ of [0, 1, 2]) {
+  for (const left of [2, 1, 0]) {
+    await unfold(cards(page).first());
     await cards(page).first().getByRole("button", { name: "消す" }).click();
     await page
       .getByRole("dialog", { name: "動画を消す" })
       .getByRole("button", { name: "消す" })
       .click();
+    await expect(cards(page)).toHaveCount(left);
   }
   await expect(cards(page)).toHaveCount(0);
   await expect(player(page)).toHaveCount(0);
@@ -3973,6 +4054,9 @@ test("the video on the stage is kept in sight where its card is higher than the 
   await page.setViewportSize({ width: 400, height: 640 });
   await page.goto("/");
   await three(page);
+  for (const n of [0, 1, 2]) {
+    await unfold(cards(page).nth(n));
+  }
   await play(page);
   await player(page).getByRole("button", { name: "一時停止" }).click();
   await page.keyboard.press("Home");
@@ -4008,10 +4092,10 @@ for (const theme of ["dark", "light"] as const) {
       const list = (await page
         .getByRole("list", { name: "作った動画" })
         .boundingBox())!;
-      if (width >= 960) {
-        // the list on the left, the stage beside it and larger than the videos of the list
+      if (width >= 800) {
+        // the list on the left, the stage beside it, as wide as the list
         expect(list.x + list.width).toBeLessThanOrEqual(stage.x);
-        expect(stage.width).toBeGreaterThan(list.width);
+        expect(Math.abs(stage.width - list.width)).toBeLessThanOrEqual(1);
         // the stage stays in sight while the list scrolls
         await page.evaluate(() =>
           window.scrollTo(0, document.body.scrollHeight),
@@ -4118,13 +4202,13 @@ async function keptJob(page: Page, text: string, label = "default") {
   return jobs.find((job) => job.instruction === text);
 }
 
-/** Orders a still from words alone and waits until its card shows it. */
+/** Orders a still from words alone and waits until it is made: its card holds it, folded. */
 async function orderStill(page: Page, text: string) {
   await pickKind(page, "静止画");
   await stillWords(page).fill(text);
   await make(page).click();
   await expect(cards(page).last()).toContainText(text);
-  await expect(picture(cards(page).last())).toBeVisible();
+  await expect(cards(page).last()).toHaveAttribute("data-phase", "done");
 }
 
 test("the form orders a video or a still, and shows what each takes", async ({
@@ -4182,6 +4266,8 @@ test("a picture is changed into a still, which its card shows, opens and saves",
   await model(page).selectOption(IMAGE_B);
   await make(page).click();
   const card = cards(page).last();
+  await expect(card).toHaveAttribute("data-phase", "done");
+  await unfold(card);
   await expect(picture(card)).toBeVisible();
   await expect
     .poll(() =>
@@ -4224,13 +4310,14 @@ test("a picture is changed into a still, which its card shows, opens and saves",
   // once more: a still again, with the same picture and the same model
   await card.getByRole("button", { name: "同じ内容でもう一度作る" }).click();
   await expect(cards(page)).toHaveCount(2);
-  await expect(picture(cards(page).last())).toBeVisible();
+  await expect(cards(page).last()).toHaveAttribute("data-phase", "done");
   const again = graphs().at(-1)!;
   expect(again["133"].class_type).toBe("PH3ImageConditioning");
   expect(again["133"].inputs["images.image_1"]).toBeTruthy();
 
   // put back to be changed: the form is that of a still, with its words and its picture
   await pickKind(page, "動画");
+  await unfold(card);
   await card.getByRole("button", { name: "直して作る" }).click();
   await expect(kind(page, "静止画")).toBeChecked();
   await expect(stillWords(page)).toHaveValue("猫の毛を白くする");
@@ -4253,6 +4340,7 @@ test("a frame of a video becomes the picture a still changes", async ({
   await page.goto("/");
   await order(page, "一本目");
   const card = cards(page).last();
+  await unfold(card);
   await card.getByRole("button", { name: "コマを切り出す" }).click();
   const cut = card.getByRole("group", { name: "コマを切り出す" });
   await cut.getByRole("button", { name: "次のコマ" }).click();
@@ -4270,7 +4358,7 @@ test("a frame of a video becomes the picture a still changes", async ({
   await model(page).selectOption("画像 A");
   await make(page).click();
   await expect(cards(page)).toHaveCount(2);
-  await expect(picture(cards(page).last())).toBeVisible();
+  await expect(cards(page).last()).toHaveAttribute("data-phase", "done");
 
   const made = await keptJob(page, "猫を白くする");
   expect(made?.kind).toBe("still");
@@ -4291,6 +4379,7 @@ test("a still is used next: changed once more, or as a picture of the next video
   const id = (await cards(page).last().getAttribute("id"))!.replace("job-", "");
   // the card of the still, whatever is ordered after it
   const card = page.locator(`#job-${id}`);
+  await unfold(card);
   const use = card.getByRole("button", { name: "次に使う" });
   await expect(use).toHaveAttribute("aria-expanded", "false");
   await use.click();
@@ -4332,7 +4421,7 @@ test("a still is used next: changed once more, or as a picture of the next video
   await stillWords(page).fill("猫に帽子をかぶせる");
   await make(page).click();
   await expect(cards(page)).toHaveCount(3);
-  await expect(picture(cards(page).last())).toBeVisible();
+  await expect(cards(page).last()).toHaveAttribute("data-phase", "done");
   const changed = await keptJob(page, "猫に帽子をかぶせる");
   expect(changed?.kind).toBe("still");
   expect(changed?.pictures.base).toMatchObject({ width: 64, height: 36 });
@@ -4392,7 +4481,7 @@ test("the prompt of a still is written, changed, translated anew and used as it 
   ).toHaveCount(0);
 
   await make(page).click();
-  await expect(picture(cards(page).last())).toBeVisible();
+  await expect(cards(page).last()).toHaveAttribute("data-phase", "done");
   expect(made(), "as it stood in the form").toEqual([changed]);
   expect(asked().filter((one) => !one.to)).toHaveLength(1);
 });
@@ -4411,6 +4500,10 @@ test("a still is ordered and used next with the keyboard alone", async ({
   await page.keyboard.type("窓辺で眠る猫");
   await page.keyboard.press("Control+Enter");
   const card = cards(page).last();
+  await expect(card).toHaveAttribute("data-phase", "done");
+  // the card is opened from the keyboard as well
+  await opener(card).focus();
+  await page.keyboard.press("Enter");
   await expect(picture(card)).toBeVisible();
 
   // what the still is used as next: opened, chosen and closed from the keyboard
@@ -4453,7 +4546,7 @@ test("a still under an R18 label shows under its tab alone", async ({
   await expect(kind(page, "動画")).toBeChecked();
   await expect(words(page)).toHaveValue("");
   await tab(page, "別室 R18").click();
-  await expect(picture(cards(page).last())).toBeVisible();
+  await expect(cards(page).last()).toHaveAttribute("data-phase", "done");
   await expect(kind(page, "静止画")).toBeChecked();
 });
 
@@ -4520,7 +4613,7 @@ for (const theme of ["dark", "light"] as const) {
       expect(button.x + button.width).toBeLessThanOrEqual(width);
       expect(await overflow(page)).toBeLessThanOrEqual(0);
       await make(page).click();
-      await expect(picture(cards(page).last())).toBeVisible();
+      await expect(cards(page).last()).toHaveAttribute("data-phase", "done");
       // a still that failed, and a video beside them
       set("comfy_error");
       await stillWords(page).fill("失敗する静止画");
@@ -4534,6 +4627,8 @@ for (const theme of ["dark", "light"] as const) {
       expect(await overflow(page)).toBeLessThanOrEqual(0);
 
       // what a still is used as next, and the frame of a video that becomes one
+      await unfold(cards(page).first());
+      await unfold(cards(page).last());
       await cards(page)
         .first()
         .getByRole("button", { name: "次に使う" })
@@ -4587,6 +4682,8 @@ test("a still is made by a model of the third family, which reads its pictures u
   await model(page).selectOption(IMAGE_Q);
   await make(page).click();
   const card = cards(page).last();
+  await expect(card).toHaveAttribute("data-phase", "done");
+  await unfold(card);
   await expect(picture(card)).toBeVisible();
   await expect
     .poll(() =>
@@ -4655,6 +4752,8 @@ test("a prompt written for one image model is made by another: its tags are rewr
   ).toHaveCount(0);
   await make(page).click();
   const card = cards(page).last();
+  await expect(card).toHaveAttribute("data-phase", "done");
+  await unfold(card);
   await expect(picture(card)).toBeVisible();
   // ComfyUI is sent the tags the model reads, and the card shows what was sent
   const sent = written.replaceAll("<Picture 1>", "<image1>");
@@ -4674,7 +4773,7 @@ test("a prompt written for one image model is made by another: its tags are rewr
   await model(page).selectOption(IMAGE_B);
   await make(page).click();
   await expect(cards(page)).toHaveCount(2);
-  await expect(picture(cards(page).last())).toBeVisible();
+  await expect(cards(page).last()).toHaveAttribute("data-phase", "done");
   expect(made().at(-1)).toBe(written);
   expect(graphs().at(-1)!["133"].class_type).toBe("PH3ImageConditioning");
 });
@@ -4721,7 +4820,7 @@ test("the prompt of a still of the third family is written, translated anew and 
   await expect(stillPrompt(page)).toHaveValue(changed);
 
   await make(page).click();
-  await expect(picture(cards(page).last())).toBeVisible();
+  await expect(cards(page).last()).toHaveAttribute("data-phase", "done");
   expect(made(), "as it stood in the form").toEqual([changed]);
   expect(graphs().at(-1)!["133"].class_type).toBe("TextEncodeQwenImage21");
 });
@@ -4739,6 +4838,7 @@ test("a ComfyUI that lacks the pixel head says so on the card", async ({
   await expect(failed.getByRole("status")).toHaveText(
     "ComfyUI で静止画を作れませんでした",
   );
+  await unfold(failed);
   await failed.getByText("詳しく").click();
   await expect(failed).toContainText(
     "Node 'QwenImage21PixelDecode' not found. The custom node may not be installed.",
@@ -4747,7 +4847,7 @@ test("a ComfyUI that lacks the pixel head says so on the card", async ({
   await model(page).selectOption(IMAGE_Q_FULL);
   await make(page).click();
   await expect(cards(page)).toHaveCount(2);
-  await expect(picture(cards(page).last())).toBeVisible();
+  await expect(cards(page).last()).toHaveAttribute("data-phase", "done");
 });
 
 for (const theme of ["dark", "light"] as const) {
@@ -4773,6 +4873,8 @@ for (const theme of ["dark", "light"] as const) {
       expect(button.x + button.width).toBeLessThanOrEqual(width);
       await make(page).click();
       const card = cards(page).last();
+      await expect(card).toHaveAttribute("data-phase", "done");
+      await unfold(card);
       await expect(picture(card)).toBeVisible();
       // what it was made with: the longest such line, and the prompt with its tags
       await card.getByText("詳しく").click();
@@ -4790,6 +4892,7 @@ for (const theme of ["dark", "light"] as const) {
       await expect(failed.getByRole("status")).toHaveText(
         "ComfyUI で静止画を作れませんでした",
       );
+      await unfold(failed);
       await failed.getByText("詳しく").click();
       await expect(failed).toContainText(
         "The custom node may not be installed.",
@@ -4803,6 +4906,513 @@ for (const theme of ["dark", "light"] as const) {
       await expect(stillPrompt(page)).toHaveValue(/^<image1> shows/);
       expect(await overflow(page)).toBeLessThanOrEqual(0);
       await shot(page, `still-third-prompt-${theme}-${width}`);
+    });
+  }
+}
+
+// ---- the two halves of the window, and the cards folded into rows ----
+
+/** What the six cards of `six` were ordered with, in their order. */
+const SIX = [
+  "猫が窓の外を見る",
+  "りんごが机の上で転がる",
+  "色の板がゆっくり回る",
+  "青い空と白い雲",
+  "犬が庭を走る",
+  "鳥が木の枝にとまる",
+];
+
+/**
+ * Lists six jobs under the open tab: three finished videos, a finished still, one that
+ * failed and one in the making, which is held there.
+ */
+async function six(page: Page) {
+  for (const text of SIX.slice(0, 3)) {
+    await order(page, text);
+  }
+  await orderStill(page, SIX[3]);
+  await pickKind(page, "動画");
+  set("llm_down");
+  await words(page).fill(SIX[4]);
+  await make(page).click();
+  await expect(cards(page).last().getByRole("status")).toHaveText(
+    "prompt を書けませんでした",
+  );
+  clear("llm_down");
+  set("hold");
+  await words(page).fill(SIX[5]);
+  await make(page).click();
+  await expect(cards(page).last().getByRole("status")).toContainText(
+    /生成中 \d:\d\d/,
+  );
+  await expect(cards(page)).toHaveCount(6);
+}
+
+/** Where the list and the form (or the stage) lie: the left and the right column, or one above the other. */
+async function columns(page: Page) {
+  return page.evaluate(() => {
+    const desk = document.querySelector<HTMLElement>(".desk")!;
+    const style = getComputedStyle(desk);
+    const right = document.querySelector<HTMLElement>(
+      ".desk > .screen, .desk > .order:not([hidden])",
+    )!;
+    const box = (element: Element) => {
+      const { x, y, width, height } = element.getBoundingClientRect();
+      return { x, y, width, height };
+    };
+    return {
+      tracks: style.gridTemplateColumns
+        .split(" ")
+        .map((track) => parseFloat(track)),
+      gap: parseFloat(style.columnGap),
+      padding: [parseFloat(style.paddingLeft), parseFloat(style.paddingRight)],
+      desk: box(desk),
+      shelf: box(document.querySelector(".desk > .shelf")!),
+      right: box(right),
+      window: innerWidth,
+    };
+  });
+}
+
+/** The list and the form (or the stage) are the two halves of the whole window, inside its padding. */
+async function halves(page: Page) {
+  const at = await columns(page);
+  expect(at.tracks).toHaveLength(2);
+  expect(Math.abs(at.tracks[0] - at.tracks[1])).toBeLessThanOrEqual(1);
+  expect(at.desk.x).toBe(0);
+  expect(at.desk.width).toBe(at.window);
+  expect(at.shelf.x).toBeCloseTo(at.padding[0], 0);
+  expect(at.shelf.width).toBeCloseTo(at.tracks[0], 0);
+  expect(at.padding[0] + at.tracks[0] + at.gap + at.tracks[1]).toBeCloseTo(
+    at.window - at.padding[1],
+    0,
+  );
+  // the form, or the stage, is the right half
+  expect(at.right.x + at.right.width / 2).toBeGreaterThan(at.window / 2);
+  expect(await overflow(page)).toBeLessThanOrEqual(0);
+}
+
+/** Whether each card is open, in their order. */
+async function opened(page: Page): Promise<boolean[]> {
+  return cards(page)
+    .locator(":scope > .toggle")
+    .evaluateAll((rows) =>
+      rows.map((row) => row.getAttribute("aria-expanded") === "true"),
+    );
+}
+
+test("from 800px the list and the form are the two halves of the whole window; below it, one column", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/");
+  await six(page);
+  for (const [width, height] of [
+    [1280, 800],
+    [1920, 1080],
+    [800, 700],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await halves(page);
+  }
+  for (const [width, height] of [
+    [799, 700],
+    [400, 800],
+    [320, 800],
+  ]) {
+    await page.setViewportSize({ width, height });
+    const at = await columns(page);
+    expect(at.tracks, `${width}px`).toHaveLength(1);
+    // the form first, the list under it
+    expect(at.right.y + at.right.height).toBeLessThanOrEqual(at.shelf.y);
+    expect(at.right.x).toBeCloseTo(at.shelf.x, 0);
+    expect(await overflow(page), `${width}px`).toBeLessThanOrEqual(0);
+  }
+});
+
+test("every card is folded into one row at first, and all six fit in the window", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/");
+  await six(page);
+  await page.reload();
+  await expect(cards(page)).toHaveCount(6);
+  expect(await opened(page)).toEqual([
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+  ]);
+  for (const [n, text] of SIX.entries()) {
+    const card = cards(page).nth(n);
+    const box = (await card.boundingBox())!;
+    expect(Math.abs(box.height - 64), text).toBeLessThanOrEqual(4);
+    // within the window, without a scroll
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.y + box.height).toBeLessThanOrEqual(800);
+    await expect(card.locator(".words")).toHaveText(text);
+    await expect(card.locator(".words")).toBeVisible();
+  }
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+  // no player and none of the buttons of a card
+  await expect(cards(page).locator("video[controls]")).toHaveCount(0);
+  for (const name of [
+    "消す",
+    "直して作る",
+    "同じ内容でもう一度作る",
+    "止める",
+  ]) {
+    await expect(
+      cards(page).getByRole("button", { name, exact: true }),
+    ).toHaveCount(0);
+  }
+  await expect(cards(page).getByText("詳しく")).toHaveCount(0);
+  // the videos and the still show a small picture; the rest none
+  for (const n of [0, 1, 2]) {
+    await expect(cards(page).nth(n).locator("video")).toBeVisible();
+  }
+  await expect(cards(page).nth(3).locator("img.thumb")).toBeVisible();
+  for (const n of [4, 5]) {
+    await expect(cards(page).nth(n).locator("video, img")).toHaveCount(0);
+  }
+  // where the failed one and the one in the making stand
+  await expect(cards(page).nth(4).getByRole("status")).toHaveText(
+    "prompt を書けませんでした",
+  );
+  await expect(cards(page).nth(4).locator(".danger svg")).toBeVisible();
+  await expect(cards(page).nth(5).getByRole("status")).toContainText(
+    /生成中 \d:\d\d/,
+  );
+  await expect(cards(page).nth(5).locator(".spinner")).toBeVisible();
+  await shot(page, "folded-dark-1280");
+});
+
+test("a row opens its card when pressed, and folds it when pressed again", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/");
+  await six(page);
+  const card = cards(page).nth(1);
+  // pressed on its words
+  const words = (await card.locator(".words").boundingBox())!;
+  await page.mouse.click(words.x + 10, words.y + words.height / 2);
+  await expect(opener(card)).toHaveAttribute("aria-expanded", "true");
+  expect(await opened(page)).toEqual([false, true, false, false, false, false]);
+  await expect(card.locator("video[controls]")).toBeVisible();
+  await expect(card.getByRole("button", { name: "消す" })).toBeVisible();
+  await expect(
+    card.getByRole("button", { name: "コマを切り出す" }),
+  ).toBeVisible();
+  await expect(card.getByText("詳しく")).toBeVisible();
+  // the words show once: in the row, all of them
+  await expect(card.getByText(SIX[1], { exact: true })).toHaveCount(1);
+  await shot(page, "opened-dark-1280");
+  // pressed again, on its chevron
+  const chevron = (await card.locator(".chevron").boundingBox())!;
+  await page.mouse.click(
+    chevron.x + chevron.width / 2,
+    chevron.y + chevron.height / 2,
+  );
+  await expect(opener(card)).toHaveAttribute("aria-expanded", "false");
+  await expect(card.locator("video[controls]")).toHaveCount(0);
+  // the small picture opens it as well
+  const thumb = (await card.locator("video").boundingBox())!;
+  await page.mouse.click(thumb.x + thumb.width / 2, thumb.y + thumb.height / 2);
+  await expect(opener(card)).toHaveAttribute("aria-expanded", "true");
+  // the still opens to its picture, the failed job to why it failed
+  await unfold(cards(page).nth(3));
+  await expect(picture(cards(page).nth(3))).toBeVisible();
+  await unfold(cards(page).nth(4));
+  await cards(page).nth(4).getByText("詳しく").click();
+  await expect(cards(page).nth(4)).toContainText("HTTP 500");
+  // the one in the making is stopped from inside
+  await unfold(cards(page).nth(5));
+  await expect(
+    cards(page).nth(5).getByRole("button", { name: "止める" }),
+  ).toBeVisible();
+  // each opened on its own: two and more stay open together
+  expect(await opened(page)).toEqual([false, true, false, true, true, true]);
+});
+
+test("a row is opened and folded with the keyboard, and shows that it is focused", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/");
+  await six(page);
+  await grip(page, 0).focus();
+  await page.keyboard.press("Tab");
+  const row = opener(cards(page).nth(0));
+  await expect(row).toBeFocused();
+  // the row is called by what it says
+  await expect(row).toHaveAccessibleName(SIX[0]);
+  await expect(opener(cards(page).nth(4))).toHaveAccessibleName(
+    `prompt を書けませんでした ${SIX[4]}`,
+  );
+  const ring = await row.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return {
+      visible: element.matches(":focus-visible"),
+      style: style.outlineStyle,
+      width: parseFloat(style.outlineWidth),
+    };
+  });
+  expect(ring).toEqual({ visible: true, style: "solid", width: 2 });
+  await shot(page, "row-focus-dark-1280", true);
+  await page.keyboard.press("Enter");
+  await expect(row).toHaveAttribute("aria-expanded", "true");
+  await expect(row).toBeFocused();
+  await page.keyboard.press("Space");
+  await expect(row).toHaveAttribute("aria-expanded", "false");
+  await expect(row).toBeFocused();
+  // the mark at the end of the row comes next
+  await page.keyboard.press("Tab");
+  await expect(pauseMark(page, 0)).toBeFocused();
+});
+
+test("cards are folded again after the page is read anew, and after another tab", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/");
+  await addLabel(page, "解説");
+  await tab(page, "未分類").click();
+  await six(page);
+  await unfold(cards(page).nth(0));
+  await unfold(cards(page).nth(2));
+  expect(await opened(page)).toEqual([true, false, true, false, false, false]);
+  await page.reload();
+  await expect(cards(page)).toHaveCount(6);
+  expect(await opened(page)).toEqual([
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+  ]);
+  await unfold(cards(page).nth(1));
+  await tab(page, "解説").click();
+  await expect(page.getByRole("tabpanel", { name: "解説" })).toHaveAttribute(
+    "data-state",
+    "success",
+  );
+  await tab(page, "未分類").click();
+  await expect(cards(page)).toHaveCount(6);
+  expect(await opened(page)).toEqual([
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+  ]);
+});
+
+test("folded rows are put in another order with the mouse and the keys; an open card is open again after a drag", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/");
+  await six(page);
+  // the first is taken below the third
+  await take(page, 0);
+  await over(page, 2, "lower");
+  await expect(mark(page)).toBeVisible();
+  await page.mouse.up();
+  const moved = [SIX[1], SIX[2], SIX[0], ...SIX.slice(3)];
+  await expect.poll(() => listed(page)).toEqual(moved);
+  await expect.poll(() => kept(page)).toEqual(moved);
+  // and back with the keys
+  await grip(page, 2).focus();
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("ArrowUp");
+  await expect.poll(() => listed(page)).toEqual(SIX);
+  await expect.poll(() => kept(page)).toEqual(SIX);
+
+  // the second is open; while the first is held every card is one row
+  await unfold(cards(page).nth(1));
+  await take(page, 0);
+  await shot(page, "folded-held-dark-1280");
+  for (const n of [0, 1, 2, 3, 4, 5]) {
+    const box = (await cards(page).nth(n).boundingBox())!;
+    expect(Math.abs(box.height - 64)).toBeLessThanOrEqual(4);
+  }
+  await expect(cards(page).locator("video[controls]")).toHaveCount(0);
+  await over(page, 3, "lower");
+  await page.mouse.up();
+  const after = [SIX[1], SIX[2], SIX[3], SIX[0], SIX[4], SIX[5]];
+  await expect.poll(() => listed(page)).toEqual(after);
+  // what was the second is open again, wherever it is now
+  expect(await opened(page)).toEqual([true, false, false, false, false, false]);
+  await expect(cards(page).nth(0).locator("video[controls]")).toBeVisible();
+});
+
+test("the mark at the end of a folded row switches the pause, and leaves the row folded", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/");
+  await six(page);
+  await expect(pauseMark(page, 1)).toHaveAttribute("aria-pressed", "true");
+  const sent = page.waitForRequest(
+    (request) =>
+      request.method() === "PATCH" &&
+      /\/api\/jobs\/[^/?]+$/.test(request.url()),
+  );
+  await pauseMark(page, 1).click();
+  expect((await sent).postData()).toBe('{"pause":false}');
+  await expect(pauseMark(page, 1)).toHaveAttribute("aria-pressed", "false");
+  await expect.poll(() => pausing(page)).toEqual([SIX[0], SIX[2]]);
+  expect(await opened(page)).toEqual([
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+  ]);
+  // only the joined videos carry the mark
+  for (const n of [3, 4, 5]) {
+    await expect(
+      cards(page)
+        .nth(n)
+        .getByRole("button", { name: /秒止める$/ }),
+    ).toHaveCount(0);
+  }
+});
+
+test("while the videos play one after the other, the stage is the right half and the folded rows play from theirs", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/");
+  await six(page);
+  await play(page);
+  await halves(page);
+  const at = await columns(page);
+  expect(at.shelf.x).toBeLessThan(at.right.x);
+  expect(await opened(page)).toEqual([
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+  ]);
+  for (const n of [0, 1, 2]) {
+    await expect(fromMark(page, n)).toBeVisible();
+  }
+  for (const n of [3, 4, 5]) {
+    await expect(
+      cards(page).nth(n).getByRole("button", { name: "この動画から再生する" }),
+    ).toHaveCount(0);
+  }
+  await fromMark(page, 2).click();
+  await expect(fromMark(page, 2)).toHaveAttribute("aria-current", "true");
+  const card = cards(page).nth(2);
+  await expect(card).toHaveClass(/playing/);
+  const [border, accent] = await card.evaluate((element) => [
+    getComputedStyle(element).borderTopColor,
+    getComputedStyle(element).getPropertyValue("--c-accent"),
+  ]);
+  const probe = await page.evaluate((colour) => {
+    const element = document.createElement("i");
+    element.style.color = colour;
+    document.body.append(element);
+    const resolved = getComputedStyle(element).color;
+    element.remove();
+    return resolved;
+  }, accent);
+  expect(border).toBe(probe);
+  expect(await opened(page)).toEqual([
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+  ]);
+  await shot(page, "folded-playing-dark-1280");
+});
+
+test("a new order comes in as a folded row, says how it goes, and stays folded when it is made", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/");
+  await order(page, SIX[0]);
+  set("hold");
+  await words(page).fill(SIX[1]);
+  await make(page).click();
+  const card = cards(page).nth(1);
+  await expect(card.locator(".words")).toHaveText(SIX[1]);
+  await expect(opener(card)).toHaveAttribute("aria-expanded", "false");
+  await expect(card.getByRole("status")).toContainText(/生成中 0:0\d/);
+  const first = await card.getByRole("status").textContent();
+  await expect(card.getByRole("status")).not.toHaveText(first!);
+  clear("hold");
+  await expect(card).toHaveAttribute("data-phase", "done");
+  await expect(card.getByRole("status")).toHaveCount(0);
+  await expect(card.locator("video")).toBeVisible();
+  await expect(card.locator("video[controls]")).toHaveCount(0);
+  expect(await opened(page)).toEqual([false, false]);
+});
+
+for (const theme of ["dark", "light"] as const) {
+  for (const width of [1280, 800, 400, 320]) {
+    test(`folded and open cards fit: ${theme}, ${width}px`, async ({
+      page,
+    }) => {
+      await page.emulateMedia({ colorScheme: theme });
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto("/");
+      await six(page);
+      await page.evaluate(() => window.scrollTo(0, 0));
+      /** Every part of every row lies inside its card, and the page does not overflow. */
+      const fits = async () => {
+        expect(await overflow(page)).toBeLessThanOrEqual(0);
+        for (const n of [0, 1, 2, 3, 4, 5]) {
+          const card = (await cards(page).nth(n).boundingBox())!;
+          const parts = await cards(page)
+            .nth(n)
+            .locator(
+              ":scope > .rail, :scope > .line, :scope > .marks, :scope > .thumb, :scope > video",
+            )
+            .evaluateAll((all) =>
+              all
+                .filter((part) => part.checkVisibility())
+                .map((part) => {
+                  const { x, width } = part.getBoundingClientRect();
+                  return { x, right: x + width };
+                }),
+            );
+          for (const part of parts) {
+            expect(part.x).toBeGreaterThanOrEqual(card.x);
+            expect(part.right).toBeLessThanOrEqual(card.x + card.width + 0.5);
+          }
+        }
+      };
+      await fits();
+      // the words of a row are cut short within it, not wrapped
+      const line = await cards(page)
+        .nth(0)
+        .locator(".words")
+        .evaluate((words) => getComputedStyle(words).whiteSpace);
+      expect(line).toBe("nowrap");
+      await shot(page, `folded-${theme}-${width}`);
+      await unfold(cards(page).nth(0));
+      await unfold(cards(page).nth(4));
+      await cards(page).nth(4).getByText("詳しく").click();
+      await fits();
+      await shot(page, `open-${theme}-${width}`);
+      await play(page);
+      await fits();
+      await shot(page, `playing-${theme}-${width}`);
     });
   }
 }

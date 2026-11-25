@@ -107,9 +107,10 @@ target/release/video-desk --check desk.yaml   # reads the file and reports mista
 target/release/video-desk desk.yaml
 ```
 
-Open <http://127.0.0.1:5018/>. The labels of the page are in Japanese. On a window of 960 px
-or wider the videos are on the left and the form you order with on the right, where it stays
-in sight; on a narrower one the form comes first and the videos follow below it.
+Open <http://127.0.0.1:5018/>. The labels of the page are in Japanese. On a window of 800 px
+or wider the page is split into two halves of its whole width: the videos on the left, and the
+form you order with on the right, where it stays in sight. On a narrower one the form comes
+first and the videos follow below it.
 
 - Write what the video should show and press 作る ("make"). Ctrl+Enter does the same.
 - The three kinds of picture are optional. 最初の絵 becomes the first frame, 最後の絵 the last
@@ -134,15 +135,20 @@ in sight; on a narrower one the form comes first and the videos follow below it.
   sentence the caret is in, and shows it in Japanese. Correct the Japanese to what you
   meant, press 英語にする, and 置き換える puts the new English in the place of the passage
   (["Translating a passage anew"](#translating-a-passage-anew)).
-- Each job shows its state and your steps said back in your language, then the video. 詳しく opens
-  the written prompt, the seed and the model it was made with and, for a failure, the reason;
-  この prompt を直して作る there puts that prompt into the prompt box, beside the job's words.
-  The icons order the same thing once more, put the job back into the form to change it, and delete it.
+- Each job is one row at first: a small picture of what it made, and its state and your
+  words, cut to a line. Click the row, or focus it and press Enter or Space, to open the job,
+  and again to fold it. Any number can be open at once; opening the page or the tab folds them
+  all. An open job shows all of your words, your steps said back in your language while it is
+  made, the video and the icons.
+- 詳しく opens the written prompt, the seed and the model it was made with and, for a failure,
+  the reason; この prompt を直して作る there puts that prompt into the prompt box, beside the
+  job's words. The icons order the same thing once more, put the job back into the form to
+  change it, and delete it.
 - The videos of a tab are listed first to last, and a new one goes last. Take a video by the
   grip at its left edge and drop it at another place, or put the focus on the grip and press
   the up or the down arrow, to change the order
   (["The order of a label's videos"](#the-order-of-a-labels-videos)).
-- The scissors under a finished video cut a frame out of it. Stop the video where you want, step
+- The scissors of an open video cut a frame out of it. Stop the video where you want, step
   frame by frame with the two arrows, and press 最初の絵にする or 最後の絵にする: the frame on
   screen becomes the first or the last picture of the next video, which takes the same shape.
 - Under 詳しい設定 you can fix the seed.
@@ -427,7 +433,7 @@ of a video is not touched: a video counts its pictures in another way.
 puts the frame on screen into 元の絵 and switches the form to 静止画; write what to change
 and press 作る.
 
-**The card of a still** shows the picture. A click opens it at its full size in a window
+**The card of a still**, opened, shows the picture. A click opens it at its full size in a window
 of its own, and the arrow down saves it as a PNG. The bent arrow opens what the still is
 used as next: 元の絵にする (change it once more), 最初の絵にする and 最後の絵にする (an
 end of the next video, in the shape of the still) and 設定画にする (a reference picture).
@@ -636,10 +642,10 @@ coming across those videos by accident; it does not stop anyone who asks for the
 The jobs under a label have an order: the tab lists them in it, the first on top, and an
 export joins their videos in it. Until you change it, it is the order they were ordered in.
 
-- **Changing it.** Each video has a grip at its left edge, as tall as the video. Take it with
-  the mouse or a finger: every video becomes a short row while you hold one, a line shows
-  where it would go, and letting go puts it there. Escape gives the drag up. With the
-  keyboard, put the focus on the grip and press the up or the down arrow.
+- **Changing it.** Each job has a grip at its left edge, as tall as its card. Take it with
+  the mouse or a finger: an open job folds into its row while you hold one, a line shows
+  where it would go, and letting go puts it there and opens again what was open. Escape gives
+  the drag up. With the keyboard, put the focus on the grip and press the up or the down arrow.
 - **The numbers** on the grips count the videos an export joins, in the order it joins them.
   A job without a finished video has a place in the list and no number.
 - **A new video goes last**, and so does a video that is put under the label from another
@@ -675,7 +681,7 @@ A video joined from a label stands still for a second where each of its videos e
 video's last picture, without sound. Then the next video begins; after the last video the
 joined one ends so. Every video is paused after until you switch that off.
 
-- **The mark** at the lower end of a video's left edge, under its grip, tells it: two bars
+- **The mark** in a video's row, near its right end, tells it: two bars
   where the joined video pauses, two arrowheads pointing down where it goes straight on.
   Click the mark, or put the focus on it and press Space or Enter, to switch. A job without
   a finished video has no mark.
@@ -716,12 +722,11 @@ label is written to the depot. It cannot be chosen for a label without a finishe
   of the first video: a video of another shape lies in its middle, as large as fits, with
   black around it. This is the order, the pauses and the frame an export has that begins
   at that moment.
-- **Where.** The player takes the place of the form while it is open. On a window of 960 px
-  or wider it is the larger side, right of the list, and the list is a column of small
-  videos. On a narrower one it lies above the list, and stays under the title row while the
+- **Where.** The player takes the place of the form while it is open. On a window of 800 px
+  or wider it is the right half, beside the list. On a narrower one it lies above the list, and stays under the title row while the
   list scrolls below it (on a window at least 640 px high).
 - **The list** tells the video that is on screen: its card has a border in the accent
-  colour, and the arrowhead at the top of its left edge is filled. Every numbered video has
+  colour, and the arrowhead in its row is filled. Every numbered video has
   that arrowhead while the player is open: press it to play from that video on. The video on
   screen is kept in sight in the list.
 - **The line** under the picture is the whole joined video: a block for each video, a thin
