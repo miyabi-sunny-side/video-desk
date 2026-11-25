@@ -2234,6 +2234,104 @@ async fn a_gpu_that_could_not_be_given_back_keeps_its_model() {
     );
 }
 
+/// Orders one job and stops it while ComfyUI makes it, with the switch refusing to take the
+/// GPU back, as the real one does while the stopped prompt is still leaving ComfyUI's queue:
+/// it refuses for as long as `release_busy` is there.
+async fn stopped_while_refused(rig: &Rig) {
+    rig.set("hold", "");
+    rig.set("release_busy", "");
+    let id = rig.ordered(words("猫が振り向く")).await;
+    rig.reaches(&id, "generating").await;
+    rig.posted("comfyui", "/prompt").await;
+    let cancel = rig.url(&format!("/api/jobs/{id}/cancel"));
+    let stopped = rig.http.post(cancel).send().await.unwrap();
+    assert_eq!(stopped.status(), 200, "stopped");
+    rig.reaches(&id, "cancelled").await;
+    rig.clear("hold");
+}
+
+/// The same, answering when the switch has refused once.
+async fn stopped_and_refused(rig: &Rig) {
+    stopped_while_refused(rig).await;
+    rig.posted("gpu-switch", "/api/release").await;
+}
+
+/// Waits until nobody owns the GPU of the stand-in for gpu-switch.
+async fn given_back(rig: &Rig) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while rig.path("owner").exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the GPU was not given back: {:?}",
+            rig.posts("gpu-switch", "/api/release")
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_gpu_that_could_not_be_given_back_is_given_back_once_it_can_be() {
+    let rig = Rig::new().await;
+    stopped_and_refused(&rig).await;
+    assert_eq!(std::fs::read_to_string(rig.path("owner")).unwrap(), "video");
+    assert!(rig.path("state/gpu.json").is_file(), "still to give back");
+    rig.clear("release_busy");
+    given_back(&rig).await;
+    assert!(
+        !rig.path("state/gpu.json").exists(),
+        "nothing more to give back"
+    );
+    let asked = rig.posts("gpu-switch", "/api/release").len();
+    // long enough for the next try, had there been one
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(
+        rig.posts("gpu-switch", "/api/release").len(),
+        asked,
+        "not asked again once it was given back"
+    );
+}
+
+#[tokio::test]
+async fn a_gpu_that_could_not_be_given_back_is_kept_for_a_job_that_comes_meanwhile() {
+    let rig = Rig::new().await;
+    stopped_and_refused(&rig).await;
+    rig.set("hold", "");
+    let id = rig.ordered(words("犬が走る")).await;
+    rig.reaches(&id, "generating").await;
+    rig.clear("release_busy");
+    // longer than the desk waits before it asks again
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(
+        rig.posts("gpu-switch", "/api/release").len(),
+        1,
+        "kept while the job is made"
+    );
+    assert_eq!(std::fs::read_to_string(rig.path("owner")).unwrap(), "video");
+    rig.clear("hold");
+    rig.reaches(&id, "done").await;
+    given_back(&rig).await;
+    assert_eq!(rig.posts("gpu-switch", "/api/release").len(), 2);
+    assert!(
+        !rig.path("state/gpu.json").exists(),
+        "nothing more to give back"
+    );
+}
+
+#[tokio::test]
+async fn a_gpu_that_was_already_ours_is_left_alone_after_a_job_was_stopped() {
+    let rig = Rig::new().await;
+    rig.set("owner", "video");
+    stopped_while_refused(&rig).await;
+    rig.clear("release_busy");
+    // longer than the desk waits before it asks again
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert!(
+        rig.posts("gpu-switch", "/api/release").is_empty(),
+        "someone uses ComfyUI by hand"
+    );
+    assert_eq!(std::fs::read_to_string(rig.path("owner")).unwrap(), "video");
+}
+
 #[tokio::test]
 async fn a_desk_with_one_model_asks_comfyui_to_let_go_of_nothing() {
     let mut rig = Rig::new().await;
@@ -7244,6 +7342,21 @@ mod restart {
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert_eq!(rig.posts("gpu-switch", "/api/release").len(), 1, "once");
         assert!(!rig.path("owner").exists(), "nobody owns the GPU");
+        assert!(
+            !rig.path("state/gpu.json").exists(),
+            "nothing more to give back"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_gpu_the_switch_refused_to_take_back_before_a_kill_is_given_back_after_it() {
+        let mut rig = Rig::new().await;
+        stopped_and_refused(&rig).await;
+        rig.kill_server(KILL);
+        assert!(rig.path("state/gpu.json").is_file(), "kept");
+        rig.clear("release_busy");
+        rig.start_server().await;
+        given_back(&rig).await;
         assert!(
             !rig.path("state/gpu.json").exists(),
             "nothing more to give back"

@@ -56,6 +56,16 @@ const LABELS: &str = "labels.json";
 const BORROWED: &str = "gpu.json";
 /// The directory, under [`ZONE`], that holds what deleted jobs of R18 labels still owe ComfyUI.
 const OWED: &str = "owed";
+/// How long a worker waits before it asks again what failed once, and the most it waits.
+const FIRST_RETRY: Duration = Duration::from_secs(2);
+const LAST_RETRY: Duration = Duration::from_mins(1);
+
+/// How long a worker waits before it asks again, after `failures` tries in a row that failed:
+/// twice as long after each, up to a minute.
+fn retry_after(failures: u32) -> Duration {
+    let doubled = 2_u32.saturating_pow(failures.saturating_sub(1));
+    FIRST_RETRY.saturating_mul(doubled).min(LAST_RETRY)
+}
 
 /// What a job, or a take, of an R18 label that was deleted before it was taken back out of
 /// ComfyUI still owes it. Kept in the zone, under [`OWED`], until that is done.
@@ -1935,6 +1945,8 @@ impl Desk {
         tokio::spawn(self.clone().file());
         tokio::spawn(self.clone().zone_depot());
         self.resume_exports();
+        // how often in a row gpu-switch did not take the GPU back
+        let mut refusals = 0;
         loop {
             // A take a stopped server left under way may still be in ComfyUI, waiting to load
             // a picture that taking another job out would write over.
@@ -1944,12 +1956,19 @@ impl Desk {
             let Some((job, take, cancel, resumed)) = self.claim() else {
                 self.sweep_zone();
                 // a GPU that was borrowed is kept for a take whose prompt is being written
-                if !self.wording() {
-                    self.settle().await;
+                let refused = !self.wording() && !self.settle(&mut refusals).await;
+                if refused {
+                    tokio::select! {
+                        () = self.wake.notified() => {}
+                        () = tokio::time::sleep(retry_after(refusals)) => {}
+                    }
+                } else {
+                    self.wake.notified().await;
                 }
-                self.wake.notified().await;
                 continue;
             };
+            // the GPU is asked back anew when nothing is left to make again
+            refusals = 0;
             let n = take.n;
             if resumed {
                 info!(job = %job.id, take = n, phase = ?take.phase, "goes on from where it was");
@@ -2267,34 +2286,41 @@ impl Desk {
     }
 
     /// With nothing left to make, gives back a GPU that was borrowed: also one a stopped
-    /// server had borrowed.
-    async fn settle(&self) {
-        if !self.borrowed.swap(false, Ordering::SeqCst) {
-            return;
+    /// server had borrowed. Answers `false` when gpu-switch did not take it back, which
+    /// `refusals` counts: the tenant is in the middle of a job, as while a take that was
+    /// stopped leaves ComfyUI's queue, or gpu-switch did not answer. The GPU is then still
+    /// borrowed, across a restart as well, and ComfyUI goes on as it is.
+    async fn settle(&self, refusals: &mut u32) -> bool {
+        if !self.borrowed.load(Ordering::SeqCst) {
+            return true;
         }
         if let Some(switch) = &self.switch {
             let kept = std::fs::read(&self.borrowed_file).ok();
             let from = kept.and_then(|kept| serde_json::from_slice::<Borrowed>(&kept).ok());
             let from = from.and_then(|borrowed| borrowed.from);
-            match switch.give_back().await {
-                Ok(()) => {
-                    info!(
-                        from = from.as_deref().unwrap_or("nobody"),
-                        "gave the GPU back"
-                    );
-                    // whoever has the GPU next may load any model
-                    self.holds(Held::Unknown);
+            if let Err(e) = switch.give_back().await {
+                *refusals = refusals.saturating_add(1);
+                if *refusals == 1 {
+                    warn!("the GPU was not given back: {e}; it is asked again");
                 }
-                // Someone else queued work on it in the meantime; it is theirs to give back.
-                // ComfyUI goes on as it is.
-                Err(e) => warn!("the GPU was not given back: {e}"),
+                return false;
             }
+            info!(
+                from = from.as_deref().unwrap_or("nobody"),
+                refused = *refusals,
+                "gave the GPU back"
+            );
+            *refusals = 0;
+            // whoever has the GPU next may load any model
+            self.holds(Held::Unknown);
         }
+        self.borrowed.store(false, Ordering::SeqCst);
         if let Err(e) = std::fs::remove_file(&self.borrowed_file)
             && e.kind() != std::io::ErrorKind::NotFound
         {
             warn!("{}: {e}", self.borrowed_file.display());
         }
+        true
     }
 
     /// Notes that the GPU was borrowed from `from`: it is given back when the queue is empty,
@@ -2899,6 +2925,14 @@ impl With {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_failed_is_asked_again_later_and_later_up_to_a_minute() {
+        let waits: Vec<u64> = (1..=8).map(|n| retry_after(n).as_secs()).collect();
+        assert_eq!(waits, [2, 4, 8, 16, 32, 60, 60, 60]);
+        assert_eq!(retry_after(u32::MAX), LAST_RETRY, "no overflow");
+        assert_eq!(retry_after(0), FIRST_RETRY);
+    }
 
     #[test]
     fn an_order_is_worded_by_its_prompt_when_it_brings_one() {

@@ -366,7 +366,11 @@ switch for stills, and an order for one is refused.
    in the order they were asked for: a take that waits for its prompt lets the ones behind it
    go first. When nothing is left to make, the GPU is
    given back — unless the tenant owned it before the first job asked, which means someone is
-   using ComfyUI by hand.
+   using ComfyUI by hand. gpu-switch refuses to take it back while the tenant is in the middle
+   of a job, as for the seconds after a take is stopped, until ComfyUI has let go of it.
+   video-desk then asks again by itself, after two seconds at first and twice as long after
+   each refusal, up to once a minute. A take that is ordered meanwhile is made on the GPU
+   first, and the GPU is given back when nothing is left to make again.
 
 Stopping a job takes its prompt out of ComfyUI's queue and interrupts it when it is running.
 Deleting a job removes its pictures and its video.
@@ -1264,6 +1268,12 @@ marking the default label R18 or deleting it (`default_label`).
   its next job with the model it sent last is then loaded beside that one. After
   video-desk has given the GPU back, and when it has just started, it does not rely on
   what it sent.
+- While gpu-switch refuses to take the GPU back, it stays with the tenant and ComfyUI keeps
+  the model it holds: after a stopped take, for the seconds until ComfyUI has let go of it;
+  behind work queued in ComfyUI by other means, until that work ends, and up to a minute
+  longer. gpu-switch tells that the tenant is busy, not whose work it is: a program that runs
+  as the same tenant while video-desk has the GPU loses it when video-desk, with nothing left
+  to make, asks while that program is between two of its jobs.
 - Whether ComfyUI has let go is read from the memory it reports as free, which other
   programs change as well. A ComfyUI that neither reports it nor acts on two requests half
   a second apart is taken to hold nothing where no model is known to be there.

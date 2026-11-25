@@ -15,6 +15,7 @@
 use super::{
     Desk,
     export::{refused, unanswered},
+    retry_after,
 };
 use crate::{depot, label::Label};
 use serde::Serialize;
@@ -24,16 +25,6 @@ use tracing::{info, warn};
 
 /// How long the depot may take to answer.
 const ASKING: Duration = Duration::from_secs(30);
-/// How long the worker waits before it asks a depot that failed once, and the most it waits.
-const FIRST_RETRY: Duration = Duration::from_secs(2);
-const LAST_RETRY: Duration = Duration::from_mins(1);
-
-/// How long the worker waits before it asks the depot again, after `failures` tries in a row
-/// that failed: twice as long after each, up to a minute.
-fn retry_after(failures: u32) -> Duration {
-    let doubled = 2_u32.saturating_pow(failures.saturating_sub(1));
-    FIRST_RETRY.saturating_mul(doubled).min(LAST_RETRY)
-}
 
 /// The depot's label a label still owes it to make R18.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -185,18 +176,5 @@ impl Desk {
     /// Wakes the worker: a label was changed.
     pub(super) fn rezone(&self) {
         self.zonings.notify_one();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_depot_that_fails_is_asked_again_later_and_later_up_to_a_minute() {
-        let waits: Vec<u64> = (1..=8).map(|n| retry_after(n).as_secs()).collect();
-        assert_eq!(waits, [2, 4, 8, 16, 32, 60, 60, 60]);
-        assert_eq!(retry_after(u32::MAX), LAST_RETRY, "no overflow");
-        assert_eq!(retry_after(0), FIRST_RETRY);
     }
 }
