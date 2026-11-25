@@ -113,7 +113,7 @@ form you order with on the right, where it stays in sight. On a narrower one the
 first and the videos follow below it.
 
 - Write what the video should show and press 作る ("make"). Ctrl+Enter does the same.
-- The three kinds of picture are optional. 最初の絵 becomes the first frame, 最後の絵 the last
+- The three kinds of picture are optional. 開始画 becomes the first frame, 終了画 the last
   frame. 設定画 (a reference picture) tells how a person or a place looks and is not a frame.
   Click a slot to choose a file or a picture from the depot, or drop or paste a file onto it.
   A video takes up to nine 設定画: the empty 設定画 slot takes several at once (mark them in the
@@ -149,8 +149,11 @@ first and the videos follow below it.
   the up or the down arrow, to change the order
   (["The order of a label's videos"](#the-order-of-a-labels-videos)).
 - The scissors of an open video cut a frame out of it. Stop the video where you want, step
-  frame by frame with the two arrows, and press 最初の絵にする or 最後の絵にする: the frame on
-  screen becomes the first or the last picture of the next video, which takes the same shape.
+  frame by frame with the two arrows, and press the slot of the form the frame goes into:
+  開始画, 終了画 or 設定画 while the form orders a video, 元画像 or 設定画 while it orders a
+  still. The form goes on ordering what it orders. 開始画, 終了画 and 元画像 take the place of
+  the picture there, and the next order takes the shape of the video; 設定画 goes after the
+  reference pictures already there.
 - Under 詳しい設定 you can fix the seed.
 - The tabs in the title row are the labels. A tab lists its videos, and a new video goes under
   the tab that is open. The + after the tabs adds a label: a name, and 普通 (ordinary) or R18.
@@ -404,8 +407,12 @@ of them is asked for once more; when it is still missing then, the window says w
 ## Making a still
 
 Where the settings name image models, the form begins with a choice: 動画 or 静止画. For a
-still it takes your words, one picture to change (元の絵) and reference pictures (設定画),
+still it takes your words, one picture to change (元画像) and reference pictures (設定画),
 and has no length.
+
+元画像 and the 開始画 of a video are one picture: switch between 動画 and 静止画 and it is
+there under the other name. 終了画 is a video's alone: a still is ordered without it, and it
+is still there when you switch back to 動画. The reference pictures are the same for both.
 
 - **With a picture to change**, the still is that picture with your changes made to it. It
   keeps the shape of the picture and is made at the size of the model (`megapixels`): the
@@ -429,14 +436,15 @@ form are rewritten into the form its model reads, so a prompt that was written f
 model can be made with another, and the job shows the prompt as it was sent. The prompt
 of a video is not touched: a video counts its pictures in another way.
 
-**From a video.** Under a finished video, the scissors step through its frames. 静止画にする
-puts the frame on screen into 元の絵 and switches the form to 静止画; write what to change
+**From a video.** With the form on 静止画, the scissors under a finished video offer 元画像
+and 設定画. 元画像 puts the frame on screen into the picture to change; write what to change
 and press 作る.
 
 **The card of a still**, opened, shows the picture. A click opens it at its full size in a window
-of its own, and the arrow down saves it as a PNG. The bent arrow opens what the still is
-used as next: 元の絵にする (change it once more), 最初の絵にする and 最後の絵にする (an
-end of the next video, in the shape of the still) and 設定画にする (a reference picture).
+of its own, and the arrow down saves it as a PNG. The bent arrow opens where the still goes
+next, the slots of the form as it is now: 元画像 (change it once more) and 設定画 while the
+form orders a still, 開始画, 終了画 (an end of the next video, in the shape of the still) and
+設定画 while it orders a video.
 The other icons are those of a video: move it to another label, order the same once more,
 put it back into the form, delete it.
 

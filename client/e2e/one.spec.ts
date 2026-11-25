@@ -56,16 +56,15 @@ test("a desk without image models offers no still", async ({ page }) => {
     .getByRole("listitem")
     .filter({ hasText: "猫があくびをする" });
   await expect(card.locator("video")).toBeVisible();
-  // a frame becomes an end of the next video, and nothing else
+  // a frame becomes a picture of the next video, and nothing else
   await unfold(card);
   await card.getByRole("button", { name: "コマを切り出す" }).click();
   const cut = card.getByRole("group", { name: "コマを切り出す" });
-  await expect(
-    cut.getByRole("button", { name: "最初の絵にする" }),
-  ).toBeVisible();
-  await expect(cut.getByRole("button", { name: "静止画にする" })).toHaveCount(
-    0,
-  );
+  await expect(cut.locator(".ends").getByRole("button")).toHaveText([
+    "開始画",
+    "終了画",
+    "設定画",
+  ]);
   // what the page says before anything is ordered, for the count of what is shown at first
   if (process.env.SHOTS) {
     await page.screenshot({

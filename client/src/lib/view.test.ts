@@ -4,6 +4,7 @@ import type { Job } from "./api";
 import {
   addRefs,
   clock,
+  destinations,
   draftFrom,
   emptyDraft,
   failureText,
@@ -24,6 +25,8 @@ import {
   unready,
   writtenFrom,
   pickThumb,
+  pictureName,
+  placeName,
   refusalText,
   scrollToShow,
   status,
@@ -338,7 +341,10 @@ describe("refusalText", () => {
       "どんな動画にするかを書いてください",
     );
     expect(refusalText("picture_unusable", "first", "x")).toBe(
-      "最初の絵を読めません（PNG・JPEG・WebP の絵を選んでください）",
+      "開始画を読めません（PNG・JPEG・WebP の絵を選んでください）",
+    );
+    expect(refusalText("picture_unusable", "last", "x")).toBe(
+      "終了画を読めません（PNG・JPEG・WebP の絵を選んでください）",
     );
     expect(refusalText("picture_unusable", "ref2", "x")).toBe(
       "設定画 2 を読めません（PNG・JPEG・WebP の絵を選んでください）",
@@ -380,7 +386,6 @@ describe("drafts", () => {
       imageModel: "画像 B",
       first: null,
       last: null,
-      base: null,
       refs: [],
     });
   });
@@ -441,7 +446,6 @@ describe("drafts", () => {
       imageModel: "画像 B",
       first: { kind: "job", id: made.id, file: "first.png" },
       last: null,
-      base: null,
       refs: [{ kind: "job", id: made.id, file: "ref1.jpg" }],
     });
   });
@@ -566,9 +570,11 @@ describe("unready", () => {
     );
     const still: Draft = { ...draft, kind: "still", refs: refs(8) };
     expect(unready(still, INFO)).toBeNull();
-    expect(unready({ ...still, base: picture }, INFO)).toBe(
-      "元の絵が在る時、設定画は 7 枚までです（1 枚を外してください）",
+    expect(unready({ ...still, first: picture }, INFO)).toBe(
+      "元画像が在る時、設定画は 7 枚までです（1 枚を外してください）",
     );
+    // the picture a video ends with is no picture of a still
+    expect(unready({ ...still, last: picture }, INFO)).toBeNull();
   });
 });
 
@@ -612,7 +618,6 @@ describe("orderForm", () => {
   const draft: Draft = {
     kind: "video",
     imageModel: "",
-    base: null,
     instruction: "猫が振り向く",
     edit: false,
     prompt: "A cat turns its head.",
@@ -790,23 +795,23 @@ describe("stills", () => {
   it("are no part of a draft until they are asked for", () => {
     const draft = emptyDraft(INFO);
     expect(draft.kind).toBe("video");
-    expect(draft.base).toBeNull();
+    expect(draft.first).toBeNull();
     expect(draft.imageModel).toBe("画像 B");
     expect(emptyDraft(VIDEOS_ONLY).imageModel).toBe("");
   });
 
   it("are ordered with the picture to change and the image model, and without a length", () => {
+    const last: Pick = { kind: "job", id: "j1", file: "last.png" };
     const draft: Draft = {
       ...emptyDraft(INFO),
       kind: "still",
       instruction: "猫の毛を白くする",
       seed: " 7 ",
       shape: "tall",
-      base,
-      refs: [made],
-      // what the form holds for a video stays out of a still
       first: base,
-      last: base,
+      refs: [made],
+      // the picture a video ends with stays out of a still
+      last,
     };
     expect(fields(orderForm(draft, "default"))).toEqual([
       ["kind", "still"],
@@ -818,14 +823,16 @@ describe("stills", () => {
       ["model", "画像 B"],
     ]);
     // without a picture to change the shape is the user's to choose
-    expect(fields(orderForm({ ...draft, base: null, refs: [] }, "x"))).toEqual([
-      ["kind", "still"],
-      ["instruction", "猫の毛を白くする"],
-      ["shape", "tall"],
-      ["seed", "7"],
-      ["label", "x"],
-      ["model", "画像 B"],
-    ]);
+    expect(fields(orderForm({ ...draft, first: null, refs: [] }, "x"))).toEqual(
+      [
+        ["kind", "still"],
+        ["instruction", "猫の毛を白くする"],
+        ["shape", "tall"],
+        ["seed", "7"],
+        ["label", "x"],
+        ["model", "画像 B"],
+      ],
+    );
     expect(
       fields(promptForm({ ...draft, edit: true, prompt: "A cat." })),
     ).toEqual([
@@ -842,8 +849,6 @@ describe("stills", () => {
     const draft: Draft = {
       ...emptyDraft(INFO),
       instruction: "猫が振り向く",
-      // what the form holds for a still stays out of a video
-      base,
     };
     const form = orderForm(draft, "default");
     expect(form.has("kind"), "an order that names no kind is a video").toBe(
@@ -854,27 +859,45 @@ describe("stills", () => {
     expect(form.get("seconds")).toBe("5");
   });
 
+  it("change the picture a video begins with: the form holds one picture for the two", () => {
+    const last: Pick = { kind: "job", id: "j1", file: "last.png" };
+    const draft: Draft = {
+      ...emptyDraft(INFO),
+      instruction: "猫",
+      first: base,
+      last,
+    };
+    const video = fields(orderForm(draft, "default"));
+    expect(video).toContainEqual(["first", "file:frame.png"]);
+    expect(video).toContainEqual(["last", "job:j1/last.png"]);
+    expect(video.map(([name]) => name)).not.toContain("base");
+    const still = fields(orderForm({ ...draft, kind: "still" }, "default"));
+    expect(still).toContainEqual(["base", "file:frame.png"]);
+    expect(still.map(([name]) => name)).not.toContain("first");
+    expect(still.map(([name]) => name)).not.toContain("last");
+  });
+
   it("outdate a prompt that was written for a video, and the other way round", () => {
     const draft = { ...emptyDraft(INFO), instruction: "猫" };
     expect(writtenFrom({ ...draft, kind: "still" })).not.toBe(
       writtenFrom(draft),
     );
-    const changing = { ...draft, kind: "still" as const, base };
+    const changing = { ...draft, kind: "still" as const, first: base };
     expect(writtenFrom(changing)).not.toBe(
-      writtenFrom({ ...changing, base: null }),
+      writtenFrom({ ...changing, first: null }),
     );
-    // what belongs to the other kind does not count
-    expect(writtenFrom({ ...draft, base })).toBe(writtenFrom(draft));
-    expect(writtenFrom({ ...changing, seconds: 8, first: base })).toBe(
+    // what belongs to a video alone does not count
+    expect(writtenFrom({ ...changing, seconds: 8, last: base })).toBe(
       writtenFrom(changing),
     );
   });
 
-  it("come back into the form as a still, with the picture they changed", () => {
+  it("come back into the form as a still, with the picture they changed where a video begins", () => {
     const draft = draftFrom(still(), "instruction", INFO, "本体 A", "画像 A");
     expect(draft.kind).toBe("still");
     expect(draft.instruction).toBe("猫の毛を白くする");
-    expect(draft.base).toEqual({
+    expect(draft.last).toBeNull();
+    expect(draft.first).toEqual({
       kind: "job",
       id: "20261124-153012-2abc",
       file: "base.png",
@@ -892,7 +915,7 @@ describe("stills", () => {
     const video = draftFrom(job(), "instruction", INFO, "本体 B", "画像 A");
     expect(video.kind).toBe("video");
     expect(video.imageModel).toBe("画像 A");
-    expect(video.base).toBeNull();
+    expect(video.first).toBeNull();
   });
 
   it("are made again with their image model as far as it is still on offer", () => {
@@ -953,9 +976,13 @@ describe("stills", () => {
     expect(refsRoom(draft, INFO), "a video").toBe(4);
     expect(refsRoom({ ...draft, kind: "still" }, INFO)).toBe(8);
     expect(
-      refsRoom({ ...draft, kind: "still", base }, INFO),
+      refsRoom({ ...draft, kind: "still", first: base }, INFO),
       "the picture to change is one of them",
     ).toBe(7);
+    expect(
+      refsRoom({ ...draft, kind: "still", last: base }, INFO),
+      "the picture a video ends with is not",
+    ).toBe(8);
   });
 
   it("have a usual time of their own, by image model", () => {
@@ -1000,10 +1027,29 @@ describe("stills", () => {
       "どんな絵にするかを書いてください",
     );
     expect(refusalText("picture_unusable", "base", "", "still")).toBe(
-      "元の絵を読めません（PNG・JPEG・WebP の絵を選んでください）",
+      "元画像を読めません（PNG・JPEG・WebP の絵を選んでください）",
     );
     expect(refusalText("stills_not_offered", null, "", "still")).toBe(
       "この受付では静止画を作れません（設定に画像のモデルがありません）",
     );
+  });
+});
+
+describe("destinations", () => {
+  /** What the choices say, in the order they are offered. */
+  const offered = (kind: "video" | "still") =>
+    destinations(kind).map((place) => placeName(place, kind));
+
+  it("are the places of the form for what it orders, the reference pictures last", () => {
+    expect(destinations("still")).toEqual(["first", "ref"]);
+    expect(destinations("video")).toEqual(["first", "last", "ref"]);
+    expect(offered("still")).toEqual(["元画像", "設定画"]);
+    expect(offered("video")).toEqual(["開始画", "終了画", "設定画"]);
+  });
+
+  it("are called as the places of the form are, and as the pictures of a job are", () => {
+    expect(placeName("first", "still")).toBe(pictureName("base"));
+    expect(placeName("first", "video")).toBe(pictureName("first"));
+    expect(placeName("last", "video")).toBe(pictureName("last"));
   });
 });

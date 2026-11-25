@@ -2,7 +2,7 @@
   import { flushSync, tick } from "svelte";
   import type { HTMLButtonAttributes } from "svelte/elements";
 
-  import type { Job } from "./api";
+  import type { Job, Kind } from "./api";
   import JobCard from "./JobCard.svelte";
   import {
     edgeScroll,
@@ -14,7 +14,7 @@
     stepped,
     type Box,
   } from "./order";
-  import { usual } from "./view";
+  import { usual, type Place } from "./view";
 
   let {
     jobs,
@@ -23,7 +23,7 @@
     fps,
     pauseSeconds,
     playing = null,
-    stills = false,
+    ordering,
     onfrom,
     onarrange,
     onpause,
@@ -53,11 +53,12 @@
     onarrange: (ids: string[], moved: string) => void;
     /** The joined video is to pause after a job's video, or not to. */
     onpause: (job: Job, pause: boolean) => void;
-    /** The desk makes stills. */
-    stills?: boolean;
-    onframe: (job: Job, end: "first" | "last" | "base", file: File) => void;
-    /** The still a job made is used next. */
-    onuse: (job: Job, as: "base" | "first" | "last" | "ref") => void;
+    /** What the form orders: what a picture of a job can be sent to follows it. */
+    ordering: Kind;
+    /** A frame cut out of a job's video is sent to a place of the form. */
+    onframe: (job: Job, to: Place, file: File) => void;
+    /** The still a job made is sent to a place of the form. */
+    onuse: (job: Job, to: Place) => void;
     onagain: (job: Job) => void;
     onedit: (job: Job, words: "instruction" | "prompt") => void;
     oncancel: (job: Job) => void;
@@ -300,11 +301,11 @@
         small={drag !== null}
         {pauseSeconds}
         playing={playing === job.id}
-        {stills}
+        {ordering}
         onfrom={onfrom ? () => onfrom(job) : undefined}
         onpause={(pause) => onpause(job, pause)}
-        onframe={(end, file) => onframe(job, end, file)}
-        onuse={(as) => onuse(job, as)}
+        onframe={(to, file) => onframe(job, to, file)}
+        onuse={(to) => onuse(job, to)}
         onagain={() => onagain(job)}
         onedit={(words) => onedit(job, words)}
         oncancel={() => oncancel(job)}

@@ -38,11 +38,48 @@ export interface Draft {
   model: string;
   /** The name of the image model a still is made with. Empty where none is on offer. */
   imageModel: string;
+  /** The picture the order begins from: the first frame of a video, and the picture a still changes. Both kinds share it. */
   first: Pick | null;
+  /** The last frame of a video. A still leaves it out. */
   last: Pick | null;
-  /** The picture a still changes. */
-  base: Pick | null;
   refs: Pick[];
+}
+
+/** A place of the form a picture is put in: where the order begins from, where a video ends, or among the reference pictures. */
+export type Place = "first" | "last" | "ref";
+
+/** What the pictures of an order are called, by the field they are sent in. */
+const PICTURES = { base: "元画像", first: "開始画", last: "終了画" } as const;
+
+/** A field of an order that carries one picture. */
+export type Field = keyof typeof PICTURES;
+
+/** What the picture sent in `field` is called: in the form, and among the pictures of a job. */
+export function pictureName(field: Field): string {
+  return PICTURES[field];
+}
+
+/** The field the picture in `place` goes in, for an order of `kind`: a still changes the picture a video begins with. `null` where that kind takes none. */
+function fieldOf(place: "first" | "last", kind: Kind): Field | null {
+  if (kind === "still") {
+    return place === "first" ? "base" : null;
+  }
+  return place;
+}
+
+/** What `place` is called in a form that orders `kind`. */
+export function placeName(place: Place, kind: Kind): string {
+  return place === "ref"
+    ? "設定画"
+    : pictureName(fieldOf(place, kind) ?? place);
+}
+
+/** The places of a form that orders `kind`, in the order they are offered: where a picture of a job can be sent. */
+export function destinations(kind: Kind): Place[] {
+  const ends = (["first", "last"] as const).filter(
+    (place) => fieldOf(place, kind) !== null,
+  );
+  return [...ends, "ref"];
 }
 
 export function emptyDraft(info: Info): Draft {
@@ -60,7 +97,6 @@ export function emptyDraft(info: Info): Draft {
     imageModel: info.default_image_model ?? "",
     first: null,
     last: null,
-    base: null,
     refs: [],
   };
 }
@@ -73,7 +109,7 @@ export function formKind(kind: Kind, info: Info): Kind {
 /** How many reference pictures the order of the draft takes: a still counts the picture it changes among its pictures. */
 export function refsRoom(draft: Draft, info: Info): number {
   return draft.kind === "still"
-    ? info.max_still_pictures - (draft.base ? 1 : 0)
+    ? info.max_still_pictures - (draft.first ? 1 : 0)
     : info.max_refs;
 }
 
@@ -168,6 +204,7 @@ export function draftFrom(
   imageModel: string = info.default_image_model ?? "",
 ): Draft {
   const pick = (file: string): Pick => ({ kind: "job", id: job.id, file });
+  const begun = job.pictures.first ?? job.pictures.base;
   const prompt = ownPrompt(job) ?? (words === "prompt" ? job.prompt : null);
   return {
     kind: job.kind,
@@ -182,9 +219,9 @@ export function draftFrom(
     seed: "",
     model: modelFor(job, info, model),
     imageModel: imageModelFor(job, info, imageModel),
-    first: job.pictures.first ? pick(job.pictures.first.file) : null,
+    // a still began from the picture it changed
+    first: begun ? pick(begun.file) : null,
     last: job.pictures.last ? pick(job.pictures.last.file) : null,
-    base: job.pictures.base ? pick(job.pictures.base.file) : null,
     refs: job.pictures.refs.map((picture) => pick(picture.file)),
   };
 }
@@ -278,21 +315,17 @@ function told(draft: Draft): [string, File | string][] {
   if (!still) {
     fields.push(["seconds", String(draft.seconds)]);
   }
-  if (!still || !draft.base) {
+  if (!still || !draft.first) {
     fields.push(["shape", draft.shape]);
   }
   if (draft.seed.trim() !== "") {
     fields.push(["seed", draft.seed.trim()]);
   }
-  const slots: [string, Pick | null][] = still
-    ? [["base", draft.base]]
-    : [
-        ["first", draft.first],
-        ["last", draft.last],
-      ];
-  for (const [slot, pick] of slots) {
-    if (pick) {
-      fields.push([slot, pickValue(pick)]);
+  for (const place of ["first", "last"] as const) {
+    const field = fieldOf(place, draft.kind);
+    const pick = draft[place];
+    if (field && pick) {
+      fields.push([field, pickValue(pick)]);
     }
   }
   for (const pick of draft.refs) {
@@ -321,7 +354,9 @@ export function promptForm(draft: Draft): FormData {
 /** What a prompt is written from: the LLM writes another one when this is another. */
 export function writtenFrom(draft: Draft): string {
   const still = draft.kind === "still";
-  const slots = still ? [draft.base] : [draft.first, draft.last];
+  const slots = (["first", "last"] as const)
+    .filter((place) => fieldOf(place, draft.kind) !== null)
+    .map((place) => draft[place]);
   const pictures = [...slots, ...draft.refs].map((pick) =>
     pick?.kind === "file" ? pick.url : pick,
   );
@@ -330,7 +365,7 @@ export function writtenFrom(draft: Draft): string {
     draft.instruction.trim(),
     // a still has no length, and the shape of the picture it changes
     still ? null : draft.seconds,
-    still && draft.base ? null : draft.shape,
+    still && draft.first ? null : draft.shape,
     draft.seed.trim(),
     pictures,
   ]);
@@ -357,7 +392,9 @@ export function unready(draft: Draft, info: Info): string | null {
   const over = draft.refs.length - room;
   if (over > 0) {
     const based =
-      draft.kind === "still" && draft.base ? "元の絵が在る時、" : "";
+      draft.kind === "still" && draft.first
+        ? `${placeName("first", "still")}が在る時、`
+        : "";
     return `${based}設定画は ${room} 枚までです（${over} 枚を外してください）`;
   }
   return null;
@@ -501,14 +538,8 @@ export function unfinished(jobs: Job[]): boolean {
 }
 
 function slotName(slot: string | null): string {
-  if (slot === "base") {
-    return "元の絵";
-  }
-  if (slot === "first") {
-    return "最初の絵";
-  }
-  if (slot === "last") {
-    return "最後の絵";
+  if (slot !== null && slot in PICTURES) {
+    return pictureName(slot as Field);
   }
   const number = slot?.match(/^ref(\d+)$/)?.[1];
   return number ? `設定画 ${number} ` : "絵";

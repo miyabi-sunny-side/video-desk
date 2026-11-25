@@ -17,6 +17,7 @@
     writePrompt,
     type Export,
     type Job,
+    type Kind,
     type Shape,
   } from "../lib/api";
   import {
@@ -46,6 +47,7 @@
     orderForm,
     outdated,
     overwrites,
+    placeName,
     promptForm,
     refsRoom,
     refusalText,
@@ -55,6 +57,7 @@
     writtenFrom,
     type Draft,
     type Pick,
+    type Place,
   } from "../lib/view";
 
   /** How often the list is read while a video is in the making. */
@@ -68,10 +71,8 @@
     { value: "square", label: "正方形" },
   ];
 
-  /** A place a picture can go: one of the two ends of a video, the picture a still changes, or reference picture `ref` (from 0). */
-  type Target = "first" | "last" | "base" | { ref: number };
-  /** What the still a job made is used as next. */
-  type Use = "base" | "first" | "last" | "ref";
+  /** A place a picture can go: where the order begins from (the first frame of a video, the picture a still changes), the last frame of a video, or reference picture `ref` (from 0). */
+  type Target = "first" | "last" | { ref: number };
 
   const info = $derived(shelf.info);
   /** The jobs under the open tab, in the order of its label. `null` until they are read: another tab's are never shown in their place. */
@@ -111,6 +112,8 @@
   const stills = $derived((info?.image_models.length ?? 0) > 0);
   /** The form orders a still. */
   const still = $derived(stills && draft?.kind === "still");
+  /** What the form orders: its places, and where a picture of a job can be sent, follow it. */
+  const ordering = $derived<Kind>(still ? "still" : "video");
   /** The models the form offers for what it orders. */
   const offered = $derived(
     (still ? info?.image_models : info?.models)?.map((model) => model.name) ??
@@ -504,30 +507,29 @@
     }
   }
 
-  /** Puts a picture where it is used next: as the picture the next still changes, as one end of the next video, in the shape of the job it comes from, or among the reference pictures. The form orders what the picture is for. */
-  function use(job: Job, as: Use, pick: Pick) {
+  /** Puts a picture where it is used next: where the order begins from or where a video ends, in the shape of the job it comes from, or after the reference pictures. The form goes on ordering what it orders. */
+  function use(job: Job, to: Place, pick: Pick) {
     if (!draft) {
       return;
     }
     problem = null;
-    if (as === "ref") {
+    if (to === "ref") {
       addMany([pick]);
     } else {
-      put(as, pick);
-      draft.kind = as === "base" ? "still" : "video";
+      put(to, pick);
       draft.shape = job.shape;
     }
     void showForm();
   }
 
-  /** A frame cut out of a job's video becomes one end of the next video, or the picture the next still changes. */
-  function useFrame(job: Job, end: "first" | "last" | "base", file: File) {
-    use(job, end, fromFile(file));
+  /** A frame cut out of a job's video becomes a picture of the next order. */
+  function useFrame(job: Job, to: Place, file: File) {
+    use(job, to, fromFile(file));
   }
 
-  /** The still a job made is changed once more, or becomes a picture of the next video. */
-  function useStill(job: Job, as: Use) {
-    use(job, as, { kind: "still", id: job.id });
+  /** The still a job made becomes a picture of the next order. */
+  function useStill(job: Job, to: Place) {
+    use(job, to, { kind: "still", id: job.id });
   }
 
   /** Gives up what is under way about the prompt of the form: the form is another one now. */
@@ -700,7 +702,7 @@
   /** Makes `next` the form, and brings what is to be changed into sight. */
   function putBack(next: Draft, from: "instruction" | "prompt") {
     if (draft) {
-      [draft.first, draft.last, draft.base, ...draft.refs].forEach(release);
+      [draft.first, draft.last, ...draft.refs].forEach(release);
     }
     leaveWriting();
     // a still that is put back on a desk that offers none any more is worded as a video
@@ -878,16 +880,8 @@
   );
 
   function pickerTitle(target: Target | null): string {
-    if (target === "first") {
-      return "最初の絵を選ぶ";
-    }
-    if (target === "last") {
-      return "最後の絵を選ぶ";
-    }
-    if (target === "base") {
-      return "元の絵を選ぶ";
-    }
-    return "設定画を選ぶ";
+    const place = typeof target === "string" ? target : "ref";
+    return `${placeName(place, ordering)}を選ぶ`;
   }
 </script>
 
@@ -959,7 +953,7 @@
         rows="4"
         aria-label={still ? "どんな絵にするか" : "どんな動画にするか"}
         placeholder={still
-          ? draft.base
+          ? draft.first
             ? "絵をどう変えますか（日本語で書けます）"
             : "どんな絵にしますか（日本語で書けます）"
           : "どんな動画にしますか（日本語で書けます）"}
@@ -995,26 +989,20 @@
       {/if}
 
       <div class="slots">
-        {#if still}
+        <!-- one place for the two kinds: what a video begins with is what a still changes -->
+        <Slot
+          label={placeName("first", ordering)}
+          hint={still
+            ? "この絵を直します。無ければ、言葉だけから絵を作ります"
+            : "動画の最初のコマになります"}
+          pick={draft.first}
+          onchoose={() => choose("first")}
+          onfiles={(files) => put("first", fromFile(files[0]))}
+          onclear={() => put("first", null)}
+        />
+        {#if !still}
           <Slot
-            label="元の絵"
-            hint="この絵を直します。無ければ、言葉だけから絵を作ります"
-            pick={draft.base}
-            onchoose={() => choose("base")}
-            onfiles={(files) => put("base", fromFile(files[0]))}
-            onclear={() => put("base", null)}
-          />
-        {:else}
-          <Slot
-            label="最初の絵"
-            hint="動画の最初のコマになります"
-            pick={draft.first}
-            onchoose={() => choose("first")}
-            onfiles={(files) => put("first", fromFile(files[0]))}
-            onclear={() => put("first", null)}
-          />
-          <Slot
-            label="最後の絵"
+            label={placeName("last", ordering)}
             hint="動画の最後のコマになります"
             pick={draft.last}
             onchoose={() => choose("last")}
@@ -1063,7 +1051,7 @@
           </fieldset>
         {/if}
         <!-- a still has the shape of the picture it changes -->
-        {#if !(still && draft.base)}
+        {#if !(still && draft.first)}
           <fieldset>
             <legend>向き</legend>
             {#each SHAPES as shape (shape.value)}
@@ -1216,7 +1204,7 @@
             onfrom={previewing ? (job) => player?.from(job.id) : undefined}
             onarrange={arrange}
             onpause={pause}
-            {stills}
+            {ordering}
             onframe={useFrame}
             onuse={useStill}
             onagain={(job) =>

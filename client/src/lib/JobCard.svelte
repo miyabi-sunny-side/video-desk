@@ -2,18 +2,22 @@
   import { tick } from "svelte";
   import type { HTMLButtonAttributes } from "svelte/elements";
 
-  import type { Job } from "./api";
+  import type { Job, Kind } from "./api";
   import Icon from "./Icon.svelte";
   import { gripName, pauseHint, pauseName } from "./order";
   import {
+    destinations,
     frameAt,
     frameCount,
     frameName,
     frameTime,
     madeWith,
+    pictureName,
+    placeName,
     status,
     thumbName,
     when,
+    type Place,
   } from "./view";
 
   let {
@@ -28,7 +32,7 @@
     small = false,
     pauseSeconds,
     playing = false,
-    stills = false,
+    ordering,
     onfrom,
     onpause,
     onframe,
@@ -64,12 +68,12 @@
     onfrom?: () => void;
     /** The joined video is to pause after this video, or not to. */
     onpause: (pause: boolean) => void;
-    /** The desk makes stills: a frame can become the picture a still changes. */
-    stills?: boolean;
-    /** The frame the video shows was cut out, to be one end of the next video, or the picture the next still changes. */
-    onframe: (end: "first" | "last" | "base", file: File) => void;
-    /** The still the job made is used next: changed once more, or as a picture of the next video. */
-    onuse: (as: "base" | "first" | "last" | "ref") => void;
+    /** What the form orders: a picture of the job can be sent to its places. */
+    ordering: Kind;
+    /** The frame the video shows was cut out, to be a picture of the next order. */
+    onframe: (to: Place, file: File) => void;
+    /** The still the job made is used next, as a picture of the next order. */
+    onuse: (to: Place) => void;
     /** Order the same thing once more. */
     onagain: () => void;
     /** Put the job's words (or its written prompt) back into the form. */
@@ -113,23 +117,18 @@
       uses?.querySelector("button")?.focus();
     }
   }
-  const pictures = $derived(
-    [
-      job.pictures.base && {
-        label: "元の絵",
-        file: job.pictures.base.file,
-      },
-      job.pictures.first && {
-        label: "最初の絵",
-        file: job.pictures.first.file,
-      },
-      job.pictures.last && { label: "最後の絵", file: job.pictures.last.file },
-      ...job.pictures.refs.map((picture, n) => ({
-        label: `設定画 ${n + 1}`,
-        file: picture.file,
-      })),
-    ].filter((picture) => picture !== null),
-  );
+  /** Where the pictures of the next order can be sent: the places of the form as it is now. */
+  const places = $derived(destinations(ordering));
+  const pictures = $derived([
+    ...(["base", "first", "last"] as const).flatMap((field) => {
+      const picture = job.pictures[field];
+      return picture ? [{ label: pictureName(field), file: picture.file }] : [];
+    }),
+    ...job.pictures.refs.map((picture, n) => ({
+      label: `設定画 ${n + 1}`,
+      file: picture.file,
+    })),
+  ]);
 
   let video = $state<HTMLVideoElement | undefined>();
   let cutting = $state(false);
@@ -172,7 +171,7 @@
   }
 
   /** Cuts the frame on screen out as a PNG, at the size the video was made in. */
-  async function cut(end: "first" | "last" | "base") {
+  async function cut(to: Place) {
     if (!video) {
       return;
     }
@@ -185,7 +184,7 @@
     const name = frameName(job.id, frame);
     canvas.toBlob((blob) => {
       if (blob) {
-        onframe(end, new File([blob], name, { type: "image/png" }));
+        onframe(to, new File([blob], name, { type: "image/png" }));
       }
     }, "image/png");
   }
@@ -291,20 +290,11 @@
           bind:this={uses}
         >
           <span class="ends">
-            {#if stills}
-              <button class="btn" type="button" onclick={() => onuse("base")}>
-                元の絵にする
+            {#each places as place (place)}
+              <button class="btn" type="button" onclick={() => onuse(place)}>
+                {placeName(place, ordering)}
               </button>
-            {/if}
-            <button class="btn" type="button" onclick={() => onuse("first")}>
-              最初の絵にする
-            </button>
-            <button class="btn" type="button" onclick={() => onuse("last")}>
-              最後の絵にする
-            </button>
-            <button class="btn" type="button" onclick={() => onuse("ref")}>
-              設定画にする
-            </button>
+            {/each}
           </span>
         </div>
       {/if}
@@ -350,17 +340,11 @@
           <Icon name="chevron-right" />
         </button>
         <span class="ends">
-          <button class="btn" type="button" onclick={() => void cut("first")}>
-            最初の絵にする
-          </button>
-          <button class="btn" type="button" onclick={() => void cut("last")}>
-            最後の絵にする
-          </button>
-          {#if stills}
-            <button class="btn" type="button" onclick={() => void cut("base")}>
-              静止画にする
+          {#each places as place (place)}
+            <button class="btn" type="button" onclick={() => void cut(place)}>
+              {placeName(place, ordering)}
             </button>
-          {/if}
+          {/each}
         </span>
       </div>
     {/if}

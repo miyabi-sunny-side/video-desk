@@ -42,6 +42,11 @@ const PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAACAAAAASCAIAAAC1qksFAAAAIUlEQVR4nGPUqDjBQEvARFPTRy0YtWDUglELRi0YtQAKABYMAYyh/y6gAAAAAElFTkSuQmCC",
   "base64",
 );
+// An 18x32 PNG: told apart from the other by its shape.
+const TALL_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAABIAAAAgCAIAAACQHr+mAAAAHklEQVR42mM4UaFBBmIY1TaqbVTbqLZRbaPaBrM2AHIeKi7HUim1AAAAAElFTkSuQmCC",
+  "base64",
+);
 
 const words = (page: Page) =>
   page.getByRole("textbox", { name: "どんな動画にするか" });
@@ -193,6 +198,13 @@ async function unfold(card: Locator) {
   }
   await expect(opener(card)).toHaveAttribute("aria-expanded", "true");
 }
+
+/** The button of a card's row of choices that sends a picture of the job to the place of the form called `name`. */
+const sendTo = (choices: Locator, name: string) =>
+  choices.getByRole("button", { name, exact: true });
+/** What the buttons of a card's row of choices say, in their order: where the picture can be sent. */
+const sentTo = (choices: Locator) =>
+  choices.locator(".ends").getByRole("button");
 
 /** The words of the videos the joined video of the default label pauses after, as the server keeps them. */
 async function pausing(page: Page): Promise<string[]> {
@@ -424,8 +436,8 @@ test("pictures are chosen from files and from the depot, and go with the order",
   await page.goto("/");
   await words(page).fill("彼女が振り向く");
 
-  await slot(page, "最初の絵").getByRole("button").click();
-  const picker = page.getByRole("dialog", { name: "最初の絵を選ぶ" });
+  await slot(page, "開始画").getByRole("button").click();
+  const picker = page.getByRole("dialog", { name: "開始画を選ぶ" });
   await expect(picker.getByRole("button", { name: "執務室" })).toBeVisible();
   const chooser = page.waitForEvent("filechooser");
   await picker.getByRole("button", { name: "ファイルから" }).click();
@@ -434,7 +446,7 @@ test("pictures are chosen from files and from the depot, and go with the order",
   ).setFiles({ name: "first.png", mimeType: "image/png", buffer: PNG });
   await expect(picker).toHaveCount(0);
   await expect(
-    slot(page, "最初の絵").getByRole("button", { name: "最初の絵を替える" }),
+    slot(page, "開始画").getByRole("button", { name: "開始画を替える" }),
   ).toBeVisible();
 
   await slot(page, "設定画").getByRole("button").click();
@@ -460,7 +472,7 @@ test("pictures are chosen from files and from the depot, and go with the order",
   const card = cards(page).last();
   await expect(card.locator("video")).toBeVisible();
   await unfold(card);
-  await expect(card.getByAltText("最初の絵")).toBeVisible();
+  await expect(card.getByAltText("開始画")).toBeVisible();
   await expect(card.getByAltText("設定画 1")).toBeVisible();
   await expect(card).toContainText("8 秒");
   expect(calls("comfyui", "/upload/image")).toHaveLength(2);
@@ -475,11 +487,11 @@ test("pictures are chosen from files and from the depot, and go with the order",
   ]);
 
   // A picture is taken off again with its own button.
-  await slot(page, "最初の絵")
-    .getByRole("button", { name: "最初の絵を外す" })
+  await slot(page, "開始画")
+    .getByRole("button", { name: "開始画を外す" })
     .click();
   await expect(
-    slot(page, "最初の絵").getByRole("button", { name: "最初の絵を替える" }),
+    slot(page, "開始画").getByRole("button", { name: "開始画を替える" }),
   ).toHaveCount(0);
 });
 
@@ -624,9 +636,9 @@ test("a frame of a finished video becomes the first or the last picture of the n
   await cut.getByRole("button", { name: "前のコマ" }).click();
   await expect(at).toHaveText("3 / 24");
   await shot(page, "cut-dark");
-  await cut.getByRole("button", { name: "最初の絵にする" }).click();
+  await sendTo(cut, "開始画").click();
   await expect(
-    slot(page, "最初の絵").getByRole("button", { name: "最初の絵を替える" }),
+    slot(page, "開始画").getByRole("button", { name: "開始画を替える" }),
   ).toBeVisible();
   // The next video takes the shape of the one the frame came from.
   await expect(page.getByRole("radio", { name: "縦" })).toBeChecked();
@@ -640,9 +652,9 @@ test("a frame of a finished video becomes the first or the last picture of the n
     );
   await expect(at).toHaveText("24 / 24");
   await expect(cut.getByRole("button", { name: "次のコマ" })).toBeDisabled();
-  await cut.getByRole("button", { name: "最後の絵にする" }).click();
+  await sendTo(cut, "終了画").click();
   await expect(
-    slot(page, "最後の絵").getByRole("button", { name: "最後の絵を替える" }),
+    slot(page, "終了画").getByRole("button", { name: "終了画を替える" }),
   ).toBeVisible();
 
   await words(page).fill("二本目");
@@ -732,22 +744,22 @@ test("a job is put back into the form to be changed, with its prompt if wanted",
 }) => {
   await page.goto("/");
   await words(page).fill("猫が振り向く");
-  await slot(page, "最後の絵").getByRole("button").click();
+  await slot(page, "終了画").getByRole("button").click();
   await page.getByRole("button", { name: "執務室" }).click();
   await make(page).click();
   const card = cards(page).last();
   await expect(card.locator("video")).toBeVisible();
 
   await words(page).fill("");
-  await slot(page, "最後の絵")
-    .getByRole("button", { name: "最後の絵を外す" })
+  await slot(page, "終了画")
+    .getByRole("button", { name: "終了画を外す" })
     .click();
   await unfold(card);
   await card.getByRole("button", { name: "直して作る", exact: true }).click();
   await expect(words(page)).toHaveValue("猫が振り向く");
   await expect(words(page)).toBeFocused();
   await expect(
-    slot(page, "最後の絵").getByRole("button", { name: "最後の絵を替える" }),
+    slot(page, "終了画").getByRole("button", { name: "終了画を替える" }),
   ).toBeVisible();
 
   // with its prompt: the words stay the words, and the prompt is there to be changed
@@ -1511,7 +1523,7 @@ test("the form is worked with the keyboard alone", async ({ page }) => {
   await page.keyboard.press("Tab");
   await expect(editing(page)).toBeFocused();
   await page.keyboard.press("Tab");
-  await expect(slot(page, "最初の絵").getByRole("button")).toBeFocused();
+  await expect(slot(page, "開始画").getByRole("button")).toBeFocused();
   await page.keyboard.press("Tab");
   await page.keyboard.press("Tab");
   await page.keyboard.press("Tab");
@@ -1607,18 +1619,18 @@ test("what is written under an R18 tab does not show under the other tabs", asyn
   await page.goto("/");
   await addLabel(page, "別室", "R18");
   await words(page).fill("犬が庭を走る");
-  await slot(page, "最初の絵").getByRole("button").click();
+  await slot(page, "開始画").getByRole("button").click();
   await page.getByRole("button", { name: "執務室" }).click();
-  await expect(slot(page, "最初の絵").locator("img")).toBeVisible();
+  await expect(slot(page, "開始画").locator("img")).toBeVisible();
 
   // each side keeps what was written for it
   await tab(page, "未分類").click();
   await expect(words(page)).toHaveValue("");
-  await expect(slot(page, "最初の絵").locator("img")).toHaveCount(0);
+  await expect(slot(page, "開始画").locator("img")).toHaveCount(0);
   await words(page).fill("猫が窓の外を見る");
   await tab(page, "別室 R18").click();
   await expect(words(page)).toHaveValue("犬が庭を走る");
-  await expect(slot(page, "最初の絵").locator("img")).toBeVisible();
+  await expect(slot(page, "開始画").locator("img")).toBeVisible();
   await tab(page, "未分類").click();
   await expect(words(page)).toHaveValue("猫が窓の外を見る");
 
@@ -1929,7 +1941,7 @@ test("every other window opens in front of the videos, and closes on Escape", as
     await unfold(cards(page).nth(n));
   }
 
-  const first = slot(page, "最初の絵").getByRole("button");
+  const first = slot(page, "開始画").getByRole("button");
   const add = page.getByRole("button", { name: "ラベルを足す" });
   const move = cards(page).nth(1).getByRole("button", { name: "ラベルを移す" });
   const remove = cards(page).nth(1).getByRole("button", { name: "消す" });
@@ -1937,7 +1949,7 @@ test("every other window opens in front of the videos, and closes on Escape", as
   // `back` is where the focus goes when the window is closed, for the windows that give it back
   const windows: { name: string; open: () => Promise<void>; back?: Locator }[] =
     [
-      { name: "最初の絵を選ぶ", open: () => first.click() },
+      { name: "開始画を選ぶ", open: () => first.click() },
       { name: "ラベルを足す", open: () => add.click(), back: add },
       { name: "ラベルを移す", open: () => move.click(), back: move },
       { name: "動画を消す", open: () => remove.click() },
@@ -3172,7 +3184,7 @@ for (const theme of ["dark", "light"] as const) {
           2,
         ),
       );
-      await slot(page, "最初の絵").getByRole("button").click();
+      await slot(page, "開始画").getByRole("button").click();
       await page.getByRole("button", { name: "執務室" }).click();
       await slot(page, "設定画").getByRole("button").click();
       const refs = page.getByRole("dialog", { name: "設定画を選ぶ" });
@@ -3240,7 +3252,7 @@ for (const theme of ["dark", "light"] as const) {
         await expect(make(page)).toBeInViewport();
       }
       await page.evaluate(() => window.scrollTo(0, 0));
-      await slot(page, "最後の絵").getByRole("button").click();
+      await slot(page, "終了画").getByRole("button").click();
       await expect(page.getByRole("dialog")).toBeVisible();
       expect(await overflow(page)).toBeLessThanOrEqual(0);
       await page.keyboard.press("Escape");
@@ -3903,9 +3915,9 @@ for (const [width, height] of [
     await order(page, "りんごが机の上で転がる");
     // what the form holds before the videos are played
     await words(page).fill("色の板がゆっくり回る");
-    await slot(page, "最初の絵").getByRole("button").click();
+    await slot(page, "開始画").getByRole("button").click();
     await page.getByRole("button", { name: "執務室" }).click();
-    await expect(slot(page, "最初の絵").locator("img")).toBeVisible();
+    await expect(slot(page, "開始画").locator("img")).toBeVisible();
 
     await play(page);
     // one cross, in the top right corner, above the picture, in sight as the player opens
@@ -3927,7 +3939,7 @@ for (const [width, height] of [
     await expect(player(page)).toHaveCount(0);
     await expect(words(page)).toBeVisible();
     await expect(words(page)).toHaveValue("色の板がゆっくり回る");
-    await expect(slot(page, "最初の絵").locator("img")).toBeVisible();
+    await expect(slot(page, "開始画").locator("img")).toBeVisible();
     await expect(tab(page, "未分類")).toBeFocused();
   });
 }
@@ -4334,16 +4346,34 @@ function graphs(): Graph[] {
   );
 }
 
-/** Puts a picture from a file into a slot of the form. */
-async function pictureInto(page: Page, name: string, title: string) {
-  await slot(page, name, { exact: true }).getByRole("button").click();
+/** Puts a picture from a file into a slot of the form, in place of the one there. */
+async function pictureInto(
+  page: Page,
+  name: string,
+  title: string,
+  buffer = PNG,
+) {
+  await slot(page, name, { exact: true })
+    .first()
+    .getByRole("button")
+    .first()
+    .click();
   const picker = page.getByRole("dialog", { name: title });
   const chooser = page.waitForEvent("filechooser");
   await picker.getByRole("button", { name: "ファイルから" }).click();
   await (
     await chooser
-  ).setFiles({ name: "picture.png", mimeType: "image/png", buffer: PNG });
+  ).setFiles({ name: "picture.png", mimeType: "image/png", buffer });
   await expect(picker).toHaveCount(0);
+}
+
+/** Where the picture in a slot of the form is shown from. */
+const shown = (page: Page, name: string) =>
+  slot(page, name, { exact: true }).locator("img");
+
+interface Size {
+  width: number;
+  height: number;
 }
 
 interface Kept {
@@ -4351,9 +4381,10 @@ interface Kept {
   kind: string;
   instruction: string;
   pictures: {
-    first: { width: number } | null;
-    base: { width: number; height: number } | null;
-    refs: unknown[];
+    first: Size | null;
+    last: Size | null;
+    base: Size | null;
+    refs: Size[];
   };
 }
 
@@ -4385,9 +4416,9 @@ test("the form orders a video or a still, and shows what each takes", async ({
   // a still has no length, and takes a picture to change in place of the two ends
   await expect(page.getByRole("group", { name: "長さ" })).toHaveCount(0);
   await expect(page.getByRole("group", { name: "向き" })).toBeVisible();
-  await expect(slot(page, "元の絵")).toBeVisible();
-  await expect(slot(page, "最初の絵")).toHaveCount(0);
-  await expect(slot(page, "最後の絵")).toHaveCount(0);
+  await expect(slot(page, "元画像")).toBeVisible();
+  await expect(slot(page, "開始画")).toHaveCount(0);
+  await expect(slot(page, "終了画")).toHaveCount(0);
   await expect(slot(page, "設定画", { exact: true })).toBeVisible();
   await expect(model(page).getByRole("option")).toHaveText([
     "画像 A",
@@ -4397,25 +4428,90 @@ test("the form orders a video or a still, and shows what each takes", async ({
   ]);
 
   // with a picture to change, the still has its shape
-  await pictureInto(page, "元の絵", "元の絵を選ぶ");
+  await pictureInto(page, "元画像", "元画像を選ぶ");
   await expect(
-    slot(page, "元の絵").getByRole("button", { name: "元の絵を替える" }),
+    slot(page, "元画像").getByRole("button", { name: "元画像を替える" }),
   ).toBeVisible();
   await expect(page.getByRole("group", { name: "向き" })).toHaveCount(0);
   await shot(page, "still-form-dark");
 
-  // back to a video: what it takes is there again, as it was left
+  // back to a video: what it takes is there again, and the picture to change is the
+  // one the video begins with
   await pickKind(page, "動画");
   await expect(words(page)).toHaveValue("猫が振り向く");
   await expect(page.getByRole("group", { name: "長さ" })).toBeVisible();
-  await expect(slot(page, "最初の絵")).toBeVisible();
-  await expect(slot(page, "元の絵")).toHaveCount(0);
+  await expect(slot(page, "開始画")).toBeVisible();
+  await expect(slot(page, "終了画")).toBeVisible();
+  await expect(slot(page, "元画像")).toHaveCount(0);
+  await expect(
+    slot(page, "開始画").getByRole("button", { name: "開始画を替える" }),
+  ).toBeVisible();
   await expect(model(page).getByRole("option")).toHaveText(["本体 A", MODEL_B]);
-  // and the picture to change is kept for the still
   await pickKind(page, "静止画");
   await expect(
-    slot(page, "元の絵").getByRole("button", { name: "元の絵を替える" }),
+    slot(page, "元画像").getByRole("button", { name: "元画像を替える" }),
   ).toBeVisible();
+});
+
+test("the picture a video begins with is the picture a still changes", async ({
+  page,
+}) => {
+  const WIDE = { width: 32, height: 18 };
+  const TALL = { width: 18, height: 32 };
+  await page.goto("/");
+  await pictureInto(page, "開始画", "開始画を選ぶ");
+  await pictureInto(page, "終了画", "終了画を選ぶ", TALL_PNG);
+  const start = (await shown(page, "開始画").getAttribute("src"))!;
+
+  // a still changes the picture the video began with, and takes no last picture
+  await pickKind(page, "静止画");
+  await expect(shown(page, "元画像")).toHaveAttribute("src", start);
+  await expect(slot(page, "終了画")).toHaveCount(0);
+  await stillWords(page).fill("猫の毛を白くする");
+  await make(page).click();
+  await expect(cards(page).last()).toHaveAttribute("data-phase", "done");
+  const still = await keptJob(page, "猫の毛を白くする");
+  expect(still?.kind).toBe("still");
+  expect(still?.pictures).toMatchObject({
+    base: WIDE,
+    first: null,
+    last: null,
+  });
+
+  // back to a video: both ends are there as they were left
+  await pickKind(page, "動画");
+  await expect(shown(page, "開始画")).toHaveAttribute("src", start);
+  await expect(
+    slot(page, "終了画").getByRole("button", { name: "終了画を替える" }),
+  ).toBeVisible();
+
+  // the other way round: what a still is to change is what the video begins with
+  await pickKind(page, "静止画");
+  await pictureInto(page, "元画像", "元画像を選ぶ", TALL_PNG);
+  const other = (await shown(page, "元画像").getAttribute("src"))!;
+  expect(other).not.toBe(start);
+  await pickKind(page, "動画");
+  await expect(shown(page, "開始画")).toHaveAttribute("src", other);
+  await words(page).fill("猫が振り向く");
+  await make(page).click();
+  await expect(cards(page).last().locator("video")).toBeVisible();
+  const video = await keptJob(page, "猫が振り向く");
+  expect(video?.kind).toBe("video");
+  expect(video?.pictures).toMatchObject({
+    base: null,
+    first: TALL,
+    last: TALL,
+  });
+
+  // taken off under the one, it is gone under the other
+  await slot(page, "開始画")
+    .getByRole("button", { name: "開始画を外す" })
+    .click();
+  await pickKind(page, "静止画");
+  await expect(shown(page, "元画像")).toHaveCount(0);
+  await pickKind(page, "動画");
+  await expect(shown(page, "開始画")).toHaveCount(0);
+  await expect(shown(page, "終了画")).toBeVisible();
 });
 
 test("a picture is changed into a still, which its card shows, opens and saves", async ({
@@ -4424,7 +4520,7 @@ test("a picture is changed into a still, which its card shows, opens and saves",
   await page.goto("/");
   await pickKind(page, "静止画");
   await stillWords(page).fill("猫の毛を白くする");
-  await pictureInto(page, "元の絵", "元の絵を選ぶ");
+  await pictureInto(page, "元画像", "元画像を選ぶ");
   await model(page).selectOption(IMAGE_B);
   await make(page).click();
   const card = cards(page).last();
@@ -4439,7 +4535,7 @@ test("a picture is changed into a still, which its card shows, opens and saves",
   await expect(card.locator("video")).toHaveCount(0);
   await expect(card.locator(".words")).toHaveText("猫の毛を白くする");
   await expect(card.locator(".meta").first()).toHaveText(/・静止画$/);
-  await expect(card.getByRole("img", { name: "元の絵" })).toBeVisible();
+  await expect(card.getByRole("img", { name: "元画像" })).toBeVisible();
 
   // the image model's graph, and the LLM asked as for a still
   const graph = graphs().at(-1)!;
@@ -4477,16 +4573,23 @@ test("a picture is changed into a still, which its card shows, opens and saves",
   expect(again["133"].class_type).toBe("PH3ImageConditioning");
   expect(again["133"].inputs["images.image_1"]).toBeTruthy();
 
-  // put back to be changed: the form is that of a still, with its words and its picture
+  // put back to be changed: the form is that of a still, with its words and its picture,
+  // which is the picture a video begins with
   await pickKind(page, "動画");
   await unfold(card);
   await card.getByRole("button", { name: "直して作る" }).click();
   await expect(kind(page, "静止画")).toBeChecked();
   await expect(stillWords(page)).toHaveValue("猫の毛を白くする");
-  await expect(
-    slot(page, "元の絵").getByRole("button", { name: "元の絵を替える" }),
-  ).toBeVisible();
+  // the picture the job changed, as the job keeps it
+  await expect(shown(page, "元画像")).toHaveAttribute(
+    "src",
+    /^\/api\/jobs\/[^/]+\/pictures\/base\./,
+  );
+  const changed = (await shown(page, "元画像").getAttribute("src"))!;
   await expect(model(page)).toHaveValue(IMAGE_B);
+  await pickKind(page, "動画");
+  await expect(shown(page, "開始画")).toHaveAttribute("src", changed);
+  await pickKind(page, "静止画");
 
   // a page that is opened now offers the image model that was sent last, and the video
   // model as it was
@@ -4505,14 +4608,23 @@ test("a frame of a video becomes the picture a still changes", async ({
   await unfold(card);
   await card.getByRole("button", { name: "コマを切り出す" }).click();
   const cut = card.getByRole("group", { name: "コマを切り出す" });
+  // the form orders a video: the frame goes to one of its pictures
+  await expect(sentTo(cut)).toHaveText(["開始画", "終了画", "設定画"]);
+  // turned to a still with the choices open, they follow at once, and back again
+  await pickKind(page, "静止画");
+  await expect(sentTo(cut)).toHaveText(["元画像", "設定画"]);
+  await pickKind(page, "動画");
+  await expect(sentTo(cut)).toHaveText(["開始画", "終了画", "設定画"]);
+  await pickKind(page, "静止画");
+  await expect(sentTo(cut)).toHaveText(["元画像", "設定画"]);
   await cut.getByRole("button", { name: "次のコマ" }).click();
   await expect(cut.getByRole("status", { name: "コマ" })).toHaveText("2 / 24");
-  await cut.getByRole("button", { name: "静止画にする" }).click();
+  await sendTo(cut, "元画像").click();
 
-  // the form orders a still now, and holds the frame as the picture to change
+  // the form goes on ordering a still, and holds the frame as the picture to change
   await expect(kind(page, "静止画")).toBeChecked();
   await expect(
-    slot(page, "元の絵").getByRole("button", { name: "元の絵を替える" }),
+    slot(page, "元画像").getByRole("button", { name: "元画像を替える" }),
   ).toBeVisible();
   await expect(stillWords(page)).toBeInViewport();
   await shot(page, "still-from-frame-dark");
@@ -4533,12 +4645,72 @@ test("a frame of a video becomes the picture a still changes", async ({
   expect(graph["scale_1"].inputs["resize_type.megapixels"]).toBe(2);
 });
 
-test("a still is used next: changed once more, or as a picture of the next video", async ({
+test("frames go after the reference pictures there, as far as the order has room", async ({
+  page,
+}) => {
+  // the open card, its frames and the form are all in sight
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto("/");
+  await order(page, "一本目");
+  await slot(page, "設定画").getByRole("button").click();
+  const picker = page.getByRole("dialog", { name: "設定画を選ぶ" });
+  await picker.getByRole("button", { name: "執務室" }).click();
+  await picker.getByRole("button", { name: "1 枚を入れる" }).click();
+  const card = cards(page).last();
+  await unfold(card);
+  await card.getByRole("button", { name: "コマを切り出す" }).click();
+  const cut = card.getByRole("group", { name: "コマを切り出す" });
+  await cut.getByRole("button", { name: "次のコマ" }).click();
+  await sendTo(cut, "設定画").click();
+  await expect(shown(page, "設定画 2")).toHaveAttribute("src", /^blob:/);
+  const second = (await shown(page, "設定画 2").getAttribute("src"))!;
+  for (let step = 0; step < 3; step += 1) {
+    await cut.getByRole("button", { name: "次のコマ" }).click();
+  }
+  await expect(cut.getByRole("status", { name: "コマ" })).toHaveText("5 / 24");
+  await sendTo(cut, "設定画").click();
+
+  // the one that was there stays first, and the frames follow in the order they were sent
+  await expect(shown(page, "設定画 3")).toHaveAttribute("src", /^blob:/);
+  await expect(shown(page, "設定画 1")).toHaveAttribute(
+    "src",
+    /^\/api\/depot\/thumb\//,
+  );
+  await expect(shown(page, "設定画 2")).toHaveAttribute("src", second);
+  const third = (await shown(page, "設定画 3").getAttribute("src"))!;
+  expect(third).not.toBe(second);
+  await expect(kind(page, "動画")).toBeChecked();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+
+  // a video of this desk takes three: one more is not put in, and that is said
+  await cut.getByRole("button", { name: "次のコマ" }).click();
+  await sendTo(cut, "設定画").click();
+  await expect(page.getByRole("alert")).toHaveText(
+    "設定画は 3 枚までです（1 枚は入れませんでした）",
+  );
+  await expect(page.getByRole("group", { name: /^設定画/ })).toHaveCount(3);
+  await expect(shown(page, "設定画 3")).toHaveAttribute("src", third);
+
+  await words(page).fill("二本目");
+  await make(page).click();
+  await expect(cards(page)).toHaveCount(2);
+  await expect(cards(page).last().locator("video")).toBeVisible();
+  const next = await keptJob(page, "二本目");
+  // the depot's picture, then the two frames at the size of the video
+  expect(next?.pictures.refs).toMatchObject([
+    { width: 32, height: 18 },
+    { width: 160, height: 96 },
+    { width: 160, height: 96 },
+  ]);
+});
+
+test("a still is used next as a picture of what the form orders, which goes on ordering it", async ({
   page,
 }) => {
   await page.goto("/");
   await orderStill(page, "窓辺で眠る猫");
   const id = (await cards(page).last().getAttribute("id"))!.replace("job-", "");
+  const made = `/api/jobs/${id}/still`;
   // the card of the still, whatever is ordered after it
   const card = page.locator(`#job-${id}`);
   await unfold(card);
@@ -4547,54 +4719,58 @@ test("a still is used next: changed once more, or as a picture of the next video
   await use.click();
   await expect(use).toHaveAttribute("aria-expanded", "true");
   const next = card.getByRole("group", { name: "この静止画を次に使う" });
+  // the form orders a still: the still is changed once more, or is one of its references
+  await expect(sentTo(next)).toHaveText(["元画像", "設定画"]);
   await shot(page, "still-use-dark");
 
-  // the first picture of the next video, and one of its reference pictures
-  await next.getByRole("button", { name: "最初の絵にする" }).click();
-  await expect(kind(page, "動画")).toBeChecked();
-  await expect(slot(page, "最初の絵").locator("img")).toHaveAttribute(
+  // a reference picture goes after the one there; the picture to change stays as it was
+  await pictureInto(page, "元画像", "元画像を選ぶ");
+  const base = (await shown(page, "元画像").getAttribute("src"))!;
+  await slot(page, "設定画").getByRole("button").click();
+  const picker = page.getByRole("dialog", { name: "設定画を選ぶ" });
+  await picker.getByRole("button", { name: "執務室" }).click();
+  await picker.getByRole("button", { name: "1 枚を入れる" }).click();
+  await sendTo(next, "設定画").click();
+  await expect(kind(page, "静止画")).toBeChecked();
+  await expect(shown(page, "設定画 1")).toHaveAttribute(
     "src",
-    `/api/jobs/${id}/still`,
+    /^\/api\/depot\/thumb\//,
   );
-  await next.getByRole("button", { name: "設定画にする" }).click();
-  await expect(
-    page.getByRole("button", { name: "設定画を替える" }),
-  ).toHaveCount(1);
+  await expect(shown(page, "設定画 2")).toHaveAttribute("src", made);
+  await expect(shown(page, "元画像")).toHaveAttribute("src", base);
+
+  // the picture to change: the still once more
+  await sendTo(next, "元画像").click();
+  await expect(kind(page, "静止画")).toBeChecked();
+  await expect(shown(page, "元画像")).toHaveAttribute("src", made);
+  await stillWords(page).fill("猫に帽子をかぶせる");
+  await make(page).click();
+  await expect(cards(page)).toHaveCount(2);
+  await expect(cards(page).last()).toHaveAttribute("data-phase", "done");
+  const changed = await keptJob(page, "猫に帽子をかぶせる");
+  expect(changed?.kind).toBe("still");
+  expect(changed?.pictures.base).toMatchObject({ width: 64, height: 36 });
+  expect(changed?.pictures.refs).toHaveLength(2);
+
+  // the form orders a video: the still is one of its ends; the form stays a video
+  await pickKind(page, "動画");
+  await expect(sentTo(next)).toHaveText(["開始画", "終了画", "設定画"]);
+  await sendTo(next, "終了画").click();
+  await expect(kind(page, "動画")).toBeChecked();
+  await expect(shown(page, "終了画")).toHaveAttribute("src", made);
+  await pictureInto(page, "開始画", "開始画を選ぶ");
+  await sendTo(next, "開始画").click();
+  await expect(kind(page, "動画")).toBeChecked();
+  await expect(shown(page, "開始画")).toHaveAttribute("src", made);
   await words(page).fill("猫が起きる");
   await make(page).click();
   await expect(cards(page).last().locator("video")).toBeVisible();
   const video = await keptJob(page, "猫が起きる");
   expect(video?.kind).toBe("video");
   expect(video?.pictures.first, "the still, as the fake made it").toMatchObject(
-    {
-      width: 64,
-    },
+    { width: 64 },
   );
-  expect(video?.pictures.refs).toHaveLength(1);
-  expect(graphs().at(-1)!["133"].class_type).toBe("MiniMaxH3ReferenceToVideo");
-
-  // changed once more
-  await next.getByRole("button", { name: "元の絵にする" }).click();
-  await expect(kind(page, "静止画")).toBeChecked();
-  await expect(slot(page, "元の絵").locator("img")).toHaveAttribute(
-    "src",
-    `/api/jobs/${id}/still`,
-  );
-  await stillWords(page).fill("猫に帽子をかぶせる");
-  await make(page).click();
-  await expect(cards(page)).toHaveCount(3);
-  await expect(cards(page).last()).toHaveAttribute("data-phase", "done");
-  const changed = await keptJob(page, "猫に帽子をかぶせる");
-  expect(changed?.kind).toBe("still");
-  expect(changed?.pictures.base).toMatchObject({ width: 64, height: 36 });
-
-  // the last picture of a video
-  await next.getByRole("button", { name: "最後の絵にする" }).click();
-  await expect(kind(page, "動画")).toBeChecked();
-  await expect(slot(page, "最後の絵").locator("img")).toHaveAttribute(
-    "src",
-    `/api/jobs/${id}/still`,
-  );
+  expect(video?.pictures.refs).toHaveLength(2);
   await use.click();
   await expect(next).toHaveCount(0);
 });
@@ -4673,22 +4849,23 @@ test("a still is ordered and used next with the keyboard alone", async ({
   await use.focus();
   await page.keyboard.press("Enter");
   const next = card.getByRole("group", { name: "この静止画を次に使う" });
-  await expect(
-    next.getByRole("button", { name: "元の絵にする" }),
-  ).toBeFocused();
+  await expect(sendTo(next, "元画像")).toBeFocused();
   await page.keyboard.press("Tab");
-  await expect(
-    next.getByRole("button", { name: "最初の絵にする" }),
-  ).toBeFocused();
+  await expect(sendTo(next, "設定画")).toBeFocused();
   await page.keyboard.press("Enter");
-  await expect(kind(page, "動画")).toBeChecked();
+  await expect(kind(page, "静止画")).toBeChecked();
   await expect(
-    slot(page, "最初の絵").getByRole("button", { name: "最初の絵を替える" }),
-  ).toBeVisible();
+    page.getByRole("button", { name: "設定画を替える" }),
+  ).toHaveCount(1);
   await expect(
-    next.getByRole("button", { name: "最初の絵にする" }),
+    sendTo(next, "設定画"),
     "the focus stays where it was pressed",
   ).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Enter");
+  await expect(
+    slot(page, "元画像").getByRole("button", { name: "元画像を替える" }),
+  ).toBeVisible();
   await shot(page, "still-keyboard-dark", true);
 });
 
@@ -4753,7 +4930,7 @@ test("reference pictures that are too many for what is ordered are said before t
 });
 
 for (const theme of ["dark", "light"] as const) {
-  for (const width of [1280, 400, 320]) {
+  for (const width of [1280, 800, 400, 320]) {
     test(`stills fit, in the form and in the list: ${theme}, ${width}px`, async ({
       page,
     }) => {
@@ -4764,7 +4941,7 @@ for (const theme of ["dark", "light"] as const) {
       await page.goto("/");
       await pickKind(page, "静止画");
       await stillWords(page).fill(long);
-      await pictureInto(page, "元の絵", "元の絵を選ぶ");
+      await pictureInto(page, "元画像", "元画像を選ぶ");
       await pictureInto(page, "設定画", "設定画を選ぶ");
       await model(page).selectOption(IMAGE_B);
       // the model and the main button stand in one row, within the page
@@ -4824,7 +5001,7 @@ for (const theme of ["dark", "light"] as const) {
       // one column, or two
       const form = (await page.locator("form.order").boundingBox())!;
       const list = (await page.locator(".shelf").boundingBox())!;
-      if (width >= 960) {
+      if (width >= 800) {
         expect(form.x).toBeGreaterThan(list.x + list.width - 1);
       } else {
         expect(form.y + form.height).toBeLessThanOrEqual(list.y + 1);
@@ -4839,7 +5016,7 @@ test("a still is made by a model of the third family, which reads its pictures u
   await page.goto("/");
   await pickKind(page, "静止画");
   await stillWords(page).fill("猫に帽子をかぶせる");
-  await pictureInto(page, "元の絵", "元の絵を選ぶ");
+  await pictureInto(page, "元画像", "元画像を選ぶ");
   await pictureInto(page, "設定画", "設定画を選ぶ");
   await model(page).selectOption(IMAGE_Q);
   await make(page).click();
@@ -4896,7 +5073,7 @@ test("a prompt written for one image model is made by another: its tags are rewr
   await page.goto("/");
   await pickKind(page, "静止画");
   await stillWords(page).fill("猫の毛を白くする");
-  await pictureInto(page, "元の絵", "元の絵を選ぶ");
+  await pictureInto(page, "元画像", "元画像を選ぶ");
   await model(page).selectOption("画像 A");
   await switchEditing(page);
   await write(page).click();
@@ -4946,7 +5123,7 @@ test("the prompt of a still of the third family is written, translated anew and 
   await page.goto("/");
   await pickKind(page, "静止画");
   await stillWords(page).fill("猫の毛を白くする");
-  await pictureInto(page, "元の絵", "元の絵を選ぶ");
+  await pictureInto(page, "元画像", "元画像を選ぶ");
   await model(page).selectOption(IMAGE_Q);
   await switchEditing(page);
   await write(page).click();
@@ -5024,7 +5201,7 @@ for (const theme of ["dark", "light"] as const) {
       await stillWords(page).fill(
         "窓辺に座っている猫の毛を真っ白にして、首に赤くて大きいリボンを結ぶ",
       );
-      await pictureInto(page, "元の絵", "元の絵を選ぶ");
+      await pictureInto(page, "元画像", "元画像を選ぶ");
       await pictureInto(page, "設定画", "設定画を選ぶ");
       await model(page).selectOption(IMAGE_Q_FULL);
       // the model and the main button stand in one row, within the page
