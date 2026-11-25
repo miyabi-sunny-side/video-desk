@@ -7,15 +7,12 @@ export const shelf = $state<{
   current: string;
   /** What the server offers, once it said so. */
   info: Info | null;
-  /** The label whose videos were asked to be written to the depot, until the page takes it up. */
-  asked: string | null;
   /** The label whose videos are played one after the other: the page shows that under its tab, and under no other. */
   preview: string | null;
 }>({
   labels: null,
   current: loadLabel(),
   info: null,
-  asked: null,
   preview: null,
 });
 
@@ -39,10 +36,4 @@ export async function refreshLabels(): Promise<void> {
 export function askPreview(id: string): void {
   select(id);
   shelf.preview = id;
-}
-
-/** Asks for a label's videos to be written to the depot. Its tab opens: the page shows there how it goes. */
-export function askExport(id: string): void {
-  select(id);
-  shelf.asked = id;
 }

@@ -6,19 +6,12 @@
     removeLabel,
     type Label,
   } from "./api";
-  import { exportBlock } from "./export";
   import Icon from "./Icon.svelte";
   import { DEFAULT_LABEL, hiddenTabs, labelProblem, stepTab } from "./labels";
   import Menu, { type MenuItem } from "./Menu.svelte";
   import Modal from "./Modal.svelte";
   import { previewBlock } from "./preview";
-  import {
-    askExport,
-    askPreview,
-    refreshLabels,
-    select,
-    shelf,
-  } from "./shelf.svelte";
+  import { askPreview, refreshLabels, select, shelf } from "./shelf.svelte";
 
   /** How long a finger rests on a tab before its menu opens. */
   const LONG_PRESS_MS = 500;
@@ -237,20 +230,13 @@
   }
 
   function items(label: Label): MenuItem[] {
-    const blocked = exportBlock(shelf.info, label);
     const unplayable = previewBlock(label);
     const list: MenuItem[] = [
       {
-        text: "動画をつないで再生する",
+        text: "動画をつなぐ",
         note: unplayable ?? undefined,
         disabled: unplayable !== null,
         onselect: () => askPreview(label.id),
-      },
-      {
-        text: "動画をつないで depot に書き出す",
-        note: blocked ?? undefined,
-        disabled: blocked !== null,
-        onselect: () => askExport(label.id),
       },
       {
         text: "名前を変える",

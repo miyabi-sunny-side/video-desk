@@ -183,3 +183,31 @@ export function spotText(line: Timeline, time: number): string {
 export function previewBlock(label: Label): string | null {
   return label.videos > 0 ? null : NO_VIDEOS;
 }
+
+/** A key pressed on the page, as far as closing the stage goes. */
+export interface Pressed {
+  key: string;
+  altKey: boolean;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  isComposing: boolean;
+  defaultPrevented: boolean;
+}
+
+/**
+ * Whether a key pressed anywhere on the page closes the stage: Escape, wherever the focus
+ * is. Not while a window or a menu is over the page, or a card is dragged (`layered`):
+ * that one gives way first. Not when what has the focus took the key already, or the key
+ * gives up a conversion of the input method.
+ */
+export function closesStage(pressed: Pressed, layered: boolean): boolean {
+  return (
+    pressed.key === "Escape" &&
+    !pressed.altKey &&
+    !pressed.ctrlKey &&
+    !pressed.metaKey &&
+    !pressed.isComposing &&
+    !pressed.defaultPrevented &&
+    !layered
+  );
+}

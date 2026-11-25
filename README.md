@@ -143,7 +143,7 @@ first and the videos follow below it.
 - 詳しく opens the written prompt, the seed and the model it was made with and, for a failure,
   the reason; この prompt を直して作る there puts that prompt into the prompt box, beside the
   job's words. The icons order the same thing once more, put the job back into the form to
-  change it, and delete it.
+  change it, and delete it (the red trash can, which asks first).
 - The videos of a tab are listed first to last, and a new one goes last. Take a video by the
   grip at its left edge and drop it at another place, or put the focus on the grip and press
   the up or the down arrow, to change the order
@@ -155,9 +155,9 @@ first and the videos follow below it.
 - The tabs in the title row are the labels. A tab lists its videos, and a new video goes under
   the tab that is open. The + after the tabs adds a label: a name, and 普通 (ordinary) or R18.
   The tag icon on a video puts it under another label. A right click on a tab, a long press,
-  or Shift+F10 opens its menu: play its videos one after the other as they would be joined
-  (動画をつないで再生する), write them to the depot as one video
-  (動画をつないで depot に書き出す), rename it, make it R18 or ordinary, delete it.
+  or Shift+F10 opens its menu: join its videos (動画をつなぐ, a player where they play one
+  after the other as they would be joined, and from which they are written to the depot),
+  rename it, make it R18 or ordinary, delete it.
 
 A job first shows "prompt を書いています" (the LLM writes, about ten seconds), then
 "生成中" with the time so far. With an 8-step H3 model on a 16 GB card, a 5-second video of
@@ -711,9 +711,9 @@ curl -s localhost:5018/api/labels/20261125-101500-2abc/order
 
 ## Playing the joined video on the page
 
-動画をつないで再生する in the menu of a tab plays the finished videos of that label one after
-the other on the page, without making a file: to see their order and the pauses before the
-label is written to the depot. It cannot be chosen for a label without a finished video.
+動画をつなぐ in the menu of a tab plays the finished videos of that label one after the other
+on the page, without making a file: to see their order and the pauses before the label is
+written to the depot. It cannot be chosen for a label without a finished video.
 
 - **What plays.** The videos an export joins, in
   [the order of the label](#the-order-of-a-labels-videos). Where the joined video
@@ -725,6 +725,9 @@ label is written to the depot. It cannot be chosen for a label without a finishe
 - **Where.** The player takes the place of the form while it is open. On a window of 800 px
   or wider it is the right half, beside the list. On a narrower one it lies above the list, and stays under the title row while the
   list scrolls below it (on a window at least 640 px high).
+- **Closing.** The cross in the top right corner of the player closes it, and so does Escape,
+  wherever the focus is on the page (a window or a menu that is open over the page closes
+  first). The form is back with what you had written in it.
 - **The list** tells the video that is on screen: its card has a border in the accent
   colour, and the arrowhead in its row is filled. Every numbered video has
   that arrowhead while the player is open: press it to play from that video on. The video on
@@ -733,8 +736,8 @@ label is written to the depot. It cannot be chosen for a label without a finishe
   stretch for each pause. Click or drag on it to move. The time and the length stand beside it.
 - **Keys**, with the focus anywhere in the player: Space plays and stops; the left and the
   right arrow move by a second, and with Shift to where the video before or after begins;
-  Home and End go to the two ends; Escape closes the player. A click on the picture plays
-  and stops as well. At its end the player shows the last picture; played again, it begins anew.
+  Home and End go to the two ends. A click on the picture plays and stops as well. At its
+  end the player shows the last picture; played again, it begins anew.
 - **It follows the list.** Change the order, switch a pause, delete a video or make a new
   one while the player is open, and what plays is the list as it is then. The video on
   screen stays on screen as long as the list has it.
@@ -752,10 +755,10 @@ plays and what is written can differ.
 
 ## Joining a label's videos
 
-動画をつないで depot に書き出す in the menu of a tab joins the finished videos of that label
-into one video and writes it to depot-server. It needs `depot` in the settings file and
-`ffmpeg` on the machine; without one of them the item cannot be chosen and says which is
-missing, as it does for a label without a finished video.
+depot に書き出す in the player ([above](#playing-the-joined-video-on-the-page)) joins the
+finished videos of the label into one video and writes it to depot-server. It needs `depot`
+in the settings file and `ffmpeg` on the machine; without one of them the button cannot be
+pressed, and says beside it which is missing.
 
 1. **Which videos.** The jobs under the label that are done, in
    [the order of the label](#the-order-of-a-labels-videos): the order the tab lists them in.

@@ -501,9 +501,6 @@
     }
     const forward = event.key === "ArrowRight" || event.key === "ArrowUp";
     switch (event.key) {
-      case "Escape":
-        onclose();
-        break;
       case " ":
         if (event.target instanceof HTMLButtonElement) {
           // the button under the focus takes it
@@ -537,7 +534,7 @@
   }
 </script>
 
-<!-- The keys of the player are taken where the focus is inside it. -->
+<!-- The keys of the player are taken where the focus is inside it. Escape closes it from anywhere on the page, which the page sees to. -->
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <div
   class="player"
@@ -555,6 +552,18 @@
   data-still={still}
   {onkeydown}
 >
+  <div class="head">
+    <button
+      class="icon-btn"
+      type="button"
+      aria-label="閉じる"
+      title="閉じる"
+      onclick={onclose}
+    >
+      <Icon name="x" />
+    </button>
+  </div>
+
   <!-- A click on the picture is a shorter way to the button below, which the keyboard has. -->
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div
@@ -647,15 +656,6 @@
     >
       depot に書き出す
     </button>
-    <button
-      class="icon-btn"
-      type="button"
-      aria-label="閉じる"
-      title="閉じる"
-      onclick={onclose}
-    >
-      <Icon name="x" />
-    </button>
   </div>
 </div>
 
@@ -668,6 +668,12 @@
     border-radius: var(--radius-md)
     background: var(--c-surface-raised)
     overflow: hidden
+
+  // The top row: what closes the player, in its right corner, above the picture.
+  .head
+    display: flex
+    justify-content: flex-end
+    padding: var(--sp-1)
 
   // The frame of the joined video: the first video's. A video of another shape lies in its
   // middle, as large as fits, with black around it. --room is the most the stage is high.

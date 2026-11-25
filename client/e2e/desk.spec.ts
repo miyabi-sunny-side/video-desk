@@ -128,15 +128,18 @@ const slot = (page: Page, name: string, options: { exact?: boolean } = {}) =>
 const tab = (page: Page, name: string) =>
   page.getByRole("tab", { name, exact: true });
 const menu = (page: Page) => page.getByRole("menu");
-/** The item of a tab's menu that writes the label's videos to the depot. */
-const exportItem = (page: Page) =>
-  menu(page).getByRole("menuitem", { name: /^動画をつないで depot/ });
 /** The item of a tab's menu that plays the label's videos one after the other. */
 const previewItem = (page: Page) =>
-  menu(page).getByRole("menuitem", { name: /^動画をつないで再生する/ });
+  menu(page).getByRole("menuitem", { name: /^動画をつなぐ/ });
 /** Where the videos of the open tab are played one after the other. */
 const player = (page: Page) =>
   page.getByRole("group", { name: "つないだ動画の再生" });
+/** What closes the player. */
+const closer = (page: Page) =>
+  player(page).getByRole("button", { name: "閉じる" });
+/** What writes the videos of the player to the depot. */
+const exportButton = (page: Page) =>
+  player(page).getByRole("button", { name: "depot に書き出す" });
 /** Where the whole stands, and what moves it. */
 const position = (page: Page) =>
   player(page).getByRole("slider", { name: "再生位置" });
@@ -2832,12 +2835,14 @@ test("the menu of a tab renames the label, makes it R18 or not, and deletes it",
   // right click: another name
   await tab(page, "解説").click({ button: "right" });
   await expect(menu(page).getByRole("menuitem")).toHaveText([
-    /^動画をつないで再生する/,
-    /^動画をつないで depot/,
+    /^動画をつなぐ/,
     "名前を変える",
     "R18 にする",
     /^消す/,
   ]);
+  await expect(
+    menu(page).getByRole("menuitem", { name: /depot に書き出す/ }),
+  ).toHaveCount(0);
   await shot(page, "menu", true);
   await menu(page).getByRole("menuitem", { name: "名前を変える" }).click();
   const rename = page.getByRole("dialog", { name: "名前を変える" });
@@ -2855,7 +2860,6 @@ test("the menu of a tab renames the label, makes it R18 or not, and deletes it",
   // the keyboard: R18, at once
   await page.keyboard.press("Shift+F10");
   await expect(menu(page).getByRole("menuitem").first()).toBeFocused();
-  await page.keyboard.press("ArrowDown");
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("ArrowDown");
   await expect(
@@ -2900,50 +2904,51 @@ test("the menu of a tab renames the label, makes it R18 or not, and deletes it",
   await expect(tab(page, "講座")).toHaveCount(0);
   await expect(tab(page, "未分類")).toHaveAttribute("aria-selected", "true");
 
-  // the default label is played, written out and renamed, and nothing else
+  // the default label is played and renamed, and nothing else
   await tab(page, "未分類").click({ button: "right" });
   await expect(menu(page).getByRole("menuitem")).toHaveText([
-    /^動画をつないで再生する/,
-    /^動画をつないで depot/,
+    /^動画をつなぐ/,
     "名前を変える",
   ]);
 });
 
-test("the menu of a tab joins the label's videos and writes them to the depot", async ({
+test("the menu of a tab joins the label's videos, which the player writes to the depot", async ({
   page,
 }) => {
   await page.goto("/");
   await addLabel(page, "解説");
   // nothing to join yet: the item is there and says why it cannot be chosen
   await tab(page, "解説").click({ button: "right" });
-  await expect(exportItem(page)).toHaveAttribute("aria-disabled", "true");
-  await expect(exportItem(page)).toContainText("出来た動画がありません");
+  await expect(previewItem(page)).toHaveAttribute("aria-disabled", "true");
+  await expect(previewItem(page)).toContainText("出来た動画がありません");
   await page.keyboard.press("Escape");
   await expect(exportRow(page)).toHaveCount(0);
 
   await order(page, "猫が窓の外を見る");
   // the video is there: so is the item, without waiting for the labels to be read again
   await tab(page, "解説").click({ button: "right" });
-  await expect(exportItem(page)).not.toHaveAttribute("aria-disabled", {
+  await expect(previewItem(page)).not.toHaveAttribute("aria-disabled", {
     timeout: 1500,
   });
   await page.keyboard.press("Escape");
   await order(page, "猫がこちらを向く");
-  // asked from another tab: the label's tab opens and shows its videos and how it goes
+  // joined from another tab: the label's tab opens, and the player writes its videos out
+  // and shows how it goes
   await tab(page, "未分類").click();
   set("depot_hold");
-  await tab(page, "解説").click({ button: "right" });
-  await exportItem(page).click();
+  await play(page, "解説");
   await expect(tab(page, "解説")).toHaveAttribute("aria-selected", "true");
   await expect(cards(page)).toHaveCount(2, { timeout: 1000 });
+  await exportButton(page).click();
+  await expect(player(page)).toHaveCount(0);
   await expect(exportRow(page).getByRole("status")).toHaveText(
     "depot へ送っています",
   );
   await expect(exportRow(page).getByRole("button")).toHaveCount(0);
   await shot(page, "export-sending");
   // asked once more while it is under way: no second one begins
-  await tab(page, "解説").click({ button: "right" });
-  await exportItem(page).click();
+  await play(page, "解説");
+  await exportButton(page).click();
   await expect(exportRow(page).getByRole("status")).toHaveText(
     "depot へ送っています",
   );
@@ -2987,12 +2992,18 @@ test("a failed export says where it stopped and is tried again; an R18 label goe
   await addLabel(page, "別室", "R18");
   await order(page, "猫が眠る");
 
-  // with the keyboard alone
+  // with the keyboard alone: the menu joins the videos, and the player writes them out
   set("depot_label_refused");
   await tab(page, "別室 R18").focus();
   await page.keyboard.press("Shift+F10");
-  await page.keyboard.press("ArrowDown");
-  await expect(exportItem(page)).toBeFocused();
+  await expect(previewItem(page)).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(
+    player(page).getByRole("button", { name: "一時停止" }),
+  ).toBeFocused();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await expect(exportButton(page)).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(exportRow(page).getByRole("status")).toHaveText(
     "depot のラベルを R18 にできませんでした",
@@ -3023,9 +3034,11 @@ test("a failed export says where it stopped and is tried again; an R18 label goe
   ).toHaveAttribute("href", /\/view\/video-desk\/r18\//);
 });
 
-test("without a depot or without ffmpeg the menu says why nothing can be written", async ({
+test("without a depot or without ffmpeg the player says why nothing can be written, beside its button", async ({
   page,
 }) => {
+  await page.goto("/");
+  await order(page, "猫が窓の外を見る");
   for (const [patch, why] of [
     [{ depot: false }, "depot の設定がありません"],
     [{ ffmpeg: false }, "サーバーに ffmpeg がありません"],
@@ -3036,12 +3049,25 @@ test("without a depot or without ffmpeg the menu says why nothing can be written
       await route.fulfill({ response, json: { ...info, ...patch } });
     });
     await page.goto("/");
+    // the menu joins the videos all the same, and says nothing of the depot
     await tab(page, "未分類").click({ button: "right" });
-    await expect(exportItem(page)).toHaveAttribute("aria-disabled", "true");
-    await expect(exportItem(page)).toContainText(why);
-    await exportItem(page).click({ force: true });
-    await expect(menu(page)).toBeVisible();
-    await page.keyboard.press("Escape");
+    await expect(previewItem(page)).not.toHaveAttribute("aria-disabled");
+    await expect(menu(page)).not.toContainText(why);
+    await previewItem(page).click();
+    await expect(player(page)).toHaveAttribute("data-state", "playing");
+    await expect(exportButton(page)).toBeDisabled();
+    const reason = player(page).getByText(why, { exact: true });
+    await expect(reason).toBeVisible();
+    // on the same line, just before the button
+    const said = (await reason.boundingBox())!;
+    const button = (await exportButton(page).boundingBox())!;
+    expect(said.x + said.width).toBeLessThanOrEqual(button.x);
+    expect(button.x - (said.x + said.width)).toBeLessThanOrEqual(16);
+    expect(
+      Math.abs(said.y + said.height / 2 - (button.y + button.height / 2)),
+    ).toBeLessThanOrEqual(4);
+    await exportButton(page).click({ force: true });
+    await expect(player(page)).toBeVisible();
     // the page is as usual otherwise: this is no failure
     await expect(page.getByRole("alert")).toHaveCount(0);
     await expect(exportRow(page)).toHaveCount(0);
@@ -3082,7 +3108,7 @@ test("the tabs are worked with the keyboard and with a long press", async ({
   await expect(menu(page)).toBeVisible();
   await rested.dispatchEvent("pointerup", finger);
   await rested.dispatchEvent("click");
-  await expect(menu(page).getByRole("menuitem").nth(2)).toHaveText(
+  await expect(menu(page).getByRole("menuitem").nth(1)).toHaveText(
     "名前を変える",
   );
   await page.keyboard.press("Escape");
@@ -3250,8 +3276,8 @@ for (const theme of ["dark", "light"] as const) {
       // writing a label's videos to the depot: a failure with its reason, then the result
       await tab(page, "未分類").click();
       set("depot_full");
-      await tab(page, "未分類").click({ button: "right" });
-      await exportItem(page).click();
+      await play(page);
+      await exportButton(page).click();
       await expect(exportRow(page).getByRole("status")).toHaveText(
         "depot へ送れませんでした",
       );
@@ -3861,6 +3887,142 @@ test("from the player the videos are written to the depot; another tab closes it
     player(page).getByRole("button", { name: "depot に書き出す" }),
   ).toBeDisabled();
   await expect(player(page)).toContainText("depot の設定がありません");
+});
+
+for (const [width, height] of [
+  [1280, 800],
+  [800, 700],
+  [400, 800],
+] as const) {
+  test(`the cross in the top right corner of the player closes it, and the form is as it was: ${width}x${height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height });
+    await page.goto("/");
+    await order(page, "猫が窓の外を見る");
+    await order(page, "りんごが机の上で転がる");
+    // what the form holds before the videos are played
+    await words(page).fill("色の板がゆっくり回る");
+    await slot(page, "最初の絵").getByRole("button").click();
+    await page.getByRole("button", { name: "執務室" }).click();
+    await expect(slot(page, "最初の絵").locator("img")).toBeVisible();
+
+    await play(page);
+    // one cross, in the top right corner, above the picture, in sight as the player opens
+    await expect(closer(page)).toHaveCount(1);
+    await expect(closer(page)).toHaveAttribute("title", "閉じる");
+    await expect(closer(page)).toBeInViewport({ ratio: 1 });
+    const box = (await player(page).boundingBox())!;
+    const cross = (await closer(page).boundingBox())!;
+    const stage = (await player(page).locator(".stage").boundingBox())!;
+    expect(cross.width).toBeCloseTo(36, 0);
+    expect(cross.height).toBeCloseTo(36, 0);
+    expect(cross.y - box.y).toBeLessThanOrEqual(48);
+    expect(box.x + box.width - (cross.x + cross.width)).toBeLessThanOrEqual(16);
+    expect(cross.y + cross.height).toBeLessThanOrEqual(stage.y);
+    expect(await overflow(page)).toBeLessThanOrEqual(0);
+    await shot(page, `preview-cross-${width}x${height}`, true);
+
+    await closer(page).click();
+    await expect(player(page)).toHaveCount(0);
+    await expect(words(page)).toBeVisible();
+    await expect(words(page)).toHaveValue("色の板がゆっくり回る");
+    await expect(slot(page, "最初の絵").locator("img")).toBeVisible();
+    await expect(tab(page, "未分類")).toBeFocused();
+  });
+}
+
+test("Escape closes the player wherever the focus is; a window, a menu or a drag over the page gives way first", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/");
+  await order(page, "猫が窓の外を見る");
+  await order(page, "りんごが机の上で転がる");
+  await words(page).fill("色の板がゆっくり回る");
+
+  // from a row of the list
+  await play(page);
+  await opener(cards(page).first()).focus();
+  await page.keyboard.press("Escape");
+  await expect(player(page)).toHaveCount(0);
+  await expect(words(page)).toBeVisible();
+  await expect(words(page)).toHaveValue("色の板がゆっくり回る");
+  await expect(opener(cards(page).first())).toHaveAttribute(
+    "aria-expanded",
+    "false",
+  );
+
+  // a window opened from a card: Escape closes the window alone, then the player
+  await play(page);
+  await unfold(cards(page).first());
+  const move = cards(page)
+    .first()
+    .getByRole("button", { name: "ラベルを移す" });
+  await move.click();
+  const dialog = page.getByRole("dialog", { name: "ラベルを移す" });
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(player(page)).toBeVisible();
+  await expect(move).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(player(page)).toHaveCount(0);
+  await expect(words(page)).toBeVisible();
+
+  // the menu of a tab, and a card in hand
+  await play(page);
+  await tab(page, "未分類").click({ button: "right" });
+  await expect(menu(page)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(menu(page)).toBeHidden();
+  await expect(player(page)).toBeVisible();
+  await take(page, 1, 300);
+  await page.keyboard.press("Escape");
+  await expect(cards(page).nth(1)).not.toHaveClass(/held/);
+  await page.mouse.up();
+  await expect(player(page)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(player(page)).toHaveCount(0);
+});
+
+test("the icon that deletes a job is in the colour of danger, in the dark and in the light", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await order(page, "猫が窓の外を見る");
+  const card = cards(page).first();
+  await unfold(card);
+  /** The colour a variable of the theme stands for, as a computed style says it. */
+  const resolved = (variable: string) =>
+    page.evaluate((variable) => {
+      const probe = document.createElement("i");
+      probe.style.color = `var(${variable})`;
+      document.body.append(probe);
+      const colour = getComputedStyle(probe).color;
+      probe.remove();
+      return colour;
+    }, variable);
+  const colour = (name: string) =>
+    card
+      .getByRole("button", { name, exact: true })
+      .evaluate((button) => getComputedStyle(button).color);
+  for (const theme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme: theme });
+    const danger = await resolved("--c-danger");
+    const ink = await resolved("--c-on-surface");
+    expect(danger).not.toBe(ink);
+    await expect.poll(() => colour("消す")).toBe(danger);
+    for (const other of [
+      "ラベルを移す",
+      "コマを切り出す",
+      "同じ内容でもう一度作る",
+      "直して作る",
+    ]) {
+      expect(await colour(other)).toBe(ink);
+    }
+    await shot(page, `card-open-${theme}`);
+  }
 });
 
 test("the videos of an R18 label play under its tab, and are gone with it", async ({
@@ -5411,6 +5573,7 @@ for (const theme of ["dark", "light"] as const) {
       await fits();
       await shot(page, `open-${theme}-${width}`);
       await play(page);
+      await expect(closer(page)).toBeInViewport({ ratio: 1 });
       await fits();
       await shot(page, `playing-${theme}-${width}`);
     });

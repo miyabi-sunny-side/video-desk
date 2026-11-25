@@ -32,7 +32,7 @@
   import { labelProblem } from "../lib/labels";
   import Modal from "../lib/Modal.svelte";
   import Picker from "../lib/Picker.svelte";
-  import { sequence, taken } from "../lib/preview";
+  import { closesStage, sequence, taken } from "../lib/preview";
   import Preview from "../lib/Preview.svelte";
   import PromptEditor from "../lib/PromptEditor.svelte";
   import { refreshLabels, shelf } from "../lib/shelf.svelte";
@@ -298,17 +298,6 @@
     }
   });
 
-  // An export asked for from a tab's menu is begun here, where its progress shows.
-  $effect(() => {
-    const label = shelf.asked;
-    if (label !== null) {
-      untrack(() => {
-        shelf.asked = null;
-        void begin(label);
-      });
-    }
-  });
-
   $effect(() => {
     let polls = 0;
     const timer = window.setInterval(() => {
@@ -448,6 +437,20 @@
   function closePreview() {
     leavePreview();
     document.getElementById(`tab-${shelf.current}`)?.focus();
+  }
+
+  /** Escape closes the stage wherever the focus is on the page. A window or a menu over the page, or a card in hand, gives way first. */
+  function closeOnEscape(event: KeyboardEvent) {
+    if (!previewing) {
+      return;
+    }
+    const layered =
+      list?.sorting() === true ||
+      document.querySelector('[aria-modal="true"], .menu') !== null;
+    if (closesStage(event, layered)) {
+      event.preventDefault();
+      closePreview();
+    }
   }
 
   /** From the stage on to the depot: the stage closes, and the page shows how the writing goes. */
@@ -887,6 +890,8 @@
     return "設定画を選ぶ";
   }
 </script>
+
+<svelte:window onkeydown={closeOnEscape} />
 
 {#snippet unread()}
   {#if failed}
@@ -1383,7 +1388,7 @@
       grid-row: 1
       position: sticky
       top: calc(var(--header-h) + var(--sp-5))
-      --room: max(160px, calc(100dvh - var(--header-h) - 2 * var(--sp-5) - 96px))
+      --room: max(160px, calc(100dvh - var(--header-h) - 2 * var(--sp-5) - 140px))
 
       // what is said before anything is read
       > :global(.state), > :global(.state-wrap)

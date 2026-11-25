@@ -444,7 +444,7 @@
               <Icon name="pencil" />
             </button>
             <button
-              class="icon-btn"
+              class="icon-btn danger"
               type="button"
               aria-label="消す"
               title="消す"

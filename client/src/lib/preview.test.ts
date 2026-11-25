@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { Job, Label } from "./api";
 import {
+  closesStage,
   finished,
   fitted,
   lastPicture,
@@ -307,5 +308,45 @@ describe("fitted", () => {
     expect(place.height).toBeCloseTo(266.67, 2);
     expect(place.x).toBe(0);
     expect(place.y).toBeCloseTo((864 - 266.67) / 2, 2);
+  });
+});
+
+describe("closesStage", () => {
+  const escape = {
+    key: "Escape",
+    altKey: false,
+    ctrlKey: false,
+    metaKey: false,
+    isComposing: false,
+    defaultPrevented: false,
+  };
+
+  it("closes the stage on Escape, wherever the focus is", () => {
+    expect(closesStage(escape, false)).toBe(true);
+  });
+
+  it("leaves it open on another key", () => {
+    expect(closesStage({ ...escape, key: " " }, false)).toBe(false);
+    expect(closesStage({ ...escape, key: "Enter" }, false)).toBe(false);
+  });
+
+  it("leaves it open while a window or a menu is over the page: that one closes first", () => {
+    expect(closesStage(escape, true)).toBe(false);
+  });
+
+  it("leaves it open when what has the focus took the key already", () => {
+    expect(closesStage({ ...escape, defaultPrevented: true }, false)).toBe(
+      false,
+    );
+  });
+
+  it("leaves it open when the key gives up a conversion of the input method", () => {
+    expect(closesStage({ ...escape, isComposing: true }, false)).toBe(false);
+  });
+
+  it("leaves it open with Alt, Ctrl or Meta held", () => {
+    expect(closesStage({ ...escape, altKey: true }, false)).toBe(false);
+    expect(closesStage({ ...escape, ctrlKey: true }, false)).toBe(false);
+    expect(closesStage({ ...escape, metaKey: true }, false)).toBe(false);
   });
 });
