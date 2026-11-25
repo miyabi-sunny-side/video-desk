@@ -149,11 +149,10 @@ first and the videos follow below it.
   the up or the down arrow, to change the order
   (["The order of a label's videos"](#the-order-of-a-labels-videos)).
 - The scissors of an open video cut a frame out of it. Stop the video where you want, step
-  frame by frame with the two arrows, and press the slot of the form the frame goes into:
-  開始画, 終了画 or 設定画 while the form orders a video, 元画像 or 設定画 while it orders a
-  still. The form goes on ordering what it orders. 開始画, 終了画 and 元画像 take the place of
-  the picture there, and the next order takes the shape of the video; 設定画 goes after the
-  reference pictures already there.
+  frame by frame with the two arrows, and press the slot the frame goes into: 開始画, 終了画
+  or 設定画 while the form orders a video, 元画像 or 設定画 while it orders a still. The
+  frame replaces the picture in that slot, in the shape of the video, or goes after the
+  reference pictures; the form stays on what it orders.
 - Under 詳しい設定 you can fix the seed.
 - The tabs in the title row are the labels. A tab lists its videos, and a new video goes under
   the tab that is open. The + after the tabs adds a label: a name, and 普通 (ordinary) or R18.
@@ -436,15 +435,12 @@ form are rewritten into the form its model reads, so a prompt that was written f
 model can be made with another, and the job shows the prompt as it was sent. The prompt
 of a video is not touched: a video counts its pictures in another way.
 
-**From a video.** With the form on 静止画, the scissors under a finished video offer 元画像
-and 設定画. 元画像 puts the frame on screen into the picture to change; write what to change
-and press 作る.
+**From a video.** With the form on 静止画, the scissors under a finished video put a frame
+into 元画像; write what to change and press 作る.
 
 **The card of a still**, opened, shows the picture. A click opens it at its full size in a window
-of its own, and the arrow down saves it as a PNG. The bent arrow opens where the still goes
-next, the slots of the form as it is now: 元画像 (change it once more) and 設定画 while the
-form orders a still, 開始画, 終了画 (an end of the next video, in the shape of the still) and
-設定画 while it orders a video.
+of its own, and the arrow down saves it as a PNG. The bent arrow offers the same slots as the
+scissors: 元画像 (change it once more) or 設定画 on 静止画; 開始画, 終了画 or 設定画 on 動画.
 The other icons are those of a video: move it to another label, order the same once more,
 put it back into the form, delete it.
 
