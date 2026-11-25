@@ -3,6 +3,7 @@
 
   import Icon from "./Icon.svelte";
   import {
+    finished,
     fitted,
     lastPicture,
     neighbour,
@@ -150,6 +151,8 @@
   }
 
   let probing = false;
+  /** The player is closed: nothing more is asked for. */
+  let closed = false;
 
   /** Reads the header of every video that is not known yet, one after the other. */
   async function learn() {
@@ -160,7 +163,7 @@
     try {
       for (;;) {
         const next = clips.find((clip) => !(clip.id in facts));
-        if (!next) {
+        if (!next || closed) {
           return;
         }
         facts[next.id] = await probe(next.id);
@@ -291,7 +294,9 @@
     stood = spot.still ? time - part.start - part.seconds : 0;
     waiting = false;
     ahead();
-    if (playing && !still) {
+    // a video that stands at its very end is not started: that would play it anew. The
+    // next frame of the page finds it over, and goes on from there
+    if (playing && !still && !screen.ended) {
       void start(screen);
     }
   }
@@ -392,6 +397,7 @@
     return () => {
       cancelAnimationFrame(handle);
       ticket += 1;
+      closed = true;
       // the screens let go of their videos
       for (const screen of both) {
         screen?.pause();
@@ -416,7 +422,6 @@
       void show(0);
       return;
     }
-    ended = false;
     if (waiting) {
       // a moment was on its way to the stage: that moment, as the whole is now
       void show(time);
@@ -430,6 +435,8 @@
     }
     index = at;
     stood = Math.min(stood, now.parts[at].still);
+    // at its end only if nothing was added behind where the stage stands
+    ended = finished(now, at, screens[front]?.ended ?? false, still, stood);
     ahead();
   }
 
@@ -509,9 +516,10 @@
       case "ArrowRight":
       case "ArrowUp":
         if (line) {
+          // from where the whole is asked to stand, which a press just before may have moved
           void show(
             event.shiftKey
-              ? neighbour(line, index, forward ? 1 : -1)
+              ? neighbour(line, spotAt(line, time).index, forward ? 1 : -1)
               : time + (forward ? STEP : -STEP),
           );
         }
@@ -572,23 +580,25 @@
     {#if (!line && !broken) || waiting}
       <span class="busy"><span class="spinner" aria-hidden="true"></span></span>
     {/if}
+    {#if broken}
+      <p class="problem" role="alert">
+        <Icon name="alert-triangle" />
+        <span>動画を読み込めませんでした</span>
+        <button
+          class="icon-btn"
+          type="button"
+          aria-label="もう一度読み込む"
+          title="もう一度読み込む"
+          onclick={(event) => {
+            event.stopPropagation();
+            again();
+          }}
+        >
+          <Icon name="refresh-cw" />
+        </button>
+      </p>
+    {/if}
   </div>
-
-  {#if broken}
-    <p class="problem" role="alert">
-      <Icon name="alert-triangle" />
-      <span>動画を読み込めませんでした</span>
-      <button
-        class="icon-btn"
-        type="button"
-        aria-label="もう一度読み込む"
-        title="もう一度読み込む"
-        onclick={again}
-      >
-        <Icon name="refresh-cw" />
-      </button>
-    </p>
-  {/if}
 
   <div class="transport">
     <button
@@ -699,18 +709,29 @@
     to
       opacity: 1
 
+  // Over the picture, so that the player is as high as it was.
   .problem
+    position: absolute
+    right: 0
+    bottom: 0
+    left: 0
+    z-index: 3
     display: flex
     align-items: center
     gap: var(--sp-2)
     margin: 0
     padding: var(--sp-1) var(--sp-1) var(--sp-1) var(--sp-3)
-    color: var(--c-danger)
+    background: var(--c-scrim)
+    color: #fff
     font-size: var(--fs-sm)
+    cursor: default
 
     span
       flex: 1
       min-width: 0
+
+    .icon-btn
+      color: #fff
 
   .transport
     display: flex

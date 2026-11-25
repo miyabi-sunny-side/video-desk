@@ -71,20 +71,43 @@ export function timeline(
   return parts.length > 0 ? { parts, total: start } : null;
 }
 
-/** What shows at `time` seconds of the whole. A time outside it is taken as its nearest end. */
+/**
+ * What shows at `time` seconds of the whole. A time outside it is taken as its nearest end.
+ * The video is the last one that has begun by then: where a video begins is told by its
+ * `start` alone, not by the lengths before it, whose sum may fall short of it by a hair.
+ */
 export function spotAt(line: Timeline, time: number): Spot {
-  for (const [index, part] of line.parts.entries()) {
-    const into = Math.max(0, time - part.start);
-    if (into < part.seconds) {
-      return { index, at: into, still: false };
-    }
-    if (into < part.seconds + part.still) {
-      return { index, at: part.seconds, still: true };
-    }
+  const last = line.parts.length - 1;
+  if (time >= line.total) {
+    const part = line.parts[last];
+    return { index: last, at: part.seconds, still: part.still > 0 };
   }
-  const index = line.parts.length - 1;
-  const last = line.parts[index];
-  return { index, at: last.seconds, still: last.still > 0 };
+  const after = line.parts.findIndex((part) => part.start > time);
+  const index = after < 0 ? last : Math.max(after - 1, 0);
+  const part = line.parts[index];
+  const into = Math.max(0, time - part.start);
+  return into < part.seconds
+    ? { index, at: into, still: false }
+    : { index, at: part.seconds, still: part.still > 0 };
+}
+
+/**
+ * Whether nothing of the whole is left to play: the stage shows the last video, played to
+ * its end (`over`), and the pause after it is over too. `still`: the stage stands on the
+ * last picture for a pause, and has for `stood` seconds.
+ */
+export function finished(
+  line: Timeline,
+  index: number,
+  over: boolean,
+  still: boolean,
+  stood: number,
+): boolean {
+  const part = line.parts[index];
+  if (index < line.parts.length - 1) {
+    return false;
+  }
+  return still ? stood >= part.still : over && part.still === 0;
 }
 
 /** The moment of the whole that lies `into` seconds into the part of the video at `index`, its pause counted on. */

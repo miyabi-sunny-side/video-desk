@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { Job, Label } from "./api";
 import {
+  finished,
   fitted,
   lastPicture,
   neighbour,
@@ -112,6 +113,79 @@ describe("spotAt", () => {
   it("ends on the last picture of a last video that is not paused after", () => {
     const line = timeline([{ id: "a", pause: false }], { a: 2 }, 1)!;
     expect(spotAt(line, 2)).toEqual({ index: 0, at: 2, still: false });
+  });
+});
+
+describe("spotAt, where the lengths do not add up evenly", () => {
+  // 73 pictures at 24 a second, as a browser tells the length; sums of such lengths are
+  // not exact, and where a video begins must still be that video's beginning
+  const lengths = [
+    ...[3.041667, 3.041667, 3.041667, 3.041667],
+    ...[5.041667, 8.041667, 3.041667, 3.041667, 5.041667, 8.041667],
+  ];
+
+  for (const pauses of [false, true]) {
+    it(`finds every video at the moment it begins (${pauses ? "with" : "without"} pauses)`, () => {
+      const clips = lengths.map((_, n) => ({ id: `v${n}`, pause: pauses }));
+      const line = timeline(
+        clips,
+        Object.fromEntries(lengths.map((seconds, n) => [`v${n}`, seconds])),
+        1,
+      )!;
+      for (const [index, part] of line.parts.entries()) {
+        expect(spotAt(line, part.start)).toEqual({
+          index,
+          at: 0,
+          still: false,
+        });
+        expect(spotAt(line, timeOf(line, index, 0))).toEqual({
+          index,
+          at: 0,
+          still: false,
+        });
+        expect(neighbour(line, index, 1)).toBe(
+          line.parts[index + 1]?.start ?? line.total,
+        );
+      }
+    });
+  }
+
+  it("takes a moment just before a video begins as the end of the one before", () => {
+    const line = timeline(
+      [
+        { id: "a", pause: false },
+        { id: "b", pause: false },
+      ],
+      { a: 3.041667, b: 3.041667 },
+      1,
+    )!;
+    const spot = spotAt(line, 3.0416);
+    expect(spot.index).toBe(0);
+    expect(spot.at).toBeCloseTo(3.0416, 6);
+  });
+});
+
+describe("finished", () => {
+  it("is so when the last video has played to its end and is not paused after", () => {
+    const line = timeline([{ id: "a", pause: false }], { a: 2 }, 1)!;
+    expect(finished(line, 0, true, false, 0)).toBe(true);
+    expect(finished(line, 0, false, false, 0)).toBe(false);
+  });
+
+  it("is so only once the pause after the last video is over", () => {
+    expect(finished(three(), 2, true, false, 0)).toBe(false);
+    expect(finished(three(), 2, true, true, 0.4)).toBe(false);
+    expect(finished(three(), 2, true, true, 1)).toBe(true);
+  });
+
+  it("is so on a last picture that stood for a pause which is switched off since", () => {
+    const line = timeline([{ id: "a", pause: false }], { a: 2 }, 1)!;
+    expect(finished(line, 0, true, true, 0)).toBe(true);
+  });
+
+  it("is not so while a video follows", () => {
+    expect(finished(three(), 1, true, false, 0)).toBe(false);
+    expect(finished(three(), 0, true, true, 1)).toBe(false);
   });
 });
 

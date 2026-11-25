@@ -537,11 +537,12 @@ marking the default label R18 or deleting it (`default_label`).
 - The player on the page plays the videos' own files and not the joined one. It shows the
   order, the pauses and the frame of the joined video, not its pictures as they are encoded
   anew. A video whose frame rate differs from the first one's plays at its own rate. Where
-  one video follows another its first picture is there at once, but the browser takes up
-  to a tenth of a second to set the file going: the first picture stands that much longer,
-  the sound has a gap as short, and the whole takes that much longer than the joined
-  video for each of its videos. A video that is not read yet when its turn comes is waited
-  for on the last picture of the one before.
+  one video follows another its first picture is there at once, but the browser takes
+  about a tenth of a second to set a file with sound going: the first picture stands that
+  much longer, the sound has a gap as short, and the whole takes that much longer than
+  the joined video for each of its videos. A video without sound begins at once. A video
+  that is not read yet when its turn comes is waited for on the last picture of the one
+  before.
 - The player reads the length of every video when it opens, one after the other, and begins
   to play once it has them all. While the page is out of sight, as in a browser tab that is
   not shown, it stops at the end of the video it plays and goes on when the page is back.

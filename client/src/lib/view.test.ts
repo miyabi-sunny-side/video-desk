@@ -374,5 +374,8 @@ describe("scrollToShow", () => {
     // taller than what is in sight: its beginning is what is shown
     expect(scrollToShow({ top: 64, bottom: 900 }, 64, 500)).toBe(0);
     expect(scrollToShow({ top: 20, bottom: 900 }, 64, 500)).toBe(-44);
+    // also when it lies further down, or wholly below the window
+    expect(scrollToShow({ top: 300, bottom: 1100 }, 64, 500)).toBe(236);
+    expect(scrollToShow({ top: 1682, bottom: 2400 }, 64, 500)).toBe(1618);
   });
 });

@@ -145,7 +145,7 @@ export function orderForm(draft: Draft, label: string): FormData {
 /**
  * How far the page has to scroll for a box to be in sight between `top` and `bottom`: the
  * top of a box that is partly or wholly hidden comes to `top`. 0 when all of it is in
- * sight, or as much of it as there is room for.
+ * sight. A box that is taller than the room is shown from its beginning, wherever it lies.
  */
 export function scrollToShow(
   box: { top: number; bottom: number },
@@ -153,7 +153,7 @@ export function scrollToShow(
   bottom: number,
 ): number {
   const fits = box.bottom - box.top <= bottom - top;
-  const hidden = box.top < top || (fits && box.bottom > bottom);
+  const hidden = fits ? box.top < top || box.bottom > bottom : box.top !== top;
   return hidden ? box.top - top : 0;
 }
 

@@ -1941,23 +1941,34 @@ const COLOURS: Record<string, [number, number, number]> = {
 };
 
 /**
- * Makes a test video of one second under ROOT, with sound: its pictures are `early` for
- * three quarters of a second and `late` from then on, so that its last picture is told
- * from its first and from every other video.
+ * Makes a test video under ROOT: its pictures are `early` up to its last quarter of a
+ * second and `late` from then on, so that its last picture is told from its first and from
+ * every other video. It is one second long and has sound, unless `pictures` says how many
+ * pictures it has (24 a second): then it has none, and is exactly that long.
  */
-function film(name: string, early: string, late: string, size = "160x96") {
+function film(
+  name: string,
+  early: string,
+  late: string,
+  size = "160x96",
+  pictures?: number,
+) {
   if (existsSync(join(ROOT, name))) {
     return;
   }
-  const colour = (c: string, d: number) => `color=c=${c}:s=${size}:r=24:d=${d}`;
+  const colour = (c: string, n: number) =>
+    `color=c=${c}:s=${size}:r=24:d=${(n / 24).toFixed(6)}`;
+  const sound = pictures === undefined;
   execFileSync("ffmpeg", [
     ...["-nostdin", "-v", "error", "-y"],
-    ...["-f", "lavfi", "-i", colour(early, 0.75)],
-    ...["-f", "lavfi", "-i", colour(late, 0.25)],
-    ...["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=1"],
-    ...["-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v]"],
-    ...["-map", "[v]", "-map", "2:a", "-c:v", "libx264", "-pix_fmt", "yuv420p"],
-    ...["-c:a", "aac", "-shortest", join(ROOT, name)],
+    ...["-f", "lavfi", "-i", colour(early, (pictures ?? 24) - 6)],
+    ...["-f", "lavfi", "-i", colour(late, 6)],
+    ...(sound
+      ? ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=1"]
+      : []),
+    ...["-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v]", "-map", "[v]"],
+    ...(sound ? ["-map", "2:a", "-c:a", "aac", "-shortest"] : []),
+    ...["-c:v", "libx264", "-pix_fmt", "yuv420p", join(ROOT, name)],
   ]);
 }
 
@@ -2290,9 +2301,11 @@ test("the player is stopped and moved, with the mouse and with the keyboard", as
   await expect(player(page)).toHaveAttribute("data-state", "playing");
   await stop.click();
   await expect(player(page)).toHaveAttribute("data-state", "paused");
+  // it stands where it was stopped (the browser may still settle the stopped time by a
+  // few thousandths of a second)
   const stood = await stands(page);
   await page.waitForTimeout(300);
-  expect(await stands(page)).toBe(stood);
+  expect(Math.abs((await stands(page)) - stood)).toBeLessThan(0.05);
 
   // moved with the slider: into the pause after the first video, where its last picture stands
   await position(page).fill(String(first + 0.5));
@@ -2336,7 +2349,7 @@ test("the player is stopped and moved, with the mouse and with the keyboard", as
   await page.keyboard.press("End");
   await expect(player(page)).toHaveAttribute("data-state", "ended");
   await expect.poll(() => onStage(page)).toBe("magenta");
-  expect(await stands(page)).toBe(await whole(page));
+  expect(await stands(page)).toBeCloseTo(await whole(page), 6);
   // Space on its button plays it again from the beginning, and stops it
   await page.keyboard.press("Space");
   await expect(player(page)).toHaveAttribute("data-state", "playing");
@@ -2519,11 +2532,35 @@ test("the videos of an R18 label play under its tab, and are gone with it", asyn
   await expect(player(page)).toHaveCount(0);
   await expect(page.locator("video")).toHaveCount(0);
   await expect(words(page)).toBeVisible();
+
+  // left while its videos are still being read: nothing more of the label is asked for
+  await tab(page, "別室 R18").click();
+  await lengths(page);
+  const asked: string[] = [];
+  let letGo = () => {};
+  const held = new Promise<void>((resolve) => (letGo = resolve));
+  await page.route("**/api/jobs/*/video", async (route) => {
+    asked.push(new URL(route.request().url()).pathname);
+    await held;
+    await route.continue();
+  });
+  await play(page, "別室 R18");
+  await expect.poll(() => asked.length).toBeGreaterThan(0);
+  await tab(page, "未分類").click();
+  await expect(player(page)).toHaveCount(0);
+  // what was asked for while the tab was open is answered now; nothing new follows it
+  const before = asked.length;
+  letGo();
+  await page.waitForTimeout(500);
+  expect(asked).toHaveLength(before);
+  await page.unroute("**/api/jobs/*/video");
 });
 
 test("a video that cannot be read is said, and read again", async ({
   page,
 }) => {
+  // a low window: what is said lies over the picture, and the player stays in sight
+  await page.setViewportSize({ width: 1280, height: 500 });
   await page.goto("/");
   await three(page);
   const { jobs } = (await (
@@ -2541,11 +2578,149 @@ test("a video that cannot be read is said, and read again", async ({
     "動画を読み込めませんでした",
   );
   await expect(player(page)).toHaveAttribute("data-state", "error");
+  await expect(player(page)).toBeInViewport({ ratio: 1 });
   await shot(page, "preview-broken");
   down = false;
   await player(page).getByRole("button", { name: "もう一度読み込む" }).click();
   await expect(player(page).getByRole("alert")).toHaveCount(0);
   await expect(player(page)).toHaveAttribute("data-state", "playing");
+});
+
+test("videos whose lengths do not add up evenly are found where they begin", async ({
+  page,
+}) => {
+  // 73 pictures at 24 a second: the sums of such lengths are not exact
+  const films = [
+    ["odd-red.mp4", "red", "yellow"],
+    ["odd-lime.mp4", "lime", "yellow"],
+    ["odd-blue.mp4", "blue", "yellow"],
+    ["odd-cyan.mp4", "cyan", "magenta"],
+  ];
+  await page.goto("/");
+  for (const [name, early, late] of films) {
+    film(name, early, late, "160x96", 73);
+    writeFileSync(join(ROOT, "sample"), name);
+    await order(page, `${early} の動画`);
+  }
+  clear("sample");
+  // the joined video pauses nowhere
+  const list = await page.request.get("/api/jobs?label=default");
+  const { videos } = (await list.json()) as { videos: string[] };
+  for (const id of videos) {
+    await page.request.patch(`/api/jobs/${id}`, { data: { pause: false } });
+  }
+  await page.reload();
+  await expect(cards(page)).toHaveCount(4);
+  const all = await lengths(page);
+  const begins = all.map((_, n) =>
+    all.slice(0, n).reduce((sum, seconds) => sum + seconds, 0),
+  );
+
+  await play(page);
+  await player(page).getByRole("button", { name: "一時停止" }).click();
+  await page.keyboard.press("Home");
+  // on to each video in turn: it is that video that shows, at its beginning
+  for (const n of [1, 2, 3]) {
+    await page.keyboard.press("Shift+ArrowRight");
+    await expect(fromMark(page, n)).toHaveAttribute("aria-current", "true");
+    await expect.poll(() => stands(page)).toBeCloseTo(begins[n], 3);
+    await expect(position(page)).toHaveAttribute(
+      "aria-valuetext",
+      new RegExp(`${n + 1} 本目$`),
+    );
+    await expect.poll(() => onStage(page)).toBe(films[n][1]);
+  }
+  // from the last video on: that video plays, not the one before it once more
+  await fromMark(page, 0).click();
+  await expect(fromMark(page, 0)).toHaveAttribute("aria-current", "true");
+  await fromMark(page, 3).click();
+  await expect(fromMark(page, 3)).toHaveAttribute("aria-current", "true");
+  await expect(player(page)).toHaveAttribute("data-state", "playing");
+  await expect.poll(() => onStage(page)).toBe("cyan");
+  await page.waitForTimeout(500);
+  await expect(fromMark(page, 3)).toHaveAttribute("aria-current", "true");
+  expect(await stands(page)).toBeGreaterThan(begins[3]);
+  expect(await stands(page)).toBeLessThan(begins[3] + 2);
+
+  // several presses in one breath count each, back and forth
+  await player(page).getByRole("button", { name: "一時停止" }).click();
+  await page.keyboard.press("Home");
+  await expect.poll(() => stands(page)).toBe(0);
+  const press = (key: string, times: number) =>
+    position(page).evaluate(
+      (slider, { key, times }) => {
+        for (let n = 0; n < times; n++) {
+          slider.dispatchEvent(
+            new KeyboardEvent("keydown", { key, shiftKey: true, bubbles: true }),
+          );
+        }
+      },
+      { key, times },
+    );
+  await press("ArrowRight", 3);
+  await expect.poll(() => stands(page)).toBeCloseTo(begins[3], 3);
+  await expect(fromMark(page, 3)).toHaveAttribute("aria-current", "true");
+  await press("ArrowLeft", 2);
+  await expect.poll(() => stands(page)).toBeCloseTo(begins[1], 3);
+  await expect(fromMark(page, 1)).toHaveAttribute("aria-current", "true");
+});
+
+test("played again after the list was changed at its end, the player begins anew", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await three(page);
+  await play(page);
+  await player(page).getByRole("button", { name: "一時停止" }).click();
+  for (const mark of [0, 2]) {
+    await page.keyboard.press("End");
+    await expect(player(page)).toHaveAttribute("data-state", "ended");
+    // a pause before the end, then the pause at the end itself, is switched off
+    const before = await whole(page);
+    await pauseMark(page, mark).click();
+    await expect.poll(() => whole(page)).toBeCloseTo(before - 1, 2);
+    await expect(player(page)).toHaveAttribute("data-state", "ended");
+    // one press plays it from the beginning
+    await player(page).getByRole("button", { name: "再生" }).click();
+    await expect(player(page)).toHaveAttribute("data-state", "playing");
+    await expect(fromMark(page, 0)).toHaveAttribute("aria-current", "true");
+    expect(await stands(page)).toBeLessThan(1);
+    await player(page).getByRole("button", { name: "一時停止" }).click();
+  }
+  // a pause switched on at the end is still to be played: it stands there, then ends
+  await page.keyboard.press("End");
+  await expect(player(page)).toHaveAttribute("data-state", "ended");
+  await pauseMark(page, 2).click();
+  await expect(player(page)).toHaveAttribute("data-state", "paused");
+  await player(page).getByRole("button", { name: "再生" }).click();
+  await expect(player(page)).toHaveAttribute("data-still", "true");
+  await expect(player(page)).toHaveAttribute("data-state", "ended");
+  await expect(fromMark(page, 2)).toHaveAttribute("aria-current", "true");
+});
+
+test("the video on the stage is kept in sight where its card is higher than the room below the stage", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 400, height: 640 });
+  await page.goto("/");
+  await three(page);
+  await play(page);
+  await player(page).getByRole("button", { name: "一時停止" }).click();
+  await page.keyboard.press("Home");
+  for (const n of [1, 2, 0]) {
+    await fromMark(page, n).evaluate((mark: HTMLElement) => mark.click());
+    await player(page).getByRole("button", { name: "一時停止" }).click();
+    await expect(fromMark(page, n)).toHaveAttribute("aria-current", "true");
+    // its beginning lies just below the stage, which stays where it is
+    await expect
+      .poll(async () => {
+        const card = (await cards(page).nth(n).boundingBox())!;
+        const stage = (await player(page).boundingBox())!;
+        return Math.round(card.y - (stage.y + stage.height));
+      })
+      .toBe(12);
+    await expect(player(page)).toBeInViewport({ ratio: 1 });
+  }
 });
 
 for (const theme of ["dark", "light"] as const) {
