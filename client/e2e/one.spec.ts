@@ -32,12 +32,16 @@ test("a desk with one model offers no choice, and makes its videos with that one
     /^seed \d+・unet（8 step・euler・simple）$/,
   );
 
+  // another take of the job, made with that model as well
   const before = await cards.getByRole("listitem").count();
   await card.getByRole("button", { name: "同じ内容でもう一度作る" }).click();
-  await expect(cards.getByRole("listitem")).toHaveCount(before + 1);
   await expect(
-    cards.getByRole("listitem").last().locator("video"),
-  ).toBeVisible();
+    card.getByRole("radio", { name: /^候補 2・出来た/ }),
+  ).toHaveCount(1);
+  await expect(cards.getByRole("listitem")).toHaveCount(before);
+  await expect(card.locator(".made")).toHaveText(
+    /^unet（8 step・euler・simple）$/,
+  );
 });
 
 test("a desk without image models offers no still", async ({ page }) => {

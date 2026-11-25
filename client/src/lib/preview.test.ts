@@ -8,6 +8,7 @@ import {
   neighbour,
   previewBlock,
   sequence,
+  sources,
   spotAt,
   spotText,
   taken,
@@ -39,6 +40,17 @@ describe("sequence", () => {
 
   it("leaves out a job that is not joined, and a video the list no longer has", () => {
     expect(sequence([job("a"), job("b")], ["b", "gone"])).toEqual(["b"]);
+  });
+});
+
+describe("sources", () => {
+  it("is where the take each job uses is served: another choice is another file", () => {
+    const using = (id: string, n: number | null): Job =>
+      ({ ...job(id), using: n }) as Job;
+    expect(sources([using("a", 2), using("b", null), using("c", 1)])).toEqual({
+      a: "/api/jobs/a/takes/2/video",
+      c: "/api/jobs/c/takes/1/video",
+    });
   });
 });
 

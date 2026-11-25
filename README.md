@@ -110,6 +110,9 @@ form you order with on the right, where it stays in sight. On a narrower one the
 first and the videos follow below it.
 
 - Write what the video should show and press 作る ("make"). Ctrl+Enter does the same.
+  Pressed again on a form that is as it was, 作る gives the same job another take: the same
+  prompt and pictures with a new seed, or the seed under 詳しい設定
+  ([Takes of a job](#takes-of-a-job)). Anything else changed, or another tab, orders a new job.
 - The three kinds of picture are optional. 開始画 becomes the first frame, 終了画 the last
   frame. 設定画 (a reference picture) tells how a person or a place looks and is not a frame.
   Click a slot to choose a file or a picture from the depot, or drop or paste a file onto it.
@@ -137,10 +140,17 @@ first and the videos follow below it.
   and again to fold it. Any number can be open at once; opening the page or the tab folds them
   all. An open job shows all of your words, your steps said back in your language while it is
   made, the video and the icons.
-- 詳しく opens the written prompt, the seed and the model it was made with and, for a failure,
-  the reason; この prompt を直して作る there puts that prompt into the prompt box, beside the
-  job's words. The icons order the same thing once more, put the job back into the form to
-  change it, and delete it (the red trash can, which asks first).
+- 詳しく opens the written prompt, the seed and the model it was made with, how long it took
+  and, for a failure, the reason; この prompt を直して作る there puts that prompt into the prompt box, beside the
+  job's words. The icons add a take to the job, put the job back into the form to change it,
+  and delete it (the red trash can, which asks first); while the job is made, a square stops
+  it in the place of the trash can.
+- A job of several takes says in its row how many of them were made and how many there are
+  (`2/3`). Open, it lists its takes under the video. Press a take, or move with the left and
+  the right arrow, to see it; the star marks the take in use, which is what the videos are
+  joined with, and これを使う ("use this") makes the take on show that one. Each take has its
+  own trash can, or while it is made a square that stops it. Saving a still, cutting a frame
+  and using a still next take the take on show.
 - The videos of a tab are listed first to last, and a new one goes last. Take a video by the
   grip at its left edge and drop it at another place, or put the focus on the grip and press
   the up or the down arrow, to change the order
@@ -357,7 +367,8 @@ Deleting a job removes its pictures and its video.
 A job holds one set of words, pictures and prompt. Each time it is made is a **take**: the
 same prompt, the same pictures and the same settings, with a seed of its own. A job is
 ordered with one take, and `POST /api/jobs/{id}/takes` adds another, to try the same video
-again and keep the best one.
+again and keep the best one. On the page, 作る on an unchanged form and the icon of a card add
+a take, and the card is where the take to use is chosen.
 
 - **Numbers.** The takes of a job are numbered from 1. A number is given once: a take that
   is deleted leaves a gap.
@@ -464,7 +475,7 @@ that is still to be had.
 
 A job that was ordered with a prompt keeps your words as its instruction and the prompt
 beside them. The pencil on its card puts both back into the form, and ordering it once more
-makes it from the same prompt.
+unchanged adds a take to it, made from the same prompt.
 
 ### Translating a passage anew
 
@@ -530,8 +541,8 @@ into 元画像; write what to change and press 作る.
 **The card of a still**, opened, shows the picture. A click opens it at its full size in a window
 of its own, and the arrow down saves it as a PNG. The bent arrow offers the same slots as the
 scissors: 元画像 (change it once more) or 設定画 on 静止画; 開始画, 終了画 or 設定画 on 動画.
-The other icons are those of a video: move it to another label, order the same once more,
-put it back into the form, delete it.
+The other icons are those of a video: move it to another label, add a take, put it back
+into the form, delete it.
 
 **The prompt.** As for a video, the LLM does not write the prompt but answers with its
 parts, each with the words of yours it carries, and words it copied nowhere are named to it
@@ -613,9 +624,9 @@ model that was last sent to ComfyUI, which is the one ComfyUI holds unless the G
 elsewhere since; before any job it is the first of the list. From then on it stays as you
 set it, under every tab. A job says what it is made with under 詳しく: the name of the
 model, its steps, sampler and scheduler, as the settings had them when it was ordered. The
-icon that orders the same thing once more uses the job's own model, and putting a job back
-into the form sets the select to it; for a job whose model is no longer in the settings the
-select stays as it is. With a single model there is no select.
+icon that adds a take uses the job's own model, and putting a job back into the form sets the
+select to it; for a job whose model is no longer in the settings the select stays as it is,
+and 作る orders a new job with it. With a single model there is no select.
 
 ComfyUI keeps a video model in memory once it has loaded it, and does not let go of it when
 a job asks for another one. Two of them need more memory than a machine that fits one has:

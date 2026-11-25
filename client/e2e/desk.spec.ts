@@ -718,9 +718,19 @@ test("a failure says what went wrong, and the order can be made again", async ({
   await shot(page, "failed-dark");
 
   clear("llm_down");
+  // another take of the job: the LLM is asked again for its prompt
   await failed.getByRole("button", { name: "同じ内容でもう一度作る" }).click();
-  await expect(cards(page)).toHaveCount(2);
-  await expect(cards(page).last().locator("video")).toBeVisible();
+  await expect(takePill(failed, 2)).toHaveAccessibleName(
+    "候補 2・出来た・使う候補",
+  );
+  await expect(cards(page)).toHaveCount(1);
+  // the card stays on the take it was turned to, which says why it failed
+  await expect(takePill(failed, 1)).toBeChecked();
+  await expect(takePill(failed, 1)).toHaveAccessibleName(
+    "候補 1・prompt を書けませんでした",
+  );
+  await takePill(failed, 2).click({ force: true });
+  await expect(failed.locator("video")).toBeVisible();
 });
 
 test("a job is put back into the form to be changed, with its prompt if wanted", async ({
@@ -770,8 +780,8 @@ test("a job is put back into the form to be changed, with its prompt if wanted",
   // made once more, it is made with the prompt it was ordered with
   await unfold(second);
   await second.getByRole("button", { name: "同じ内容でもう一度作る" }).click();
-  await expect(cards(page)).toHaveCount(3);
-  await expect(cards(page).last().locator("video")).toBeVisible();
+  await expect(takePill(second, 2)).toHaveAccessibleName(/^候補 2・出来た/);
+  await expect(cards(page)).toHaveCount(2);
   expect(asked()).toHaveLength(1);
   expect(made()[2]).toBe(changed);
 
@@ -1441,8 +1451,10 @@ test("a video is made once more with its own model, and put back into the form w
     .first()
     .getByRole("button", { name: "同じ内容でもう一度作る" })
     .click();
-  await expect(cards(page)).toHaveCount(3);
-  await expect(cards(page).last().locator("video")).toBeVisible();
+  await expect(takePill(cards(page).first(), 2)).toHaveAccessibleName(
+    /^候補 2・出来た/,
+  );
+  await expect(cards(page)).toHaveCount(2);
   expect(unets()[2]).toBe("model-b.safetensors");
   await expect(model(page)).toHaveValue("本体 A");
 
@@ -1511,7 +1523,9 @@ test("a job given three takes through the API shows one card with the take it us
     expect(added.status()).toBe(201);
     await expect
       .poll(async () => {
-        const listed = await (await request.get("/api/jobs?label=default")).json();
+        const listed = await (
+          await request.get("/api/jobs?label=default")
+        ).json();
         const found = (
           listed.jobs as { id: string; takes: { n: number; phase: string }[] }[]
         ).find((one) => one.id === job.id)!;
@@ -1531,7 +1545,11 @@ test("a job given three takes through the API shows one card with the take it us
   await expect(card).toHaveAttribute("data-phase", "done");
   await unfold(card);
   const video = card.locator("video");
-  await expect(video).toHaveAttribute("src", `/api/jobs/${job.id}/video`);
+  // the file of the take it uses: another choice is another file, which no cache holds
+  await expect(video).toHaveAttribute(
+    "src",
+    `/api/jobs/${job.id}/takes/2/video`,
+  );
   await expect
     .poll(() =>
       video.evaluate((video: HTMLVideoElement) => video.readyState >= 2),
@@ -2963,11 +2981,11 @@ for (const theme of ["dark", "light"] as const) {
       await page.goto("/");
       await expect(tab(page, "保管")).toBeVisible();
       expect(await overflow(page)).toBeLessThanOrEqual(0);
-      await words(page).fill(
+      const long =
         "キーボードを打っていた彼女が、足先で床を軽く蹴って椅子ごと20cmほど下がり、もう一度蹴って椅子を回してこちらへ向き直り、控えめに微笑んで「お疲れ様です」と言う".repeat(
           2,
-        ),
-      );
+        );
+      await words(page).fill(long);
       await slot(page, "開始画").getByRole("button").click();
       await page.getByRole("button", { name: "執務室" }).click();
       await slot(page, "設定画").getByRole("button").click();
@@ -3008,7 +3026,9 @@ for (const theme of ["dark", "light"] as const) {
       await expect(
         cards(page).last().getByRole("group", { name: "コマを切り出す" }),
       ).toBeVisible();
+      // another job: the same words once more would be another take of the first
       set("comfy_error");
+      await words(page).fill(`${long}。`);
       await make(page).click();
       await expect(cards(page).last().getByRole("status")).toHaveText(
         "ComfyUI で動画を作れませんでした",
@@ -3591,11 +3611,7 @@ test("the player follows the list as it is changed", async ({ page }) => {
   await play(page);
   await player(page).getByRole("button", { name: "一時停止" }).click();
   await position(page).fill("0.5");
-  await unfold(cards(page).first());
-  await cards(page)
-    .first()
-    .getByRole("button", { name: "同じ内容でもう一度作る" })
-    .click();
+  await orderBehind(page, "三本目の動画");
   await expect(cards(page)).toHaveCount(3);
   await expect(fromMark(page, 2)).toBeVisible();
   const [, , added] = await lengths(page);
@@ -3821,7 +3837,7 @@ test("the videos of an R18 label play under its tab, and are gone with it", asyn
   const asked: string[] = [];
   let letGo = () => {};
   const held = new Promise<void>((resolve) => (letGo = resolve));
-  await page.route("**/api/jobs/*/video", async (route) => {
+  await page.route("**/api/jobs/*/takes/*/video", async (route) => {
     asked.push(new URL(route.request().url()).pathname);
     await held;
     await route.continue();
@@ -3835,7 +3851,7 @@ test("the videos of an R18 label play under its tab, and are gone with it", asyn
   letGo();
   await page.waitForTimeout(500);
   expect(asked).toHaveLength(before);
-  await page.unroute("**/api/jobs/*/video");
+  await page.unroute("**/api/jobs/*/takes/*/video");
 });
 
 test("a video that cannot be read is said, and read again", async ({
@@ -3852,7 +3868,7 @@ test("a video that cannot be read is said, and read again", async ({
   await expect(cards(page)).toHaveCount(3);
   // the second video is not answered
   let down = true;
-  await page.route(`**/api/jobs/${jobs[1].id}/video`, (route) =>
+  await page.route(`**/api/jobs/${jobs[1].id}/takes/1/video`, (route) =>
     down ? route.abort() : route.continue(),
   );
   await play(page);
@@ -3972,11 +3988,7 @@ test("played again after the list was changed at its end, the player begins anew
   // a video made behind the end is still to be played: it plays on from there, then ends
   await page.keyboard.press("End");
   await expect(player(page)).toHaveAttribute("data-state", "ended");
-  await unfold(cards(page).first());
-  await cards(page)
-    .first()
-    .getByRole("button", { name: "同じ内容でもう一度作る" })
-    .click();
+  await orderBehind(page, "四本目の動画");
   await expect(fromMark(page, 3)).toBeVisible();
   await expect(player(page)).toHaveAttribute("data-state", "paused");
   await player(page).getByRole("button", { name: "再生" }).click();
@@ -4314,7 +4326,7 @@ test("a picture is changed into a still, which its card shows, opens and saves",
   const id = (await card.getAttribute("id"))!.replace("job-", "");
   await expect(
     card.getByRole("link", { name: /^出来た静止画/ }),
-  ).toHaveAttribute("href", `/api/jobs/${id}/still`);
+  ).toHaveAttribute("href", `/api/jobs/${id}/takes/1/still`);
   const download = page.waitForEvent("download");
   await card.getByRole("link", { name: "保存する" }).click();
   expect((await download).suggestedFilename()).toBe(`${id}.png`);
@@ -4326,10 +4338,10 @@ test("a picture is changed into a still, which its card shows, opens and saves",
   await expect(card.locator("pre")).toContainText("Make it: 猫の毛を白くする.");
   await shot(page, "still-card-dark");
 
-  // once more: a still again, with the same picture and the same model
+  // once more: another take of the still, with the same picture and the same model
   await card.getByRole("button", { name: "同じ内容でもう一度作る" }).click();
-  await expect(cards(page)).toHaveCount(2);
-  await expect(cards(page).last()).toHaveAttribute("data-phase", "done");
+  await expect(takePill(card, 2)).toHaveAccessibleName(/^候補 2・出来た/);
+  await expect(cards(page)).toHaveCount(1);
   const again = graphs().at(-1)!;
   expect(again["133"].class_type).toBe("PH3ImageConditioning");
   expect(again["133"].inputs["images.image_1"]).toBeTruthy();
@@ -4338,7 +4350,7 @@ test("a picture is changed into a still, which its card shows, opens and saves",
   // which is the picture a video begins with
   await pickKind(page, "動画");
   await unfold(card);
-  await card.getByRole("button", { name: "直して作る" }).click();
+  await card.getByRole("button", { name: "直して作る", exact: true }).click();
   await expect(kind(page, "静止画")).toBeChecked();
   await expect(stillWords(page)).toHaveValue("猫の毛を白くする");
   // the picture the job changed, as the job keeps it
@@ -4471,7 +4483,8 @@ test("a still is used next as a picture of what the form orders, which goes on o
   await page.goto("/");
   await orderStill(page, "窓辺で眠る猫");
   const id = (await cards(page).last().getAttribute("id"))!.replace("job-", "");
-  const made = `/api/jobs/${id}/still`;
+  // the still of the take on show: the only one
+  const made = `/api/jobs/${id}/takes/1/still`;
   // the card of the still, whatever is ordered after it
   const card = page.locator(`#job-${id}`);
   await unfold(card);
@@ -5480,6 +5493,834 @@ for (const theme of ["dark", "light"] as const) {
       await expect(closer(page)).toBeInViewport({ ratio: 1 });
       await fits();
       await shot(page, `playing-${theme}-${width}`);
+    });
+  }
+}
+
+// The takes of a job: what is made once over with a seed of its own, shown in one card.
+
+/** The takes of an open card. */
+const takeList = (card: Locator) => card.getByRole("group", { name: "候補" });
+/** The pill of take `n` of an open card: what turns the card to it. */
+const takePill = (card: Locator, n: number) =>
+  card.getByRole("radio", { name: new RegExp(`^候補 ${n}・`) });
+/** What deletes take `n` of a card of several takes. */
+const dropTake = (card: Locator, n: number) =>
+  card.getByRole("button", { name: `候補 ${n} を消す` });
+/** What stops take `n` of a card of several takes. */
+const stopTake = (card: Locator, n: number) =>
+  card.getByRole("button", { name: `候補 ${n} を止める` });
+/** What makes the take on show the job's video. */
+const useThis = (card: Locator) =>
+  card.getByRole("button", { name: "これを使う" });
+/** What gives the job of a card another take. */
+const againOf = (card: Locator) =>
+  card.getByRole("button", { name: "同じ内容でもう一度作る" });
+/** What a folded row says of the takes of its job. */
+const tallied = (card: Locator) => card.locator(".count .tally");
+/** The window that asks before something is deleted. */
+const asking = (page: Page) => page.getByRole("dialog", { name: /を消す$/ });
+const seedBox = (page: Page) => page.getByRole("textbox", { name: "seed" });
+
+interface Held {
+  id: string;
+  instruction: string;
+  label: string;
+  chosen: number | null;
+  using: number | null;
+  pictures: { base: Size | null };
+  takes: { n: number; seed: number; phase: string; failure: unknown }[];
+}
+
+/** The jobs under a label, as the server keeps them. */
+async function held(page: Page, label = "default"): Promise<Held[]> {
+  const list = await page.request.get(`/api/jobs?label=${label}`);
+  return ((await list.json()) as { jobs: Held[] }).jobs;
+}
+
+/** The job with these words, as the server keeps it. */
+async function heldJob(page: Page, text: string, label = "default") {
+  const job = (await held(page, label)).find((one) => one.instruction === text);
+  expect(job, text).toBeDefined();
+  return job!;
+}
+
+/** Waits until the job with these words has `n` takes, every one of them over. */
+async function takesOver(page: Page, text: string, n: number) {
+  await expect
+    .poll(async () => {
+      const job = (await held(page)).find((one) => one.instruction === text);
+      const over = job?.takes.filter((take) =>
+        ["done", "failed", "cancelled"].includes(take.phase),
+      );
+      return job ? `${over?.length}/${job.takes.length}` : "none";
+    })
+    .toBe(`${n}/${n}`);
+}
+
+/** How often the LLM was asked to write a prompt. */
+const prompts = () => asked().filter((call) => call.to === undefined).length;
+
+/** Gives the job with these words another take through the API, made from `sample`, and waits until it is over. */
+async function addTakeOf(page: Page, text: string, sample?: string) {
+  const job = await heldJob(page, text);
+  if (sample) {
+    writeFileSync(join(ROOT, "sample"), sample);
+  }
+  expect((await page.request.post(`/api/jobs/${job.id}/takes`)).status()).toBe(
+    201,
+  );
+  await takesOver(page, text, job.takes.length + 1);
+}
+
+/** The colour in the middle of a card's video, as the browser draws the picture it stands on. */
+async function cardColour(card: Locator): Promise<string> {
+  const video = card.locator("video");
+  await expect
+    .poll(() => video.evaluate((one: HTMLVideoElement) => one.readyState))
+    .toBeGreaterThanOrEqual(2);
+  const rgb = await video.evaluate((one: HTMLVideoElement) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = one.videoWidth;
+    canvas.height = one.videoHeight;
+    const drawn = canvas.getContext("2d")!;
+    drawn.drawImage(one, 0, 0);
+    const { data } = drawn.getImageData(
+      Math.floor(canvas.width / 2),
+      Math.floor(canvas.height / 2),
+      1,
+      1,
+    );
+    return [data[0], data[1], data[2]];
+  });
+  return nearest(rgb);
+}
+
+/** The colour of the middle of a video file at `at` seconds, as ffmpeg decodes it. */
+function fileColour(file: string, at: number): string {
+  const rgb = execFileSync("ffmpeg", [
+    ...["-nostdin", "-v", "error", "-ss", String(at), "-i", file],
+    ...["-frames:v", "1", "-vf", "crop=2:2,scale=1:1"],
+    ...["-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+  ]);
+  return nearest([rgb[0], rgb[1], rgb[2]]);
+}
+
+/** Waits until every video in sight on the page has a picture to show: for a picture of it to be looked at. */
+async function pictured(page: Page) {
+  await expect
+    .poll(() =>
+      page
+        .locator("video")
+        .evaluateAll((all: HTMLVideoElement[]) =>
+          all
+            .filter((video) => video.checkVisibility())
+            .every((video) => video.readyState >= 2),
+        ),
+    )
+    .toBe(true);
+}
+
+/** Orders a video under the default label through the API, as another page would while this one shows the player in the place of the form. */
+async function orderBehind(page: Page, text: string) {
+  const ordered = await page.request.post("/api/jobs", {
+    multipart: { instruction: text, label: "default" },
+  });
+  expect(ordered.status()).toBe(201);
+}
+
+/** Where the focus is: not on the body, where it falls when what had it is gone. */
+async function focusKept(page: Page) {
+  expect(
+    await page.evaluate(
+      () =>
+        document.activeElement !== null &&
+        document.activeElement !== document.body,
+    ),
+  ).toBe(true);
+}
+
+test("作る pressed again on the same form gives its job another take; a change makes another job", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await words(page).fill("同じ内容の動画");
+  // three presses in a row, each without waiting for the one before to be answered
+  await make(page).click();
+  await make(page).click();
+  await make(page).click();
+  await takesOver(page, "同じ内容の動画", 3);
+  await expect(cards(page)).toHaveCount(1);
+  expect(prompts(), "the prompt is written once for the job").toBe(1);
+  await expect(tallied(cards(page).first())).toHaveText("3/3");
+
+  // the seed is the take's: a take of that seed
+  await page.getByText("詳しい設定").click();
+  await seedBox(page).fill("424242");
+  await make(page).click();
+  await takesOver(page, "同じ内容の動画", 4);
+  expect(
+    (await heldJob(page, "同じ内容の動画")).takes.map((take) => take.seed),
+  ).toContain(424242);
+  await seedBox(page).fill("");
+  await expect(cards(page)).toHaveCount(1);
+  expect(prompts()).toBe(1);
+
+  // one letter more: another job
+  await words(page).fill("同じ内容の動画。");
+  await make(page).click();
+  await expect(cards(page)).toHaveCount(2);
+  // each of the settings that go with the order is another job
+  const changes: [string, () => Promise<unknown>][] = [
+    ["長さ", () => page.getByText("3 秒", { exact: true }).click()],
+    ["向き", () => page.getByText("縦", { exact: true }).click()],
+    // the other model than the one the form shows: the desk offers the one it used last
+    [
+      "モデル",
+      async () =>
+        model(page).selectOption(
+          (await model(page).inputValue()) === MODEL_B ? "本体 A" : MODEL_B,
+        ),
+    ],
+    ["絵", () => pictureInto(page, "開始画", "開始画を選ぶ")],
+    ["作る物", () => pickKind(page, "静止画")],
+  ];
+  for (const [n, [name, change]] of changes.entries()) {
+    await change();
+    await make(page).click();
+    await expect(cards(page), name).toHaveCount(3 + n);
+  }
+  // and again with nothing changed: a take of the last
+  await make(page).click();
+  await expect
+    .poll(async () => (await held(page)).map((job) => job.takes.length))
+    .toEqual([4, 1, 1, 1, 1, 1, 2]);
+  await expect(cards(page)).toHaveCount(7);
+
+  // under another label the same form is another job, under that label
+  await addLabel(page, "別のラベル");
+  await tab(page, "別のラベル").click();
+  await expect(cards(page)).toHaveCount(0);
+  await make(page).click();
+  await expect(cards(page)).toHaveCount(1);
+  await expect(tallied(cards(page).first())).toHaveCount(0);
+  expect((await held(page)).map((job) => job.takes.length)).toHaveLength(7);
+});
+
+test("同じ内容でもう一度作る adds takes to its card as fast as it is pressed, and the LLM writes the prompt once", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await order(page, "一枚目の動画");
+  await order(page, "二枚目の動画");
+  const before = prompts();
+  const card = cards(page).first();
+  await unfold(card);
+  // four presses, none waiting for the one before
+  for (let n = 0; n < 4; n += 1) {
+    await againOf(card).click();
+  }
+  await takesOver(page, "一枚目の動画", 5);
+  await expect(cards(page)).toHaveCount(2);
+  expect((await heldJob(page, "二枚目の動画")).takes).toHaveLength(1);
+  expect(prompts()).toBe(before);
+  await expect(takeList(card).getByRole("radio")).toHaveCount(5);
+
+  // a job whose prompt is being written says so once, whatever its takes
+  set("llm_hold");
+  await words(page).fill("書いている間の動画");
+  await make(page).click();
+  const writing = cards(page).last();
+  await expect(writing.getByText("prompt を書いています")).toHaveCount(1);
+  await unfold(writing);
+  await againOf(writing).click();
+  await againOf(writing).click();
+  await expect
+    .poll(async () => (await heldJob(page, "書いている間の動画")).takes.length)
+    .toBe(3);
+  await expect(takeList(writing).getByRole("radio")).toHaveCount(3);
+  await takePill(writing, 2).click({ force: true });
+  await expect(writing.getByText("prompt を書いています")).toHaveCount(1);
+  await shot(page, "takes-writing");
+  clear("llm_hold");
+  await takesOver(page, "書いている間の動画", 3);
+  expect(prompts() - before, "one prompt for the three takes").toBe(1);
+});
+
+test("a job put back into the form, ordered unchanged, gets another take; a job that is gone does not hold an order up", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await order(page, "直す元の動画");
+  const before = prompts();
+  const card = cards(page).first();
+  await unfold(card);
+  await card.getByRole("button", { name: "直して作る", exact: true }).click();
+  await expect(words(page)).toHaveValue("直す元の動画");
+  await make(page).click();
+  await takesOver(page, "直す元の動画", 2);
+  await expect(cards(page)).toHaveCount(1);
+  expect(prompts()).toBe(before);
+  // changed, it is another job
+  await words(page).fill("直した動画");
+  await make(page).click();
+  await expect(cards(page)).toHaveCount(2);
+  await takesOver(page, "直した動画", 1);
+
+  // the job the form was ordered as is deleted: the same form makes a new one
+  const gone = cards(page).nth(1);
+  await unfold(gone);
+  await gone.getByRole("button", { name: "消す", exact: true }).click();
+  await asking(page).getByRole("button", { name: "消す" }).click();
+  await expect(cards(page)).toHaveCount(1);
+  await focusKept(page);
+  await make(page).click();
+  await expect(cards(page)).toHaveCount(2);
+  await takesOver(page, "直した動画", 1);
+  await expect(page.locator(".problem")).toHaveCount(0);
+});
+
+test("the takes of a card are turned through, chosen, stopped and deleted, each on its own", async ({
+  page,
+}) => {
+  film("take-red.mp4", "red", "yellow");
+  film("take-lime.mp4", "lime", "cyan");
+  film("take-blue.mp4", "blue", "magenta");
+  await page.goto("/");
+  writeFileSync(join(ROOT, "sample"), "take-red.mp4");
+  await order(page, "一本だけの動画");
+  await order(page, "候補を比べる動画");
+  set("comfy_error");
+  await addTakeOf(page, "候補を比べる動画");
+  clear("comfy_error");
+  await addTakeOf(page, "候補を比べる動画", "take-lime.mp4");
+  set("hold");
+  const job = await heldJob(page, "候補を比べる動画");
+  await page.request.post(`/api/jobs/${job.id}/takes`);
+  await page.reload();
+
+  // folded: how many takes, and how many of them were made; one take says nothing
+  const card = cards(page).nth(1);
+  await expect(tallied(card)).toHaveText("2/4");
+  await expect(opener(card)).toHaveAccessibleName(/候補 4 本・出来た 2 本$/);
+  await expect(tallied(cards(page).first())).toHaveCount(0);
+  await expect(card.locator("video.thumb")).toHaveCount(1);
+  await shot(page, "takes-folded");
+
+  // open: the take in use, which is the first that was made before one is chosen
+  await unfold(card);
+  await expect(takePill(card, 1)).toBeChecked();
+  await expect(takePill(card, 1)).toHaveAccessibleName(
+    "候補 1・出来た・使う候補",
+  );
+  await expect(takePill(card, 2)).toHaveAccessibleName(
+    "候補 2・ComfyUI で動画を作れませんでした",
+  );
+  await expect(takePill(card, 3)).toHaveAccessibleName("候補 3・出来た");
+  await expect(takePill(card, 4)).toHaveAccessibleName(
+    /^候補 4・生成中 \d:\d\d/,
+  );
+  await expect.poll(() => cardColour(card)).toBe("red");
+  await expect(useThis(card)).toHaveCount(0);
+  await expect(card.locator(".count .spinner")).toHaveCount(1);
+
+  // turned to another take, by the mouse and by the arrows
+  await takePill(card, 3).click({ force: true });
+  await expect(card.locator("video")).toHaveAttribute(
+    "src",
+    `/api/jobs/${job.id}/takes/3/video`,
+  );
+  await expect.poll(() => cardColour(card)).toBe("lime");
+  await page.keyboard.press("ArrowLeft");
+  await expect(takePill(card, 2)).toBeChecked();
+  // a failed take says why, where its video would be, and cannot be chosen
+  await expect(card.locator("video")).toHaveCount(0);
+  await card.getByText("理由").click();
+  await expect(card).toContainText("CUDA out of memory");
+  await expect(useThis(card)).toHaveCount(0);
+  await takePill(card, 2).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(takePill(card, 3)).toBeChecked();
+  await shot(page, "takes-open");
+
+  // the take under way is made while take 3 is on show: take 3 stays on show
+  clear("hold");
+  await expect(takePill(card, 4)).toHaveAccessibleName("候補 4・出来た");
+  await expect(takePill(card, 3)).toBeChecked();
+  await expect(card.locator("video")).toHaveAttribute(
+    "src",
+    `/api/jobs/${job.id}/takes/3/video`,
+  );
+
+  // chosen: the star goes to take 3, and stays there when the page is read anew
+  await useThis(card).click();
+  await expect(takePill(card, 3)).toHaveAccessibleName(
+    "候補 3・出来た・使う候補",
+  );
+  await expect(takePill(card, 1)).toHaveAccessibleName("候補 1・出来た");
+  await expect(useThis(card)).toHaveCount(0);
+  await expect(takePill(card, 3)).toBeFocused();
+  expect((await heldJob(page, "候補を比べる動画")).chosen).toBe(3);
+  await page.reload();
+  await unfold(cards(page).nth(1));
+  await expect(takePill(cards(page).nth(1), 3)).toBeChecked();
+  await expect(takePill(cards(page).nth(1), 3)).toHaveAccessibleName(
+    /使う候補$/,
+  );
+  // the row shows the take in use
+  await expect.poll(() => cardColour(cards(page).nth(1))).toBe("lime");
+
+  // a take under way is stopped on its own
+  set("hold");
+  await againOf(cards(page).nth(1)).click();
+  const again = cards(page).nth(1);
+  await expect(stopTake(again, 5)).toBeVisible();
+  await stopTake(again, 5).click();
+  await expect(takePill(again, 5)).toHaveAccessibleName("候補 5・止めました");
+  clear("hold");
+  const stopped = await heldJob(page, "候補を比べる動画");
+  expect(stopped.takes.map((take) => take.phase)).toEqual([
+    "done",
+    "failed",
+    "done",
+    "done",
+    "cancelled",
+  ]);
+
+  // one red bin for every take; each deletes its own take after a question
+  await expect(
+    again.getByRole("button", { name: /^候補 \d を消す$/ }),
+  ).toHaveCount(5);
+  const danger = await again.evaluate((card) => {
+    const probe = document.createElement("span");
+    probe.style.color = "var(--c-danger)";
+    card.append(probe);
+    const colour = getComputedStyle(probe).color;
+    probe.remove();
+    return colour;
+  });
+  for (const n of [1, 2, 3, 4, 5]) {
+    await expect(dropTake(again, n)).toHaveCSS("color", danger);
+  }
+  await dropTake(again, 2).click();
+  await expect(asking(page)).toHaveAccessibleName("候補 2 を消す");
+  // given up: nothing goes, and the focus is back on the bin
+  await page.keyboard.press("Escape");
+  await expect(dropTake(again, 2)).toBeFocused();
+  await dropTake(again, 2).click();
+  await asking(page).getByRole("button", { name: "消す" }).click();
+  await expect(takePill(again, 2)).toHaveCount(0);
+  await expect(takeList(again).getByRole("radio")).toHaveCount(4);
+  await focusKept(page);
+  // the take in use goes: the first that was made is in use again
+  await dropTake(again, 3).click();
+  await asking(page).getByRole("button", { name: "消す" }).click();
+  await expect(takePill(again, 1)).toHaveAccessibleName(/使う候補$/);
+  for (const n of [4, 5]) {
+    await dropTake(again, n).click();
+    await asking(page).getByRole("button", { name: "消す" }).click();
+    await expect(takePill(again, n)).toHaveCount(0);
+  }
+  // one take left: the card is as one of a single take
+  await expect(takeList(again)).toHaveCount(0);
+  await expect(tallied(again)).toHaveCount(0);
+  await focusKept(page);
+  await again.getByRole("button", { name: "消す", exact: true }).click();
+  await expect(asking(page)).toHaveAccessibleName("動画を消す");
+  await asking(page).getByRole("button", { name: "消す" }).click();
+  await expect(cards(page)).toHaveCount(1);
+  await focusKept(page);
+  await expect(page.locator(".problem")).toHaveCount(0);
+});
+
+test("a card is worked with the keyboard alone: turned, chosen, given takes and deleted from", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await order(page, "キーボードの動画");
+  await addTakeOf(page, "キーボードの動画");
+  await page.reload();
+  const card = cards(page).first();
+  await opener(card).focus();
+  await page.keyboard.press("Enter");
+  await expect(opener(card)).toHaveAttribute("aria-expanded", "true");
+  /** Presses Tab until `target` has the focus. */
+  const tabTo = async (target: Locator) => {
+    for (let n = 0; n < 20; n += 1) {
+      if (await target.evaluate((one) => one === document.activeElement)) {
+        return;
+      }
+      await page.keyboard.press("Tab");
+    }
+    await expect(target).toBeFocused();
+  };
+  await tabTo(takePill(card, 1));
+  await page.keyboard.press("ArrowRight");
+  await expect(takePill(card, 2)).toBeChecked();
+  await expect(takePill(card, 2)).toBeFocused();
+  await tabTo(useThis(card));
+  await page.keyboard.press("Enter");
+  await expect(takePill(card, 2)).toHaveAccessibleName(/使う候補$/);
+  await expect(takePill(card, 2)).toBeFocused();
+  // another take, twice
+  await tabTo(againOf(card));
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Enter");
+  await takesOver(page, "キーボードの動画", 4);
+  // deleted after the question: the focus stays in the card
+  await page.keyboard.press("Shift+Tab");
+  for (let n = 0; n < 20; n += 1) {
+    if (
+      await dropTake(card, 3).evaluate((one) => one === document.activeElement)
+    ) {
+      break;
+    }
+    await page.keyboard.press("Shift+Tab");
+  }
+  await expect(dropTake(card, 3)).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(asking(page)).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(
+    asking(page).getByRole("button", { name: "消す" }),
+  ).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(takePill(card, 3)).toHaveCount(0);
+  await focusKept(page);
+  await expect(takePill(card, 2)).toBeFocused();
+});
+
+test("stills have takes as videos do; what is used next and what is saved is the take on show", async ({
+  page,
+}) => {
+  writeFileSync(join(ROOT, "wide.png"), PNG);
+  writeFileSync(join(ROOT, "tall.png"), TALL_PNG);
+  await page.goto("/");
+  await pickKind(page, "静止画");
+  await stillWords(page).fill("りんごの静止画");
+  writeFileSync(join(ROOT, "sample_still"), "wide.png");
+  await make(page).click();
+  await make(page).click();
+  await takesOver(page, "りんごの静止画", 2);
+  await expect(cards(page)).toHaveCount(1);
+  expect(prompts()).toBe(1);
+  await page.getByText("詳しい設定").click();
+  await seedBox(page).fill("77");
+  await make(page).click();
+  await takesOver(page, "りんごの静止画", 3);
+  await seedBox(page).fill("");
+  const card = cards(page).first();
+  await unfold(card);
+  // before one is chosen, the first that was made is in use
+  await expect(takePill(card, 1)).toHaveAccessibleName(
+    "候補 1・出来た・使う候補",
+  );
+  writeFileSync(join(ROOT, "sample_still"), "tall.png");
+  await againOf(card).click();
+  await takesOver(page, "りんごの静止画", 4);
+  await expect(cards(page)).toHaveCount(1);
+  expect(prompts()).toBe(1);
+  const job = await heldJob(page, "りんごの静止画");
+  expect(job.takes.map((take) => take.seed)).toContain(77);
+
+  // a take under way is stopped on its own; one that is made while another is on show
+  // leaves that one on show
+  set("hold");
+  await againOf(card).click();
+  await againOf(card).click();
+  await takePill(card, 2).click({ force: true });
+  await stopTake(card, 5).click();
+  await expect(takePill(card, 5)).toHaveAccessibleName("候補 5・止めました");
+  clear("hold");
+  await expect(takePill(card, 6)).toHaveAccessibleName("候補 6・出来た");
+  await expect(takePill(card, 2)).toBeChecked();
+  await expect(picture(card)).toHaveAttribute(
+    "src",
+    `/api/jobs/${job.id}/takes/2/still`,
+  );
+  for (const n of [5, 6]) {
+    await dropTake(card, n).click();
+    await asking(page).getByRole("button", { name: "消す" }).click();
+    await expect(takePill(card, n)).toHaveCount(0);
+  }
+
+  // turned to the tall one, chosen, saved and used next
+  await takePill(card, 4).click({ force: true });
+  await expect(picture(card)).toHaveAttribute(
+    "src",
+    `/api/jobs/${job.id}/takes/4/still`,
+  );
+  await expect
+    .poll(() =>
+      picture(card).evaluate((img: HTMLImageElement) => [
+        img.naturalWidth,
+        img.naturalHeight,
+      ]),
+    )
+    .toEqual([18, 32]);
+  await useThis(card).click();
+  await expect(takePill(card, 4)).toHaveAccessibleName(/使う候補$/);
+  const save = card.getByRole("link", { name: "保存する" });
+  await expect(save).toHaveAttribute(
+    "href",
+    `/api/jobs/${job.id}/takes/4/still?download`,
+  );
+  await expect(save).toHaveAttribute("download", `${job.id}-4.png`);
+  await takePill(card, 1).click({ force: true });
+  await card.getByRole("button", { name: "次に使う" }).click();
+  await card
+    .getByRole("group", { name: "この静止画を次に使う" })
+    .getByRole("button", { name: "元画像" })
+    .click();
+  await expect(shown(page, "元画像")).toHaveAttribute(
+    "src",
+    `/api/jobs/${job.id}/takes/1/still`,
+  );
+  // ordered with other words: another still, which changes the picture of take 1, the
+  // wide one
+  await stillWords(page).fill("りんごを二つにする");
+  await make(page).click();
+  await expect(cards(page)).toHaveCount(2);
+  await expect
+    .poll(async () => (await heldJob(page, "りんごを二つにする")).pictures.base)
+    .toMatchObject({ width: 32, height: 18 });
+  // a take is deleted on its own
+  await dropTake(card, 2).click();
+  await asking(page).getByRole("button", { name: "消す" }).click();
+  await expect(takeList(card).getByRole("radio")).toHaveCount(3);
+  await shot(page, "takes-stills");
+});
+
+test("a frame is cut out of the take on show", async ({ page }) => {
+  film("take-red.mp4", "red", "yellow");
+  film("take-lime.mp4", "lime", "cyan");
+  await page.goto("/");
+  writeFileSync(join(ROOT, "sample"), "take-red.mp4");
+  await order(page, "コマを切る動画");
+  await addTakeOf(page, "コマを切る動画", "take-lime.mp4");
+  clear("sample");
+  const card = cards(page).first();
+  await unfold(card);
+  await takePill(card, 2).click({ force: true });
+  await expect.poll(() => cardColour(card)).toBe("lime");
+  await card.getByRole("button", { name: "コマを切り出す" }).click();
+  await card
+    .getByRole("group", { name: "コマを切り出す" })
+    .getByRole("button", { name: "開始画" })
+    .click();
+  const cut = shown(page, "開始画");
+  await expect(cut).toHaveAttribute("src", /^blob:/);
+  const rgb = await cut.evaluate(async (img: HTMLImageElement) => {
+    await img.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = img.naturalWidth;
+    canvas.height = img.naturalHeight;
+    const drawn = canvas.getContext("2d")!;
+    drawn.drawImage(img, 0, 0);
+    const { data } = drawn.getImageData(
+      Math.floor(canvas.width / 2),
+      Math.floor(canvas.height / 2),
+      1,
+      1,
+    );
+    return [data[0], data[1], data[2]];
+  });
+  expect(nearest(rgb)).toBe("lime");
+});
+
+test("a card of several takes moves to another place and another label whole", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await order(page, "上の動画");
+  await order(page, "候補のある動画");
+  await addTakeOf(page, "候補のある動画");
+  await addLabel(page, "移す先");
+  await page.reload();
+  await tab(page, "未分類").click();
+  // to the top, with the keyboard
+  await grip(page, 1).focus();
+  await page.keyboard.press("ArrowUp");
+  await expect.poll(() => kept(page)).toEqual(["候補のある動画", "上の動画"]);
+  await expect(tallied(cards(page).first())).toHaveText("2/2");
+  // to another label, with its takes
+  const card = cards(page).first();
+  await unfold(card);
+  await card.getByRole("button", { name: "ラベルを移す" }).click();
+  await page
+    .getByRole("dialog", { name: "ラベルを移す" })
+    .getByRole("button", { name: "移す先" })
+    .click();
+  await expect(cards(page)).toHaveCount(1);
+  const labels = (await (
+    await page.request.get("/api/labels")
+  ).json()) as Labels;
+  const to = labels.labels.find((label) => label.name === "移す先")!;
+  expect(
+    (await heldJob(page, "候補のある動画", to.id)).takes.map((take) => take.n),
+  ).toEqual([1, 2]);
+  await tab(page, "移す先").click();
+  await expect(tallied(cards(page).first())).toHaveText("2/2");
+});
+
+test("made again, compared, chosen and joined: the player and the export take the chosen take of each job", async ({
+  page,
+}) => {
+  film("take-red.mp4", "red", "yellow");
+  film("take-lime.mp4", "lime", "cyan");
+  film("take-blue.mp4", "blue", "magenta");
+  film("take-cyan.mp4", "cyan", "lime");
+  await page.goto("/");
+  // 作る three times, a take of its own colour each
+  await words(page).fill("見比べる動画");
+  for (const [n, sample] of [
+    "take-red.mp4",
+    "take-lime.mp4",
+    "take-blue.mp4",
+  ].entries()) {
+    writeFileSync(join(ROOT, "sample"), sample);
+    await make(page).click();
+    await takesOver(page, "見比べる動画", n + 1);
+  }
+  await expect(cards(page)).toHaveCount(1);
+  await shot(page, "flow-1-made");
+  // compared: each take on show in turn
+  const card = cards(page).first();
+  await unfold(card);
+  await shot(page, "flow-2-open");
+  for (const [n, colour] of [
+    [2, "lime"],
+    [3, "blue"],
+    [1, "red"],
+  ] as const) {
+    await takePill(card, n).click({ force: true });
+    await expect.poll(() => cardColour(card)).toBe(colour);
+    await shot(page, `flow-3-take-${n}`);
+  }
+  // take 2 is chosen
+  await takePill(card, 2).click({ force: true });
+  await useThis(card).click();
+  await expect(takePill(card, 2)).toHaveAccessibleName(/使う候補$/);
+  await shot(page, "flow-4-chosen");
+  // another job
+  writeFileSync(join(ROOT, "sample"), "take-cyan.mp4");
+  await words(page).fill("もう一つの動画");
+  await make(page).click();
+  await takesOver(page, "もう一つの動画", 1);
+  clear("sample");
+  await expect(cards(page)).toHaveCount(2);
+  await shot(page, "flow-5-another");
+
+  // the player plays the chosen take of the first job, then the second job
+  const played = async () => {
+    const seen = await watch(page, async () => {
+      await play(page);
+      await expect(player(page)).toHaveAttribute("data-state", "ended", {
+        timeout: 15_000,
+      });
+    });
+    // from the first picture of a take of the first job: what was on the page before the
+    // player opened is no part of it
+    const colours = runs(seen.map((frame) => frame.colour));
+    return colours.slice(
+      colours.findIndex((one) => ["red", "lime", "blue"].includes(one)),
+    );
+  };
+  expect(await played()).toEqual(["lime", "cyan", "lime"]);
+  await shot(page, "flow-6-played");
+  await closer(page).click();
+  // chosen anew, the next play is that take
+  await takePill(card, 3).click({ force: true });
+  await useThis(card).click();
+  expect(await played()).toEqual(["blue", "magenta", "cyan", "lime"]);
+
+  // written to the depot: the chosen take of each job, joined
+  await exportButton(page).click();
+  await expect(exportRow(page).getByRole("status")).toHaveText(
+    "書き出しました",
+  );
+  const sent = depotPuts();
+  expect(sent).toHaveLength(1);
+  const name = sent[0].split("?")[0].split("/").pop() ?? "";
+  const file = join(ROOT, "depot_store", "video-desk", name);
+  expect(fileColour(file, 0.2)).toBe("blue");
+  expect(fileColour(file, 1.2)).toBe("cyan");
+  await shot(page, "flow-7-exported");
+});
+
+for (const theme of ["dark", "light"] as const) {
+  for (const width of [1280, 800, 400, 320]) {
+    test(`cards of 1, 3 and 12 takes fit, folded and open: ${theme}, ${width}px`, async ({
+      page,
+    }) => {
+      await page.emulateMedia({ colorScheme: theme });
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto("/");
+      await order(page, "一本の動画");
+      await order(page, "三本の動画");
+      await order(page, "十二本の動画");
+      const three = await heldJob(page, "三本の動画");
+      const twelve = await heldJob(page, "十二本の動画");
+      for (let n = 0; n < 2; n += 1) {
+        await page.request.post(`/api/jobs/${three.id}/takes`);
+      }
+      await takesOver(page, "三本の動画", 3);
+      set("comfy_error");
+      await page.request.post(`/api/jobs/${three.id}/takes`);
+      await takesOver(page, "三本の動画", 4);
+      clear("comfy_error");
+      await page.request.delete(`/api/jobs/${three.id}/takes/2`);
+      for (let n = 0; n < 11; n += 1) {
+        await page.request.post(`/api/jobs/${twelve.id}/takes`);
+      }
+      await takesOver(page, "十二本の動画", 12);
+      await page.request.patch(`/api/jobs/${twelve.id}`, {
+        data: { chosen: 7 },
+      });
+      set("hold");
+      await page.request.post(`/api/jobs/${twelve.id}/takes`);
+      await page.request.delete(`/api/jobs/${twelve.id}/takes/12`);
+      await page.reload();
+      await expect(cards(page)).toHaveCount(3);
+      const fits = async () => {
+        expect(await overflow(page)).toBeLessThanOrEqual(0);
+        for (const n of [0, 1, 2]) {
+          const card = (await cards(page).nth(n).boundingBox())!;
+          const parts = await cards(page)
+            .nth(n)
+            .locator(
+              ":scope > *, .takes .take, .takes .choose, .foot > *, .count",
+            )
+            .evaluateAll((all) =>
+              all
+                .filter((part) => part.checkVisibility())
+                .map((part) => {
+                  const { x, width } = part.getBoundingClientRect();
+                  return { x, right: x + width };
+                }),
+            );
+          for (const part of parts) {
+            expect(part.x).toBeGreaterThanOrEqual(card.x - 0.5);
+            expect(part.right).toBeLessThanOrEqual(card.x + card.width + 0.5);
+          }
+        }
+      };
+      await expect(tallied(cards(page).nth(1))).toHaveText("2/3");
+      await expect(tallied(cards(page).nth(2))).toHaveText("11/12");
+      await fits();
+      await pictured(page);
+      await shot(page, `takes-folded-${theme}-${width}`);
+      const single = cards(page).first();
+      await unfold(single);
+      await expect(takeList(single)).toHaveCount(0);
+      await unfold(cards(page).nth(1));
+      await takePill(cards(page).nth(1), 4).click({ force: true });
+      await unfold(cards(page).nth(2));
+      await expect(takePill(cards(page).nth(2), 7)).toBeChecked();
+      await fits();
+      await pictured(page);
+      await shot(page, `takes-open-${theme}-${width}`);
+      clear("hold");
     });
   }
 }

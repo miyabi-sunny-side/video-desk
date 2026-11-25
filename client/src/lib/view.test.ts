@@ -28,6 +28,7 @@ import {
   pictureName,
   placeName,
   refusalText,
+  sameness,
   scrollToShow,
   status,
   unfinished,
@@ -38,7 +39,20 @@ import {
   type Pick,
 } from "./view";
 
+/** A job of one take, unless `patch` gives it its takes: the take has the fields of the job that are the take's. */
 function job(patch: Partial<Job> = {}): Job {
+  const made = flat(patch);
+  const { take: n, seed, phase, phase_since_unix, waiting_for } = made;
+  const { failure, video, took } = made;
+  return {
+    ...made,
+    takes: patch.takes ?? [
+      { n, seed, phase, phase_since_unix, waiting_for, failure, video, took },
+    ],
+  };
+}
+
+function flat(patch: Partial<Job>): Job {
   return {
     id: "20261124-153012-2abc",
     created_unix: 1000,
@@ -247,6 +261,33 @@ describe("usual", () => {
     expect(usual([job()], job({ seconds: 3 }))).toBeNull();
     expect(usual([job({ phase: "generating" })], job())).toBeNull();
   });
+
+  it("counts every take that was made, whichever take a job shows", () => {
+    const take = job().takes[0];
+    const made = (n: number, generating: number) => ({
+      ...take,
+      n,
+      took: { ...take.took, generating },
+    });
+    const jobs = [
+      job({
+        takes: [
+          made(1, 100),
+          made(2, 200),
+          { ...made(3, 5), phase: "failed" },
+          {
+            ...made(4, 0),
+            phase: "queued",
+            took: { ...take.took, generating: null },
+          },
+        ],
+        // the take it shows is the first that was made
+        took: { ...take.took, generating: 100 },
+      }),
+      job({ took: { ...take.took, generating: 150 } }),
+    ];
+    expect(usual(jobs, job())).toBe(150);
+  });
 });
 
 describe("status", () => {
@@ -323,6 +364,19 @@ describe("status", () => {
     ).toEqual({ text: "ComfyUI で動画を作れませんでした", tone: "danger" });
   });
 
+  it("says where a take stands, in the words of its job's kind", () => {
+    const failed = {
+      ...still().takes[0],
+      n: 2,
+      phase: "failed" as const,
+      failure: { at: "comfyui" as const, message: "x" },
+    };
+    expect(status({ ...failed, kind: "still" }, 0, null)).toEqual({
+      text: "ComfyUI で静止画を作れませんでした",
+      tone: "danger",
+    });
+  });
+
   it("has words for every place a job can fail", () => {
     expect(failureText("llm")).toBe("prompt を書けませんでした");
     expect(failureText("gpu")).toBe("GPU を切り替えられませんでした");
@@ -337,6 +391,12 @@ describe("unfinished", () => {
     expect(unfinished([job(), job({ phase: "failed" })])).toBe(false);
     expect(unfinished([job(), job({ phase: "queued" })])).toBe(true);
     expect(unfinished([])).toBe(false);
+  });
+
+  it("is true while a take is under way that the job does not show", () => {
+    const done = job();
+    const queued = { ...done.takes[0], n: 2, phase: "queued" as const };
+    expect(unfinished([job({ takes: [done.takes[0], queued] })])).toBe(true);
   });
 });
 
@@ -628,6 +688,76 @@ describe("madeWith", () => {
     );
     expect(madeWith(job({ prompt: null, model: null }))).toBe("");
   });
+
+  it("leaves the seed to the takes of a job that has several", () => {
+    expect(madeWith(job({ model: MODEL_B }), false)).toBe(
+      "本体 B（20 step・lcm・beta）",
+    );
+  });
+});
+
+describe("sameness", () => {
+  const file = new File(["x"], "a.png", { type: "image/png" });
+  const draft: Draft = {
+    ...emptyDraft(INFO),
+    instruction: "猫が振り向く",
+    first: { kind: "file", file, url: "blob:a" },
+    refs: [{ kind: "depot", source: "threejs", path: "office.png" }],
+  };
+  const same = sameness(draft, "default");
+
+  it("is one for drafts that order the same, whatever their seed", () => {
+    expect(sameness({ ...draft }, "default")).toBe(same);
+    expect(sameness({ ...draft, seed: "7" }, "default")).toBe(same);
+    // a prompt that does not go with the order
+    expect(sameness({ ...draft, prompt: "A cat." }, "default")).toBe(same);
+  });
+
+  it("is another once anything the order carries is changed, or its label", () => {
+    const changes: Partial<Draft>[] = [
+      { instruction: "猫が振り向く。" },
+      { kind: "still" },
+      { edit: true, prompt: "A cat." },
+      { seconds: 3 },
+      { shape: "tall" },
+      { model: "本体 A" },
+      // the same file, chosen once more
+      { first: { kind: "file", file, url: "blob:b" } },
+      { first: null },
+      { last: { kind: "job", id: "j1", file: "last.png" } },
+      { refs: [] },
+      { refs: [{ kind: "still", id: "j1", take: 2 }] },
+    ];
+    for (const change of changes) {
+      expect(
+        sameness({ ...draft, ...change }, "default"),
+        JSON.stringify(change),
+      ).not.toBe(same);
+    }
+    expect(sameness(draft, "other")).not.toBe(same);
+    const edited: Draft = { ...draft, edit: true, prompt: "A cat." };
+    expect(sameness({ ...edited, prompt: "A dog." }, "default")).not.toBe(
+      sameness(edited, "default"),
+    );
+  });
+
+  it("leaves out what a still is not made with", () => {
+    const still: Draft = { ...draft, kind: "still" };
+    const one = sameness(still, "default");
+    expect(sameness({ ...still, seconds: 3 }, "default")).toBe(one);
+    expect(sameness({ ...still, model: "本体 A" }, "default")).toBe(one);
+    expect(
+      sameness(
+        { ...still, last: { kind: "job", id: "j1", file: "last.png" } },
+        "default",
+      ),
+    ).toBe(one);
+    // it has the shape of the picture it changes
+    expect(sameness({ ...still, shape: "tall" }, "default")).toBe(one);
+    expect(sameness({ ...still, imageModel: "画像 Q" }, "default")).not.toBe(
+      one,
+    );
+  });
 });
 
 describe("pickThumb", () => {
@@ -819,7 +949,7 @@ describe("scrollToShow", () => {
 describe("stills", () => {
   const picture = new File(["x"], "frame.png", { type: "image/png" });
   const base: Pick = { kind: "file", file: picture, url: "blob:frame" };
-  const made: Pick = { kind: "still", id: "20261124-153012-2abc" };
+  const made: Pick = { kind: "still", id: "20261124-153012-2abc", take: 2 };
   const fields = (form: FormData) =>
     [...form.entries()].map(([name, value]) => [
       name,
@@ -852,7 +982,7 @@ describe("stills", () => {
       ["instruction", "猫の毛を白くする"],
       ["seed", "7"],
       ["base", "file:frame.png"],
-      ["ref", "still:20261124-153012-2abc"],
+      ["ref", "still:20261124-153012-2abc/2"],
       ["label", "default"],
       ["model", "画像 B"],
     ]);
@@ -874,7 +1004,7 @@ describe("stills", () => {
       ["instruction", "猫の毛を白くする"],
       ["seed", "7"],
       ["base", "file:frame.png"],
-      ["ref", "still:20261124-153012-2abc"],
+      ["ref", "still:20261124-153012-2abc/2"],
       ["model", "画像 B"],
     ]);
   });
@@ -1002,7 +1132,9 @@ describe("stills", () => {
   });
 
   it("are shown and handed on as pictures", () => {
-    expect(pickThumb(made)).toBe("/api/jobs/20261124-153012-2abc/still");
+    expect(pickThumb(made)).toBe(
+      "/api/jobs/20261124-153012-2abc/takes/2/still",
+    );
   });
 
   it("take as many reference pictures as their model has room for", () => {

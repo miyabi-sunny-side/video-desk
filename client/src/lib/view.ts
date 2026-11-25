@@ -1,10 +1,10 @@
-import type { Info, Job, Kind, Shape, Stage } from "./api";
+import type { Info, Job, Kind, Shape, Stage, Take } from "./api";
 
-/** A picture chosen for a slot: a file from this computer, a picture of an earlier job, the still an earlier job made, or one in the depot. */
+/** A picture chosen for a slot: a file from this computer, a picture of an earlier job, the still a take of an earlier job made, or one in the depot. */
 export type Pick =
   | { kind: "file"; file: File; url: string }
   | { kind: "job"; id: string; file: string }
-  | { kind: "still"; id: string }
+  | { kind: "still"; id: string; take: number }
   | { kind: "depot"; source: string; path: string };
 
 /** What the LLM said about the prompt it wrote for the form. */
@@ -162,8 +162,8 @@ export function imageModelFor(job: Job, info: Info, otherwise: string): string {
   return still ? still.name : otherwise;
 }
 
-/** What a job is made with, for its details: the seed, once the prompt is there, and the model with how it is sampled. */
-export function madeWith(job: Job): string {
+/** What a job is made with, for its details: the seed, once the prompt is there, and the model with how it is sampled. Without `seed` for a job whose takes tell their own. */
+export function madeWith(job: Job, seed = true): string {
   const model = job.model;
   const image = job.image_model;
   // the steps of a model that is sampled along its sigmas lie between them
@@ -182,7 +182,7 @@ export function madeWith(job: Job): string {
       .filter((part) => part)
       .join("・");
   return [
-    job.prompt === null ? null : `seed ${job.seed}`,
+    seed && job.prompt !== null && `seed ${job.seed}`,
     model &&
       `${model.name}（${model.steps} step・${model.sampler}・${model.scheduler}）`,
     image && `${image.name}（${sampled}）`,
@@ -290,7 +290,7 @@ export function pickThumb(pick: Pick): string {
     case "job":
       return `/api/jobs/${pick.id}/pictures/${thumbName(pick.file)}`;
     case "still":
-      return `/api/jobs/${pick.id}/still`;
+      return `/api/jobs/${pick.id}/takes/${pick.take}/still`;
     case "depot":
       return `/api/depot/thumb/${encodeURIComponent(pick.source)}/${encodePath(pick.path)}`;
   }
@@ -303,7 +303,7 @@ function pickValue(pick: Pick): File | string {
     case "job":
       return `job:${pick.id}/${pick.file}`;
     case "still":
-      return `still:${pick.id}`;
+      return `still:${pick.id}/${pick.take}`;
     case "depot":
       return `depot:${pick.source}/${pick.path}`;
   }
@@ -314,7 +314,10 @@ function pickValue(pick: Pick): File | string {
  * length and its shape as well, of a still its kind, and its shape where it has no picture
  * to change. An order that names no kind is a video.
  */
-function told(draft: Draft): [string, File | string][] {
+function told(
+  draft: Draft,
+  value: (pick: Pick) => File | string = pickValue,
+): [string, File | string][] {
   const still = draft.kind === "still";
   const fields: [string, File | string][] = [];
   if (still) {
@@ -334,11 +337,11 @@ function told(draft: Draft): [string, File | string][] {
     const field = fieldOf(place, draft.kind);
     const pick = draft[place];
     if (field && pick) {
-      fields.push([field, pickValue(pick)]);
+      fields.push([field, value(pick)]);
     }
   }
   for (const pick of draft.refs) {
-    fields.push(["ref", pickValue(pick)]);
+    fields.push(["ref", value(pick)]);
   }
   return fields;
 }
@@ -409,15 +412,36 @@ export function unready(draft: Draft, info: Info): string | null {
   return null;
 }
 
-/** The body of `POST /api/jobs`, for a job under `label`. With a prompt of its own, the prompt goes along as it is. */
+/** The fields of an order of `draft` under `label`. With a prompt of its own, the prompt goes along as it is. */
+function ordered(
+  draft: Draft,
+  label: string,
+  value?: (pick: Pick) => File | string,
+): [string, File | string][] {
+  return [
+    ...told(draft, value),
+    ["label", label],
+    ["model", draft.kind === "still" ? draft.imageModel : draft.model],
+    ...(draft.edit ? [["prompt", draft.prompt] as [string, string]] : []),
+  ];
+}
+
+/** The body of `POST /api/jobs`, for a job under `label`. */
 export function orderForm(draft: Draft, label: string): FormData {
-  const form = formOf(told(draft));
-  form.set("label", label);
-  form.set("model", draft.kind === "still" ? draft.imageModel : draft.model);
-  if (draft.edit) {
-    form.set("prompt", draft.prompt);
-  }
-  return form;
+  return formOf(ordered(draft, label));
+}
+
+/**
+ * What an order of `draft` under `label` makes: two drafts that order the same make the
+ * same job, which another order of it gives another take. The seed is the take's, and no
+ * part of it. A file is the one that was chosen: chosen again, it is another.
+ */
+export function sameness(draft: Draft, label: string): string {
+  const named = (pick: Pick) =>
+    pick.kind === "file" ? `file:${pick.url}` : pickValue(pick);
+  return JSON.stringify(
+    ordered(draft, label, named).filter(([name]) => name !== "seed"),
+  );
 }
 
 /**
@@ -452,16 +476,13 @@ function sameModel(a: Job, b: Job): boolean {
   );
 }
 
-/** How long jobs like `like` usually took to generate: the median of the finished ones of its kind, its length and its model. */
+/** How long jobs like `like` usually took to generate: the median of the takes that were made of the jobs of its kind, its length and its model. */
 export function usual(jobs: Job[], like: Job): number | null {
   const times = jobs
-    .filter(
-      (job) =>
-        job.phase === "done" &&
-        job.seconds === like.seconds &&
-        sameModel(job, like),
-    )
-    .map((job) => job.took.generating)
+    .filter((job) => job.seconds === like.seconds && sameModel(job, like))
+    .flatMap((job) => job.takes)
+    .filter((take) => take.phase === "done")
+    .map((take) => take.took.generating)
     .filter((time): time is number => time !== null)
     .sort((a, b) => a - b);
   if (times.length === 0) {
@@ -492,9 +513,19 @@ export interface Status {
   tone: "busy" | "muted" | "danger" | "done";
 }
 
-/** Where a job stands, in a few words. `usualSeconds` is how long such a video usually takes. */
+/** What tells where a take stands: the take, or a job by the take it shows, with the kind of its job. */
+export interface Standing {
+  phase: Take["phase"];
+  phase_since_unix: number;
+  waiting_for: string[];
+  failure: Take["failure"];
+  took: Take["took"];
+  kind: Kind;
+}
+
+/** Where a job or a take stands, in a few words. `usualSeconds` is how long such a video usually takes. */
 export function status(
-  job: Job,
+  job: Standing,
   nowUnix: number,
   usualSeconds: number | null,
 ): Status {
@@ -540,10 +571,14 @@ export function status(
   }
 }
 
+/** Whether a take of any of the jobs is under way or waits. */
 export function unfinished(jobs: Job[]): boolean {
-  return jobs.some(
-    (job) => !["done", "failed", "cancelled"].includes(job.phase),
-  );
+  return jobs.some((job) => job.takes.some((take) => !finished(take.phase)));
+}
+
+/** Whether a take that is at `phase` has come to its end. */
+export function finished(phase: Take["phase"]): boolean {
+  return ["done", "failed", "cancelled"].includes(phase);
 }
 
 function slotName(slot: string | null): string {

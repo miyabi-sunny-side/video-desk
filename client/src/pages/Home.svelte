@@ -4,8 +4,11 @@
   import {
     PAGE_VERSION,
     Refused,
+    addTake,
     cancelJob,
-    deleteJob,
+    cancelTake,
+    chooseTake,
+    deleteTake,
     fetchExport,
     fetchInfo,
     fetchJobs,
@@ -34,12 +37,19 @@
   import { labelProblem } from "../lib/labels";
   import Modal from "../lib/Modal.svelte";
   import Picker from "../lib/Picker.svelte";
-  import { closesStage, sequence, taken } from "../lib/preview";
+  import { closesStage, sequence, sources, taken } from "../lib/preview";
   import Preview from "../lib/Preview.svelte";
   import PromptEditor from "../lib/PromptEditor.svelte";
   import { refreshLabels, shelf } from "../lib/shelf.svelte";
   import Slot from "../lib/Slot.svelte";
   import { heard } from "../lib/stale";
+  import {
+    addsTo,
+    forgetting,
+    madeAs,
+    replaced,
+    type Last,
+  } from "../lib/takes";
   import {
     addRefs,
     draftFrom,
@@ -53,6 +63,7 @@
     promptForm,
     refsRoom,
     refusalText,
+    sameness,
     scrollToShow,
     unfinished,
     unready,
@@ -133,7 +144,13 @@
   /** Counts the readings of the list, and names the newest one whose answer was shown. */
   let reading = 0;
   let shown = 0;
-  let sending = $state(false);
+  /** How many presses of 作る are still to reach the server: they are sent one after the other. */
+  let pending = $state(0);
+  const sending = $derived(pending > 0);
+  /** Where the presses of 作る wait for the ones before them. */
+  let line: Promise<void> = Promise.resolve();
+  /** The job the form was last ordered as, or put back from: while the form orders the same, 作る gives it another take. Forgotten when the page is read anew. */
+  let last: Last | null = null;
   let problem = $state<string | null>(null);
   /** The LLM is writing the prompt of the form, and what breaks that off. */
   let writing = $state(false);
@@ -156,7 +173,10 @@
   /** The slot a picture is being chosen for. */
   let choosing = $state<Target | null>(null);
   let pickerOpen = $state(false);
-  let deleting = $state<Job | null>(null);
+  /** The take that is to be deleted, with its job. */
+  let deleting = $state<{ job: Job; n: number } | null>(null);
+  /** Where the focus goes back to when the question about deleting is closed without a deletion. */
+  let deleteBack: HTMLElement | null = null;
   /** The job that is being put under another label. */
   let moving = $state<Job | null>(null);
   let moveProblem = $state<string | null>(null);
@@ -564,9 +584,9 @@
     use(job, to, fromFile(file));
   }
 
-  /** The still a job made becomes a picture of the next order. */
-  function useStill(job: Job, to: Place) {
-    use(job, to, { kind: "still", id: job.id });
+  /** The still take `n` of a job made becomes a picture of the next order. */
+  function useStill(job: Job, to: Place, n: number) {
+    use(job, to, { kind: "still", id: job.id, take: n });
   }
 
   /** Gives up what is under way about the prompt of the form: the form is another one now. */
@@ -667,32 +687,98 @@
     }
   }
 
-  async function order(ordered: Draft) {
+  /** One press of 作る: the form as it was when it was pressed. */
+  interface Press {
+    draft: Draft;
+    form: FormData;
+    /** What it orders ({@link sameness}). */
+    order: string;
+    seed: string;
+    prompt: string;
+  }
+
+  /** Orders what the form holds. Each press is sent after the one before it has its answer: a press that orders what the one before it did gives that job another take. */
+  function order(ordered: Draft) {
     problem = info ? unready(ordered, info) : null;
     if (problem !== null) {
       return;
     }
-    sending = true;
+    const label = shelf.current;
+    const press: Press = {
+      draft: ordered,
+      form: orderForm(ordered, label),
+      order: sameness(ordered, label),
+      seed: ordered.seed.trim(),
+      prompt: ordered.prompt,
+    };
+    pending += 1;
+    line = line.then(() => place(press)).finally(() => (pending -= 1));
+  }
+
+  /** Sends one press of 作る: another take of the job it orders again, or a new job. */
+  async function place(press: Press) {
     try {
-      const job = await postOrder(orderForm(ordered, shelf.current));
+      const to = addsTo(last, press.order, jobs);
+      // a seed the server does not read goes with a new order, which says why
+      const seeded = press.seed === "" || /^\d+$/.test(press.seed);
+      let job =
+        to !== null && seeded
+          ? await addTake(to, press.seed || undefined).catch(
+              (error: unknown) => {
+                // the job went meanwhile: the press makes a new one
+                if (error instanceof Refused && error.error === "not_found") {
+                  return null;
+                }
+                throw error;
+              },
+            )
+          : null;
+      const added = job !== null;
+      job ??= await postOrder(press.form);
+      last = { id: job.id, order: press.order };
       // the prompt is on the job now: nothing of it is lost when the form gets another
-      ordered.filled = ordered.prompt;
-      if (job.label === shelf.current) {
-        outdate();
-        // a new job goes last: it is joined after the others
-        jobs = [...(jobs ?? []), job];
-        await tick();
-        document
-          .getElementById(`job-${job.id}`)
-          ?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-      }
+      press.draft.filled = press.prompt;
+      void showJob(job, added);
     } catch (error) {
       problem =
         error instanceof Refused
-          ? refusalText(error.error, error.slot, error.message, ordered.kind)
+          ? refusalText(
+              error.error,
+              error.slot,
+              error.message,
+              press.draft.kind,
+            )
           : "送れませんでした。もう一度試してください";
-    } finally {
-      sending = false;
+    }
+  }
+
+  /** Shows a job as an answer has it: in its place, or last when it is new, and brings it into sight. */
+  async function showJob(job: Job, known: boolean) {
+    if (job.label !== shelf.current) {
+      return;
+    }
+    outdate();
+    const listed = jobs ?? [];
+    // a new job goes last: it is joined after the others
+    jobs = known ? replaced(listed, job) : [...listed, job];
+    await tick();
+    document
+      .getElementById(`job-${job.id}`)
+      ?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
+
+  /** Gives a job another take, with a fresh seed. Each press is one take, sent at once. */
+  async function again(job: Job) {
+    try {
+      const fresh = await addTake(job.id);
+      if (fresh.label === shelf.current) {
+        outdate();
+        jobs = replaced(jobs ?? [], fresh);
+      }
+    } catch {
+      // the job went meanwhile, or was not changed: the list says how it stands
+      outdate();
+      await load();
     }
   }
 
@@ -701,8 +787,8 @@
 
   /** Orders what the form holds, unless it is being sent, or waits for its prompt. */
   function submit() {
-    if (draft && !sending && !unwritten) {
-      void order(draft);
+    if (draft && !unwritten) {
+      order(draft);
     }
   }
 
@@ -729,15 +815,15 @@
         title: "prompt を置き換える",
         text: `今の prompt は、この${job.kind === "still" ? "静止画" : "動画"}の内容に置き換わります。`,
         yes: "置き換える",
-        run: () => putBack(next, from),
+        run: () => putBack(next, from, job),
       });
     } else {
-      putBack(next, from);
+      putBack(next, from, job);
     }
   }
 
-  /** Makes `next` the form, and brings what is to be changed into sight. */
-  function putBack(next: Draft, from: "instruction" | "prompt") {
+  /** Makes `next` the form, and brings what is to be changed into sight. As it is, the form orders `job` again: 作る gives it another take. */
+  function putBack(next: Draft, from: "instruction" | "prompt", job: Job) {
     if (draft) {
       [draft.first, draft.last, ...draft.refs].forEach(release);
     }
@@ -745,6 +831,9 @@
     // a still that is put back on a desk that offers none any more is worded as a video
     next.kind = info ? formKind(next.kind, info) : next.kind;
     draft = next;
+    last = madeAs(job, next)
+      ? { id: job.id, order: sameness(next, shelf.current) }
+      : null;
     problem = null;
     // to the prompt when that is what was asked for, or all the job has
     const toPrompt =
@@ -785,17 +874,61 @@
     orders.put(shelf.current, { ids, moved });
   }
 
-  async function cancel(job: Job) {
-    await cancelJob(job.id).catch(() => undefined);
+  /** Stops take `n` of a job, or with `null` every take of it that is not over. */
+  async function cancel(job: Job, n: number | null) {
+    await (n === null ? cancelJob(job.id) : cancelTake(job.id, n)).catch(
+      () => undefined,
+    );
     outdate();
     await load();
   }
 
-  async function remove(job: Job) {
+  /** Asks before take `n` of a job is deleted. */
+  function askDelete(job: Job, n: number) {
+    deleteBack = document.activeElement as HTMLElement | null;
+    deleting = { job, n };
+  }
+
+  /** Closes the question about deleting. The focus goes back to what asked it. */
+  function keep() {
     deleting = null;
-    await deleteJob(job.id).catch(() => undefined);
+    deleteBack?.focus();
+    deleteBack = null;
+  }
+
+  /** Deletes take `n` of a job, and the job with its last take. The focus goes on to the job's takes, or to the job that takes its place in the list. */
+  async function remove(job: Job, n: number) {
+    deleting = null;
+    deleteBack = null;
+    const at = (jobs ?? []).findIndex((one) => one.id === job.id);
+    await deleteTake(job.id, n).catch(() => undefined);
     outdate();
     await load();
+    await tick();
+    const card = document.getElementById(`job-${job.id}`);
+    const rows = document.querySelectorAll<HTMLElement>(
+      "#panel .jobs > li > .toggle",
+    );
+    const next =
+      card?.querySelector<HTMLElement>(".takes input:checked") ??
+      card?.querySelector<HTMLElement>(":scope > .toggle") ??
+      rows[Math.min(at, rows.length - 1)] ??
+      words;
+    next?.focus();
+  }
+
+  /** Makes take `n` the job's video. */
+  async function useTake(job: Job, n: number) {
+    try {
+      const fresh = await chooseTake(job.id, n);
+      if (fresh.label === shelf.current) {
+        outdate();
+        jobs = replaced(jobs ?? [], fresh);
+      }
+    } catch {
+      outdate();
+      await load();
+    }
   }
 
   function askWhere(job: Job) {
@@ -925,6 +1058,7 @@
           bind:this={player}
           bind:current={onStage}
           videos={played}
+          sources={sources(jobs ?? [])}
           blocked={exportBlocked}
           onexport={() => void exportPlayed()}
           onclose={closePreview}
@@ -1089,11 +1223,7 @@
               {/if}
             </label>
           {/if}
-          <button
-            class="btn primary"
-            type="submit"
-            disabled={sending || unwritten}
-          >
+          <button class="btn primary" type="submit" disabled={unwritten}>
             作る
           </button>
         </div>
@@ -1211,19 +1341,11 @@
             {ordering}
             onframe={useFrame}
             onuse={useStill}
-            onagain={(job) =>
-              void order(
-                draftFrom(
-                  job,
-                  "instruction",
-                  info,
-                  draft?.model ?? "",
-                  draft?.imageModel,
-                ),
-              )}
+            onagain={(job) => void again(job)}
             onedit={edit}
-            oncancel={(job) => void cancel(job)}
-            ondelete={(job) => (deleting = job)}
+            oncancel={(job, n) => void cancel(job, n)}
+            ondelete={askDelete}
+            onchoose={useTake}
             onmove={askWhere}
           />
         {/if}
@@ -1246,24 +1368,19 @@
 {/if}
 
 {#if deleting}
-  {@const job = deleting}
-  {@const made = job.kind === "still" ? "静止画" : "動画"}
-  <Modal title={`${made}を消す`} onclose={() => (deleting = null)}>
-    <p class="confirm">
-      {job.video
-        ? `この${made}と、渡した絵を消します。`
-        : "この記録を消します。"}
-    </p>
+  {@const { job, n } = deleting}
+  {@const asked = forgetting(job, n)}
+  <Modal title={asked.title} onclose={keep}>
+    <p class="confirm">{asked.text}</p>
     <div class="actions">
-      <button
-        class="btn"
-        type="button"
-        data-autofocus
-        onclick={() => (deleting = null)}
-      >
+      <button class="btn" type="button" data-autofocus onclick={keep}>
         やめる
       </button>
-      <button class="btn danger" type="button" onclick={() => void remove(job)}>
+      <button
+        class="btn danger"
+        type="button"
+        onclick={() => void remove(job, n)}
+      >
         消す
       </button>
     </div>

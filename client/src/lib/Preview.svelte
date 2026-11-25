@@ -16,6 +16,7 @@
 
   let {
     videos,
+    sources = {},
     blocked,
     current = $bindable(null),
     onexport,
@@ -23,6 +24,8 @@
   }: {
     /** The ids of the videos that play, in the order an export joins them. */
     videos: string[];
+    /** Where each video is served, by its id: the file of the take its job uses. */
+    sources?: Record<string, string>;
     /** Why the videos cannot be written to the depot now; `null` when they can. */
     blocked: string | null;
     /** The id of the video on the stage; `null` until one is there. */
@@ -41,6 +44,7 @@
     height: number;
   }
 
+  /** What the header of each video told, by where it is served: a job that uses another take is another file. */
   let facts = $state<Record<string, Facts>>({});
   /** A video could not be read. */
   let broken = $state(false);
@@ -52,19 +56,19 @@
    * held up for it.
    */
   const line = $derived.by(() => {
-    const read = videos.filter((id) => id in facts);
+    const read = videos.filter((id) => source(id) in facts);
     if (!begun && read.length < videos.length) {
       return null;
     }
     return timeline(
       read,
-      Object.fromEntries(
-        Object.entries(facts).map(([id, fact]) => [id, fact.seconds]),
-      ),
+      Object.fromEntries(read.map((id) => [id, facts[source(id)].seconds])),
     );
   });
   /** The frame every video is shown in: the first video's, as in the joined video. */
-  const frame = $derived(videos.length > 0 ? (facts[videos[0]] ?? null) : null);
+  const frame = $derived(
+    videos.length > 0 ? (facts[source(videos[0])] ?? null) : null,
+  );
 
   // The stage is a canvas: the picture of the video that plays is drawn on it every frame
   // of the page, in the frame of the joined video. The videos themselves are two screens
@@ -79,7 +83,7 @@
     undefined,
   ]);
   let front = $state(0);
-  /** The id of the video each screen holds. */
+  /** Where the video each screen holds is served. */
   const held: (string | null)[] = [null, null];
   /** Which of the videos is on the stage. */
   let index = $state(0);
@@ -97,10 +101,13 @@
   let known = "";
   let starter = $state<HTMLButtonElement | undefined>();
 
-  const source = (id: string) => `/api/jobs/${id}/video`;
+  /** Where the video `id` is served. */
+  function source(id: string): string {
+    return sources[id] ?? `/api/jobs/${id}/video`;
+  }
 
-  /** Reads the header of a video. */
-  function probe(id: string): Promise<Facts> {
+  /** Reads the header of the video served at `url`. */
+  function probe(url: string): Promise<Facts> {
     return new Promise((resolve, reject) => {
       const video = document.createElement("video");
       const done = () => {
@@ -129,7 +136,7 @@
         done();
         reject(new Error("not read"));
       };
-      video.src = source(id);
+      video.src = url;
     });
   }
 
@@ -145,11 +152,12 @@
     probing = true;
     try {
       for (;;) {
-        const next = videos.find((id) => !(id in facts));
+        const next = videos.find((id) => !(source(id) in facts));
         if (!next || closed) {
           return;
         }
-        facts[next] = await probe(next);
+        const url = source(next);
+        facts[url] = await probe(url);
       }
     } catch {
       broken = true;
@@ -160,15 +168,17 @@
 
   $effect(() => {
     void videos;
+    void sources;
     untrack(() => void learn());
   });
 
   /** Has screen `n` hold the video `id`. */
   function load(n: number, id: string) {
     const screen = screens[n];
-    if (screen && held[n] !== id) {
-      held[n] = id;
-      screen.src = source(id);
+    const url = source(id);
+    if (screen && held[n] !== url) {
+      held[n] = url;
+      screen.src = url;
       screen.load();
     }
   }
@@ -219,7 +229,7 @@
     if (!part || !screen) {
       return;
     }
-    if (held[back] !== part.id) {
+    if (held[back] !== source(part.id)) {
       load(back, part.id);
     } else if (screen.currentTime !== 0) {
       screen.currentTime = 0;
@@ -240,7 +250,7 @@
       playing = false;
     }
     let target = front;
-    if (held[front] !== part.id) {
+    if (held[front] !== source(part.id)) {
       screens[front]?.pause();
       target = 1 - front;
       load(target, part.id);
@@ -296,7 +306,7 @@
     const screen = screens[back];
     const ready =
       screen &&
-      held[back] === part.id &&
+      held[back] === source(part.id) &&
       screen.readyState >= 2 &&
       !screen.seeking &&
       screen.currentTime === 0;
@@ -337,7 +347,7 @@
   function follow() {
     const part = line?.parts[index];
     const screen = screens[front];
-    if (!part || !screen || waiting || held[front] !== part.id) {
+    if (!part || !screen || waiting || held[front] !== source(part.id)) {
       return;
     }
     time = part.start + Math.min(screen.currentTime, part.seconds);
@@ -366,9 +376,12 @@
     };
   });
 
-  /** The videos, their order or their lengths are others than the stage was set up for. */
+  /** The videos, their order, their lengths or the takes they are of are others than the stage was set up for. */
   function adapt(now: Timeline) {
-    const parts = JSON.stringify(now.parts);
+    const parts = JSON.stringify([
+      now.parts,
+      now.parts.map((part) => source(part.id)),
+    ]);
     if (parts === known) {
       return;
     }
@@ -386,7 +399,7 @@
       void show(time);
       return;
     }
-    const at = now.parts.findIndex((part) => part.id === held[front]);
+    const at = now.parts.findIndex((part) => source(part.id) === held[front]);
     if (at < 0) {
       // the video on the stage is gone: the one that stands where it stood, from its beginning
       void show(timeOf(now, Math.min(index, now.parts.length - 1), 0));

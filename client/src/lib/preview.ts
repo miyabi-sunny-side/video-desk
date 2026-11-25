@@ -2,6 +2,7 @@
 // video shows at which moment of the whole. Nothing here touches the page or a video.
 import type { Job, Label } from "./api";
 import { NO_VIDEOS } from "./export";
+import { takeFile } from "./takes";
 import { clock } from "./view";
 
 /** A video's part of the whole: it plays from `start` for `seconds`, and the next one follows at once. */
@@ -34,6 +35,19 @@ export function sequence(
 ): string[] {
   const known = new Set(jobs.map((job) => job.id));
   return videos.filter((id) => known.has(id));
+}
+
+/**
+ * Where the video each job uses is served, by the job's id: the file of the take it uses,
+ * not the job's own address, so that a take chosen since is another file to the browser,
+ * and not one it holds already. A job that has none made is left out.
+ */
+export function sources(jobs: readonly Job[]): Record<string, string> {
+  return Object.fromEntries(
+    jobs.flatMap((job) =>
+      job.using === null ? [] : [[job.id, takeFile(job, job.using)]],
+    ),
+  );
 }
 
 /**

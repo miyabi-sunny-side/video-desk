@@ -34,6 +34,9 @@
     "play-filled",
     "download",
     "corner-up-right",
+    "clock",
+    "ban",
+    "square",
   ] as const;
 </script>
 
@@ -172,6 +175,14 @@
   {:else if name === "corner-up-right"}
     <polyline points="15 14 20 9 15 4" />
     <path d="M4 20v-7a4 4 0 0 1 4-4h12" />
+  {:else if name === "clock"}
+    <circle cx="12" cy="12" r="10" />
+    <polyline points="12 6 12 12 16 14" />
+  {:else if name === "ban"}
+    <circle cx="12" cy="12" r="10" />
+    <path d="m4.9 4.9 14.2 14.2" />
+  {:else if name === "square"}
+    <rect x="3" y="3" width="18" height="18" rx="2" />
   {/if}
 </svg>
 

@@ -31,6 +31,7 @@
     onedit,
     oncancel,
     ondelete,
+    onchoose,
     onmove,
   }: {
     /** The jobs of the open tab, in the order of its label: the first is joined first. */
@@ -51,12 +52,17 @@
     ordering: Kind;
     /** A frame cut out of a job's video is sent to a place of the form. */
     onframe: (job: Job, to: Place, file: File) => void;
-    /** The still a job made is sent to a place of the form. */
-    onuse: (job: Job, to: Place) => void;
+    /** The still take `n` of a job made is sent to a place of the form. */
+    onuse: (job: Job, to: Place, n: number) => void;
+    /** The job gets another take. */
     onagain: (job: Job) => void;
     onedit: (job: Job, words: "instruction" | "prompt") => void;
-    oncancel: (job: Job) => void;
-    ondelete: (job: Job) => void;
+    /** Take `n` of a job is stopped, or with `null` every take of it that is not over. */
+    oncancel: (job: Job, n: number | null) => void;
+    /** Take `n` of a job is to be deleted. */
+    ondelete: (job: Job, n: number) => void;
+    /** Take `n` becomes the job's video. */
+    onchoose: (job: Job, n: number) => Promise<void>;
     onmove: (job: Job) => void;
   } = $props();
 
@@ -297,11 +303,12 @@
         {ordering}
         onfrom={onfrom ? () => onfrom(job) : undefined}
         onframe={(to, file) => onframe(job, to, file)}
-        onuse={(to) => onuse(job, to)}
+        onuse={(to, n) => onuse(job, to, n)}
         onagain={() => onagain(job)}
         onedit={(words) => onedit(job, words)}
-        oncancel={() => oncancel(job)}
-        ondelete={() => ondelete(job)}
+        oncancel={(n) => oncancel(job, n)}
+        ondelete={(n) => ondelete(job, n)}
+        onchoose={(n) => onchoose(job, n)}
         onmove={() => onmove(job)}
       />
     {/each}

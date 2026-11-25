@@ -74,6 +74,8 @@ export interface Take {
   /** What it made, once it is done. */
   video: string | null;
   took: Took;
+  /** It was under way when it was stopped, and ends as cancelled. */
+  stopping?: boolean;
 }
 
 /** A job: what is made, once over, and its takes. Beside its own fields it has those of the take it shows (`take`), as a page that shows one making of a job reads them. */
@@ -384,13 +386,36 @@ export async function translate(
   return send<Translation>("POST", "/api/translate", asked, signal);
 }
 
-export async function cancelJob(id: string): Promise<void> {
-  await json<Job>(await fetch(`/api/jobs/${id}/cancel`, { method: "POST" }));
+/** Adds a take to a job: with `seed`, written in digits, or a fresh one. Answers with the job. */
+export async function addTake(id: string, seed?: string): Promise<Job> {
+  if (seed !== undefined && !/^\d+$/.test(seed)) {
+    throw new Refused("invalid", `seed: "${seed}" is not understood`, null);
+  }
+  // the digits as they are: a seed longer than a double holds keeps every one of them
+  return taken<Job>(
+    await fetch(`/api/jobs/${id}/takes`, {
+      method: "POST",
+      headers: seed === undefined ? {} : { "Content-Type": "application/json" },
+      body: seed === undefined ? undefined : `{"seed":${seed}}`,
+    }),
+  );
 }
 
-export async function deleteJob(id: string): Promise<void> {
-  const response = await fetch(`/api/jobs/${id}`, { method: "DELETE" });
-  if (!response.ok && response.status !== 404) {
-    throw new Error(`HTTP ${response.status}`);
-  }
+/** Stops a take of a job. Answers with the job. */
+export async function cancelTake(id: string, n: number): Promise<Job> {
+  return send<Job>("POST", `/api/jobs/${id}/takes/${n}/cancel`);
+}
+
+/** Deletes a take of a job, and the job with its last take. */
+export async function deleteTake(id: string, n: number): Promise<void> {
+  await send<void>("DELETE", `/api/jobs/${id}/takes/${n}`);
+}
+
+/** Makes a take the job's video. Answers with the job. */
+export async function chooseTake(id: string, n: number): Promise<Job> {
+  return send<Job>("PATCH", `/api/jobs/${id}`, { chosen: n });
+}
+
+export async function cancelJob(id: string): Promise<void> {
+  await json<Job>(await fetch(`/api/jobs/${id}/cancel`, { method: "POST" }));
 }

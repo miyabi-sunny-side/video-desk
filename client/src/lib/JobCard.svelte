@@ -2,11 +2,21 @@
   import { tick } from "svelte";
   import type { HTMLButtonAttributes } from "svelte/elements";
 
-  import type { Job, Kind } from "./api";
+  import type { Job, Kind, Take } from "./api";
   import Icon from "./Icon.svelte";
   import { gripName } from "./order";
   import {
+    made as hasMade,
+    takeFile,
+    takeLine,
+    takeName,
+    tally,
+    tookLine,
+    viewed,
+  } from "./takes";
+  import {
     destinations,
+    finished as ended,
     frameAt,
     frameCount,
     frameName,
@@ -16,6 +26,7 @@
     placeName,
     status,
     thumbName,
+    unfinished,
     when,
     type Place,
   } from "./view";
@@ -39,6 +50,7 @@
     onedit,
     oncancel,
     ondelete,
+    onchoose,
     onmove,
   }: {
     job: Job;
@@ -66,14 +78,18 @@
     ordering: Kind;
     /** The frame the video shows was cut out, to be a picture of the next order. */
     onframe: (to: Place, file: File) => void;
-    /** The still the job made is used next, as a picture of the next order. */
-    onuse: (to: Place) => void;
-    /** Order the same thing once more. */
+    /** The still take `n` made is used next, as a picture of the next order. */
+    onuse: (to: Place, n: number) => void;
+    /** Make the same thing once more: the job gets another take. */
     onagain: () => void;
     /** Put the job's words (or its written prompt) back into the form. */
     onedit: (words: "instruction" | "prompt") => void;
-    oncancel: () => void;
-    ondelete: () => void;
+    /** Stop take `n`, or with `null` every take that is not over. */
+    oncancel: (n: number | null) => void;
+    /** Delete take `n`: the job goes with its last take. */
+    ondelete: (n: number) => void;
+    /** Make take `n` the job's video. Resolves once the job says so. */
+    onchoose: (n: number) => Promise<void>;
     /** Put the job under another label. */
     onmove: () => void;
   } = $props();
@@ -82,23 +98,76 @@
   let open = $state(false);
   /** What the job holds is shown under its row: it is open, and no row is being dragged. */
   const shown = $derived(open && !small);
+  /** The take the open card was turned to. A take that is made meanwhile does not take its place. */
+  let viewing = $state<number | null>(null);
 
-  /** Opens the job, or folds it into its row. A video that is folded stops. */
+  /** Opens the job on the take it shows, or folds it into its row. A video that is folded stops. */
   function toggle() {
     open = !open;
+    viewing = open ? job.take : null;
     if (!open) {
       video?.pause();
+      cutting = false;
+      using = false;
     }
   }
 
   const standing = $derived(status(job, now, usual));
-  const with_ = $derived(madeWith(job));
-  const finished = $derived(
-    ["done", "failed", "cancelled"].includes(job.phase),
-  );
+  /** The job has more takes than one: they are listed in the card, each with what is done to it. */
+  const several = $derived(job.takes.length > 1);
+  const count = $derived(tally(job));
+  /** The take on show: the one the open card was turned to, and in the folded row the one the job shows. */
+  const at = $derived(viewed(job, shown ? viewing : null));
+  /** What the take on show made, if it made anything. */
+  const atMade = $derived(hasMade(at));
+  const with_ = $derived(madeWith(job, !several));
+  /** Every take of the job has come to its end. */
+  const finished = $derived(!unfinished([job]));
   const still = $derived(job.kind === "still");
-  /** Where the still the job made is fetched from. */
-  const made = $derived(`/api/jobs/${job.id}/still`);
+  /** Where what the take on show made is fetched from. */
+  const made = $derived(takeFile(job, at.n));
+  /** Where the still on show is saved from, and under which name: a job of one take saves it as it always did. */
+  const saved = $derived(
+    several
+      ? { href: `${made}?download`, name: `${job.id}-${at.n}.png` }
+      : { href: `/api/jobs/${job.id}/still?download`, name: `${job.id}.png` },
+  );
+  /** What the take on show says of itself, where the row does not say it already, and why it failed. */
+  const aside = $derived.by(() => {
+    if (!several || atMade) {
+      return null;
+    }
+    const said = status({ ...at, kind: job.kind }, now, usual);
+    const text = said.text === standing.text ? null : said;
+    const reason = at.failure?.message ?? null;
+    return text || reason ? { text, reason } : null;
+  });
+  let strip = $state<HTMLElement | undefined>();
+
+  /** What a take is called in the list of takes. */
+  function nameOf(take: Take): string {
+    const said = status({ ...take, kind: job.kind }, now, usual).text;
+    return takeName(take, said || "出来た", take.n === job.using);
+  }
+
+  /** Makes the take on show the job's video. What chose it is gone then: the focus goes to the take. */
+  async function choose() {
+    await onchoose(at.n);
+    await tick();
+    const lost =
+      document.activeElement === null ||
+      document.activeElement === document.body;
+    if (lost) {
+      strip?.querySelector<HTMLElement>("input:checked")?.focus();
+    }
+  }
+
+  /** Turns the open card to take `n`. A video that was on stops; the frame or the still that was being used is let go. */
+  function turn(n: number) {
+    viewing = n;
+    cutting = false;
+    using = false;
+  }
   /** What the still is used as next is being chosen. */
   let using = $state(false);
   let uses = $state<HTMLElement | undefined>();
@@ -217,7 +286,9 @@
     class="toggle"
     type="button"
     aria-expanded={shown}
-    aria-labelledby={`line-${job.id}`}
+    aria-labelledby={count
+      ? `line-${job.id} count-${job.id}`
+      : `line-${job.id}`}
     onclick={toggle}
   ></button>
   <div class="line" id={`line-${job.id}`}>
@@ -254,12 +325,22 @@
         <Icon name={playing ? "play-filled" : "play"} />
       </button>
     {/if}
+    {#if count}
+      <span class="count" title={count.name}>
+        <!-- the row says nothing of a take under way that it does not show -->
+        {#if !finished && !standing.text}
+          <span class="spinner" aria-hidden="true"></span>
+        {/if}
+        <span class="tally" aria-hidden="true">{count.text}</span>
+        <span class="hidden" id={`count-${job.id}`}>{count.name}</span>
+      </span>
+    {/if}
     <span class="chevron" aria-hidden="true">
       <Icon name={shown ? "chevron-up" : "chevron-down"} />
     </span>
   </div>
 
-  {#if job.phase === "done" && still}
+  {#if atMade && still}
     {#if shown}
       <a class="still" href={made} target="_blank" rel="noreferrer">
         <img src={made} alt="出来た静止画（別の窓で開く）" loading="lazy" />
@@ -273,7 +354,11 @@
         >
           <span class="ends">
             {#each places as place (place)}
-              <button class="btn" type="button" onclick={() => onuse(place)}>
+              <button
+                class="btn"
+                type="button"
+                onclick={() => onuse(place, at.n)}
+              >
                 {placeName(place, ordering)}
               </button>
             {/each}
@@ -283,13 +368,13 @@
     {:else}
       <img class="thumb" src={made} alt="" loading="lazy" />
     {/if}
-  {:else if job.phase === "done"}
+  {:else if atMade}
     <!-- one video, the small picture of the folded row or the player of the open job: it
          keeps where it was as the job is opened and folded -->
     <!-- svelte-ignore a11y_media_has_caption -->
     <video
       class={[job.shape, !shown && "thumb"]}
-      src={`/api/jobs/${job.id}/video`}
+      src={made}
       controls={shown}
       loop
       playsinline
@@ -330,6 +415,94 @@
         </span>
       </div>
     {/if}
+  {:else if shown && aside}
+    <div class="aside">
+      {#if aside.text}
+        <p
+          class="state-line"
+          class:danger={aside.text.tone === "danger"}
+          class:busy={aside.text.tone === "busy"}
+          role="status"
+        >
+          {#if aside.text.tone === "busy"}
+            <span class="spinner" aria-hidden="true"></span>
+          {:else if aside.text.tone === "danger"}
+            <Icon name="alert-triangle" />
+          {/if}
+          <span>{aside.text.text}</span>
+        </p>
+      {/if}
+      {#if aside.reason}
+        <details>
+          <summary>理由</summary>
+          <p class="reason">{aside.reason}</p>
+        </details>
+      {/if}
+    </div>
+  {/if}
+
+  {#if shown && several}
+    <div class="takes" role="group" aria-label="候補" bind:this={strip}>
+      {#each job.takes as take (take.n)}
+        {@const name = nameOf(take)}
+        <span class="take">
+          <label class="pick" title={name}>
+            <input
+              type="radio"
+              name={`take-${job.id}`}
+              value={take.n}
+              checked={take.n === at.n}
+              aria-label={name}
+              onchange={() => turn(take.n)}
+            />
+            <span class="pill">
+              <span class="n">{take.n}</span>
+              {#if take.phase === "waiting" || take.phase === "generating"}
+                <span class="spinner" aria-hidden="true"></span>
+              {:else if take.phase === "queued" || take.phase === "writing"}
+                <span class="sign-of muted"><Icon name="clock" /></span>
+              {:else if take.phase === "failed"}
+                <span class="sign-of danger"
+                  ><Icon name="alert-triangle" /></span
+                >
+              {:else if take.phase === "cancelled"}
+                <span class="sign-of muted"><Icon name="ban" /></span>
+              {/if}
+              {#if take.n === job.using}
+                <span class="sign-of"><Icon name="star-filled" /></span>
+              {/if}
+            </span>
+          </label>
+          {#if ended(take.phase)}
+            <button
+              class="icon-btn danger"
+              type="button"
+              aria-label={`候補 ${take.n} を消す`}
+              title="消す"
+              onclick={() => ondelete(take.n)}
+            >
+              <Icon name="trash" />
+            </button>
+          {:else}
+            <button
+              class="icon-btn"
+              type="button"
+              aria-label={`候補 ${take.n} を止める`}
+              title="止める"
+              disabled={take.stopping}
+              onclick={() => oncancel(take.n)}
+            >
+              <Icon name="square" />
+            </button>
+          {/if}
+        </span>
+      {/each}
+      {#if atMade && at.n !== job.using}
+        <button class="btn choose" type="button" onclick={() => void choose()}>
+          これを使う
+        </button>
+      {/if}
+    </div>
   {/if}
 
   {#if shown}
@@ -358,7 +531,7 @@
           >
             <Icon name="tag" />
           </button>
-          {#if job.phase === "done" && still}
+          {#if atMade && still}
             <button
               class="icon-btn"
               type="button"
@@ -371,14 +544,14 @@
             </button>
             <a
               class="icon-btn"
-              href={`${made}?download`}
-              download={`${job.id}.png`}
+              href={saved.href}
+              download={saved.name}
               aria-label="保存する"
               title="保存する"
             >
               <Icon name="download" />
             </a>
-          {:else if job.phase === "done"}
+          {:else if atMade}
             <button
               class="icon-btn"
               type="button"
@@ -390,44 +563,55 @@
               <Icon name="scissors" />
             </button>
           {/if}
-          {#if finished}
-            <button
-              class="icon-btn"
-              type="button"
-              aria-label="同じ内容でもう一度作る"
-              title="同じ内容でもう一度作る"
-              onclick={onagain}
-            >
-              <Icon name="refresh-cw" />
-            </button>
-            <button
-              class="icon-btn"
-              type="button"
-              aria-label="直して作る"
-              title="直して作る"
-              onclick={() => onedit("instruction")}
-            >
-              <Icon name="pencil" />
-            </button>
+          <button
+            class="icon-btn"
+            type="button"
+            aria-label="同じ内容でもう一度作る"
+            title="同じ内容でもう一度作る"
+            onclick={onagain}
+          >
+            <Icon name="refresh-cw" />
+          </button>
+          <button
+            class="icon-btn"
+            type="button"
+            aria-label="直して作る"
+            title="直して作る"
+            onclick={() => onedit("instruction")}
+          >
+            <Icon name="pencil" />
+          </button>
+          <!-- a job of several takes deletes and stops each of them in their list -->
+          {#if several}
+            <!-- nothing more -->
+          {:else if finished}
             <button
               class="icon-btn danger"
               type="button"
               aria-label="消す"
               title="消す"
-              onclick={ondelete}
+              onclick={() => ondelete(at.n)}
             >
               <Icon name="trash" />
             </button>
           {:else}
-            <button class="btn" type="button" onclick={oncancel}>止める</button>
+            <button
+              class="icon-btn"
+              type="button"
+              aria-label="止める"
+              title="止める"
+              onclick={() => oncancel(null)}
+            >
+              <Icon name="square" />
+            </button>
           {/if}
         </span>
       </div>
 
-      {#if job.failure || job.prompt || job.gist || with_}
+      {#if job.failure || job.prompt || job.gist || with_ || several}
         <details>
           <summary>詳しく</summary>
-          {#if job.failure}
+          {#if job.failure && !several}
             <p class="reason">{job.failure.message}</p>
           {/if}
           {#if finished && job.gist}
@@ -436,10 +620,20 @@
           {#if job.prompt}
             <pre>{job.prompt}</pre>
           {/if}
-          {#if with_}
+          {#if several}
+            <!-- lines, not a list: the card is an item of the list of jobs -->
+            <div class="lines">
+              {#each job.takes as take (take.n)}
+                <p class="meta">{takeLine(take)}</p>
+              {/each}
+            </div>
+          {:else if tookLine(at)}
+            <p class="lines meta">{tookLine(at)}</p>
+          {/if}
+          {#if with_ || job.prompt}
             <div class="detail-foot">
               <span class="meta made">{with_}</span>
-              {#if finished && job.prompt}
+              {#if job.prompt}
                 <button
                   class="btn"
                   type="button"
@@ -464,7 +658,7 @@
     display: grid
     grid-template-columns: 36px auto minmax(0, 1fr) auto
     // the row is 64px high with the border, folded or open
-    grid-template-rows: minmax(62px, auto) auto auto auto
+    grid-template-rows: minmax(62px, auto) auto auto auto auto
     border: 1px solid var(--c-border)
     border-radius: var(--radius-md)
     background: var(--c-surface-raised)
@@ -579,6 +773,7 @@
   // They stand in the middle of the folded row, and stay there as the job opens.
   .marks
     display: flex
+    align-items: center
     grid-area: 1 / 4 / 2 / 5
     align-self: start
     margin: 13px var(--sp-1) 0 0
@@ -611,6 +806,34 @@
   .chevron
     color: var(--c-muted)
 
+  // How many takes a job of several has, and how many of them were made.
+  .count
+    display: flex
+    align-items: center
+    gap: var(--sp-1)
+    padding: 0 var(--sp-2)
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-full)
+    color: var(--c-muted)
+    font-size: var(--fs-xs)
+    font-variant-numeric: tabular-nums
+    line-height: 1.5
+    white-space: nowrap
+
+    .spinner
+      width: 10px
+      height: 10px
+      margin: 0
+
+  // Said to a screen reader, not shown.
+  .hidden
+    position: absolute
+    width: 1px
+    height: 1px
+    overflow: hidden
+    clip-path: inset(50%)
+    white-space: nowrap
+
   // Plays the videos one after the other from this one on. The one that is on the stage is
   // told by the filled icon; it has the accent as well.
   .from
@@ -636,7 +859,7 @@
     .thumb
       display: none
 
-  video:not(.thumb), .still
+  video:not(.thumb), .still, .aside
     grid-area: 2 / 2 / 3 / -1
 
   video
@@ -693,10 +916,83 @@
       gap: var(--sp-2)
       margin-left: auto
 
+  // Where the take on show stands, when it made nothing to show.
+  .aside
+    display: flex
+    flex-direction: column
+    gap: var(--sp-1)
+    padding: var(--sp-2) var(--sp-3) 0
+
+  // The takes of a job of several, under what the take on show made (and the frame or the
+  // still that is being used next): a pill for each, which turns the card to it, with what
+  // deletes it or stops it; at the end, what makes the take on show the job's video.
+  .takes
+    display: flex
+    flex-wrap: wrap
+    grid-area: 4 / 2 / 5 / -1
+    align-items: center
+    gap: var(--sp-1) var(--sp-2)
+    padding: var(--sp-2) var(--sp-3) 0
+
+  .take
+    display: flex
+    align-items: center
+
+  .pick
+    cursor: pointer
+
+    input
+      position: absolute
+      opacity: 0
+      pointer-events: none
+
+    &:hover .pill
+      background: var(--c-hover-1)
+
+    input:checked + .pill
+      border-color: var(--c-accent)
+      background: var(--c-accent-subtle)
+
+    input:focus-visible + .pill
+      outline: 2px solid var(--c-accent)
+      outline-offset: 2px
+
+  .pill
+    display: flex
+    align-items: center
+    justify-content: center
+    gap: var(--sp-1)
+    min-width: 36px
+    height: 32px
+    padding: 0 var(--sp-2)
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-full)
+    font-size: var(--fs-sm)
+    font-variant-numeric: tabular-nums
+
+    .spinner
+      width: 12px
+      height: 12px
+      margin: 0
+
+  // the marks of a take: where it stands, and the star of the one in use
+  .sign-of
+    display: flex
+    font-size: var(--fs-xs)
+
+    &.muted
+      color: var(--c-muted)
+
+    &.danger
+      color: var(--c-danger)
+
+  .choose
+    margin-left: auto
+
   .body
     display: flex
     flex-direction: column
-    grid-area: 4 / 2 / 5 / -1
+    grid-area: 5 / 2 / 6 / -1
     gap: var(--sp-2)
     padding: var(--sp-2) var(--sp-3) var(--sp-3)
 
@@ -789,6 +1085,9 @@
     line-height: 1.6
     white-space: pre-wrap
     overflow-wrap: anywhere
+
+  .lines
+    margin-top: var(--sp-2)
 
   .detail-foot
     display: flex
