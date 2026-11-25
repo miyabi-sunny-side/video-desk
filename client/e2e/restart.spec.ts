@@ -2,7 +2,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 // A desk of its own, whose server is ended with SIGKILL and started again while the page
 // stays open: the binary the other desks run (`cargo run` built it), on the same state.
@@ -118,8 +118,106 @@ test("a job under way goes on when the server is started again, and the page fol
   expect(
     await page.evaluate(() => (window as unknown as { kept?: boolean }).kept),
   ).toBe(true);
+  // the same version answers again: nothing is offered
+  await expect(page.getByText("新しい版になりました")).toBeHidden();
   const queued = readFileSync(join(ROOT, "calls"), "utf8")
     .split("\n")
     .filter((line) => line.includes('"path": "/prompt"'));
   expect(queued).toHaveLength(1);
+});
+
+/** Has every answer of the desk to the page name version `version`, as another version of it would. */
+async function claim(page: Page, version: string) {
+  await page.route("**/api/**", async (route) => {
+    try {
+      const response = await route.fetch();
+      await route.fulfill({
+        response,
+        headers: { ...response.headers(), "x-desk-version": version },
+      });
+    } catch {
+      // the desk is down
+      await route.abort();
+    }
+  });
+}
+
+/** Counts the times the page is read, from now on. */
+function readings(page: Page): { count: number } {
+  const read = { count: 0 };
+  page.on("framenavigated", (frame) => {
+    if (frame === page.mainFrame()) {
+      read.count += 1;
+    }
+  });
+  return read;
+}
+
+const mark = (page: Page) =>
+  page.evaluate(() => {
+    (window as unknown as { kept: boolean }).kept = true;
+  });
+const marked = (page: Page) =>
+  page.evaluate(() => (window as unknown as { kept?: boolean }).kept === true);
+
+test("an open page with nothing in its form reads itself anew, once, when another version starts", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await expect(
+    page.getByRole("textbox", { name: "どんな動画にするか" }),
+  ).toBeVisible();
+  await mark(page);
+  const read = readings(page);
+  await kill();
+  await claim(page, "99.0.0");
+  await startAgain();
+  await expect.poll(() => read.count, { timeout: 20_000 }).toBe(1);
+  await expect.poll(() => marked(page)).toBe(false);
+  // the version it was read for is still another than the page's: it is offered, not read
+  // again (a page that read itself again would do so as soon as it was read, and offer nothing)
+  await expect(page.getByText("新しい版になりました")).toBeVisible({
+    timeout: 15_000,
+  });
+  expect(read.count).toBe(1);
+});
+
+test("an open page that holds words and a picture offers to read itself anew and keeps them", async ({
+  page,
+}) => {
+  await page.goto("/");
+  const words = page.getByRole("textbox", { name: "どんな動画にするか" });
+  await words.fill("書きかけの指示");
+  const first = page.getByRole("group", { name: "開始画" });
+  await first.getByRole("button").click();
+  const picker = page.getByRole("dialog", { name: "開始画を選ぶ" });
+  const chooser = page.waitForEvent("filechooser");
+  await picker.getByRole("button", { name: "ファイルから" }).click();
+  await (
+    await chooser
+  ).setFiles({
+    name: "cat.png",
+    mimeType: "image/png",
+    buffer: Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAACAAAAASCAIAAAC1qksFAAAAIUlEQVR4nGPUqDjBQEvARFPTRy0YtWDUglELRi0YtQAKABYMAYyh/y6gAAAAAElFTkSuQmCC",
+      "base64",
+    ),
+  });
+  await expect(picker).toHaveCount(0);
+  const picked = first.getByRole("button", { name: "開始画を替える" });
+  await expect(picked).toBeVisible();
+  await mark(page);
+  const read = readings(page);
+  await claim(page, "99.0.0");
+  const offer = page.getByRole("button", { name: "読み込み直す" });
+  await expect(offer).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText("新しい版になりました")).toBeVisible();
+  expect(read.count).toBe(0);
+  expect(await marked(page)).toBe(true);
+  await expect(words).toHaveValue("書きかけの指示");
+  await expect(picked).toBeVisible();
+
+  await offer.click();
+  await expect.poll(() => read.count).toBe(1);
+  await expect.poll(() => marked(page)).toBe(false);
 });

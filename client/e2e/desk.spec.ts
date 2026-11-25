@@ -1487,6 +1487,77 @@ test("an order without words is refused, and a job is deleted after a question",
   await expect(cards(page)).toHaveCount(0);
 });
 
+test("a job given three takes through the API shows one card with the take it uses", async ({
+  page,
+  request,
+}) => {
+  // files of their own: the other tests' videos of these colours have other shapes
+  film("take-red.mp4", "red", "yellow");
+  film("take-lime.mp4", "lime", "cyan");
+  film("take-blue.mp4", "blue", "magenta");
+  await page.goto("/");
+  writeFileSync(join(ROOT, "sample"), "take-red.mp4");
+  await order(page, "三本の候補を持つ動画");
+  const listing = await (await request.get("/api/jobs?label=default")).json();
+  const job = (listing.jobs as { id: string; instruction: string }[]).find(
+    (job) => job.instruction === "三本の候補を持つ動画",
+  )!;
+  for (const [n, name] of [
+    [2, "take-lime.mp4"],
+    [3, "take-blue.mp4"],
+  ] as const) {
+    writeFileSync(join(ROOT, "sample"), name);
+    const added = await request.post(`/api/jobs/${job.id}/takes`);
+    expect(added.status()).toBe(201);
+    await expect
+      .poll(async () => {
+        const listed = await (await request.get("/api/jobs?label=default")).json();
+        const found = (
+          listed.jobs as { id: string; takes: { n: number; phase: string }[] }[]
+        ).find((one) => one.id === job.id)!;
+        return found.takes.find((take) => take.n === n)?.phase;
+      })
+      .toBe("done");
+  }
+  clear("sample");
+  const chosen = await request.patch(`/api/jobs/${job.id}`, {
+    data: { chosen: 2 },
+  });
+  expect(chosen.status()).toBe(200);
+
+  await page.reload();
+  const card = cards(page).filter({ hasText: "三本の候補を持つ動画" });
+  await expect(card).toHaveCount(1);
+  await expect(card).toHaveAttribute("data-phase", "done");
+  await unfold(card);
+  const video = card.locator("video");
+  await expect(video).toHaveAttribute("src", `/api/jobs/${job.id}/video`);
+  await expect
+    .poll(() =>
+      video.evaluate((video: HTMLVideoElement) => video.readyState >= 2),
+    )
+    .toBe(true);
+  // the first picture of the take it uses is lime; the others' are red and blue
+  const [red, green, blue] = await video.evaluate((video: HTMLVideoElement) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    const drawn = canvas.getContext("2d")!;
+    drawn.drawImage(video, 0, 0);
+    const middle = drawn.getImageData(
+      Math.floor(canvas.width / 2),
+      Math.floor(canvas.height / 2),
+      1,
+      1,
+    ).data;
+    return [middle[0], middle[1], middle[2]];
+  });
+  expect(green).toBeGreaterThan(150);
+  expect(red).toBeLessThan(100);
+  expect(blue).toBeLessThan(100);
+  expect(await overflow(page)).toBeLessThanOrEqual(0);
+});
+
 test("a list that cannot be read offers to try again", async ({ page }) => {
   await page.route("**/api/jobs?*", (route) => route.abort());
   await page.goto("/");

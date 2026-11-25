@@ -415,14 +415,16 @@ impl Comfy {
     }
 
     /// Takes prompt `id`, with the graph and the prompt it held, out of ComfyUI's history.
-    pub async fn forget(&self, id: &str) {
-        let _ = self
+    /// Answers whether ComfyUI said it did.
+    pub async fn forget(&self, id: &str) -> bool {
+        let answered = self
             .http
             .post(format!("{}/history", self.base))
             .json(&json!({"delete": [id]}))
             .timeout(QUICK)
             .send()
             .await;
+        answered.is_ok_and(|response| response.status().is_success())
     }
 
     /// Takes prompt `id` out of the queue, and interrupts it when it is the one running.

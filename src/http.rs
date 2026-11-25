@@ -2,10 +2,10 @@
 use crate::{
     depot,
     desk::{
-        Desk, Export, Missing, Order, Passage, Refusal, Source, Unchanged, Undrafted, Unstarted,
-        Untranslated,
+        self, Desk, Export, Missing, Order, Passage, Refusal, Source, Unchanged, Undrafted,
+        Unstarted, Untranslated,
     },
-    job::Kind,
+    job::{self, Job, Kind},
     label::{self, Label},
     shot::Shape,
     translate,
@@ -13,7 +13,7 @@ use crate::{
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Multipart, Path, Query, Request, State},
-    http::{HeaderMap, StatusCode, Uri, header},
+    http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
     response::{IntoResponse, Response},
     routing::{get, patch, post},
 };
@@ -29,6 +29,11 @@ static UI: include_dir::Dir<'_> = include_dir::include_dir!("$CARGO_MANIFEST_DIR
 const BODY_LIMIT: usize = 128 * 1024 * 1024;
 /// The most pictures of the depot the picker lists.
 const DEPOT_LIST: usize = 300;
+/// The version of video-desk that answers, and whose page it serves.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The header every answer names [`VERSION`] in: a page that is open while another version
+/// starts in its place finds out from its next request.
+pub const VERSION_HEADER: &str = "x-desk-version";
 
 pub fn app(desk: Arc<Desk>) -> Router {
     let api = Router::new()
@@ -46,6 +51,11 @@ pub fn app(desk: Arc<Desk>) -> Router {
         .route("/jobs/{id}/cancel", post(cancel))
         .route("/jobs/{id}/video", get(video))
         .route("/jobs/{id}/still", get(still))
+        .route("/jobs/{id}/takes", post(add_take))
+        .route("/jobs/{id}/takes/{n}", axum::routing::delete(delete_take))
+        .route("/jobs/{id}/takes/{n}/cancel", post(cancel_take))
+        .route("/jobs/{id}/takes/{n}/video", get(take_video))
+        .route("/jobs/{id}/takes/{n}/still", get(take_still))
         .route("/jobs/{id}/pictures/{file}", get(picture))
         .route("/prompts", post(write_prompt))
         .route("/translate", post(translate_passage))
@@ -59,9 +69,18 @@ pub fn app(desk: Arc<Desk>) -> Router {
         .route("/api/", axum::routing::any(api_not_found))
         .nest("/api", api)
         .fallback_service(get(ui))
+        .layer(axum::middleware::map_response(versioned))
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .layer(TraceLayer::new_for_http())
         .with_state(desk)
+}
+
+/// Names the version that answers.
+async fn versioned(mut response: Response) -> Response {
+    response
+        .headers_mut()
+        .insert(VERSION_HEADER, HeaderValue::from_static(VERSION));
+    response
 }
 
 async fn ui(uri: Uri) -> Response {
@@ -103,6 +122,36 @@ fn not_found() -> Response {
     problem(StatusCode::NOT_FOUND, "not_found", "no such job")
 }
 
+fn no_such_take() -> Response {
+    problem(StatusCode::NOT_FOUND, "no_such_take", "no such take")
+}
+
+/// A job as the API shows it ([`job::card`]).
+fn card(job: &Job) -> Json<Value> {
+    Json(job::card(job))
+}
+
+/// The answer to a change to a job or a take that was not made. `named`: the request named
+/// the take in its path.
+fn missing(missing: Missing, named: bool) -> Response {
+    match missing {
+        Missing::NoSuchJob => not_found(),
+        Missing::NoSuchTake if named => no_such_take(),
+        Missing::NoSuchTake => problem(StatusCode::BAD_REQUEST, "no_such_take", "no such take"),
+        Missing::Unfinished => problem(
+            StatusCode::CONFLICT,
+            "unfinished",
+            "it is still under way; cancel it first",
+        ),
+        Missing::NotMade => problem(
+            StatusCode::BAD_REQUEST,
+            "not_made",
+            "only a take that was made can be chosen",
+        ),
+        Missing::Storage(message) => problem(StatusCode::INTERNAL_SERVER_ERROR, "storage", message),
+    }
+}
+
 async fn info(State(desk): State<Arc<Desk>>) -> Json<Value> {
     let video = &desk.config.video;
     let (models, first) = desk.models();
@@ -120,6 +169,7 @@ async fn info(State(desk): State<Arc<Desk>>) -> Json<Value> {
         "fps": crate::shot::FPS,
         "depot": desk.config.depot.is_some(),
         "ffmpeg": desk.joins(),
+        "version": VERSION,
     }))
 }
 
@@ -301,12 +351,13 @@ struct Listing {
 /// The list that names no label is newest first. The list of a label is in the label's
 /// order, and tells which of its jobs are the videos an export joins.
 async fn jobs(State(desk): State<Arc<Desk>>, Query(listing): Query<Listing>) -> Response {
+    let cards = |jobs: Vec<Job>| jobs.iter().map(job::card).collect::<Vec<Value>>();
     let Some(label) = listing.label else {
-        return Json(json!({"jobs": desk.jobs()})).into_response();
+        return Json(json!({"jobs": cards(desk.jobs())})).into_response();
     };
     match desk.under(&label) {
         Some((jobs, order)) => Json(json!({
-            "jobs": jobs, "videos": order.videos
+            "jobs": cards(jobs), "videos": order.videos
         }))
         .into_response(),
         None => no_such_label(),
@@ -343,6 +394,25 @@ async fn rearrange(
 struct JobChange {
     /// The id of the label it is put under.
     label: Option<String>,
+    /// The number of the take that is its video, or `null` for none.
+    #[serde(default)]
+    chosen: Chosen,
+}
+
+/// What a change says of the take a job uses.
+#[derive(Debug, Default, PartialEq, Eq)]
+enum Chosen {
+    /// Nothing: it stays as it is.
+    #[default]
+    Unsaid,
+    /// This take, or with `None` none.
+    Take(Option<u32>),
+}
+
+impl<'de> Deserialize<'de> for Chosen {
+    fn deserialize<D: serde::Deserializer<'de>>(field: D) -> Result<Self, D::Error> {
+        Option::<u32>::deserialize(field).map(Self::Take)
+    }
 }
 
 async fn change_job(
@@ -350,13 +420,86 @@ async fn change_job(
     Path(id): Path<String>,
     Json(change): Json<JobChange>,
 ) -> Response {
-    let mut changed = desk.job(&id).ok_or(Unchanged::NoSuchJob);
-    if let Some(label) = &change.label {
-        changed = changed.and_then(|_| desk.relabel(&id, label));
+    let Some(job) = desk.job(&id) else {
+        return not_found();
+    };
+    // a take that cannot be chosen is refused before the job is moved
+    if let Chosen::Take(chosen) = change.chosen
+        && let Err(refused) = job.clone().choose(chosen)
+    {
+        return missing(refused.into(), false);
     }
-    match changed {
-        Ok(job) => Json(job).into_response(),
-        Err(refused) => unchanged(refused, false),
+    let mut changed = job;
+    if let Some(label) = &change.label {
+        match desk.relabel(&id, label) {
+            Ok(job) => changed = job,
+            Err(refused) => return unchanged(refused, false),
+        }
+    }
+    if let Chosen::Take(chosen) = change.chosen {
+        match desk.choose(&id, chosen) {
+            Ok(job) => changed = job,
+            Err(refused) => return missing(refused, false),
+        }
+    }
+    card(&changed).into_response()
+}
+
+/// What a take is added with: its seed, or a fresh one when it is left out.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct NewTake {
+    seed: Option<u64>,
+}
+
+/// Adds a take to a job. The body, JSON, may be left out.
+async fn add_take(
+    State(desk): State<Arc<Desk>>,
+    Path(id): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    let new = if body.iter().all(u8::is_ascii_whitespace) {
+        NewTake::default()
+    } else {
+        match serde_json::from_slice::<NewTake>(&body) {
+            Ok(new) => new,
+            Err(e) => return problem(StatusCode::BAD_REQUEST, "invalid", e.to_string()),
+        }
+    };
+    match desk.add_take(&id, new.seed) {
+        Ok(job) => (StatusCode::CREATED, card(&job)).into_response(),
+        Err(refused) => missing(refused, true),
+    }
+}
+
+/// The number of a take in a path; `None` for one that cannot be.
+fn take_in(n: &str) -> Option<u32> {
+    desk::take_number(n)
+}
+
+async fn cancel_take(
+    State(desk): State<Arc<Desk>>,
+    Path((id, n)): Path<(String, String)>,
+) -> Response {
+    let Some(n) = take_in(&n) else {
+        return no_such_take();
+    };
+    match desk.cancel_take(&id, n) {
+        Ok(job) => card(&job).into_response(),
+        Err(refused) => missing(refused, true),
+    }
+}
+
+async fn delete_take(
+    State(desk): State<Arc<Desk>>,
+    Path((id, n)): Path<(String, String)>,
+) -> Response {
+    let Some(n) = take_in(&n) else {
+        return no_such_take();
+    };
+    match desk.delete_take(&id, n) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(refused) => missing(refused, true),
     }
 }
 
@@ -496,7 +639,7 @@ async fn order(State(desk): State<Arc<Desk>>, multipart: Multipart) -> Response 
         Err(invalid) => return invalid,
     };
     match desk.order(order).await {
-        Ok(job) => (StatusCode::CREATED, Json(job)).into_response(),
+        Ok(job) => (StatusCode::CREATED, card(&job)).into_response(),
         Err(refused) => refusal(refused),
     }
 }
@@ -561,7 +704,7 @@ async fn translate_passage(
 
 async fn cancel(State(desk): State<Arc<Desk>>, Path(id): Path<String>) -> Response {
     match desk.cancel(&id) {
-        Some(job) => Json(job).into_response(),
+        Some(job) => card(&job).into_response(),
         None => not_found(),
     }
 }
@@ -569,12 +712,7 @@ async fn cancel(State(desk): State<Arc<Desk>>, Path(id): Path<String>) -> Respon
 async fn delete(State(desk): State<Arc<Desk>>, Path(id): Path<String>) -> Response {
     match desk.delete(&id) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(Missing::NoSuchJob) => not_found(),
-        Err(Missing::Unfinished) => problem(
-            StatusCode::CONFLICT,
-            "unfinished",
-            "the job is still under way; cancel it first",
-        ),
+        Err(refused) => missing(refused, false),
     }
 }
 
@@ -585,31 +723,64 @@ async fn serve(path: std::path::PathBuf, request: Request) -> Response {
     }
 }
 
+/// The video of the take a job uses.
 async fn video(
     State(desk): State<Arc<Desk>>,
     Path(id): Path<String>,
     request: Request,
 ) -> Response {
-    match desk.made(&id, Kind::Video) {
+    match desk.made(&id, None, Kind::Video) {
         Some(path) => serve(path, request).await,
         None => not_found(),
     }
 }
 
-/// The still a job made. With `download` in the query the browser saves it under a name
-/// of its own instead of showing it.
+/// The video of one take of a job.
+async fn take_video(
+    State(desk): State<Arc<Desk>>,
+    Path((id, n)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    match take_in(&n).and_then(|n| desk.made(&id, Some(n), Kind::Video)) {
+        Some(path) => serve(path, request).await,
+        None => not_found(),
+    }
+}
+
+/// The still of the take a job uses. With `download` in the query the browser saves it under
+/// a name of its own instead of showing it.
 async fn still(
     State(desk): State<Arc<Desk>>,
     Path(id): Path<String>,
     Query(wanted): Query<Wanted>,
     request: Request,
 ) -> Response {
-    let Some(path) = desk.made(&id, Kind::Still) else {
+    let Some(path) = desk.made(&id, None, Kind::Still) else {
         return not_found();
     };
-    let mut response = serve(path, request).await;
+    saved_as(serve(path, request).await, &wanted, &id)
+}
+
+/// The still of one take of a job, as [`still`] serves the one it uses; it is saved as
+/// `<id>-<take>.png`.
+async fn take_still(
+    State(desk): State<Arc<Desk>>,
+    Path((id, n)): Path<(String, String)>,
+    Query(wanted): Query<Wanted>,
+    request: Request,
+) -> Response {
+    let Some((n, path)) =
+        take_in(&n).and_then(|n| Some((n, desk.made(&id, Some(n), Kind::Still)?)))
+    else {
+        return not_found();
+    };
+    saved_as(serve(path, request).await, &wanted, &format!("{id}-{n}"))
+}
+
+/// Has the browser save a still as `<name>.png` when the query asks for a download.
+fn saved_as(mut response: Response, wanted: &Wanted, name: &str) -> Response {
     if wanted.download.is_some()
-        && let Ok(named) = format!("attachment; filename=\"{id}.png\"").parse()
+        && let Ok(named) = format!("attachment; filename=\"{name}.png\"").parse()
     {
         response
             .headers_mut()
@@ -799,7 +970,8 @@ mod tests {
         assert_eq!(
             form.base,
             Some(Source::Still {
-                id: "20261124-153012-2abc".into()
+                id: "20261124-153012-2abc".into(),
+                take: None,
             }),
             "the still of an earlier job"
         );
@@ -811,6 +983,28 @@ mod tests {
         ] {
             let error = field(&mut form, name, value).expect_err(name);
             assert!(error.contains(name), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_change_to_a_job_tells_a_take_that_is_left_out_from_none() {
+        let change = |body: Value| serde_json::from_value::<JobChange>(body).map(|c| c.chosen);
+        assert_eq!(change(json!({})).ok(), Some(Chosen::Unsaid));
+        assert_eq!(change(json!({"label": "x"})).ok(), Some(Chosen::Unsaid));
+        assert_eq!(
+            change(json!({"chosen": null})).ok(),
+            Some(Chosen::Take(None))
+        );
+        assert_eq!(
+            change(json!({"chosen": 3})).ok(),
+            Some(Chosen::Take(Some(3)))
+        );
+        for bad in [
+            json!({"chosen": "3"}),
+            json!({"chosen": -1}),
+            json!({"take": 3}),
+        ] {
+            assert!(change(bad.clone()).is_err(), "{bad}");
         }
     }
 

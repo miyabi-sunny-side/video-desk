@@ -31,6 +31,7 @@ import {
   scrollToShow,
   status,
   unfinished,
+  untouched,
   usual,
   when,
   type Draft,
@@ -60,6 +61,11 @@ function job(patch: Partial<Job> = {}): Job {
     model: MODEL_A,
     kind: "video",
     image_model: null,
+    takes: [],
+    chosen: null,
+    using: 1,
+    take: 1,
+    last_take: 1,
     ...patch,
   };
 }
@@ -165,6 +171,7 @@ const INFO = {
   image_models: [IMAGE_A, IMAGE_B],
   default_image_model: "画像 B",
   max_still_pictures: 8,
+  version: "0.1.20",
 };
 /** A desk whose settings name no image model. */
 const VIDEOS_ONLY = {
@@ -369,6 +376,35 @@ describe("when", () => {
 });
 
 describe("drafts", () => {
+  it("are untouched while they hold no words, prompt, seed or picture of the user's", () => {
+    const empty = emptyDraft(INFO);
+    expect(untouched(empty)).toBe(true);
+    expect(
+      untouched({
+        ...empty,
+        kind: "still",
+        seconds: 8,
+        shape: "tall",
+        edit: true,
+      }),
+      "what is chosen from a list is not written",
+    ).toBe(true);
+    expect(untouched({ ...empty, instruction: "  \n" })).toBe(true);
+    const picture: Pick = { kind: "depot", source: "comfyui", path: "a.png" };
+    for (const touched of [
+      { instruction: "猫" },
+      { prompt: "A cat." },
+      { seed: "42" },
+      { first: picture },
+      { last: picture },
+      { refs: [picture] },
+    ]) {
+      expect(untouched({ ...empty, ...touched }), JSON.stringify(touched)).toBe(
+        false,
+      );
+    }
+  });
+
   it("start from the defaults the server offers", () => {
     expect(emptyDraft(INFO)).toEqual({
       kind: "video",

@@ -52,6 +52,31 @@ export interface ImageModel {
 /** What a job makes. */
 export type Kind = "video" | "still";
 
+/** How long each step of a take took, in seconds. */
+export interface Took {
+  /** How long the LLM took to write the prompt the take waited for; `null` for a take that found it written. */
+  writing: number | null;
+  waiting: number | null;
+  /** How long ComfyUI took to let go of another model, set from the moment it is asked; `null` when it held none. */
+  swapping: number | null;
+  generating: number | null;
+}
+
+/** One making of a job: its words, pictures and prompt, with a seed of its own. */
+export interface Take {
+  /** Its number in the job, from 1. A deleted take's number is not given again. */
+  n: number;
+  seed: number;
+  phase: Phase;
+  phase_since_unix: number;
+  waiting_for: string[];
+  failure: { at: Stage; message: string } | null;
+  /** What it made, once it is done. */
+  video: string | null;
+  took: Took;
+}
+
+/** A job: what is made, once over, and its takes. Beside its own fields it has those of the take it shows (`take`), as a page that shows one making of a job reads them. */
 export interface Job {
   id: string;
   created_unix: number;
@@ -59,6 +84,7 @@ export interface Job {
   raw: boolean;
   seconds: number;
   shape: Shape;
+  /** The seed of the take it shows. */
   seed: number;
   pictures: {
     first: Picture | null;
@@ -67,22 +93,19 @@ export interface Job {
     base: Picture | null;
     refs: Picture[];
   };
+  /** Where the take it shows stands. */
   phase: Phase;
   phase_since_unix: number;
   waiting_for: string[];
   failure: { at: Stage; message: string } | null;
+  /** The prompt every take is made from, once it is written. */
   prompt: string | null;
   /** How it comes by its prompt: `given` when the prompt came with the order, beside the instruction. */
   wording: "written" | "given";
   gist: string | null;
+  /** What the take it shows made. */
   video: string | null;
-  took: {
-    writing: number | null;
-    waiting: number | null;
-    /** How long ComfyUI took to let go of another model, set from the moment it is asked; `null` when it held none. */
-    swapping: number | null;
-    generating: number | null;
-  };
+  took: Took;
   /** The id of the label the job is under. */
   label: string;
   /** The video model it is made with; `null` for a job from before there was a choice, and for a still. */
@@ -91,6 +114,16 @@ export interface Job {
   kind: Kind;
   /** The image model a still is made with. */
   image_model: ImageModel | null;
+  /** Its takes, by their numbers. */
+  takes: Take[];
+  /** The take the user chose to be its video; `null` until one is chosen. */
+  chosen: number | null;
+  /** The take that is its video, which an export joins and `/video` serves: the chosen one, or the first that was made. `null` while none was made. */
+  using: number | null;
+  /** The take whose fields the job has beside its own: the one it uses, or the one furthest on its way. */
+  take: number;
+  /** The number the newest take was given. */
+  last_take: number;
 }
 
 /** A tab the jobs are sorted under. The jobs of an R18 label are listed only under its name. */
@@ -139,6 +172,8 @@ export interface Info {
   default_image_model: string | null;
   /** How many pictures one still takes, the one to change among them. */
   max_still_pictures: number;
+  /** The version of video-desk that answers. */
+  version: string;
 }
 
 export interface DepotPicture {
@@ -162,7 +197,28 @@ export class Refused extends Error {
   }
 }
 
+/** The version of video-desk this page was built for. */
+export const PAGE_VERSION: string = __DESK_VERSION__;
+
+/** Told the version the server names in each answer. */
+let listener: ((version: string) => void) | null = null;
+
+/** Has `listen` told the version of video-desk every answer names, or nobody with `null`. */
+export function hearVersion(listen: ((version: string) => void) | null) {
+  listener = listen;
+}
+
+/** Tells the listener the version the answer names. */
+function noted(response: Response): Response {
+  const version = response.headers.get("x-desk-version");
+  if (version !== null) {
+    listener?.(version);
+  }
+  return response;
+}
+
 async function json<T>(response: Response): Promise<T> {
+  noted(response);
   if (!response.ok) {
     throw new Error(`HTTP ${response.status}`);
   }
@@ -201,6 +257,7 @@ export async function fetchLabels(): Promise<Label[]> {
 
 /** The answer of a request, or `Refused` thrown with the server's reason when it is not a success. */
 async function taken<T>(response: Response): Promise<T> {
+  noted(response);
   if (response.ok) {
     return (response.status === 204 ? undefined : await response.json()) as T;
   }

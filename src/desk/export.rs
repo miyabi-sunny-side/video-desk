@@ -7,7 +7,8 @@
 //! What comes from an R18 label stays in the zone on the way: the joined file is made under
 //! [`ZONE`], and the depot is told to make the label R18 before the file is sent. An export
 //! is broken off the moment its label or one of its videos is changed ([`Desk::stop_exports`]):
-//! what was joined may belong in a zone from then on.
+//! what was joined may belong in a zone from then on. Another take chosen for a job it joins
+//! changes its video, and so does the take it joins being deleted.
 //!
 //! What an export was begun with is kept beside the file it joins into, for as long as it is
 //! under way: a desk that stops in the middle begins it anew when it starts again, and sends
@@ -15,7 +16,6 @@
 use super::{Desk, ZONE, keep_file, now, stamp};
 use crate::{
     depot,
-    job::Phase,
     join::{self, Facts, Plan},
 };
 use reqwest::header;
@@ -109,6 +109,8 @@ pub enum Unstarted {
 struct Part {
     /// The id of the job.
     job: String,
+    /// The number of the take whose video it is.
+    take: u32,
     file: PathBuf,
 }
 
@@ -135,31 +137,37 @@ struct Kept {
     r18: bool,
     stamp: String,
     started_unix: u64,
-    /// The ids of the jobs whose videos are joined, in order.
+    /// The jobs whose videos are joined, in order: the id of each, and the number of its take
+    /// that is joined, as `[id, take]`.
     #[serde(deserialize_with = "jobs_of")]
-    parts: Vec<String>,
+    parts: Vec<(String, u32)>,
 }
 
-/// Reads the jobs of a kept export. Version 0.1.18 kept each as `[id, pause]`, with
-/// whether the joined video paused after it: the pause is let go of, and the videos follow
-/// each other at once.
-fn jobs_of<'de, D: Deserializer<'de>>(parts: D) -> Result<Vec<String>, D::Error> {
+/// Reads the jobs of a kept export. The versions before there were takes kept each as its
+/// id, and version 0.1.18 as `[id, pause]`, with whether the joined video paused after it:
+/// the video was that of the job's one take, and the pause is let go of.
+fn jobs_of<'de, D: Deserializer<'de>>(parts: D) -> Result<Vec<(String, u32)>, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
     enum Part {
+        Take(String, u32),
         Job(String),
         Paused(String, IgnoredAny),
     }
     let parts = Vec::<Part>::deserialize(parts)?.into_iter();
     Ok(parts
-        .map(|(Part::Job(job) | Part::Paused(job, _))| job)
+        .map(|part| match part {
+            Part::Take(job, take) => (job, take),
+            Part::Job(job) | Part::Paused(job, _) => (job, 1),
+        })
         .collect())
 }
 
 impl Order {
-    /// Whether the video of job `id` is one of those that are joined.
-    pub(super) fn joins(&self, id: &str) -> bool {
-        self.parts.iter().any(|part| part.job == id)
+    /// The take of job `id` whose video is one of those that are joined, if one is.
+    pub(super) fn joins(&self, id: &str) -> Option<u32> {
+        let part = self.parts.iter().find(|part| part.job == id);
+        part.map(|part| part.take)
     }
 }
 
@@ -254,7 +262,9 @@ fn write_down(run: &Run) -> std::io::Result<()> {
         r18: order.r18,
         stamp: order.stamp.clone(),
         started_unix: order.started_unix,
-        parts: (order.parts.iter()).map(|part| part.job.clone()).collect(),
+        parts: (order.parts.iter())
+            .map(|part| (part.job.clone(), part.take))
+            .collect(),
     };
     if let Some(home) = run.kept.parent() {
         std::fs::create_dir_all(home)?;
@@ -338,10 +348,11 @@ impl Desk {
         }
         let parts: Vec<Part> = join::sequence(&book.jobs, label)
             .into_iter()
-            .filter_map(|job| {
+            .filter_map(|(job, take)| {
                 Some(Part {
                     job: job.id.clone(),
-                    file: self.video_of(job)?,
+                    take: take.n,
+                    file: self.video_of(job, take)?,
                 })
             })
             .collect();
@@ -409,7 +420,7 @@ impl Desk {
 
     /// Begins anew the exports a stopped server left under way, as they were begun: the same
     /// videos in the same order, sent under the same name. One whose label or videos are no
-    /// longer what they were is given up.
+    /// longer what they were, a job using another take among them, is given up.
     pub(super) fn resume_exports(self: &Arc<Self>) {
         for (home, zoned) in [(&self.exports_dir, false), (&self.zone_exports_dir, true)] {
             for entry in std::fs::read_dir(home).into_iter().flatten().flatten() {
@@ -422,11 +433,13 @@ impl Desk {
                 // in its own place: an export of an R18 label in the zone, and only that
                 let order = kept.filter(|kept| kept.r18 == zoned).and_then(|kept| {
                     let book = self.lock();
-                    let parts = kept.parts.iter().map(|job| {
+                    let parts = kept.parts.iter().map(|(job, n)| {
                         let job = book.jobs.iter().find(|known| known.id == *job)?;
+                        let take = job.using().filter(|take| take.n == *n)?;
                         Some(Part {
                             job: job.id.clone(),
-                            file: self.video_of(job)?,
+                            take: take.n,
+                            file: self.video_of(job, take)?,
                         })
                     });
                     Some(Order {
@@ -556,7 +569,7 @@ impl Desk {
                     .map_err(|e| join(e.to_string()))?;
             }
             let mut clips = Vec::new();
-            for Part { job, file } in &order.parts {
+            for Part { job, file, .. } in &order.parts {
                 let facts = probe(file)
                     .await
                     .map_err(|e| join(format!("the video of job {job}: {e}")))?;
@@ -601,8 +614,8 @@ impl Desk {
     }
 
     /// Whether the label is what it was when the export began, and every video that was
-    /// joined is still under it. [`Desk::stop_exports`] breaks an export off when that
-    /// changes; this is asked once more before anything is sent.
+    /// joined is still under it, the take its job uses. [`Desk::stop_exports`] breaks an
+    /// export off when that changes; this is asked once more before anything is sent.
     fn unchanged(&self, order: &Order) -> bool {
         let book = self.lock();
         book.shelf
@@ -610,7 +623,9 @@ impl Desk {
             .is_some_and(|label| label.r18 == order.r18 && label.name == order.name)
             && order.parts.iter().all(|part| {
                 book.jobs.iter().any(|job| {
-                    job.id == part.job && job.label == order.label && job.phase == Phase::Done
+                    job.id == part.job
+                        && job.label == order.label
+                        && job.using().is_some_and(|take| take.n == part.take)
                 })
             })
     }
@@ -677,20 +692,35 @@ mod tests {
         })
     }
 
-    #[test]
-    fn what_an_export_was_begun_with_is_written_as_its_jobs_in_order() {
-        let read: Kept = serde_json::from_value(kept(&json!(["a", "b"]))).expect("readable");
-        assert_eq!(read.parts, ["a", "b"]);
-        let written = serde_json::to_value(&read).expect("JSON");
-        assert_eq!(written, kept(&json!(["a", "b"])));
+    fn parts(parts: &[(&str, u32)]) -> Vec<(String, u32)> {
+        parts
+            .iter()
+            .map(|(job, take)| ((*job).to_owned(), *take))
+            .collect()
     }
 
     #[test]
-    fn an_export_an_earlier_version_kept_with_its_pauses_is_read_as_its_jobs() {
+    fn what_an_export_was_begun_with_is_written_as_its_jobs_and_their_takes_in_order() {
+        let read: Kept =
+            serde_json::from_value(kept(&json!([["a", 1], ["b", 3]]))).expect("readable");
+        assert_eq!(read.parts, parts(&[("a", 1), ("b", 3)]));
+        let written = serde_json::to_value(&read).expect("JSON");
+        assert_eq!(written, kept(&json!([["a", 1], ["b", 3]])));
+    }
+
+    #[test]
+    fn an_export_an_earlier_version_kept_is_read_as_the_first_takes_of_its_jobs() {
+        let before = kept(&json!(["a", "b"]));
+        let read: Kept = serde_json::from_value(before).expect("readable");
+        assert_eq!(read.parts, parts(&[("a", 1), ("b", 1)]));
         let earlier = kept(&json!([["a", true], ["b", false], ["c", true]]));
         let read: Kept = serde_json::from_value(earlier).expect("readable");
-        assert_eq!(read.parts, ["a", "b", "c"], "the pauses are let go of");
+        assert_eq!(
+            read.parts,
+            parts(&[("a", 1), ("b", 1), ("c", 1)]),
+            "the pauses are let go of"
+        );
         let written = serde_json::to_value(&read).expect("JSON");
-        assert_eq!(written["parts"], json!(["a", "b", "c"]));
+        assert_eq!(written["parts"], json!([["a", 1], ["b", 1], ["c", 1]]));
     }
 }

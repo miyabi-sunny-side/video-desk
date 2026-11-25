@@ -7,7 +7,7 @@
 //! [`fit_args`] when they differ. Either way each video follows the one before it at once.
 //! Nothing here touches a file or starts a process.
 use crate::{
-    job::{Job, Kind, Phase},
+    job::{Job, Kind, Take},
     order,
 };
 use serde_json::Value;
@@ -63,15 +63,16 @@ pub const PROBE: [&str; 8] = [
     "json",
 ];
 
-/// The videos of `label` that are joined, in the order they are joined: the finished ones,
-/// in the order of the label ([`order::arranged`]), which is the order the page lists them
-/// in. `jobs` is oldest first, as the desk keeps them. A job that failed, was stopped or is
-/// still under way has no part in it.
+/// The videos of `label` that are joined, in the order they are joined: of each video job,
+/// the take in use ([`Job::using`]), in the order of the label ([`order::arranged`]), which is
+/// the order the page lists them in. `jobs` is oldest first, as the desk keeps them. A job
+/// none of whose takes was made has no part in it, and one with several takes has one.
 #[must_use]
-pub fn sequence<'a>(jobs: &'a [Job], label: &str) -> Vec<&'a Job> {
+pub fn sequence<'a>(jobs: &'a [Job], label: &str) -> Vec<(&'a Job, &'a Take)> {
     order::arranged(jobs, label)
         .into_iter()
-        .filter(|job| job.kind == Kind::Video && job.phase == Phase::Done && job.video.is_some())
+        .filter(|job| job.kind == Kind::Video)
+        .filter_map(|job| Some((job, job.using()?)))
         .collect()
 }
 
@@ -334,26 +335,49 @@ pub fn complaint(stderr: &[u8], most: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::job::sample;
+    use crate::job::{Phase, sample, with_takes};
     use serde_json::json;
 
     fn made(id: &str, created_unix: u64, label: &str) -> Job {
         let mut job = sample(id, Phase::Done);
         job.created_unix = created_unix;
         job.label = label.into();
-        job.video = Some(format!("video/desk/{id}_00001_.mp4"));
+        job.takes[0].video = Some(format!("video/desk/{id}_00001_.mp4"));
         job
     }
 
-    fn ids(jobs: &[&Job]) -> Vec<String> {
-        jobs.iter().map(|job| job.id.clone()).collect()
+    fn ids(joined: &[(&Job, &Take)]) -> Vec<String> {
+        joined.iter().map(|(job, _)| job.id.clone()).collect()
+    }
+
+    #[test]
+    fn a_job_with_several_takes_is_joined_once_with_the_take_in_use() {
+        let mut three = with_takes("three", 10, &[Phase::Done, Phase::Done, Phase::Done]);
+        three.label = "study".into();
+        let mut none = with_takes("none", 11, &[Phase::Failed, Phase::Generating]);
+        none.label = "study".into();
+        let jobs = [three, none, made("one", 12, "study")];
+        let joined = sequence(&jobs, "study");
+        let takes: Vec<(String, u32)> = joined
+            .iter()
+            .map(|(job, take)| (job.id.clone(), take.n))
+            .collect();
+        assert_eq!(takes, [("three".into(), 1), ("one".into(), 1)]);
+        let mut jobs = jobs;
+        jobs[0].choose(Some(3)).expect("made");
+        let joined = sequence(&jobs, "study");
+        assert_eq!(
+            (joined[0].0.id.as_str(), joined[0].1.n),
+            ("three", 3),
+            "the chosen one"
+        );
     }
 
     #[test]
     fn a_still_is_no_part_of_the_joined_video() {
         let mut still = made("still", 12, "study");
         still.kind = Kind::Still;
-        still.video = Some("video/desk/still_00001_.png".into());
+        still.takes[0].video = Some("video/desk/still_00001_.png".into());
         let jobs = [
             made("first", 10, "study"),
             still,
@@ -365,15 +389,15 @@ mod tests {
     #[test]
     fn the_finished_videos_of_a_label_are_joined_in_the_order_they_were_ordered() {
         let mut waiting = made("waiting", 5, "study");
-        waiting.phase = Phase::Generating;
-        waiting.video = None;
+        waiting.takes[0].phase = Phase::Generating;
+        waiting.takes[0].video = None;
         let mut failed = made("failed", 6, "study");
-        failed.phase = Phase::Failed;
-        failed.video = None;
+        failed.takes[0].phase = Phase::Failed;
+        failed.takes[0].video = None;
         let mut stopped = made("stopped", 7, "study");
-        stopped.phase = Phase::Cancelled;
+        stopped.takes[0].phase = Phase::Cancelled;
         let mut lost = made("lost", 8, "study");
-        lost.video = None;
+        lost.takes[0].video = None;
         // oldest first, as the desk keeps them; two were ordered in one second
         let jobs = [
             waiting,
@@ -406,8 +430,8 @@ mod tests {
             job
         };
         let mut failed = placed("failed", 25, 1);
-        failed.phase = Phase::Failed;
-        failed.video = None;
+        failed.takes[0].phase = Phase::Failed;
+        failed.takes[0].video = None;
         let jobs = [
             placed("made-first", 10, 3),
             placed("made-second", 20, 2),

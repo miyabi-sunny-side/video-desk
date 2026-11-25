@@ -101,6 +101,15 @@ export function emptyDraft(info: Info): Draft {
   };
 }
 
+/** Whether a draft holds nothing the user wrote or picked: no words, prompt, seed or picture. */
+export function untouched(draft: Draft): boolean {
+  const written = [draft.instruction, draft.prompt, draft.seed].some(
+    (text) => text.trim() !== "",
+  );
+  const picked = draft.first || draft.last || draft.refs.length > 0;
+  return !written && !picked;
+}
+
 /** What the form orders for a draft of `kind`: a still only where the desk offers stills. A still can be put back into the form of a desk whose settings name no image model any more. */
 export function formKind(kind: Kind, info: Info): Kind {
   return info.image_models.length > 0 ? kind : "video";

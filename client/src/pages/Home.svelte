@@ -2,6 +2,7 @@
   import { tick, untrack } from "svelte";
 
   import {
+    PAGE_VERSION,
     Refused,
     cancelJob,
     deleteJob,
@@ -9,6 +10,7 @@
     fetchInfo,
     fetchJobs,
     forgetExport,
+    hearVersion,
     moveJob,
     postOrder,
     putOrder,
@@ -37,6 +39,7 @@
   import PromptEditor from "../lib/PromptEditor.svelte";
   import { refreshLabels, shelf } from "../lib/shelf.svelte";
   import Slot from "../lib/Slot.svelte";
+  import { heard } from "../lib/stale";
   import {
     addRefs,
     draftFrom,
@@ -53,6 +56,7 @@
     scrollToShow,
     unfinished,
     unready,
+    untouched,
     writtenFrom,
     type Draft,
     type Pick,
@@ -61,6 +65,8 @@
 
   /** How often the list is read while a video is in the making. */
   const POLL_MS = 1500;
+  /** Where the page notes the version it was read anew for: it is read anew once for one. */
+  const RELOADED = "video-desk:reloaded-for";
   /** Every how many polls it is read while nothing is under way. */
   const IDLE_EVERY = 4;
 
@@ -101,6 +107,8 @@
   });
   /** The new order of the list was not kept. */
   let orderProblem = $state<string | null>(null);
+  /** The version of video-desk that answers, when it is another than the page was built for and the page was not read anew: it holds something of the user's. */
+  let newer = $state<string | null>(null);
   let failed = $state(false);
   /** The last export of the open tab's label: its videos, joined and written to the depot. */
   let exported = $state<Export | null>(null);
@@ -293,6 +301,41 @@
     if (id !== null) {
       untrack(() => keepInSight(id));
     }
+  });
+
+  /** Whether reading the page anew loses nothing of the user's: the form holds no words or pictures, no window or menu is open, nothing is sent or written, played or held. */
+  function quiet(): boolean {
+    const open = document.querySelector(
+      '[role="dialog"], [role="menu"], .held',
+    );
+    return (
+      (!draft || untouched(draft)) &&
+      !sending &&
+      !writing &&
+      !previewing &&
+      open === null
+    );
+  }
+
+  /** Reads the page anew for `version`, and notes that it did: it is not read anew for it again by itself. */
+  function readAnew(version: string) {
+    sessionStorage.setItem(RELOADED, version);
+    location.reload();
+  }
+
+  // The server was updated while the page stayed open: the page reads itself anew, unless it
+  // would lose something of the user's, when it offers that instead.
+  $effect(() => {
+    hearVersion((version) => {
+      const reloaded = sessionStorage.getItem(RELOADED);
+      const told = heard(version, PAGE_VERSION, quiet(), reloaded);
+      if (told === "reload") {
+        readAnew(version);
+        return;
+      }
+      newer = told === "offer" ? version : null;
+    });
+    return () => hearVersion(null);
   });
 
   $effect(() => {
@@ -1086,6 +1129,15 @@
     />
 
     <div class="shelf" bind:this={shelfBox}>
+      {#if newer}
+        {@const version = newer}
+        <div class="newer">
+          <p role="status">新しい版になりました</p>
+          <button class="btn" type="button" onclick={() => readAnew(version)}>
+            読み込み直す
+          </button>
+        </div>
+      {/if}
       {#if !jobs}
         {@render unread()}
       {:else}
@@ -1580,6 +1632,22 @@
     margin: 0
     color: var(--c-muted)
     font-size: var(--fs-sm)
+
+  // Another version of video-desk answers than the page was built for: there only while it does.
+  .newer
+    display: flex
+    flex-wrap: wrap
+    align-items: center
+    justify-content: space-between
+    gap: var(--sp-1) var(--sp-2)
+    padding: var(--sp-1) var(--sp-1) var(--sp-1) var(--sp-3)
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-md)
+    background: var(--c-surface-raised)
+    font-size: var(--fs-sm)
+
+    p
+      margin: 0
 
   // What became of writing the label's videos to the depot: there only while there is something to tell.
   .export

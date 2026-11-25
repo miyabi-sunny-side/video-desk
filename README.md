@@ -327,6 +327,9 @@ switch for stills, and an order for one is refused.
    while the video is made. A job that was ordered with its prompt skips this step: the
    prompt is used as it came, and nothing is added to it
    (["Changing the prompt before the video is made"](#changing-the-prompt-before-the-video-is-made)).
+   The prompt is written as soon as the job is ordered, while the GPU makes other videos: the
+   LLM writes one prompt at a time, in the order the jobs were ordered, and a job's prompt is
+   written once for all its [takes](#takes-of-a-job).
 3. **GPU.** With `gpu` set, gpu-switch is asked for the GPU. While another tenant is in the
    middle of a job the page says which one, and the request is repeated until it is granted.
 4. **Model.** When ComfyUI holds another video model than the job's, or may do, it is made to
@@ -336,37 +339,74 @@ switch for stills, and an order for one is refused.
    pictures the first and last pictures go to `MiniMaxH3ImageToVideo`; with them
    `MiniMaxH3ReferenceToVideo` takes the references and the two ends are pinned to frame 0 and
    frame -1 with `MiniMaxH3AddGuide`. The video is saved as `video/desk/<job>_00001_.mp4` in
-   ComfyUI's output directory. Under an R18 label it is taken out of there as soon as it is
+   ComfyUI's output directory, and that of a later take as `video/desk/<job>-t<n>_00001_.mp4`.
+   Under an R18 label it is taken out of there as soon as it is
    made ([below](#labels-and-the-r18-zone)). The length goes to the model as a number of
    frames (["How long a video is"](#how-long-a-video-is)).
-6. **Giving back.** Jobs run one at a time, oldest first. When the queue is empty, the GPU is
+6. **Giving back.** The GPU makes one take at a time, of the takes whose job has its prompt,
+   in the order they were asked for: a take that waits for its prompt lets the ones behind it
+   go first. When nothing is left to make, the GPU is
    given back — unless the tenant owned it before the first job asked, which means someone is
    using ComfyUI by hand.
 
 Stopping a job takes its prompt out of ComfyUI's queue and interrupts it when it is running.
 Deleting a job removes its pictures and its video.
 
+## Takes of a job
+
+A job holds one set of words, pictures and prompt. Each time it is made is a **take**: the
+same prompt, the same pictures and the same settings, with a seed of its own. A job is
+ordered with one take, and `POST /api/jobs/{id}/takes` adds another, to try the same video
+again and keep the best one.
+
+- **Numbers.** The takes of a job are numbered from 1. A number is given once: a take that
+  is deleted leaves a gap.
+- **Seeds.** A take is added with the seed it is given, or a fresh one that no other take of
+  the job has.
+- **The prompt.** A take added to a job whose prompt is written is made from it, and the LLM
+  is not asked. A take added while the prompt is written waits for it with the others. When
+  the LLM does not write it, every take that waited fails at `llm`; a take added after that
+  has the LLM asked again.
+- **The take in use.** One take is the job's video: the one you chose
+  (`PATCH /api/jobs/{id}` with `chosen`), or while none is chosen, the first one that was
+  made (the smallest number among the done takes). It is what an export joins, what the page
+  plays one after the other, what `GET /api/jobs/{id}/video` (or `/still`) serves, and what
+  `still:<id>` gives the next order. A take made later does not take its place.
+- **Stopping and deleting.** A take is stopped and deleted on its own; the others go on, and
+  the job's pictures stay. A chosen take that is deleted is no longer chosen. Deleting the
+  last take deletes the job, with its pictures. Stopping or deleting the job does so to all
+  its takes.
+- **Files.** The first take's files are named after the job, as before there were takes; take
+  `n` from 2 on after `<job>-t<n>` in ComfyUI's output directory, and `video-<n>.mp4` (or
+  `still-<n>.png`) when it lies with the job.
+
 ## When video-desk stops
 
 video-desk can be stopped at any moment, by `systemctl restart`, an update, `kill -9` or a
 crash, and started again: its jobs go on from where they were, none is lost and none is made
-twice. ComfyUI goes on with what it was given in the meantime. Where a job had come to is in
-its record (`jobs/<job>/job.json` in the state directory), which is written whole or not at
-all.
+twice. ComfyUI goes on with what it was given in the meantime. Where a job and each of its
+takes had come to is in its record (`jobs/<job>/job.json` in the state directory), which is
+written whole or not at all. A take that was added or chosen is in the record before the
+request is answered.
 
-| When it stopped, the job was | When it starts again |
+| When it stopped, a take was | When it starts again |
 | --- | --- |
 | `queued` | It stays in the queue, in its place. |
-| `writing` | The LLM is asked again. A prompt that was written already is used. |
+| `writing` | The LLM is asked again, once for all the takes of the job that wait for the prompt. A prompt that was written already is used. |
 | `waiting` | The GPU is asked for again. |
 | `generating` | ComfyUI is asked about its prompt (below). |
 | being stopped | It ends as `cancelled`, and is taken out of ComfyUI's queue. |
 
-The job that was under way goes on first, then the queue in its order.
+The take that was under way goes on first, then the queue in its order.
 
-The id a job is queued in ComfyUI under (`prompt_id`) is written into its record before the
-graph is sent, so the job is found by it even when video-desk stopped in the very moment it
-was sent. For a job that was generating:
+The records of the versions before there were takes, one making to a job, are read as jobs
+with one take, numbered 1: what it made, where it stood, why it failed and its place under
+its label stay as they were. A record is written in the form with takes when the job
+changes; one that does not change stays as it was written.
+
+The id a take is queued in ComfyUI under (`prompt_id`) is written into its record before the
+graph is sent, so the take is found by it even when video-desk stopped in the very moment it
+was sent. For a take that was generating:
 
 | ComfyUI says | What happens |
 | --- | --- |
@@ -652,15 +692,20 @@ A label marked R18 is a zone, for videos that must not turn up among the others:
 - `GET /api/labels` does list the R18 labels, with their names and `"r18": true`, so that a
   program can tell which labels to leave alone without looking inside.
 - Their files lie apart, under `r18/` in the state directory: `r18/jobs/<job>/` holds the
-  job's record, its pictures and what it made (`video.mp4`, or `still.png` for a still). The
+  job's record, its pictures and what its takes made (`video.mp4`, `video-2.mp4`, …, or
+  `still.png`, `still-2.png`, … for a still). The
   jobs of the other labels are in `jobs/<job>/`, and their videos and stills stay in
   ComfyUI's output directory.
-- What video-desk put into ComfyUI for them is taken back when the job ends, whether it was
+- What video-desk put into ComfyUI for them is taken back when a take ends, whether it was
   made, failed or was stopped, and finished when video-desk starts again after it stopped on
   the way. The video is moved out of the output directory, where tools
-  such as depot-server would list it. The pictures uploaded for the job are written over
-  with an empty picture, because ComfyUI has no way to delete them, and the job's entry is
-  taken out of ComfyUI's history. ["Limits"](#limits) says what this does not reach.
+  such as depot-server would list it, and the take's entry is taken out of ComfyUI's history.
+  The pictures uploaded for the job are written over with an empty picture, because ComfyUI
+  has no way to delete them, once none of the job's takes is left to make: the takes that
+  wait use the same pictures. A job or a take that is deleted before this is done leaves what
+  it still owes under `r18/owed/` in the state directory (prompt ids, file names and the
+  names of its uploaded pictures, nothing of what it shows), and it is done in the same way.
+  ["Limits"](#limits) says what this does not reach.
 - On the page, what you write into the form under an R18 tab stays with the R18 tabs, the
   prompt box included: under the other tabs the form holds what you wrote there.
 - Writing a prompt for the form and translating a passage keep nothing: the words go to the
@@ -778,9 +823,10 @@ finished videos of the label into one video and writes it to depot-server. It ne
 in the settings file and `ffmpeg` on the machine; without one of them the button cannot be
 pressed, and says beside it which is missing.
 
-1. **Which videos.** The jobs under the label that are done, in
+1. **Which videos.** Of each job under the label, the take in use
+   ([one video for each job](#takes-of-a-job), however many takes were made), in
    [the order of the label](#the-order-of-a-labels-videos): the order the tab lists them in.
-   A job that failed, was stopped or is still under way has no part in it.
+   A job none of whose takes was made has no part in it.
 2. **Joining.** Each video begins where the one before it ends. When all the videos have one
    form (H.264 and AAC, the same size, frame rate and encoder settings, as the videos of one
    model and one shape have), their streams are copied one after the other, which takes a
@@ -814,7 +860,8 @@ name (`／`, `＼`, `．`). Two labels whose names differ only in such a charact
 same file when they are written out in the same second.
 
 An export is broken off the moment its label, or one of the videos it joins, is changed: the
-label is renamed or made R18 or ordinary, a video is put under another label or deleted. A
+label is renamed or made R18 or ordinary, a video is put under another label or deleted, or
+another take of its job is chosen. A
 video may belong in a zone from then on, so what was joined is removed with the change and
 nothing is sent. When the file was being sent already, the upload is broken off; and if the
 label is R18 by then, the depot is told to make its label R18, in case it had taken the whole
@@ -825,7 +872,7 @@ says so (`label`). Write the label out again once it is as you want it.
 
 | Request | Meaning |
 | --- | --- |
-| `GET /api/info` | The lengths on offer, the number of reference pictures allowed, the frames per second of the videos, whether a depot is set (`depot`), whether `ffmpeg` was found (`ffmpeg`), the video models on offer (`models`: `name`, `unet`, `steps`, `sampler`, `scheduler`) and the name of the one offered first (`default_model`), the image models on offer for stills (`image_models`, as the settings name them; empty when there are none) with the name of the one offered first (`default_image_model`, or `null`), and how many pictures a still takes (`max_still_pictures`) |
+| `GET /api/info` | The lengths on offer, the number of reference pictures allowed, the frames per second of the videos, whether a depot is set (`depot`), whether `ffmpeg` was found (`ffmpeg`), the video models on offer (`models`: `name`, `unet`, `steps`, `sampler`, `scheduler`) and the name of the one offered first (`default_model`), the image models on offer for stills (`image_models`, as the settings name them; empty when there are none) with the name of the one offered first (`default_image_model`, or `null`), how many pictures a still takes (`max_still_pictures`), and the version of video-desk (`version`) |
 | `GET /api/labels` | Every label, in the order of the tabs: `id`, `name`, `r18`, `jobs`, the number of jobs under it, and `videos`, the number of finished videos among them |
 | `POST /api/labels` | Adds a label. JSON `{"name", "r18"}`; `r18` is `false` when left out. `201` with the label |
 | `PATCH /api/labels/{id}` | Renames a label or marks it R18 or not. JSON with `name`, `r18` or both |
@@ -840,11 +887,15 @@ says so (`label`). Write the label out again once it is as you want it.
 | `POST /api/jobs` | Orders a video, or a still (multipart form, below). `201` with the job |
 | `POST /api/prompts` | Has the LLM write the prompt of an order, and makes no job (the same form). `200` with `{"prompt", "gist", "left_out"}` |
 | `POST /api/translate` | Translates a passage of a prompt into Japanese or into English. JSON `{"text", "to", "context", "replaces"}`. `200` with `{"text", "lost"}` |
-| `PATCH /api/jobs/{id}` | Puts a job under another label. JSON `{"label": "<id>"}` |
-| `POST /api/jobs/{id}/cancel` | Stops a job that waits or runs |
-| `DELETE /api/jobs/{id}` | Deletes a finished job. `409` while it is under way |
-| `GET /api/jobs/{id}/video` | The video, with range requests. `404` for a still |
-| `GET /api/jobs/{id}/still` | The still, a PNG; with `?download` it is sent to be saved as `<id>.png`. `404` for a video |
+| `PATCH /api/jobs/{id}` | Puts a job under another label, chooses the take it uses, or both. JSON `{"label": "<id>"}`, `{"chosen": <n>}`, or `{"chosen": null}` for none |
+| `POST /api/jobs/{id}/cancel` | Stops the takes of a job that wait or run |
+| `DELETE /api/jobs/{id}` | Deletes a job all of whose takes are finished. `409` while one is under way |
+| `POST /api/jobs/{id}/takes` | Adds a take to a job. JSON `{"seed": <n>}`, or no body for a fresh seed. `201` with the job |
+| `POST /api/jobs/{id}/takes/{n}/cancel` | Stops take `n`, when it waits or runs |
+| `DELETE /api/jobs/{id}/takes/{n}` | Deletes finished take `n`. The last one deletes the job. `409` while it is under way |
+| `GET /api/jobs/{id}/video` | The video of the take in use, with range requests. `404` for a still, and while no take was made |
+| `GET /api/jobs/{id}/still` | The still of the take in use, a PNG; with `?download` it is sent to be saved as `<id>.png`. `404` for a video |
+| `GET /api/jobs/{id}/takes/{n}/video`, `GET /api/jobs/{id}/takes/{n}/still` | The video, or the still, of take `n` once it is done; a still is saved as `<id>-<n>.png` |
 | `GET /api/jobs/{id}/pictures/{file}` | A picture of the job (`first.png`), or its small copy (`first.thumb.jpg`) |
 | `GET /api/depot/pictures`, `GET /api/depot/thumb/{source}/{path}` | The pictures of the depot, for the picker |
 | `GET /healthz`, `GET /api/health` | Liveness |
@@ -861,13 +912,23 @@ Fields of `POST /api/jobs`:
 | `seed` | A number; left out for a fresh one |
 | `label` | The id of the label the job goes under; left out for `default` |
 | `model` | The name of the video model; left out for the one `GET /api/info` names in `default_model`. For a still, the name of an image model, or left out for `default_image_model` |
-| `first`, `last`, `ref` (repeatable) | A file, or `job:<id>/<file>` for a picture of an earlier job, or `still:<id>` for the still an earlier job made, or `depot:<source>/<path>`. A still takes no `first` and no `last` |
+| `first`, `last`, `ref` (repeatable) | A file, or `job:<id>/<file>` for a picture of an earlier job, or `still:<id>` for the still of the take an earlier job uses, `still:<id>/<n>` for that of its take `n`, or `depot:<source>/<path>`. A still takes no `first` and no `last` |
 | `base` | For a still: the picture it changes, given as the other pictures are. Left out, the still is made from the words alone |
 
 A browser sends the line breaks of a form as CR LF; `instruction` and `prompt` are read with LF.
 
 ```sh
 curl -s localhost:5018/api/jobs -F instruction='猫が窓の外を見て、こちらへ振り向く' -F first=@cat.png
+```
+
+A job made again with another seed, and the take that is kept:
+
+```sh
+curl -s -X POST localhost:5018/api/jobs/20261125-153012-2abc/takes
+# answers {"id":"20261125-153012-2abc","last_take":2,"takes":[{"n":1,…},{"n":2,…}],…}
+curl -s -X PATCH localhost:5018/api/jobs/20261125-153012-2abc \
+  -H 'Content-Type: application/json' -d '{"chosen": 2}'
+curl -s -X DELETE localhost:5018/api/jobs/20261125-153012-2abc/takes/1
 ```
 
 A still, changed from a picture, and a video that begins with that still:
@@ -923,9 +984,17 @@ curl -s localhost:5018/api/jobs -F instruction='猫が振り向く' -F label=202
 curl -s 'localhost:5018/api/jobs?label=20261125-101500-2abc'
 ```
 
-A job has a `phase`: `queued`, `writing` (the prompt), `waiting` (for the GPU, with
+A job holds what is made: `instruction`, `pictures`, `prompt`, `model` and so on, and
+`takes`, each with its number `n`, `seed`, `phase`, `phase_since_unix`, `waiting_for`,
+`failure`, `video`, `took`, `prompt_id` and `sends`. `chosen` is the number of the take you
+chose, or `null`; `using` that of the take in use (`null` while none was made); and
+`last_take` the number the newest take was given. Beside its own fields, a job has the fields
+of one of its takes, the one `take` names: the take in use, or while none was made, the one
+that is furthest on its way. A program that knows one making to a job reads those as it did.
+
+A take has a `phase`: `queued`, `writing` (the LLM writes the job's prompt), `waiting` (for the GPU, with
 `waiting_for` naming who is busy, and for ComfyUI to let go of another model), `generating`,
-and the ends `done`, `failed` and `cancelled`. A failed job
+and the ends `done`, `failed` and `cancelled`. A failed take
 says where it stopped in `failure.at` (`llm`, `gpu` or `comfyui`, and `interrupted` in the
 records of earlier versions, which failed the job under way when they started again) and why
 in `failure.message`. An order that is not taken answers `400` with `{"error", "message"}`, and
@@ -935,19 +1004,30 @@ what is ordered does not have (`base` for a video, `first` or `last` for a still
 `picture_misplaced`.
 `wording` is `given` for a job that was ordered with a `prompt` beside its instruction, and
 `written` for every other one; a `given` job has its `prompt` from the start and no `gist`.
+A `written` job has its `prompt` once the LLM wrote it, and every take is made from it.
 A job names the model it is made with in `model`, as `GET /api/info` lists it (`null` for a
 job from before there was a choice, and for a still). `kind` is `video` or `still`. A still
 names its image model in `image_model`, has 0 `seconds`, and holds the picture it changes
-in `pictures.base`. `took` holds the seconds each step took; `took.swapping`
-is `null` unless ComfyUI let go of another model for the job, and is set from the moment it
-is asked to. A job names its label in `label` and what it made in
-`video`: the path under ComfyUI's output directory, or `video.mp4` (for a still, `still.png`)
-when it lies with the job. `place` is where it stands under its label: the jobs are listed from the smallest
-to the largest, and 0 is a job from before the order could be changed. `prompt_id` is the id the job is queued
+in `pictures.base`. A take's `took` holds the seconds each step took: `took.writing` how
+long the LLM wrote the prompt it waited for (`null` for a take that found it written), and
+`took.swapping`, `null` unless ComfyUI let go of another model for the take, set from the
+moment it is asked to. A job names its label in `label`, and a take what it made in
+`video`: the path under ComfyUI's output directory, or `video.mp4` (for a still, `still.png`;
+`video-<n>.mp4` and `still-<n>.png` from the second take on)
+when it lies with the job. `place` is where the job stands under its label: the jobs are listed from the smallest
+to the largest, and 0 is a job from before the order could be changed. `prompt_id` is the id a take is queued
 under in ComfyUI, and `sends` how often its graph was sent (2 when ComfyUI lost it once).
-`stopping` is `true` from the moment a job under way is stopped until it ends, and
-`leftovers` while what a job of an R18 label left in ComfyUI is still to be taken back; both
-are left out otherwise.
+`stopping` is `true` from the moment a take under way is stopped until it ends, and
+`leftovers` while what a take of an R18 label left in ComfyUI is still to be taken back; both
+are left out otherwise. A job of an R18 label has `pictures_left` while the pictures it
+uploaded are still to be written over.
+
+A change to a take that is not made answers with `{"error", "message"}`: `404` for a job or a
+take that does not exist (`not_found`, `no_such_take`), `409` for a take under way that is
+deleted (`unfinished`), and `400` for a take that is chosen and does not exist
+(`no_such_take`) or was not made (`not_made`). Every answer names the version of video-desk in
+the header `X-Desk-Version`: a page that stays open while video-desk is updated reads itself
+anew, or offers to when its form holds something.
 
 An export has a `phase`: `joining`, `sending`, and the ends `done` and `failed`. `videos` is
 the number of videos joined, `page` the page of the item in the depot once it is there, and
@@ -1029,8 +1109,10 @@ marking the default label R18 or deleting it (`default_label`).
   pictures it uploaded stay in ComfyUI's input directory until video-desk starts again
   while ComfyUI answers. A video that ComfyUI saves after
   it could not be reached is removed the next time video-desk has nothing to make, or starts.
-- A job of an R18 label that is stopped holds the next job back until ComfyUI has let go of
-  it, for up to a minute: its entry can be taken out of the history only then.
+- A take of an R18 label that is stopped holds the next take back until ComfyUI has let go
+  of it, for up to a minute: its entry can be taken out of the history only then.
+- The pictures of a job of an R18 label stay in ComfyUI's input directory while a take of the
+  job waits to be made.
 - The id of a job reaches its video and its pictures whatever label it is under. Among the
   answers of the API, only the list of an R18 label tells the ids of its jobs; the log names
   them too.

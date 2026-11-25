@@ -178,34 +178,29 @@ pub enum Wording {
     Given,
 }
 
-/// What the worker still owes a job, written down with it: a server that stops before it is
+/// What the worker still owes a take, written down with it: a server that stops before it is
 /// done does it when it starts again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Owed {
     /// To stop it: it was under way when that was asked, and ends as cancelled.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stopping: bool,
-    /// To take back what it put into ComfyUI: it has ended under an R18 label.
+    /// To take its prompt and what it saved back out of ComfyUI: it has ended under an R18
+    /// label.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub leftovers: bool,
 }
 
+/// One making of a job: the job's words, pictures and prompt, with a seed of its own.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Job {
-    pub id: String,
-    pub created_unix: u64,
-    /// When it was ordered, in microseconds: what tells the jobs of one second apart when
-    /// they are read again. 0 in the records of older versions.
-    #[serde(default)]
-    pub created_micros: u64,
-    /// What the user wrote.
-    pub instruction: String,
-    /// The instruction is the prompt as it is; the LLM is not asked.
-    pub raw: bool,
-    pub seconds: u32,
-    pub shape: Shape,
+pub struct Take {
+    /// Its number in the job, from 1. A number is given once: one that is deleted is not
+    /// given again.
+    pub n: u32,
+    /// When it was asked for, in microseconds: the worker makes the takes of all the jobs in
+    /// this order.
+    pub asked_micros: u64,
     pub seed: u64,
-    pub pictures: Pictures,
     pub phase: Phase,
     pub phase_since_unix: u64,
     /// While waiting: the tenants in the middle of a job on the GPU.
@@ -213,77 +208,25 @@ pub struct Job {
     pub waiting_for: Vec<String>,
     #[serde(default)]
     pub failure: Option<Failure>,
-    /// What the video model was given. A job that came with its prompt has it from the start.
-    #[serde(default)]
-    pub prompt: Option<String>,
-    /// How the job comes by its prompt. `Written` in the records from before an order could
-    /// bring one.
-    #[serde(default)]
-    pub wording: Wording,
-    /// The LLM's account of the video, in the user's language.
-    #[serde(default)]
-    pub gist: Option<String>,
-    /// What was made, the video or the still: relative to ComfyUI's output directory, or
-    /// [`KEPT`] or [`KEPT_STILL`] when it lies with the job.
+    /// What was made, the video or the still: relative to ComfyUI's output directory, or the
+    /// name of a file in the job's directory ([`kept`]) when it lies with the job.
     #[serde(default)]
     pub video: Option<String>,
     #[serde(default)]
     pub took: Took,
-    /// The label the job is under.
-    #[serde(default = "label::default_id")]
-    pub label: String,
-    /// The id ComfyUI queued the job under.
+    /// The id ComfyUI queued the take under.
     #[serde(default)]
     pub prompt_id: Option<String>,
-    /// Where the job stands among the jobs under its label ([`crate::order`]): the page
-    /// lists them, and an export joins their videos, from the smallest to the largest. 0 in
-    /// the records from before the order could be changed.
-    #[serde(default)]
-    pub place: u64,
-    /// The video model the job is made with, as the settings had it when it was ordered.
-    /// `None` in the records from before there was a choice.
-    #[serde(default)]
-    pub model: Option<Choice>,
-    /// What the job makes. A video in the records from before there were stills.
-    #[serde(default)]
-    pub kind: Kind,
-    /// The image model a still is made with, as the settings had it when it was ordered.
-    #[serde(default)]
-    pub image_model: Option<ImageChoice>,
     /// How often its graph was queued in ComfyUI under `prompt_id`: once, and a second time
     /// when ComfyUI lost it. 0 in the records from before this was counted.
     #[serde(default)]
     pub sends: u32,
-    /// What the worker still owes the job.
+    /// What the worker still owes the take.
     #[serde(flatten)]
     pub owed: Owed,
-    /// The job's files are in the R18 place. Not written down: it is where the job was found.
-    #[serde(skip)]
-    pub zoned: bool,
 }
 
-impl Job {
-    /// The prompt of a job the LLM is not asked for: the one it came with, or its own words.
-    #[must_use]
-    pub fn ready(&self) -> Option<&str> {
-        if self.raw {
-            Some(&self.instruction)
-        } else if self.wording == Wording::Given {
-            self.prompt.as_deref()
-        } else {
-            None
-        }
-    }
-
-    /// The name of what the job made, once that lies with the job.
-    #[must_use]
-    pub fn kept(&self) -> &'static str {
-        match self.kind {
-            Kind::Video => KEPT,
-            Kind::Still => KEPT_STILL,
-        }
-    }
-
+impl Take {
     pub fn enter(&mut self, phase: Phase, now_unix: u64) {
         self.phase = phase;
         self.phase_since_unix = now_unix;
@@ -300,10 +243,363 @@ impl Job {
             message: message.into(),
         });
     }
+
+    /// It is on the GPU's side: waiting for it, or being made.
+    #[must_use]
+    pub fn under_way(&self) -> bool {
+        matches!(self.phase, Phase::Waiting | Phase::Generating)
+    }
+
+    /// It waits for its turn, or for the prompt of its job.
+    #[must_use]
+    pub fn waits(&self) -> bool {
+        matches!(self.phase, Phase::Queued | Phase::Writing)
+    }
 }
 
-/// The id a job's graph is queued in ComfyUI under: a UUID, in the form ComfyUI takes from
-/// the one who queues (lowercase, with hyphens), made from the job's id and the moment.
+/// Why a take was not deleted, or not chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Untaken {
+    NoSuchTake,
+    /// The take is still under way.
+    Unfinished,
+    /// The take was not made: it is under way, failed or was stopped.
+    NotMade,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "Record")]
+pub struct Job {
+    pub id: String,
+    pub created_unix: u64,
+    /// When it was ordered, in microseconds: what tells the jobs of one second apart when
+    /// they are read again. 0 in the records of older versions.
+    pub created_micros: u64,
+    /// What the user wrote.
+    pub instruction: String,
+    /// The instruction is the prompt as it is; the LLM is not asked.
+    pub raw: bool,
+    pub seconds: u32,
+    pub shape: Shape,
+    pub pictures: Pictures,
+    /// What the model is given, the same for every take. A job that came with its prompt has
+    /// it from the start; the LLM writes the others once.
+    pub prompt: Option<String>,
+    /// How the job comes by its prompt.
+    pub wording: Wording,
+    /// The LLM's account of the video, in the user's language.
+    pub gist: Option<String>,
+    /// The label the job is under.
+    pub label: String,
+    /// Where the job stands among the jobs under its label ([`crate::order`]): the page
+    /// lists them, and an export joins their videos, from the smallest to the largest. 0 in
+    /// the records from before the order could be changed.
+    pub place: u64,
+    /// The video model the job is made with, as the settings had it when it was ordered.
+    /// `None` in the records from before there was a choice.
+    pub model: Option<Choice>,
+    /// What the job makes. A video in the records from before there were stills.
+    pub kind: Kind,
+    /// The image model a still is made with, as the settings had it when it was ordered.
+    pub image_model: Option<ImageChoice>,
+    /// Its makings, by their numbers. Never empty: a job goes with its last take.
+    pub takes: Vec<Take>,
+    /// The take the user chose to be the job's video: what an export joins. `None` until one
+    /// is chosen, and once the chosen one is deleted.
+    pub chosen: Option<u32>,
+    /// The number the newest take was given.
+    pub last_take: u32,
+    /// What its takes uploaded to ComfyUI is still to be written over: it is under an R18
+    /// label. Done once no take of it is under way or waits.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pictures_left: bool,
+    /// The job's files are in the R18 place. Not written down: it is where the job was found.
+    #[serde(skip)]
+    pub zoned: bool,
+}
+
+/// A job as it lies on the disk: as this version writes it, with its takes, or as the
+/// versions before it did, as one take whose fields lie beside the job's.
+#[derive(Deserialize)]
+struct Record {
+    id: String,
+    created_unix: u64,
+    #[serde(default)]
+    created_micros: u64,
+    instruction: String,
+    raw: bool,
+    seconds: u32,
+    shape: Shape,
+    pictures: Pictures,
+    #[serde(default)]
+    prompt: Option<String>,
+    /// `Written` in the records from before an order could bring a prompt.
+    #[serde(default)]
+    wording: Wording,
+    #[serde(default)]
+    gist: Option<String>,
+    #[serde(default = "label::default_id")]
+    label: String,
+    #[serde(default)]
+    place: u64,
+    #[serde(default)]
+    model: Option<Choice>,
+    #[serde(default)]
+    kind: Kind,
+    #[serde(default)]
+    image_model: Option<ImageChoice>,
+    #[serde(default)]
+    takes: Option<Vec<Take>>,
+    #[serde(default)]
+    chosen: Option<u32>,
+    #[serde(default)]
+    last_take: u32,
+    #[serde(default)]
+    pictures_left: bool,
+    // the take of a record from before there were takes
+    #[serde(default)]
+    seed: Option<u64>,
+    #[serde(default)]
+    phase: Option<Phase>,
+    #[serde(default)]
+    phase_since_unix: Option<u64>,
+    #[serde(default)]
+    waiting_for: Vec<String>,
+    #[serde(default)]
+    failure: Option<Failure>,
+    #[serde(default)]
+    video: Option<String>,
+    #[serde(default)]
+    took: Took,
+    #[serde(default)]
+    prompt_id: Option<String>,
+    #[serde(default)]
+    sends: u32,
+    #[serde(flatten)]
+    owed: Owed,
+}
+
+impl TryFrom<Record> for Job {
+    type Error = String;
+
+    fn try_from(record: Record) -> Result<Self, String> {
+        let earlier = record.takes.is_none();
+        let takes = match record.takes {
+            Some(takes) if takes.is_empty() => return Err("a job without takes".into()),
+            Some(takes) => takes,
+            // one job was one making: it is the first take, asked for when the job was
+            None => vec![Take {
+                n: 1,
+                asked_micros: asked(record.created_unix, record.created_micros),
+                seed: record.seed.ok_or("a job without a seed")?,
+                phase: record.phase.ok_or("a job without a phase")?,
+                phase_since_unix: record.phase_since_unix.unwrap_or(record.created_unix),
+                waiting_for: record.waiting_for,
+                failure: record.failure,
+                video: record.video,
+                took: record.took,
+                prompt_id: record.prompt_id,
+                sends: record.sends,
+                owed: record.owed,
+            }],
+        };
+        let numbered = takes.iter().map(|take| take.n).max().unwrap_or(0);
+        Ok(Self {
+            id: record.id,
+            created_unix: record.created_unix,
+            created_micros: record.created_micros,
+            instruction: record.instruction,
+            raw: record.raw,
+            seconds: record.seconds,
+            shape: record.shape,
+            pictures: record.pictures,
+            prompt: record.prompt,
+            wording: record.wording,
+            gist: record.gist,
+            label: record.label,
+            place: record.place,
+            model: record.model,
+            kind: record.kind,
+            image_model: record.image_model,
+            chosen: record.chosen,
+            last_take: record.last_take.max(numbered),
+            // what a job owed then was its pictures as well
+            pictures_left: record.pictures_left || (earlier && record.owed.leftovers),
+            takes,
+            zoned: false,
+        })
+    }
+}
+
+/// When the first take of a job from before there were takes was asked for: when the job
+/// was ordered, as far as its record tells.
+fn asked(created_unix: u64, created_micros: u64) -> u64 {
+    if created_micros > 0 {
+        created_micros
+    } else {
+        created_unix.saturating_mul(1_000_000)
+    }
+}
+
+impl Job {
+    /// The prompt the takes are made from, once there is one: the one the job came with or
+    /// the LLM wrote, or for a `raw` job its own words.
+    #[must_use]
+    pub fn ready(&self) -> Option<&str> {
+        self.prompt
+            .as_deref()
+            .or_else(|| self.raw.then_some(self.instruction.as_str()))
+    }
+
+    /// The name of the file what take `n` made has once it lies with the job.
+    #[must_use]
+    pub fn kept(&self, n: u32) -> String {
+        kept(self.kind, n)
+    }
+
+    #[must_use]
+    pub fn take(&self, n: u32) -> Option<&Take> {
+        self.takes.iter().find(|take| take.n == n)
+    }
+
+    pub fn take_mut(&mut self, n: u32) -> Option<&mut Take> {
+        self.takes.iter_mut().find(|take| take.n == n)
+    }
+
+    /// The take that is the job's video, or still: the one an export joins, and the next
+    /// order takes a still of. The chosen one, or while none is, the first that was made.
+    #[must_use]
+    pub fn using(&self) -> Option<&Take> {
+        let made = |take: &&Take| take.phase == Phase::Done && take.video.is_some();
+        let chosen = self.chosen.and_then(|n| self.take(n)).filter(made);
+        chosen.or_else(|| self.takes.iter().filter(made).min_by_key(|take| take.n))
+    }
+
+    /// The take a page that shows one take of a job shows: the one in use, or while none is
+    /// made, the one that is furthest on its way, or else the newest.
+    #[must_use]
+    pub fn shown(&self) -> Option<&Take> {
+        let first = |phase: Phase| {
+            self.takes
+                .iter()
+                .filter(move |take| take.phase == phase)
+                .min_by_key(|take| take.n)
+        };
+        self.using()
+            .or_else(|| first(Phase::Generating))
+            .or_else(|| first(Phase::Waiting))
+            .or_else(|| first(Phase::Writing))
+            .or_else(|| first(Phase::Queued))
+            .or_else(|| self.takes.iter().max_by_key(|take| take.n))
+    }
+
+    /// Whether a take of the job is under way or waits.
+    #[must_use]
+    pub fn unfinished(&self) -> bool {
+        self.takes.iter().any(|take| !take.phase.finished())
+    }
+
+    /// Whether the LLM is to write the job's prompt: it has none, and a take waits for it.
+    #[must_use]
+    pub fn unworded(&self) -> bool {
+        self.ready().is_none() && self.takes.iter().any(Take::waits)
+    }
+
+    /// Adds a take, waiting in the queue, and answers with its number.
+    pub fn add_take(&mut self, seed: u64, asked_micros: u64, now_unix: u64) -> u32 {
+        self.last_take += 1;
+        self.takes.push(Take {
+            n: self.last_take,
+            asked_micros,
+            seed,
+            phase: Phase::Queued,
+            phase_since_unix: now_unix,
+            waiting_for: Vec::new(),
+            failure: None,
+            video: None,
+            took: Took::default(),
+            prompt_id: None,
+            sends: 0,
+            owed: Owed::default(),
+        });
+        self.last_take
+    }
+
+    /// Chooses the take that is the job's video, or, with `None`, none.
+    pub fn choose(&mut self, n: Option<u32>) -> Result<(), Untaken> {
+        if let Some(n) = n {
+            let take = self.take(n).ok_or(Untaken::NoSuchTake)?;
+            if take.phase != Phase::Done || take.video.is_none() {
+                return Err(Untaken::NotMade);
+            }
+        }
+        self.chosen = n;
+        Ok(())
+    }
+
+    /// Takes a finished take out of the job, and answers with it. A chosen one is no longer.
+    pub fn remove_take(&mut self, n: u32) -> Result<Take, Untaken> {
+        let at = self
+            .takes
+            .iter()
+            .position(|take| take.n == n)
+            .ok_or(Untaken::NoSuchTake)?;
+        if !self.takes[at].phase.finished() {
+            return Err(Untaken::Unfinished);
+        }
+        if self.chosen == Some(n) {
+            self.chosen = None;
+        }
+        Ok(self.takes.remove(at))
+    }
+
+    /// The seeds its takes have.
+    #[must_use]
+    pub fn seeds(&self) -> Vec<u64> {
+        self.takes.iter().map(|take| take.seed).collect()
+    }
+}
+
+/// The largest seed and one: what the page can show and take back without losing digits.
+pub const SEEDS: u64 = 1 << 53;
+
+/// `start`, or the next seed after it that no take in `taken` has.
+#[must_use]
+pub fn untaken(taken: &[u64], start: u64) -> u64 {
+    let mut seed = start % SEEDS;
+    while taken.contains(&seed) {
+        seed = (seed + 1) % SEEDS;
+    }
+    seed
+}
+
+/// What the files of take `n` of job `id` are named after. The first take's are named after
+/// the job, as all were before there were takes.
+#[must_use]
+pub fn stem(id: &str, n: u32) -> String {
+    if n == 1 {
+        id.to_owned()
+    } else {
+        format!("{id}-t{n}")
+    }
+}
+
+/// The name of the file what take `n` of a job of `kind` made has once it lies with the job.
+#[must_use]
+pub fn kept(kind: Kind, n: u32) -> String {
+    let (name, ext) = match kind {
+        Kind::Video => ("video", "mp4"),
+        Kind::Still => ("still", "png"),
+    };
+    if n == 1 {
+        format!("{name}.{ext}")
+    } else {
+        format!("{name}-{n}.{ext}")
+    }
+}
+
+/// The id a take's graph is queued in ComfyUI under: a UUID, in the form ComfyUI takes from
+/// the one who queues (lowercase, with hyphens), made from the take's [`stem`] and the moment.
 #[must_use]
 pub fn prompt_id(job: &str, nanos: u128) -> String {
     use sha2::{Digest, Sha256};
@@ -345,22 +641,75 @@ pub fn id(stamp: &str, noise: u32) -> String {
     format!("{stamp}-{:04x}", noise & 0xffff)
 }
 
-/// The job to work on next: the one the server was making when it stopped, which goes on
-/// from where it was; else the one that has waited longest. `jobs` is oldest first.
+/// The take to make next, and its job: one the server was making when it stopped, which goes
+/// on from where it was; else, of the takes whose job has its prompt, the one that was asked
+/// for first. A take that waits for the prompt of its job lets the ones behind it go first.
+/// `jobs` is oldest first.
 #[must_use]
-pub fn next(jobs: &[Job]) -> Option<&Job> {
-    let under_way = |job: &&Job| !job.phase.finished() && job.phase != Phase::Queued;
-    let queued = |job: &&Job| job.phase == Phase::Queued;
-    jobs.iter()
-        .find(under_way)
-        .or_else(|| jobs.iter().find(queued))
+pub fn next(jobs: &[Job]) -> Option<(&Job, &Take)> {
+    let takes = || {
+        jobs.iter()
+            .enumerate()
+            .flat_map(|(at, job)| job.takes.iter().map(move |take| (at, job, take)))
+    };
+    let under_way = takes().find(|(_, _, take)| take.under_way());
+    let turn = || {
+        takes()
+            .filter(|(_, job, take)| take.waits() && job.ready().is_some())
+            .min_by_key(|(at, _, take)| (take.asked_micros, *at, take.n))
+    };
+    under_way.or_else(turn).map(|(_, job, take)| (job, take))
 }
 
-/// Where ComfyUI saves what a job makes, without the counter and the extension. A still is
-/// saved beside the videos: one place holds what the desk had ComfyUI save.
+/// The job the LLM writes a prompt for next: of those whose takes wait for one, the job whose
+/// take was asked for first. `jobs` is oldest first.
 #[must_use]
-pub fn prefix(id: &str) -> String {
-    format!("video/desk/{id}")
+pub fn to_word(jobs: &[Job]) -> Option<&Job> {
+    let asked = |job: &Job| {
+        let waiting = job.takes.iter().filter(|take| take.waits());
+        waiting.map(|take| take.asked_micros).min()
+    };
+    jobs.iter()
+        .enumerate()
+        .filter(|(_, job)| job.unworded())
+        .min_by_key(|(at, job)| (asked(job), *at))
+        .map(|(_, job)| job)
+}
+
+/// A job as the API shows it: the job, its takes, the take in use (`using`), and, beside the
+/// job's own fields, those of the take it shows ([`Job::shown`]), under `take` its number. A
+/// page that knows one making to a job reads those as before.
+#[must_use]
+pub fn card(job: &Job) -> serde_json::Value {
+    let mut card = serde_json::to_value(job).unwrap_or_default();
+    let Some(fields) = card.as_object_mut() else {
+        return card;
+    };
+    fields.insert("using".into(), job.using().map(|take| take.n).into());
+    if let Some(serde_json::Value::Object(take)) =
+        job.shown().map(serde_json::to_value).and_then(Result::ok)
+    {
+        for (key, value) in take {
+            match key.as_str() {
+                "n" => {
+                    fields.insert("take".into(), value);
+                }
+                "asked_micros" => {}
+                _ => {
+                    fields.insert(key, value);
+                }
+            }
+        }
+    }
+    card
+}
+
+/// Where ComfyUI saves what a take makes, without the counter and the extension: `stem` is
+/// the take's [`stem`]. A still is saved beside the videos: one place holds what the desk had
+/// ComfyUI save.
+#[must_use]
+pub fn prefix(stem: &str) -> String {
+    format!("video/desk/{stem}")
 }
 
 /// Whether `video` is a file this desk had ComfyUI save: only those are served and deleted.
@@ -372,12 +721,13 @@ pub fn owns(video: &str) -> bool {
     inside && !video.contains('\\') && video.starts_with("video/desk/")
 }
 
-/// The name of a video that lies with its job, in the job's directory.
+/// The name of the video the first take of a job has once it lies with its job, in the job's
+/// directory. The takes after it number theirs ([`kept`]).
 pub const KEPT: &str = "video.mp4";
-/// The name of a still that lies with its job.
+/// The name of the still the first take of a job has once it lies with its job.
 pub const KEPT_STILL: &str = "still.png";
 
-/// Where a job's video lies.
+/// Where a take's video lies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {
     /// In ComfyUI's output directory, where ComfyUI saved it.
@@ -386,23 +736,42 @@ pub enum Place {
     Kept,
 }
 
-/// Where the video a job names lies. `None` for a name this desk never gives.
+/// Whether `name` is one [`kept`] gives.
+fn is_kept(name: &str) -> bool {
+    let numbered = |rest: &str, ext: &str| {
+        let n = rest
+            .strip_prefix('-')
+            .and_then(|rest| rest.strip_suffix(ext));
+        n.is_some_and(|n| n.parse::<u32>().is_ok_and(|v| v > 1 && v.to_string() == n))
+    };
+    name == KEPT
+        || name == KEPT_STILL
+        || name
+            .strip_prefix("video")
+            .is_some_and(|rest| numbered(rest, ".mp4"))
+        || name
+            .strip_prefix("still")
+            .is_some_and(|rest| numbered(rest, ".png"))
+}
+
+/// Where the video a take names lies. `None` for a name this desk never gives.
 #[must_use]
 pub fn place(video: &str) -> Option<Place> {
-    if video == KEPT || video == KEPT_STILL {
+    if is_kept(video) {
         Some(Place::Kept)
     } else {
         owns(video).then_some(Place::Output)
     }
 }
 
-/// Whether `file`, a name in the directory ComfyUI saves this desk's videos to, was saved for job `id`.
+/// Whether `file`, a name in the directory ComfyUI saves this desk's videos to, was saved for
+/// the take whose [`stem`] is `stem`.
 #[must_use]
-pub fn saved_for(id: &str, file: &str) -> bool {
-    // ids hold no underscore, so the id of one job is never the start of another's file
-    is_id(id)
+pub fn saved_for(stem: &str, file: &str) -> bool {
+    // ids hold no underscore, so the stem of one take is never the start of another's file
+    is_id(stem)
         && file
-            .strip_prefix(id)
+            .strip_prefix(stem)
             .is_some_and(|rest| rest.starts_with('_'))
 }
 
@@ -416,37 +785,67 @@ pub(crate) fn sample(id: &str, phase: Phase) -> Job {
         raw: false,
         seconds: 5,
         shape: Shape::Wide,
-        seed: 7,
         pictures: Pictures::default(),
-        phase,
-        phase_since_unix: 100,
-        waiting_for: Vec::new(),
-        failure: None,
         prompt: None,
         wording: Wording::Written,
         gist: None,
-        video: None,
-        took: Took::default(),
         label: label::DEFAULT.into(),
-        prompt_id: None,
         place: 0,
         model: None,
         kind: Kind::Video,
         image_model: None,
-        sends: 0,
-        owed: Owed::default(),
+        takes: vec![Take {
+            n: 1,
+            asked_micros: 100_000_000,
+            seed: 7,
+            phase,
+            phase_since_unix: 100,
+            waiting_for: Vec::new(),
+            failure: None,
+            video: None,
+            took: Took::default(),
+            prompt_id: None,
+            sends: 0,
+            owed: Owed::default(),
+        }],
+        chosen: None,
+        last_take: 1,
+        pictures_left: false,
         zoned: false,
     }
+}
+
+/// A job made of takes in these phases, numbered from 1 and asked for in that order, at
+/// `asked` microseconds and one apart. A take that is done has its video.
+#[cfg(test)]
+pub(crate) fn with_takes(id: &str, asked: u64, phases: &[Phase]) -> Job {
+    let mut job = sample(id, Phase::Queued);
+    job.takes.clear();
+    job.last_take = 0;
+    for (k, phase) in phases.iter().enumerate() {
+        let n = job.add_take(7 + k as u64, asked + k as u64, 100);
+        let take = job.take_mut(n).expect("added");
+        take.phase = *phase;
+        if *phase == Phase::Done {
+            take.video = Some(format!("video/desk/{}_00001_.mp4", stem(id, n)));
+        }
+    }
+    job
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn phase_of(job: &Job, n: u32) -> Phase {
+        job.take(n).expect("a take").phase
+    }
+
     #[test]
-    fn a_job_that_came_with_its_prompt_needs_no_llm() {
+    fn a_job_that_came_with_its_prompt_or_has_one_written_needs_no_llm() {
         let written = sample("a", Phase::Queued);
         assert_eq!(written.ready(), None, "the LLM writes it");
+        assert!(written.unworded(), "its take waits for it");
         let raw = Job {
             raw: true,
             ..sample("b", Phase::Queued)
@@ -456,6 +855,7 @@ mod tests {
             Some("猫が振り向く"),
             "its words are the prompt"
         );
+        assert!(!raw.unworded());
         let given = Job {
             wording: Wording::Given,
             prompt: Some("A cat turns around.".into()),
@@ -468,9 +868,11 @@ mod tests {
         };
         assert_eq!(
             made.ready(),
-            None,
-            "a prompt the LLM wrote is not one to begin with"
+            Some("A cat turns around."),
+            "a prompt the LLM wrote serves every take after it"
         );
+        let failed = sample("e", Phase::Failed);
+        assert!(!failed.unworded(), "no take waits for a prompt");
     }
 
     #[test]
@@ -529,46 +931,406 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_job_that_waited_longest_is_next() {
-        let jobs = [
-            sample("a", Phase::Done),
-            sample("b", Phase::Queued),
-            sample("c", Phase::Queued),
-        ];
-        assert_eq!(next(&jobs).map(|job| job.id.as_str()), Some("b"));
-        assert_eq!(next(&jobs[..1]), None);
+    fn picked(jobs: &[Job]) -> Option<(String, u32)> {
+        next(jobs).map(|(job, take)| (job.id.clone(), take.n))
+    }
+
+    fn worded(jobs: &mut [Job]) {
+        for job in jobs {
+            job.prompt = Some("A cat.".into());
+        }
     }
 
     #[test]
-    fn a_job_that_was_under_way_when_the_server_stopped_goes_on_before_the_queue() {
-        for phase in [Phase::Writing, Phase::Waiting, Phase::Generating] {
-            let jobs = [
+    fn the_take_that_was_asked_for_first_is_made_next() {
+        let mut jobs = [
+            sample("a", Phase::Done),
+            with_takes("b", 200, &[Phase::Queued]),
+            with_takes("c", 300, &[Phase::Queued]),
+        ];
+        worded(&mut jobs);
+        assert_eq!(picked(&jobs), Some(("b".into(), 1)));
+        assert_eq!(picked(&jobs[..1]), None);
+        // a take added to an older job later on waits behind the jobs ordered before it
+        jobs[0].add_take(8, 400, 100);
+        jobs[1].take_mut(1).expect("a take").phase = Phase::Done;
+        assert_eq!(picked(&jobs), Some(("c".into(), 1)));
+        jobs[2].take_mut(1).expect("a take").phase = Phase::Done;
+        assert_eq!(picked(&jobs), Some(("a".into(), 2)));
+    }
+
+    #[test]
+    fn the_takes_of_one_job_are_made_in_the_order_they_were_asked_for() {
+        let mut jobs = [with_takes(
+            "a",
+            100,
+            &[Phase::Done, Phase::Queued, Phase::Queued, Phase::Queued],
+        )];
+        worded(&mut jobs);
+        assert_eq!(picked(&jobs), Some(("a".into(), 2)));
+        jobs[0].take_mut(2).expect("a take").phase = Phase::Failed;
+        assert_eq!(picked(&jobs), Some(("a".into(), 3)));
+    }
+
+    #[test]
+    fn a_take_that_was_under_way_when_the_server_stopped_goes_on_before_the_queue() {
+        for phase in [Phase::Waiting, Phase::Generating] {
+            let mut jobs = [
                 sample("a", Phase::Failed),
-                sample("b", Phase::Queued),
-                sample("c", phase),
-                sample("d", Phase::Queued),
+                with_takes("b", 200, &[Phase::Queued]),
+                with_takes("c", 300, &[Phase::Done, Phase::Queued, phase]),
+                with_takes("d", 400, &[Phase::Queued]),
             ];
-            assert_eq!(
-                next(&jobs).map(|job| job.id.as_str()),
-                Some("c"),
-                "{phase:?}"
-            );
+            worded(&mut jobs);
+            assert_eq!(picked(&jobs), Some(("c".into(), 3)), "{phase:?}");
+        }
+    }
+
+    #[test]
+    fn a_take_that_waits_for_its_prompt_lets_the_ones_behind_it_go_first() {
+        let mut jobs = [
+            with_takes("a", 100, &[Phase::Writing, Phase::Queued]),
+            with_takes("b", 200, &[Phase::Queued]),
+            with_takes("c", 300, &[Phase::Queued]),
+        ];
+        jobs[1].wording = Wording::Given;
+        jobs[1].prompt = Some("A dog.".into());
+        jobs[2].raw = true;
+        assert_eq!(
+            picked(&jobs),
+            Some(("b".into(), 1)),
+            "it brought its prompt"
+        );
+        jobs[1].take_mut(1).expect("a take").phase = Phase::Done;
+        assert_eq!(picked(&jobs), Some(("c".into(), 1)), "its words are it");
+        jobs[2].take_mut(1).expect("a take").phase = Phase::Done;
+        assert_eq!(picked(&jobs), None, "nothing to make until it is written");
+        jobs[0].prompt = Some("A cat.".into());
+        assert_eq!(
+            picked(&jobs),
+            Some(("a".into(), 1)),
+            "written: a take that showed it waited for the LLM goes next"
+        );
+    }
+
+    #[test]
+    fn the_llm_writes_for_the_job_whose_take_was_asked_for_first() {
+        let mut jobs = [
+            with_takes("a", 300, &[Phase::Queued]),
+            with_takes("b", 100, &[Phase::Failed, Phase::Queued]),
+            with_takes("c", 200, &[Phase::Queued]),
+            with_takes("d", 50, &[Phase::Cancelled]),
+        ];
+        jobs[2].raw = true;
+        let worded = |jobs: &[Job]| to_word(jobs).map(|job| job.id.clone());
+        // b's waiting take was asked for at 101, after its first one failed
+        assert_eq!(worded(&jobs), Some("b".into()));
+        jobs[1].prompt = Some("A cat.".into());
+        assert_eq!(
+            worded(&jobs),
+            Some("a".into()),
+            "c needs none, d waits for nothing"
+        );
+        jobs[0].take_mut(1).expect("a take").phase = Phase::Writing;
+        assert_eq!(
+            worded(&jobs),
+            Some("a".into()),
+            "one being written when the server stopped is written again"
+        );
+        jobs[0].prompt = Some("A dog.".into());
+        assert_eq!(worded(&jobs), None);
+    }
+
+    #[test]
+    fn the_take_in_use_is_the_chosen_one_or_the_first_that_was_made() {
+        let mut job = with_takes(
+            "a",
+            100,
+            &[Phase::Failed, Phase::Done, Phase::Generating, Phase::Done],
+        );
+        let using = |job: &Job| job.using().map(|take| take.n);
+        assert_eq!(using(&job), Some(2), "the smallest number that was made");
+        job.choose(Some(4)).expect("made");
+        assert_eq!(using(&job), Some(4));
+        job.take_mut(3).expect("a take").phase = Phase::Done;
+        job.take_mut(3).expect("a take").video = Some("video/desk/a-t3_00001_.mp4".into());
+        assert_eq!(using(&job), Some(4), "a take made later changes nothing");
+        job.choose(None).expect("none");
+        assert_eq!(using(&job), Some(2));
+        let none = with_takes("b", 100, &[Phase::Failed, Phase::Queued]);
+        assert_eq!(using(&none), None, "nothing was made");
+    }
+
+    #[test]
+    fn only_a_take_that_was_made_is_chosen() {
+        let mut job = with_takes(
+            "a",
+            100,
+            &[
+                Phase::Done,
+                Phase::Failed,
+                Phase::Generating,
+                Phase::Cancelled,
+            ],
+        );
+        for (n, refused) in [
+            (2, Untaken::NotMade),
+            (3, Untaken::NotMade),
+            (4, Untaken::NotMade),
+            (5, Untaken::NoSuchTake),
+            (0, Untaken::NoSuchTake),
+        ] {
+            assert_eq!(job.choose(Some(n)), Err(refused), "{n}");
+            assert_eq!(job.chosen, None, "unchanged");
+        }
+        job.choose(Some(1)).expect("made");
+        assert_eq!(job.chosen, Some(1));
+    }
+
+    #[test]
+    fn a_deleted_take_is_no_longer_chosen_and_its_number_is_not_given_again() {
+        let mut job = with_takes("a", 100, &[Phase::Done, Phase::Done, Phase::Done]);
+        job.choose(Some(3)).expect("made");
+        assert_eq!(job.remove_take(3).map(|take| take.n), Ok(3));
+        assert_eq!(job.chosen, None, "chosen no longer");
+        assert_eq!(job.using().map(|take| take.n), Some(1));
+        assert_eq!(job.add_take(9, 200, 100), 4, "3 is not given again");
+        assert_eq!(job.remove_take(4), Err(Untaken::Unfinished), "it waits");
+        assert_eq!(job.remove_take(3), Err(Untaken::NoSuchTake));
+        let numbers: Vec<u32> = job.takes.iter().map(|take| take.n).collect();
+        assert_eq!(numbers, [1, 2, 4]);
+        assert_eq!(job.take(4).map(|take| take.phase), Some(Phase::Queued));
+    }
+
+    #[test]
+    fn the_take_a_page_shows_is_the_one_in_use_or_the_furthest_on_its_way() {
+        use Phase::{Cancelled, Done, Failed, Generating, Queued, Waiting, Writing};
+        let shown = |phases: &[Phase]| with_takes("a", 100, phases).shown().map(|take| take.n);
+        assert_eq!(shown(&[Failed, Generating, Done]), Some(3), "in use");
+        assert_eq!(shown(&[Queued, Generating]), Some(2));
+        assert_eq!(shown(&[Queued, Waiting, Writing]), Some(2));
+        assert_eq!(shown(&[Failed, Writing, Queued]), Some(2));
+        assert_eq!(shown(&[Failed, Queued, Queued]), Some(2));
+        assert_eq!(shown(&[Failed, Cancelled]), Some(2), "the newest");
+        assert_eq!(shown(&[Done]), Some(1));
+    }
+
+    #[test]
+    fn a_fresh_seed_is_one_no_other_take_of_the_job_has() {
+        assert_eq!(untaken(&[1, 2], 5), 5);
+        assert_eq!(untaken(&[5, 6, 8], 5), 7);
+        assert_eq!(untaken(&[SEEDS - 1], SEEDS - 1), 0, "it goes round");
+        assert_eq!(untaken(&[], SEEDS + 3), 3, "within what the page shows");
+    }
+
+    #[test]
+    fn the_files_of_a_take_after_the_first_are_numbered() {
+        assert_eq!(stem("j1", 1), "j1", "as before there were takes");
+        assert_eq!(stem("j1", 2), "j1-t2");
+        assert_eq!(prefix(&stem("j1", 12)), "video/desk/j1-t12");
+        assert!(saved_for(&stem("j1", 2), "j1-t2_00001_.mp4"));
+        assert!(
+            !saved_for("j1", "j1-t2_00001_.mp4"),
+            "the first take's are not"
+        );
+        assert!(!saved_for(&stem("j1", 1), "j1-t1_00001_.mp4"));
+        assert!(!saved_for(&stem("j1", 2), "j1-t20_00001_.mp4"));
+        assert_eq!(kept(Kind::Video, 1), KEPT);
+        assert_eq!(kept(Kind::Still, 1), KEPT_STILL);
+        assert_eq!(kept(Kind::Video, 3), "video-3.mp4");
+        assert_eq!(kept(Kind::Still, 10), "still-10.png");
+        for name in ["video-3.mp4", "still-10.png", KEPT, KEPT_STILL] {
+            assert_eq!(place(name), Some(Place::Kept), "{name}");
+        }
+        for other in [
+            "video-1.mp4",
+            "video-03.mp4",
+            "video-.mp4",
+            "video-3.png",
+            "still-3.mp4",
+            "video-+3.mp4",
+            "video-3x.mp4",
+            "../video-3.mp4",
+            "job.json",
+        ] {
+            assert_eq!(place(other), None, "{other}");
         }
     }
 
     #[test]
     fn a_job_that_ends_is_no_longer_being_stopped() {
         let mut job = sample("a", Phase::Generating);
-        job.owed.stopping = true;
-        job.enter(Phase::Waiting, 200);
-        assert!(job.owed.stopping, "still to be stopped");
-        job.enter(Phase::Cancelled, 210);
-        assert!(!job.owed.stopping);
+        let take = job.take_mut(1).expect("a take");
+        take.owed.stopping = true;
+        take.enter(Phase::Waiting, 200);
+        assert!(take.owed.stopping, "still to be stopped");
+        take.enter(Phase::Cancelled, 210);
+        assert!(!take.owed.stopping);
         let mut job = sample("b", Phase::Generating);
-        job.owed.stopping = true;
-        job.fail(Stage::Comfyui, "failed", 220);
-        assert!(!job.owed.stopping, "it failed before it was stopped");
+        let take = job.take_mut(1).expect("a take");
+        take.owed.stopping = true;
+        take.fail(Stage::Comfyui, "failed", 220);
+        assert!(!take.owed.stopping, "it failed before it was stopped");
+    }
+
+    /// A job.json as the versions before takes wrote it.
+    fn earlier(phase: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": "20261125-101500-1aaa", "created_unix": 1_795_000_000_u64,
+            "created_micros": 1_795_000_000_123_456_u64, "instruction": "猫が振り向く",
+            "raw": false, "seconds": 5, "shape": "wide", "seed": 3,
+            "pictures": {"first": {"file": "first.png", "width": 64, "height": 36}, "last": null, "base": null, "refs": []},
+            "phase": phase, "phase_since_unix": 1_795_000_090_u64, "waiting_for": [],
+            "failure": null, "prompt": "A cat turns around.", "wording": "written",
+            "gist": "猫が振り向きます。", "video": null,
+            "took": {"writing": 9.5, "waiting": 1.0, "swapping": null, "generating": null},
+            "label": "20261125-101000-2bbb", "prompt_id": "5b0c1f0e-2f7c-4a43-9f0e-7d1a2b3c4d5e",
+            "place": 3, "sends": 1,
+            "model": {"name": "unet", "unet": "unet.safetensors", "steps": 8, "sampler": "euler", "scheduler": "simple"},
+            "kind": "video", "image_model": null
+        })
+    }
+
+    #[test]
+    fn a_job_of_an_earlier_version_is_read_as_one_take() {
+        for phase in [
+            "queued",
+            "writing",
+            "waiting",
+            "generating",
+            "done",
+            "failed",
+            "cancelled",
+        ] {
+            let mut old = earlier(phase);
+            if phase == "done" {
+                old["video"] = "video/desk/20261125-101500-1aaa_00001_.mp4".into();
+            }
+            if phase == "failed" {
+                old["failure"] = serde_json::json!({"at": "comfyui", "message": "it broke"});
+            }
+            let job: Job = serde_json::from_value(old.clone()).expect("readable");
+            assert_eq!(job.takes.len(), 1, "{phase}");
+            assert_eq!(job.last_take, 1);
+            assert_eq!(job.chosen, None);
+            let take = &job.takes[0];
+            assert_eq!(take.n, 1);
+            assert_eq!(serde_json::to_value(take.phase).expect("JSON"), phase);
+            assert_eq!(take.seed, 3);
+            assert_eq!(
+                take.asked_micros, 1_795_000_000_123_456,
+                "when it was ordered"
+            );
+            assert_eq!(take.phase_since_unix, 1_795_000_090);
+            assert_eq!(
+                take.prompt_id.as_deref(),
+                Some("5b0c1f0e-2f7c-4a43-9f0e-7d1a2b3c4d5e")
+            );
+            assert_eq!(take.sends, 1);
+            assert_eq!(take.took.writing, Some(9.5));
+            assert_eq!(
+                serde_json::to_value(&take.video).expect("JSON"),
+                old["video"]
+            );
+            assert_eq!(
+                serde_json::to_value(&take.failure).expect("JSON"),
+                old["failure"]
+            );
+            assert_eq!(job.label, "20261125-101000-2bbb");
+            assert_eq!(job.place, 3);
+            assert_eq!(job.prompt.as_deref(), Some("A cat turns around."));
+            assert_eq!(job.gist.as_deref(), Some("猫が振り向きます。"));
+            assert_eq!(job.pictures.first.as_ref().map(|p| p.width), Some(64));
+            assert_eq!(
+                job.model.as_ref().map(|m| m.unet.as_str()),
+                Some("unet.safetensors")
+            );
+            assert!(!job.pictures_left);
+        }
+    }
+
+    #[test]
+    fn what_a_job_of_an_earlier_version_owed_is_owed_by_its_take() {
+        let mut old = earlier("generating");
+        old["stopping"] = true.into();
+        let job: Job = serde_json::from_value(old).expect("readable");
+        assert!(job.takes[0].owed.stopping);
+        assert!(!job.pictures_left);
+        let mut old = earlier("done");
+        old["leftovers"] = true.into();
+        let job: Job = serde_json::from_value(old).expect("readable");
+        assert!(job.takes[0].owed.leftovers, "its prompt");
+        assert!(job.pictures_left, "and its pictures");
+    }
+
+    #[test]
+    fn a_job_is_written_with_its_takes_and_read_back_as_it_was() {
+        let mut job = with_takes("a", 100, &[Phase::Done, Phase::Failed, Phase::Generating]);
+        job.choose(Some(1)).expect("made");
+        job.pictures_left = true;
+        let take = job.take_mut(3).expect("a take");
+        take.owed.stopping = true;
+        take.prompt_id = Some("p".into());
+        take.sends = 2;
+        let kept = serde_json::to_value(&job).expect("a job is JSON");
+        for field in [
+            "phase",
+            "seed",
+            "video",
+            "took",
+            "stopping",
+            "leftovers",
+            "prompt_id",
+            "sends",
+            "zoned",
+        ] {
+            assert!(kept.get(field).is_none(), "{field} is the takes': {kept}");
+        }
+        assert_eq!(kept["chosen"], 1);
+        assert_eq!(kept["last_take"], 3);
+        assert_eq!(kept["pictures_left"], true);
+        assert_eq!(kept["takes"][2]["stopping"], true);
+        assert!(
+            kept["takes"][0].get("stopping").is_none(),
+            "while it is owed only"
+        );
+        let read: Job = serde_json::from_value(kept).expect("readable");
+        assert_eq!(read, job);
+        let quiet = serde_json::to_value(sample("b", Phase::Done)).expect("JSON");
+        assert!(quiet.get("pictures_left").is_none(), "{quiet}");
+    }
+
+    #[test]
+    fn a_record_without_takes_or_a_phase_is_not_read() {
+        let mut empty = serde_json::to_value(sample("a", Phase::Done)).expect("JSON");
+        empty["takes"] = serde_json::json!([]);
+        assert!(serde_json::from_value::<Job>(empty).is_err());
+        let mut old = earlier("done");
+        old.as_object_mut().expect("an object").remove("phase");
+        assert!(serde_json::from_value::<Job>(old).is_err());
+    }
+
+    #[test]
+    fn a_job_file_without_the_later_fields_is_still_read() {
+        let old = serde_json::json!({
+            "id": "a", "created_unix": 1, "instruction": "x", "raw": false, "seconds": 5,
+            "shape": "tall", "seed": 3, "pictures": {"first": null, "last": null, "refs": []},
+            "phase": "done", "phase_since_unix": 2
+        });
+        let job: Job = serde_json::from_value(old).expect("readable");
+        assert_eq!(job.shape, Shape::Tall);
+        assert_eq!(job.takes[0].took, Took::default());
+        assert_eq!(job.takes[0].video, None);
+        assert_eq!(
+            job.takes[0].asked_micros, 1_000_000,
+            "from the second it was ordered"
+        );
+        assert_eq!(job.label, label::DEFAULT, "a job from before the labels");
+        assert_eq!(job.takes[0].prompt_id, None);
+        assert_eq!(job.place, 0, "a job from before the order could be changed");
+        assert_eq!(job.model, None, "a job from before there was a choice");
+        assert_eq!(job.kind, Kind::Video);
+        assert_eq!(job.pictures.base, None, "no picture to change");
     }
 
     #[test]
@@ -580,38 +1342,48 @@ mod tests {
             "failure": {"at": "interrupted", "message": "the server stopped while this was under way"}
         });
         let job: Job = serde_json::from_value(old).expect("readable");
+        let take = &job.takes[0];
         assert_eq!(
-            job.failure.map(|failure| failure.at),
+            take.failure.as_ref().map(|failure| failure.at),
             Some(Stage::Interrupted)
         );
-        assert_eq!(job.prompt_id.as_deref(), Some("p1"));
-        assert_eq!(job.sends, 0, "not counted then");
-        assert_eq!(job.owed, Owed::default(), "nothing owed");
+        assert_eq!(take.prompt_id.as_deref(), Some("p1"));
+        assert_eq!(take.sends, 0, "not counted then");
+        assert_eq!(take.owed, Owed::default(), "nothing owed");
     }
 
     #[test]
-    fn what_is_owed_to_a_job_is_written_down_beside_its_other_fields_while_it_is_owed() {
-        let job = sample("a", Phase::Generating);
-        let kept = serde_json::to_value(&job).expect("a job is JSON");
-        for field in ["stopping", "leftovers", "owed"] {
-            assert!(kept.get(field).is_none(), "{field}: {kept}");
+    fn a_record_with_the_pause_of_an_earlier_version_is_read_and_written_without_it() {
+        for pause in [true, false] {
+            let mut kept = earlier("done");
+            kept["pause"] = pause.into();
+            let read: Job = serde_json::from_value(kept).expect("readable");
+            let again = serde_json::to_value(&read).expect("a job is JSON");
+            assert_eq!(again.get("pause"), None, "{again}");
         }
-        assert_eq!(kept["sends"], 0);
-        let job = Job {
-            sends: 2,
-            owed: Owed {
-                stopping: true,
-                leftovers: true,
-            },
-            ..job
-        };
-        let kept = serde_json::to_value(&job).expect("a job is JSON");
-        for field in ["stopping", "leftovers"] {
-            assert_eq!(kept[field], true, "{field}: {kept}");
+    }
+
+    #[test]
+    fn the_api_shows_a_job_with_its_takes_and_the_fields_of_the_one_it_shows_beside_its_own() {
+        let mut job = with_takes("a", 100, &[Phase::Failed, Phase::Done, Phase::Generating]);
+        job.take_mut(3).expect("a take").owed.stopping = true;
+        let shown = card(&job);
+        assert_eq!(shown["id"], "a");
+        assert_eq!(shown["takes"].as_array().map(Vec::len), Some(3));
+        assert_eq!(shown["using"], 2);
+        assert_eq!(shown["take"], 2, "the one in use");
+        assert_eq!(shown["phase"], "done");
+        assert_eq!(shown["seed"], 8);
+        assert_eq!(shown["video"], "video/desk/a-t2_00001_.mp4");
+        assert_eq!(shown["chosen"], serde_json::Value::Null);
+        assert_eq!(shown["last_take"], 3);
+        for field in ["n", "asked_micros", "stopping"] {
+            assert!(shown.get(field).is_none(), "{field}: {shown}");
         }
-        assert_eq!(kept["sends"], 2);
-        let read: Job = serde_json::from_value(kept).expect("readable");
-        assert_eq!(read, job);
+        let under_way = card(&with_takes("b", 100, &[Phase::Failed, Phase::Generating]));
+        assert_eq!(under_way["phase"], "generating");
+        assert_eq!(under_way["take"], 2);
+        assert_eq!(under_way["using"], serde_json::Value::Null);
     }
 
     #[test]
@@ -634,8 +1406,8 @@ mod tests {
         );
         assert_ne!(
             id,
-            prompt_id("20261124-153012-2abd", 1_795_000_000_123_456_789),
-            "another job"
+            prompt_id("20261124-153012-2abc-t2", 1_795_000_000_123_456_789),
+            "another take"
         );
     }
 
@@ -653,23 +1425,6 @@ mod tests {
         ] {
             assert!(!owns(other), "{other:?}");
         }
-    }
-
-    #[test]
-    fn a_job_file_without_the_later_fields_is_still_read() {
-        let old = serde_json::json!({
-            "id": "a", "created_unix": 1, "instruction": "x", "raw": false, "seconds": 5,
-            "shape": "tall", "seed": 3, "pictures": {"first": null, "last": null, "refs": []},
-            "phase": "done", "phase_since_unix": 2
-        });
-        let job: Job = serde_json::from_value(old).expect("readable");
-        assert_eq!(job.shape, Shape::Tall);
-        assert_eq!(job.took, Took::default());
-        assert_eq!(job.video, None);
-        assert_eq!(job.label, label::DEFAULT, "a job from before the labels");
-        assert_eq!(job.prompt_id, None);
-        assert_eq!(job.place, 0, "a job from before the order could be changed");
-        assert_eq!(job.model, None, "a job from before there was a choice");
     }
 
     #[test]
@@ -692,7 +1447,7 @@ mod tests {
             sampler: "euler".into(),
             scheduler: "beta".into(),
         });
-        job.took.swapping = Some(2.5);
+        job.takes[0].took.swapping = Some(2.5);
         let kept = serde_json::to_value(&job).expect("a job is JSON");
         assert_eq!(
             kept["model"],
@@ -701,21 +1456,9 @@ mod tests {
                 "sampler": "euler", "scheduler": "beta"
             })
         );
-        assert_eq!(kept["took"]["swapping"], 2.5);
+        assert_eq!(kept["takes"][0]["took"]["swapping"], 2.5);
         let read: Job = serde_json::from_value(kept).expect("readable");
         assert_eq!(read, job);
-    }
-
-    #[test]
-    fn a_record_with_the_pause_of_an_earlier_version_is_read_and_written_without_it() {
-        for pause in [true, false] {
-            let mut kept = serde_json::to_value(sample("a", Phase::Done)).expect("a job is JSON");
-            kept["pause"] = pause.into();
-            let read: Job = serde_json::from_value(kept).expect("readable");
-            assert_eq!(read.id, "a");
-            let again = serde_json::to_value(&read).expect("a job is JSON");
-            assert_eq!(again.get("pause"), None, "{again}");
-        }
     }
 
     #[test]
@@ -774,20 +1517,6 @@ mod tests {
     }
 
     #[test]
-    fn a_job_from_before_the_stills_is_a_video() {
-        let old = serde_json::json!({
-            "id": "a", "created_unix": 1, "instruction": "x", "raw": false, "seconds": 5,
-            "shape": "tall", "seed": 3, "pictures": {"first": null, "last": null, "refs": []},
-            "phase": "done", "phase_since_unix": 2
-        });
-        let job: Job = serde_json::from_value(old).expect("readable");
-        assert_eq!(job.kind, Kind::Video);
-        assert_eq!(job.image_model, None);
-        assert_eq!(job.pictures.base, None, "no picture to change");
-        assert_eq!(job.kept(), KEPT);
-    }
-
-    #[test]
     fn a_still_is_written_down_with_its_kind_and_the_image_model_it_is_made_with() {
         let mut job = sample("a", Phase::Queued);
         job.kind = Kind::Still;
@@ -809,7 +1538,8 @@ mod tests {
         assert_eq!(kept["pictures"]["base"]["file"], "base.png");
         let read: Job = serde_json::from_value(kept).expect("readable");
         assert_eq!(read, job);
-        assert_eq!(job.kept(), KEPT_STILL);
+        assert_eq!(job.kept(1), KEPT_STILL);
+        assert_eq!(job.kept(2), "still-2.png");
         assert_eq!(
             serde_json::to_value(sample("b", Phase::Queued)).expect("JSON")["kind"],
             "video"
@@ -848,5 +1578,25 @@ mod tests {
         assert_eq!(Kind::parse("video"), Some(Kind::Video));
         assert_eq!(Kind::parse("still"), Some(Kind::Still));
         assert_eq!(Kind::parse("picture"), None);
+    }
+
+    #[test]
+    fn a_job_is_unfinished_while_one_of_its_takes_is() {
+        assert!(!with_takes("a", 1, &[Phase::Done, Phase::Failed, Phase::Cancelled]).unfinished());
+        for phase in [
+            Phase::Queued,
+            Phase::Writing,
+            Phase::Waiting,
+            Phase::Generating,
+        ] {
+            assert!(
+                with_takes("a", 1, &[Phase::Done, phase]).unfinished(),
+                "{phase:?}"
+            );
+        }
+        assert_eq!(
+            phase_of(&with_takes("a", 1, &[Phase::Done]), 1),
+            Phase::Done
+        );
     }
 }

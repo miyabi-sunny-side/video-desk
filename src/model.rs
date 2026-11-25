@@ -86,19 +86,27 @@ pub fn asked<'a, T: Offer>(
     }
 }
 
-/// The video model of the video that was sent to ComfyUI last. `jobs` is oldest first, the
-/// order they are made in.
+/// The video model of the video that was sent to ComfyUI last: of the jobs whose takes
+/// reached it, the one whose take was asked for last.
 #[must_use]
 pub fn last_sent(jobs: &[Job]) -> Option<&Choice> {
-    let mut sent = jobs.iter().rev().filter(|job| job.prompt_id.is_some());
-    sent.find_map(|job| job.model.as_ref())
+    sent_last(jobs, |job| job.model.as_ref())
 }
 
 /// The image model of the still that was sent to ComfyUI last.
 #[must_use]
 pub fn last_still(jobs: &[Job]) -> Option<&ImageChoice> {
-    let mut sent = jobs.iter().rev().filter(|job| job.prompt_id.is_some());
-    sent.find_map(|job| job.image_model.as_ref())
+    sent_last(jobs, |job| job.image_model.as_ref())
+}
+
+/// What `of` tells of the job whose take reached ComfyUI last, among those it tells of.
+fn sent_last<'a, T>(jobs: &'a [Job], of: impl Fn(&'a Job) -> Option<&'a T>) -> Option<&'a T> {
+    let sent = jobs.iter().enumerate().flat_map(|(at, job)| {
+        let takes = job.takes.iter().filter(|take| take.prompt_id.is_some());
+        takes.map(move |take| ((take.asked_micros, at), job))
+    });
+    let told = sent.filter_map(|(when, job)| Some((when, of(job)?)));
+    told.max_by_key(|(when, _)| *when).map(|(_, told)| told)
 }
 
 /// What the desk knows about the model in ComfyUI's memory, a video model or an image model.
@@ -205,11 +213,11 @@ mod tests {
         let stills = [image("画像 A", "image-a.safetensors")];
         let mut video = sample("a", Phase::Done);
         video.model = Some(choices[1].clone());
-        video.prompt_id = Some("p1".into());
+        video.takes[0].prompt_id = Some("p1".into());
         let mut still = sample("b", Phase::Done);
         still.kind = crate::job::Kind::Still;
         still.image_model = Some(stills[0].clone());
-        still.prompt_id = Some("p2".into());
+        still.takes[0].prompt_id = Some("p2".into());
         let mut unsent = sample("c", Phase::Failed);
         unsent.image_model = Some(image("画像 B", "image-b.safetensors"));
         let jobs = [video, still, unsent];
@@ -376,7 +384,7 @@ mod tests {
         let job = |id: &str, model: Option<&Choice>, prompt: Option<&str>| {
             let mut job = sample(id, Phase::Done);
             job.model = model.cloned();
-            job.prompt_id = prompt.map(str::to_owned);
+            job.takes[0].prompt_id = prompt.map(str::to_owned);
             job
         };
         let jobs = [
@@ -389,6 +397,11 @@ mod tests {
         ];
         assert_eq!(last_sent(&jobs), Some(&choices[1]));
         assert_eq!(last_sent(&jobs[..1]), Some(&choices[0]));
+        // a take added to the first job later on reached ComfyUI after the second job's
+        let mut later = jobs.clone();
+        let n = later[0].add_take(9, 200_000_000, 200);
+        later[0].take_mut(n).expect("added").prompt_id = Some("p5".into());
+        assert_eq!(last_sent(&later), Some(&choices[0]));
         assert_eq!(last_sent(&jobs[2..]), None, "no record");
         assert_eq!(last_sent(&[]), None);
     }

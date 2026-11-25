@@ -47,6 +47,7 @@ LLM (LLM_PORT)
   An answer is cut off where the room the request gives it (max_tokens, a letter for a
   token) ends, as the real one's is: what is left is no JSON.
   llm_hold      while present, a request is not answered
+  DIR/llm_most holds the most requests the LLM had at once
 depot (DEPOT_PORT)
   serves depot.json as /api/items and DIR/depot/ as /files/ and /thumbs/. Takes labels
   (PUT /api/labels/{name}) and files (PUT /api/files/{source}/{path}) as depot-server v0.1.1
@@ -87,6 +88,7 @@ letting_go = [None]  # when POST /free takes effect
 most_held = [0]
 leaving = [0]  # how often the memory was looked at while a model was slow to leave
 unheard = [False]  # a POST /free that was not heard is still to be acted on
+asking = [0, 0]  # the requests the LLM has at the moment, and the most it had at once
 GIB = 1 << 30
 
 
@@ -405,6 +407,19 @@ class Llm(Base):
     service = "llm"
 
     def do_POST(self):
+        with lock:
+            asking[0] += 1
+            if asking[0] > asking[1]:
+                asking[1] = asking[0]
+                with open(path("llm_most"), "w") as f:
+                    f.write(str(asking[1]))
+        try:
+            self.reply()
+        finally:
+            with lock:
+                asking[0] -= 1
+
+    def reply(self):
         data = json.loads(self.body())
         content = data["messages"][1]["content"]
         texts = [part["text"] for part in content if part["type"] == "text"]
