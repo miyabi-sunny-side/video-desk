@@ -1404,8 +1404,11 @@ npm --prefix client run test:e2e
 
 `cargo test` and the end-to-end run start the real binary with stand-ins for ComfyUI,
 gpu-switch, the LLM and the depot (`tests/support/fakes.py`, needs `python3`), so they need
-neither a GPU nor those services. The tests under `restart::` end the server with `kill -9`
-or `SIGTERM` in the middle of its work and start it again: `cargo test --test desk restart::`
+neither a GPU nor those services. They start the binary and the stand-ins with
+`DESK_TEMPO=10`: the desk looks again ten times as often at what it waits for, and so do the
+stand-ins and, in the end-to-end run, the page; how long anything may take is not changed.
+`DESK_TEMPO=1 cargo test --test desk` runs those tests at the pace of a desk in use. The
+tests under `restart::` end the server with `kill -9` or `SIGTERM` in the middle of its work and start it again: `cargo test --test desk restart::`
 runs them alone, and `cargo test --test desk -- --skip restart::` the others. They do join videos, and need `ffmpeg` and `ffprobe`. [`DESIGN.md`](DESIGN.md) is the design contract of the page.
 
 ## License
