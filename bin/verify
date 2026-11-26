@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""Verifies the working tree. `bin/verify` runs every stage; `bin/verify quick` runs those
+that need neither the real binary nor a browser. Stages that do not wait for each other run
+side by side. A stage that passed on the same files is not run again; `--force` runs it."""
+import argparse
+import concurrent.futures
+import hashlib
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+MEMO = ROOT / "target" / "verify"
+
+# What a stage reads, as git pathspecs from the repository root. A pathspec that leaves files
+# out (":!") leaves them out of the whole list it is in, whatever else the list names.
+LOCK = ["client/package.json", "client/package-lock.json"]
+# What the page is built from: `client/` without its browser tests.
+CLIENT = ["client", ":!client/e2e", ":!client/playwright.config.ts", "Cargo.toml"]
+# What the formatter and the type check read: the page, and the Playwright config, which their
+# globs (`*.ts`) take in.
+TOOLED = ["client", ":!client/e2e", "Cargo.toml"]
+RUST = ["src", "tests", "build.rs", "Cargo.toml", "Cargo.lock", "clippy.toml", "rust-toolchain.toml"]
+WHOLE = ["client"] + RUST
+
+NPM = ["npm", "--prefix", "client"]
+CLIPPY = ["cargo", "clippy", "--all-targets", "--all-features", "--", "-D", "warnings"]
+# name: (command, the stages it waits for, what it reads, whether `quick` runs it)
+STAGES = {
+    "deps": (NPM + ["ci"], [], LOCK, True),
+    "format": (NPM + ["run", "format:check"], ["deps"], TOOLED, True),
+    "check": (NPM + ["run", "check"], ["deps"], TOOLED, True),
+    "unit-client": (NPM + ["test"], ["deps"], CLIENT, True),
+    "design": (NPM + ["run", "lint:design"], ["deps"], LOCK + ["DESIGN.md"], True),
+    "build": (NPM + ["run", "build"], ["deps"], CLIENT, True),
+    "fmt": (["cargo", "fmt", "--check"], [], RUST, True),
+    "self": (["python3", "-B", "bin/test_verify.py"], [], ["bin"], True),
+    "compile": (["cargo", "test", "--locked", "--no-run"], ["build"], None, True),
+    "clippy": (CLIPPY, ["compile"], RUST, True),
+    "unit-rust": (["cargo", "test", "--locked", "--lib", "--bins"], ["compile"], RUST, True),
+    # every Rust test: `--test` would leave out a test file it does not name, and the doc tests
+    "integration": (["cargo", "test", "--locked"], ["compile"], CLIENT + RUST, False),
+    "browser": (["npx", "--prefix", "client", "playwright", "install", "chromium"], ["deps"], LOCK, False),
+    "e2e": (NPM + ["run", "test:e2e"], ["compile", "browser", "integration"], WHOLE, False),
+}
+# The environment a stage's tests read besides its files: `tests/desk.rs` runs the desk at the
+# tempo DESK_TEMPO names.
+ENVIRONMENT = {"integration": ["DESK_TEMPO"]}
+# What a stage makes: a pass that is remembered counts only while this is there.
+MAKES = {"deps": "client/node_modules", "build": "client/dist/index.html"}
+# The stages whose result depends on the version of video-desk itself: the page is built with it.
+VERSIONED = {"build"}
+MANIFESTS = {"Cargo.toml", "Cargo.lock"}
+# What `--force` does not run again: what these install changes with the lock file alone.
+KEPT = {"deps", "browser"}
+
+
+def chosen(stages, quick):
+    """The names of the stages a run takes, in the order they are listed."""
+    return [name for name, stage in stages.items() if stage[3] or not quick]
+
+
+def ready(stages, names, passed, begun):
+    """The stages of `names` that can begin: not begun, and all they wait for has passed."""
+    return [
+        name
+        for name in names
+        if name not in begun and all(need in passed or need not in names for need in stages[name][1])
+    ]
+
+
+def asked(name, environ):
+    """What the stage `name` is asked to do: its command, and the values of the environment
+    variables its tests read."""
+    return STAGES[name][0] + [f"{key}={environ.get(key, '')}" for key in ENVIRONMENT.get(name, [])]
+
+
+def digest(command, files):
+    """One hash of a command and of the files it reads: `files` is (path, content hash) pairs."""
+    whole = hashlib.sha256("\0".join(command).encode())
+    for path, content in sorted(files):
+        whole.update(f"\0{path}\0{content}".encode())
+    return whole.hexdigest()
+
+
+def unversioned(path, text):
+    """`text` without the version of video-desk itself, where `path` is a manifest that names
+    it: a tree that differs from a verified one by the version alone is verified as well."""
+    if path == "Cargo.toml":
+        return re.sub(r'(?m)^version = "[^"]*"$', 'version = ""', text, count=1)
+    if path == "Cargo.lock":
+        return re.sub(r'(name = "video-desk"\nversion = )"[^"]*"', r'\1""', text, count=1)
+    return text
+
+
+def read(specs, versioned=True, root=ROOT):
+    """The files under `specs` that git tracks or would track in `root`, each with the hash of
+    its content: without the version of video-desk itself, unless `versioned`."""
+    listed = subprocess.run(
+        ["git", "ls-files", "-z", "-co", "--exclude-standard", "--", *specs],
+        cwd=root, check=True, capture_output=True,
+    ).stdout
+    files = []
+    for path in filter(None, listed.decode().split("\0")):
+        file = root / path
+        if not file.is_file():
+            files.append((path, "gone"))
+        elif versioned or path not in MANIFESTS:
+            files.append((path, hashlib.sha256(file.read_bytes()).hexdigest()))
+        else:
+            files.append((path, hashlib.sha256(unversioned(path, file.read_text()).encode()).hexdigest()))
+    return files
+
+
+def run(name, force):
+    """Runs a stage, unless it passed on the same files. Returns (name, result, seconds)."""
+    command, _, specs, _ = STAGES[name]
+    began = time.monotonic()
+    memo = MEMO / f"{name}.ok"
+    made = MAKES.get(name)
+    now = digest(asked(name, os.environ), read(specs, name in VERSIONED)) if specs is not None else None
+    same = now is not None and memo.is_file() and memo.read_text() == now
+    if same and not force and (made is None or (ROOT / made).exists()):
+        return name, "same", time.monotonic() - began
+    memo.unlink(missing_ok=True)
+    with open(MEMO / f"{name}.log", "wb") as log:
+        code = subprocess.run(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=False).returncode
+    if code == 0 and now is not None:
+        memo.write_text(now)
+    return name, "ok" if code == 0 else "FAILED", time.monotonic() - began
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("stage", nargs="?", choices=["quick", "full"], default="full")
+    parser.add_argument("--force", action="store_true", help="run also what passed on the same files")
+    args = parser.parse_args()
+    MEMO.mkdir(parents=True, exist_ok=True)
+    names = chosen(STAGES, args.stage == "quick")
+    began = time.monotonic()
+    done, running = {}, {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(names)) as pool:
+        while True:
+            passed = {name for name, (result, _) in done.items() if result != "FAILED"}
+            for name in ready(STAGES, names, passed, set(running.values()) | set(done)):
+                running[pool.submit(run, name, args.force and name not in KEPT)] = name
+            if not running:
+                break
+            finished, _ = concurrent.futures.wait(running, return_when=concurrent.futures.FIRST_COMPLETED)
+            for future in finished:
+                name, result, seconds = future.result()
+                del running[future]
+                done[name] = (result, seconds)
+    failed = False
+    for name in names:
+        result, seconds = done.get(name, ("not run", 0.0))
+        failed = failed or result not in ("ok", "same")
+        print(f"{name:12} {result:8} {seconds:6.1f}s")
+        if result == "FAILED":
+            sys.stdout.write((MEMO / f"{name}.log").read_text(errors="replace")[-8000:])
+    print(f"{args.stage:12} {'FAILED' if failed else 'ok':8} {time.monotonic() - began:6.1f}s")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

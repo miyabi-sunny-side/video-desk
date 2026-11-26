@@ -12,7 +12,7 @@
     "preview": "vite preview --host 127.0.0.1",
     "format": "prettier --plugin=prettier-plugin-svelte --write \"src/**/*.{svelte,ts,css}\" \"*.{js,ts,html}\"",
     "format:check": "prettier --plugin=prettier-plugin-svelte --check \"src/**/*.{svelte,ts,css}\" \"*.{js,ts,html}\"",
-    "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
+    "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings --incremental",
     "test": "vitest run",
     "lint:design": "designmd lint ../DESIGN.md",
     "test:e2e": "playwright test"

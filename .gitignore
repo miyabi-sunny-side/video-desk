@@ -1,6 +1,8 @@
 /target/
 /client/node_modules/
 /client/dist/
+/client/.svelte-check/
+__pycache__/
 .env
 .env.*
 !.env.example
