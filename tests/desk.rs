@@ -706,7 +706,8 @@ impl Rig {
     }
 
     /// Queues a video in ComfyUI as another program would, made with the model of `unet`.
-    async fn elsewhere(&self, unet: &str) {
+    /// Answers with the id ComfyUI queued it under.
+    async fn elsewhere(&self, unet: &str) -> String {
         let graph = json!({
             "136": {"class_type": "UNETLoader", "inputs": {"unet_name": unet}},
             "92": {"class_type": "SaveVideo", "inputs": {"filename_prefix": "video/other/x"}},
@@ -723,6 +724,8 @@ impl Rig {
             200,
             "ComfyUI took the other program's video"
         );
+        let answer: Value = queued.json().await.unwrap();
+        answer["prompt_id"].as_str().unwrap().to_owned()
     }
 
     /// The most video models the stand-in for ComfyUI held at once.
@@ -8263,5 +8266,455 @@ mod restart {
             Some(label) => rig.order_of(label).await.0,
             None => rig.listed(None).await,
         }
+    }
+}
+
+/// Prompts that reach ComfyUI by other means than the desk: from ComfyUI's own page, from a
+/// script of the same tenant, or from a second desk.
+mod others {
+    use super::*;
+
+    /// A second desk on the same stand-ins, with a state directory of its own.
+    struct Twin {
+        server: Child,
+        port: u16,
+    }
+
+    impl Drop for Twin {
+        fn drop(&mut self) {
+            let _ = self.server.kill();
+            let _ = self.server.wait();
+        }
+    }
+
+    impl Rig {
+        /// Starts a second desk with the same settings, beside the first one.
+        async fn twin(&self) -> Twin {
+            let log = self.path("twin.log");
+            for _ in 0..TRIES {
+                let port = free_port();
+                let output = std::fs::File::create(&log).unwrap();
+                let mut server = Command::new(env!("CARGO_BIN_EXE_video-desk"))
+                    .arg(self.path("desk.yaml"))
+                    .arg("--state")
+                    .arg(self.path("twin-state"))
+                    .env("PORT", port.to_string())
+                    .env("LOG_LEVEL", "info")
+                    .stdout(output)
+                    .spawn()
+                    .unwrap();
+                let deadline = Instant::now() + Duration::from_secs(20);
+                loop {
+                    let said = std::fs::read_to_string(&log).unwrap_or_default();
+                    if said.contains("server listening") {
+                        return Twin { server, port };
+                    }
+                    if server.try_wait().unwrap().is_some() {
+                        break;
+                    }
+                    assert!(Instant::now() < deadline, "the second desk did not come up");
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }
+            panic!("the second desk did not start");
+        }
+
+        /// Talks to the desk on `port` from now on. Answers with the one it talked to before.
+        fn talk_to(&mut self, port: u16) -> u16 {
+            std::mem::replace(&mut self.port, port)
+        }
+
+        /// Has ComfyUI let go of its models, as another program would before it queues a
+        /// prompt with a model of its own, and waits until it has.
+        async fn let_go_elsewhere(&self) {
+            let base = format!("http://127.0.0.1:{}", self.comfy);
+            let asked = self
+                .http
+                .post(format!("{base}/free"))
+                .json(&json!({"unload_models": true, "free_memory": true}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(asked.status(), 200, "ComfyUI was asked to let go");
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let stats: Value = self
+                    .http
+                    .get(format!("{base}/system_stats"))
+                    .send()
+                    .await
+                    .unwrap()
+                    .json()
+                    .await
+                    .unwrap();
+                if stats["devices"][0]["vram_free"] == json!(15_u64 << 30) {
+                    return;
+                }
+                assert!(Instant::now() < deadline, "ComfyUI did not let go: {stats}");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+
+        /// The ids of the entries of ComfyUI's history, the newest last.
+        async fn history_ids(&self) -> Vec<String> {
+            let history: Value = self
+                .http
+                .get(format!("http://127.0.0.1:{}/history", self.comfy))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let mut entries: Vec<(u64, String)> = history
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(id, entry)| (entry["prompt"][0].as_u64().unwrap(), id.clone()))
+                .collect();
+            entries.sort();
+            entries.into_iter().map(|(_, id)| id).collect()
+        }
+
+        /// Waits until job `id` waits for the prompts of others in ComfyUI's queue, and
+        /// answers with it.
+        async fn waits_for_comfyui(&self, id: &str) -> Value {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                let job = self.job(id).await;
+                if job["waiting_for"] == json!(["ComfyUI"]) {
+                    return job;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "the job does not wait for ComfyUI: {job}"
+                );
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    }
+
+    const A: &str = "model-a.safetensors";
+    const B: &str = "model-b.safetensors";
+
+    #[tokio::test]
+    async fn a_prompt_of_others_between_two_jobs_has_comfyui_let_go_first() {
+        let rig = Rig::two().await;
+        // the tenant keeps the GPU: the switch does not empty ComfyUI in between
+        rig.set("owner", "video");
+        let id = rig.ordered(with_model("一本目", "本体 A")).await;
+        rig.reaches(&id, "done").await;
+        // a script of the tenant makes a video with the other model, as the desk would
+        rig.let_go_elsewhere().await;
+        rig.elsewhere(B).await;
+        let id = rig.ordered(with_model("二本目", "本体 A")).await;
+        let job = rig.reaches(&id, "done").await;
+        assert_eq!(
+            rig.swaps(),
+            ["free", A, "free", B, "free", A],
+            "the other prompt is on top of ComfyUI's history"
+        );
+        assert_eq!(rig.most_held(), "1", "never two models at once");
+        assert_eq!(
+            job["took"]["swapping"],
+            Value::Null,
+            "the model of the other prompt is not known"
+        );
+        // nobody else since
+        let id = rig.ordered(with_model("三本目", "本体 A")).await;
+        rig.reaches(&id, "done").await;
+        assert_eq!(rig.swaps(), ["free", A, "free", B, "free", A, A]);
+    }
+
+    #[tokio::test]
+    async fn the_takes_of_a_job_follow_each_other_without_letting_go() {
+        let rig = Rig::two().await;
+        // the tenant keeps the GPU: the desk does not give it back between the takes
+        rig.set("owner", "video");
+        rig.set("hold", "");
+        let id = rig.ordered(with_model("猫が振り向く", "本体 A")).await;
+        rig.reaches(&id, "generating").await;
+        let second = rig.added(&id).await;
+        let third = rig.added(&id).await;
+        rig.clear("hold");
+        rig.take_reaches(&id, third, "done").await;
+        rig.take_reaches(&id, second, "done").await;
+        assert_eq!(
+            rig.swaps(),
+            ["free", A, A, A],
+            "its own prompts are the desk's"
+        );
+        // the newest take is deleted: its entry stays on top of ComfyUI's history
+        let (status, _) = rig.delete_take(&id, &third.to_string()).await;
+        assert_eq!(status, 204);
+        let fourth = rig.added(&id).await;
+        rig.take_reaches(&id, fourth, "done").await;
+        assert_eq!(rig.swaps(), ["free", A, A, A, A]);
+        assert_eq!(rig.most_held(), "1");
+    }
+
+    #[tokio::test]
+    async fn takes_that_are_stopped_one_after_the_other_are_the_desks_own_while_they_leave() {
+        let rig = Rig::two().await;
+        rig.set("owner", "video");
+        rig.set("hold", "");
+        let id = rig.ordered(with_model("猫が振り向く", "本体 A")).await;
+        rig.reaches(&id, "generating").await;
+        let second = rig.added(&id).await;
+        let third = rig.added(&id).await;
+        // the first take is stopped while ComfyUI makes it, the second once it is queued: the
+        // first may have left by the time the third is queued, and the second not
+        let (status, _) = rig.cancel_take(&id, "1").await;
+        assert_eq!(status, 200);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while rig.posts("comfyui", "/prompt").len() < 2 {
+            assert!(Instant::now() < deadline, "the second take was not queued");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let (status, _) = rig.cancel_take(&id, &second.to_string()).await;
+        assert_eq!(status, 200);
+        rig.take_reaches(&id, third, "generating").await;
+        rig.clear("hold");
+        rig.take_reaches(&id, third, "done").await;
+        assert_eq!(
+            rig.swaps(),
+            ["free", A, A, A],
+            "nothing of others came in between"
+        );
+        assert_eq!(rig.most_held(), "1");
+    }
+
+    #[tokio::test]
+    async fn what_an_r18_label_takes_out_of_the_history_has_comfyui_let_go_no_more_than_once() {
+        let rig = Rig::two().await;
+        rig.set("owner", "video");
+        let zone = rig.label("夜", true).await;
+        let id = rig.ordered(with_model("一本目", "本体 A")).await;
+        rig.reaches(&id, "done").await;
+        rig.let_go_elsewhere().await;
+        let other = rig.elsewhere(B).await;
+        for words in ["二本目", "三本目", "四本目"] {
+            let order = with_model(words, "本体 A").text("label", zone.clone());
+            let id = rig.ordered(order).await;
+            rig.reaches(&id, "done").await;
+        }
+        assert_eq!(
+            rig.swaps(),
+            ["free", A, "free", B, "free", A, A, A],
+            "the other prompt is on top again once the desk took its own out"
+        );
+        assert_eq!(
+            rig.history_ids().await.last(),
+            Some(&other),
+            "the takes of the label left no entry"
+        );
+        assert_eq!(rig.most_held(), "1");
+    }
+
+    #[tokio::test]
+    async fn prompts_of_others_in_comfyuis_queue_are_waited_for() {
+        let rig = Rig::two().await;
+        rig.set("owner", "video");
+        let id = rig.ordered(with_model("一本目", "本体 A")).await;
+        rig.reaches(&id, "done").await;
+        rig.let_go_elsewhere().await;
+        rig.set("hold", "");
+        rig.elsewhere(B).await;
+        let id = rig.ordered(with_model("二本目", "本体 A")).await;
+        let job = rig.waits_for_comfyui(&id).await;
+        assert_eq!(job["phase"], "waiting");
+        // ComfyUI would let go before the other prompt ends, and load it beside the next one
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(
+            rig.swaps(),
+            ["free", A, "free", B],
+            "nothing is asked of ComfyUI meanwhile"
+        );
+        rig.clear("hold");
+        let job = rig.reaches(&id, "done").await;
+        assert_eq!(rig.swaps(), ["free", A, "free", B, "free", A]);
+        assert_eq!(job["waiting_for"], json!([]));
+        assert_eq!(rig.most_held(), "1");
+    }
+
+    #[tokio::test]
+    async fn a_take_stopped_while_it_waits_for_others_leaves_the_model_not_known() {
+        // the GPU is handed over for the first take: ComfyUI was emptied then
+        let rig = Rig::two().await;
+        rig.set("hold", "");
+        let other = rig.elsewhere(B).await;
+        let order = with_model("A cat turns its head.", "本体 A").text("raw", "true");
+        let stopped = rig.ordered(order).await;
+        rig.waits_for_comfyui(&stopped).await;
+        // the next take waits for its prompt meanwhile, so the GPU is kept
+        rig.set("llm_hold", "");
+        let next = rig.ordered(with_model("二本目", "本体 A")).await;
+        rig.reaches(&next, "writing").await;
+        let cancel = rig.url(&format!("/api/jobs/{stopped}/cancel"));
+        assert_eq!(rig.http.post(cancel).send().await.unwrap().status(), 200);
+        rig.reaches(&stopped, "cancelled").await;
+        // the other prompt ends, and its model is in ComfyUI when the next take comes
+        rig.clear("hold");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while rig.history_ids().await.last() != Some(&other) {
+            assert!(Instant::now() < deadline, "the other prompt did not end");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        rig.clear("llm_hold");
+        rig.reaches(&next, "done").await;
+        assert_eq!(rig.swaps(), [B, "free", A]);
+    }
+
+    #[tokio::test]
+    async fn a_prompt_of_others_that_was_waited_for_counts_when_its_entry_is_gone() {
+        let rig = Rig::two().await;
+        rig.set("owner", "video");
+        let id = rig.ordered(with_model("一本目", "本体 A")).await;
+        rig.reaches(&id, "done").await;
+        rig.let_go_elsewhere().await;
+        rig.set("hold", "");
+        let other = rig.elsewhere(B).await;
+        let id = rig.ordered(with_model("二本目", "本体 A")).await;
+        rig.waits_for_comfyui(&id).await;
+        // the other program takes its entry out as soon as its prompt has ended, as a desk
+        // does for an R18 label: the desk's own entry is on top again
+        rig.clear("hold");
+        let gone = rig
+            .http
+            .post(format!("http://127.0.0.1:{}/history", rig.comfy))
+            .json(&json!({"delete": [other]}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(gone.status(), 200);
+        rig.reaches(&id, "done").await;
+        assert_eq!(rig.swaps(), ["free", A, "free", B, "free", A]);
+        assert_eq!(rig.most_held(), "1");
+    }
+
+    #[tokio::test]
+    async fn a_prompt_of_others_that_ends_while_the_desk_looks_is_seen() {
+        let rig = Rig::two().await;
+        rig.set("owner", "video");
+        let id = rig.ordered(with_model("一本目", "本体 A")).await;
+        rig.reaches(&id, "done").await;
+        rig.let_go_elsewhere().await;
+        rig.set("hold", "");
+        rig.elsewhere(B).await;
+        // the other prompt ends between the two things the desk reads
+        rig.set("end_after_history", "");
+        let id = rig.ordered(with_model("二本目", "本体 A")).await;
+        rig.reaches(&id, "done").await;
+        assert_eq!(rig.swaps(), ["free", A, "free", B, "free", A]);
+        assert_eq!(rig.most_held(), "1");
+    }
+
+    #[tokio::test]
+    async fn a_prompt_of_others_that_comes_while_comfyui_lets_go_is_seen() {
+        let rig = Rig::two().await;
+        rig.set("owner", "video");
+        let id = rig.ordered(with_model("一本目", "本体 A")).await;
+        rig.reaches(&id, "done").await;
+        // a script of the tenant gets its prompt in as soon as ComfyUI has let go for the desk
+        rig.set("others_after_free", "model-c.safetensors");
+        let id = rig.ordered(with_model("二本目", "本体 B")).await;
+        rig.reaches(&id, "done").await;
+        assert!(!rig.path("others_after_free").exists(), "the script came");
+        assert_eq!(rig.most_held(), "1", "never two models at once");
+    }
+
+    #[tokio::test]
+    async fn the_desks_newest_entries_taken_out_together_leave_what_was_below_seen() {
+        let rig = Rig::two().await;
+        rig.set("owner", "video");
+        rig.let_go_elsewhere().await;
+        let other = rig.elsewhere(B).await;
+        let label = rig.label("棚", false).await;
+        let mut prompts = Vec::new();
+        for words in ["一本目", "二本目"] {
+            let order = with_model(words, "本体 A").text("label", label.clone());
+            let id = rig.ordered(order).await;
+            let job = rig.reaches(&id, "done").await;
+            prompts.push(job["prompt_id"].as_str().unwrap().to_owned());
+        }
+        // the label is made R18: the entries of both jobs go out of ComfyUI's history
+        let path = format!("/api/labels/{label}");
+        let (status, _) = rig
+            .send(reqwest::Method::PATCH, &path, json!({"r18": true}))
+            .await;
+        assert_eq!(status, 200);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while rig.history_ids().await.last() != Some(&other) {
+            assert!(Instant::now() < deadline, "{:?}", rig.history_ids().await);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(!rig.history_ids().await.contains(&prompts[0]));
+        let id = rig.ordered(with_model("三本目", "本体 A")).await;
+        rig.reaches(&id, "done").await;
+        assert_eq!(
+            rig.swaps(),
+            ["free", B, "free", A, A, A],
+            "the other prompt ran before the desk's first job"
+        );
+    }
+
+    #[tokio::test]
+    async fn two_desks_on_one_comfyui_tell_each_others_prompts() {
+        let mut rig = Rig::two().await;
+        // the tenant has the GPU: neither desk borrows it, so neither gives it back
+        rig.set("owner", "video");
+        let twin = rig.twin().await;
+        let first = rig.port;
+        let id = rig.ordered(with_model("一本目", "本体 A")).await;
+        rig.reaches(&id, "done").await;
+        rig.talk_to(twin.port);
+        let id = rig.ordered(with_model("二本目", "本体 B")).await;
+        rig.reaches(&id, "done").await;
+        rig.talk_to(first);
+        let id = rig.ordered(with_model("三本目", "本体 A")).await;
+        rig.reaches(&id, "done").await;
+        assert_eq!(
+            rig.swaps(),
+            ["free", A, "free", B, "free", A],
+            "each desk starts knowing nothing, and finds the other's prompt on top"
+        );
+        // the first desk's prompt is in ComfyUI's queue when the second one comes
+        rig.set("hold", "");
+        let id = rig.ordered(with_model("四本目", "本体 A")).await;
+        rig.reaches(&id, "generating").await;
+        rig.talk_to(twin.port);
+        let other = rig.ordered(with_model("五本目", "本体 B")).await;
+        rig.waits_for_comfyui(&other).await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(rig.swaps(), ["free", A, "free", B, "free", A, A]);
+        rig.clear("hold");
+        rig.reaches(&other, "done").await;
+        rig.talk_to(first);
+        rig.reaches(&id, "done").await;
+        assert_eq!(rig.swaps(), ["free", A, "free", B, "free", A, A, "free", B]);
+        assert_eq!(rig.most_held(), "1", "never two models at once");
+    }
+
+    #[tokio::test]
+    async fn a_history_that_was_cleared_has_comfyui_let_go_first() {
+        let rig = Rig::two().await;
+        rig.set("owner", "video");
+        let id = rig.ordered(with_model("一本目", "本体 A")).await;
+        rig.reaches(&id, "done").await;
+        let cleared = rig
+            .http
+            .post(format!("http://127.0.0.1:{}/history", rig.comfy))
+            .json(&json!({"clear": true}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(cleared.status(), 200);
+        let id = rig.ordered(with_model("二本目", "本体 A")).await;
+        rig.reaches(&id, "done").await;
+        assert_eq!(
+            rig.swaps(),
+            ["free", A, "free", A],
+            "what ComfyUI ran meanwhile is not known"
+        );
     }
 }

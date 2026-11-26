@@ -209,7 +209,8 @@ pub struct Take {
     pub seed: u64,
     pub phase: Phase,
     pub phase_since_unix: u64,
-    /// While waiting: the tenants in the middle of a job on the GPU.
+    /// While waiting: the tenants in the middle of a job on the GPU, or `ComfyUI` while
+    /// prompts of others are queued there.
     #[serde(default)]
     pub waiting_for: Vec<String>,
     #[serde(default)]

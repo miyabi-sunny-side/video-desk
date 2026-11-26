@@ -12,7 +12,7 @@ pub use refs::Unlisted;
 pub use zoning::DepotMark;
 
 use crate::{
-    comfy::{Comfy, Progress, Unsent},
+    comfy::{Comfy, Progress, Unsent, Work},
     config::{Choice, Config, ImageChoice, STILL_PICTURES},
     depict,
     follow::{self, Next},
@@ -20,7 +20,7 @@ use crate::{
     job::{self, Failure, Job, Kind, Phase, Picture, Pictures, Place, Slot, Stage, Take, Wording},
     join,
     label::{self, Label, Shelf},
-    model::{self, Before, Held},
+    model::{self, Before, Held, Mark, Since},
     order, picture, rewrite,
     shot::{self, Shape, Shot},
     still::{self, Still},
@@ -44,6 +44,8 @@ use tracing::{info, warn};
 const POLL: Duration = Duration::from_secs(1);
 /// How often the GPU is asked for again while someone else is busy on it.
 const ASK_AGAIN: Duration = Duration::from_secs(3);
+/// Who a take waits for while prompts of others are in ComfyUI's queue.
+const COMFYUI: &str = "ComfyUI";
 /// How many polls in a row ComfyUI may leave unanswered before the job is given up.
 const MISSES: u32 = 20;
 /// How long the LLM may take to write a prompt.
@@ -445,6 +447,9 @@ pub struct Desk {
     borrowed_file: PathBuf,
     /// The video model ComfyUI holds, as far as the desk knows.
     held: Mutex<Held>,
+    /// What the desk saw of ComfyUI's work before it queued its last prompt: what others have
+    /// made since shows against it.
+    seen: Mutex<Mark>,
     /// The video model ComfyUI was sent last: the one the page offers first.
     last: Mutex<Option<Choice>>,
     /// The image model ComfyUI was sent last: the one the page offers first for a still.
@@ -618,6 +623,7 @@ impl Desk {
             borrowed: AtomicBool::new(borrowed_file.is_file()),
             borrowed_file,
             held: Mutex::new(Held::Unknown),
+            seen: Mutex::new(Mark::Blind),
             last: Mutex::new(last),
             last_still: Mutex::new(last_still),
             exports_dir: state.join(export::DIR),
@@ -804,6 +810,36 @@ impl Desk {
             .held
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = held;
+    }
+
+    fn seen(&self) -> MutexGuard<'_, Mark> {
+        self.seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Notes that the desk queued prompt `id` after it last looked at ComfyUI: it is the desk's
+    /// own also when the take is deleted.
+    fn note_queued(&self, id: &str) {
+        if let Mark::Seen { queued, .. } = &mut *self.seen() {
+            *queued = Some(id.to_owned());
+        }
+    }
+
+    /// Notes that ComfyUI holds nothing of prompt `id`, neither in its queue nor in its
+    /// history: what the desk saw before it queued that is on top of the history again.
+    fn gone_from_comfyui(&self, id: &str) {
+        let mut seen = self.seen();
+        *seen = model::took_out(seen.clone(), id);
+    }
+
+    /// Whether prompt `id` is one the desk queued for a take.
+    fn ours(&self, id: &str) -> bool {
+        let book = self.lock();
+        let takes = book.jobs.iter().flat_map(|job| &job.takes);
+        takes
+            .filter_map(|take| take.prompt_id.as_deref())
+            .any(|prompt| prompt == id)
     }
 
     /// How many jobs there are, under all the labels.
@@ -1839,9 +1875,7 @@ impl Desk {
             };
             let mut paid = true;
             for prompt in &owing.prompts {
-                self.comfy.stop(prompt).await;
-                self.comfy.left(prompt).await;
-                paid &= self.comfy.forget(prompt).await;
+                paid &= self.take_out(prompt).await;
             }
             self.sweep(&owing.stems);
             for name in &owing.uploads {
@@ -2191,16 +2225,43 @@ impl Desk {
     async fn wipe(&self, id: &str, n: u32, prompt: Option<&str>) -> bool {
         // the id is written down before the graph is sent: a prompt without one was never sent
         let reached = match prompt {
-            Some(prompt) => {
-                self.comfy.stop(prompt).await;
-                // a stopped prompt enters the history when it has left the queue, not before
-                self.comfy.left(prompt).await;
-                self.comfy.forget(prompt).await
-            }
+            Some(prompt) => self.take_out(prompt).await,
             None => true,
         };
         self.sweep(&[job::stem(id, n)]);
         reached
+    }
+
+    /// Takes prompt `id` out of ComfyUI: what it still runs or queues of it is stopped, and its
+    /// entry goes from the history once it has left the queue. Answers whether ComfyUI said the
+    /// entry went.
+    async fn take_out(&self, id: &str) -> bool {
+        self.comfy.stop(id).await;
+        // a stopped prompt enters the history when it has left the queue, not before
+        self.comfy.left(id).await;
+        // while nobody else has used ComfyUI, what comes up from under the desk's own entry
+        // ran before it: the desk made room for its own then
+        let uncovers = self.on_offer() >= 2 && self.untouched().await;
+        let gone = self.comfy.forget(id).await;
+        if gone {
+            self.gone_from_comfyui(id);
+            if uncovers
+                && let Ok(work) = self.comfy.work().await
+                && let Mark::Seen { newest, .. } = &mut *self.seen()
+            {
+                *newest = work.newest;
+            }
+        }
+        gone
+    }
+
+    /// Whether nobody else has used ComfyUI since the desk last looked, as far as it shows.
+    async fn untouched(&self) -> bool {
+        let Ok(work) = self.comfy.work().await else {
+            return false;
+        };
+        let mark = self.seen().clone();
+        model::since(&mark, &work, |id| self.ours(id)) == Since::Nobody
     }
 
     /// Writes the pictures a job of an R18 label uploaded to ComfyUI over with an empty one
@@ -2342,37 +2403,102 @@ impl Desk {
     /// the memory one of them fills, be they video models, image models or one of each. A
     /// job that swaps waits, and says from when on and for how long. Nothing is done where
     /// one model is on offer: there is none to swap.
+    ///
+    /// What the desk knows of the model is what it sent, unless others have used ComfyUI
+    /// since: prompts of others are waited for while they are queued, and one that ended on
+    /// top of the history leaves the model not known ([`model::since`]).
     async fn make_room(&self, job: &Job, take: &Take, unet: &str) -> Result<(), String> {
         if self.on_offer() < 2 {
             return Ok(());
         }
-        let held = self
-            .held
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        let before = model::before(&held, unet);
-        if before == Before::AsItIs {
-            return Ok(());
+        loop {
+            let (work, others) = self.look(job, take).await;
+            let looked = work.is_some();
+            let held = if others {
+                Held::Unknown
+            } else {
+                self.held
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone()
+            };
+            // whatever others make from now on ends up on top of what ComfyUI showed
+            let mark = work.map_or(Mark::Blind, |work| Mark::Seen {
+                newest: work.newest,
+                queued: None,
+            });
+            let before = model::before(&held, unet);
+            if before == Before::AsItIs {
+                *self.seen() = mark;
+                return Ok(());
+            }
+            // not known until ComfyUI has let go: the job may be stopped before
+            self.holds(Held::Unknown);
+            let swaps = before == Before::Swap;
+            if swaps {
+                self.update_take(&job.id, take.n, |take| {
+                    take.enter(Phase::Waiting, now());
+                    take.took.swapping = Some(0.0);
+                });
+            }
+            let started = Instant::now();
+            self.comfy.free(swaps).await?;
+            let seconds = started.elapsed().as_secs_f64();
+            info!(job = %job.id, take = take.n, seconds, "ComfyUI let go of the model it held");
+            if swaps {
+                self.update_take(&job.id, take.n, |take| take.took.swapping = Some(seconds));
+            }
+            self.holds(Held::Nothing);
+            *self.seen() = mark;
+            // others may have queued prompts while ComfyUI let go: it is looked at again
+            if !looked {
+                return Ok(());
+            }
         }
-        // not known until ComfyUI has let go: the job may be stopped before
-        self.holds(Held::Unknown);
-        let swaps = before == Before::Swap;
-        if swaps {
+    }
+
+    /// Looks at the work ComfyUI shows before a take is queued, and waits while prompts of
+    /// others are queued there: ComfyUI would make each of them with its own model before the
+    /// take, after it let go of the one it holds, and load the take's model beside the last
+    /// of them. Answers with what ComfyUI showed, `None` when it did not show it, and whether
+    /// others may have used ComfyUI since the desk last looked.
+    async fn look(&self, job: &Job, take: &Take) -> (Option<Work>, bool) {
+        let mut waited = false;
+        let (work, others) = loop {
+            let work = match self.comfy.work().await {
+                Ok(work) => work,
+                Err(e) => {
+                    warn!(job = %job.id, take = take.n, "{e}: what ComfyUI holds is not known");
+                    break (None, true);
+                }
+            };
+            let mark = self.seen().clone();
+            match model::since(&mark, &work, |id| self.ours(id)) {
+                Since::Queued => {
+                    // they run with their models: also for the next take, should this one stop
+                    *self.seen() = Mark::Blind;
+                    if !waited {
+                        info!(job = %job.id, take = take.n, "waits for prompts of others in ComfyUI's queue");
+                        // also a take that ComfyUI lost, which is made again
+                        self.update_take(&job.id, take.n, |take| {
+                            take.enter(Phase::Waiting, now());
+                            take.waiting_for = vec![COMFYUI.to_owned()];
+                        });
+                    }
+                    waited = true;
+                    tokio::time::sleep(POLL).await;
+                }
+                since => break (Some(work), since == Since::Others),
+            }
+        };
+        // also what a take that waited when the server stopped still says
+        if waited || take.waiting_for.iter().any(|name| name == COMFYUI) {
             self.update_take(&job.id, take.n, |take| {
-                take.enter(Phase::Waiting, now());
-                take.took.swapping = Some(0.0);
+                take.waiting_for.retain(|name| name != COMFYUI);
             });
         }
-        let started = Instant::now();
-        self.comfy.free(swaps).await?;
-        let seconds = started.elapsed().as_secs_f64();
-        info!(job = %job.id, take = take.n, seconds, "ComfyUI let go of the model it held");
-        if swaps {
-            self.update_take(&job.id, take.n, |take| take.took.swapping = Some(seconds));
-        }
-        self.holds(Held::Nothing);
-        Ok(())
+        // what was waited for has run, and may have been taken out of the history since
+        (work, others || waited)
     }
 
     /// Asks gpu-switch for the GPU, for as long as others are in the middle of a job on it.
@@ -2397,6 +2523,7 @@ impl Desk {
             // the switch has just started ComfyUI, or had it let go of what another tenant
             // loaded. A tenant that had the GPU already may have used ComfyUI in any way.
             self.holds(Held::Nothing);
+            *self.seen() = Mark::Emptied;
         }
         self.update_take(&job.id, n, |take| {
             take.waiting_for.clear();
@@ -2687,8 +2814,9 @@ impl Desk {
         let comfyui = failure(Stage::Comfyui);
         let names = self.hand_over(job, ran).await.map_err(&comfyui)?;
         let graph = self.graph(job, take, with, prompt, names);
-        // from here on ComfyUI holds this model, or is about to
+        // from here on ComfyUI holds this model, or is about to, and the prompt is the desk's
         self.holds(Held::Unet(with.unet().to_owned()));
+        self.note_queued(id);
         {
             let mut book = self.lock();
             let kept = book.jobs.iter_mut().find(|kept| kept.id == job.id);
@@ -2713,11 +2841,13 @@ impl Desk {
             Err(Unsent::Refused(why)) => {
                 // nothing was queued under the id
                 self.update_take(&job.id, take.n, |take| take.prompt_id = None);
+                self.gone_from_comfyui(id);
                 return Err(comfyui(why));
             }
         };
         if queued != id {
             warn!(job = %job.id, take = take.n, "ComfyUI queued the take under an id of its own: a stop in the moment it is sent is not found again");
+            self.note_queued(&queued);
             ran.lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .prompt = Some(queued.clone());

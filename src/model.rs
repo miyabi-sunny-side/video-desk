@@ -6,6 +6,7 @@
 //! which one ComfyUI holds, and has it let go before a job with another one is queued. That
 //! holds between a video model and an image model as it does between two of a kind.
 use crate::{
+    comfy::Work,
     config::{Choice, ImageChoice},
     job::Job,
 };
@@ -140,6 +141,85 @@ pub fn before(held: &Held, unet: &str) -> Before {
         Held::Nothing => Before::AsItIs,
         Held::Unet(held) if held == unet => Before::AsItIs,
         Held::Unet(_) => Before::Swap,
+    }
+}
+
+/// What the desk saw of ComfyUI's work ([`Work`]) when it last looked, before it queued a
+/// job: whatever others have ComfyUI make afterwards ends up on top of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mark {
+    /// The desk has not looked since it started, or ComfyUI did not show its work: others
+    /// may have used it.
+    Blind,
+    /// gpu-switch has just started ComfyUI, or had it let go of what it held: what it shows
+    /// of its work came before.
+    Emptied,
+    /// The newest prompt of ComfyUI's history (`None`: an empty history), and the prompt the
+    /// desk queued after it looked.
+    Seen {
+        newest: Option<String>,
+        queued: Option<String>,
+    },
+}
+
+/// Who has used ComfyUI since the desk last looked at it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Since {
+    /// Nobody else: ComfyUI holds what the desk knows it holds.
+    Nobody,
+    /// Others may have: ComfyUI may hold a model of theirs.
+    Others,
+    /// Prompts of others are queued: each will be made with its own model before a prompt
+    /// that is queued now.
+    Queued,
+}
+
+/// What the desk saw, once it has taken prompt `id` out of ComfyUI's history, as it does for
+/// an R18 label: when that is the prompt it queued after it looked, what it saw is on top
+/// again.
+#[must_use]
+pub fn took_out(mark: Mark, id: &str) -> Mark {
+    match mark {
+        Mark::Seen {
+            newest,
+            queued: Some(queued),
+        } if queued == id => Mark::Seen {
+            newest,
+            queued: None,
+        },
+        mark => mark,
+    }
+}
+
+/// Who has used ComfyUI since the desk saw `mark`, from the work it shows now. Prompts are
+/// told apart by their ids: `own` tells those of the desk's takes, and the one it queued
+/// after it looked is its own as well. When nobody else used ComfyUI, the newest entry of its
+/// history is one of the desk's own; or the one the desk saw, while the prompt it queued
+/// since is still in the queue, or once the desk took that out of the history again
+/// ([`took_out`]). Any other is the sign of others: a prompt of theirs, or entries they took
+/// out of the history or cleared it of.
+#[must_use]
+pub fn since(mark: &Mark, work: &Work, own: impl Fn(&str) -> bool) -> Since {
+    let ours = |id: &str| {
+        own(id) || matches!(mark, Mark::Seen { queued: Some(queued), .. } if queued == id)
+    };
+    if !work.queue.iter().all(|id| ours(id)) {
+        return Since::Queued;
+    }
+    let untouched = match mark {
+        Mark::Blind => false,
+        Mark::Emptied => true,
+        Mark::Seen { newest, queued } => {
+            let below = queued
+                .as_ref()
+                .is_none_or(|queued| work.queue.contains(queued));
+            work.newest.as_deref().is_some_and(ours) || below && work.newest == *newest
+        }
+    };
+    if untouched {
+        Since::Nobody
+    } else {
+        Since::Others
     }
 }
 
@@ -286,6 +366,107 @@ mod tests {
             before(&Held::Nothing, "image-a.safetensors"),
             Before::AsItIs
         );
+    }
+
+    fn work(newest: Option<&str>, queue: &[&str]) -> Work {
+        Work {
+            newest: newest.map(str::to_owned),
+            queue: queue.iter().map(|&id| id.to_owned()).collect(),
+        }
+    }
+
+    fn seen(newest: Option<&str>, queued: Option<&str>) -> Mark {
+        Mark::Seen {
+            newest: newest.map(str::to_owned),
+            queued: queued.map(str::to_owned),
+        }
+    }
+
+    /// The desk's own prompts, as the records of its takes name them.
+    fn own(id: &str) -> bool {
+        ["d1", "d2"].contains(&id)
+    }
+
+    #[test]
+    fn what_the_desk_queued_after_it_looked_is_its_own() {
+        let mark = seen(Some("x0"), Some("d3"));
+        // made, on top of the history; or not yet
+        assert_eq!(since(&mark, &work(Some("d3"), &[]), own), Since::Nobody);
+        assert_eq!(since(&mark, &work(Some("x0"), &["d3"]), own), Since::Nobody);
+        // a take whose record is gone since is still the desk's own
+        assert_eq!(
+            since(&mark, &work(Some("d3"), &[]), |_| false),
+            Since::Nobody
+        );
+        // as are the other takes the desk queued, a stopped one that still leaves the queue
+        assert_eq!(since(&mark, &work(Some("d1"), &["d2"]), own), Since::Nobody);
+    }
+
+    #[test]
+    fn a_prompt_of_others_on_top_of_the_history_may_have_loaded_another_model() {
+        let mark = seen(Some("x0"), Some("d3"));
+        assert_eq!(since(&mark, &work(Some("x1"), &[]), own), Since::Others);
+        // the history was cleared, or ComfyUI started anew: what it ran is not known
+        assert_eq!(since(&mark, &work(None, &[]), own), Since::Others);
+        let mark = seen(None, Some("d3"));
+        assert_eq!(
+            since(&mark, &work(None, &[]), own),
+            Since::Others,
+            "cleared after the desk's prompt ended"
+        );
+        // the desk's prompt neither runs nor is on top: others took entries out after theirs
+        let mark = seen(Some("x0"), Some("d3"));
+        assert_eq!(since(&mark, &work(Some("x0"), &[]), own), Since::Others);
+    }
+
+    #[test]
+    fn an_entry_the_desk_took_out_of_the_history_leaves_the_one_it_saw_on_top() {
+        // an R18 take: its entry is taken out, and the one below is on top again
+        let mark = seen(Some("x0"), Some("d3"));
+        let mark = took_out(mark, "d3");
+        assert_eq!(since(&mark, &work(Some("x0"), &[]), own), Since::Nobody);
+        let mark = took_out(seen(None, Some("d3")), "d3");
+        assert_eq!(
+            since(&mark, &work(None, &[]), own),
+            Since::Nobody,
+            "none below"
+        );
+        // the entry of another take leaves what the desk queued last on top
+        let mark = took_out(seen(Some("x0"), Some("d3")), "d1");
+        assert_eq!(since(&mark, &work(Some("d3"), &[]), own), Since::Nobody);
+        assert_eq!(since(&mark, &work(Some("x0"), &[]), own), Since::Others);
+    }
+
+    #[test]
+    fn prompts_of_others_in_the_queue_are_to_be_waited_for() {
+        let mark = seen(Some("x0"), Some("d3"));
+        assert_eq!(since(&mark, &work(Some("x0"), &["x1"]), own), Since::Queued);
+        assert_eq!(
+            since(&mark, &work(Some("d3"), &["d2", "x1"]), own),
+            Since::Queued,
+            "beside a prompt of the desk's"
+        );
+        for mark in [Mark::Blind, Mark::Emptied] {
+            assert_eq!(since(&mark, &work(None, &["x1"]), own), Since::Queued);
+        }
+    }
+
+    #[test]
+    fn a_desk_that_has_not_looked_cannot_tell() {
+        assert_eq!(
+            since(&Mark::Blind, &work(Some("d1"), &[]), own),
+            Since::Others
+        );
+        assert_eq!(since(&Mark::Blind, &work(None, &[]), own), Since::Others);
+    }
+
+    #[test]
+    fn what_comfyui_shows_right_after_the_switch_emptied_it_came_before() {
+        assert_eq!(
+            since(&Mark::Emptied, &work(Some("x0"), &[]), own),
+            Since::Nobody
+        );
+        assert_eq!(since(&Mark::Emptied, &work(None, &[]), own), Since::Nobody);
     }
 
     fn two() -> Vec<Choice> {

@@ -352,7 +352,8 @@ switch for stills, and an order for one is refused.
 3. **GPU.** With `gpu` set, gpu-switch is asked for the GPU. While another tenant is in the
    middle of a job the page says which one, and the request is repeated until it is granted.
 4. **Model.** When ComfyUI holds another video model than the job's, or may do, it is made to
-   let go of it first (["Choosing the video model"](#choosing-the-video-model)).
+   let go of it first. Where several models are on offer, prompts that others queued in
+   ComfyUI are waited for before that (["Choosing the video model"](#choosing-the-video-model)).
 5. **Video.** The pictures are uploaded to ComfyUI and a graph is queued, under an id
    video-desk chooses and writes into the job's record first. Without reference
    pictures the first and last pictures go to `MiniMaxH3ImageToVideo`; with them
@@ -657,10 +658,34 @@ holds and, before it queues a job, decides:
 
 | What video-desk knows | What it does |
 | --- | --- |
-| The last job it sent ComfyUI was made with this model | Nothing |
+| The last job it sent ComfyUI was made with this model, and nothing of others has run since | Nothing |
 | gpu-switch says that it has just handed the GPU to the tenant (`changed`), so ComfyUI was started or emptied | Nothing |
 | The last job it sent ComfyUI was made with another model | Has ComfyUI let go (below) |
-| Nothing: video-desk has just started, it has given the GPU back since, or the tenant had the GPU already when it was granted | The same, in case it is another model |
+| Nothing: video-desk has just started, it has given the GPU back since, the tenant had the GPU already when it was granted, or ComfyUI has run a prompt of others since the last job | The same, in case it is another model |
+
+Prompts reach ComfyUI by other means as well: from its own page, from a script that runs as
+the same tenant, or from a second video-desk. Each is made with the model its graph names.
+So before it queues a job, video-desk asks ComfyUI for the newest entry of its history
+(`GET /history?max_items=1`) and for its queue (`GET /queue`), and uses their prompt ids
+alone: the entries hold what people wrote, and nothing of them is kept or logged. A prompt is
+video-desk's own when the record of one of its takes names it, or when video-desk queued it
+last.
+
+- **Prompts of others in the queue** are waited for, because ComfyUI would make each with its
+  model between letting go and the job. The job stays `waiting` with
+  `waiting_for: ["ComfyUI"]`, the page says ComfyUI の仕事が終わるのを待っています, and
+  ComfyUI is asked again every second. Once they are gone, the model is not known.
+- **The newest entry of the history** tells whether others have used ComfyUI since
+  video-desk last looked. Each prompt enters the history when it ends, on top of the others.
+  While nobody else has used ComfyUI, the newest entry is one of video-desk's own, or the one
+  it saw before its last job, when that job is still queued or video-desk took its entry out
+  again (as under an R18 label). Anything else, such as another prompt on top, a history
+  emptied after video-desk's job had ended there, or no answer, leaves the model not known.
+
+Once ComfyUI has let go, it is looked at again in the same way, for prompts that came in
+meanwhile. The takes of a job, and jobs that follow each other with one model, are made
+without letting go in between. Two desks that share one ComfyUI take each other's prompts for
+others' ([Limits](#limits) names the case they miss).
 
 To have ComfyUI let go, video-desk sends `POST /free` with `unload_models` and `free_memory`
 and watches the memory ComfyUI reports as free in `GET /system_stats` (`vram_free` of the
@@ -1083,7 +1108,8 @@ of one of its takes, the one `take` names: the take in use, or while none was ma
 that is furthest on its way. A program that knows one making to a job reads those as it did.
 
 A take has a `phase`: `queued`, `writing` (the LLM writes the job's prompt), `waiting` (for the GPU, with
-`waiting_for` naming who is busy, and for ComfyUI to let go of another model), `generating`,
+`waiting_for` naming who is busy, for prompts of others in ComfyUI's queue, with `waiting_for`
+`["ComfyUI"]`, and for ComfyUI to let go of another model), `generating`,
 and the ends `done`, `failed` and `cancelled`. A failed take
 says where it stopped in `failure.at` (`llm`, `gpu` or `comfyui`, and `interrupted` in the
 records of earlier versions, which failed the job under way when they started again) and why
@@ -1183,8 +1209,12 @@ marking the default label R18 or deleting it (`default_label`).
 - A still is no part of the video joined from its label, or of the player on the page. It keeps its place in the order of the label, and the videos around it are
   joined as if it were not there.
 - The page shows a still at its full size; a PNG of 4 megapixels is several megabytes.
-- One video is made at a time. Work queued in ComfyUI by other means runs before or after it;
-  a job waits behind it and counts that time as generating.
+- One video is made at a time. Work queued in ComfyUI by other means runs before or after it.
+  With a single model in the settings a job waits behind it in ComfyUI's queue and counts that
+  time as generating; with several, the job waits before it is queued, for as long as such
+  work is there. A program that keeps ComfyUI's queue full, or queues its next prompt while
+  ComfyUI lets go for video-desk, as a second video-desk with jobs in its queue does, holds
+  the jobs back until it pauses.
 - A job ComfyUI lost is made again from its start: what ComfyUI had made of it is gone. So
   is a video ComfyUI was still writing when it stopped, which is not taken in.
 - A record is flushed to the disk before it takes the place of the old one; the directory
@@ -1262,12 +1292,13 @@ marking the default label R18 or deleting it (`default_label`).
   old label.
 - A reference picture is told apart by its name as well as its content: the same picture
   handed in under another name is another item in the depot.
-- What ComfyUI holds is what video-desk sent it. A prompt that reaches ComfyUI by other
-  means while the tenant keeps the GPU, such as from ComfyUI's own page or from a script
-  that runs as the same tenant, may load another model that video-desk does not know of:
-  its next job with the model it sent last is then loaded beside that one. After
-  video-desk has given the GPU back, and when it has just started, it does not rely on
-  what it sent.
+- What ComfyUI holds is told from what video-desk sent it and from the ids ComfyUI shows of
+  its work. A prompt of others goes unseen when its entry leaves the history before
+  video-desk looks, as under an R18 label of a second desk, or when it reaches ComfyUI in the
+  moment between the last look and the job, while the job's pictures are uploaded: its model
+  may then be loaded beside the job's. A history emptied after video-desk's last job ended
+  there, as when ComfyUI is started anew by other means, counts as others: the next job has
+  ComfyUI let go once more.
 - While gpu-switch refuses to take the GPU back, it stays with the tenant and ComfyUI keeps
   the model it holds: after a stopped take, for the seconds until ComfyUI has let go of it;
   behind work queued in ComfyUI by other means, until that work ends, and up to a minute

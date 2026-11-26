@@ -7,13 +7,14 @@ picture of a graph that ends in SaveImage as a PNG; uploaded pictures are kept u
 later, as the real one does between two steps, and is in the history only from then on.
 It holds the model of every prompt it was given, a video model or an image model, as the
 real one does, until POST /free
-has it let go of them all, which takes effect a moment after the answer. GET /system_stats
+has it let go of them all, which takes effect a moment after the answer, once no prompt is
+running: the real one reads the request after the prompt it runs. GET /system_stats
 tells the memory it has free, which grows when a model leaves, and DIR/most_held the most
 models it held at once. The switch below starts it empty when it hands the GPU to a tenant
 that did not have it, and stops it when the GPU is given back.
   sample        the file under DIR that is saved in place of sample.mp4
   sample_still  the file under DIR that is saved as the picture of a still
-  hold          while present, queued prompts stay unfinished
+  hold          while present, queued prompts stay unfinished (the ones that ended before stay ended)
   comfy_reject  while present, POST /prompt answers 400 with a node error
   comfy_error   while present, a prompt ends with an execution error
   comfy_down    while present, every request answers 503
@@ -22,6 +23,11 @@ that did not have it, and stops it when the GPU is given back.
   comfy_unheard the next POST /free is answered and not heard (the flag is removed): the
                 real one reads such a request once after each prompt and then sleeps until
                 it is woken. It is acted on after the next prompt was taken, or when asked again
+  end_after_history  the prompts that hold keeps unfinished end right after the next
+                GET /history?max_items answers (the flag and hold are removed)
+  others_after_free  a moment after the next POST /free has taken effect, another program's
+                prompt with the model this flag names is made (the flag is removed): the
+                memory that came back is taken again
   comfy_restarted  ComfyUI was started anew: at the next request it has forgotten its queue,
                 its history and its models (the flag is removed). The output directory stays
   prompt_hold   while present, POST /prompt queues the prompt and does not answer
@@ -29,6 +35,9 @@ that did not have it, and stops it when the GPU is given back.
   A prompt is queued under the prompt_id the request names, which the real one takes when it is
   a UUID written out in lowercase (another one is refused), and under p1, p2, ... otherwise. Like
   the real one, it queues a prompt as often as it is sent, under the same id or not.
+  A prompt enters the history when it ends, on top of the ones that ended before, as the real
+  one's does: GET /history?max_items=N answers the newest N entries (all without max_items),
+  POST /history takes entries out ({"delete": [ids]}) or all of them ({"clear": true}).
 gpu-switch (SWITCH_PORT)
   owner         the current owner (absent: nobody)
   gpu_busy      while present, POST /api/switch answers 409 with the tenant "render" busy
@@ -90,9 +99,11 @@ queued = [0]  # how many prompts were queued so far
 entries = []  # the ids of the prompts in the order they were queued, one for each time
 graphs = {}  # id -> the graph it was queued with
 stopped = {}  # id -> when the interrupted prompt leaves the queue and enters the history
+ended = []  # the ids in the history, in the order the prompts ended: the newest last
 LEAVES_AFTER = 0.3
 held = set()  # the video models in memory, by file
 letting_go = [None]  # when POST /free takes effect
+others_due = [None]  # when another program's prompt is made after a POST /free took effect
 most_held = [0]
 leaving = [0]  # how often the memory was looked at while a model was slow to leave
 unheard = [False]  # a POST /free that was not heard is still to be acted on
@@ -165,13 +176,31 @@ class Base(http.server.BaseHTTPRequestHandler):
         return data
 
 
+def running():
+    """Whether a prompt has not ended yet."""
+    return any(pid in prompts and pid not in ended for pid in entries)
+
+
 def settle():
-    """Lets go of the models once a POST /free has taken effect."""
+    """Lets go of the models once a POST /free has taken effect: after the prompt that runs."""
     with lock:
-        if letting_go[0] is not None and time.time() >= letting_go[0] and not flag("comfy_slow"):
+        if letting_go[0] is not None and time.time() >= letting_go[0] and not flag("comfy_slow") and not running():
             held.clear()
             letting_go[0] = None
             leaving[0] = 0
+            if flag("others_after_free"):
+                others_due[0] = time.time() + LEAVES_AFTER
+        if others_due[0] is not None and time.time() >= others_due[0]:
+            others_due[0] = None
+            unet = open(path("others_after_free")).read().strip()
+            os.remove(path("others_after_free"))
+            queued[0] += 1
+            pid = f"p{queued[0]}"
+            entries.append(pid)
+            prompts[pid] = "video/other/x"
+            graphs[pid] = {"136": {"class_type": "UNETLoader", "inputs": {"unet_name": unet}}}
+            held.add(unet)
+            ended.append(pid)
 
 
 def free_memory():
@@ -221,6 +250,28 @@ def restarted():
             kept.clear()
         stills.clear()
         entries.clear()
+        ended.clear()
+
+
+def end():
+    """Puts the prompts that have ended into the history, in the order they ended: a stopped one
+    once it has left the queue, the others once nothing holds them."""
+    now = time.time()
+    with lock:
+        for pid in entries:
+            if pid in ended or pid not in prompts:
+                continue
+            if pid in stopped and now >= stopped[pid] or pid not in stopped and not flag("hold"):
+                ended.append(pid)
+
+
+def history(count):
+    """What GET /history answers: the newest `count` entries, all of them for None."""
+    with lock:
+        newest = ended if count is None else ended[len(ended) - count:] if count > 0 else []
+        return {pid: {"prompt": [n, pid, graphs.get(pid, {}), {"client_id": "x"}, []], "outputs": {},
+                      "status": {"status_str": "success", "completed": True, "messages": []}, "meta": {}}
+                for n, pid in enumerate(newest)}
 
 
 def canonical(pid):
@@ -238,8 +289,19 @@ class Comfy(Base):
         if flag("comfy_down"):
             return self.answer({}, 503)
         restarted()
+        end()
         if self.path == "/system_stats":
             return self.answer(free_memory())
+        url = urllib.parse.urlsplit(self.path)
+        if url.path == "/history":
+            note(self.service, "GET", self.path)
+            count = urllib.parse.parse_qs(url.query).get("max_items")
+            self.answer(history(int(count[0]) if count else None))
+            if count and flag("end_after_history"):
+                os.remove(path("end_after_history"))
+                if flag("hold"):
+                    os.remove(path("hold"))
+            return
         if self.path.startswith("/history/"):
             pid = self.path.rsplit("/", 1)[1]
             if pid not in prompts:
@@ -249,7 +311,7 @@ class Comfy(Base):
                     return self.answer({})
                 messages = [["execution_start", {}], ["execution_interrupted", {}]]
                 return self.answer({pid: {"status": {"status_str": "error", "completed": False, "messages": messages}, "outputs": {}}})
-            if flag("hold"):
+            if flag("hold") and pid not in ended:
                 return self.answer({})
             if flag("comfy_error"):
                 messages = [["execution_start", {}], ["execution_error", {"node_type": "SamplerCustomAdvanced", "exception_message": "CUDA out of memory\n"}]]
@@ -275,8 +337,11 @@ class Comfy(Base):
             outputs = {"92": {"images": [{"filename": name + "_00001_.mp4", "subfolder": folder, "type": "output"}], "animated": [True]}}
             return self.answer({pid: {"status": {"status_str": "success", "completed": True, "messages": []}, "outputs": outputs}})
         if self.path == "/queue":
-            left = [pid for pid, at in stopped.items() if time.time() >= at]
-            running = [[n, pid, graphs.get(pid, {}), {}, []] for n, pid in enumerate(entries) if pid in prompts and pid not in left] if flag("hold") else []
+            # what has not ended: everything while held, and a stopped prompt until it has left
+            now = time.time()
+            running = [[n, pid, graphs.get(pid, {}), {}, []] for n, pid in enumerate(entries)
+                       if pid in prompts and pid not in ended
+                       and (flag("hold") or pid in stopped and now < stopped[pid])]
             return self.answer({"queue_running": running, "queue_pending": []})
         self.answer({}, 404)
 
@@ -284,6 +349,7 @@ class Comfy(Base):
         if flag("comfy_down"):
             return self.answer({}, 503)
         restarted()
+        end()
         if self.path == "/upload/image":
             raw = self.body()
             name = re.search(rb'filename="([^"]+)"', raw).group(1).decode()
@@ -311,10 +377,13 @@ class Comfy(Base):
             return self.answer({})
         if self.path == "/history":
             with lock:
-                for pid in data.get("delete", []):
+                gone = list(ended) if data.get("clear") else data.get("delete", [])
+                for pid in gone:
                     # a prompt that is still leaving the queue has no entry to delete yet
                     if pid not in stopped or time.time() >= stopped[pid]:
                         prompts.pop(pid, None)
+                        if pid in ended:
+                            ended.remove(pid)
             return self.answer({})
         if self.path == "/free":
             if flag("comfy_unheard"):

@@ -136,6 +136,39 @@ pub fn queued(queue: &Value, id: &str) -> bool {
     entries(queue).any(|entry| entry[1] == id)
 }
 
+/// The ids of the prompts `GET /queue` shows, running or waiting.
+#[must_use]
+pub fn prompts(queue: &Value) -> Vec<String> {
+    let ids = entries(queue).filter_map(|entry| entry[1].as_str());
+    ids.map(str::to_owned).collect()
+}
+
+/// What ComfyUI shows of its work: the prompt that ended last, and the ones it runs or queues.
+/// Each prompt enters the history when it ends, made, failed or stopped, on top of the ones
+/// that ended before it, and stays there until it is taken out.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Work {
+    /// The id of the newest entry of its history, `None` for an empty history.
+    pub newest: Option<String>,
+    /// The ids of the prompts it runs or queues.
+    pub queue: Vec<String>,
+}
+
+/// The id of the one entry `GET /history?max_items=1` answers with: that of the prompt that
+/// ended last, `None` for an empty history. An answer with several entries does not tell
+/// which of them ended last.
+pub fn newest(history: &Value) -> Result<Option<String>, String> {
+    let entries = history
+        .as_object()
+        .ok_or("ComfyUI did not show its history")?;
+    match entries.len() {
+        0 | 1 => Ok(entries.keys().next().cloned()),
+        n => Err(format!(
+            "ComfyUI showed {n} entries of its history for the newest one"
+        )),
+    }
+}
+
 /// The prompts `GET /queue` shows: the running ones, then the waiting ones.
 fn entries(queue: &Value) -> impl Iterator<Item = &Value> {
     ["queue_running", "queue_pending"]
@@ -332,6 +365,31 @@ impl Comfy {
             }
             told => Ok(told),
         }
+    }
+
+    /// What ComfyUI shows of its work ([`Work`]): the prompts of `GET /queue`, and the newest
+    /// entry of its history, from `GET /history?max_items=1`. Only their ids are read. The
+    /// queue is read first: a prompt leaves it for the history, so one that ends in between
+    /// is seen in one of the two.
+    pub async fn work(&self) -> Result<Work, String> {
+        let queue = self.queue().await.ok_or("ComfyUI did not show its queue")?;
+        let unshown = |e: String| format!("ComfyUI did not show its history: {e}");
+        let history: Value = self
+            .http
+            .get(format!("{}/history?max_items=1", self.base))
+            .timeout(QUICK)
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|e| unshown(e.to_string()))?
+            .json()
+            .await
+            .map_err(|e| unshown(e.to_string()))?;
+        let newest = newest(&history)?;
+        Ok(Work {
+            newest,
+            queue: prompts(&queue),
+        })
     }
 
     /// `GET /queue`, or `None` when ComfyUI does not answer.
@@ -553,6 +611,26 @@ mod tests {
         assert!(queued(&queue, "p2"), "p2 waits");
         assert!(!queued(&queue, "p3"), "p3 has ended");
         assert!(!queued(&json!({}), "p1"), "an empty answer");
+    }
+
+    #[test]
+    fn the_queue_names_the_prompts_it_runs_and_those_that_wait() {
+        let queue = json!({"queue_running": [[3, "p1", {}, {}, []]], "queue_pending": [[4, "p2", {}, {}, []], [5, "p3", {}, {}, []]]});
+        assert_eq!(prompts(&queue), ["p1", "p2", "p3"]);
+        let idle = json!({"queue_running": [], "queue_pending": []});
+        assert_eq!(prompts(&idle), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_newest_entry_of_the_history_is_the_one_it_answers_alone() {
+        // as GET /history?max_items=1 answers: the entry of the prompt that ended last
+        let entry = json!({"prompt": [7, "p7", {}, {}, []], "outputs": {}, "status": {"status_str": "success", "completed": true, "messages": []}, "meta": {}});
+        assert_eq!(newest(&json!({"p7": entry})), Ok(Some("p7".into())));
+        assert_eq!(newest(&json!({})), Ok(None), "an empty history");
+        // several entries do not tell which of them ended last
+        let two = json!({"p6": entry.clone(), "p7": entry});
+        assert!(newest(&two).is_err(), "{two}");
+        assert!(newest(&json!([])).is_err(), "no history at all");
     }
 
     #[test]
