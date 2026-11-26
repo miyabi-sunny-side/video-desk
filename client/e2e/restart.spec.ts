@@ -1,52 +1,27 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 
 import type { Page } from "@playwright/test";
 
 import {
+  BIN,
   RESTART_PORT as PORT,
   RESTART_ROOT as ROOT,
   TEMPO,
 } from "../playwright.config";
 import { expect, test } from "./fixtures";
+import { answering, halt, serve } from "./rig";
 
 // A desk of its own, whose server is ended with SIGKILL and started again while the page
-// stays open: the binary the other desks run (`cargo run` built it), on the same state.
-const URL = `http://127.0.0.1:${PORT}`;
-const BIN = resolve(import.meta.dirname, "../../target/debug/video-desk");
-
-test.use({ baseURL: URL });
+// stays open: the binary the other desks run, on the same state.
+test.use({ baseURL: `http://127.0.0.1:${PORT}` });
 
 let server: ChildProcess | null = null;
 
-async function healthy() {
-  await expect
-    .poll(
-      async () => {
-        try {
-          return (await fetch(`${URL}/healthz`)).ok;
-        } catch {
-          return false;
-        }
-      },
-      { timeout: 60_000 },
-    )
-    .toBe(true);
-}
-
-/** Starts the stand-ins and the desk, as the other desks are started. */
-async function setUp() {
-  server = spawn("sh", ["e2e/serve.sh", ROOT, String(PORT), "one"], {
-    env: { ...process.env, DESK_BIN: BIN, DESK_TEMPO: String(TEMPO) },
-    stdio: "ignore",
-  });
-  await healthy();
-}
-
 /** Starts the desk again, on the settings and the state it had. */
 async function startAgain() {
-  server = spawn(
+  const started = spawn(
     BIN,
     [join(ROOT, "desk.yaml"), "--state", join(ROOT, "state")],
     {
@@ -59,7 +34,10 @@ async function startAgain() {
       stdio: "ignore",
     },
   );
-  await healthy();
+  server = started;
+  // what ends a desk an interrupted run left
+  writeFileSync(join(ROOT, "desk.pid"), String(started.pid));
+  await answering(started, PORT);
 }
 
 /** Ends the desk at once, as `kill -9` does. */
@@ -73,18 +51,15 @@ async function kill() {
   }
 }
 
+// Each test runs on its own, and starts the stand-ins and the desk for itself.
 test.beforeAll(async () => {
-  await setUp();
+  server = await serve(ROOT, PORT, { one: true });
 });
 
 test.afterAll(async () => {
-  await kill();
-  const fakes = Number(readFileSync(join(ROOT, "fakes.pid"), "utf8"));
-  try {
-    process.kill(fakes, "SIGKILL");
-  } catch {
-    // gone already
-  }
+  const ending = server;
+  server = null;
+  await halt(ending, ROOT, PORT, "SIGKILL");
 });
 
 test("a job under way goes on when the server is started again, and the page follows it", async ({

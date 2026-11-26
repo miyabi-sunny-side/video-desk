@@ -88,6 +88,36 @@ class Asked(unittest.TestCase):
         self.assertEqual(verify.asked("unit-rust", {"DESK_TEMPO": "1"}), verify.asked("unit-rust", {}))
 
 
+class Workers(unittest.TestCase):
+    def test_the_browsers_run_side_by_side_as_far_as_the_free_memory_lets_them(self):
+        for free, count in ((0, 1), (4.9, 1), (5, 2), (7.9, 2), (8, 4), (60, 4)):
+            with self.subTest(free=free):
+                self.assertEqual(verify.workers(free), count)
+
+
+class Available(unittest.TestCase):
+    MEMINFO = "MemTotal:       65536000 kB\nMemFree:         1000000 kB\nMemAvailable:    8388608 kB\n"
+
+    def test_the_free_memory_is_read_in_gib(self):
+        self.assertEqual(verify.available(self.MEMINFO), 8.0)
+
+    def test_a_system_that_does_not_tell_it_has_none_to_spare(self):
+        self.assertEqual(verify.available("MemTotal:       65536000 kB\n"), 0.0)
+
+
+class Environment(unittest.TestCase):
+    MEMINFO = "MemAvailable:    8388608 kB\n"
+
+    def test_the_browser_tests_are_given_as_many_workers_as_the_memory_lets_them(self):
+        self.assertEqual(verify.environment("e2e", {"HOME": "/h"}, self.MEMINFO), {"HOME": "/h", "E2E_WORKERS": "4"})
+
+    def test_a_count_that_is_asked_for_is_kept(self):
+        self.assertEqual(verify.environment("e2e", {"E2E_WORKERS": "1"}, self.MEMINFO), {"E2E_WORKERS": "1"})
+
+    def test_the_other_stages_run_in_the_environment_as_it_is(self):
+        self.assertEqual(verify.environment("integration", {"HOME": "/h"}, self.MEMINFO), {"HOME": "/h"})
+
+
 class Digest(unittest.TestCase):
     FILES = [("a.ts", "1111"), ("b.ts", "2222")]
 

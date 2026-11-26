@@ -2,11 +2,16 @@
 # Starts the stand-ins (../tests/support/fakes.py) and the real server for the page tests.
 # usage: serve.sh ROOT PORT [one] — the stand-ins listen on PORT+1 to PORT+4. The desk
 # offers two video models, and four image models for stills, of three families; with "one"
-# it is given the settings of a single video model and of no image model. With DESK_BIN set,
-# that binary is run in place of `cargo run`, as this process: a test that ends it and starts
-# it again does so with ROOT/desk.yaml and ROOT/state. With SCENE set, ROOT begins as a copy
+# it is given the settings of a single video model and of no image model. It runs the binary
+# DESK_BIN names as this process: a test that ends it and starts it again does so with
+# ROOT/desk.yaml and ROOT/state. With SCENE set, ROOT begins as a copy
 # of that directory (a ROOT kept earlier: state, output and the stand-ins' files) instead of
-# empty. The stand-ins' process id is written to ROOT/fakes.pid.
+# empty. The process ids of the stand-ins and of the desk are written to ROOT/fakes.pid and
+# ROOT/desk.pid.
+#
+# First it ends what an earlier run left running on ROOT, and ends with 1, naming the port,
+# when one of PORT to PORT+4 is still taken. With CLEAR set, it does that alone. The desk is
+# started once the stand-ins say "ready"; when they end instead, so does this, with 1.
 set -eu
 ROOT=$1
 PORT=$2
@@ -69,14 +74,62 @@ else
       scheduler: beta"
 fi
 HERE=$(cd "$(dirname "$0")" && pwd)
+
+# Whether process $1 runs: one that ended and is not yet reaped does not.
+running() {
+  [ -e "/proc/$1" ] && ! grep -qs '^State:.*Z' "/proc/$1/status"
+}
+
+# Ends the process the file $1 names, when it runs on ROOT, and waits until it is gone.
+leftover() {
+  pid=$(cat "$1" 2>/dev/null) || return 0
+  [ -n "$pid" ] && [ -r "/proc/$pid/cmdline" ] || return 0
+  case $(tr '\0' ' ' < "/proc/$pid/cmdline") in
+    *"$ROOT "* | *"$ROOT/"*) ;;
+    *) return 0 ;;
+  esac
+  kill -9 "$pid" 2>/dev/null || return 0
+  while running "$pid"; do sleep 0.01; done
+}
+leftover "$ROOT/desk.pid"
+leftover "$ROOT/fakes.pid"
+# what held a port lets go of it a moment after it ended
+python3 - "$PORT" <<'PY'
+import socket
+import sys
+import time
+
+port = int(sys.argv[1])
+until = time.monotonic() + 5
+for one in range(port, port + 5):
+    while True:
+        with socket.socket() as probe:
+            if probe.connect_ex(("127.0.0.1", one)) != 0:
+                break
+        if time.monotonic() > until:
+            sys.exit(f"port {one} is taken by another process: E2E_PORT moves the ports of the page tests")
+        time.sleep(0.01)
+PY
+[ -z "${CLEAR:-}" ] || exit 0
+: "${DESK_BIN:?names the binary of the desk}"
+
 rm -rf "$ROOT"
 if [ -n "${SCENE:-}" ]; then
   cp -r "$SCENE" "$ROOT"
 else
   mkdir -p "$ROOT"
 fi
-python3 "$HERE/../../tests/support/fakes.py" "$ROOT" $((PORT + 1)) $((PORT + 2)) $((PORT + 3)) $((PORT + 4)) &
-echo $! > "$ROOT/fakes.pid"
+: > "$ROOT/fakes.out"
+python3 "$HERE/../../tests/support/fakes.py" "$ROOT" $((PORT + 1)) $((PORT + 2)) $((PORT + 3)) $((PORT + 4)) > "$ROOT/fakes.out" &
+FAKES=$!
+echo "$FAKES" > "$ROOT/fakes.pid"
+until grep -qs ready "$ROOT/fakes.out"; do
+  if ! running "$FAKES"; then
+    echo "the stand-ins of the desk on port $PORT ended" >&2
+    exit 1
+  fi
+  sleep 0.01
+done
 cat > "$ROOT/desk.yaml" <<YAML
 comfyui: http://127.0.0.1:$((PORT + 1))
 output_dir: $ROOT/output
@@ -95,7 +148,5 @@ video:
   max_refs: 3
 $IMAGE_MODELS
 YAML
-if [ -n "${DESK_BIN:-}" ]; then
-  PORT=$PORT LOG_LEVEL=warn exec "$DESK_BIN" "$ROOT/desk.yaml" --state "$ROOT/state"
-fi
-PORT=$PORT LOG_LEVEL=warn exec cargo run -q --manifest-path "$HERE/../../Cargo.toml" -- "$ROOT/desk.yaml" --state "$ROOT/state"
+echo $$ > "$ROOT/desk.pid"
+PORT=$PORT LOG_LEVEL=warn exec "$DESK_BIN" "$ROOT/desk.yaml" --state "$ROOT/state"

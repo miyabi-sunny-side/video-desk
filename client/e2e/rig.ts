@@ -1,24 +1,27 @@
-// The desk the page tests of desk.spec.ts run against, and the scenes they start it from.
+// The desks the page tests run against, and the scenes the tests of desk.spec.ts start theirs
+// from. Each worker has desks of its own (playwright.config.ts).
 //
 // A scene is the whole of ROOT (the desk's state, its output and the stand-ins' files) as a
-// helper left it: it is made once in a run, by the first test that asks for it, and every
-// test that asks for it again starts a desk on a copy of it. Such a test does not go through
-// the emptying of beforeEach: the copy is the state it begins in.
+// helper left it: it is made once in a run, by the first test that asks for it (or by one
+// test in each worker that asks for it before it is kept), and every test that asks for it
+// again starts a desk on a copy of it. Such a test does not go through the emptying of
+// beforeEach: the copy is the state it begins in.
 import { type ChildProcess, spawn } from "node:child_process";
-import { cpSync, existsSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, existsSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { connect } from "node:net";
 import { join, resolve } from "node:path";
 
 import { expect, test, type Page } from "@playwright/test";
 
-import { PORT, ROOT, RUN, TEMPO } from "../playwright.config";
+import { BIN, PORT, ROOT, TEMPO, runOf } from "../playwright.config";
 
-/** Where the scenes are kept: removed at the beginning of a run. */
-export const SCENES = join(RUN, "scenes");
-/** The binary the desk of a single model runs: `cargo run` built it before the tests began. */
-const BIN = resolve(import.meta.dirname, "../../target/debug/video-desk");
+/**
+ * Where the scenes are kept, for every worker of the run: removed at its beginning. A scene
+ * holds neither a port nor a path of the worker that made it (serve.sh writes desk.yaml anew),
+ * so any worker starts its desk on a copy.
+ */
+export const SCENES = join(runOf(0), "scenes");
 const SERVE = resolve(import.meta.dirname, "serve.sh");
-const URL = `http://127.0.0.1:${PORT}`;
 
 let desk: ChildProcess | null = null;
 
@@ -43,71 +46,31 @@ function alive(pid: number): boolean {
   }
 }
 
-/** Whether any of the stand-ins' ports still answers. */
-async function held(): Promise<boolean> {
-  const ports = [1, 2, 3, 4].map((n) => taken(PORT + n));
+/** Whether any of the ports of the stand-ins of the desk on `port` still answers. */
+async function held(port: number): Promise<boolean> {
+  const ports = [1, 2, 3, 4].map((n) => taken(port + n));
   return (await Promise.all(ports)).some(Boolean);
 }
 
-/** Ends the desk (SIGTERM, and waits until it is gone) and the stand-ins it was started with. */
-export async function stop() {
-  const ending = desk;
-  desk = null;
-  if (ending && ending.exitCode === null && ending.signalCode === null) {
-    const gone = new Promise((done) => ending.once("exit", done));
-    ending.kill("SIGTERM");
-    await gone;
-  }
-  const file = join(ROOT, "fakes.pid");
-  if (existsSync(file)) {
-    const fakes = Number(readFileSync(file, "utf8"));
-    if (fakes > 0 && alive(fakes)) {
-      process.kill(fakes, "SIGTERM");
-      // its threads let go of the ports a moment after it is a zombie
-      await expect
-        .poll(async () => alive(fakes) || (await held()), { intervals: [10] })
-        .toBe(false);
-    }
-  }
-}
-
 /**
- * Starts the desk anew: empty, or on a copy of the scene `name`. The stand-ins are its own
- * when they say "ready" (one whose port is taken ends instead), and the desk is when its
- * /healthz answers while the process this started still runs on ports nothing held before.
+ * Waits until the desk on `port` answers while `child`, the process that serves it, still
+ * runs: a process that ends is told with what it `said`.
  */
-export async function reopen(name: string | null) {
-  await stop();
-  for (let port = PORT; port <= PORT + 4; port += 1) {
-    expect(await taken(port), `port ${port} is free`).toBe(false);
-  }
-  const started = spawn("sh", [SERVE, ROOT, String(PORT)], {
-    env: {
-      ...process.env,
-      DESK_BIN: BIN,
-      DESK_TEMPO: String(TEMPO),
-      ...(name === null ? {} : { SCENE: join(SCENES, name) }),
-    },
-    stdio: ["ignore", "pipe", "inherit"],
-  });
-  desk = started;
-  let said = "";
-  started.stdout!.on("data", (chunk: Buffer) => {
-    said += chunk.toString();
-  });
+export async function answering(
+  child: ChildProcess,
+  port: number,
+  said = () => "",
+) {
   await expect
     .poll(
       async () => {
-        if (started.exitCode !== null || started.signalCode !== null) {
+        if (child.exitCode !== null || child.signalCode !== null) {
           throw new Error(
-            `the desk ended: ${started.exitCode ?? started.signalCode}`,
+            `the desk on port ${port} ended (${child.exitCode ?? child.signalCode}): ${said().trim()}`,
           );
         }
-        if (!said.includes("ready")) {
-          return false;
-        }
         try {
-          return (await fetch(`${URL}/healthz`)).ok;
+          return (await fetch(`http://127.0.0.1:${port}/healthz`)).ok;
         } catch {
           return false;
         }
@@ -117,10 +80,111 @@ export async function reopen(name: string | null) {
     .toBe(true);
 }
 
-/** Ends the desk and keeps ROOT as the scene `name`. */
+/**
+ * Starts a desk on `port` with its stand-ins (serve.sh), in `root`: empty, or a copy of
+ * `scene`. serve.sh starts the desk once its own stand-ins said "ready", on ports nothing held
+ * before, and ends instead, naming the port, when one is taken.
+ */
+export async function serve(
+  root: string,
+  port: number,
+  { one = false, scene }: { one?: boolean; scene?: string } = {},
+): Promise<ChildProcess> {
+  const started = spawn(
+    "sh",
+    [SERVE, root, String(port), ...(one ? ["one"] : [])],
+    {
+      env: {
+        ...process.env,
+        DESK_BIN: BIN,
+        DESK_TEMPO: String(TEMPO),
+        ...(scene === undefined ? {} : { SCENE: scene }),
+      },
+      stdio: ["ignore", "ignore", "pipe"],
+    },
+  );
+  let said = "";
+  started.stderr!.on("data", (chunk: Buffer) => {
+    said += chunk.toString();
+    process.stderr.write(chunk);
+  });
+  try {
+    await answering(started, port, () => said);
+  } catch (error) {
+    started.kill("SIGKILL");
+    throw error;
+  }
+  return started;
+}
+
+/**
+ * Ends a desk that serve.sh started (by `signal`, and waits until it is gone) and the
+ * stand-ins it was started with, and waits until their ports are free.
+ */
+export async function halt(
+  child: ChildProcess | null,
+  root: string,
+  port: number,
+  signal: NodeJS.Signals = "SIGTERM",
+) {
+  if (child && child.exitCode === null && child.signalCode === null) {
+    const gone = new Promise((done) => child.once("exit", done));
+    child.kill(signal);
+    await gone;
+  }
+  const file = join(root, "fakes.pid");
+  if (existsSync(file)) {
+    const fakes = Number(readFileSync(file, "utf8"));
+    if (fakes > 0 && alive(fakes)) {
+      process.kill(fakes, "SIGTERM");
+      // its threads let go of the ports a moment after it is a zombie
+      await expect
+        .poll(async () => alive(fakes) || (await held(port)), {
+          intervals: [10],
+        })
+        .toBe(false);
+    }
+  }
+}
+
+/** Ends the desk of this worker and its stand-ins. */
+export async function stop() {
+  const ending = desk;
+  desk = null;
+  await halt(ending, ROOT, PORT);
+}
+
+/** Starts the desk of this worker anew: empty, or on a copy of the scene `name`. */
+export async function reopen(name: string | null) {
+  await stop();
+  desk = await serve(ROOT, PORT, {
+    scene: name === null ? undefined : join(SCENES, name),
+  });
+}
+
+/**
+ * Ends the desk and keeps ROOT as the scene `name`. Two workers may make the same scene at
+ * once, each in its own ROOT: the one that keeps it first is kept, whole, and the other's is
+ * left.
+ */
 export async function keep(name: string) {
   await stop();
-  cpSync(ROOT, join(SCENES, name), { recursive: true });
+  const mine = join(SCENES, `${name}~${PORT}`);
+  // what a worker that ended in the middle of this left
+  rmSync(mine, { recursive: true, force: true });
+  cpSync(ROOT, mine, { recursive: true });
+  try {
+    renameSync(mine, join(SCENES, name));
+  } catch (error) {
+    if (
+      !["ENOTEMPTY", "EEXIST"].includes(
+        (error as NodeJS.ErrnoException).code ?? "",
+      )
+    ) {
+      throw error;
+    }
+    rmSync(mine, { recursive: true, force: true });
+  }
 }
 
 /** Whether the scene `name` was made in this run. */

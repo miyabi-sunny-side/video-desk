@@ -2298,6 +2298,16 @@ async fn given_back(rig: &Rig) {
     }
 }
 
+/// Waits until the desk keeps nothing more to give back. It forgets the GPU once the switch
+/// has answered, a moment after the switch let go of it.
+async fn nothing_to_give_back(rig: &Rig) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while rig.path("state/gpu.json").exists() {
+        assert!(Instant::now() < deadline, "nothing more to give back");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 #[tokio::test]
 async fn a_gpu_that_could_not_be_given_back_is_given_back_once_it_can_be() {
     let rig = Rig::new().await;
@@ -2306,10 +2316,7 @@ async fn a_gpu_that_could_not_be_given_back_is_given_back_once_it_can_be() {
     assert!(rig.path("state/gpu.json").is_file(), "still to give back");
     rig.clear("release_busy");
     given_back(&rig).await;
-    assert!(
-        !rig.path("state/gpu.json").exists(),
-        "nothing more to give back"
-    );
+    nothing_to_give_back(&rig).await;
     let asked = rig.posts("gpu-switch", "/api/release").len();
     // long enough for the next try, had there been one
     tokio::time::sleep(Duration::from_millis(2500)).await;
@@ -2340,10 +2347,7 @@ async fn a_gpu_that_could_not_be_given_back_is_kept_for_a_job_that_comes_meanwhi
     rig.reaches(&id, "done").await;
     given_back(&rig).await;
     assert_eq!(rig.posts("gpu-switch", "/api/release").len(), 2);
-    assert!(
-        !rig.path("state/gpu.json").exists(),
-        "nothing more to give back"
-    );
+    nothing_to_give_back(&rig).await;
 }
 
 #[tokio::test]
@@ -7378,13 +7382,9 @@ mod restart {
         rig.posted("comfyui", "/prompt").await;
         let second = rig.ordered(words("二本目")).await;
         let third = rig.ordered(words("三本目")).await;
-        // their prompts are written while the first is made
+        // their prompts are written while the first is made, and they wait behind it
+        rig.reaches(&second, "queued").await;
         rig.reaches(&third, "queued").await;
-        assert_eq!(
-            rig.job(&second).await["phase"],
-            "queued",
-            "behind the first"
-        );
 
         rig.kill_server(signal);
         rig.start_server().await;
@@ -7715,10 +7715,7 @@ mod restart {
         rig.clear("release_busy");
         rig.start_server().await;
         given_back(&rig).await;
-        assert!(
-            !rig.path("state/gpu.json").exists(),
-            "nothing more to give back"
-        );
+        nothing_to_give_back(&rig).await;
     }
 
     #[tokio::test]

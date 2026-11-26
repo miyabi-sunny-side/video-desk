@@ -79,6 +79,28 @@ def asked(name, environ):
     return STAGES[name][0] + [f"{key}={environ.get(key, '')}" for key in ENVIRONMENT.get(name, [])]
 
 
+def workers(free):
+    """How many browsers the end-to-end tests run side by side, with `free` GiB of memory to
+    spare: each takes about half a GiB, with its desk and stand-ins."""
+    if free >= 8:
+        return 4
+    return 2 if free >= 5 else 1
+
+
+def available(meminfo):
+    """The memory the system can spare, in GiB, as /proc/meminfo tells it."""
+    found = re.search(r"(?m)^MemAvailable:\s+(\d+) kB$", meminfo)
+    return int(found.group(1)) / (1 << 20) if found else 0.0
+
+
+def environment(name, environ, meminfo):
+    """The environment the stage `name` runs in: the end-to-end tests are told how many workers
+    to run, unless E2E_WORKERS asks for a count."""
+    if name != "e2e" or "E2E_WORKERS" in environ:
+        return dict(environ)
+    return {**environ, "E2E_WORKERS": str(workers(available(meminfo)))}
+
+
 def digest(command, files):
     """One hash of a command and of the files it reads: `files` is (path, content hash) pairs."""
     whole = hashlib.sha256("\0".join(command).encode())
@@ -127,8 +149,10 @@ def run(name, force):
     if same and not force and (made is None or (ROOT / made).exists()):
         return name, "same", time.monotonic() - began
     memo.unlink(missing_ok=True)
+    meminfo = Path("/proc/meminfo")
+    env = environment(name, os.environ, meminfo.read_text() if meminfo.is_file() else "")
     with open(MEMO / f"{name}.log", "wb") as log:
-        code = subprocess.run(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=False).returncode
+        code = subprocess.run(command, cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, check=False).returncode
     if code == 0 and now is not None:
         memo.write_text(now)
     return name, "ok" if code == 0 else "FAILED", time.monotonic() - began

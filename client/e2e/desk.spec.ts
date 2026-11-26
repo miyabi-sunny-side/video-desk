@@ -8,13 +8,24 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 
-import type { Locator, Page } from "@playwright/test";
+import type { FileChooser, Locator, Page } from "@playwright/test";
 
 import { ROOT } from "../playwright.config";
-import { expect, test } from "./fixtures";
+import { expect, test as base } from "./fixtures";
 import { onScene, reopen, rewind, stop } from "./rig";
 
-test.describe.configure({ mode: "serial" });
+// The desk of the worker: started once, before the first of its tests of this file. (A
+// beforeAll hook would start it for every test: each test of the file runs on its own.)
+const test = base.extend<object, { desk: void }>({
+  desk: [
+    async ({}, use) => {
+      await reopen(null);
+      await use();
+      await stop();
+    },
+    { scope: "worker", auto: true },
+  ],
+});
 
 /** Measures a helper: the time it takes is counted apart from what the test looks at. */
 const prep =
@@ -437,14 +448,6 @@ function fresh() {
     }),
   );
 }
-
-test.beforeAll(async () => {
-  await reopen(null);
-});
-
-test.afterAll(async () => {
-  await stop();
-});
 
 // A test whose title ends in @scene begins on a copy of a scene (onScene) instead.
 test.beforeEach(async ({ request }, testInfo) => {
@@ -7262,6 +7265,10 @@ test("the question about deleting gives the focus back to its bin; a card that g
 test("the windows of pictures and of deleting are opened, used and closed with the keyboard alone, and the focus goes on @scene", async ({
   page,
 }) => {
+  // the file dialogs, listened for from the beginning: Playwright catches them a moment after
+  // it is told to, and a key press opens one sooner (the page then hears it as given up)
+  const choosers: FileChooser[] = [];
+  page.on("filechooser", (chooser) => choosers.push(chooser));
   await onScene(page, "two", catAndApple, fresh);
   await page.goto("/");
   await expect(cards(page).locator("video")).toHaveCount(2);
@@ -7305,11 +7312,13 @@ test("the windows of pictures and of deleting are opened, used and closed with t
   await expect(
     lastPicker.getByRole("button", { name: "ファイルから" }),
   ).toBeFocused();
-  const chooser = page.waitForEvent("filechooser");
   await page.keyboard.press("Enter");
-  await (
-    await chooser
-  ).setFiles({ name: "last.png", mimeType: "image/png", buffer: PNG });
+  await expect.poll(() => choosers.length).toBe(1);
+  await choosers[0].setFiles({
+    name: "last.png",
+    mimeType: "image/png",
+    buffer: PNG,
+  });
   await expect(
     slot(page, "終了画").getByRole("button", { name: "終了画を替える" }),
   ).toBeFocused();

@@ -1,10 +1,22 @@
 import type { Locator } from "@playwright/test";
 
-import { ONE_URL } from "../playwright.config";
-import { expect, test } from "./fixtures";
+import { ONE_PORT, ONE_ROOT } from "../playwright.config";
+import { expect, test as base } from "./fixtures";
+import { halt, serve } from "./rig";
 
-// A desk whose settings name a single video model: there is nothing to choose.
-test.use({ baseURL: ONE_URL });
+// A desk whose settings name a single video model: there is nothing to choose. The worker
+// starts it before the first of its tests of this file.
+const test = base.extend<object, { one: void }>({
+  one: [
+    async ({}, use) => {
+      const desk = await serve(ONE_ROOT, ONE_PORT, { one: true });
+      await use();
+      await halt(desk, ONE_ROOT, ONE_PORT);
+    },
+    { scope: "worker", auto: true },
+  ],
+});
+test.use({ baseURL: `http://127.0.0.1:${ONE_PORT}` });
 
 /** Opens a card with its row: every card begins folded. */
 async function unfold(card: Locator) {
