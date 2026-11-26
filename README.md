@@ -1489,12 +1489,13 @@ alone.
 | `browser` | installs Chromium for Playwright | no |
 | `e2e` | Playwright drives the page of the real binary in Chromium | no |
 
-Most tests of the page run in jsdom (`client/src/pages/page.*.test.ts`), against a desk in
-memory (`client/src/testing/desk.ts`) that answers with copies of samples of the real desk's
-answers (`client/src/testing/samples/`). The integration tests take the real binary through the
-same requests and fail when it answers otherwise than a sample says, and the page's tests fail
-when the desk in memory does. After a change to what the desk answers, write the samples anew
-and look at what changed:
+The page's tests in jsdom (`client/src/pages/page.*.test.ts`) open the whole page against a
+desk in memory (`client/src/testing/desk.ts`), which answers with copies of samples of the real
+desk's answers (`client/src/testing/samples/`). The integration tests `samples::` of
+`tests/desk.rs` ask the real binary for the same answers and fail when one differs from its
+sample, and `client/src/testing/desk.test.ts` fails when the desk in memory answers in another
+shape than the samples. After a change to what the desk answers, write the samples anew and look
+at what changed:
 
 ```sh
 SAMPLES=write cargo test --test desk samples::
