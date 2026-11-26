@@ -155,3 +155,15 @@ export async function onScene(
   }
   await test.step(`prep:reopen ${name}`, () => reopen(name));
 }
+
+/**
+ * Starts the desk again on a copy of the scene `name`, which the test asked for before: for
+ * a step of a test after another step changed what the desk keeps. The page is left on a
+ * blank page first (the desk would wait for the videos it holds open).
+ */
+export async function rewind(page: Page, name: string) {
+  await test.step(`prep:reopen ${name}`, async () => {
+    await page.goto("about:blank");
+    await reopen(name);
+  });
+}

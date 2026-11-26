@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { ROOT } from "../playwright.config";
-import { onScene, reopen, stop } from "./rig";
+import { onScene, reopen, rewind, stop } from "./rig";
 
 test.describe.configure({ mode: "serial" });
 
@@ -3302,6 +3302,13 @@ const three = prep("three", async (page: Page) => {
   clear("sample");
 });
 
+/** Opens the page on a copy of the scene of `three`, as three leaves it: its cards hold their videos. */
+async function onThree(page: Page) {
+  await onScene(page, "three", three, fresh);
+}
+const threeShown = (page: Page) =>
+  expect(cards(page).locator("video")).toHaveCount(3);
+
 /** How long the video of each card is, in seconds, as the browser reads it. */
 async function lengths(page: Page): Promise<number[]> {
   await expect
@@ -3477,6 +3484,24 @@ async function stands(page: Page): Promise<number> {
   );
 }
 
+/** Where the whole stands once the player is paused and its slider stays where it is: the video can move on a little after the button is pressed. */
+async function settled(page: Page): Promise<number> {
+  await expect(player(page)).toHaveAttribute("data-state", "paused");
+  let last = Number.NaN;
+  await expect
+    .poll(
+      async () => {
+        const now = await stands(page);
+        const still = now === last;
+        last = now;
+        return still;
+      },
+      { intervals: [50] },
+    )
+    .toBe(true);
+  return last;
+}
+
 /** How long the whole is, in seconds. */
 async function whole(page: Page): Promise<number> {
   return position(page).evaluate((slider: HTMLInputElement) =>
@@ -3489,11 +3514,12 @@ function runs<T>(values: T[]): T[] {
   return values.filter((value, n) => n === 0 || value !== values[n - 1]);
 }
 
-test("the videos of a label play one after the other as they would be joined", async ({
+test("the videos of a label play one after the other as they would be joined @scene", async ({
   page,
 }) => {
+  await onThree(page);
   await page.goto("/");
-  await three(page);
+  await threeShown(page);
   const [first, second, third] = await lengths(page);
   const total = first + second + third;
 
@@ -3582,11 +3608,12 @@ test("the videos of a label play one after the other as they would be joined", a
   await expect(fromMark(page, 0)).toHaveAttribute("aria-current", "true");
 });
 
-test("the player is stopped and moved, with the mouse and with the keyboard", async ({
+test("the player is stopped and moved, with the mouse and with the keyboard @scene", async ({
   page,
 }) => {
+  await onThree(page);
   await page.goto("/");
-  await three(page);
+  await threeShown(page);
   const [first, second] = await lengths(page);
   // a video of the list that plays falls silent when the stage begins
   const listed = cards(page).first().locator("video");
@@ -3695,7 +3722,10 @@ test("the player follows the list as it is changed", async ({ page }) => {
   await page.keyboard.press("Escape");
   await expect(player(page)).toHaveCount(0);
 
-  await three(page);
+  await page.goto("about:blank");
+  await onThree(page);
+  await page.goto("/");
+  await threeShown(page);
   const [first, second, third] = await lengths(page);
   await play(page);
   await player(page).getByRole("button", { name: "一時停止" }).click();
@@ -3706,7 +3736,7 @@ test("the player follows the list as it is changed", async ({ page }) => {
   // stands where that video now lies
   await fromMark(page, 2).click();
   await player(page).getByRole("button", { name: "一時停止" }).click();
-  const into = (await stands(page)) - (first + second);
+  const into = (await settled(page)) - (first + second);
   await grip(page, 2).focus();
   await page.keyboard.press("ArrowUp");
   await expect
@@ -3742,7 +3772,8 @@ test("the player follows the list as it is changed", async ({ page }) => {
   await player(page).getByRole("button", { name: "一時停止" }).click();
   await position(page).fill("0.5");
   await orderBehind(page, "三本目の動画");
-  await expect(cards(page)).toHaveCount(3);
+  // a page with nothing under way reads the list at every fourth look: in 6 s
+  await expect(cards(page)).toHaveCount(3, { timeout: 10_000 });
   await expect(fromMark(page, 2)).toBeVisible();
   const [, , added] = await lengths(page);
   await expect.poll(() => whole(page)).toBeCloseTo(first + second + added, 2);
@@ -3984,13 +4015,14 @@ test("the videos of an R18 label play under its tab, and are gone with it", asyn
   await page.unroute("**/api/jobs/*/takes/*/video");
 });
 
-test("a video that cannot be read is said, and read again", async ({
+test("a video that cannot be read is said, and read again @scene", async ({
   page,
 }) => {
   // a low window: what is said lies over the picture, and the player stays in sight
+  await onThree(page);
   await page.setViewportSize({ width: 1280, height: 500 });
   await page.goto("/");
-  await three(page);
+  await threeShown(page);
   const { jobs } = (await (
     await page.request.get("/api/jobs?label=default")
   ).json()) as Listed;
@@ -4090,11 +4122,12 @@ test("videos whose lengths do not add up evenly are found where they begin", asy
   await expect(fromMark(page, 1)).toHaveAttribute("aria-current", "true");
 });
 
-test("played again after the list was changed at its end, the player begins anew", async ({
+test("played again after the list was changed at its end, the player begins anew @scene", async ({
   page,
 }) => {
+  await onThree(page);
   await page.goto("/");
-  await three(page);
+  await threeShown(page);
   await play(page);
   await player(page).getByRole("button", { name: "一時停止" }).click();
   await page.keyboard.press("End");
@@ -4119,19 +4152,21 @@ test("played again after the list was changed at its end, the player begins anew
   await page.keyboard.press("End");
   await expect(player(page)).toHaveAttribute("data-state", "ended");
   await orderBehind(page, "四本目の動画");
-  await expect(fromMark(page, 3)).toBeVisible();
+  // a page with nothing under way reads the list at every fourth look: in 6 s
+  await expect(fromMark(page, 3)).toBeVisible({ timeout: 10_000 });
   await expect(player(page)).toHaveAttribute("data-state", "paused");
   await player(page).getByRole("button", { name: "再生" }).click();
   await expect(fromMark(page, 3)).toHaveAttribute("aria-current", "true");
   await expect(player(page)).toHaveAttribute("data-state", "ended");
 });
 
-test("the video on the stage is kept in sight where its card is higher than the room below the stage", async ({
+test("the video on the stage is kept in sight where its card is higher than the room below the stage @scene", async ({
   page,
 }) => {
+  await onThree(page);
   await page.setViewportSize({ width: 400, height: 640 });
   await page.goto("/");
-  await three(page);
+  await threeShown(page);
   for (const n of [0, 1, 2]) {
     await unfold(cards(page).nth(n));
   }
@@ -4154,67 +4189,72 @@ test("the video on the stage is kept in sight where its card is higher than the 
   }
 });
 
-for (const theme of ["dark", "light"] as const) {
-  for (const width of [1280, 400, 320]) {
-    test(`the player fits: ${theme}, ${width}px`, async ({ page }) => {
-      await page.emulateMedia({ colorScheme: theme });
-      await page.setViewportSize({ width, height: 800 });
-      await page.goto("/");
-      await three(page);
-      await play(page);
-      await player(page).getByRole("button", { name: "一時停止" }).click();
-      await position(page).fill("0.5");
-      await expect.poll(() => onStage(page)).toBe("red");
-      expect(await overflow(page)).toBeLessThanOrEqual(0);
-      const stage = (await player(page).boundingBox())!;
-      const list = (await page
-        .getByRole("list", { name: "作った動画" })
-        .boundingBox())!;
-      if (width >= 800) {
-        // the list on the left, the stage beside it, as wide as the list
-        expect(list.x + list.width).toBeLessThanOrEqual(stage.x);
-        expect(Math.abs(stage.width - list.width)).toBeLessThanOrEqual(1);
-        // the stage stays in sight while the list scrolls
-        await page.evaluate(() =>
-          window.scrollTo(0, document.body.scrollHeight),
-        );
-        await expect(player(page)).toBeInViewport({ ratio: 1 });
-        await page.evaluate(() => window.scrollTo(0, 0));
-      } else {
-        // one column: the stage, then the list, and the picture leaves the list in sight
-        expect(stage.y + stage.height).toBeLessThanOrEqual(list.y);
-        expect(stage.width).toBeGreaterThan(width - 32);
-        expect(list.y).toBeLessThan(800);
-        // the stage stays in sight while the list scrolls below it, and a card that is
-        // brought into sight is not left under it
+test("the player fits @scene", async ({ page }) => {
+  await onThree(page);
+  for (const theme of ["dark", "light"] as const) {
+    for (const width of [1280, 400, 320]) {
+      await test.step(`${theme}, ${width}px`, async () => {
+        // the step before put the videos in another order
+        await rewind(page, "three");
+        await page.emulateMedia({ colorScheme: theme });
+        await page.setViewportSize({ width, height: 800 });
+        await page.goto("/");
+        await threeShown(page);
+        await play(page);
+        await player(page).getByRole("button", { name: "一時停止" }).click();
+        await position(page).fill("0.5");
+        await expect.poll(() => onStage(page)).toBe("red");
+        expect(await overflow(page)).toBeLessThanOrEqual(0);
+        const stage = (await player(page).boundingBox())!;
+        const list = (await page
+          .getByRole("list", { name: "作った動画" })
+          .boundingBox())!;
+        if (width >= 800) {
+          // the list on the left, the stage beside it, as wide as the list
+          expect(list.x + list.width).toBeLessThanOrEqual(stage.x);
+          expect(Math.abs(stage.width - list.width)).toBeLessThanOrEqual(1);
+          // the stage stays in sight while the list scrolls
+          await page.evaluate(() =>
+            window.scrollTo(0, document.body.scrollHeight),
+          );
+          await expect(player(page)).toBeInViewport({ ratio: 1 });
+          await page.evaluate(() => window.scrollTo(0, 0));
+        } else {
+          // one column: the stage, then the list, and the picture leaves the list in sight
+          expect(stage.y + stage.height).toBeLessThanOrEqual(list.y);
+          expect(stage.width).toBeGreaterThan(width - 32);
+          expect(list.y).toBeLessThan(800);
+          // the stage stays in sight while the list scrolls below it, and a card that is
+          // brought into sight is not left under it
+          await grip(page, 2).focus();
+          await page.keyboard.press("ArrowUp");
+          await page.keyboard.press("ArrowDown");
+          await expect(grip(page, 2)).toBeFocused();
+          await expect(player(page)).toBeInViewport({ ratio: 1 });
+          const under = (await player(page).boundingBox())!;
+          const moved = (await cards(page).nth(2).boundingBox())!;
+          expect(moved.y).toBeGreaterThanOrEqual(under.y + under.height);
+          expect(moved.y).toBeLessThan(800);
+        }
+        await shot(page, `preview-${theme}-${width}`, true);
+        // a tall video first: the frame is its frame, and no higher than the window has room for
         await grip(page, 2).focus();
         await page.keyboard.press("ArrowUp");
-        await page.keyboard.press("ArrowDown");
-        await expect(grip(page, 2)).toBeFocused();
+        await page.keyboard.press("ArrowUp");
+        await expect
+          .poll(() => listed(page))
+          .toEqual(["三本目の動画", "一本目の動画", "二本目の動画"]);
+        await position(page).fill("0.5");
+        await expect.poll(() => onStage(page)).toBe("blue");
+        const frame = (await player(page).locator(".stage").boundingBox())!;
+        expect(frame.height / frame.width).toBeCloseTo(160 / 96, 1);
         await expect(player(page)).toBeInViewport({ ratio: 1 });
-        const under = (await player(page).boundingBox())!;
-        const moved = (await cards(page).nth(2).boundingBox())!;
-        expect(moved.y).toBeGreaterThanOrEqual(under.y + under.height);
-        expect(moved.y).toBeLessThan(800);
-      }
-      await shot(page, `preview-${theme}-${width}`, true);
-      // a tall video first: the frame is its frame, and no higher than the window has room for
-      await grip(page, 2).focus();
-      await page.keyboard.press("ArrowUp");
-      await page.keyboard.press("ArrowUp");
-      await expect
-        .poll(() => listed(page))
-        .toEqual(["三本目の動画", "一本目の動画", "二本目の動画"]);
-      await position(page).fill("0.5");
-      await expect.poll(() => onStage(page)).toBe("blue");
-      const frame = (await player(page).locator(".stage").boundingBox())!;
-      expect(frame.height / frame.width).toBeCloseTo(160 / 96, 1);
-      await expect(player(page)).toBeInViewport({ ratio: 1 });
-      expect(await overflow(page)).toBeLessThanOrEqual(0);
-      await shot(page, `preview-tall-${theme}-${width}`, true);
-    });
+        expect(await overflow(page)).toBeLessThanOrEqual(0);
+        await shot(page, `preview-tall-${theme}-${width}`, true);
+      });
+    }
   }
-}
+});
 
 /** What chooses between a video and a still. */
 const kind = (page: Page, name: "動画" | "静止画") =>
