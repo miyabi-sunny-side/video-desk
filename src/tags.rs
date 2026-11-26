@@ -92,6 +92,20 @@ pub fn at(text: &str) -> Option<&str> {
         .find_map(|form| form.read(text).map(|(tag, _)| tag))
 }
 
+/// The numbers of the pictures `text` names by tags of either form, in the order it names them.
+#[must_use]
+pub fn numbers(text: &str) -> Vec<usize> {
+    text.char_indices()
+        .filter(|(_, letter)| *letter == '<')
+        .filter_map(|(at, _)| {
+            FORMS
+                .into_iter()
+                .find_map(|form| form.read(&text[at..]))
+                .and_then(|(_, digits)| digits.parse().ok())
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,6 +161,18 @@ mod tests {
         );
         assert_eq!(Tags::of("< <Picture 3>"), Some(Tags::Picture));
         assert_eq!(Tags::of("No picture is named: <image>."), None);
+    }
+
+    #[test]
+    fn the_numbers_of_the_pictures_a_text_names_are_read_from_tags_of_either_form() {
+        assert_eq!(
+            numbers("Give the cat in <image1> the hat of <Picture 12>, and <image3>."),
+            [1, 12, 3]
+        );
+        assert_eq!(numbers("<image2><image2>"), [2, 2]);
+        for none in ["A cat.", "<image>", "<Picture1>", "<image 1>", ""] {
+            assert!(numbers(none).is_empty(), "{none:?} names no picture");
+        }
     }
 
     #[test]

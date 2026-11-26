@@ -4906,10 +4906,11 @@ test("a still is made by a model of the third family, which reads its pictures u
     )
     .toBe(64);
 
-  // the LLM is told the pictures by the tags of the model, and so is ComfyUI
+  // the LLM is told the pictures by the tags of the model and the names of their places,
+  // and ComfyUI by the tags
   expect(asked().at(-1)!.texts).toEqual([
-    "The picture to change, <image1>:",
-    "Reference image <image2>:",
+    "The picture to change, <image1> (the user calls it 元画像):",
+    "Reference image <image2> (the user calls it 設定画 or 設定画1):",
     "The request:\n猫に帽子をかぶせる",
   ]);
   const graph = graphs().at(-1)!;
@@ -4981,15 +4982,18 @@ test("a prompt written for one image model is made by another: its tags are rewr
     "the LLM wrote once",
   ).toHaveLength(1);
 
-  // written for the model of the third family, the prompt has its tags from the start
+  // written for the model of the third family, the prompt calls its one picture
+  // "the image" and names it by no tag
   await write(page).click();
-  await expect(stillPrompt(page)).toHaveValue(/^<image1> shows the thing 1\./);
-  // and is made by a model of the other form in that one's tags
+  const plain =
+    "Make it: 猫の毛を白くする. It looks new. Keep the light. Everything else stays.";
+  await expect(stillPrompt(page)).toHaveValue(plain);
+  // and is made by a model of the other form as it stands: nothing is added to it
   await model(page).selectOption(IMAGE_B);
   await make(page).click();
   await expect(cards(page)).toHaveCount(2);
   await expect(cards(page).last()).toHaveAttribute("data-phase", "done");
-  expect(made().at(-1)).toBe(written);
+  expect(made().at(-1)).toBe(plain);
   expect(graphs().at(-1)!["133"].class_type).toBe("PH3ImageConditioning");
 });
 
@@ -5000,11 +5004,12 @@ test("the prompt of a still of the third family is written, translated anew and 
   await pickKind(page, "静止画");
   await stillWords(page).fill("猫の毛を白くする");
   await pictureInto(page, "元画像", "元画像を選ぶ");
+  await pictureInto(page, "設定画", "設定画を選ぶ");
   await model(page).selectOption(IMAGE_Q);
   await switchEditing(page);
   await write(page).click();
   const written =
-    "<image1> shows the thing 1. Make it: 猫の毛を白くする. It looks new. Keep the light. Everything else stays.";
+    "<image1> shows the thing 1. <image2> shows the thing 2. Make it: 猫の毛を白くする. It looks new. Keep the light. Everything else stays.";
   await expect(stillPrompt(page)).toHaveValue(written);
 
   // the sentence that names the picture is translated anew: its tag is kept both ways

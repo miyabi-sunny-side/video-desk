@@ -9,6 +9,10 @@
 //! image models miscount what is added and drop what was to stay. A picture made from words
 //! alone is told in the user's words only: what the LLM added there outweighed them, and a
 //! style or a number the user asked for was lost.
+//!
+//! A model that reads its pictures as `<image1>` is written to as its makers write an edit:
+//! it is told what to do, what to take from which reference picture without words about how
+//! that looks, and what stays; one picture alone is "the image", with no tag.
 use crate::{
     rewrite::{self, Role, Sight},
     shot::Shape,
@@ -21,6 +25,30 @@ use serde_json::{Value, json, value::RawValue};
 pub const CHANGE: &str = include_str!("depict_change.txt");
 /// What it is told when a still is made from words alone.
 pub const NEW: &str = include_str!("depict_new.txt");
+/// What it is told when pictures come with the request for a model that reads them as
+/// `<image1>` ([`Tags::Image`]): the rules its makers give the rewriter of an edit, in words of
+/// our own. Its prompt leads with the operation, points at what it takes from a reference
+/// picture, and keeps in one sentence what no part touches.
+pub const CHANGE_QWEN: &str = include_str!("depict_change_qwen.txt");
+
+/// The line picture `role` is announced by, its tag in the form the model reads. For a model
+/// that reads `<image1>` it tells the name the user calls the picture by on the page too: the
+/// user counts the reference pictures from 1 whether or not there is a picture to change
+/// (`based`), and names the only one (`refs` is the count) without a number.
+fn announced(role: Role, tags: Tags, based: bool, refs: usize) -> String {
+    if tags == Tags::Picture {
+        return role.announce_in(tags);
+    }
+    let called = match role {
+        Role::Base => "元画像".to_owned(),
+        Role::Reference(_) if refs == 1 => "設定画 or 設定画1".to_owned(),
+        Role::Reference(n) => format!("設定画{}", n - usize::from(based)),
+        Role::First | Role::Last => return role.announce_in(tags),
+    };
+    let line = role.announce_in(tags);
+    let line = line.trim_end_matches(':');
+    format!("{line} (the user calls it {called}):")
+}
 
 /// What the user asked for, as the LLM is told it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,10 +67,14 @@ pub struct Ask<'a> {
 }
 
 /// What the LLM is told about its job: how a still with `pictures` pictures is asked for,
-/// the tags in the form the image model reads.
+/// the tags in the form the image model reads. A model that reads `<image1>` has a text of
+/// its own.
 fn system(pictures: usize, tags: Tags) -> String {
     if pictures == 0 {
         return NEW.to_owned();
+    }
+    if tags == Tags::Image {
+        return CHANGE_QWEN.to_owned();
     }
     // the text names the pictures in the one form, and any picture as number N
     let any = |tags: Tags| tags.tag(0).replace('0', "N");
@@ -87,8 +119,15 @@ pub fn body(model: Option<&str>, ask: &Ask) -> Body {
     if let Some(shape) = ask.shape {
         content.push(json!({"type": "text", "text": format!("Frame: {}.", shape.words())}));
     }
+    let based = ask.sights.iter().any(|sight| sight.role == Role::Base);
+    let refs = ask
+        .sights
+        .iter()
+        .filter(|sight| matches!(sight.role, Role::Reference(_)))
+        .count();
     for sight in ask.sights {
-        content.push(json!({"type": "text", "text": sight.role.announce_in(ask.tags)}));
+        let line = announced(sight.role, ask.tags, based, refs);
+        content.push(json!({"type": "text", "text": line}));
         content.push(json!({"type": "image_url", "image_url": {"url": sight.data_url}}));
     }
     content.push(json!({
@@ -239,6 +278,24 @@ impl Written {
             .join(" ")
     }
 
+    /// The answer for a model that reads its pictures as `tags`: for one that reads `<image1>`,
+    /// a part that takes its thing from a reference picture points at it, and is not told
+    /// how it looks. Words about such a thing lead that model away from the picture, and the
+    /// LLM writes them though it is asked not to. The reference pictures are the ones after the
+    /// picture to change, if there is one (`based`).
+    #[must_use]
+    pub fn pointed(mut self, tags: Tags, based: bool) -> Self {
+        if tags == Tags::Image {
+            let first = 1 + usize::from(based);
+            for part in &mut self.parts {
+                if crate::tags::numbers(&part.says).iter().any(|n| *n >= first) {
+                    part.looks.clear();
+                }
+            }
+        }
+        self
+    }
+
     /// The parts of `request` this answer carries nowhere.
     #[must_use]
     pub fn left_out(&self, request: &str) -> Vec<String> {
@@ -314,9 +371,15 @@ fn part(entry: &Value) -> Option<(String, Part)> {
 /// (`tags`): one that is never named so is not looked at by the model. A tag of the other
 /// form is rewritten. A missing tag is introduced in a sentence at the start, by what the
 /// LLM said its picture shows (`shows`, in the pictures' order).
+///
+/// A model that reads `<image1>` is written to with no tag when one picture comes with the
+/// prompt: that picture is "the image" there.
 #[must_use]
 pub fn with_tags(prompt: &str, pictures: usize, shows: &[String], tags: Tags) -> String {
     let prompt = tags.rewritten(prompt);
+    if tags == Tags::Image && pictures == 1 {
+        return untagged(&prompt, &tags.tag(1));
+    }
     let named = (1..=pictures)
         .map(|n| tags.tag(n))
         .enumerate()
@@ -328,6 +391,20 @@ pub fn with_tags(prompt: &str, pictures: usize, shows: &[String], tags: Tags) ->
             },
         );
     named.chain([prompt.clone()]).collect::<Vec<_>>().join(" ")
+}
+
+/// `prompt` with `tag` called "the image", and "The image" where a sentence begins.
+fn untagged(prompt: &str, tag: &str) -> String {
+    let mut out = String::with_capacity(prompt.len());
+    let mut rest = prompt;
+    while let Some(at) = rest.find(tag) {
+        out.push_str(&rest[..at]);
+        let begins = out.is_empty() || [". ", "! ", "? "].iter().any(|end| out.ends_with(end));
+        out.push_str(if begins { "The image" } else { "the image" });
+        rest = &rest[at + tag.len()..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The roles of a still's pictures, in the order its prompt counts them: with a picture to
@@ -750,8 +827,8 @@ mod tests {
         assert_eq!(
             texts(&body),
             [
-                "The picture to change, <image1>:",
-                "Reference image <image2>:",
+                "The picture to change, <image1> (the user calls it 元画像):",
+                "Reference image <image2> (the user calls it 設定画 or 設定画1):",
                 "The request:\n猫の毛を白くする"
             ]
         );
@@ -771,7 +848,6 @@ mod tests {
             "\"The picture to change, <image1>\"",
             "\"Reference image <imageN>\"",
             "written exactly as given: <image1>, <image2>, ...",
-            "\"Change the fur of the cat in <image1> to white.\"",
         ] {
             assert!(system.contains(said), "{said} is not in {system}");
         }
@@ -844,6 +920,211 @@ mod tests {
                 Tags::Picture
             ),
             "Give the cat in <Picture 1> the hat of <Picture 2>."
+        );
+    }
+
+    #[test]
+    fn the_third_family_is_told_its_job_in_a_text_of_its_own() {
+        assert_eq!(system(3, Tags::Image), CHANGE_QWEN);
+        assert_eq!(system(1, Tags::Image), CHANGE_QWEN);
+        assert_eq!(system(3, Tags::Picture), CHANGE);
+        assert_eq!(system(1, Tags::Picture), CHANGE);
+        assert_eq!(system(0, Tags::Image), NEW, "words alone name no picture");
+        assert_eq!(system(0, Tags::Picture), NEW);
+    }
+
+    #[test]
+    fn the_third_family_is_told_each_picture_by_the_name_the_user_calls_it() {
+        let lines = |base: bool, refs: usize, tags: Tags| -> Vec<String> {
+            roles(base, refs)
+                .into_iter()
+                .map(|role| announced(role, tags, base, refs))
+                .collect()
+        };
+        assert_eq!(
+            lines(true, 2, Tags::Image),
+            [
+                "The picture to change, <image1> (the user calls it 元画像):",
+                "Reference image <image2> (the user calls it 設定画1):",
+                "Reference image <image3> (the user calls it 設定画2):",
+            ]
+        );
+        assert_eq!(
+            lines(true, 1, Tags::Image),
+            [
+                "The picture to change, <image1> (the user calls it 元画像):",
+                "Reference image <image2> (the user calls it 設定画 or 設定画1):",
+            ],
+            "one reference picture is named without its number on the page"
+        );
+        assert_eq!(
+            lines(true, 0, Tags::Image),
+            ["The picture to change, <image1> (the user calls it 元画像):"]
+        );
+        assert_eq!(
+            lines(false, 2, Tags::Image),
+            [
+                "Reference image <image1> (the user calls it 設定画1):",
+                "Reference image <image2> (the user calls it 設定画2):",
+            ]
+        );
+        assert_eq!(
+            lines(false, 1, Tags::Image),
+            ["Reference image <image1> (the user calls it 設定画 or 設定画1):"]
+        );
+        // the other form is told as it always was
+        assert_eq!(
+            lines(true, 1, Tags::Picture),
+            [
+                "The picture to change, <Picture 1>:",
+                "Reference image <Picture 2>:"
+            ]
+        );
+        assert_eq!(
+            lines(false, 2, Tags::Picture),
+            [
+                "Reference image <Picture 1>:",
+                "Reference image <Picture 2>:"
+            ]
+        );
+    }
+
+    #[test]
+    fn what_a_part_takes_from_a_reference_picture_is_pointed_at_and_not_told_in_words() {
+        let looks = |tags: Tags, based: bool, says: &str, looks: &str| {
+            let written = Written {
+                parts: vec![part(says, looks, "")],
+                keeps: String::new(),
+                style: String::new(),
+                shows: Vec::new(),
+                quoted: Vec::new(),
+            };
+            written.pointed(tags, based).parts[0].looks.clone()
+        };
+        for (tags, based, says, before, after) in [
+            (
+                Tags::Image,
+                true,
+                "Change the hat of the boy in <image1> to the hat shown in <image2>.",
+                "A wide straw hat with a blue band.",
+                "",
+            ),
+            (
+                Tags::Image,
+                true,
+                "Change the colour of the boy's coat in <image1> to red.",
+                "The coat is plain red.",
+                "The coat is plain red.",
+            ),
+            (
+                Tags::Image,
+                true,
+                "Reframe the picture as a close-up of the boy's face.",
+                "His head and shoulders fill the frame.",
+                "His head and shoulders fill the frame.",
+            ),
+            (
+                Tags::Image,
+                true,
+                "Wrap the scarf from <Picture 3> around his neck.",
+                "A striped scarf.",
+                "",
+            ),
+            (
+                Tags::Image,
+                false,
+                "Place the boy from <image1> on the beach of <image2>.",
+                "He stands on the sand.",
+                "",
+            ),
+            (
+                Tags::Picture,
+                true,
+                "Give the cat in <Picture 1> the hat from <Picture 2>.",
+                "A red felt hat.",
+                "A red felt hat.",
+            ),
+        ] {
+            assert_eq!(
+                looks(tags, based, says, before),
+                after,
+                "{tags:?}, based {based}: {says}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_single_picture_of_the_third_family_is_called_the_image_and_never_tagged() {
+        let shows = ["the cat".to_owned()];
+        for (prompt, wanted) in [
+            (
+                "Change the fur of the cat to white. Keep everything else in <image1> unchanged.",
+                "Change the fur of the cat to white. Keep everything else in the image unchanged.",
+            ),
+            ("Make the cat white.", "Make the cat white."),
+            (
+                "<image1> shows the cat. Make it white. <image1> stays a photograph.",
+                "The image shows the cat. Make it white. The image stays a photograph.",
+            ),
+            (
+                "Change the cat in <Picture 1> to white.",
+                "Change the cat in the image to white.",
+            ),
+            (
+                "Is <image1> dark? <image1> is lit! <image1> stays, and <image2> too.",
+                "Is the image dark? The image is lit! The image stays, and <image2> too.",
+            ),
+        ] {
+            assert_eq!(with_tags(prompt, 1, &shows, Tags::Image), wanted);
+        }
+        // more pictures, and the other form, are named as before
+        assert_eq!(
+            with_tags(
+                "Make the cat white.",
+                2,
+                &["the cat".to_owned(), "the red hat".to_owned()],
+                Tags::Image
+            ),
+            "<image1> shows the cat. <image2> shows the red hat. Make the cat white."
+        );
+        assert_eq!(
+            with_tags("Make the cat white.", 1, &shows, Tags::Picture),
+            "<Picture 1> shows the cat. Make the cat white."
+        );
+    }
+
+    #[test]
+    fn a_change_of_the_third_family_is_put_together_as_the_model_is_written_to() {
+        let reply = reply(&json!({
+            "pictures": {
+                "<image1>": "the boy in the classroom",
+                "<image2>": "the boy with a straw hat",
+                "<image3>": "the striped scarf",
+            },
+            "parts": [
+                {"words": "帽子が設定画1と違う。",
+                 "says": "Change the hat of the boy in <image1> to the hat shown in <image2>.",
+                 "looks": "A wide straw hat with a blue band.", "back": "帽子を設定画1の帽子に直します。"},
+                {"words": "設定画2のマフラーを首に巻いて。",
+                 "says": "Wrap the scarf from <image3> around the neck of the boy in <image1>.",
+                 "looks": "", "back": "設定画2のマフラーを首に巻きます。"},
+                {"words": "顔のアップにして。",
+                 "says": "Reframe the picture as a close-up of the boy's face.",
+                 "looks": "His head and shoulders fill the frame.", "back": "顔のアップにします。"},
+            ],
+            "keeps": "Keep the boy's face, his expression, his clothes and the drawing style of <image1> unchanged.",
+        }));
+        let written = read(&reply, Tags::Image)
+            .expect("readable")
+            .pointed(Tags::Image, true);
+        assert_eq!(
+            with_tags(&written.prompt(), 3, &written.shows, Tags::Image),
+            "Change the hat of the boy in <image1> to the hat shown in <image2>. \
+             Wrap the scarf from <image3> around the neck of the boy in <image1>. \
+             Reframe the picture as a close-up of the boy's face. \
+             His head and shoulders fill the frame. \
+             Keep the boy's face, his expression, his clothes and the drawing style of <image1> \
+             unchanged."
         );
     }
 }

@@ -4674,15 +4674,22 @@ async fn a_still_of_the_third_family_names_its_pictures_by_the_tags_its_model_re
     assert_eq!(job["image_model"]["pixel_head"], "head.safetensors");
     assert_eq!(job["shape"], "wide", "the shape of the picture it changes");
 
-    // the LLM is told the pictures by the tags of the model, and answers under them
+    // the LLM is told the pictures by the tags of the model and by the names the user calls
+    // them on the page, and answers under the tags; what it is told about its job is the
+    // family's own
     let asked = &rig.posts("llm", "/v1/chat/completions")[0];
     assert_eq!(
         asked["texts"],
         json!([
-            "The picture to change, <image1>:",
-            "Reference image <image2>:",
+            "The picture to change, <image1> (the user calls it 元画像):",
+            "Reference image <image2> (the user calls it 設定画 or 設定画1):",
             "The request:\n猫の毛を白くする"
         ])
+    );
+    assert_eq!(
+        asked["system"],
+        "You prepare the prompt for an image-editing model that makes one still picture from \
+         a text prompt and the images given with it"
     );
     assert_eq!(
         job["prompt"],
@@ -4725,6 +4732,90 @@ async fn a_still_of_the_third_family_names_its_pictures_by_the_tags_its_model_re
     assert_eq!(job["video"], format!("video/desk/{id}_00001_.png"));
     let (status, kind, _) = rig.fetched(&format!("/api/jobs/{id}/still")).await;
     assert_eq!((status, kind.as_str()), (200, "image/png"));
+}
+
+#[tokio::test]
+async fn a_still_of_the_third_family_from_one_picture_names_it_by_no_tag() {
+    let rig = Rig::qwen().await;
+    let form = |model: &str| {
+        still("猫の毛を白くする")
+            .text("seed", "42")
+            .text("model", model.to_owned())
+            .part("base", file(png(64, 36), "frame.png"))
+    };
+    let id = rig.ordered(form("画像 Q")).await;
+    let job = rig.reaches(&id, "done").await;
+    let asked = rig.posts("llm", "/v1/chat/completions");
+    assert_eq!(
+        asked[0]["texts"],
+        json!([
+            "The picture to change, <image1> (the user calls it 元画像):",
+            "The request:\n猫の毛を白くする"
+        ])
+    );
+    // the model's makers write an edit of one picture with no tag: the picture is
+    // "the image", and no sentence is put before the prompt to name it
+    let plain = "Make it: 猫の毛を白くする. It looks new. Keep the light. Everything else stays.";
+    assert_eq!(job["prompt"], plain);
+    assert_eq!(rig.graph()["133"]["inputs"]["prompt"], plain);
+    assert_eq!(
+        rig.graph()["133"]["inputs"]["images.image_1"],
+        json!(["load_1", 0]),
+        "the picture goes with it all the same"
+    );
+    // written without being made
+    let (status, draft) = rig.drafted(form("画像 Q")).await;
+    assert_eq!(status, 200, "{draft}");
+    assert_eq!(draft["prompt"], plain);
+
+    // the first families name their one picture as before
+    let id = rig.ordered(form("画像 B")).await;
+    let job = rig.reaches(&id, "done").await;
+    let asked = rig.posts("llm", "/v1/chat/completions");
+    assert_eq!(
+        asked.last().unwrap()["texts"][0],
+        "The picture to change, <Picture 1>:"
+    );
+    assert_eq!(
+        job["prompt"],
+        "<Picture 1> shows the thing 1. Make it: 猫の毛を白くする. It looks new. \
+         Keep the light. Everything else stays."
+    );
+}
+
+#[tokio::test]
+async fn what_a_still_of_the_third_family_takes_from_a_reference_picture_is_not_told_in_words() {
+    let rig = Rig::qwen().await;
+    // an LLM that tells how the hat of the reference picture looks, though asked not to
+    let reply = json!({
+        "pictures": {"<image1>": "the cat on the sofa", "<image2>": "the red hat"},
+        "parts": [
+            {"words": "設定画の帽子をかぶせて、",
+             "says": "Put the hat from <image2> on the head of the cat in <image1>.",
+             "looks": "A red felt hat with a wide brim sits on its head.",
+             "back": "設定画の帽子をかぶせます。"},
+            {"words": "毛を白くする",
+             "says": "Change the fur of the cat in <image1> to white.",
+             "looks": "Its whole coat is clean white.",
+             "back": "毛を白くします。"},
+        ],
+        "keeps": "Keep the cat's face, its pose and the sofa in <image1> unchanged.",
+    });
+    rig.set("llm_reply", &reply.to_string());
+    let form = still("設定画の帽子をかぶせて、毛を白くする")
+        .text("model", "画像 Q")
+        .part("base", file(png(64, 36), "frame.png"))
+        .part("ref", file(png(80, 40), "hat.png"));
+    let id = rig.ordered(form).await;
+    let job = rig.reaches(&id, "done").await;
+    assert_eq!(
+        job["prompt"],
+        "Put the hat from <image2> on the head of the cat in <image1>. \
+         Change the fur of the cat in <image1> to white. Its whole coat is clean white. \
+         Keep the cat's face, its pose and the sofa in <image1> unchanged.",
+        "the model looks at the hat in its picture; how the fur of the cat is changed is told"
+    );
+    rig.clear("llm_reply");
 }
 
 #[tokio::test]

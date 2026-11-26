@@ -542,14 +542,18 @@ is still there when you switch back to 動画. The reference pictures are the sa
 - **Without one**, the still is made from your words alone, in the shape you choose (向き).
 
 The prompt counts the pictures: the one to change is the first, the reference pictures
-follow, eight pictures at most. In your words you can point at them as you like ("2 枚目の
-絵の帽子"). In the prompt each picture has a tag, and the families of models read two forms
-of it:
+follow, eight pictures at most. In your words you can call a picture by the name of its
+place on the form (元画像, 設定画 1, 設定画 2, …, or 設定画 when there is one) or count
+them as you like ("2 枚目の絵の帽子"). In the prompt each picture has a tag, and the
+families of models read two forms of it:
 
 | Family | The picture to change | The reference pictures |
 | --- | --- | --- |
 | `minimax-h3-image`, `p-h3-image` | `<Picture 1>` | `<Picture 2>`, `<Picture 3>`, … |
 | `qwen-image-2.1` | `<image1>` | `<image2>`, `<image3>`, … |
+
+A `qwen-image-2.1` order with a single picture has no tag in its prompt: the picture is
+"the image" there, as the makers of the model write such an edit.
 
 The LLM writes the tags in the form of the model the order names. A prompt you write or
 change yourself may use either form: when a still is sent to ComfyUI, tags of the other
@@ -566,15 +570,34 @@ scissors: 元画像 (change it once more) or 設定画 on 静止画; 開始画, 
 The other icons are those of a video: move it to another label, add a take, put it back
 into the form, delete it.
 
+**Changing a still once more.** Several changes can be asked for in one order
+("帽子を設定画 1 に合わせて、設定画 2 のマフラーを首に巻いて、顔のアップにして"). To change a
+finished still again there are two ways:
+
+- Put the job back into the form, add to your words and make it: the still is made anew
+  from the first picture, with every change.
+- Send the still to 元画像 with the bent arrow and write only the next change: the model
+  draws that still once more, and each such round loses some of its detail.
+
 **The prompt.** As for a video, the LLM does not write the prompt but answers with its
 parts, each with the words of yours it carries, and words it copied nowhere are named to it
 and told on the job. A still has no timeline and no line about music; its prompt is one
 paragraph:
 
 - When pictures come with the order, each thing you ask for becomes an instruction
-  ("Change the fur of the cat in `<Picture 1>` to white.", or "… in `<image1>` …" for a
-  `qwen-image-2.1` model) followed by a sentence on how
+  ("Change the fur of the cat in `<Picture 1>` to white.") followed by a sentence on how
   what is changed or added looks, and the paragraph ends with what stays as it is.
+- For a `qwen-image-2.1` model with pictures, the paragraph follows the rules the makers of
+  the model give their own rewriter of edit prompts
+  ([Qwen-Image 2.1](https://github.com/QwenLM/Qwen-Image-2.1), `prompt_rewrite/`). Each
+  instruction leads with what is done. A thing taken from a reference picture is pointed at
+  by its tag and not described ("Wrap the scarf from `<image3>` around the neck of the boy
+  in `<image1>`."): words about how it looks lead the model to draw it anew. A remark such as
+  "帽子が設定画 1 と違う" becomes the order to put it right. The last sentence keeps what no
+  instruction touches, and never what one changes: after "顔のアップにして" it keeps the
+  person, their face and their clothes, not the room that no longer fits into the frame. The
+  LLM is told the name you call each picture by, so 設定画 1 is `<image2>` when there is a
+  picture to change.
 - From words alone, each thing you say becomes a sentence that describes it, and nothing is
   added but a last sentence on the medium when you name none.
 

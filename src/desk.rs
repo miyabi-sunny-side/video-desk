@@ -2607,6 +2607,10 @@ impl Desk {
     /// video.
     async fn depict(&self, ask: &depict::Ask<'_>) -> Result<depict::Written, String> {
         let model = self.config.llm.model.as_deref();
+        let based = ask
+            .sights
+            .iter()
+            .any(|sight| sight.role == rewrite::Role::Base);
         self.carried(
             |attempt, missed| {
                 let again = depict::Ask {
@@ -2616,7 +2620,7 @@ impl Desk {
                 };
                 depict::body(model, &again)
             },
-            |reply| depict::read(reply, ask.tags),
+            |reply| depict::read(reply, ask.tags).map(|written| written.pointed(ask.tags, based)),
             |written| written.left_out(ask.instruction),
         )
         .await
