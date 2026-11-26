@@ -307,6 +307,17 @@ export function addRefs(
   return { refs: [...refs, ...picks.slice(0, room)], left: picks.slice(room) };
 }
 
+/** The pictures among the files pasted or dropped, in their order: all of them where several go in at once, else the first. */
+export function images(
+  handed: { files: ArrayLike<File> } | null,
+  many: boolean,
+): File[] {
+  const files = Array.from(handed?.files ?? []).filter((file) =>
+    file.type.startsWith("image/"),
+  );
+  return many ? files : files.slice(0, 1);
+}
+
 /** What to tell the user when more reference pictures were handed in than one video takes. */
 export function leftText(left: number, max: number): string {
   return `設定画は ${max} 枚までです（${left} 枚は入れませんでした）`;

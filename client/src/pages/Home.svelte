@@ -526,6 +526,11 @@
     choosing = null;
   }
 
+  /** Pictures pasted while the window is open go in as files chosen from it would: after the pictures marked so far. */
+  function pastedInto(marked: Pick[], files: File[]) {
+    chosen([...marked, ...files.map(fromFile)]);
+  }
+
   async function onfilechange() {
     chosen(Array.from(fileInput?.files ?? []).map(fromFile));
     if (fileInput) {
@@ -1544,6 +1549,7 @@
     current={shelf.current}
     instead={() => slotButton(chosenFor)}
     onfiles={filesInstead}
+    onpaste={pastedInto}
     onpick={chosen}
     onclose={() => {
       pickerOpen = false;

@@ -1,6 +1,6 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
-  import { pickThumb, type Pick } from "./view";
+  import { images, pickThumb, type Pick } from "./view";
 
   let {
     id,
@@ -29,17 +29,10 @@
 
   let over = $state(false);
 
-  function images(list: DataTransfer | null): File[] {
-    const files = Array.from(list?.files ?? []).filter((file) =>
-      file.type.startsWith("image/"),
-    );
-    return many ? files : files.slice(0, 1);
-  }
-
   function ondrop(event: DragEvent) {
     event.preventDefault();
     over = false;
-    const files = images(event.dataTransfer);
+    const files = images(event.dataTransfer, many);
     if (files.length > 0) {
       onfiles(files);
     }
@@ -51,7 +44,7 @@
   }
 
   function onpaste(event: ClipboardEvent) {
-    const files = images(event.clipboardData);
+    const files = images(event.clipboardData, many);
     if (files.length > 0) {
       event.preventDefault();
       onfiles(files);

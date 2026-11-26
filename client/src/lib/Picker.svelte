@@ -3,7 +3,7 @@
   import { stepTab } from "./labels";
   import Modal from "./Modal.svelte";
   import { depotQuery, otherLabels, type Stock } from "./picker";
-  import { pickThumb, type Pick } from "./view";
+  import { images, pickThumb, type Pick } from "./view";
 
   let {
     title,
@@ -13,6 +13,7 @@
     current = "",
     instead,
     onfiles,
+    onpaste,
     onpick,
     onclose,
   }: {
@@ -28,6 +29,8 @@
     instead?: () => HTMLElement | null | undefined;
     /** The user wants files from this computer instead; `picks` are the pictures marked so far. */
     onfiles: (picks: Pick[]) => void;
+    /** Pictures were pasted while the window is open: they go in as files chosen instead would, after `picks`, the pictures marked so far. One, or all of them where several go in. */
+    onpaste: (picks: Pick[], files: File[]) => void;
     onpick: (picks: Pick[]) => void;
     onclose: () => void;
   } = $props();
@@ -135,7 +138,18 @@
   function name(picture: DepotPicture): string {
     return picture.title ?? `${picture.source}/${picture.path}`;
   }
+
+  /** A paste while the window is open, wherever its focus is: the pictures in it go in. A paste without one is left to the browser, which puts words into the filter. */
+  function pasted(event: ClipboardEvent) {
+    const files = images(event.clipboardData, many);
+    if (files.length > 0) {
+      event.preventDefault();
+      onpaste(marked, files);
+    }
+  }
 </script>
+
+<svelte:window onpaste={pasted} />
 
 <Modal {title} {instead} {onclose} wide>
   {#if stocks}
@@ -182,6 +196,7 @@
       <button
         class="btn"
         type="button"
+        title="絵の file を選びます。Ctrl+V で貼った絵も入ります"
         data-autofocus
         onclick={() => onfiles(marked)}
       >

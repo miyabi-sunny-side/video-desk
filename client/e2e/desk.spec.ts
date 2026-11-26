@@ -366,27 +366,44 @@ async function closeBy(
   await expect(dialog).toHaveCount(0);
 }
 
-/** Hands `count` pictures (PNG files) to `target` as the browser does: pasted onto it, as when it has the focus, or dropped onto it with the mouse. */
-async function handFiles(target: Locator, how: "paste" | "drop", count = 1) {
-  await target.evaluate(
-    (one, [how, png, count]) => {
+/**
+ * Hands pictures (PNG files: so many of the wide one, or these) to `target` as the browser
+ * does: pasted onto it, as when it has the focus, or dropped onto it with the mouse; with
+ * `words` beside them, as a picture copied from a page has. Tells whether the page took
+ * them: whether it kept the browser from doing with them what it would.
+ */
+async function handFiles(
+  target: Locator,
+  how: "paste" | "drop",
+  pictures: number | Buffer[] = 1,
+  words?: string,
+): Promise<boolean> {
+  const pngs =
+    typeof pictures === "number"
+      ? Array.from({ length: pictures }, () => PNG)
+      : pictures;
+  return target.evaluate(
+    (one, [how, pngs, words]) => {
       const data = new DataTransfer();
-      const bytes = Uint8Array.from(atob(png), (letter) =>
-        letter.charCodeAt(0),
-      );
-      for (let n = 0; n < count; n += 1) {
+      pngs.forEach((png, n) => {
+        const bytes = Uint8Array.from(atob(png), (letter) =>
+          letter.charCodeAt(0),
+        );
         data.items.add(
           new File([bytes], `handed-${n}.png`, { type: "image/png" }),
         );
+      });
+      if (words !== undefined) {
+        data.setData("text/plain", words);
       }
       const init = { bubbles: true, cancelable: true };
-      one.dispatchEvent(
+      return !one.dispatchEvent(
         how === "paste"
           ? new ClipboardEvent("paste", { ...init, clipboardData: data })
           : new DragEvent("drop", { ...init, dataTransfer: data }),
       );
     },
-    [how, PNG.toString("base64"), count] as const,
+    [how, pngs.map((png) => png.toString("base64")), words] as const,
   );
 }
 
@@ -7566,6 +7583,167 @@ test("a picture that goes into a slot, from the window, from a file, pasted or d
     last.getByRole("button", { name: "終了画を替える" }),
   ).toBeVisible();
   await expect(words(page)).toBeFocused();
+});
+
+test("pictures pasted while the window of a slot is open go in as files chosen from it do; words go into its filter", async ({
+  page,
+}) => {
+  await page.goto("/");
+  /** The width of the picture in the slot `name`: the wide picture is 32, the tall one 18. */
+  const width = (name: string) =>
+    shown(page, name).evaluate((img: HTMLImageElement) => img.naturalWidth);
+  const filesOf = (picker: Locator) =>
+    picker.getByRole("button", { name: "ファイルから" });
+  const more = slot(page, "設定画", { exact: true }).last();
+  const refs = page.getByRole("dialog", { name: "設定画を選ぶ" });
+
+  await test.step("the picture a video begins with, and the one a still changes", async () => {
+    const first = slot(page, "開始画");
+    await first.getByRole("button").click();
+    const picker = page.getByRole("dialog", { name: "開始画を選ぶ" });
+    await expect(filesOf(picker)).toBeFocused();
+    expect(await handFiles(filesOf(picker), "paste")).toBe(true);
+    await expect(picker).toHaveCount(0);
+    await expect(shown(page, "開始画")).toHaveAttribute("src", /^blob:/);
+    await expect(
+      first.getByRole("button", { name: "開始画を替える" }),
+    ).toBeFocused();
+
+    await pickKind(page, "静止画");
+    const base = slot(page, "元画像");
+    await base.getByRole("button", { name: "元画像を替える" }).click();
+    const again = page.getByRole("dialog", { name: "元画像を選ぶ" });
+    await handFiles(filesOf(again), "paste", [TALL_PNG]);
+    await expect(again).toHaveCount(0);
+    await expect.poll(() => width("元画像")).toBe(18);
+    await expect(
+      base.getByRole("button", { name: "元画像を替える" }),
+    ).toBeFocused();
+    await pickKind(page, "動画");
+  });
+
+  await test.step("reference pictures: those marked go in first, then the one pasted", async () => {
+    await more.getByRole("button").click();
+    await stockTab(refs, "depot").click();
+    const office = refs.getByRole("button", { name: "執務室" });
+    await office.click();
+    await expect(office).toBeFocused();
+    expect(await handFiles(office, "paste")).toBe(true);
+    await expect(refs).toHaveCount(0);
+    await expect(shown(page, "設定画 1")).toHaveAttribute(
+      "src",
+      "/api/depot/thumb/threejs/office.png",
+    );
+    await expect(shown(page, "設定画 2")).toHaveAttribute("src", /^blob:/);
+    // a place is left: the empty slot after them, where more go in
+    await expect(more.getByRole("button", { name: "設定画" })).toBeFocused();
+  });
+
+  await test.step("more pictures than there is room for: as many go in as fit, and the rest is told", async () => {
+    await slot(page, "設定画 2")
+      .getByRole("button", { name: "設定画 2を外す" })
+      .click();
+    await more.getByRole("button").click();
+    await handFiles(filesOf(refs), "paste", 3);
+    await expect(refs).toHaveCount(0);
+    await expect(page.getByRole("group", { name: /^設定画/ })).toHaveCount(3);
+    await expect(page.locator(".problem")).toHaveText(
+      "設定画は 3 枚までです（1 枚は入れませんでした）",
+    );
+    // the last places filled: the first of the pictures that went in
+    await expect(
+      slot(page, "設定画 2").getByRole("button", { name: "設定画 2を替える" }),
+    ).toBeFocused();
+  });
+
+  await test.step("where one picture goes in, the first of those pasted", async () => {
+    await slot(page, "設定画 1")
+      .getByRole("button", { name: "設定画 1を替える" })
+      .click();
+    await handFiles(filesOf(refs), "paste", [TALL_PNG, PNG]);
+    await expect(refs).toHaveCount(0);
+    await expect(page.getByRole("group", { name: /^設定画/ })).toHaveCount(3);
+    await expect.poll(() => width("設定画 1")).toBe(18);
+    await expect(
+      slot(page, "設定画 1").getByRole("button", { name: "設定画 1を替える" }),
+    ).toBeFocused();
+  });
+
+  await test.step("words go into the filter, and the window stays; a picture with words goes in", async () => {
+    const last = slot(page, "終了画");
+    await last.getByRole("button").click();
+    const picker = page.getByRole("dialog", { name: "終了画を選ぶ" });
+    const filter = picker.getByRole("searchbox");
+    await filter.focus();
+    expect(await handFiles(filter, "paste", 0, "執務室")).toBe(false);
+    // as the user pastes: from the clipboard, by the keys
+    await page
+      .context()
+      .grantPermissions(["clipboard-read", "clipboard-write"]);
+    await page.evaluate(() => navigator.clipboard.writeText("執務室"));
+    await page.keyboard.press("Control+V");
+    await expect(filter).toHaveValue("執務室");
+    await expect(picker.getByRole("button", { name: "執務室" })).toBeVisible();
+    await expect(
+      picker.getByRole("button", { name: "threejs/other.png" }),
+    ).toHaveCount(0);
+    await expect(shown(page, "終了画")).toHaveCount(0);
+
+    // a picture copied from a page comes with words: the picture goes in
+    expect(await handFiles(filter, "paste", 1, "執務室")).toBe(true);
+    await expect(picker).toHaveCount(0);
+    await expect(shown(page, "終了画")).toHaveAttribute("src", /^blob:/);
+    await expect(
+      last.getByRole("button", { name: "終了画を替える" }),
+    ).toBeFocused();
+  });
+
+  await test.step("a picture that is gone is chosen again by a paste, and the order is made", async () => {
+    await words(page).fill("執務室の猫");
+    await slot(page, "開始画")
+      .getByRole("button", { name: "開始画を替える" })
+      .click();
+    const picker = page.getByRole("dialog", { name: "開始画を選ぶ" });
+    await picker.getByRole("button", { name: "執務室" }).click();
+    await expect(picker).toHaveCount(0);
+    // the depot loses it before the order is made
+    rmSync(join(ROOT, "depot/threejs/office.png"));
+    await make(page).click();
+    const again = slot(page, "開始画").getByRole("button", {
+      name: "開始画を選び直す",
+    });
+    await expect(again).toContainText("無くなりました");
+
+    await again.click();
+    expect(await handFiles(filesOf(picker), "paste")).toBe(true);
+    await expect(picker).toHaveCount(0);
+    await expect(shown(page, "開始画")).toHaveAttribute("src", /^blob:/);
+    await expect(
+      slot(page, "開始画").getByRole("button", { name: "開始画を替える" }),
+    ).toBeFocused();
+    await make(page).click();
+    await expect(cards(page)).toHaveCount(1);
+    await expect(cards(page).first()).toHaveAttribute("data-phase", "done");
+    await expect(page.locator(".problem")).toHaveCount(0);
+  });
+
+  await test.step("under an R18 tab the picture goes into the form of that tab", async () => {
+    await addLabel(page, "別室", "R18");
+    await expect(tab(page, "別室 R18")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await expect(shown(page, "開始画")).toHaveCount(0);
+    await slot(page, "開始画").getByRole("button").click();
+    const picker = page.getByRole("dialog", { name: "開始画を選ぶ" });
+    await handFiles(filesOf(picker), "paste", [TALL_PNG]);
+    await expect(picker).toHaveCount(0);
+    await expect.poll(() => width("開始画")).toBe(18);
+    await tab(page, "未分類").click();
+    await expect.poll(() => width("開始画")).toBe(32);
+    await tab(page, "別室 R18").click();
+    await expect.poll(() => width("開始画")).toBe(18);
+  });
 });
 
 test("the question about deleting gives the focus back to its bin; a card that goes hands it on to the card in its place, or to the words @scene", async ({

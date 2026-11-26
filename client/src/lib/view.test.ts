@@ -11,6 +11,7 @@ import {
   formKind,
   goneAt,
   imageModelFor,
+  images,
   lost,
   stillName,
   wanted,
@@ -1068,6 +1069,31 @@ describe("addRefs", () => {
       refs: [depot("1"), depot("2")],
       left: [depot("3")],
     });
+  });
+});
+
+describe("images", () => {
+  const file = (name: string, type: string) => new File(["x"], name, { type });
+  const one = file("one.png", "image/png");
+  const two = file("two.webp", "image/webp");
+  const words = file("note.txt", "text/plain");
+  const sheet = file("sheet.pdf", "application/pdf");
+
+  it("keeps the pictures alone, in their order", () => {
+    expect(images({ files: [words, one, sheet, two] }, true)).toEqual([
+      one,
+      two,
+    ]);
+  });
+
+  it("takes the first picture alone where one picture goes in", () => {
+    expect(images({ files: [words, one, two] }, false)).toEqual([one]);
+  });
+
+  it("finds nothing where nothing handed is a picture, or nothing is handed", () => {
+    expect(images({ files: [words, sheet] }, true)).toEqual([]);
+    expect(images({ files: [] }, false)).toEqual([]);
+    expect(images(null, true)).toEqual([]);
   });
 });
 

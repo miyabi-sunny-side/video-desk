@@ -116,6 +116,8 @@ first and the videos follow below it.
 - The three kinds of picture are optional. 開始画 becomes the first frame, 終了画 the last
   frame. 設定画 (a reference picture) tells how a person or a place looks and is not a frame.
   Click a slot to choose a file or a picture from the depot, or drop or paste a file onto it.
+  While the window of a slot is open, Ctrl+V puts the picture on the clipboard in as
+  ファイルから would, after any pictures marked in the window.
   A video takes up to nine 設定画: the empty 設定画 slot takes several at once (mark them in the
   depot and press "N 枚を入れる", or choose or drop several files). They are numbered in the
   order they go in.
@@ -1414,6 +1416,7 @@ marking the default label R18 or deleting it (`default_label`).
   Everything in quotes is taken for spoken words, so a word that is quoted for emphasis is
   carried over untranslated.
 - Undoing a replacement with Ctrl+Z was checked in Chromium only.
+- Pasting a picture while the window of a slot is open was checked in Chromium only.
 - A written prompt never asks for background music. To have some, put the job's prompt back
   into the form (この prompt を直して作る) and describe the music after `non_diegetic_music:`.
 - The check on left-out words sees which of your words the LLM copied to a step, not whether it
