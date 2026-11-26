@@ -99,6 +99,31 @@ const ADOPTED_SHAPES: Record<string, Shape[]> = {
       attrs: { points: STAR_POINTS, fill: "currentColor" },
     },
   ],
+  // the kinds of what a job makes, told apart by their shapes: a strip of film, and a picture
+  film: [
+    {
+      tag: "rect",
+      attrs: { x: "3", y: "3", width: "18", height: "18", rx: "2" },
+    },
+    { tag: "path", attrs: { d: "M7 3v18" } },
+    { tag: "path", attrs: { d: "M3 7.5h4" } },
+    { tag: "path", attrs: { d: "M3 12h18" } },
+    { tag: "path", attrs: { d: "M3 16.5h4" } },
+    { tag: "path", attrs: { d: "M17 3v18" } },
+    { tag: "path", attrs: { d: "M17 7.5h4" } },
+    { tag: "path", attrs: { d: "M17 16.5h4" } },
+  ],
+  image: [
+    {
+      tag: "rect",
+      attrs: { x: "3", y: "3", width: "18", height: "18", rx: "2", ry: "2" },
+    },
+    { tag: "circle", attrs: { cx: "9", cy: "9", r: "2" } },
+    {
+      tag: "path",
+      attrs: { d: "m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" },
+    },
+  ],
 };
 
 function renderIcon(name: string): SVGSVGElement {
@@ -128,6 +153,8 @@ describe("Icon", () => {
   it.each(Object.keys(ADOPTED_SHAPES))(
     "renders the adopted shape for %s verbatim",
     (name) => {
+      // listed, so that what enumerates the dictionary shows it
+      expect(ICON_NAMES as readonly string[]).toContain(name);
       const svg = renderIcon(name);
       const shapes = ADOPTED_SHAPES[name];
       const children = [...svg.children];

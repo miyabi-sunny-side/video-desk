@@ -146,11 +146,13 @@ first and the videos follow below it.
   sentence the caret is in, and shows it in Japanese. Correct the Japanese to what you
   meant, press 英語にする, and 置き換える puts the new English in the place of the passage
   (["Translating a passage anew"](#translating-a-passage-anew)).
-- Each job is one row at first: a small picture of what it made, and its state and your
-  words, cut to a line. Click the row, or focus it and press Enter or Space, to open the job,
-  and again to fold it. Any number can be open at once; opening the page or the tab folds them
-  all. An open job shows all of your words, your steps said back in your language while it is
-  made, the video and the icons.
+- Each job is one row at first: a small picture of what it made, an icon of what it makes (a
+  strip of film for a video, a picture for a still), and its state and your words, cut to a
+  line. The icon is there before anything is made as well, and in a window narrower than
+  360px, which leaves the small picture out. Click the row, or focus it and press Enter or
+  Space, to open the job, and again to fold it. Any number can be open at once; opening the
+  page or the tab folds them all. An open job shows all of your words, your steps said back in
+  your language while it is made, the video and the icons.
 - 詳しく opens the written prompt, the seed and the model it was made with, how long it took
   and, for a failure, the reason; この prompt を直して作る there puts that prompt into the prompt box, beside the
   job's words. The icons add a take to the job, put the job back into the form to change it,

@@ -21,6 +21,7 @@
     frameCount,
     frameName,
     frameTime,
+    kindName,
     madeWith,
     pictureName,
     placeName,
@@ -281,16 +282,23 @@
   </div>
 
   <!-- The row opens the job and folds it: all of it but the grip and the marks is this
-       button, which lies under the words and the picture. It is called by what the row says. -->
+       button, which lies under the words and the picture. It is called by what the job makes
+       and by what the row says. -->
   <button
     class="toggle"
     type="button"
     aria-expanded={shown}
     aria-labelledby={count
-      ? `line-${job.id} count-${job.id}`
-      : `line-${job.id}`}
+      ? `kind-${job.id} line-${job.id} count-${job.id}`
+      : `kind-${job.id} line-${job.id}`}
     onclick={toggle}
   ></button>
+  <span class="kind">
+    {#if !shown}
+      <Icon name={still ? "image" : "film"} />
+    {/if}
+    <span class="hidden" id={`kind-${job.id}`}>{kindName(job.kind)}</span>
+  </span>
   <div class="line" id={`line-${job.id}`}>
     {#if standing.text}
       <p
@@ -651,12 +659,13 @@
 </li>
 
 <style lang="sass">
-  // A job is folded into one row: the grip at its left edge, then a small picture, what it
-  // says and its marks. Open, what it holds lies under the row: the video or the still, the
-  // frame that is cut out, and the foot. The grip runs down the whole of the left edge.
+  // A job is folded into one row: the grip at its left edge, then a small picture, the mark
+  // of what it makes, what it says and its marks. Open, what it holds lies under the row: the
+  // video or the still, the frame that is cut out, and the foot. The grip runs down the whole
+  // of the left edge.
   .job
     display: grid
-    grid-template-columns: 36px auto minmax(0, 1fr) auto
+    grid-template-columns: 36px auto auto minmax(0, 1fr) auto
     // the row is 64px high with the border, folded or open
     grid-template-rows: minmax(62px, auto) auto auto auto auto
     border: 1px solid var(--c-border)
@@ -744,15 +753,29 @@
       outline-offset: -2px
 
   // What lies over the row lets a press through to it.
-  .thumb, .line
+  .thumb, .kind, .line
     pointer-events: none
+
+  // What the job makes, told by the shape alone: a strip of film for a video, a picture for a
+  // still. It stands right of the small picture, or of the grip where there is none, in every
+  // folded row; an open card tells it by what it holds.
+  .kind
+    display: flex
+    grid-area: 1 / 3 / 2 / 4
+    align-self: center
+    margin-left: var(--sp-2)
+    color: var(--c-on-surface)
+    font-size: var(--fs-md)
+
+  .open .kind
+    margin-left: 0
 
   // Where the job stands and what it was ordered with: a line each, cut short, while it is
   // folded; all of the words once it is open.
   .line
     display: flex
     flex-direction: column
-    grid-area: 1 / 3 / 2 / 4
+    grid-area: 1 / 4 / 2 / 5
     align-self: center
     min-width: 0
     padding: var(--sp-2) var(--sp-3)
@@ -774,7 +797,7 @@
   .marks
     display: flex
     align-items: center
-    grid-area: 1 / 4 / 2 / 5
+    grid-area: 1 / 5 / 2 / 6
     align-self: start
     margin: 13px var(--sp-1) 0 0
     pointer-events: none

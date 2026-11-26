@@ -37,6 +37,8 @@
     "clock",
     "ban",
     "square",
+    "film",
+    "image",
   ] as const;
 </script>
 
@@ -183,6 +185,19 @@
     <path d="m4.9 4.9 14.2 14.2" />
   {:else if name === "square"}
     <rect x="3" y="3" width="18" height="18" rx="2" />
+  {:else if name === "film"}
+    <rect x="3" y="3" width="18" height="18" rx="2" />
+    <path d="M7 3v18" />
+    <path d="M3 7.5h4" />
+    <path d="M3 12h18" />
+    <path d="M3 16.5h4" />
+    <path d="M17 3v18" />
+    <path d="M17 7.5h4" />
+    <path d="M17 16.5h4" />
+  {:else if name === "image"}
+    <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
+    <circle cx="9" cy="9" r="2" />
+    <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
   {/if}
 </svg>
 

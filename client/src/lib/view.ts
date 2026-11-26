@@ -106,6 +106,11 @@ function fieldOf(place: "first" | "last", kind: Kind): Field | null {
   return place;
 }
 
+/** What a job of `kind` makes is called: a video, or a still. */
+export function kindName(kind: Kind): string {
+  return kind === "still" ? "静止画" : "動画";
+}
+
 /** What `place` is called in a form that orders `kind`. */
 export function placeName(place: Place, kind: Kind): string {
   return place === "ref"

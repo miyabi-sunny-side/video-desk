@@ -2,7 +2,7 @@
 // shows, what it says of them, and to which job an order adds one. Nothing here touches the
 // page or the server.
 import type { Job, Take } from "./api";
-import { clock, type Draft } from "./view";
+import { clock, kindName, type Draft } from "./view";
 
 /** The job the form was last ordered as, and what the form ordered then ({@link sameness}). */
 export interface Last {
@@ -101,7 +101,7 @@ export function forgetting(
   job: Job,
   n: number,
 ): { title: string; text: string } {
-  const kind = job.kind === "still" ? "静止画" : "動画";
+  const kind = kindName(job.kind);
   const take = job.takes.find((one) => one.n === n);
   const what = take && made(take) ? `この${kind}` : "この記録";
   if (job.takes.length > 1) {

@@ -213,6 +213,8 @@ const mark = (page: Page) => page.locator(".mark");
 
 /** The row of a card: pressed anywhere but on its grip and its marks, it opens the card or folds it. */
 const opener = (card: Locator) => card.locator(":scope > .toggle");
+/** The mark of what a card's job makes, a video or a still: its folded row shows it. */
+const kindMark = (card: Locator) => card.locator(":scope > .kind svg");
 /** Opens a card with its row, unless it is open: every card begins folded. */
 async function unfold(card: Locator) {
   if ((await opener(card).getAttribute("aria-expanded")) !== "true") {
@@ -5684,10 +5686,10 @@ test("a row is opened and folded with the keyboard, and shows that it is focused
   await page.keyboard.press("Tab");
   const row = opener(cards(page).nth(0));
   await expect(row).toBeFocused();
-  // the row is called by what it says
-  await expect(row).toHaveAccessibleName(SIX[0]);
+  // the row is called by what its job makes and by what it says
+  await expect(row).toHaveAccessibleName(`動画 ${SIX[0]}`);
   await expect(opener(cards(page).nth(4))).toHaveAccessibleName(
-    `prompt を書けませんでした ${SIX[4]}`,
+    `動画 prompt を書けませんでした ${SIX[4]}`,
   );
   const ring = await row.evaluate((element) => {
     const style = getComputedStyle(element);
@@ -5772,22 +5774,29 @@ test("folded rows are put in another order with the mouse and the keys; an open 
   await expect.poll(() => listed(page)).toEqual(SIX);
   await expect.poll(() => kept(page)).toEqual(SIX);
 
-  // the second is open; while the first is held every card is one row
+  // the second is open, without the mark of its kind; while the first is held every card
+  // is one row, with the mark
   await unfold(cards(page).nth(1));
+  await expect(kindMark(cards(page).nth(1))).toHaveCount(0);
   await take(page, 0);
   await shot(page, "folded-held-dark-1280");
   for (const n of [0, 1, 2, 3, 4, 5]) {
     const box = (await cards(page).nth(n).boundingBox())!;
     expect(Math.abs(box.height - 64)).toBeLessThanOrEqual(4);
+    await expect(kindMark(cards(page).nth(n))).toBeVisible();
   }
   await expect(cards(page).locator("video[controls]")).toHaveCount(0);
   await over(page, 3, "lower");
   await page.mouse.up();
   const after = [SIX[1], SIX[2], SIX[3], SIX[0], SIX[4], SIX[5]];
   await expect.poll(() => listed(page)).toEqual(after);
-  // what was the second is open again, wherever it is now
+  // what was the second is open again, wherever it is now, and has no mark
   expect(await opened(page)).toEqual([true, false, false, false, false, false]);
   await expect(cards(page).nth(0).locator("video[controls]")).toBeVisible();
+  await expect(kindMark(cards(page).nth(0))).toHaveCount(0);
+  for (const n of [1, 2, 3, 4, 5]) {
+    await expect(kindMark(cards(page).nth(n))).toBeVisible();
+  }
 });
 
 test("while the videos play one after the other, the stage is the right half and the folded rows play from theirs @scene", async ({
@@ -5888,7 +5897,7 @@ test("folded and open cards fit @scene", async ({ page }) => {
             const parts = await cards(page)
               .nth(n)
               .locator(
-                ":scope > .rail, :scope > .line, :scope > .marks, :scope > .thumb, :scope > video",
+                ":scope > .rail, :scope > .kind, :scope > .line, :scope > .marks, :scope > .thumb, :scope > video",
               )
               .evaluateAll((all) =>
                 all
@@ -5921,6 +5930,356 @@ test("folded and open cards fit @scene", async ({ page }) => {
         await expect(closer(page)).toBeInViewport({ ratio: 1 });
         await fits();
         await shot(page, `playing-${theme}-${width}`);
+      });
+    }
+  }
+});
+
+// ---- the mark of what a job makes, in its folded row ----
+
+/** What the jobs of `kinds` were ordered with. */
+const KINDS = {
+  wide: "猫が窓の外を見る",
+  tall: "りんごが机の上で転がる",
+  square: "色の板がゆっくり回る",
+  still: "青い空と白い雲",
+  three: "三本の動画",
+  long: "白い猫が窓辺で外を眺めてから、ゆっくりと振り向いて尻尾を揺らし、日の当たる床の上で丸くなって眠る",
+  failedVideo: "犬が庭を走る",
+  failedStill: "鳥が木の枝にとまる",
+  stopped: "雪が静かに降る",
+  twelve: "十二本の動画",
+  making: "波が岩に打ち寄せる",
+  waitingStill: "月と星の夜空",
+} as const;
+/** The jobs of `kinds` that show a small picture: a take of each was made. */
+const PICTURED = [
+  KINDS.wide,
+  KINDS.tall,
+  KINDS.square,
+  KINDS.still,
+  KINDS.three,
+  KINDS.long,
+  KINDS.twelve,
+];
+
+/** Orders through the API under the default label, as another page would: `fields` beside the words. */
+async function orderOf(
+  page: Page,
+  text: string,
+  fields: Record<string, string> = {},
+) {
+  const ordered = await page.request.post("/api/jobs", {
+    multipart: { instruction: text, label: "default", ...fields },
+  });
+  expect(ordered.status(), text).toBe(201);
+}
+
+/**
+ * Lists twelve jobs under the open tab, videos and stills of every state: made videos of the
+ * three shapes (the wide one begins with the colour of the stand-in's still, so that their
+ * small pictures look alike), two made stills (one of long words), a video of three takes,
+ * a video and a still that failed, a video that was stopped, a video of twelve takes whose
+ * last waits, a video that is held in the making and a still that waits behind it.
+ */
+const kinds = prep("kinds", async (page: Page) => {
+  film("kinds-wide.mp4", "0xc8781e", "0x3c78c8", "160x90");
+  film("kinds-tall.mp4", "lime", "cyan", "90x160");
+  film("kinds-square.mp4", "blue", "magenta", "96x96");
+  for (const [file, text, shape] of [
+    ["kinds-wide.mp4", KINDS.wide, "wide"],
+    ["kinds-tall.mp4", KINDS.tall, "tall"],
+    ["kinds-square.mp4", KINDS.square, "square"],
+  ]) {
+    writeFileSync(join(ROOT, "sample"), file);
+    await orderOf(page, text, { shape });
+    await takesOver(page, text, 1);
+  }
+  clear("sample");
+  await orderOf(page, KINDS.still, { kind: "still" });
+  await takesOver(page, KINDS.still, 1);
+  await orderOf(page, KINDS.three);
+  await takesOver(page, KINDS.three, 1);
+  const three = await heldJob(page, KINDS.three);
+  for (let n = 0; n < 2; n += 1) {
+    await page.request.post(`/api/jobs/${three.id}/takes`);
+  }
+  await takesOver(page, KINDS.three, 3);
+  await orderOf(page, KINDS.long, { kind: "still" });
+  await takesOver(page, KINDS.long, 1);
+  set("comfy_error");
+  await orderOf(page, KINDS.failedVideo);
+  await takesOver(page, KINDS.failedVideo, 1);
+  await orderOf(page, KINDS.failedStill, { kind: "still" });
+  await takesOver(page, KINDS.failedStill, 1);
+  clear("comfy_error");
+  set("hold");
+  await orderOf(page, KINDS.stopped);
+  const stopped = await heldJob(page, KINDS.stopped);
+  await page.request.post(`/api/jobs/${stopped.id}/cancel`);
+  await takesOver(page, KINDS.stopped, 1);
+  clear("hold");
+  await orderOf(page, KINDS.twelve);
+  await takesOver(page, KINDS.twelve, 1);
+  const twelve = await heldJob(page, KINDS.twelve);
+  for (let n = 0; n < 10; n += 1) {
+    await page.request.post(`/api/jobs/${twelve.id}/takes`);
+  }
+  await takesOver(page, KINDS.twelve, 11);
+  set("hold");
+  await orderOf(page, KINDS.making);
+  await expect
+    .poll(async () => (await heldJob(page, KINDS.making)).takes[0].phase)
+    .toBe("generating");
+  await page.request.post(`/api/jobs/${twelve.id}/takes`);
+  await orderOf(page, KINDS.waitingStill, { kind: "still" });
+  await expect(cards(page)).toHaveCount(12);
+  await expect(tallied(cardOf(page, KINDS.twelve))).toHaveText("11/12");
+});
+
+/** The card of the job ordered with these words. */
+const cardOf = (page: Page, text: string) =>
+  cards(page).filter({
+    has: page.locator(".words", { hasText: new RegExp(`^${text}$`) }),
+  });
+
+/** Opens the page on a copy of the scene of `kinds` at `width`, once every card and every small picture is there. */
+async function onKinds(
+  page: Page,
+  width: number,
+  theme: "dark" | "light" = "dark",
+) {
+  await page.emulateMedia({ colorScheme: theme });
+  await page.setViewportSize({ width, height: 800 });
+  await page.goto("/");
+  await expect(cards(page)).toHaveCount(12);
+  await pictured(page);
+}
+
+interface Box {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  right: number;
+  middle: number;
+}
+
+/** Where the parts of each card's row lie, in their order: the grip, the small picture and the mark of the kind (`null` where they are not shown), the row and the words. */
+async function rows(page: Page) {
+  return cards(page).evaluateAll((all) =>
+    all.map((card) => {
+      const box = (selector: string): Box | null => {
+        const part = card.querySelector(`:scope > ${selector}`);
+        if (!part || !part.checkVisibility()) {
+          return null;
+        }
+        const { x, y, width, height } = part.getBoundingClientRect();
+        return {
+          x,
+          y,
+          width,
+          height,
+          right: x + width,
+          middle: y + height / 2,
+        };
+      };
+      return {
+        text: card.querySelector(".words")!.textContent!,
+        height: card.getBoundingClientRect().height,
+        rail: box(".rail")!,
+        thumb: box(".thumb"),
+        mark: box(".kind svg"),
+        row: box(".toggle")!,
+        line: box(".line")!,
+        marks: box(".marks")!,
+        words: (({ x, width }) => ({ x, width }))(
+          card.querySelector(".words")!.getBoundingClientRect(),
+        ),
+      };
+    }),
+  );
+}
+
+/** Expects `actual` to be `expected`, give or take `within`. */
+function near(actual: number, expected: number, within: number, what: string) {
+  expect(
+    Math.abs(actual - expected),
+    `${what}: ${actual} for ${expected}`,
+  ).toBeLessThanOrEqual(within);
+}
+
+/** Keeps what a test measured beside its result, for a person to read: the JSON reporter has it. */
+function measured(what: string, value: unknown) {
+  test.info().annotations.push({
+    type: what,
+    description: JSON.stringify(value, (_, one: unknown) =>
+      typeof one === "number" ? Math.round(one * 100) / 100 : one,
+    ),
+  });
+}
+
+/**
+ * Expects every folded row of the scene to show its mark right of its small picture, or of
+ * the grip where it has none, in the middle of the row and 18px square, and its words 12px
+ * right of it. Gives back the rows.
+ */
+async function marked(page: Page) {
+  const all = await rows(page);
+  for (const one of all) {
+    const what = one.text.slice(0, 8);
+    expect(one.mark, what).not.toBeNull();
+    const mark = one.mark!;
+    near(mark.x, (one.thumb ?? one.rail).right + 8, 1, `${what} mark left`);
+    near(mark.width, 18, 0.5, `${what} mark width`);
+    near(mark.height, 18, 0.5, `${what} mark height`);
+    near(mark.middle, one.row.middle, 1, `${what} mark middle`);
+    near(one.words.x, mark.right + 12, 1, `${what} words left`);
+    near(one.height, 64, 0.5, `${what} row height`);
+    // nothing of the end of the row lies over it
+    expect(mark.right, what).toBeLessThanOrEqual(one.marks.x);
+  }
+  return all;
+}
+
+/** The colour `variable` stands for on the page, as getComputedStyle gives colours. */
+async function resolved(page: Page, variable: string): Promise<string> {
+  return page.evaluate((name) => {
+    const probe = document.createElement("i");
+    probe.style.color = `var(${name})`;
+    document.body.append(probe);
+    const colour = getComputedStyle(probe).color;
+    probe.remove();
+    return colour;
+  }, variable);
+}
+
+test("a folded row tells a video from a still by a mark right of its small picture, or of its grip @scene", async ({
+  page,
+}) => {
+  await onScene(page, "kinds", kinds, fresh);
+  await onKinds(page, 1280);
+  const all = await marked(page);
+  measured("rows at 1280px", all);
+  // a small picture beside the mark in the rows of what was made, of every shape; the grip
+  // beside it in the rest, with what they say right of it
+  const withPicture = all.filter((one) => one.thumb !== null);
+  expect(withPicture.map((one) => one.text)).toEqual(PICTURED);
+  const widths = withPicture
+    .slice(0, 3)
+    .map((one) => Math.round(one.thumb!.width));
+  expect(widths[0]).toBeGreaterThan(widths[2]);
+  expect(widths[2]).toBeGreaterThan(widths[1]);
+  for (const text of [
+    KINDS.failedVideo,
+    KINDS.failedStill,
+    KINDS.stopped,
+    KINDS.making,
+    KINDS.waitingStill,
+  ]) {
+    const card = cardOf(page, text);
+    const mark = (await kindMark(card).boundingBox())!;
+    const said = (await card.getByRole("status").boundingBox())!;
+    expect(said.x, text).toBeGreaterThanOrEqual(mark.x + mark.width);
+  }
+  expect(await overflow(page)).toBeLessThanOrEqual(0);
+
+  // drawn in the colour of the words, the same for a video and a still, light and dark
+  for (const theme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme: theme });
+    const colours = await cards(page)
+      .locator(":scope > .kind svg")
+      .evaluateAll((marks) => marks.map((one) => getComputedStyle(one).color));
+    expect(colours, theme).toHaveLength(12);
+    expect(new Set(colours), theme).toEqual(
+      new Set([await resolved(page, "--c-on-surface")]),
+    );
+  }
+
+  // a press on the mark opens its row; open, the card has no mark and its words stand where
+  // they stood before there was one
+  const card = cardOf(page, KINDS.wide);
+  const mark = (await kindMark(card).boundingBox())!;
+  await page.mouse.click(mark.x + mark.width / 2, mark.y + mark.height / 2);
+  await expect(opener(card)).toHaveAttribute("aria-expanded", "true");
+  await expect(kindMark(card)).toHaveCount(0);
+  const rail = (await card.locator(":scope > .rail").boundingBox())!;
+  const words = (await card.locator(".words").boundingBox())!;
+  near(words.x, rail.x + rail.width + 12, 1, "words of the open card");
+  measured("open card", { rail: rail.x + rail.width, words: words.x });
+  await opener(card).click();
+  await expect(kindMark(card)).toBeVisible();
+  // the mark is no stop of the keyboard: a row has its grip and itself, as before
+  const stops = await page
+    .getByRole("list", { name: "作った動画" })
+    .evaluate(
+      (list) =>
+        [
+          ...list.querySelectorAll<HTMLElement>(
+            "a[href], button, input, select, textarea, video[controls], [tabindex]",
+          ),
+        ].filter(
+          (one) =>
+            one.tabIndex >= 0 &&
+            !(one as HTMLButtonElement).disabled &&
+            one.checkVisibility(),
+        ).length,
+    );
+  expect(stops).toBe(2 * 12);
+});
+
+test("the marks of the kinds stay clear of the marks at the end of the rows while the videos play @scene", async ({
+  page,
+}) => {
+  await onScene(page, "kinds", kinds, fresh);
+  for (const width of [1280, 400, 320]) {
+    await onKinds(page, width);
+    await play(page);
+    const all = await rows(page);
+    const playing = await cards(page)
+      .locator(".marks")
+      .evaluateAll((ends) =>
+        ends.map((end) => end.querySelector(".from") !== null),
+      );
+    // every video that is joined plays from its row
+    expect(
+      playing.filter((one) => one),
+      `${width}px`,
+    ).toHaveLength(5);
+    for (const one of all) {
+      expect(one.mark, `${width}px ${one.text}`).not.toBeNull();
+      expect(one.mark!.right, `${width}px ${one.text}`).toBeLessThanOrEqual(
+        one.marks.x,
+      );
+      expect(one.mark!.right, `${width}px ${one.text}`).toBeLessThanOrEqual(
+        one.words.x,
+      );
+    }
+    expect(await overflow(page), `${width}px`).toBeLessThanOrEqual(0);
+    // the narrowest row keeps room for three letters of its words
+    const twelve = all.find((one) => one.text === KINDS.twelve)!;
+    measured(`words of the twelve takes, playing at ${width}px`, twelve.words);
+    expect(twelve.words.width, `${width}px`).toBeGreaterThanOrEqual(45);
+  }
+});
+
+test("the marks of the kinds fit, light and dark, at every width @scene", async ({
+  page,
+}) => {
+  // each step has the time a test has
+  test.setTimeout(8 * 30_000);
+  await onScene(page, "kinds", kinds, fresh);
+  for (const theme of ["dark", "light"] as const) {
+    for (const width of [1280, 800, 400, 320]) {
+      await test.step(`${theme}, ${width}px`, async () => {
+        await onKinds(page, width, theme);
+        const all = await marked(page);
+        // below 360px the rows keep their room for the words: no small picture, the mark stays
+        expect(
+          all.filter((one) => one.thumb !== null).map((one) => one.text),
+        ).toEqual(width < 360 ? [] : PICTURED);
+        expect(await overflow(page)).toBeLessThanOrEqual(0);
+        await shot(page, `kinds-${theme}-${width}`);
       });
     }
   }
