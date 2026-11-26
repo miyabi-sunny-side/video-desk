@@ -407,7 +407,8 @@ test.beforeEach(async ({ request }, testInfo) => {
   };
   const jobs = await all();
   for (const job of jobs) {
-    await request.post(`/api/jobs/${job.id}/cancel`);
+    const cancelled = await request.post(`/api/jobs/${job.id}/cancel`);
+    expect(cancelled.ok(), `${job.instruction} is stopped`).toBe(true);
   }
   await expect
     .poll(async () =>
@@ -416,17 +417,48 @@ test.beforeEach(async ({ request }, testInfo) => {
       ),
     )
     .toBe(true);
+  // a take that is still being stopped holds its job back (409) for a moment
   for (const job of jobs) {
-    await request.delete(`/api/jobs/${job.id}`);
+    await expect
+      .poll(
+        async () => (await request.delete(`/api/jobs/${job.id}`)).status(),
+        {
+          message: `${job.instruction} is deleted`,
+        },
+      )
+      .toBe(204);
   }
   for (const label of labels) {
     if (label.id === "default") {
-      await request.patch("/api/labels/default", { data: { name: "未分類" } });
-      await request.delete("/api/labels/default/export");
+      const named = await request.patch("/api/labels/default", {
+        data: { name: "未分類" },
+      });
+      expect(named.ok(), "the default label is named again").toBe(true);
+      // an export under way is broken off by the deletions: it ends a moment later (409)
+      await expect
+        .poll(
+          async () => (await request.delete("/api/labels/default/export")).ok(),
+          {
+            message: "its export is forgotten",
+          },
+        )
+        .toBe(true);
     } else {
-      await request.delete(`/api/labels/${label.id}`);
+      await expect
+        .poll(
+          async () => (await request.delete(`/api/labels/${label.id}`)).ok(),
+          {
+            message: `${label.name} is deleted`,
+          },
+        )
+        .toBe(true);
     }
   }
+  // nothing is left: a job that stayed would be taken for one of the next test's
+  const left = (await (await request.get("/api/labels")).json()) as Labels;
+  expect(
+    left.labels.map((label) => [label.id, label.name, label.jobs]),
+  ).toEqual([["default", "未分類", 0]]);
 });
 
 test("words become a video that plays on the page", async ({ page }) => {
