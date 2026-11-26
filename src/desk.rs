@@ -14,6 +14,8 @@ pub use holding::Unheld;
 pub use refs::Unlisted;
 pub use zoning::DepotMark;
 
+use leasing::Asking;
+
 use crate::{
     check,
     comfy::{Comfy, Progress, Unsent, Work},
@@ -3137,16 +3139,17 @@ impl Desk {
                 .unwrap_or_else(Instant::now);
             // The lease it held is taken again, or found held still, before ComfyUI is
             // followed: gpu-switch may have handed the GPU on meanwhile, and stopped ComfyUI.
-            // A gpu-switch older than leases is asked once ComfyUI does not answer.
+            // A gpu-switch older than leases is asked once ComfyUI does not answer, and so is
+            // one that does not answer now: ComfyUI is followed meanwhile.
             if let Some(switch) = &self.switch
-                && let Err(e) = self.take_gpu(job, take, switch, false).await
+                && let Err(e) = self.take_gpu(job, take, switch, Asking::Resumed).await
             {
                 warn!(job = %job.id, take = take.n, "{e}: the GPU is asked for once ComfyUI does not answer");
             }
             (id, started, !self.leasing().taken)
         } else {
             if let Some(switch) = &self.switch {
-                self.take_gpu(job, take, switch, true)
+                self.take_gpu(job, take, switch, Asking::ToMake)
                     .await
                     .map_err(failure(Stage::Gpu))?;
             }
@@ -3287,7 +3290,8 @@ impl Desk {
     /// way without the GPU being asked for since (`unasked`), the GPU is asked for first as
     /// well: gpu-switch starts ComfyUI when it hands the GPU over. A take that took a lease
     /// asks for the GPU whenever ComfyUI does not answer: it waits in line while gpu-switch
-    /// has ComfyUI stopped for another tenant.
+    /// has ComfyUI stopped for another tenant. Each time the GPU is asked for, the take waits
+    /// while gpu-switch does not answer.
     #[allow(clippy::too_many_arguments)] // the take, and where it stands
     async fn followed(
         &self,
@@ -3317,7 +3321,7 @@ impl Desk {
                     misses += 1;
                     if let Some(switch) = self.switch.as_ref().filter(|_| !woken) {
                         woken = true;
-                        self.take_gpu(job, take, switch, true)
+                        self.take_gpu(job, take, switch, Asking::ToMake)
                             .await
                             .map_err(failure(Stage::Gpu))?;
                         if !self.generating(&job.id, n) {
@@ -3328,7 +3332,8 @@ impl Desk {
                         shown = true;
                     } else {
                         // while gpu-switch has ComfyUI stopped for another tenant: the GPU is
-                        // waited for, and ComfyUI is started when it comes back
+                        // waited for, and ComfyUI is started when it comes back; ComfyUI is
+                        // not counted as gone while gpu-switch does not answer
                         if let Some(switch) = self.switch.as_ref().filter(|_| self.leasing().taken)
                             && self.regain(job, take, switch, &mut unanswered).await
                         {
@@ -3373,7 +3378,7 @@ impl Desk {
                         Next::Resend => {
                             warn!(job = %job.id, take = n, "ComfyUI has lost the take: it is queued again");
                             if let Some(switch) = &self.switch {
-                                self.take_gpu(job, take, switch, true)
+                                self.take_gpu(job, take, switch, Asking::ToMake)
                                     .await
                                     .map_err(failure(Stage::Gpu))?;
                             }

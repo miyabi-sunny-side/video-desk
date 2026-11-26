@@ -93,6 +93,25 @@ pub enum Done {
     Unknown,
 }
 
+/// Why gpu-switch gave no answer to go by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unasked {
+    /// It did not answer: it is stopped, is being started anew, or cut the request off. It
+    /// may answer when it is asked again.
+    Unanswered(String),
+    /// It answered with an error: a unit did not start or stop, the tenant is not its own, or
+    /// the request was not one it takes.
+    Failed(String),
+}
+
+impl std::fmt::Display for Unasked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unanswered(e) | Self::Failed(e) => f.write_str(e),
+        }
+    }
+}
+
 /// Reads the answer to `POST /api/done`.
 pub fn done(status: u16, body: &Value) -> Result<Done, String> {
     match (status, body["error"].as_str()) {
@@ -163,20 +182,24 @@ impl Switch {
         Self { http, gpu }
     }
 
-    async fn status(&self) -> Result<Value, String> {
-        self.http
+    async fn status(&self) -> Result<Value, Unasked> {
+        let response = self
+            .http
             .get(format!("{}/api/status", self.gpu.switch))
             .timeout(Duration::from_secs(30))
             .send()
             .await
-            .map_err(|e| format!("gpu-switch did not answer: {e}"))?
-            .json()
-            .await
-            .map_err(|e| format!("gpu-switch: {e}"))
+            .map_err(|e| unanswered(&e))?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(Unasked::Failed(format!("gpu-switch: HTTP {status}")));
+        }
+        // a status that is cut off on its way
+        response.json().await.map_err(|e| unanswered(&e))
     }
 
     /// The tenant the GPU is with, `None` when it is with nobody.
-    pub async fn owner(&self) -> Result<Option<String>, String> {
+    pub async fn owner(&self) -> Result<Option<String>, Unasked> {
         Ok(self.status().await?["owner"].as_str().map(str::to_owned))
     }
 
@@ -189,7 +212,7 @@ impl Switch {
     /// Asks for the GPU, with a lease (`lease`), which renews the one the tenant holds. With
     /// `wait` seconds the request stands in gpu-switch's line for up to that long; without,
     /// a refusal comes at once. Either way the caller shows who is busy and asks again.
-    pub async fn ask(&self, lease: bool, wait: u64) -> Result<Asked, String> {
+    pub async fn ask(&self, lease: bool, wait: u64) -> Result<Asked, Unasked> {
         let mut request = json!({"to": self.gpu.tenant});
         if lease {
             request["lease"] = json!(true);
@@ -204,15 +227,17 @@ impl Switch {
             .timeout(SWITCHING + Duration::from_secs(wait))
             .send()
             .await
-            .map_err(|e| format!("gpu-switch did not answer: {e}"))?;
+            .map_err(|e| unanswered(&e))?;
         let status = response.status().as_u16();
-        let body: Value = response.json().await.unwrap_or(Value::Null);
+        // an answer that is cut off on its way is none: the request is sent again
+        let body = response.bytes().await.map_err(|e| unanswered(&e))?;
+        let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
         let tenants = if status == 409 {
             self.status().await.map(|s| s["tenants"].clone())?
         } else {
             Value::Null
         };
-        asked(status, &body, &tenants)
+        asked(status, &body, &tenants).map_err(Unasked::Failed)
     }
 
     /// Gives the GPU back while the tenant still owns it.
@@ -246,6 +271,11 @@ impl Switch {
         let body: Value = response.json().await.unwrap_or(Value::Null);
         done(status, &body)
     }
+}
+
+/// A request gpu-switch did not answer, or whose answer did not come whole.
+fn unanswered(e: &reqwest::Error) -> Unasked {
+    Unasked::Unanswered(format!("gpu-switch did not answer: {e}"))
 }
 
 #[cfg(test)]

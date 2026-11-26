@@ -317,6 +317,13 @@ describe("status", () => {
         null,
       ).text,
     ).toBe("three-live・画像 の仕事が終わるのを待っています");
+    expect(
+      status(
+        job({ phase: "waiting", waiting_for: ["gpu-switch"] }),
+        1010,
+        null,
+      ),
+    ).toEqual({ text: "gpu-switch の応答を待っています", tone: "busy" });
   });
 
   it("counts the time a video has been in the making, next to the usual time", () => {

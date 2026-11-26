@@ -11104,6 +11104,242 @@ mod leases {
         assert!(!rig.path("stopped_before_done").exists());
     }
 
+    /// How often the desk said in its log that a take waits for gpu-switch to answer.
+    fn waits_said(rig: &Rig) -> usize {
+        std::fs::read_to_string(rig.path("server.log"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.contains("WARN") && line.contains("waits for gpu-switch"))
+            .count()
+    }
+
+    /// Waits until the desk said `times` times in its log that a take waits for gpu-switch.
+    async fn said_it_waits(rig: &Rig, times: usize) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while waits_said(rig) < times {
+            assert!(
+                Instant::now() < deadline,
+                "said {} times that it waits for gpu-switch",
+                waits_said(rig)
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_take_begun_while_gpu_switch_does_not_answer_waits_for_it_and_is_made_once_it_answers()
+     {
+        let mut rig = Rig::new().await;
+        // stopped, or being started anew by an update
+        rig.set("switch_down", "");
+        let id = rig.ordered(words("猫が振り向く")).await;
+        waits_for(&rig, &id, 1, "gpu-switch").await;
+        // asked again and again meanwhile
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let take = rig.take(&id, 1).await;
+        assert_eq!(take["phase"], "waiting", "not failed: {take}");
+        assert_eq!(take["waiting_for"], json!(["gpu-switch"]), "{take}");
+        assert_eq!(waits_said(&rig), 1, "said once, however often it asks");
+        // a desk that starts again meanwhile waits on
+        rig.kill_server(KILL);
+        rig.start_server().await;
+        said_it_waits(&rig, 2).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let take = rig.take(&id, 1).await;
+        assert_eq!(take["phase"], "waiting", "not failed: {take}");
+        assert_eq!(take["waiting_for"], json!(["gpu-switch"]), "{take}");
+        rig.clear("switch_down");
+        let job = rig.reaches(&id, "done").await;
+        assert_eq!(job["failure"], Value::Null, "{job}");
+        said_done(&rig, 1).await;
+        rig.posted("gpu-switch", "/api/release").await;
+        assert_eq!(
+            steps(&rig),
+            ["lease", &format!("prompt {id}"), "done", "release"],
+            "made once gpu-switch answers"
+        );
+        assert!(untoward(&rig).is_empty(), "{:?}", untoward(&rig));
+    }
+
+    #[tokio::test]
+    async fn a_take_in_line_waits_on_while_gpu_switch_does_not_answer() {
+        let rig = Rig::new().await;
+        rig.set("owner", "render");
+        rig.set("gpu_busy", "");
+        let id = rig.ordered(words("猫が振り向く")).await;
+        waits_for(&rig, &id, 1, "Render").await;
+        // gpu-switch is started anew: what stood in its line is cut off
+        rig.set("switch_down", "");
+        waits_for(&rig, &id, 1, "gpu-switch").await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(rig.take(&id, 1).await["phase"], "waiting", "not failed");
+        // it answers again while the other tenant is still at work
+        rig.clear("switch_down");
+        waits_for(&rig, &id, 1, "Render").await;
+        rig.clear("gpu_busy");
+        let job = rig.reaches(&id, "done").await;
+        assert_eq!(job["failure"], Value::Null, "{job}");
+        assert_eq!(sent(&rig, &id), 1);
+        said_done(&rig, 1).await;
+        assert!(untoward(&rig).is_empty(), "{:?}", untoward(&rig));
+    }
+
+    #[tokio::test]
+    async fn a_take_comfyui_lost_while_gpu_switch_does_not_answer_waits_for_it_and_is_made_again() {
+        let rig = Rig::new().await;
+        rig.set("hold", "");
+        let id = rig.ordered(words("猫が振り向く")).await;
+        rig.reaches(&id, "generating").await;
+        rig.posted("comfyui", "/prompt").await;
+        // ComfyUI is started anew and forgets the take, while gpu-switch does not answer
+        rig.set("switch_down", "");
+        rig.set("comfy_restarted", "");
+        waits_for(&rig, &id, 1, "gpu-switch").await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let job = rig.job(&id).await;
+        assert_eq!(job["phase"], "waiting", "not failed: {job}");
+        assert_eq!(
+            sent(&rig, &id),
+            1,
+            "the GPU is asked for before it is sent again"
+        );
+        rig.clear("switch_down");
+        sent_times(&rig, &id, 2).await;
+        rig.clear("hold");
+        let job = rig.reaches(&id, "done").await;
+        assert_eq!(job["failure"], Value::Null, "{job}");
+        assert_eq!(job["sends"], 2, "made again, once");
+        assert_eq!(rig.saved(), [video(&id)]);
+        said_done(&rig, 1).await;
+    }
+
+    #[tokio::test]
+    async fn a_take_left_in_a_comfyui_that_stopped_waits_for_gpu_switch_to_start_it_again() {
+        let mut rig = Rig::new().await;
+        rig.set("hold", "");
+        let id = rig.ordered(words("猫が振り向く")).await;
+        rig.reaches(&id, "generating").await;
+        rig.posted("comfyui", "/prompt").await;
+        rig.kill_server(KILL);
+        // the machine is started anew: ComfyUI is stopped, and gpu-switch does not answer yet
+        rig.set("comfy_off", "");
+        rig.set("switch_down", "");
+        rig.clear("owner");
+        rig.start_server().await;
+        waits_for(&rig, &id, 1, "gpu-switch").await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let job = rig.job(&id).await;
+        assert_eq!(job["phase"], "waiting", "not failed: {job}");
+        // gpu-switch hands the GPU over, which starts ComfyUI anew: it lost the take
+        rig.clear("switch_down");
+        sent_times(&rig, &id, 2).await;
+        rig.clear("hold");
+        let job = rig.reaches(&id, "done").await;
+        assert_eq!(job["failure"], Value::Null, "{job}");
+        assert_eq!(job["sends"], 2, "made again, once");
+        let dones = said_done(&rig, 1).await;
+        assert_eq!(dones[0]["held"], true, "{dones:?}");
+    }
+
+    #[tokio::test]
+    async fn a_take_whose_comfyui_was_stopped_for_another_tenant_waits_for_gpu_switch_however_long()
+    {
+        let rig = Rig::new().await;
+        rig.set("lease_seconds", "2");
+        rig.set("hold", "");
+        let id = rig.ordered(words("猫が振り向く")).await;
+        rig.reaches(&id, "generating").await;
+        rig.posted("comfyui", "/prompt").await;
+        // the lease is taken back and ComfyUI stopped for another tenant; then gpu-switch is
+        // started anew, and does not answer for longer than ComfyUI is looked at before it
+        // counts as gone
+        rig.set("take_back", "render");
+        waits_for(&rig, &id, 1, "Render").await;
+        rig.set("switch_down", "");
+        waits_for(&rig, &id, 1, "gpu-switch").await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let job = rig.job(&id).await;
+        assert_eq!(job["phase"], "waiting", "not failed: {job}");
+        rig.clear("switch_down");
+        waits_for(&rig, &id, 1, "Render").await;
+        rig.clear("gpu_busy");
+        sent_times(&rig, &id, 2).await;
+        rig.clear("hold");
+        let job = rig.reaches(&id, "done").await;
+        assert_eq!(job["failure"], Value::Null, "{job}");
+        assert_eq!(rig.saved(), [video(&id)], "made once, and kept");
+        let dones = said_done(&rig, 1).await;
+        assert_eq!(dones[0]["held"], true, "{dones:?}");
+    }
+
+    #[tokio::test]
+    async fn a_take_a_killed_desk_left_in_comfyui_is_followed_while_gpu_switch_does_not_answer() {
+        let mut rig = Rig::new().await;
+        rig.set("hold", "");
+        let id = rig.ordered(words("猫が振り向く")).await;
+        rig.reaches(&id, "generating").await;
+        rig.posted("comfyui", "/prompt").await;
+        rig.kill_server(KILL);
+        rig.set("switch_down", "");
+        rig.start_server().await;
+        // ComfyUI ends the take while gpu-switch still does not answer
+        rig.clear("hold");
+        let job = rig.reaches(&id, "done").await;
+        assert_eq!(job["failure"], Value::Null, "{job}");
+        assert_eq!(sent(&rig, &id), 1, "not sent again");
+        assert_eq!(waits_said(&rig), 0, "ComfyUI is followed meanwhile");
+        rig.clear("switch_down");
+        rig.posted("gpu-switch", "/api/release").await;
+    }
+
+    #[tokio::test]
+    async fn a_take_that_waits_for_gpu_switch_is_stopped_when_asked_and_the_desk_goes_on() {
+        let rig = Rig::new().await;
+        rig.set("switch_down", "");
+        let first = rig.ordered(words("一本目")).await;
+        waits_for(&rig, &first, 1, "gpu-switch").await;
+        let (status, job) = rig.cancel_take(&first, "1").await;
+        assert_eq!(status, 200, "{job}");
+        let take = rig.take_reaches(&first, 1, "cancelled").await;
+        assert_eq!(take["failure"], Value::Null, "{take}");
+        rig.clear("switch_down");
+        let second = rig.ordered(words("二本目")).await;
+        let job = rig.reaches(&second, "done").await;
+        assert_eq!(job["failure"], Value::Null, "{job}");
+        rig.posted("gpu-switch", "/api/release").await;
+        assert_eq!(
+            steps(&rig),
+            ["lease", &format!("prompt {second}"), "done", "release"],
+            "the stopped take was never sent, and took no lease"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_take_fails_at_once_when_gpu_switch_answers_with_an_error() {
+        let rig = Rig::new().await;
+        for (code, said) in [
+            ("500", "comfyui.service did not start"),
+            ("404", "no tenant \"video\""),
+        ] {
+            rig.set("switch_error", code);
+            let id = rig.ordered(words("猫が振り向く")).await;
+            let job = rig.reaches(&id, "failed").await;
+            assert_eq!(job["failure"]["at"], "gpu", "{code}: {job}");
+            assert_eq!(
+                job["failure"]["message"],
+                format!("gpu-switch: {said}"),
+                "{code}: {job}"
+            );
+            rig.clear("switch_error");
+        }
+        assert_eq!(
+            rig.posts("gpu-switch", "/api/switch").len(),
+            2,
+            "asked once each"
+        );
+        assert!(rig.posts("comfyui", "/prompt").is_empty());
+    }
+
     #[tokio::test]
     async fn a_take_longer_than_its_lease_renews_it_and_keeps_it() {
         let rig = Rig::new().await;

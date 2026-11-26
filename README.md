@@ -386,7 +386,11 @@ switch for stills, and an order for one is refused.
    until it is granted. Who gets the GPU next is up to gpu-switch. The lease is renewed as
    often as gpu-switch says for as long as the take is under way, so nobody else is handed the
    GPU, and ComfyUI is not stopped, while a long video is made. A gpu-switch older than leases (before
-   0.1.4) is asked without one, every three seconds while others are busy.
+   0.1.4) is asked without one, every three seconds while others are busy. While gpu-switch
+   does not answer, because it is stopped or being started anew by an update, the take waits:
+   the page says gpu-switch の応答を待っています, and it is asked again every three seconds
+   until it answers. An error it answers with, such as a unit that did not start or a tenant
+   it does not know, fails the take at `gpu`.
 4. **Model.** When ComfyUI holds another video model than the job's, or may do, it is made to
    let go of it first. Where several models are on offer, prompts that others queued in
    ComfyUI are waited for before that (["Choosing the video model"](#choosing-the-video-model)).
@@ -505,7 +509,8 @@ Besides the jobs:
   lasts without being renewed. A take that was generating asks for it again before ComfyUI is
   asked about its prompt: it is still held, or held anew, or the take waits in line while
   another tenant has the GPU, which stopped ComfyUI and the take is made again once the GPU
-  is back. Its job is said to be done once it is kept, as always.
+  is back. While gpu-switch does not answer, ComfyUI is followed without it. Its job is said
+  to be done once it is kept, as always.
 - **Exports.** What an export was begun with is kept beside the file it joins into, while it
   is under way: the label, its jobs in their order, and the time the file is named after
   (`exports/<label>.json`, or `r18/exports/<label>.json` for an R18 label). An
@@ -1304,7 +1309,8 @@ that is furthest on its way. A program that knows one making to a job reads thos
 
 A take has a `phase`: `queued`, `writing` (the LLM writes the job's prompt), `waiting` (for the GPU, with
 `waiting_for` naming who is busy, for prompts of others in ComfyUI's queue, with `waiting_for`
-`["ComfyUI"]`, and for ComfyUI to let go of another model), `generating`,
+`["ComfyUI"]`, for gpu-switch to answer, with `waiting_for` `["gpu-switch"]`, and for ComfyUI
+to let go of another model), `generating`,
 and the ends `done`, `failed` and `cancelled`. A failed take
 says where it stopped in `failure.at` (`llm`, `gpu` or `comfyui`, and `interrupted` in the
 records of earlier versions, which failed the job under way when they started again) and why
@@ -1523,6 +1529,8 @@ around them.
 - The lease is renewed by a worker of its own, as often as gpu-switch says (every 30 seconds
   by default). While gpu-switch does not answer, the take goes on, and a lease that ran out
   meanwhile is taken anew when it answers again, unless another tenant was handed the GPU.
+- A take waits for gpu-switch for as long as gpu-switch does not answer: video-desk does not
+  give up by itself. Stop the take to end it sooner.
 - When a lease goes to another tenant while ComfyUI still makes the take, as one that ran out
   with a tenant in line, whom gpu-switch holds off until ComfyUI is done, the take is followed
   to its end without it. The GPU is asked for again once ComfyUI does not answer.

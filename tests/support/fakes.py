@@ -18,6 +18,10 @@ that did not have it, and stops it when the GPU is given back.
   comfy_reject  while present, POST /prompt answers 400 with a node error
   comfy_error   while present, a prompt ends with an execution error
   comfy_down    while present, every request answers 503
+  comfy_off     while present, ComfyUI is stopped: every request is closed without an answer.
+                The switch below sets it when it stops ComfyUI for another tenant, and removes
+                it when it hands the GPU to a tenant that did not have it: ComfyUI starts anew,
+                having forgotten its queue, its history and its models
   comfy_slow    while present, a model that is let go of takes its time: the free memory
                 grows at every look, and the model is in memory until the flag is gone
   comfy_unheard the next POST /free is answered and not heard (the flag is removed): the
@@ -57,6 +61,8 @@ gpu-switch (SWITCH_PORT), as gpu-switch 0.1.4 answers, with leases: a request wi
   switch_old    while present, it answers as gpu-switch 0.1.3, which has no leases: 422 to
                 "lease", 404 to POST /api/done
   switch_down   while present, every request is closed without an answer
+  switch_error  while present, POST /api/switch answers with the error of the status the flag
+                holds: 500 (failed: ComfyUI did not start) or 404 (unknown_tenant)
   A holder of a lease that gives the GPU back leaves stopped_before_done: ComfyUI would be
   stopped under a take that has not said it is done. POST /api/done is noted with whether the
   tenant held a lease then ("held"), the files ComfyUI's output holds for the desk ("output")
@@ -138,7 +144,6 @@ asking = [0, 0]  # the requests the LLM has at the moment, and the most it had a
 GIB = 1 << 30
 lease = [None]  # the lease gpu-switch holds for a tenant: tenant, since, renewed
 taken_back = [None]  # the last lease gpu-switch took back
-comfy_off = [False]  # gpu-switch has ComfyUI stopped for another tenant
 
 
 REF_NAMES = {f"ref_images.ref_image_{n}" for n in range(9)}
@@ -321,7 +326,7 @@ class Comfy(Base):
     service = "comfyui"
 
     def do_GET(self):
-        if comfy_off[0]:
+        if flag("comfy_off"):
             # stopped: the connection is closed without an answer
             self.close_connection = True
             return
@@ -385,7 +390,7 @@ class Comfy(Base):
         self.answer({}, 404)
 
     def do_POST(self):
-        if comfy_off[0]:
+        if flag("comfy_off"):
             self.close_connection = True
             return
         if flag("comfy_down"):
@@ -522,7 +527,7 @@ def hand_away(tenant):
     with open(path("owner"), "w") as f:
         f.write(tenant)
     mark("gpu_busy")
-    comfy_off[0] = True
+    mark("comfy_off")
 
 
 def done_takes():
@@ -583,6 +588,11 @@ class Switch(Base):
             data = self.json()
         if self.path == "/api/switch":
             to = data["to"]
+            if flag("switch_error"):
+                code = int(open(path("switch_error")).read().strip())
+                error = {500: {"error": "failed", "message": "comfyui.service did not start"},
+                         404: {"error": "unknown_tenant", "message": f"no tenant \"{to}\""}}[code]
+                return self.answer(error, code)
             if flag("switch_old") and "lease" in data:
                 return self.answer(b"Failed to deserialize the JSON body into the target type: unknown field `lease`\n",
                                    422, "text/plain; charset=utf-8")
@@ -608,9 +618,9 @@ class Switch(Base):
             changed = before != to
             if changed:
                 # as the real one: what the tenant runs is started, or emptied of the last one's work
-                if comfy_off[0]:
+                if flag("comfy_off"):
                     forget()
-                    comfy_off[0] = False
+                    os.remove(path("comfy_off"))
                 empty()
             with open(path("owner"), "w") as f:
                 f.write(to)

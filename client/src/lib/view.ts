@@ -647,6 +647,16 @@ export interface Standing {
   kind: Kind;
 }
 
+/** What a take waits for, among the tenants it names, while gpu-switch does not answer. */
+const GPU_SWITCH = "gpu-switch";
+
+/** What a waiting take says that it waits for: those that are busy, or gpu-switch's answer. */
+function waitingFor(names: string[]): string {
+  return names.includes(GPU_SWITCH)
+    ? `${GPU_SWITCH} の応答を待っています`
+    : `${names.join("・")} の仕事が終わるのを待っています`;
+}
+
 /** Where a job or a take stands, in a few words. `usualSeconds` is how long such a video usually takes. */
 export function status(
   job: Standing,
@@ -666,9 +676,7 @@ export function status(
           : "モデルを入れ替えています";
       return {
         text:
-          job.waiting_for.length > 0
-            ? `${job.waiting_for.join("・")} の仕事が終わるのを待っています`
-            : handing,
+          job.waiting_for.length > 0 ? waitingFor(job.waiting_for) : handing,
         tone: "busy",
       };
     }

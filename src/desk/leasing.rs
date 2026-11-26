@@ -6,10 +6,10 @@
 //! tenant all the same (it was taken back, or ran out, while a tenant waited in line), the take
 //! asks for the GPU again in line once ComfyUI does not answer, and a take whose prompt ComfyUI
 //! lost meanwhile is made again. A gpu-switch older than leases is asked as before there were
-//! any.
+//! any. While gpu-switch does not answer, the take waits for it.
 use super::{Desk, now};
 use crate::{
-    gpu::{Asked, Done, Leasing, Switch},
+    gpu::{Asked, Done, Leasing, Switch, Unasked},
     job::{Job, Phase, Take},
     model::{Held, Mark},
 };
@@ -25,6 +25,21 @@ const ASK_AGAIN: Duration = Duration::from_secs(3);
 /// How long a request for the GPU stands in gpu-switch's line before it is sent again: the
 /// answer tells the page who is busy then.
 const LINE_WAIT: Duration = Duration::from_secs(10);
+/// What a take waits for, in `waiting_for`, while gpu-switch does not answer.
+const GPU_SWITCH: &str = "gpu-switch";
+
+/// What a take asks gpu-switch for the GPU for, which decides how it asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Asking {
+    /// To make it: before it is queued in ComfyUI, the first time or again, and while ComfyUI
+    /// does not answer for it. It waits while gpu-switch does not answer, and a gpu-switch
+    /// older than leases is asked without one.
+    ToMake,
+    /// For a take a stopped server left in ComfyUI, before ComfyUI is asked about it: with a
+    /// lease only, and given up while gpu-switch does not answer, so that ComfyUI is followed
+    /// meanwhile.
+    Resumed,
+}
 
 impl Desk {
     pub(super) fn leasing(&self) -> MutexGuard<'_, Leasing> {
@@ -43,32 +58,53 @@ impl Desk {
     /// Asks gpu-switch for the GPU for a take, with a lease where gpu-switch keeps leases, for
     /// as long as others go before it: meanwhile the take waits, and says for whom. The first
     /// request does not stand in line, so a refusal names at once who is busy; the next ones
-    /// do. Where gpu-switch keeps no leases, the GPU is asked for without one (`plain`), every
-    /// three seconds as before there were leases; or, without `plain`, not at all. Answers
-    /// whether the GPU came from another tenant (`changed`).
+    /// do. Where gpu-switch keeps no leases, the GPU is asked for without one, every three
+    /// seconds as before there were leases; or, for a take that was `Resumed`, not at all.
+    /// While gpu-switch does not answer, the take waits for it, says so, and asks again every
+    /// three seconds, for as long as it takes; one that was `Resumed` gives up. An error
+    /// gpu-switch answers with is given up at once. Answers whether the GPU came from another
+    /// tenant (`changed`).
     pub(super) async fn take_gpu(
         &self,
         job: &Job,
         take: &Take,
         switch: &Switch,
-        plain: bool,
+        asking: Asking,
     ) -> Result<bool, String> {
         let n = take.n;
         let started = Instant::now();
-        let owner = switch.owner().await?;
+        // since when gpu-switch has not answered the take, while it waits for that
+        let mut unanswered = None;
+        let owner = loop {
+            match switch.owner().await {
+                Ok(owner) => break owner,
+                Err(e) => self.unheard(job, take, asking, e, &mut unanswered).await?,
+            }
+        };
         if owner.as_deref() != Some(switch.tenant()) {
             self.borrow(owner);
         }
         // the seconds to stand in line, while the GPU is asked for with a lease
         let mut wait = Some(0);
-        let mut refused = false;
+        // it waited: for others, or for gpu-switch to answer
+        let mut waited = unanswered.is_some();
         let changed = loop {
-            let asked = switch.ask(wait.is_some(), wait.unwrap_or(0)).await?;
+            let asked = match switch.ask(wait.is_some(), wait.unwrap_or(0)).await {
+                Ok(asked) => asked,
+                Err(e) => {
+                    self.unheard(job, take, asking, e, &mut unanswered).await?;
+                    waited = true;
+                    continue;
+                }
+            };
+            if let Some(since) = unanswered.take() {
+                info!(job = %job.id, take = n, seconds = since.elapsed().as_secs_f64(), "gpu-switch answers again");
+            }
             self.leasing().answered(&asked);
             match asked {
                 Asked::Granted { changed, .. } => break changed,
                 Asked::Busy(names) => {
-                    refused = true;
+                    waited = true;
                     self.update_take(&job.id, n, |take| {
                         if take.phase != Phase::Waiting {
                             take.enter(Phase::Waiting, now());
@@ -80,8 +116,8 @@ impl Desk {
                         None => crate::pace::wait(ASK_AGAIN).await,
                     }
                 }
-                Asked::Unleased if plain => wait = None,
-                Asked::Unleased => return Ok(false),
+                Asked::Unleased if asking == Asking::Resumed => return Ok(false),
+                Asked::Unleased => wait = None,
             }
         };
         // a lease to renew from now on
@@ -95,10 +131,10 @@ impl Desk {
             let take = job.take(n)?;
             Some(take.took.waiting.is_none() || !take.waiting_for.is_empty())
         });
-        if refused || unsaid == Some(true) {
+        if waited || unsaid == Some(true) {
             self.update_take(&job.id, n, |take| {
                 take.waiting_for.clear();
-                if refused || take.took.waiting.is_none() {
+                if waited || take.took.waiting.is_none() {
                     take.took.waiting = Some(started.elapsed().as_secs_f64());
                 }
             });
@@ -106,11 +142,43 @@ impl Desk {
         Ok(changed)
     }
 
+    /// What a take does when gpu-switch gave no answer to its request for the GPU (`e`): it
+    /// waits while gpu-switch does not answer, says so the first time, and asks again a moment
+    /// later. A take that was `Resumed`, and an error gpu-switch answered with, give up.
+    /// `since` is when gpu-switch stopped answering the take.
+    async fn unheard(
+        &self,
+        job: &Job,
+        take: &Take,
+        asking: Asking,
+        e: Unasked,
+        since: &mut Option<Instant>,
+    ) -> Result<(), String> {
+        let e = match e {
+            Unasked::Unanswered(e) if asking == Asking::ToMake => e,
+            e => return Err(e.to_string()),
+        };
+        if since.is_none() {
+            *since = Some(Instant::now());
+            warn!(job = %job.id, take = take.n, "{e}: the take waits for gpu-switch, and asks again");
+            self.update_take(&job.id, take.n, |take| {
+                if take.phase != Phase::Waiting {
+                    take.enter(Phase::Waiting, now());
+                }
+                take.waiting_for = vec![GPU_SWITCH.to_owned()];
+            });
+        }
+        crate::pace::wait(ASK_AGAIN).await;
+        Ok(())
+    }
+
     /// Asks for the GPU again for a take that is in ComfyUI while ComfyUI does not answer, as
     /// while gpu-switch has stopped it for another tenant. Waits in line until gpu-switch hands
-    /// the GPU back, which starts ComfyUI. Answers whether the GPU came back from another tenant. A gpu-switch that does
-    /// not answer fails nothing: the take goes on as ComfyUI tells, and the GPU is asked for
-    /// again at the next look. `unanswered` counts the requests in a row it did not answer.
+    /// the GPU back, which starts ComfyUI, and waits while gpu-switch does not answer: ComfyUI
+    /// is not counted as gone meanwhile. Answers whether the GPU came back from another
+    /// tenant. An error gpu-switch answers with fails nothing: the take goes on as ComfyUI
+    /// tells, and the GPU is asked for again at the next look. `unanswered` counts such
+    /// answers in a row.
     pub(super) async fn regain(
         &self,
         job: &Job,
@@ -118,7 +186,7 @@ impl Desk {
         switch: &Switch,
         unanswered: &mut u32,
     ) -> bool {
-        match self.take_gpu(job, take, switch, true).await {
+        match self.take_gpu(job, take, switch, Asking::ToMake).await {
             Ok(changed) => {
                 *unanswered = 0;
                 changed
