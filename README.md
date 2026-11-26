@@ -1445,9 +1445,16 @@ The integration and end-to-end tests start the real binary with stand-ins for Co
 gpu-switch, the LLM and the depot (`tests/support/fakes.py`), so they need neither a GPU nor
 those services. They start the binary and the stand-ins with `DESK_TEMPO=10`: the desk looks
 again ten times as often at what it waits for, and so do the stand-ins and, in the end-to-end
-run, the page; how long anything may take is not changed. The end-to-end run listens on port
-5290 and the 24 after it; `E2E_PORT` moves them, so that two copies of the repository can run it
-at once.
+run, the page; how long anything may take is not changed.
+
+The end-to-end tests run side by side in `E2E_WORKERS` browsers (one when it is unset).
+`bin/verify` sets it from the memory the system can spare (one below 5 GiB, two below 8 GiB, four
+from 8 GiB on), as each browser takes about 0.6 GiB with its desks and stand-ins;
+`E2E_WORKERS=1 bin/verify` runs them one by one. Each browser has desks of its own on 15 ports,
+from port 5290 for the first and 20 ports further for each next one. `E2E_PORT` moves them, so that
+two copies of the repository can run the tests at once when their `E2E_PORT` lie 20 times the
+browsers apart. When something else holds one of these ports as a run begins, the run stops before
+its first test and the error names the port.
 
 To run some tests alone:
 
@@ -1456,6 +1463,7 @@ DESK_TEMPO=1 cargo test --test desk           # at the pace of a desk in use
 cargo test --test desk restart::               # the tests that end the server in the middle of its work
 cargo test --test desk -- --skip restart::     # the others
 npm --prefix client run test:e2e -- -g "title" # the end-to-end tests whose title has these words
+E2E_WORKERS=4 npm --prefix client run test:e2e # every end-to-end test, in four browsers
 ```
 
 ## License
