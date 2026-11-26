@@ -14,6 +14,33 @@ import type {
 } from "../lib/api";
 import cancelled from "./samples/cancelled.json";
 import chosen from "./samples/chosen.json";
+import chosenSecond from "./samples/chosen.second.json";
+import chosenStillFourth from "./samples/chosen.still-fourth.json";
+import chosenThird from "./samples/chosen.third.json";
+import jobsTakes from "./samples/jobs.takes.json";
+import jobsTakesAdopted from "./samples/jobs.takes-adopted.json";
+import jobsTakesAdoptedMaking from "./samples/jobs.takes-adopted-making.json";
+import jobsTakesAllMade from "./samples/jobs.takes-all-made.json";
+import jobsTakesMade from "./samples/jobs.takes-made.json";
+import jobsTakesOneLeft from "./samples/jobs.takes-one-left.json";
+import jobsTakesStopping from "./samples/jobs.takes-stopping.json";
+import jobsTakesUnadopted from "./samples/jobs.takes-unadopted.json";
+import takeStopping from "./samples/take-stopping.json";
+import chosenFiveSecond from "./samples/chosen.five-second.json";
+import chosenFiveThird from "./samples/chosen.five-third.json";
+import chosenFourThird from "./samples/chosen.four-third.json";
+import chosenThreeSecond from "./samples/chosen.three-second.json";
+import chosenThreeThird from "./samples/chosen.three-third.json";
+import deletedMaking from "./samples/deleted.making.json";
+import jobsDeleting from "./samples/jobs.deleting.json";
+import jobsSettledAlone from "./samples/jobs.settled-alone.json";
+import jobsSettledOneMore from "./samples/jobs.settled-one-more.json";
+import jobsSettledTwoMaking from "./samples/jobs.settled-two-making.json";
+import jobsTakesFifthMaking from "./samples/jobs.takes-fifth-making.json";
+import jobsTakesFive from "./samples/jobs.takes-five.json";
+import jobsTakesThree from "./samples/jobs.takes-three.json";
+import settledSecond from "./samples/settled.second.json";
+import settledStopping from "./samples/settled.stopping.json";
 import depot from "./samples/depot.json";
 import depotNone from "./samples/depot.none.json";
 import depotRefs from "./samples/depot.refs.json";
@@ -31,6 +58,7 @@ import jobsCancelled from "./samples/jobs.cancelled.json";
 import jobsDoneAgain from "./samples/jobs.done-again.json";
 import jobsDone from "./samples/jobs.done.json";
 import jobsFailedAgain from "./samples/jobs.failed-again.json";
+import jobsFailedComfyui from "./samples/jobs.failed-comfyui.json";
 import jobsFailed from "./samples/jobs.failed.json";
 import jobsGenerating from "./samples/jobs.generating.json";
 import jobsGeneratingSwapped from "./samples/jobs.generating-swapped.json";
@@ -39,6 +67,12 @@ import jobsQueued from "./samples/jobs.queued.json";
 import jobsStill from "./samples/jobs.still.json";
 import jobsStillAgain from "./samples/jobs.still-again.json";
 import jobsStillFailed from "./samples/jobs.still-failed.json";
+import jobsStillTakes from "./samples/jobs.still-takes.json";
+import jobsStillTakesMaking from "./samples/jobs.still-takes-making.json";
+import jobsStillTakesStopped from "./samples/jobs.still-takes-stopped.json";
+import jobsThreeTakes from "./samples/jobs.three-takes.json";
+import jobsThreeTakesChosen from "./samples/jobs.three-takes-chosen.json";
+import jobsWritingTakes from "./samples/jobs.writing-takes.json";
 import jobsSwapping from "./samples/jobs.swapping.json";
 import jobsWaiting from "./samples/jobs.waiting.json";
 import jobsWriting from "./samples/jobs.writing.json";
@@ -112,12 +146,40 @@ export const checked = [
   takeAdded.body satisfies Read<Job>,
   cancelled.body satisfies Read<Job>,
   chosen.body satisfies Read<Job>,
+  chosenSecond.body satisfies Read<Job>,
+  chosenStillFourth.body satisfies Read<Job>,
+  chosenThird.body satisfies Read<Job>,
+  takeStopping.body satisfies Read<Job>,
+  chosenThreeSecond.body satisfies Read<Job>,
+  chosenThreeThird.body satisfies Read<Job>,
+  chosenFiveSecond.body satisfies Read<Job>,
+  chosenFiveThird.body satisfies Read<Job>,
+  chosenFourThird.body satisfies Read<Job>,
+  settledSecond.body satisfies Read<Job>,
+  settledStopping.body satisfies Read<Job>,
+  deletedMaking.body satisfies Read<Job>,
+  jobsTakesThree.body satisfies Read<Listing>,
+  jobsTakesFifthMaking.body satisfies Read<Listing>,
+  jobsTakesFive.body satisfies Read<Listing>,
+  jobsSettledOneMore.body satisfies Read<Listing>,
+  jobsSettledTwoMaking.body satisfies Read<Listing>,
+  jobsSettledAlone.body satisfies Read<Listing>,
+  jobsDeleting.body satisfies Read<Listing>,
+  jobsTakes.body satisfies Read<Listing>,
+  jobsTakesAdopted.body satisfies Read<Listing>,
+  jobsTakesAdoptedMaking.body satisfies Read<Listing>,
+  jobsTakesAllMade.body satisfies Read<Listing>,
+  jobsTakesMade.body satisfies Read<Listing>,
+  jobsTakesOneLeft.body satisfies Read<Listing>,
+  jobsTakesStopping.body satisfies Read<Listing>,
+  jobsTakesUnadopted.body satisfies Read<Listing>,
   settled.body satisfies Read<Job>,
   moved.body satisfies Read<Job>,
   jobsDone.body satisfies Read<Listing>,
   jobsDoneAgain.body satisfies Read<Listing>,
   jobsFailed.body satisfies Read<Listing>,
   jobsFailedAgain.body satisfies Read<Listing>,
+  jobsFailedComfyui.body satisfies Read<Listing>,
   jobsWriting.body satisfies Read<Listing>,
   jobsWaiting.body satisfies Read<Listing>,
   jobsGenerating.body satisfies Read<Listing>,
@@ -126,6 +188,12 @@ export const checked = [
   jobsCancelled.body satisfies Read<Listing>,
   jobsPictures.body satisfies Read<Listing>,
   jobsStill.body satisfies Read<Listing>,
+  jobsStillTakes.body satisfies Read<Listing>,
+  jobsStillTakesMaking.body satisfies Read<Listing>,
+  jobsStillTakesStopped.body satisfies Read<Listing>,
+  jobsThreeTakes.body satisfies Read<Listing>,
+  jobsThreeTakesChosen.body satisfies Read<Listing>,
+  jobsWritingTakes.body satisfies Read<Listing>,
   jobsStillAgain.body satisfies Read<Listing>,
   jobsStillFailed.body satisfies Read<Listing>,
   jobsSwapping.body satisfies Read<Listing>,

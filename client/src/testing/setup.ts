@@ -70,6 +70,11 @@ beforeEach(() => {
   Element.prototype.scrollBy = () => {};
   window.scrollBy = () => {};
   window.scrollTo = () => {};
+  // a press keeps to what it began on (pointer capture), which jsdom has not: the events a test
+  // fires go there all the same
+  Element.prototype.setPointerCapture = () => {};
+  Element.prototype.releasePointerCapture = () => {};
+  Element.prototype.hasPointerCapture = () => false;
   let urls = 0;
   // every file is given a URL of its own, as a browser does
   URL.createObjectURL = () => `blob:desk/${(urls += 1)}`;

@@ -232,10 +232,86 @@ const situations: Record<
       method: "PATCH",
       body: JSON.stringify({ chosen: 2 }),
     }),
+  "chosen.third": (desk) => {
+    desk.leads("PATCH /api/jobs/{}", "chosen.third");
+    return desk.fetch(`/api/jobs/${desk.has("一本目", "takes-made").id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ chosen: 3 }),
+    });
+  },
+  "chosen.still-fourth": (desk) => {
+    desk.leads("PATCH /api/jobs/{}", "chosen.still-fourth");
+    return desk.fetch(
+      `/api/jobs/${desk.has("一本目", "still-takes-stopped").id}`,
+      { method: "PATCH", body: JSON.stringify({ chosen: 4 }) },
+    );
+  },
+  "chosen.second": (desk) => {
+    desk.leads("PATCH /api/jobs/{}", "chosen.second");
+    return desk.fetch(`/api/jobs/${desk.has("一本目", "takes-all-made").id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ chosen: 2 }),
+    });
+  },
   "take-deleted": (desk) =>
     desk.fetch(`/api/jobs/${desk.has("一本目", "done-again").id}/takes/2`, {
       method: "DELETE",
     }),
+  "chosen.three-second": (desk) => {
+    desk.leads("PATCH /api/jobs/{}", "chosen.three-second");
+    return desk.fetch(`/api/jobs/${desk.has("一本目", "takes-three").id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ chosen: 2 }),
+    });
+  },
+  "chosen.three-third": (desk) => {
+    desk.leads("PATCH /api/jobs/{}", "chosen.three-third");
+    return desk.fetch(`/api/jobs/${desk.has("一本目", "takes-three").id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ chosen: 3 }),
+    });
+  },
+  "chosen.five-second": (desk) => {
+    desk.leads("PATCH /api/jobs/{}", "chosen.five-second");
+    return desk.fetch(`/api/jobs/${desk.has("一本目", "takes-five").id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ chosen: 2 }),
+    });
+  },
+  "chosen.five-third": (desk) => {
+    desk.leads("PATCH /api/jobs/{}", "chosen.five-third");
+    return desk.fetch(`/api/jobs/${desk.has("一本目", "takes-five").id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ chosen: 3 }),
+    });
+  },
+  "chosen.four-third": (desk) => {
+    desk.leads("PATCH /api/jobs/{}", "chosen.four-third");
+    return desk.fetch(`/api/jobs/${desk.has("一本目", "takes-all-made").id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ chosen: 3 }),
+    });
+  },
+  "settled.second": (desk) => {
+    desk.leads("POST /api/jobs/{}/takes/{}/settle", "settled.second");
+    const one = desk.has("一本目", "takes-all-made");
+    return desk.fetch(`/api/jobs/${one.id}/takes/2/settle`, { method: "POST" });
+  },
+  "settled.stopping": (desk) => {
+    desk.leads("POST /api/jobs/{}/takes/{}/settle", "settled.stopping");
+    const one = desk.has("一本目", "settled-two-making");
+    return desk.fetch(`/api/jobs/${one.id}/takes/2/settle`, { method: "POST" });
+  },
+  "deleted.making": (desk) => {
+    desk.leads("DELETE /api/jobs/{}", "deleted.making");
+    const one = desk.has("一本目", "generating");
+    return desk.fetch(`/api/jobs/${one.id}`, { method: "DELETE" });
+  },
+  "take-stopping": (desk) => {
+    desk.leads("DELETE /api/jobs/{}/takes/{}", "take-stopping");
+    const one = desk.has("一本目", "takes-adopted-making");
+    return desk.fetch(`/api/jobs/${one.id}/takes/5`, { method: "DELETE" });
+  },
   settled: (desk) =>
     desk.fetch(
       `/api/jobs/${desk.has("一本目", "done-again").id}/takes/2/settle`,

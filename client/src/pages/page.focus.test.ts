@@ -21,6 +21,7 @@ import {
   dialog,
   drop,
   fill,
+  focusOn,
   make,
   opener,
   order,
@@ -75,10 +76,6 @@ function tallPng(name = "tall.png"): File {
 /** `count` wide PNG files. */
 const pngs = (count: number) =>
   Array.from({ length: count }, (_, n) => png(`handed-${n}.png`));
-
-/** Waits until what `element` finds has the focus. */
-const focusOn = (element: () => Element) =>
-  waitFor(() => expect(document.activeElement).toBe(element()));
 
 const button = (within_: HTMLElement, name?: string | RegExp) =>
   within(within_).getByRole("button", name === undefined ? {} : { name });

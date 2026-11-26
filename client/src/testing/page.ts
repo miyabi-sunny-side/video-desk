@@ -310,6 +310,45 @@ export function media(
 export const fire = (element: EventTarget, type: string) =>
   element.dispatchEvent(new Event(type));
 
+/**
+ * Has every video the page is given from now on read its file as a browser does: a moment
+ * after its address is set, it knows how long it is (`seconds` of its address) and how large
+ * (160x96), and stands at its first picture, ready to play (`loadedmetadata`, `loadeddata`,
+ * `canplay`). Where it plays, and that it ended, a test says (`media`).
+ */
+export function films(seconds: (url: string) => number = () => 1) {
+  const own = Object.getOwnPropertyDescriptor(
+    HTMLMediaElement.prototype,
+    "src",
+  )!;
+  vi.spyOn(HTMLMediaElement.prototype, "src", "set").mockImplementation(
+    function (this: HTMLMediaElement, url: string) {
+      own.set!.call(this, url);
+      setTimeout(() => {
+        if (this.getAttribute("src") !== url) {
+          return;
+        }
+        media(this, {
+          duration: seconds(url),
+          videoWidth: 160,
+          videoHeight: 96,
+          readyState: 4,
+          seeking: false,
+          currentTime: 0,
+        });
+        Object.defineProperty(this, "ended", {
+          value: false,
+          configurable: true,
+          writable: true,
+        });
+        for (const type of ["loadedmetadata", "loadeddata", "canplay"]) {
+          fire(this, type);
+        }
+      });
+    },
+  );
+}
+
 /** Clicks `element` as the mouse does: pressed, what it is (a button, a field) takes the focus, and then it is clicked. */
 export async function click(element: HTMLElement) {
   element.focus();
@@ -317,7 +356,7 @@ export async function click(element: HTMLElement) {
 }
 
 /** Whether `one` is drawn: neither it nor what holds it is hidden, and no closed `<details>` holds it outside its summary. */
-function drawn(one: HTMLElement): boolean {
+export function drawn(one: Element): boolean {
   for (let at: Element | null = one; at; at = at.parentElement) {
     if (at.hasAttribute("hidden") || getComputedStyle(at).display === "none") {
       return false;
@@ -564,3 +603,71 @@ export const replace = () =>
   within(retranslate()).getByRole<HTMLButtonElement>("button", {
     name: "置き換える",
   });
+
+/** The takes of an open card; `null` where it lists none. */
+export const takeList = (card: HTMLElement) =>
+  within(card).queryByRole("group", { name: "候補" });
+/** The pill of take `n` as it is pressed: the label that holds its radio. */
+export const pickOf = (card: HTMLElement, n: number) =>
+  takePill(card, n).closest("label")!;
+/** What gives the job of an open card another take. */
+export const againOf = (card: HTMLElement) =>
+  within(card).getByRole("button", { name: "同じ内容でもう一度作る" });
+/** What stops every take of an open card that is not over; `null` while there is none, where its place stays unseen. */
+export const stopper = (card: HTMLElement) =>
+  within(card).queryByRole("button", { name: "止める" });
+/** What a folded row says of the takes of its job; `null` where it says nothing. */
+export const tallied = (card: HTMLElement) =>
+  card.querySelector(".count .tally")?.textContent ?? null;
+/** The menu of a take. */
+export const takeMenu = () =>
+  screen.queryByRole("menu", { name: /^候補 \d+$/ });
+/** An item of the menu of a take: 採用, 本採用 or 削除, with why it cannot be chosen after its words. */
+export const takeItem = (text: "採用" | "本採用" | "削除") =>
+  within(takeMenu()!).getByRole("menuitem", { name: new RegExp(`^${text}`) });
+/** Opens the menu of take `n` of an open card with a right click. */
+export async function menuOf(card: HTMLElement, n: number) {
+  await fireEvent.contextMenu(pickOf(card, n));
+  await waitFor(() => expect(takeMenu()).not.toBeNull());
+}
+/** Deletes take `n` of an open card from its menu: no question is asked. */
+export async function dropTake(card: HTMLElement, n: number) {
+  await menuOf(card, n);
+  await fireEvent.click(takeItem("削除"));
+}
+/** The window that asks before something is deleted; `null` while there is none. */
+export const asking = () => screen.queryByRole("dialog", { name: /を消す$/ });
+/** The window that asks before a take is settled on, and the others deleted; `null` while there is none. */
+export const settlingAsk = () =>
+  screen.queryByRole("dialog", { name: /を本採用$/ });
+/** What deletes the job of an open card with every take of it: none while the card is folded. */
+export const binsOf = (card: HTMLElement) =>
+  within(card).queryAllByRole("button", { name: "消す" });
+/** Presses the pill of take `n` with the mouse: its radio takes the focus, as the browser gives it to what a label is for. */
+export async function pressPick(card: HTMLElement, n: number) {
+  takePill(card, n).focus();
+  await fireEvent.click(pickOf(card, n));
+}
+/** Presses the pill of take `n` twice in a row, as a double click does. */
+export async function doubleClick(card: HTMLElement, n: number) {
+  await pressPick(card, n);
+  await pressPick(card, n);
+  await fireEvent.dblClick(pickOf(card, n));
+}
+/** What the radio of take `n` of an open card is called. */
+export const pillName = (card: HTMLElement, n: number) =>
+  takePill(card, n).getAttribute("aria-label");
+/** Whether the open card is turned to take `n`: its radio is checked. */
+export const checked = (card: HTMLElement, n: number) =>
+  (takePill(card, n) as HTMLInputElement).checked;
+/** Whether each card is open, in their order. */
+export const opened = () =>
+  cards().map((card) => opener(card).getAttribute("aria-expanded") === "true");
+/** Waits until what `element` finds has the focus. */
+export const focusOn = (element: () => Element) =>
+  waitFor(() => expect(document.activeElement).toBe(element()));
+/** Lets the time of the reading of the list go by, and waits for what the page then shows. */
+export async function after(check: () => void) {
+  await poll();
+  await waitFor(check);
+}

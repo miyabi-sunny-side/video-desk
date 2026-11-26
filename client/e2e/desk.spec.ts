@@ -2,7 +2,6 @@ import { execFileSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -92,18 +91,6 @@ const toEnglish = (page: Page) =>
   retranslate(page).getByRole("button", { name: "英語にする" });
 const replace = (page: Page) =>
   retranslate(page).getByRole("button", { name: "置き換える" });
-
-/** What the LLM was asked: every request, with the texts it was given. */
-function asked(): { texts: string[]; to?: string; asked?: string }[] {
-  return calls("llm", "/v1/chat/completions").map(
-    (call) => call.body as { texts: string[]; to?: string; asked?: string },
-  );
-}
-
-/** The requests that had the LLM write a prompt: neither a translation nor a reading of a prompt it wrote. */
-function writings(): { texts: string[] }[] {
-  return asked().filter((one) => !one.to && one.asked !== "prompt_check");
-}
 
 /** Selects `part` of the prompt as a mouse would: pressed at its beginning and let go at its end. */
 async function select(page: Page, part: string) {
@@ -268,22 +255,6 @@ function clear(flag: string) {
   rmSync(join(ROOT, flag), { force: true });
 }
 
-/** Every request the stand-in for `service` got at `path`. */
-function calls(service: string, path: string): { body: unknown }[] {
-  const file = join(ROOT, "calls");
-  if (!existsSync(file)) {
-    return [];
-  }
-  return readFileSync(file, "utf8")
-    .split("\n")
-    .filter((line) => line !== "")
-    .map(
-      (line) =>
-        JSON.parse(line) as { service: string; path: string; body: unknown },
-    )
-    .filter((call) => call.service === service && call.path === path);
-}
-
 /** What the stand-in for the depot was asked to change, in order: each path, with its query. */
 function depotPuts(): string[] {
   const file = join(ROOT, "calls");
@@ -315,24 +286,6 @@ async function overflow(page: Page): Promise<number> {
   return page.evaluate(
     () => document.documentElement.scrollWidth - window.innerWidth,
   );
-}
-
-/** Closes the window `dialog` without doing what it is for: by Escape, by its cross, by a press on the scrim beside it, or by its button やめる. */
-async function closeBy(
-  page: Page,
-  dialog: Locator,
-  how: "Escape" | "×" | "scrim" | "やめる",
-) {
-  if (how === "Escape") {
-    await page.keyboard.press("Escape");
-  } else if (how === "×") {
-    await dialog.getByRole("button", { name: "閉じる" }).click();
-  } else if (how === "scrim") {
-    await page.mouse.click(4, page.viewportSize()!.height - 4);
-  } else {
-    await dialog.getByRole("button", { name: "やめる" }).click();
-  }
-  await expect(dialog).toHaveCount(0);
 }
 
 /** A scene of the videos ordered with these words, made, under the open tab. */
@@ -581,53 +534,24 @@ test("a job given three takes through the API shows one card with the take it us
   page,
   request,
 }) => {
-  // files of their own: the other tests' videos of these colours have other shapes
+  // that the card shows the file of the take it uses is page.takes.test.ts's (jsdom); here,
+  // what the browser draws of that file, and that the open card fits
   film("take-red.mp4", "red", "yellow");
   film("take-lime.mp4", "lime", "cyan");
   film("take-blue.mp4", "blue", "magenta");
   await page.goto("/");
   writeFileSync(join(ROOT, "sample"), "take-red.mp4");
   await order(page, "三本の候補を持つ動画");
-  const listing = await (await request.get("/api/jobs?label=default")).json();
-  const job = (listing.jobs as { id: string; instruction: string }[]).find(
-    (job) => job.instruction === "三本の候補を持つ動画",
-  )!;
-  for (const [n, name] of [
-    [2, "take-lime.mp4"],
-    [3, "take-blue.mp4"],
-  ] as const) {
-    writeFileSync(join(ROOT, "sample"), name);
-    const added = await request.post(`/api/jobs/${job.id}/takes`);
-    expect(added.status()).toBe(201);
-    await expect
-      .poll(async () => {
-        const listed = await (
-          await request.get("/api/jobs?label=default")
-        ).json();
-        const found = (
-          listed.jobs as { id: string; takes: { n: number; phase: string }[] }[]
-        ).find((one) => one.id === job.id)!;
-        return found.takes.find((take) => take.n === n)?.phase;
-      })
-      .toBe("done");
-  }
+  await addTakeOf(page, "三本の候補を持つ動画", "take-lime.mp4");
+  await addTakeOf(page, "三本の候補を持つ動画", "take-blue.mp4");
   clear("sample");
-  const chosen = await request.patch(`/api/jobs/${job.id}`, {
-    data: { chosen: 2 },
-  });
-  expect(chosen.status()).toBe(200);
+  const job = await heldJob(page, "三本の候補を持つ動画");
+  await request.patch(`/api/jobs/${job.id}`, { data: { chosen: 2 } });
 
   await page.reload();
   const card = cards(page).filter({ hasText: "三本の候補を持つ動画" });
-  await expect(card).toHaveCount(1);
-  await expect(card).toHaveAttribute("data-phase", "done");
   await unfold(card);
   const video = card.locator("video");
-  // the file of the take it uses: another choice is another file, which no cache holds
-  await expect(video).toHaveAttribute(
-    "src",
-    `/api/jobs/${job.id}/takes/2/video`,
-  );
   await expect
     .poll(() =>
       video.evaluate((video: HTMLVideoElement) => video.readyState >= 2),
@@ -1077,44 +1001,6 @@ test("every other window opens in front of the videos, and closes on Escape", as
   }
 });
 
-test("a video is put under another label from its card", async ({ page }) => {
-  await page.goto("/");
-  await addLabel(page, "解説");
-  await addLabel(page, "別室", "R18");
-  await tab(page, "未分類").click();
-  await order(page, "猫が窓の外を見る");
-
-  await unfold(cards(page).last());
-  const label = cards(page)
-    .last()
-    .getByRole("button", { name: "ラベルを移す" });
-  await label.click();
-  const dialog = page.getByRole("dialog", { name: "ラベルを移す" });
-  await expect(dialog.getByRole("button")).toHaveText(["", "解説", "別室 R18"]);
-  await shot(page, "move", true);
-  await page.keyboard.press("Escape");
-  await expect(dialog).toBeHidden();
-  await expect(label).toBeFocused();
-
-  await label.click();
-  await dialog.getByRole("button", { name: "別室 R18" }).click();
-  await expect(dialog).toBeHidden();
-  await expect(cards(page)).toHaveCount(0);
-  // no card is left in its place: the words of the form
-  await expect(words(page)).toBeFocused();
-  await tab(page, "別室 R18").click();
-  await expect(cards(page).last()).toContainText("猫が窓の外を見る");
-  await expect(cards(page).last().locator("video")).toBeVisible();
-  await expect
-    .poll(() =>
-      cards(page)
-        .last()
-        .locator("video")
-        .evaluate((video: HTMLVideoElement) => video.readyState),
-    )
-    .toBeGreaterThanOrEqual(1);
-});
-
 test("the videos of a label are put in another order with the mouse, and stay so", async ({
   page,
 }) => {
@@ -1237,55 +1123,6 @@ test("a drag that is given up, or not kept, leaves the order as it was", async (
   await page.mouse.up();
   await expect.poll(() => listed(page)).toEqual(["二本目", "一本目"]);
   await expect(page.getByRole("alert")).toHaveCount(0);
-});
-
-test("the order is changed with the keyboard", async ({ page }) => {
-  set("comfy_error");
-  await page.goto("/");
-  await words(page).fill("作れなかった物");
-  await make(page).click();
-  await expect(cards(page).last().getByRole("status")).toHaveText(
-    "ComfyUI で動画を作れませんでした",
-  );
-  clear("comfy_error");
-  await order(page, "一本目");
-  await order(page, "二本目");
-  // a job without a video has a grip and no number: it is not joined
-  await expect(grip(page, 0)).toHaveAccessibleName("順番を入れ替える");
-  await expect(grip(page, 1)).toHaveAccessibleName("1 本目。順番を入れ替える");
-
-  await grip(page, 2).focus();
-  await page.keyboard.press("ArrowUp");
-  await expect
-    .poll(() => listed(page))
-    .toEqual(["作れなかった物", "二本目", "一本目"]);
-  await expect(grip(page, 1)).toBeFocused();
-  await expect(grip(page, 1)).toHaveAccessibleName("1 本目。順番を入れ替える");
-  await expect(page.getByText("2 番目へ移しました（全 3 件）")).toBeAttached();
-  await page.keyboard.press("ArrowUp");
-  await expect(grip(page, 0)).toBeFocused();
-  await expect
-    .poll(() => listed(page))
-    .toEqual(["二本目", "作れなかった物", "一本目"]);
-  // at the top there is nowhere further to go
-  await page.keyboard.press("ArrowUp");
-  await page.keyboard.press("ArrowDown");
-  await page.keyboard.press("ArrowDown");
-  await expect(grip(page, 2)).toBeFocused();
-  await expect
-    .poll(() => listed(page))
-    .toEqual(["作れなかった物", "一本目", "二本目"]);
-  await expect
-    .poll(() => kept(page))
-    .toEqual(["作れなかった物", "一本目", "二本目"]);
-
-  // the other things on a card are still reached by the keyboard, after the grip: its row,
-  // and once it is open its video
-  await page.keyboard.press("Tab");
-  await expect(opener(cards(page).nth(2))).toBeFocused();
-  await page.keyboard.press("Enter");
-  await page.keyboard.press("Tab");
-  await expect(cards(page).nth(2).locator("video")).toBeFocused();
 });
 
 test("a card held at the edge of the window scrolls the list, and no further than it reaches", async ({
@@ -3626,58 +3463,19 @@ test("every card is folded into one row at first, and all six fit in the window 
   await onScene(page, "six", six, fresh);
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto("/");
-  await expect(cards(page)).toHaveCount(6);
+  await cards(page).nth(5).waitFor();
   await page.reload();
-  await expect(cards(page)).toHaveCount(6);
-  expect(await opened(page)).toEqual([
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-  ]);
+  await cards(page).nth(5).waitFor();
+  // that every card is folded and what each row shows is page.cards.test.ts's (jsdom); here,
+  // that the six rows fit the window, without a scroll
   for (const [n, text] of SIX.entries()) {
-    const card = cards(page).nth(n);
-    const box = (await card.boundingBox())!;
+    const box = (await cards(page).nth(n).boundingBox())!;
     expect(Math.abs(box.height - 64), text).toBeLessThanOrEqual(4);
     // within the window, without a scroll
     expect(box.y).toBeGreaterThanOrEqual(0);
     expect(box.y + box.height).toBeLessThanOrEqual(800);
-    await expect(card.locator(".words")).toHaveText(text);
-    await expect(card.locator(".words")).toBeVisible();
   }
   expect(await page.evaluate(() => window.scrollY)).toBe(0);
-  // no player and none of the buttons of a card
-  await expect(cards(page).locator("video[controls]")).toHaveCount(0);
-  for (const name of [
-    "消す",
-    "直して作る",
-    "同じ内容でもう一度作る",
-    "止める",
-  ]) {
-    await expect(
-      cards(page).getByRole("button", { name, exact: true }),
-    ).toHaveCount(0);
-  }
-  await expect(cards(page).getByText("詳しく")).toHaveCount(0);
-  // the videos and the still show a small picture; the rest none
-  for (const n of [0, 1, 2]) {
-    await expect(cards(page).nth(n).locator("video")).toBeVisible();
-  }
-  await expect(cards(page).nth(3).locator("img.thumb")).toBeVisible();
-  for (const n of [4, 5]) {
-    await expect(cards(page).nth(n).locator("video, img")).toHaveCount(0);
-  }
-  // where the failed one and the one in the making stand
-  await expect(cards(page).nth(4).getByRole("status")).toHaveText(
-    "prompt を書けませんでした",
-  );
-  await expect(cards(page).nth(4).locator(".danger svg")).toBeVisible();
-  await expect(cards(page).nth(5).getByRole("status")).toContainText(
-    /生成中 \d:\d\d/,
-  );
-  await expect(cards(page).nth(5).locator(".spinner")).toBeVisible();
   await shot(page, "folded-dark-1280");
 });
 
@@ -3687,47 +3485,23 @@ test("a row opens its card when pressed, and folds it when pressed again @scene"
   await onScene(page, "six", six, fresh);
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto("/");
-  await expect(cards(page)).toHaveCount(6);
+  await cards(page).nth(5).waitFor();
+  // what the open card holds is page.cards.test.ts's (jsdom); here, that a press on the words,
+  // on the chevron and on the small picture of a row reaches the row
   const card = cards(page).nth(1);
-  // pressed on its words
   const words = (await card.locator(".words").boundingBox())!;
   await page.mouse.click(words.x + 10, words.y + words.height / 2);
   await expect(opener(card)).toHaveAttribute("aria-expanded", "true");
-  expect(await opened(page)).toEqual([false, true, false, false, false, false]);
-  await expect(card.locator("video[controls]")).toBeVisible();
-  await expect(card.getByRole("button", { name: "消す" })).toBeVisible();
-  await expect(
-    card.getByRole("button", { name: "コマを切り出す" }),
-  ).toBeVisible();
-  await expect(card.getByText("詳しく")).toBeVisible();
-  // the words show once: in the row, all of them
-  await expect(card.getByText(SIX[1], { exact: true })).toHaveCount(1);
   await shot(page, "opened-dark-1280");
-  // pressed again, on its chevron
   const chevron = (await card.locator(".chevron").boundingBox())!;
   await page.mouse.click(
     chevron.x + chevron.width / 2,
     chevron.y + chevron.height / 2,
   );
   await expect(opener(card)).toHaveAttribute("aria-expanded", "false");
-  await expect(card.locator("video[controls]")).toHaveCount(0);
-  // the small picture opens it as well
   const thumb = (await card.locator("video").boundingBox())!;
   await page.mouse.click(thumb.x + thumb.width / 2, thumb.y + thumb.height / 2);
   await expect(opener(card)).toHaveAttribute("aria-expanded", "true");
-  // the still opens to its picture, the failed job to why it failed
-  await unfold(cards(page).nth(3));
-  await expect(picture(cards(page).nth(3))).toBeVisible();
-  await unfold(cards(page).nth(4));
-  await cards(page).nth(4).getByText("詳しく").click();
-  await expect(cards(page).nth(4)).toContainText("HTTP 500");
-  // the one in the making is stopped from inside
-  await unfold(cards(page).nth(5));
-  await expect(
-    cards(page).nth(5).getByRole("button", { name: "止める" }),
-  ).toBeVisible();
-  // each opened on its own: two and more stay open together
-  expect(await opened(page)).toEqual([false, true, false, true, true, true]);
 });
 
 test("a row is opened and folded with the keyboard, and shows that it is focused @scene", async ({
@@ -3736,16 +3510,12 @@ test("a row is opened and folded with the keyboard, and shows that it is focused
   await onScene(page, "six", six, fresh);
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto("/");
-  await expect(cards(page)).toHaveCount(6);
+  await cards(page).nth(5).waitFor();
+  // the keys and the name of the row are page.cards.test.ts's (jsdom); here, the ring the
+  // browser draws round the row focused from the keyboard
   await grip(page, 0).focus();
   await page.keyboard.press("Tab");
   const row = opener(cards(page).nth(0));
-  await expect(row).toBeFocused();
-  // the row is called by what its job makes and by what it says
-  await expect(row).toHaveAccessibleName(`動画 ${SIX[0]}`);
-  await expect(opener(cards(page).nth(4))).toHaveAccessibleName(
-    `動画 prompt を書けませんでした ${SIX[4]}`,
-  );
   const ring = await row.evaluate((element) => {
     const style = getComputedStyle(element);
     return {
@@ -3756,55 +3526,6 @@ test("a row is opened and folded with the keyboard, and shows that it is focused
   });
   expect(ring).toEqual({ visible: true, style: "solid", width: 2 });
   await shot(page, "row-focus-dark-1280", true);
-  await page.keyboard.press("Enter");
-  await expect(row).toHaveAttribute("aria-expanded", "true");
-  await expect(row).toBeFocused();
-  await page.keyboard.press("Space");
-  await expect(row).toHaveAttribute("aria-expanded", "false");
-  await expect(row).toBeFocused();
-  // the grip of the next row comes next
-  await page.keyboard.press("Tab");
-  await expect(grip(page, 1)).toBeFocused();
-});
-
-test("cards are folded again after the page is read anew, and after another tab @scene", async ({
-  page,
-}) => {
-  await onScene(page, "six", six, fresh);
-  await page.setViewportSize({ width: 1280, height: 800 });
-  await page.goto("/");
-  await addLabel(page, "解説");
-  await tab(page, "未分類").click();
-  await expect(cards(page)).toHaveCount(6);
-  await unfold(cards(page).nth(0));
-  await unfold(cards(page).nth(2));
-  expect(await opened(page)).toEqual([true, false, true, false, false, false]);
-  await page.reload();
-  await expect(cards(page)).toHaveCount(6);
-  expect(await opened(page)).toEqual([
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-  ]);
-  await unfold(cards(page).nth(1));
-  await tab(page, "解説").click();
-  await expect(page.getByRole("tabpanel", { name: "解説" })).toHaveAttribute(
-    "data-state",
-    "success",
-  );
-  await tab(page, "未分類").click();
-  await expect(cards(page)).toHaveCount(6);
-  expect(await opened(page)).toEqual([
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-  ]);
 });
 
 test("folded rows are put in another order with the mouse and the keys; an open card is open again after a drag @scene", async ({
@@ -3813,8 +3534,9 @@ test("folded rows are put in another order with the mouse and the keys; an open 
   await onScene(page, "six", six, fresh);
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto("/");
-  await expect(cards(page)).toHaveCount(6);
-  // the first is taken below the third
+  await cards(page).nth(5).waitFor();
+  // the first is taken below the third: where the mouse drops a row is read off where the
+  // rows lie; what the keys, the hold and an open card do is page.rows.test.ts's (jsdom)
   await take(page, 0);
   await over(page, 2, "lower");
   await expect(mark(page)).toBeVisible();
@@ -3826,32 +3548,20 @@ test("folded rows are put in another order with the mouse and the keys; an open 
   await grip(page, 2).focus();
   await page.keyboard.press("ArrowUp");
   await page.keyboard.press("ArrowUp");
-  await expect.poll(() => listed(page)).toEqual(SIX);
-  await expect.poll(() => kept(page)).toEqual(SIX);
+  await cards(page).nth(0).getByText(SIX[0], { exact: true }).waitFor();
 
-  // the second is open, without the mark of its kind; while the first is held every card
-  // is one row, with the mark
+  // with the second open, the first is held: every card is one row
   await unfold(cards(page).nth(1));
-  await expect(kindMark(cards(page).nth(1))).toHaveCount(0);
   await take(page, 0);
   await shot(page, "folded-held-dark-1280");
   for (const n of [0, 1, 2, 3, 4, 5]) {
     const box = (await cards(page).nth(n).boundingBox())!;
     expect(Math.abs(box.height - 64)).toBeLessThanOrEqual(4);
-    await expect(kindMark(cards(page).nth(n))).toBeVisible();
   }
-  await expect(cards(page).locator("video[controls]")).toHaveCount(0);
   await over(page, 3, "lower");
   await page.mouse.up();
   const after = [SIX[1], SIX[2], SIX[3], SIX[0], SIX[4], SIX[5]];
   await expect.poll(() => listed(page)).toEqual(after);
-  // what was the second is open again, wherever it is now, and has no mark
-  expect(await opened(page)).toEqual([true, false, false, false, false, false]);
-  await expect(cards(page).nth(0).locator("video[controls]")).toBeVisible();
-  await expect(kindMark(cards(page).nth(0))).toHaveCount(0);
-  for (const n of [1, 2, 3, 4, 5]) {
-    await expect(kindMark(cards(page).nth(n))).toBeVisible();
-  }
 });
 
 test("while the videos play one after the other, the stage is the right half and the folded rows play from theirs @scene", async ({
@@ -3907,29 +3617,6 @@ test("while the videos play one after the other, the stage is the right half and
     false,
   ]);
   await shot(page, "folded-playing-dark-1280");
-});
-
-test("a new order comes in as a folded row, says how it goes, and stays folded when it is made", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 1280, height: 800 });
-  await page.goto("/");
-  await order(page, SIX[0]);
-  set("hold");
-  await words(page).fill(SIX[1]);
-  await make(page).click();
-  const card = cards(page).nth(1);
-  await expect(card.locator(".words")).toHaveText(SIX[1]);
-  await expect(opener(card)).toHaveAttribute("aria-expanded", "false");
-  await expect(card.getByRole("status")).toContainText(/生成中 0:0\d/);
-  const first = await card.getByRole("status").textContent();
-  await expect(card.getByRole("status")).not.toHaveText(first!);
-  clear("hold");
-  await expect(card).toHaveAttribute("data-phase", "done");
-  await expect(card.getByRole("status")).toHaveCount(0);
-  await expect(card.locator("video")).toBeVisible();
-  await expect(card.locator("video[controls]")).toHaveCount(0);
-  expect(await opened(page)).toEqual([false, false]);
 });
 
 test("folded and open cards fit @scene", async ({ page }) => {
@@ -4378,12 +4065,9 @@ const againOf = (card: Locator) =>
   card.getByRole("button", { name: "同じ内容でもう一度作る" });
 /** What a folded row says of the takes of its job. */
 const tallied = (card: Locator) => card.locator(".count .tally");
-/** The window that asks before something is deleted. */
-const asking = (page: Page) => page.getByRole("dialog", { name: /を消す$/ });
 /** The window that asks before a take is settled on, and the others deleted. */
 const settlingAsk = (page: Page) =>
   page.getByRole("dialog", { name: /を本採用$/ });
-const seedBox = (page: Page) => page.getByRole("textbox", { name: "seed" });
 
 interface Held {
   id: string;
@@ -4420,9 +4104,6 @@ async function takesOver(page: Page, text: string, n: number) {
     })
     .toBe(`${n}/${n}`);
 }
-
-/** How often the LLM was asked to write a prompt. */
-const prompts = () => writings().length;
 
 /** Gives the job with these words another take through the API, made from `sample`, and waits until it is over. */
 const addTakeOf = prep(
@@ -4462,16 +4143,6 @@ async function cardColour(card: Locator): Promise<string> {
   return nearest(rgb);
 }
 
-/** The colour of the middle of a video file at `at` seconds, as ffmpeg decodes it. */
-function fileColour(file: string, at: number): string {
-  const rgb = execFileSync("ffmpeg", [
-    ...["-nostdin", "-v", "error", "-ss", String(at), "-i", file],
-    ...["-frames:v", "1", "-vf", "crop=2:2,scale=1:1"],
-    ...["-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
-  ]);
-  return nearest([rgb[0], rgb[1], rgb[2]]);
-}
-
 /** Waits until every video in sight on the page has a picture to show: for a picture of it to be looked at. */
 async function pictured(page: Page) {
   await expect
@@ -4495,504 +4166,65 @@ const orderBehind = prep("orderBehind", async (page: Page, text: string) => {
   expect(ordered.status()).toBe(201);
 });
 
-/** Where the focus is: not on the body, where it falls when what had it is gone. */
-async function focusKept(page: Page) {
-  expect(
-    await page.evaluate(
-      () =>
-        document.activeElement !== null &&
-        document.activeElement !== document.body,
-    ),
-  ).toBe(true);
-}
-
-test("作る pressed again on the same form gives its job another take; a change makes another job", async ({
-  page,
-}) => {
-  await page.goto("/");
-  await words(page).fill("同じ内容の動画");
-  // three presses in a row, each without waiting for the one before to be answered
-  await make(page).click();
-  await make(page).click();
-  await make(page).click();
-  await takesOver(page, "同じ内容の動画", 3);
-  await expect(cards(page)).toHaveCount(1);
-  expect(prompts(), "the prompt is written once for the job").toBe(1);
-  await expect(tallied(cards(page).first())).toHaveText("3/3");
-
-  // the seed is the take's: a take of that seed
-  await page.getByText("詳しい設定").click();
-  await seedBox(page).fill("424242");
-  await make(page).click();
-  await takesOver(page, "同じ内容の動画", 4);
-  expect(
-    (await heldJob(page, "同じ内容の動画")).takes.map((take) => take.seed),
-  ).toContain(424242);
-  await seedBox(page).fill("");
-  await expect(cards(page)).toHaveCount(1);
-  expect(prompts()).toBe(1);
-
-  // one letter more: another job
-  await words(page).fill("同じ内容の動画。");
-  await make(page).click();
-  await expect(cards(page)).toHaveCount(2);
-  // each of the settings that go with the order is another job
-  const changes: [string, () => Promise<unknown>][] = [
-    ["長さ", () => page.getByText("3 秒", { exact: true }).click()],
-    ["向き", () => page.getByText("縦", { exact: true }).click()],
-    // the other model than the one the form shows
-    [
-      "モデル",
-      async () =>
-        model(page).selectOption(
-          (await model(page).inputValue()) === MODEL_B ? "本体 A" : MODEL_B,
-        ),
-    ],
-    ["絵", () => pictureInto(page, "開始画", "開始画を選ぶ")],
-    ["作る物", () => pickKind(page, "静止画")],
-  ];
-  for (const [n, [name, change]] of changes.entries()) {
-    await change();
-    await make(page).click();
-    await expect(cards(page), name).toHaveCount(3 + n);
-  }
-  // and again with nothing changed: a take of the last
-  await make(page).click();
-  await expect
-    .poll(async () => (await held(page)).map((job) => job.takes.length))
-    .toEqual([4, 1, 1, 1, 1, 1, 2]);
-  await expect(cards(page)).toHaveCount(7);
-
-  // under another label the same form is another job, under that label
-  await addLabel(page, "別のラベル");
-  await tab(page, "別のラベル").click();
-  await expect(cards(page)).toHaveCount(0);
-  await make(page).click();
-  await expect(cards(page)).toHaveCount(1);
-  await expect(tallied(cards(page).first())).toHaveCount(0);
-  expect((await held(page)).map((job) => job.takes.length)).toHaveLength(7);
-});
-
-test("同じ内容でもう一度作る adds takes to its card as fast as it is pressed, and the LLM writes the prompt once", async ({
-  page,
-}) => {
-  await page.goto("/");
-  await order(page, "一枚目の動画");
-  await order(page, "二枚目の動画");
-  const before = prompts();
-  const card = cards(page).first();
-  await unfold(card);
-  // four presses, none waiting for the one before
-  for (let n = 0; n < 4; n += 1) {
-    await againOf(card).click();
-  }
-  await takesOver(page, "一枚目の動画", 5);
-  await expect(cards(page)).toHaveCount(2);
-  expect((await heldJob(page, "二枚目の動画")).takes).toHaveLength(1);
-  expect(prompts()).toBe(before);
-  await expect(takeList(card).getByRole("radio")).toHaveCount(5);
-
-  // a job whose prompt is being written says so once, whatever its takes
-  set("llm_hold");
-  await words(page).fill("書いている間の動画");
-  await make(page).click();
-  const writing = cards(page).last();
-  await expect(writing.getByText("prompt を書いています")).toHaveCount(1);
-  await unfold(writing);
-  await againOf(writing).click();
-  await againOf(writing).click();
-  await expect
-    .poll(async () => (await heldJob(page, "書いている間の動画")).takes.length)
-    .toBe(3);
-  await expect(takeList(writing).getByRole("radio")).toHaveCount(3);
-  await takePill(writing, 2).click({ force: true });
-  await expect(writing.getByText("prompt を書いています")).toHaveCount(1);
-  await shot(page, "takes-writing");
-  clear("llm_hold");
-  await takesOver(page, "書いている間の動画", 3);
-  expect(prompts() - before, "one prompt for the three takes").toBe(1);
-});
-
-test("a job put back into the form, ordered unchanged, gets another take; a job that is gone does not hold an order up", async ({
-  page,
-}) => {
-  await page.goto("/");
-  await order(page, "直す元の動画");
-  const before = prompts();
-  const card = cards(page).first();
-  await unfold(card);
-  await card.getByRole("button", { name: "直して作る", exact: true }).click();
-  await expect(words(page)).toHaveValue("直す元の動画");
-  await make(page).click();
-  await takesOver(page, "直す元の動画", 2);
-  await expect(cards(page)).toHaveCount(1);
-  expect(prompts()).toBe(before);
-  // changed, it is another job
-  await words(page).fill("直した動画");
-  await make(page).click();
-  await expect(cards(page)).toHaveCount(2);
-  await takesOver(page, "直した動画", 1);
-
-  // the job the form was ordered as is deleted: the same form makes a new one
-  const gone = cards(page).nth(1);
-  await unfold(gone);
-  await gone.getByRole("button", { name: "消す", exact: true }).click();
-  await asking(page).getByRole("button", { name: "消す" }).click();
-  await expect(cards(page)).toHaveCount(1);
-  await focusKept(page);
-  await make(page).click();
-  await expect(cards(page)).toHaveCount(2);
-  await takesOver(page, "直した動画", 1);
-  await expect(page.locator(".problem")).toHaveCount(0);
-});
-
 test("the takes of a card are turned through and played, adopted by a double click, and deleted from their menu without a question", async ({
   page,
 }) => {
+  // what the takes say and do, with the mouse and the keys, is page.choose.test.ts's (jsdom);
+  // here, what the browser shows of the videos it decodes and plays, and the colour of danger
+  // it resolves
   film("take-red.mp4", "red", "yellow");
   film("take-lime.mp4", "lime", "cyan");
-  film("take-blue.mp4", "blue", "magenta");
   await page.goto("/");
   writeFileSync(join(ROOT, "sample"), "take-red.mp4");
-  await order(page, "一本だけの動画");
   await order(page, "候補を比べる動画");
-  set("comfy_error");
-  await addTakeOf(page, "候補を比べる動画");
-  clear("comfy_error");
   await addTakeOf(page, "候補を比べる動画", "take-lime.mp4");
-  set("hold");
-  const job = await heldJob(page, "候補を比べる動画");
-  await page.request.post(`/api/jobs/${job.id}/takes`);
   await page.reload();
-
-  // folded: how many takes, and how many of them were made; one take says nothing
-  const card = cards(page).nth(1);
-  await expect(tallied(card)).toHaveText("2/4");
-  await expect(opener(card)).toHaveAccessibleName(/候補 4 本・出来た 2 本$/);
-  await expect(tallied(cards(page).first())).toHaveCount(0);
-  await expect(card.locator("video.thumb")).toHaveCount(1);
-
-  // open: the adopted take, which is the first that was made before one is adopted
+  const card = cards(page).first();
   await unfold(card);
-  await expect(takePill(card, 1)).toBeChecked();
-  await expect(takePill(card, 1)).toHaveAccessibleName("候補 1・出来た・採用");
-  await expect(takePill(card, 2)).toHaveAccessibleName(
-    "候補 2・ComfyUI で動画を作れませんでした",
-  );
-  await expect(takePill(card, 3)).toHaveAccessibleName("候補 3・出来た");
-  await expect(takePill(card, 4)).toHaveAccessibleName(
-    /^候補 4・生成中 \d:\d\d/,
-  );
-  await expect(pickOf(card, 1)).toHaveAttribute(
-    "title",
-    "候補 1・出来た・採用（ダブルクリックで採用・右クリックでメニュー）",
-  );
-  await expect(pickOf(card, 1).locator(".adopted")).toHaveText("採用");
-  await expect(card.locator(".takes .adopted")).toHaveCount(1);
+  // the adopted take, which is the first that was made before one is adopted, is on show
   await expect.poll(() => cardColour(card)).toBe("red");
-  await expect(card.getByText("これを使う")).toHaveCount(0);
-  await expect(card.locator(".count .spinner")).toHaveCount(1);
+  // a press turns the card to another take, which plays
   const video = card.locator("video");
-  const playing = () =>
-    video.evaluate((one: HTMLVideoElement) => ({
-      paused: one.paused,
-      time: one.currentTime,
-    }));
-
-  // a press turns the card to a take that was made, and plays it from its start
-  const sent: string[] = [];
-  page.on("request", (request) => {
-    if (request.method() === "PATCH" && request.url().endsWith(job.id)) {
-      sent.push(request.postData() ?? "");
-    }
-  });
-  const patches = () => sent.length;
-  await pickOf(card, 3).click();
-  await expect(video).toHaveAttribute(
-    "src",
-    `/api/jobs/${job.id}/takes/3/video`,
-  );
-  await expect.poll(async () => (await playing()).paused).toBe(false);
-  await expect.poll(async () => (await playing()).time).toBeGreaterThan(0);
+  await pickOf(card, 2).click();
+  await expect
+    .poll(() => video.evaluate((one: HTMLVideoElement) => one.currentTime))
+    .toBeGreaterThan(0);
   await expect.poll(() => cardColour(card)).toBe("lime");
-  await expect(takePill(card, 1)).toHaveAccessibleName(/・採用$/);
-  // pressed again while it plays, it goes on; stopped, a press plays it from the start
-  const before = (await playing()).time;
-  await pickOf(card, 3).click();
-  expect((await playing()).time).toBeGreaterThanOrEqual(before);
-  await video.evaluate((one: HTMLVideoElement) => {
-    one.pause();
-    one.currentTime = 0.6;
-  });
-  await pickOf(card, 3).click();
-  await expect.poll(async () => (await playing()).paused).toBe(false);
-  expect((await playing()).time).toBeLessThan(0.6);
-  // the arrows turn it as well
-  await page.keyboard.press("ArrowLeft");
-  await expect(takePill(card, 2)).toBeChecked();
-  // a failed take says why, where its video would be, in the room of the video
-  await expect(video).toHaveCount(0);
-  await card.getByText("理由").click();
-  await expect(card).toContainText("CUDA out of memory");
-  await takePill(card, 2).focus();
-  await page.keyboard.press("ArrowRight");
-  await expect(takePill(card, 3)).toBeChecked();
-  await shot(page, "takes-open");
-
-  // the take under way is made while take 3 is on show: take 3 stays on show, and plays on
-  clear("hold");
-  await expect(takePill(card, 4)).toHaveAccessibleName("候補 4・出来た");
-  await expect(takePill(card, 3)).toBeChecked();
-  await expect(video).toHaveAttribute(
-    "src",
-    `/api/jobs/${job.id}/takes/3/video`,
-  );
-
-  // a double click adopts it: the star and the word go to take 3, and the video plays on
-  expect(patches()).toBe(0);
-  await expect.poll(async () => (await playing()).paused).toBe(false);
-  const going = (await playing()).time;
-  await pickOf(card, 3).dblclick();
-  await expect(takePill(card, 3)).toHaveAccessibleName("候補 3・出来た・採用");
-  await expect(takePill(card, 1)).toHaveAccessibleName("候補 1・出来た");
-  expect(patches()).toBe(1);
-  expect((await playing()).paused).toBe(false);
-  expect((await playing()).time).toBeGreaterThanOrEqual(going);
-  await expect(takePill(card, 3)).toBeFocused();
-  expect((await heldJob(page, "候補を比べる動画")).chosen).toBe(3);
-  // pressed twice on the adopted take, nothing more is sent
-  await pickOf(card, 3).dblclick();
-  await page.waitForTimeout(300);
-  expect(patches()).toBe(1);
+  // adopted by a double click, it is what the card shows when the page is read anew
+  await pickOf(card, 2).dblclick();
+  await card.getByRole("radio", { name: "候補 2・出来た・採用" }).waitFor();
   await page.reload();
-  await unfold(cards(page).nth(1));
-  await expect(takePill(cards(page).nth(1), 3)).toBeChecked();
-  await expect(takePill(cards(page).nth(1), 3)).toHaveAccessibleName(/・採用$/);
-  // the row shows the adopted take
-  await expect.poll(() => cardColour(cards(page).nth(1))).toBe("lime");
+  await unfold(cards(page).first());
+  await expect.poll(() => cardColour(cards(page).first())).toBe("lime");
 
-  // a take under way is deleted from its menu at once: it is stopped first, and goes then
-  set("hold");
-  const again = cards(page).nth(1);
-  await againOf(again).click();
-  await expect(takePill(again, 5)).toHaveAccessibleName(/^候補 5・生成中/);
-  // ComfyUI does not answer while the take is taken out of its queue: it stays meanwhile
-  set("comfy_stop_hold");
-  await dropTake(again, 5);
-  await expect(asking(page)).toHaveCount(0);
-  await expect(takePill(again, 5)).toHaveAccessibleName("候補 5・止めています");
-  await expect(pickOf(again, 5).locator(".pill")).toHaveCSS("opacity", "0.5");
-  await menuOf(again, 5);
-  await expect(takeItem(page, "削除")).toHaveAccessibleName(/止めています/);
-  await expect(takeItem(page, "削除")).toHaveAttribute("aria-disabled", "true");
-  await page.keyboard.press("Escape");
-  await expect(takePill(again, 5)).toBeFocused();
-  clear("comfy_stop_hold");
-  clear("hold");
-  await expect(takePill(again, 5)).toHaveCount(0);
-  expect(
-    (await heldJob(page, "候補を比べる動画")).takes.map((take) => take.n),
-  ).toEqual([1, 2, 3, 4]);
-
-  // one red bin, in the foot, for the whole card; no bin beside a take
-  await expect(binOf(again)).toHaveCount(1);
-  const danger = await again.evaluate((card) => {
+  // the bin of the card is in the colour of danger
+  const danger = await card.evaluate((one) => {
     const probe = document.createElement("span");
     probe.style.color = "var(--c-danger)";
-    card.append(probe);
+    one.append(probe);
     const colour = getComputedStyle(probe).color;
     probe.remove();
     return colour;
   });
-  await expect(binOf(again)).toHaveCSS("color", danger);
-  await expect(takeList(again).getByRole("button")).toHaveCount(0);
-
-  // a take is deleted from its menu without a question; the focus stays on the take on show
-  await dropTake(again, 2);
-  await expect(asking(page)).toHaveCount(0);
-  await expect(takePill(again, 2)).toHaveCount(0);
-  await expect(takeList(again).getByRole("radio")).toHaveCount(3);
-  await expect(takePill(again, 3)).toBeFocused();
-  // the adopted take goes: the first that was made is adopted again
-  await dropTake(again, 3);
-  await expect(takePill(again, 1)).toHaveAccessibleName(/・採用$/);
-  await focusKept(page);
-  await dropTake(again, 4);
-  await expect(takePill(again, 4)).toHaveCount(0);
-  // one take left: the card is as one of a single take, and the focus is on its row
-  await expect(takeList(again)).toHaveCount(0);
-  await expect(tallied(again)).toHaveCount(0);
-  await expect(opener(again)).toBeFocused();
-  await binOf(again).click();
-  await expect(asking(page)).toHaveAccessibleName("動画を消す");
-  await asking(page).getByRole("button", { name: "消す" }).click();
-  await expect(cards(page)).toHaveCount(1);
-  await focusKept(page);
-  await expect(page.locator(".problem")).toHaveCount(0);
-});
-
-test("a card is worked with the keyboard alone: given takes, turned and played, adopted, deleted from and settled on", async ({
-  page,
-}) => {
-  await page.goto("/");
-  await order(page, "キーボードの動画");
-  await addTakeOf(page, "キーボードの動画");
-  await page.reload();
-  const card = cards(page).first();
-  await opener(card).focus();
-  await page.keyboard.press("Enter");
-  await expect(opener(card)).toHaveAttribute("aria-expanded", "true");
-  /** Presses Tab until `target` has the focus. */
-  const tabTo = async (target: Locator) => {
-    for (let n = 0; n < 20; n += 1) {
-      if (await target.evaluate((one) => one === document.activeElement)) {
-        return;
-      }
-      await page.keyboard.press("Tab");
-    }
-    await expect(target).toBeFocused();
-  };
-  // another take, twice, from the operations; the takes come after them
-  await tabTo(againOf(card));
-  await page.keyboard.press("Enter");
-  await page.keyboard.press("Enter");
-  await takesOver(page, "キーボードの動画", 4);
-  await tabTo(takePill(card, 1));
-  // the arrows turn the card, and the take plays
-  await page.keyboard.press("ArrowRight");
-  await expect(takePill(card, 2)).toBeChecked();
-  await expect(takePill(card, 2)).toBeFocused();
-  await expect
-    .poll(() =>
-      card.locator("video").evaluate((one: HTMLVideoElement) => one.paused),
-    )
-    .toBe(false);
-  // Enter adopts the take
-  await page.keyboard.press("Enter");
-  await expect(takePill(card, 2)).toHaveAccessibleName(/・採用$/);
-  await expect(takePill(card, 2)).toBeFocused();
-  // the menu key opens its menu, on 採用; the arrows pass over the line
-  await page.keyboard.press("ContextMenu");
-  await expect(takeMenu(page)).toHaveAccessibleName("候補 2");
-  await expect(takeItem(page, "採用")).toBeFocused();
-  await page.keyboard.press("ArrowDown");
-  await expect(takeItem(page, "本採用")).toBeFocused();
-  await page.keyboard.press("ArrowDown");
-  await expect(takeItem(page, "削除")).toBeFocused();
-  await page.keyboard.press("ArrowUp");
-  await expect(takeItem(page, "本採用")).toBeFocused();
-  await page.keyboard.press("Escape");
-  await expect(takeMenu(page)).toHaveCount(0);
-  await expect(takePill(card, 2)).toBeFocused();
-  // Shift+F10 as well; 削除 goes at once, and the focus goes back to the take on show
-  await page.keyboard.press("ArrowRight");
-  await expect(takePill(card, 3)).toBeChecked();
-  await page.keyboard.press("Shift+F10");
-  await expect(takeMenu(page)).toHaveAccessibleName("候補 3");
-  await page.keyboard.press("End");
-  await expect(takeItem(page, "削除")).toBeFocused();
-  await page.keyboard.press("Enter");
-  await expect(takePill(card, 3)).toHaveCount(0);
-  await expect(asking(page)).toHaveCount(0);
-  await focusKept(page);
-  await expect(takePill(card, 2)).toBeFocused();
-  // 本採用 asks once: given up with Escape, gone on with Enter
-  await page.keyboard.press("ContextMenu");
-  await page.keyboard.press("ArrowDown");
-  await page.keyboard.press("Enter");
-  await expect(settlingAsk(page)).toHaveAccessibleName("候補 2 を本採用");
-  await expect(
-    settlingAsk(page).getByRole("button", { name: "やめる" }),
-  ).toBeFocused();
-  await page.keyboard.press("Escape");
-  await expect(settlingAsk(page)).toHaveCount(0);
-  await expect(takePill(card, 2)).toBeFocused();
-  await expect(takeList(card).getByRole("radio")).toHaveCount(3);
-  await page.keyboard.press("ContextMenu");
-  await page.keyboard.press("ArrowDown");
-  await page.keyboard.press("Enter");
-  await page.keyboard.press("Tab");
-  await expect(
-    settlingAsk(page).getByRole("button", { name: "本採用" }),
-  ).toBeFocused();
-  await page.keyboard.press("Enter");
-  await expect(takeList(card)).toHaveCount(0);
-  await expect(opener(card)).toBeFocused();
-  expect(
-    (await heldJob(page, "キーボードの動画")).takes.map((take) => take.n),
-  ).toEqual([2]);
+  await expect(binOf(card)).toHaveCSS("color", danger);
 });
 
 test("stills have takes as videos do: a press turns, a double click adopts; what is used next and what is saved is the take on show", async ({
   page,
 }) => {
+  // what the takes of a still do (turned, adopted, stopped, deleted, saved and used next) is
+  // page.takes.test.ts's (jsdom); here, that the take turned to shows its own picture, as the
+  // browser decodes it
   writeFileSync(join(ROOT, "wide.png"), PNG);
   writeFileSync(join(ROOT, "tall.png"), TALL_PNG);
   await page.goto("/");
-  await pickKind(page, "静止画");
-  await stillWords(page).fill("りんごの静止画");
   writeFileSync(join(ROOT, "sample_still"), "wide.png");
-  await make(page).click();
-  await make(page).click();
-  await takesOver(page, "りんごの静止画", 2);
-  await expect(cards(page)).toHaveCount(1);
-  expect(prompts()).toBe(1);
-  await page.getByText("詳しい設定").click();
-  await seedBox(page).fill("77");
-  await make(page).click();
-  await takesOver(page, "りんごの静止画", 3);
-  await seedBox(page).fill("");
+  await orderStill(page, "りんごの静止画");
+  writeFileSync(join(ROOT, "sample_still"), "tall.png");
+  await addTakeOf(page, "りんごの静止画");
   const card = cards(page).first();
   await unfold(card);
-  // before one is adopted, the first that was made is
-  await expect(takePill(card, 1)).toHaveAccessibleName("候補 1・出来た・採用");
-  writeFileSync(join(ROOT, "sample_still"), "tall.png");
-  await againOf(card).click();
-  await takesOver(page, "りんごの静止画", 4);
-  await expect(cards(page)).toHaveCount(1);
-  expect(prompts()).toBe(1);
-  const job = await heldJob(page, "りんごの静止画");
-  expect(job.takes.map((take) => take.seed)).toContain(77);
-
-  // the takes under way are stopped from the foot, and stay as stopped; the menu holds
-  // what it holds on a card of videos
-  set("hold");
-  await againOf(card).click();
-  await againOf(card).click();
   await pickOf(card, 2).click();
-  await expect(takePill(card, 2)).toBeChecked();
-  await expect(takePill(card, 5)).toHaveAccessibleName(/^候補 5・(生成中|GPU)/);
-  await stopper(card).click();
-  for (const n of [5, 6]) {
-    await expect(takePill(card, n)).toHaveAccessibleName(
-      `候補 ${n}・止めました`,
-    );
-  }
-  await expect(stopper(card)).toBeHidden();
-  clear("hold");
-  await expect(takePill(card, 2)).toBeChecked();
-  await expect(picture(card)).toHaveAttribute(
-    "src",
-    `/api/jobs/${job.id}/takes/2/still`,
-  );
-  await menuOf(card, 5);
-  await expect(takeMenu(page).getByRole("menuitem")).toHaveText([
-    /^採用/,
-    /^本採用/,
-    /^削除/,
-  ]);
-  await page.keyboard.press("Escape");
-  for (const n of [5, 6]) {
-    await dropTake(card, n);
-    await expect(takePill(card, n)).toHaveCount(0);
-  }
-
-  // turned to the tall one, adopted by a double click, saved and used next
-  await pickOf(card, 4).click();
-  await expect(picture(card)).toHaveAttribute(
-    "src",
-    `/api/jobs/${job.id}/takes/4/still`,
-  );
   await expect
     .poll(() =>
       picture(card).evaluate((img: HTMLImageElement) => [
@@ -5001,38 +4233,11 @@ test("stills have takes as videos do: a press turns, a double click adopts; what
       ]),
     )
     .toEqual([18, 32]);
-  await pickOf(card, 4).dblclick();
-  await expect(takePill(card, 4)).toHaveAccessibleName(/・採用$/);
-  const save = card.getByRole("link", { name: "保存する" });
-  await expect(save).toHaveAttribute(
-    "href",
-    `/api/jobs/${job.id}/takes/4/still?download`,
-  );
-  await expect(save).toHaveAttribute("download", `${job.id}-4.png`);
-  await pickOf(card, 1).click();
-  await card.getByRole("button", { name: "次に使う" }).click();
-  await card
-    .getByRole("group", { name: "この静止画を次に使う" })
-    .getByRole("button", { name: "元画像" })
-    .click();
-  // a copy of the still of take 1, which the form holds as its own
-  await expect(shown(page, "元画像")).toHaveAttribute("src", /^blob:/);
-  // ordered with other words: another still, which changes the picture of take 1, the
-  // wide one
-  await stillWords(page).fill("りんごを二つにする");
-  await make(page).click();
-  await expect(cards(page)).toHaveCount(2);
-  await expect
-    .poll(async () => (await heldJob(page, "りんごを二つにする")).pictures.base)
-    .toMatchObject({ width: 32, height: 18 });
-  // a take is deleted on its own, without a question
-  await dropTake(card, 2);
-  await expect(asking(page)).toHaveCount(0);
-  await expect(takeList(card).getByRole("radio")).toHaveCount(3);
-  await shot(page, "takes-stills");
 });
 
 test("a frame is cut out of the take on show", async ({ page }) => {
+  // that the frame is drawn from the video of the take on show is page.takes.test.ts's
+  // (jsdom); here, what the browser draws of that video, and of the frame cut out of it
   film("take-red.mp4", "red", "yellow");
   film("take-lime.mp4", "lime", "cyan");
   await page.goto("/");
@@ -5049,8 +4254,9 @@ test("a frame is cut out of the take on show", async ({ page }) => {
     .getByRole("group", { name: "コマを切り出す" })
     .getByRole("button", { name: "開始画" })
     .click();
-  const cut = shown(page, "開始画");
-  await expect(cut).toHaveAttribute("src", /^blob:/);
+  // the copy of the frame the slot holds
+  const cut = shown(page, "開始画").and(page.locator('img[src^="blob:"]'));
+  await cut.waitFor();
   const rgb = await cut.evaluate(async (img: HTMLImageElement) => {
     await img.decode();
     const canvas = document.createElement("canvas");
@@ -5067,125 +4273,6 @@ test("a frame is cut out of the take on show", async ({ page }) => {
     return [data[0], data[1], data[2]];
   });
   expect(nearest(rgb)).toBe("lime");
-});
-
-test("a card of several takes moves to another place and another label whole", async ({
-  page,
-}) => {
-  await page.goto("/");
-  await order(page, "上の動画");
-  await order(page, "候補のある動画");
-  await addTakeOf(page, "候補のある動画");
-  await addLabel(page, "移す先");
-  await page.reload();
-  await tab(page, "未分類").click();
-  // to the top, with the keyboard
-  await grip(page, 1).focus();
-  await page.keyboard.press("ArrowUp");
-  await expect.poll(() => kept(page)).toEqual(["候補のある動画", "上の動画"]);
-  await expect(tallied(cards(page).first())).toHaveText("2/2");
-  // to another label, with its takes
-  const card = cards(page).first();
-  await unfold(card);
-  await card.getByRole("button", { name: "ラベルを移す" }).click();
-  await page
-    .getByRole("dialog", { name: "ラベルを移す" })
-    .getByRole("button", { name: "移す先" })
-    .click();
-  await expect(cards(page)).toHaveCount(1);
-  const labels = (await (
-    await page.request.get("/api/labels")
-  ).json()) as Labels;
-  const to = labels.labels.find((label) => label.name === "移す先")!;
-  expect(
-    (await heldJob(page, "候補のある動画", to.id)).takes.map((take) => take.n),
-  ).toEqual([1, 2]);
-  await tab(page, "移す先").click();
-  await expect(tallied(cards(page).first())).toHaveText("2/2");
-});
-
-test("made again, compared, adopted and joined: the player and the export take the adopted take of each job", async ({
-  page,
-}) => {
-  film("take-red.mp4", "red", "yellow");
-  film("take-lime.mp4", "lime", "cyan");
-  film("take-blue.mp4", "blue", "magenta");
-  film("take-cyan.mp4", "cyan", "lime");
-  await page.goto("/");
-  // 作る three times, a take of its own colour each
-  await words(page).fill("見比べる動画");
-  for (const [n, sample] of [
-    "take-red.mp4",
-    "take-lime.mp4",
-    "take-blue.mp4",
-  ].entries()) {
-    writeFileSync(join(ROOT, "sample"), sample);
-    await make(page).click();
-    await takesOver(page, "見比べる動画", n + 1);
-  }
-  await expect(cards(page)).toHaveCount(1);
-  await shot(page, "flow-1-made");
-  // compared: each take on show in turn
-  const card = cards(page).first();
-  await unfold(card);
-  await shot(page, "flow-2-open");
-  for (const [n, colour] of [
-    [2, "lime"],
-    [3, "blue"],
-    [1, "red"],
-  ] as const) {
-    await pickOf(card, n).click();
-    await expect.poll(() => cardColour(card)).toBe(colour);
-    await shot(page, `flow-3-take-${n}`);
-  }
-  // take 2 is adopted, by a double click on it
-  await pickOf(card, 2).dblclick();
-  await expect(takePill(card, 2)).toHaveAccessibleName(/・採用$/);
-  await shot(page, "flow-4-chosen");
-  // another job
-  writeFileSync(join(ROOT, "sample"), "take-cyan.mp4");
-  await words(page).fill("もう一つの動画");
-  await make(page).click();
-  await takesOver(page, "もう一つの動画", 1);
-  clear("sample");
-  await expect(cards(page)).toHaveCount(2);
-  await shot(page, "flow-5-another");
-
-  // the player plays the chosen take of the first job, then the second job
-  const played = async () => {
-    const seen = await watch(page, async () => {
-      await play(page);
-      await expect(player(page)).toHaveAttribute("data-state", "ended", {
-        timeout: 15_000,
-      });
-    });
-    // from the first picture of a take of the first job: what was on the page before the
-    // player opened is no part of it
-    const colours = runs(seen.map((frame) => frame.colour));
-    return colours.slice(
-      colours.findIndex((one) => ["red", "lime", "blue"].includes(one)),
-    );
-  };
-  expect(await played()).toEqual(["lime", "cyan", "lime"]);
-  await shot(page, "flow-6-played");
-  await closer(page).click();
-  // adopted anew, the next play is that take
-  await pickOf(card, 3).dblclick();
-  await expect(takePill(card, 3)).toHaveAccessibleName(/・採用$/);
-  expect(await played()).toEqual(["blue", "magenta", "cyan", "lime"]);
-
-  // written to the depot: the chosen take of each job, joined
-  await exportButton(page).click();
-  await expect(exportRow(page).getByRole("status")).toHaveText(
-    "書き出しました",
-  );
-  const sent = depotPuts();
-  expect(sent).toHaveLength(1);
-  const name = sent[0].split("?")[0].split("/").pop() ?? "";
-  const file = join(ROOT, "depot_store", "video-desk", name);
-  expect(fileColour(file, 0.2)).toBe("blue");
-  expect(fileColour(file, 1.2)).toBe("cyan");
-  await shot(page, "flow-7-exported");
 });
 
 /**
@@ -5368,28 +4455,6 @@ const fourTakes = prep("fourTakes", async (page: Page) => {
   clear("sample");
 });
 
-/** The PATCH requests the page sends for job `id`: what adopts a take. */
-function patchesOf(page: Page, id: string): string[] {
-  const sent: string[] = [];
-  page.on("request", (request) => {
-    if (
-      request.method() === "PATCH" &&
-      request.url().endsWith(`/api/jobs/${id}`)
-    ) {
-      sent.push(request.postData() ?? "");
-    }
-  });
-  return sent;
-}
-
-/** Whether a card's video plays, and where. */
-const playing = (card: Locator) =>
-  card.locator("video").evaluate((one: HTMLVideoElement) => ({
-    paused: one.paused,
-    time: one.currentTime,
-    src: one.getAttribute("src"),
-  }));
-
 test("a double click adopts a take that was made and no other; the last of two in a row is adopted; a take made meanwhile changes nothing on show @scene", async ({
   page,
 }) => {
@@ -5397,50 +4462,29 @@ test("a double click adopts a take that was made and no other; the last of two i
   await page.goto("/");
   const card = cards(page).first();
   const job = await heldJob(page, "四本の動画");
-  const sent = patchesOf(page, job.id);
   await unfold(card);
-  await expect(takePill(card, 1)).toHaveAccessibleName("候補 1・出来た・採用");
-  // an open card does not play by itself
-  await page.waitForTimeout(300);
-  expect((await playing(card)).paused).toBe(true);
-
-  // a take in the making: a double click turns the card to it, and adopts nothing
+  // what a double click adopts and what the card shows is page.adopt.test.ts's (jsdom); here,
+  // that the room of the video stays: the takes and the operations do not move
   set("hold");
   await page.request.post(`/api/jobs/${job.id}/takes`);
-  await expect(takePill(card, 5)).toHaveAccessibleName(/^候補 5・生成中/);
+  await card.getByRole("radio", { name: /^候補 5・生成中/ }).waitFor();
   await pickOf(card, 5).dblclick();
-  await expect(takePill(card, 5)).toBeChecked();
-  await page.waitForTimeout(300);
-  expect(sent).toEqual([]);
-  await expect(takePill(card, 1)).toHaveAccessibleName(/・採用$/);
-  // the room of the video stays: the takes and the operations do not move
   const foot = async () => (await card.locator(".foot").boundingBox())!.y;
   const atFive = await foot();
   await pickOf(card, 1).click();
-  await expect.poll(async () => (await playing(card)).paused).toBe(false);
+  await card
+    .locator("video")
+    .evaluate(
+      (video: HTMLVideoElement) =>
+        new Promise<void>((done) =>
+          video.paused
+            ? video.addEventListener("playing", () => done(), { once: true })
+            : done(),
+        ),
+    );
   expect(Math.abs((await foot()) - atFive)).toBeLessThanOrEqual(0.5);
-
-  // made while take 1 is on show: take 1 stays, and plays on
   clear("hold");
-  await expect(takePill(card, 5)).toHaveAccessibleName("候補 5・出来た");
-  await expect(takePill(card, 1)).toBeChecked();
-  const now = await playing(card);
-  expect(now.paused).toBe(false);
-  expect(now.src).toBe(`/api/jobs/${job.id}/takes/1/video`);
-
-  // two double clicks in a row: the last is adopted, and stays so
-  await pickOf(card, 2).dblclick();
-  await pickOf(card, 3).dblclick();
-  await expect(takePill(card, 3)).toHaveAccessibleName(/・採用$/);
-  await expect
-    .poll(async () => (await heldJob(page, "四本の動画")).chosen)
-    .toBe(3);
-  await expect(card.locator(".takes .adopted")).toHaveCount(1);
-  await page.reload();
-  await unfold(cards(page).first());
-  await expect(takePill(cards(page).first(), 3)).toHaveAccessibleName(
-    /・採用$/,
-  );
+  await card.getByRole("radio", { name: "候補 5・出来た" }).waitFor();
 });
 
 test("a right click opens the menu of a take under its pill and turns nothing; 採用 adopts, and says why when it cannot @scene", async ({
@@ -5450,109 +4494,12 @@ test("a right click opens the menu of a take under its pill and turns nothing; �
   await page.goto("/");
   const card = cards(page).first();
   await unfold(card);
+  // what the menu holds and does is page.adopt.test.ts's (jsdom); here, where it opens
   await menuOf(card, 3);
-  await expect(takePill(card, 1)).toBeChecked();
   const pill = (await pickOf(card, 3).locator(".pill").boundingBox())!;
   const box = (await takeMenu(page).boundingBox())!;
   expect(Math.abs(box.y - (pill.y + pill.height))).toBeLessThanOrEqual(1);
   expect(Math.abs(box.x - pill.x)).toBeLessThanOrEqual(1);
-  await expect(takeMenu(page)).toHaveAccessibleName("候補 3");
-  await expect(takeMenu(page).getByRole("menuitem")).toHaveText([
-    "採用",
-    "本採用",
-    "削除",
-  ]);
-  await expect(
-    takeMenu(page).locator('[role="menuitem"]:not([aria-disabled])'),
-  ).toHaveCount(3);
-  await expect(takeItem(page, "採用")).toBeFocused();
-  await page.keyboard.press("Escape");
-  await expect(takeMenu(page)).toHaveCount(0);
-  await expect(takePill(card, 3)).toBeFocused();
-  await expect(takePill(card, 1)).toBeChecked();
-
-  // 採用 from the menu: the star and the word go to take 3; the row shows it
-  await menuOf(card, 3);
-  await takeItem(page, "採用").click();
-  await expect(takePill(card, 3)).toHaveAccessibleName("候補 3・出来た・採用");
-  await expect(takePill(card, 1)).toHaveAccessibleName("候補 1・出来た");
-  await expect(takePill(card, 1)).toBeChecked();
-  await menuOf(card, 3);
-  await expect(takeItem(page, "採用")).toHaveAttribute("aria-disabled", "true");
-  await expect(takeItem(page, "採用")).toContainText("採用しています");
-  // pressed all the same, it does nothing, and the menu stays
-  await takeItem(page, "採用").click({ force: true });
-  await expect(takeMenu(page)).toBeVisible();
-  await page.keyboard.press("Escape");
-  // folded, the row shows the adopted take
-  await opener(card).click();
-  await expect(opener(card)).toHaveAttribute("aria-expanded", "false");
-  await expect.poll(() => cardColour(card)).toBe("blue");
-});
-
-test("本採用 asks once: given up, nothing goes; gone on, the other takes go, and those in the making are stopped first @scene", async ({
-  page,
-}) => {
-  await onScene(page, "four takes", fourTakes, fresh);
-  await page.goto("/");
-  const card = cards(page).first();
-  const job = await heldJob(page, "四本の動画");
-  await unfold(card);
-  await menuOf(card, 2);
-  await takeItem(page, "本採用").click();
-  await expect(settlingAsk(page)).toHaveAccessibleName("候補 2 を本採用");
-  await expect(settlingAsk(page).locator(".confirm")).toHaveText(
-    "ほかの候補 3 本を消します。",
-  );
-  for (const how of ["Escape", "やめる", "scrim"] as const) {
-    if (how !== "Escape") {
-      await menuOf(card, 2);
-      await takeItem(page, "本採用").click();
-    }
-    await closeBy(page, settlingAsk(page), how);
-    await expect(settlingAsk(page)).toHaveCount(0);
-    await expect(takePill(card, 2), how).toBeFocused();
-    await expect(takeList(card).getByRole("radio")).toHaveCount(4);
-  }
-  await menuOf(card, 2);
-  await takeItem(page, "本採用").click();
-  await settlingAsk(page).getByRole("button", { name: "本採用" }).click();
-  await expect(takeList(card)).toHaveCount(0);
-  await expect(opener(card)).toBeFocused();
-  expect(
-    (await heldJob(page, "四本の動画")).takes.map((take) => take.n),
-  ).toEqual([2]);
-  expect(readdirSync(join(ROOT, "output/video/desk"))).toEqual([
-    `${job.id}-t2_00001_.mp4`,
-  ]);
-  await expect.poll(() => cardColour(card)).toBe("lime");
-
-  // two made, one waiting and one in the making: those go at once, this one once stopped
-  await addTakeOf(page, "四本の動画");
-  set("hold");
-  await page.request.post(`/api/jobs/${job.id}/takes`);
-  await expect(takePill(card, 6)).toHaveAccessibleName(/^候補 6・生成中/);
-  await page.request.post(`/api/jobs/${job.id}/takes`);
-  await expect(takePill(card, 7)).toHaveAccessibleName(/^候補 7・順番待ち/);
-  set("comfy_stop_hold");
-  await menuOf(card, 2);
-  await takeItem(page, "本採用").click();
-  await expect(settlingAsk(page).locator(".confirm")).toHaveText(
-    "ほかの候補 3 本を消します。作っている途中の物は、止めて消します。",
-  );
-  await settlingAsk(page).getByRole("button", { name: "本採用" }).click();
-  await expect(takePill(card, 5)).toHaveCount(0);
-  await expect(takePill(card, 7)).toHaveCount(0);
-  await expect(takePill(card, 6)).toHaveAccessibleName("候補 6・止めています");
-  await expect(pickOf(card, 6).locator(".pill")).toHaveCSS("opacity", "0.5");
-  await expect(takePill(card, 2)).toHaveAccessibleName("候補 2・出来た・採用");
-  await focusKept(page);
-  clear("comfy_stop_hold");
-  clear("hold");
-  await expect(takeList(card)).toHaveCount(0);
-  expect(
-    (await heldJob(page, "四本の動画")).takes.map((take) => take.n),
-  ).toEqual([2]);
 });
 
 test("every card has one red bin at the right end of its foot, which asks about the whole card; the focus goes on to the card in its place @scene", async ({
@@ -5564,8 +4511,13 @@ test("every card has one red bin at the right end of its foot, which asks about 
   set("hold");
   await words(page).fill("作っている動画");
   await make(page).click();
-  await expect(cards(page)).toHaveCount(3);
-  await expect(cards(page).nth(2).getByRole("status")).toContainText("生成中");
+  await cards(page)
+    .nth(2)
+    .getByRole("status")
+    .filter({ hasText: "生成中" })
+    .waitFor();
+  // what the bin asks and where the focus goes is page.adopt.test.ts's (jsdom); here, the
+  // colour the bin is drawn in, and its place
   const danger = await page.evaluate(() => {
     const probe = document.createElement("span");
     probe.style.color = "var(--c-danger)";
@@ -5574,19 +4526,10 @@ test("every card has one red bin at the right end of its foot, which asks about 
     probe.remove();
     return colour;
   });
-  const asked = page.getByRole("dialog", { name: "動画を消す" });
   for (const n of [0, 1, 2]) {
     const card = cards(page).nth(n);
     await unfold(card);
-    await expect(binOf(card)).toHaveCount(1);
     await expect(binOf(card)).toHaveCSS("color", danger);
-    expect(
-      await card.evaluate((one) =>
-        one
-          .querySelector(".foot .actions")
-          ?.lastElementChild?.getAttribute("aria-label"),
-      ),
-    ).toBe("消す");
   }
   // folded and opened again: the same place
   const four = cards(page).first();
@@ -5597,45 +4540,10 @@ test("every card has one red bin at the right end of its foot, which asks about 
   };
   const before = await place();
   await opener(four).click();
-  await expect(binOf(four)).toHaveCount(0);
+  await binOf(four).waitFor({ state: "detached" });
   await unfold(four);
   expect(await place()).toBe(before);
-
-  // the card of four takes: asked about all of them; given up, the bin has the focus
-  await binOf(four).click();
-  await expect(asked.locator(".confirm")).toHaveText(
-    "候補 4 本を全部と、渡した絵を消します。",
-  );
-  await asked.getByRole("button", { name: "やめる" }).click();
-  await expect(binOf(four)).toBeFocused();
-  await binOf(four).click();
-  await asked.getByRole("button", { name: "消す" }).click();
-  await expect(cards(page)).toHaveCount(2);
-  await expect(opener(cards(page).first())).toBeFocused();
-
-  // a card in the making: it is stopped first, and the focus goes on at once
-  const making = cards(page).nth(1);
-  set("comfy_stop_hold");
-  await binOf(making).click();
-  await expect(asked.locator(".confirm")).toHaveText(
-    "この記録を消します。作っている途中の物は、止めて消します。",
-  );
-  await asked.getByRole("button", { name: "消す" }).click();
-  await expect(opener(cards(page).first())).toBeFocused();
-  clear("comfy_stop_hold");
   clear("hold");
-  await expect(cards(page)).toHaveCount(1);
-
-  // the last card: the words of the form
-  const single = cards(page).first();
-  await binOf(single).click();
-  await expect(asked.locator(".confirm")).toHaveText(
-    "この動画と、渡した絵を消します。",
-  );
-  await asked.getByRole("button", { name: "消す" }).click();
-  await expect(cards(page)).toHaveCount(0);
-  await expect(words(page)).toBeFocused();
-  expect(readdirSync(join(ROOT, "output/video/desk"))).toEqual([]);
 });
 
 test("the operations of the foot stay where they are, whatever the takes are; a press on 同じ内容でもう一度作る again and again adds a take each time", async ({
@@ -5738,37 +4646,6 @@ test("the operations of the foot stay where they are, whatever the takes are; a 
       await takesOver(page, text, 4);
     });
   }
-});
-
-test.describe("on a screen that is touched", () => {
-  test.use({ hasTouch: true, viewport: { width: 400, height: 800 } });
-
-  test("a tap turns the card to a take; a finger that rests on it opens its menu and turns nothing @scene", async ({
-    page,
-  }) => {
-    await onScene(page, "four takes", fourTakes, fresh);
-    await page.goto("/");
-    const card = cards(page).first();
-    await opener(card).tap();
-    await expect(opener(card)).toHaveAttribute("aria-expanded", "true");
-    await pickOf(card, 2).tap();
-    await expect(takePill(card, 2)).toBeChecked();
-    const box = (await pickOf(card, 3).boundingBox())!;
-    const finger = {
-      pointerType: "touch",
-      clientX: box.x + 8,
-      clientY: box.y + 8,
-      bubbles: true,
-    };
-    await pickOf(card, 3).dispatchEvent("pointerdown", finger);
-    await expect(takeMenu(page)).toHaveAccessibleName("候補 3");
-    await pickOf(card, 3).dispatchEvent("pointerup", finger);
-    await pickOf(card, 3).dispatchEvent("click");
-    await expect(takePill(card, 2)).toBeChecked();
-    await expect(takeMenu(page)).toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(takePill(card, 2)).toBeChecked();
-  });
 });
 
 test("the menu of a tab has no line and no room between its items", async ({

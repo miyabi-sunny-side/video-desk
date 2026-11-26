@@ -11213,7 +11213,16 @@ mod samples {
     const NAMES: &[&str] = &[
         "cancelled",
         "chosen",
+        "chosen.five-second",
+        "chosen.five-third",
+        "chosen.four-third",
+        "chosen.second",
+        "chosen.still-fourth",
+        "chosen.third",
+        "chosen.three-second",
+        "chosen.three-third",
         "deleted",
+        "deleted.making",
         "depot",
         "depot.none",
         "depot.refs",
@@ -11229,21 +11238,43 @@ mod samples {
         "info",
         "info.one",
         "jobs.cancelled",
+        "jobs.deleting",
         "jobs.done",
         "jobs.done-again",
         "jobs.failed",
         "jobs.failed-again",
+        "jobs.failed-comfyui",
         "jobs.generating",
         "jobs.generating-swapped",
         "jobs.pictures",
         "jobs.queued",
+        "jobs.settled-alone",
+        "jobs.settled-one-more",
+        "jobs.settled-two-making",
         "jobs.still",
         "jobs.still-again",
         "jobs.still-differs",
         "jobs.still-failed",
+        "jobs.still-takes",
+        "jobs.still-takes-making",
+        "jobs.still-takes-stopped",
         "jobs.swapping",
+        "jobs.takes",
+        "jobs.takes-adopted",
+        "jobs.takes-adopted-making",
+        "jobs.takes-all-made",
+        "jobs.takes-fifth-making",
+        "jobs.takes-five",
+        "jobs.takes-made",
+        "jobs.takes-one-left",
+        "jobs.takes-stopping",
+        "jobs.takes-three",
+        "jobs.takes-unadopted",
+        "jobs.three-takes",
+        "jobs.three-takes-chosen",
         "jobs.waiting",
         "jobs.writing",
+        "jobs.writing-takes",
         "label-added",
         "label-changed",
         "label-removed",
@@ -11265,9 +11296,12 @@ mod samples {
         "refused.gone",
         "refused.gone-first",
         "settled",
+        "settled.second",
+        "settled.stopping",
         "still",
         "take-added",
         "take-deleted",
+        "take-stopping",
         "translation",
         "translation.en",
         "translation.failed",
@@ -12062,6 +12096,277 @@ mod samples {
         samples
             .ask(&rig, "translation.too-long", "POST", path, Sent::Json(long))
             .await;
+        samples.compare();
+    }
+
+    #[tokio::test]
+    async fn the_answers_about_a_video_comfyui_did_not_make_are_the_samples() {
+        let rig = Rig::set_up(Setup {
+            offer: Offer::All,
+            ..Setup::default()
+        })
+        .await;
+        let mut samples = Samples::default();
+        // ComfyUI fails the graph it is given: the video is not made
+        let label = rig.label("作れなかった", false).await;
+        rig.set("comfy_error", "");
+        order(&rig, &label).await;
+        listed_in(&rig, &mut samples, "jobs.failed-comfyui", &label, "failed").await;
+        rig.clear("comfy_error");
+        samples.compare();
+    }
+
+    #[tokio::test]
+    async fn the_answers_about_turning_adopting_and_deleting_takes_are_the_samples() {
+        let rig = Rig::set_up(Setup {
+            offer: Offer::All,
+            ..Setup::default()
+        })
+        .await;
+        let mut samples = Samples::default();
+        // a card of four takes: one made, one ComfyUI could not make, one made, one in the making
+        let label = rig.label("候補", false).await;
+        let id = order(&rig, &label).await;
+        rig.reaches(&id, "done").await;
+        rig.set("comfy_error", "");
+        let failed = rig.added(&id).await;
+        rig.take_reaches(&id, failed, "failed").await;
+        rig.clear("comfy_error");
+        let made = rig.added(&id).await;
+        rig.take_reaches(&id, made, "done").await;
+        rig.set("hold", "");
+        let making = rig.added(&id).await;
+        rig.take_reaches(&id, making, "generating").await;
+        samples.list(&rig, "jobs.takes", &label).await;
+        rig.clear("hold");
+        rig.take_reaches(&id, making, "done").await;
+        samples.list(&rig, "jobs.takes-made", &label).await;
+        // the third is adopted
+        let path = format!("/api/jobs/{id}");
+        let chosen = Sent::Json(json!({"chosen": made}));
+        samples
+            .ask(&rig, "chosen.third", "PATCH", &path, chosen)
+            .await;
+        // another take is deleted in the making while ComfyUI does not answer: it is stopped first
+        rig.set("hold", "");
+        let fifth = rig.added(&id).await;
+        rig.take_reaches(&id, fifth, "generating").await;
+        samples
+            .list(&rig, "jobs.takes-adopted-making", &label)
+            .await;
+        rig.set("comfy_stop_hold", "");
+        let path = format!("/api/jobs/{id}/takes/{fifth}");
+        samples
+            .ask(&rig, "take-stopping", "DELETE", &path, Sent::Nothing)
+            .await;
+        samples.list(&rig, "jobs.takes-stopping", &label).await;
+        rig.clear("comfy_stop_hold");
+        rig.clear("hold");
+        rig.take_goes(&id, fifth).await;
+        samples.list(&rig, "jobs.takes-adopted", &label).await;
+        // the takes go: one that is not adopted, the adopted one, and all but the last
+        for n in [failed, made] {
+            assert_eq!(rig.delete_take(&id, &n.to_string()).await.0, 204);
+        }
+        samples.list(&rig, "jobs.takes-unadopted", &label).await;
+        assert_eq!(rig.delete_take(&id, &making.to_string()).await.0, 204);
+        samples.list(&rig, "jobs.takes-one-left", &label).await;
+
+        // a card of four takes, all made, the second of them adopted
+        let label = rig.label("キーボード", false).await;
+        let id = order(&rig, &label).await;
+        rig.reaches(&id, "done").await;
+        for _ in 0..3 {
+            let n = rig.added(&id).await;
+            rig.take_reaches(&id, n, "done").await;
+        }
+        samples.list(&rig, "jobs.takes-all-made", &label).await;
+        let path = format!("/api/jobs/{id}");
+        let chosen = Sent::Json(json!({"chosen": 2}));
+        samples
+            .ask(&rig, "chosen.second", "PATCH", &path, chosen)
+            .await;
+        samples.compare();
+    }
+
+    #[tokio::test]
+    async fn the_answers_about_jobs_given_more_takes_are_the_samples() {
+        let rig = Rig::set_up(Setup {
+            offer: Offer::All,
+            ..Setup::default()
+        })
+        .await;
+        let mut samples = Samples::default();
+        // a video of three takes, all made: none adopted, and then the second
+        let label = rig.label("三本", false).await;
+        let id = order(&rig, &label).await;
+        rig.reaches(&id, "done").await;
+        for _ in 0..2 {
+            let n = rig.added(&id).await;
+            rig.take_reaches(&id, n, "done").await;
+        }
+        samples.list(&rig, "jobs.three-takes", &label).await;
+        assert_eq!(rig.choose(&id, json!(2)).await.0, 200);
+        samples.list(&rig, "jobs.three-takes-chosen", &label).await;
+
+        // two takes added while the prompt is being written
+        let label = rig.label("書いている間", false).await;
+        rig.set("llm_hold", "");
+        let id = order(&rig, &label).await;
+        rig.reaches(&id, "writing").await;
+        for _ in 0..2 {
+            rig.added(&id).await;
+        }
+        samples.list(&rig, "jobs.writing-takes", &label).await;
+        rig.clear("llm_hold");
+        rig.take_reaches(&id, 3, "done").await;
+
+        // a still of three takes, the third of a seed of its own; three more, two of them
+        // stopped in the making, which then go; the fourth is adopted
+        let label = rig.label("静止画の候補", false).await;
+        let form = words(WORDS)
+            .text("label", label.clone())
+            .text("kind", "still");
+        let id = rig.ordered(form).await;
+        rig.reaches(&id, "done").await;
+        let n = rig.added(&id).await;
+        rig.take_reaches(&id, n, "done").await;
+        let (status, _) = rig.add_take(&id, Some(77)).await;
+        assert_eq!(status, 201);
+        rig.take_reaches(&id, 3, "done").await;
+        samples.list(&rig, "jobs.still-takes", &label).await;
+        let n = rig.added(&id).await;
+        rig.take_reaches(&id, n, "done").await;
+        rig.set("hold", "");
+        let making = rig.added(&id).await;
+        rig.take_reaches(&id, making, "generating").await;
+        let waiting = rig.added(&id).await;
+        samples.list(&rig, "jobs.still-takes-making", &label).await;
+        let path = format!("/api/jobs/{id}/cancel");
+        assert_eq!(
+            rig.send(reqwest::Method::POST, &path, Value::Null).await.0,
+            200
+        );
+        for n in [making, waiting] {
+            rig.take_reaches(&id, n, "cancelled").await;
+        }
+        samples.list(&rig, "jobs.still-takes-stopped", &label).await;
+        rig.clear("hold");
+        for n in [making, waiting] {
+            assert_eq!(rig.delete_take(&id, &n.to_string()).await.0, 204);
+        }
+        let path = format!("/api/jobs/{id}");
+        let chosen = Sent::Json(json!({"chosen": 4}));
+        samples
+            .ask(&rig, "chosen.still-fourth", "PATCH", &path, chosen)
+            .await;
+        samples.compare();
+    }
+
+    /// Orders the words of the samples under `label`, and gives the job takes until it has
+    /// `takes` of them, each made: answers with its id.
+    async fn made_takes(rig: &Rig, label: &str, takes: u64) -> String {
+        let id = order(rig, label).await;
+        rig.reaches(&id, "done").await;
+        for _ in 1..takes {
+            let n = rig.added(&id).await;
+            rig.take_reaches(&id, n, "done").await;
+        }
+        id
+    }
+
+    #[tokio::test]
+    async fn the_answers_about_adopting_and_settling_on_takes_are_the_samples() {
+        let rig = Rig::set_up(Setup {
+            offer: Offer::All,
+            ..Setup::default()
+        })
+        .await;
+        let mut samples = Samples::default();
+        let adopt = |n: u64| Sent::Json(json!({"chosen": n}));
+
+        // three takes made: the second adopted, and then the third
+        let label = rig.label("見比べる", false).await;
+        let id = made_takes(&rig, &label, 3).await;
+        samples.list(&rig, "jobs.takes-three", &label).await;
+        let path = format!("/api/jobs/{id}");
+        samples
+            .ask(&rig, "chosen.three-second", "PATCH", &path, adopt(2))
+            .await;
+        samples
+            .ask(&rig, "chosen.three-third", "PATCH", &path, adopt(3))
+            .await;
+
+        // four takes made: a fifth in the making, and made; the second and the third adopted
+        // in a row
+        let label = rig.label("五本目", false).await;
+        let id = made_takes(&rig, &label, 4).await;
+        rig.set("hold", "");
+        let fifth = rig.added(&id).await;
+        rig.take_reaches(&id, fifth, "generating").await;
+        samples.list(&rig, "jobs.takes-fifth-making", &label).await;
+        rig.clear("hold");
+        rig.take_reaches(&id, fifth, "done").await;
+        samples.list(&rig, "jobs.takes-five", &label).await;
+        let path = format!("/api/jobs/{id}");
+        samples
+            .ask(&rig, "chosen.five-second", "PATCH", &path, adopt(2))
+            .await;
+        samples
+            .ask(&rig, "chosen.five-third", "PATCH", &path, adopt(3))
+            .await;
+
+        // four takes made: the third adopted
+        let label = rig.label("三本目", false).await;
+        let id = made_takes(&rig, &label, 4).await;
+        let path = format!("/api/jobs/{id}");
+        samples
+            .ask(&rig, "chosen.four-third", "PATCH", &path, adopt(3))
+            .await;
+
+        // four takes made, settled on the second; one more made, two in the making, and settled
+        // on the second again: the one under way is stopped first, and goes once it is
+        let label = rig.label("本採用", false).await;
+        let id = made_takes(&rig, &label, 4).await;
+        let settle = format!("/api/jobs/{id}/takes/2/settle");
+        samples
+            .ask(&rig, "settled.second", "POST", &settle, Sent::Nothing)
+            .await;
+        let more = rig.added(&id).await;
+        rig.take_reaches(&id, more, "done").await;
+        samples.list(&rig, "jobs.settled-one-more", &label).await;
+        rig.set("hold", "");
+        let making = rig.added(&id).await;
+        rig.take_reaches(&id, making, "generating").await;
+        rig.added(&id).await;
+        samples.list(&rig, "jobs.settled-two-making", &label).await;
+        rig.set("comfy_stop_hold", "");
+        samples
+            .ask(&rig, "settled.stopping", "POST", &settle, Sent::Nothing)
+            .await;
+        rig.clear("comfy_stop_hold");
+        rig.clear("hold");
+        rig.take_goes(&id, making).await;
+        samples.list(&rig, "jobs.settled-alone", &label).await;
+
+        // a job in the making is deleted: it stays until it is stopped, and then goes
+        let label = rig.label("消す", false).await;
+        rig.set("hold", "");
+        let id = order(&rig, &label).await;
+        rig.reaches(&id, "generating").await;
+        rig.set("comfy_stop_hold", "");
+        let path = format!("/api/jobs/{id}");
+        samples
+            .ask(&rig, "deleted.making", "DELETE", &path, Sent::Nothing)
+            .await;
+        samples.list(&rig, "jobs.deleting", &label).await;
+        rig.clear("comfy_stop_hold");
+        rig.clear("hold");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !rig.listed(Some(&label)).await.is_empty() {
+            assert!(Instant::now() < deadline, "the job stays");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         samples.compare();
     }
 }

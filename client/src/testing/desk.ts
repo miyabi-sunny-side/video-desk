@@ -335,6 +335,7 @@ export function fakeDesk(options: { info?: string } = {}) {
   const holds: Hold[] = [];
   const held = new Map<string, (() => void)[]>();
   const failing = new Map<string, Sample | null>();
+  const leading = new Map<string, string[]>();
   let [jobsMade, labelsMade] = [0, 0];
 
   /** A job of the state of `template` (a job of a sample), with `words` and an id of its own. */
@@ -782,11 +783,38 @@ export function fakeDesk(options: { info?: string } = {}) {
       return answer(404);
     }
     const [bare, query = ""] = path.split("?");
-    return handlers[route]({
+    const lead = [...leading].find(([key]) =>
+      matches(key, `${method} ${bare}`),
+    );
+    const one = lead && job(bare.split("/")[3]);
+    const place = one ? jobs.indexOf(one) : -1;
+    const response = handlers[route]({
       parts: bare.split("/"),
       query: new URLSearchParams(query),
       body,
     });
+    if (!lead || !one) {
+      return response;
+    }
+    // a job the desk keeps while it goes (`deleted.making`: stopped first) stays where it was
+    if (!jobs.includes(one)) {
+      jobs.splice(place, 0, one);
+    }
+    const [state, ...then] = lead[1];
+    if (then.length > 0) {
+      leading.set(lead[0], then);
+    } else {
+      leading.delete(lead[0]);
+    }
+    const own = samples[state];
+    become(one, kept(state));
+    // a sample of what this route answered is answered as it is, with the job in its state
+    if (matches(route, own.asked)) {
+      return answer(own.status, one);
+    }
+    return response.headers.get("content-type") === "application/json"
+      ? answer(response.status, one)
+      : response;
   }
 
   const desk = {
@@ -855,6 +883,17 @@ export function fakeDesk(options: { info?: string } = {}) {
     },
     mends(key: string) {
       failing.delete(key);
+    },
+    /**
+     * The next request of `key` (a route, or "METHOD /path") moves the job it names to `state`
+     * once it is answered: a sample of the job as the real desk had it then (`chosen.third`,
+     * `jobs.takes-unadopted`…), for what follows from a rule of the desk (the take a job uses
+     * once its adopted take is gone). Where it answers a job, it answers that one; where
+     * `state` is an answer of the same route, with its status. States given after it lead the
+     * requests that follow, one each.
+     */
+    leads(key: string, state: string, ...then: string[]) {
+      leading.set(key, [state, ...then]);
     },
   };
   return desk;
