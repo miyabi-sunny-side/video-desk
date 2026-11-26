@@ -487,29 +487,16 @@ test.beforeEach(async ({ request }, testInfo) => {
     }
     return jobs;
   };
-  const jobs = await all();
-  for (const job of jobs) {
-    const cancelled = await request.post(`/api/jobs/${job.id}/cancel`);
-    expect(cancelled.ok(), `${job.instruction} is stopped`).toBe(true);
+  // a job goes at once, or with a take still under way once that take has stopped (202)
+  for (const job of await all()) {
+    const deleted = await request.delete(`/api/jobs/${job.id}`);
+    expect([202, 204], `${job.instruction} is deleted`).toContain(
+      deleted.status(),
+    );
   }
   await expect
-    .poll(async () =>
-      (await all()).every((job) =>
-        ["done", "failed", "cancelled"].includes(job.phase),
-      ),
-    )
-    .toBe(true);
-  // a take that is still being stopped holds its job back (409) for a moment
-  for (const job of jobs) {
-    await expect
-      .poll(
-        async () => (await request.delete(`/api/jobs/${job.id}`)).status(),
-        {
-          message: `${job.instruction} is deleted`,
-        },
-      )
-      .toBe(204);
-  }
+    .poll(async () => (await all()).length, { message: "every job is gone" })
+    .toBe(0);
   for (const label of labels) {
     if (label.id === "default") {
       const named = await request.patch("/api/labels/default", {

@@ -191,6 +191,9 @@ pub struct Owed {
     /// To stop it: it was under way when that was asked, and ends as cancelled.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stopping: bool,
+    /// To let it go once it ends, however it ends: it was under way when it was deleted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub discard: bool,
     /// To take its prompt and what it saved back out of ComfyUI: it has ended under an R18
     /// label.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -268,10 +271,30 @@ impl Take {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Untaken {
     NoSuchTake,
-    /// The take is still under way.
-    Unfinished,
     /// The take was not made: it is under way, failed or was stopped.
     NotMade,
+}
+
+/// The takes of a job that are let go ([`Job::forget`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Which {
+    /// Take `n`.
+    Take(u32),
+    /// Every take: the job goes with the last of them.
+    All,
+    /// Every take but `n`, which was made: it becomes the chosen one.
+    AllBut(u32),
+}
+
+/// What letting takes of a job go came to.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Forgotten {
+    /// The takes that had ended or waited: out of the job now, with what they made still to
+    /// be removed.
+    pub gone: Vec<Take>,
+    /// The numbers of the takes that are under way: they stay, to be stopped, and go once they
+    /// end.
+    pub stopping: Vec<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -552,20 +575,44 @@ impl Job {
         Ok(())
     }
 
-    /// Takes a finished take out of the job, and answers with it. A chosen one is no longer.
-    pub fn remove_take(&mut self, n: u32) -> Result<Take, Untaken> {
-        let at = self
-            .takes
-            .iter()
-            .position(|take| take.n == n)
-            .ok_or(Untaken::NoSuchTake)?;
-        if !self.takes[at].phase.finished() {
-            return Err(Untaken::Unfinished);
+    /// Lets `which` takes go. One that has ended or waits is taken out of the job at once; one
+    /// under way stays, to be stopped and to go once it ends, which it is marked for. A chosen
+    /// take that goes is no longer chosen, and the numbers of those that go are not given
+    /// again. To let every take but `n` go, `n` is to have been made, and becomes the chosen
+    /// one. A job whose takes all went is left without any. Nothing changes when this answers
+    /// with why not.
+    pub fn forget(&mut self, which: Which) -> Result<Forgotten, Untaken> {
+        match which {
+            Which::Take(n) => {
+                self.take(n).ok_or(Untaken::NoSuchTake)?;
+            }
+            Which::AllBut(n) => self.choose(Some(n))?,
+            Which::All => {}
         }
-        if self.chosen == Some(n) {
-            self.chosen = None;
+        let goes = |n: u32| match which {
+            Which::Take(only) => n == only,
+            Which::All => true,
+            Which::AllBut(kept) => n != kept,
+        };
+        let mut forgotten = Forgotten::default();
+        let mut kept = Vec::with_capacity(self.takes.len());
+        for mut take in std::mem::take(&mut self.takes) {
+            if !goes(take.n) {
+                kept.push(take);
+            } else if take.under_way() {
+                take.owed.stopping = true;
+                take.owed.discard = true;
+                forgotten.stopping.push(take.n);
+                kept.push(take);
+            } else {
+                if self.chosen == Some(take.n) {
+                    self.chosen = None;
+                }
+                forgotten.gone.push(take);
+            }
         }
-        Ok(self.takes.remove(at))
+        self.takes = kept;
+        Ok(forgotten)
     }
 
     /// The seeds its takes have.
@@ -1105,19 +1152,127 @@ mod tests {
         assert_eq!(job.chosen, Some(1));
     }
 
+    /// The numbers of a job's takes, in their order.
+    fn numbers(job: &Job) -> Vec<u32> {
+        job.takes.iter().map(|take| take.n).collect()
+    }
+
+    /// The numbers of the takes that went.
+    fn gone(forgotten: &Forgotten) -> Vec<u32> {
+        forgotten.gone.iter().map(|take| take.n).collect()
+    }
+
     #[test]
     fn a_deleted_take_is_no_longer_chosen_and_its_number_is_not_given_again() {
         let mut job = with_takes("a", 100, &[Phase::Done, Phase::Done, Phase::Done]);
         job.choose(Some(3)).expect("made");
-        assert_eq!(job.remove_take(3).map(|take| take.n), Ok(3));
+        let forgotten = job.forget(Which::Take(3)).expect("there");
+        assert_eq!((gone(&forgotten), forgotten.stopping), (vec![3], vec![]));
         assert_eq!(job.chosen, None, "chosen no longer");
         assert_eq!(job.using().map(|take| take.n), Some(1));
         assert_eq!(job.add_take(9, 200, 100), 4, "3 is not given again");
-        assert_eq!(job.remove_take(4), Err(Untaken::Unfinished), "it waits");
-        assert_eq!(job.remove_take(3), Err(Untaken::NoSuchTake));
-        let numbers: Vec<u32> = job.takes.iter().map(|take| take.n).collect();
-        assert_eq!(numbers, [1, 2, 4]);
+        assert_eq!(job.forget(Which::Take(3)), Err(Untaken::NoSuchTake));
+        assert_eq!(numbers(&job), [1, 2, 4]);
         assert_eq!(job.take(4).map(|take| take.phase), Some(Phase::Queued));
+    }
+
+    /// A job with a take in each phase, numbered from 1 in this order.
+    fn every_phase() -> Job {
+        use Phase::{Cancelled, Done, Failed, Generating, Queued, Waiting, Writing};
+        let phases = [
+            Done, Failed, Cancelled, Queued, Writing, Waiting, Generating, Done,
+        ];
+        with_takes("a", 100, &phases)
+    }
+
+    #[test]
+    fn a_take_that_ended_or_waits_goes_at_once_and_one_under_way_is_stopped_to_go_when_it_ends() {
+        for n in 1..=8 {
+            let mut job = every_phase();
+            let under_way = job.take(n).is_some_and(Take::under_way);
+            let forgotten = job.forget(Which::Take(n)).expect("there");
+            if under_way {
+                assert_eq!(gone(&forgotten), [] as [u32; 0], "{n}");
+                assert_eq!(forgotten.stopping, [n], "{n}");
+                let take = job.take(n).expect("it stays until it ends");
+                assert!(take.owed.stopping && take.owed.discard, "{n}: {take:?}");
+            } else {
+                assert_eq!(gone(&forgotten), [n], "{n}");
+                assert!(forgotten.stopping.is_empty(), "{n}");
+                assert!(job.take(n).is_none(), "{n}");
+            }
+            assert_eq!(job.takes.len(), if under_way { 8 } else { 7 }, "{n}");
+            assert_eq!(job.last_take, 8, "{n}: numbers are not given again");
+            let others = job.takes.iter().filter(|take| take.n != n);
+            assert!(others.clone().all(|take| take.owed == Owed::default()));
+        }
+    }
+
+    #[test]
+    fn every_take_of_a_job_goes_but_those_under_way_which_go_when_they_end() {
+        let mut job = every_phase();
+        job.choose(Some(8)).expect("made");
+        let forgotten = job.forget(Which::All).expect("a job");
+        assert_eq!(gone(&forgotten), [1, 2, 3, 4, 5, 8]);
+        assert_eq!(forgotten.stopping, [6, 7]);
+        assert_eq!(numbers(&job), [6, 7]);
+        assert!(job.takes.iter().all(|take| take.owed.discard));
+        assert_eq!(job.chosen, None, "the chosen one went");
+        assert_eq!(job.last_take, 8);
+        let mut made = with_takes("b", 100, &[Phase::Done, Phase::Queued]);
+        let forgotten = made.forget(Which::All).expect("a job");
+        assert_eq!((gone(&forgotten), forgotten.stopping), (vec![1, 2], vec![]));
+        assert!(made.takes.is_empty(), "nothing is left to go later");
+    }
+
+    #[test]
+    fn settling_on_a_take_that_was_made_chooses_it_and_lets_every_other_go() {
+        let mut job = every_phase();
+        job.choose(Some(1)).expect("made");
+        let forgotten = job.forget(Which::AllBut(8)).expect("made");
+        assert_eq!(gone(&forgotten), [1, 2, 3, 4, 5]);
+        assert_eq!(forgotten.stopping, [6, 7]);
+        assert_eq!(numbers(&job), [6, 7, 8]);
+        assert_eq!(job.chosen, Some(8));
+        assert_eq!(job.take(8).map(|take| take.owed), Some(Owed::default()));
+        assert_eq!(job.last_take, 8);
+        let mut alone = with_takes("b", 100, &[Phase::Done]);
+        let forgotten = alone.forget(Which::AllBut(1)).expect("made");
+        assert_eq!(forgotten, Forgotten::default(), "nothing else to let go");
+        assert_eq!(alone.chosen, Some(1));
+        assert_eq!(numbers(&alone), [1]);
+    }
+
+    #[test]
+    fn takes_are_let_go_only_as_far_as_they_are_there_and_settled_on_only_once_made() {
+        let before = every_phase();
+        for (which, refused) in [
+            (Which::Take(9), Untaken::NoSuchTake),
+            (Which::Take(0), Untaken::NoSuchTake),
+            (Which::AllBut(9), Untaken::NoSuchTake),
+            (Which::AllBut(2), Untaken::NotMade),
+            (Which::AllBut(3), Untaken::NotMade),
+            (Which::AllBut(4), Untaken::NotMade),
+            (Which::AllBut(5), Untaken::NotMade),
+            (Which::AllBut(6), Untaken::NotMade),
+            (Which::AllBut(7), Untaken::NotMade),
+        ] {
+            let mut job = before.clone();
+            assert_eq!(job.forget(which), Err(refused), "{which:?}");
+            assert_eq!(job, before, "{which:?}: nothing changed");
+        }
+    }
+
+    #[test]
+    fn a_take_that_is_to_go_already_is_let_go_once() {
+        let mut job = every_phase();
+        let first = job.forget(Which::Take(7)).expect("there");
+        let after = job.clone();
+        let again = job.forget(Which::Take(7)).expect("there still");
+        assert_eq!(again, first, "the same answer");
+        assert_eq!(job, after, "and nothing more changed");
+        let all = job.forget(Which::All).expect("a job");
+        assert_eq!(all.stopping, [6, 7], "7 once among the others");
     }
 
     #[test]
@@ -1189,6 +1344,15 @@ mod tests {
         take.owed.stopping = true;
         take.fail(Stage::Comfyui, "failed", 220);
         assert!(!take.owed.stopping, "it failed before it was stopped");
+        let mut job = sample("c", Phase::Generating);
+        let take = job.take_mut(1).expect("a take");
+        take.owed.stopping = true;
+        take.owed.discard = true;
+        take.enter(Phase::Cancelled, 230);
+        assert!(
+            take.owed.discard,
+            "it is still to go, whichever way it ended"
+        );
     }
 
     /// A job.json as the versions before takes wrote it.
@@ -1288,6 +1452,7 @@ mod tests {
         job.pictures_left = true;
         let take = job.take_mut(3).expect("a take");
         take.owed.stopping = true;
+        take.owed.discard = true;
         take.prompt_id = Some("p".into());
         take.sends = 2;
         let kept = serde_json::to_value(&job).expect("a job is JSON");
@@ -1297,6 +1462,7 @@ mod tests {
             "video",
             "took",
             "stopping",
+            "discard",
             "leftovers",
             "prompt_id",
             "sends",
@@ -1308,10 +1474,13 @@ mod tests {
         assert_eq!(kept["last_take"], 3);
         assert_eq!(kept["pictures_left"], true);
         assert_eq!(kept["takes"][2]["stopping"], true);
-        assert!(
-            kept["takes"][0].get("stopping").is_none(),
-            "while it is owed only"
-        );
+        assert_eq!(kept["takes"][2]["discard"], true);
+        for field in ["stopping", "discard"] {
+            assert!(
+                kept["takes"][0].get(field).is_none(),
+                "{field} while it is owed only"
+            );
+        }
         let read: Job = serde_json::from_value(kept).expect("readable");
         assert_eq!(read, job);
         let quiet = serde_json::to_value(sample("b", Phase::Done)).expect("JSON");
@@ -1358,6 +1527,38 @@ mod tests {
         assert!(read.filing.is_empty());
         let first = read.pictures.first.expect("a picture");
         assert_eq!((first.name, first.depot), (None, None));
+    }
+
+    #[test]
+    fn a_job_with_takes_from_before_they_could_be_let_go_is_read_and_written_as_it_was() {
+        let kept = serde_json::json!({
+            "id": "20261126-101500-1aaa", "created_unix": 1_795_000_000_u64,
+            "created_micros": 1_795_000_000_123_456_u64, "instruction": "猫が振り向く",
+            "raw": false, "seconds": 5, "shape": "wide",
+            "pictures": {"first": null, "last": null, "base": null, "refs": []},
+            "prompt": "A cat turns around.", "wording": "written", "gist": null,
+            "label": "default", "place": 1, "model": null, "kind": "video",
+            "image_model": null,
+            "takes": [
+                {"n": 1, "asked_micros": 1_795_000_000_123_456_u64, "seed": 3,
+                 "phase": "done", "phase_since_unix": 1_795_000_090_u64, "waiting_for": [],
+                 "failure": null, "video": "video/desk/20261126-101500-1aaa_00001_.mp4",
+                 "took": {"writing": 9.5, "waiting": 1.0, "swapping": null, "generating": 30.0},
+                 "prompt_id": "5b0c1f0e-2f7c-4a43-9f0e-7d1a2b3c4d5e", "sends": 1},
+                {"n": 2, "asked_micros": 1_795_000_100_000_000_u64, "seed": 4,
+                 "phase": "generating", "phase_since_unix": 1_795_000_120_u64,
+                 "waiting_for": [], "failure": null, "video": null,
+                 "took": {"writing": null, "waiting": 0.5, "swapping": null, "generating": null},
+                 "prompt_id": "6c1d2f0e-2f7c-4a43-9f0e-7d1a2b3c4d5e", "sends": 1,
+                 "stopping": true}
+            ],
+            "chosen": 1, "last_take": 2
+        });
+        let job: Job = serde_json::from_value(kept.clone()).expect("readable");
+        assert!(job.takes.iter().all(|take| !take.owed.discard));
+        assert!(job.takes[1].owed.stopping);
+        let again = serde_json::to_value(&job).expect("a job is JSON");
+        assert_eq!(again, kept, "written as it was, without discard");
     }
 
     #[test]

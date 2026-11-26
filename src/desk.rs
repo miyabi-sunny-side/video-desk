@@ -18,7 +18,10 @@ use crate::{
     depict, depot,
     follow::{self, Next},
     gpu::{Asked, Switch},
-    job::{self, Failure, Job, Kind, Phase, Picture, Pictures, Place, Slot, Stage, Take, Wording},
+    job::{
+        self, Failure, Job, Kind, Phase, Picture, Pictures, Place, Slot, Stage, Take, Which,
+        Wording,
+    },
     join,
     label::{self, Label, Shelf},
     model::{self, Before, Held, Mark, Since},
@@ -431,8 +434,6 @@ pub enum Refusal {
 pub enum Missing {
     NoSuchJob,
     NoSuchTake,
-    /// The job, or the take, is still under way.
-    Unfinished,
     /// The take was not made: it is under way, failed or was stopped.
     NotMade,
     Storage(String),
@@ -442,10 +443,17 @@ impl From<job::Untaken> for Missing {
     fn from(untaken: job::Untaken) -> Self {
         match untaken {
             job::Untaken::NoSuchTake => Self::NoSuchTake,
-            job::Untaken::Unfinished => Self::Unfinished,
             job::Untaken::NotMade => Self::NotMade,
         }
     }
+}
+
+/// What is left to remove of takes that went, once the book is let go: their job, as it is
+/// now, and whether it went with them.
+struct Gone {
+    job: Job,
+    takes: Vec<Take>,
+    whole: bool,
 }
 
 /// Why a label was not changed, or a job not put under another one.
@@ -733,7 +741,28 @@ impl Desk {
             ffmpeg,
         };
         desk.tidy()?;
+        desk.let_go_of_ended();
         Ok(Arc::new(desk))
+    }
+
+    /// Lets go of the takes that were deleted while they were under way, and have ended
+    /// without going: their job was not written down without them.
+    fn let_go_of_ended(&self) {
+        let ended: Vec<(String, u32)> = self
+            .lock()
+            .jobs
+            .iter()
+            .flat_map(|job| {
+                let deleted = job.takes.iter();
+                let ended = deleted.filter(|take| take.owed.discard && take.phase.finished());
+                ended.map(|take| (job.id.clone(), take.n))
+            })
+            .collect();
+        for (id, n) in ended {
+            if let Err(e) = self.forget(&id, Which::Take(n)) {
+                warn!(job = %id, take = n, "a take that ended stays, though it was deleted: {e:?}");
+            }
+        }
     }
 
     /// Puts in order what a stopped server left: a job under a label that is gone gets one,
@@ -1881,35 +1910,162 @@ impl Desk {
         Ok(job)
     }
 
-    /// Forgets a job all of whose takes are finished, with its pictures and what it made.
-    /// What a job of an R18 label still owes ComfyUI is kept apart first, and done by the
-    /// worker as for a job that is there.
-    pub fn delete(&self, id: &str) -> Result<(), Missing> {
-        let job = {
-            let mut book = self.lock();
-            let at = book
-                .jobs
-                .iter()
-                .position(|job| job.id == id)
-                .ok_or(Missing::NoSuchJob)?;
-            let job = &book.jobs[at];
-            if job.unfinished() {
-                return Err(Missing::Unfinished);
-            }
-            if book.shelf.r18(&job.label) {
-                let takes: Vec<&Take> = job.takes.iter().collect();
-                let dir = self.dir(job);
-                let owing = Owing::of(job, &takes, || upload_names(&dir, &job.pictures));
-                self.keep_owing(&job.id, &owing)?;
-            }
-            self.stop_exports(|order| order.joins(id).is_some());
-            book.jobs.remove(at)
-        };
-        let _ = std::fs::remove_dir_all(self.dir(&job));
-        for take in &job.takes {
-            self.remove_made(&job, take);
+    /// Deletes a job, with its pictures and what its takes made. A take that waits goes at
+    /// once; one under way is stopped, and the job goes once it has ended. Answers with the job
+    /// until then, and with `None` once it is gone. What a job of an R18 label still owes
+    /// ComfyUI is kept apart first, and done by the worker as for a job that is there.
+    pub fn delete(&self, id: &str) -> Result<Option<Job>, Missing> {
+        self.forget(id, Which::All).map(|(job, _)| job)
+    }
+
+    /// Deletes take `n` of a job, with what it made. The job's pictures and its other takes
+    /// stay; with its last take, the job goes. A take under way is stopped, and goes once it
+    /// has ended: answers with the job until then, and with `None` once the take is gone.
+    pub fn delete_take(&self, id: &str, n: u32) -> Result<Option<Job>, Missing> {
+        let (job, stopping) = self.forget(id, Which::Take(n))?;
+        Ok(job.filter(|_| !stopping.is_empty()))
+    }
+
+    /// Makes take `n`, which was made, the job's video for good: it is chosen, and every other
+    /// take is deleted, as [`Desk::delete_take`] deletes one. Answers with the job.
+    pub fn settle_on(&self, id: &str, n: u32) -> Result<Job, Missing> {
+        let (job, _) = self.forget(id, Which::AllBut(n))?;
+        // take `n` stays, and the job with it
+        job.ok_or(Missing::NoSuchJob)
+    }
+
+    /// Lets `which` takes of job `id` go ([`Job::forget`]), and removes what those that went
+    /// made. The takes under way are stopped, and go once they end. Answers with the job, or
+    /// `None` when it went with its takes, and with the numbers of the takes under way.
+    fn forget(&self, id: &str, which: Which) -> Result<(Option<Job>, Vec<u32>), Missing> {
+        let running = self
+            .running
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut book = self.lock();
+        let at = book
+            .jobs
+            .iter()
+            .position(|job| job.id == id)
+            .ok_or(Missing::NoSuchJob)?;
+        let before = book.jobs[at].clone();
+        let forgotten = book.jobs[at].forget(which)?;
+        let gone = self.put_down(&mut book, at, before, forgotten.gone)?;
+        // no take waits for the prompt the LLM writes any more: told while the book is held,
+        // so that a take added in the meantime finds the writing either going on or over
+        if (gone.whole || !gone.job.takes.iter().any(Take::waits))
+            && let Some(writing) = self
+                .writing
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+                .filter(|writing| writing.id == id)
+        {
+            writing.stop.notify_one();
         }
-        Ok(())
+        drop(book);
+        let stopping = forgotten.stopping;
+        if let Some(running) = running
+            .as_ref()
+            .filter(|running| running.id == id && stopping.contains(&running.take))
+        {
+            running.cancel.notify_one();
+        }
+        drop(running);
+        let job = (!gone.whole).then(|| gone.job.clone());
+        // what the job's takes left in ComfyUI waited for the last of them
+        if let Some(job) = &job
+            && job.pictures_left
+            && !job.unfinished()
+        {
+            self.owe(job);
+        }
+        self.clear_out(&gone);
+        Ok((job, stopping))
+    }
+
+    /// Writes down that `takes` went out of the job at `at`, which was `before`: first what
+    /// they owe ComfyUI under an R18 label, then the job, or when no take of it is left, that
+    /// it is gone. An export that joins a take that went, or one the job no longer uses, is
+    /// broken off. Nothing changes when this answers with why not.
+    fn put_down(
+        &self,
+        book: &mut Book,
+        at: usize,
+        before: Job,
+        takes: Vec<Take>,
+    ) -> Result<Gone, Missing> {
+        let Book { jobs, shelf } = book;
+        let job = &mut jobs[at];
+        let id = job.id.clone();
+        let whole = job.takes.is_empty();
+        // kept apart under the job's id when it goes, or after the first take that went
+        let owed = match takes.first() {
+            Some(first) if !whole => format!("{id}-t{}", first.n),
+            _ => id.clone(),
+        };
+        if shelf.r18(&job.label) {
+            let went: Vec<&Take> = takes.iter().collect();
+            let dir = self.dir(job);
+            // the job keeps what it owes for its pictures while it stays
+            let uploads = || {
+                if whole {
+                    upload_names(&dir, &job.pictures)
+                } else {
+                    Vec::new()
+                }
+            };
+            let owing = Owing::of(job, &went, uploads);
+            if let Err(missing) = self.keep_owing(&owed, &owing) {
+                *job = before;
+                return Err(missing);
+            }
+        }
+        let undone = |job: &mut Job, e: std::io::Error| {
+            *job = before;
+            // the takes are there again: nothing of them is to be taken back
+            self.drop_owing(&owed);
+            Missing::Storage(e.to_string())
+        };
+        if whole {
+            // once its record is gone, the job is not read again, whatever else stays
+            match std::fs::remove_file(self.dir(job).join("job.json")) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(undone(job, e)),
+                _ => {}
+            }
+            self.stop_exports(|order| order.joins(&id).is_some());
+            let job = jobs.remove(at);
+            return Ok(Gone { job, takes, whole });
+        }
+        // written down before their files go: a stop in between leaves a file, not a take
+        // without one
+        if let Err(e) = self.record(job) {
+            return Err(undone(job, e));
+        }
+        let using = job.using().map(|take| take.n);
+        self.stop_exports(|order| order.joins(&id).is_some_and(|joined| Some(joined) != using));
+        Ok(Gone {
+            job: job.clone(),
+            takes,
+            whole,
+        })
+    }
+
+    /// Removes what takes that went left: the job's directory when the job went with them,
+    /// else their files that lay with it; and what they made in ComfyUI's output directory.
+    fn clear_out(&self, gone: &Gone) {
+        let dir = self.dir(&gone.job);
+        if gone.whole {
+            let _ = std::fs::remove_dir_all(&dir);
+        } else {
+            let kept = gone.takes.iter().filter_map(|take| take.video.as_deref());
+            for video in kept.filter(|video| job::place(video) == Some(Place::Kept)) {
+                let _ = std::fs::remove_file(dir.join(video));
+            }
+        }
+        for take in &gone.takes {
+            self.remove_made(&gone.job, take);
+        }
     }
 
     /// Removes what a take made from ComfyUI's output directory. Under an R18 label, every file
@@ -1923,54 +2079,6 @@ impl Desk {
         if job.zoned {
             self.sweep(&[job::stem(&job.id, take.n)]);
         }
-    }
-
-    /// Forgets a finished take of a job, with what it made. The job's pictures and its other
-    /// takes stay; with its last take, the job goes.
-    pub fn delete_take(&self, id: &str, n: u32) -> Result<(), Missing> {
-        let (job, take) = {
-            let mut book = self.lock();
-            let Book { jobs, shelf } = &mut *book;
-            let job = jobs
-                .iter_mut()
-                .find(|job| job.id == id)
-                .ok_or(Missing::NoSuchJob)?;
-            let r18 = shelf.r18(&job.label);
-            if job.takes.len() == 1 && job.take(n).is_some() {
-                drop(book);
-                return self.delete(id);
-            }
-            let before = job.clone();
-            let take = job.remove_take(n)?;
-            let owed = job::stem(id, n);
-            if r18 {
-                // the job keeps what it owes for its pictures
-                let owing = Owing::of(&before, &[&take], Vec::new);
-                if let Err(missing) = self.keep_owing(&owed, &owing) {
-                    *job = before;
-                    return Err(missing);
-                }
-            }
-            // written down before its files go: a stop in between leaves a file, not a take
-            // without one
-            if let Err(e) = self.record(job) {
-                *job = before;
-                // the take is there again: nothing of it is to be taken back
-                self.drop_owing(&owed);
-                return Err(Missing::Storage(e.to_string()));
-            }
-            self.stop_exports(|order| order.joins(id) == Some(n));
-            (job.clone(), take)
-        };
-        if let Some(video) = take
-            .video
-            .as_deref()
-            .filter(|video| job::place(video) == Some(Place::Kept))
-        {
-            let _ = std::fs::remove_file(self.dir(&job).join(video));
-        }
-        self.remove_made(&job, &take);
-        Ok(())
     }
 
     /// Keeps what a deleted job, or take, of an R18 label owes ComfyUI, under `name` in the
@@ -2328,22 +2436,46 @@ impl Desk {
     /// into ComfyUI (`began`) owes from then on that it is taken back out, and its job that its
     /// pictures are: written down with the end, so that a server that stops before that is
     /// done does it when it starts again.
+    ///
+    /// A take that was deleted while it was under way goes in the same write, as a take that
+    /// has ended goes when it is deleted.
     fn end(&self, id: &str, n: u32, began: bool, change: impl FnOnce(&mut Take)) {
         let mut book = self.lock();
-        let Book { jobs, shelf } = &mut *book;
-        let Some(job) = jobs.iter_mut().find(|job| job.id == id) else {
+        let Some(at) = book.jobs.iter().position(|job| job.id == id) else {
             return;
         };
-        let owes = began && shelf.r18(&job.label);
+        let owes = began && book.shelf.r18(&book.jobs[at].label);
+        let job = &mut book.jobs[at];
         let Some(take) = job.take_mut(n) else {
             return;
         };
         change(take);
         take.owed.leftovers = owes;
+        let discard = take.owed.discard;
         if owes {
             job.pictures_left = true;
         }
-        self.save(job);
+        if !discard {
+            self.save(job);
+            return;
+        }
+        let ended = job.clone();
+        let gone = job
+            .forget(Which::Take(n))
+            .map_err(Missing::from)
+            .and_then(|forgotten| self.put_down(&mut book, at, ended, forgotten.gone));
+        match gone {
+            Ok(gone) => {
+                drop(book);
+                info!(job = %id, take = n, "deleted");
+                self.clear_out(&gone);
+            }
+            Err(e) => {
+                // kept as it ended: a server that starts again lets it go
+                warn!(job = %id, take = n, "a take that ended stays, though it was deleted: {e:?}");
+                self.save(&book.jobs[at]);
+            }
+        }
     }
 
     /// The take is made. Under an R18 label what it made is taken out of ComfyUI's output

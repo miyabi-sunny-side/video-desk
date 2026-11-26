@@ -54,6 +54,7 @@ pub fn app(desk: Arc<Desk>) -> Router {
         .route("/jobs/{id}/takes", post(add_take))
         .route("/jobs/{id}/takes/{n}", axum::routing::delete(delete_take))
         .route("/jobs/{id}/takes/{n}/cancel", post(cancel_take))
+        .route("/jobs/{id}/takes/{n}/settle", post(settle))
         .route("/jobs/{id}/takes/{n}/video", get(take_video))
         .route("/jobs/{id}/takes/{n}/still", get(take_still))
         .route("/jobs/{id}/pictures/{file}", get(picture))
@@ -138,11 +139,6 @@ fn missing(missing: Missing, named: bool) -> Response {
         Missing::NoSuchJob => not_found(),
         Missing::NoSuchTake if named => no_such_take(),
         Missing::NoSuchTake => problem(StatusCode::BAD_REQUEST, "no_such_take", "no such take"),
-        Missing::Unfinished => problem(
-            StatusCode::CONFLICT,
-            "unfinished",
-            "it is still under way; cancel it first",
-        ),
         Missing::NotMade => problem(
             StatusCode::BAD_REQUEST,
             "not_made",
@@ -501,7 +497,27 @@ async fn delete_take(
         return no_such_take();
     };
     match desk.delete_take(&id, n) {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(left) => deleted(left),
+        Err(refused) => missing(refused, true),
+    }
+}
+
+/// The answer to a deletion: `204` once what was deleted is gone, and `202` with the job
+/// while a take of it, under way, is stopped to go once it ends.
+fn deleted(left: Option<Job>) -> Response {
+    match left {
+        None => StatusCode::NO_CONTENT.into_response(),
+        Some(job) => (StatusCode::ACCEPTED, card(&job)).into_response(),
+    }
+}
+
+/// Makes take `n` the job's video for good, and deletes every other take of it.
+async fn settle(State(desk): State<Arc<Desk>>, Path((id, n)): Path<(String, String)>) -> Response {
+    let Some(n) = take_in(&n) else {
+        return no_such_take();
+    };
+    match desk.settle_on(&id, n) {
+        Ok(job) => card(&job).into_response(),
         Err(refused) => missing(refused, true),
     }
 }
@@ -781,7 +797,7 @@ async fn cancel(State(desk): State<Arc<Desk>>, Path(id): Path<String>) -> Respon
 
 async fn delete(State(desk): State<Arc<Desk>>, Path(id): Path<String>) -> Response {
     match desk.delete(&id) {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(left) => deleted(left),
         Err(refused) => missing(refused, false),
     }
 }

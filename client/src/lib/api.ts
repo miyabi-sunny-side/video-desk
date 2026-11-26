@@ -80,6 +80,8 @@ export interface Take {
   took: Took;
   /** It was under way when it was stopped, and ends as cancelled. */
   stopping?: boolean;
+  /** It was under way when it was deleted, and goes once it ends. */
+  discard?: boolean;
 }
 
 /** A job: what is made, once over, and its takes. Beside its own fields it has those of the take it shows (`take`), as a page that shows one making of a job reads them. */
@@ -432,14 +434,27 @@ export async function cancelTake(id: string, n: number): Promise<Job> {
   return send<Job>("POST", `/api/jobs/${id}/takes/${n}/cancel`);
 }
 
-/** Deletes a take of a job, and the job with its last take. */
-export async function deleteTake(id: string, n: number): Promise<void> {
-  await send<void>("DELETE", `/api/jobs/${id}/takes/${n}`);
+/** Deletes a take of a job, and the job with its last take. Answers `null` once the take is gone, or the job while the take, under way, is stopped to go once it ends. */
+export async function deleteTake(id: string, n: number): Promise<Job | null> {
+  return (
+    (await send<Job | undefined>("DELETE", `/api/jobs/${id}/takes/${n}`)) ??
+    null
+  );
+}
+
+/** Deletes a job with all its takes. Answers `null` once it is gone, or the job while a take of it, under way, is stopped: the job goes once that take ends. */
+export async function deleteJob(id: string): Promise<Job | null> {
+  return (await send<Job | undefined>("DELETE", `/api/jobs/${id}`)) ?? null;
 }
 
 /** Makes a take the job's video. Answers with the job. */
 export async function chooseTake(id: string, n: number): Promise<Job> {
   return send<Job>("PATCH", `/api/jobs/${id}`, { chosen: n });
+}
+
+/** Makes take `n`, which was made, the job's video for good: it is chosen, and every other take of the job is deleted (one under way goes once it has stopped). Answers with the job. */
+export async function settleOn(id: string, n: number): Promise<Job> {
+  return send<Job>("POST", `/api/jobs/${id}/takes/${n}/settle`);
 }
 
 export async function cancelJob(id: string): Promise<void> {

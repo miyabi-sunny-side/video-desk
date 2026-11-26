@@ -408,7 +408,12 @@ a take, and the card is where the take to use is chosen.
 - **Stopping and deleting.** A take is stopped and deleted on its own; the others go on, and
   the job's pictures stay. A chosen take that is deleted is no longer chosen. Deleting the
   last take deletes the job, with its pictures. Stopping or deleting the job does so to all
-  its takes.
+  its takes. A take under way (`waiting` or `generating`) is stopped first, shows `stopping`
+  and `discard`, and goes as soon as it ends, however it ends; every other take goes at once.
+  A take added in the meantime stays, and so does its job.
+- **Settling on a take.** `POST /api/jobs/{id}/takes/{n}/settle` makes take `n`, one that was
+  made, the job's video for good: it is chosen, and every other take is deleted as above.
+  Choosing with `PATCH` keeps the other takes.
 - **Files.** The first take's files are named after the job, as before there were takes; take
   `n` from 2 on after `<job>-t<n>` in ComfyUI's output directory, and `video-<n>.mp4` (or
   `still-<n>.png`) when it lies with the job.
@@ -419,8 +424,9 @@ video-desk can be stopped at any moment, by `systemctl restart`, an update, `kil
 crash, and started again: its jobs go on from where they were, none is lost and none is made
 twice. ComfyUI goes on with what it was given in the meantime. Where a job and each of its
 takes had come to is in its record (`jobs/<job>/job.json` in the state directory), which is
-written whole or not at all. A take that was added or chosen is in the record before the
-request is answered.
+written whole or not at all. A take that was added, chosen or deleted, and a take that was
+settled on, is in the record before the request is answered; a deleted job's record is gone
+by then.
 
 | When it stopped, a take was | When it starts again |
 | --- | --- |
@@ -429,6 +435,7 @@ request is answered.
 | `waiting` | The GPU is asked for again. |
 | `generating` | ComfyUI is asked about its prompt (below). |
 | being stopped | It ends as `cancelled`, and is taken out of ComfyUI's queue. |
+| being stopped to be deleted | It ends as one being stopped does, without being made again, and goes; so does its job when no other take is left. |
 
 The take that was under way goes on first, then the queue in its order.
 
@@ -1060,10 +1067,11 @@ picture a still changes are not.
 | `POST /api/translate` | Translates a passage of a prompt into Japanese or into English. JSON `{"text", "to", "context", "replaces"}`. `200` with `{"text", "lost"}` |
 | `PATCH /api/jobs/{id}` | Puts a job under another label, chooses the take it uses, or both. JSON `{"label": "<id>"}`, `{"chosen": <n>}`, or `{"chosen": null}` for none |
 | `POST /api/jobs/{id}/cancel` | Stops the takes of a job that wait or run |
-| `DELETE /api/jobs/{id}` | Deletes a job all of whose takes are finished. `409` while one is under way |
+| `DELETE /api/jobs/{id}` | Deletes a job with its takes. `204` once it is gone; `202` with the job while a take of it, under way, is stopped: the job goes once that take ends |
 | `POST /api/jobs/{id}/takes` | Adds a take to a job. JSON `{"seed": <n>}`, or no body for a fresh seed. `201` with the job |
 | `POST /api/jobs/{id}/takes/{n}/cancel` | Stops take `n`, when it waits or runs |
-| `DELETE /api/jobs/{id}/takes/{n}` | Deletes finished take `n`. The last one deletes the job. `409` while it is under way |
+| `DELETE /api/jobs/{id}/takes/{n}` | Deletes take `n`. The last one deletes the job. `204` once it is gone; `202` with the job while the take, under way, is stopped: it goes once it ends |
+| `POST /api/jobs/{id}/takes/{n}/settle` | Settles on take `n`, one that was made: it becomes the chosen one, and every other take is deleted as `DELETE` deletes it. `200` with the job |
 | `GET /api/jobs/{id}/video` | The video of the take in use, with range requests. `404` for a still, and while no take was made |
 | `GET /api/jobs/{id}/still` | The still of the take in use, a PNG; with `?download` it is sent to be saved as `<id>.png`. `404` for a video |
 | `GET /api/jobs/{id}/takes/{n}/video`, `GET /api/jobs/{id}/takes/{n}/still` | The video, or the still, of take `n` once it is done; a still is saved as `<id>-<n>.png` |
@@ -1102,6 +1110,8 @@ curl -s -X POST localhost:5018/api/jobs/20261125-153012-2abc/takes
 curl -s -X PATCH localhost:5018/api/jobs/20261125-153012-2abc \
   -H 'Content-Type: application/json' -d '{"chosen": 2}'
 curl -s -X DELETE localhost:5018/api/jobs/20261125-153012-2abc/takes/1
+# or, to keep take 2 alone:
+curl -s -X POST localhost:5018/api/jobs/20261125-153012-2abc/takes/2/settle
 ```
 
 A still, changed from a picture, and a video that begins with that still:
@@ -1203,15 +1213,16 @@ moment it is asked to. A job names its label in `label`, and a take what it made
 when it lies with the job. `place` is where the job stands under its label: the jobs are listed from the smallest
 to the largest, and 0 is a job from before the order could be changed. `prompt_id` is the id a take is queued
 under in ComfyUI, and `sends` how often its graph was sent (2 when ComfyUI lost it once).
-`stopping` is `true` from the moment a take under way is stopped until it ends, and
-`leftovers` while what a take of an R18 label left in ComfyUI is still to be taken back; both
-are left out otherwise. A job of an R18 label has `pictures_left` while the pictures it
-uploaded are still to be written over.
+`stopping` is `true` from the moment a take under way is stopped until it ends, `discard`
+from the moment a take under way is deleted until it goes, and `leftovers` while what a take
+of an R18 label left in ComfyUI is still to be taken back; all three are left out otherwise.
+A job of an R18 label has `pictures_left` while the pictures it uploaded are still to be
+written over.
 
 A change to a take that is not made answers with `{"error", "message"}`: `404` for a job or a
-take that does not exist (`not_found`, `no_such_take`), `409` for a take under way that is
-deleted (`unfinished`), and `400` for a take that is chosen and does not exist
-(`no_such_take`) or was not made (`not_made`). Every answer names the version of video-desk in
+take that does not exist (`not_found`, `no_such_take`), and `400` for a take that is chosen
+and does not exist (`no_such_take`) or is chosen or settled on and was not made (`not_made`).
+Every answer names the version of video-desk in
 the header `X-Desk-Version`: a page that stays open while video-desk is updated reads itself
 anew, or offers to when its form holds something.
 
