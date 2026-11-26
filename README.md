@@ -1496,8 +1496,12 @@ again ten times as often at what it waits for, and so do the stand-ins and, in t
 run, the page; how long anything may take is not changed.
 
 The end-to-end tests run side by side in `E2E_WORKERS` browsers (one when it is unset).
-`bin/verify` sets it from the memory the system can spare (one below 5 GiB, two below 8 GiB, four
-from 8 GiB on), as each browser takes about 0.6 GiB with its desks and stand-ins;
+`bin/verify` sets it from the memory the system can spare (one below 3.3 GiB, two below 4 GiB,
+four from 4 GiB on): with their desks and stand-ins, four browsers take up to about 1.9 GiB and
+two about 1.3 GiB (the summed PSS of all their processes at its peak, on Linux), which leaves
+2 GiB to the rest of the machine. These amounts are with the small young generation that
+`bin/verify` gives Playwright's node processes (`NODE_OPTIONS=--max-semi-space-size=2`, unless
+`NODE_OPTIONS` names one).
 `E2E_WORKERS=1 bin/verify` runs them one by one. Each browser has desks of its own on 15 ports,
 from port 5290 for the first and 20 ports further for each next one. `E2E_PORT` moves them, so that
 two copies of the repository can run the tests at once when their `E2E_PORT` lie 20 times the

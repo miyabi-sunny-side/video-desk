@@ -90,9 +90,14 @@ class Asked(unittest.TestCase):
 
 class Workers(unittest.TestCase):
     def test_the_browsers_run_side_by_side_as_far_as_the_free_memory_lets_them(self):
-        for free, count in ((0, 1), (4.9, 1), (5, 2), (7.9, 2), (8, 4), (60, 4)):
+        for free, count in ((0, 1), (3.29, 1), (3.3, 2), (3.99, 2), (4, 4), (60, 4)):
             with self.subTest(free=free):
                 self.assertEqual(verify.workers(free), count)
+
+    def test_four_run_while_the_machine_makes_a_video_with_6_to_8_gib_to_spare(self):
+        for free in (6, 7.9):
+            with self.subTest(free=free):
+                self.assertEqual(verify.workers(free), 4)
 
 
 class Available(unittest.TestCase):
@@ -109,13 +114,30 @@ class Environment(unittest.TestCase):
     MEMINFO = "MemAvailable:    8388608 kB\n"
 
     def test_the_browser_tests_are_given_as_many_workers_as_the_memory_lets_them(self):
-        self.assertEqual(verify.environment("e2e", {"HOME": "/h"}, self.MEMINFO), {"HOME": "/h", "E2E_WORKERS": "4"})
+        self.assertEqual(
+            verify.environment("e2e", {"HOME": "/h"}, self.MEMINFO),
+            {"HOME": "/h", "NODE_OPTIONS": "--max-semi-space-size=2", "E2E_WORKERS": "4"},
+        )
 
     def test_a_count_that_is_asked_for_is_kept(self):
-        self.assertEqual(verify.environment("e2e", {"E2E_WORKERS": "1"}, self.MEMINFO), {"E2E_WORKERS": "1"})
+        self.assertEqual(
+            verify.environment("e2e", {"E2E_WORKERS": "1"}, self.MEMINFO),
+            {"E2E_WORKERS": "1", "NODE_OPTIONS": "--max-semi-space-size=2"},
+        )
+
+    def test_node_options_that_are_set_are_kept_and_the_young_generation_is_added_after_them(self):
+        env = verify.environment("e2e", {"NODE_OPTIONS": "--trace-warnings"}, self.MEMINFO)
+        self.assertEqual(env["NODE_OPTIONS"], "--trace-warnings --max-semi-space-size=2")
+
+    def test_a_young_generation_that_is_asked_for_is_kept(self):
+        for asked in ("--max-semi-space-size=16", "--trace-warnings --max_semi_space_size=16"):
+            with self.subTest(asked=asked):
+                self.assertEqual(verify.environment("e2e", {"NODE_OPTIONS": asked}, self.MEMINFO)["NODE_OPTIONS"], asked)
 
     def test_the_other_stages_run_in_the_environment_as_it_is(self):
-        self.assertEqual(verify.environment("integration", {"HOME": "/h"}, self.MEMINFO), {"HOME": "/h"})
+        for name in ("integration", "unit-client", "check"):
+            with self.subTest(name=name):
+                self.assertEqual(verify.environment(name, {"HOME": "/h"}, self.MEMINFO), {"HOME": "/h"})
 
 
 class Digest(unittest.TestCase):

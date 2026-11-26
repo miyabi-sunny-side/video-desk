@@ -79,12 +79,20 @@ def asked(name, environ):
     return STAGES[name][0] + [f"{key}={environ.get(key, '')}" for key in ENVIRONMENT.get(name, [])]
 
 
+# From how much spare memory (GiB) the browser tests run 4 and 2 side by side: what they take
+# at their peak over every test (measured 2026-11-26, 4: 1.9 GiB, 2: 1.3) and 2 GiB left to the
+# rest of the machine.
+ROOM = ((4, 4.0), (2, 3.3))
+# What node is told for the browser tests: a Playwright worker keeps a young generation of about
+# 100 MiB that its tests do not fill (measured 2026-11-26 over every test: 4 workers 1.3 -> 0.8
+# GiB, as fast).
+NODE_YOUNG = "--max-semi-space-size=2"
+
+
 def workers(free):
     """How many browsers the end-to-end tests run side by side, with `free` GiB of memory to
-    spare: each takes about half a GiB, with its desk and stand-ins."""
-    if free >= 8:
-        return 4
-    return 2 if free >= 5 else 1
+    spare (ROOM)."""
+    return next((count for count, room in ROOM if free >= room), 1)
 
 
 def available(meminfo):
@@ -94,11 +102,18 @@ def available(meminfo):
 
 
 def environment(name, environ, meminfo):
-    """The environment the stage `name` runs in: the end-to-end tests are told how many workers
-    to run, unless E2E_WORKERS asks for a count."""
-    if name != "e2e" or "E2E_WORKERS" in environ:
-        return dict(environ)
-    return {**environ, "E2E_WORKERS": str(workers(available(meminfo)))}
+    """The environment the stage `name` runs in: node in the end-to-end tests keeps a small young
+    generation, unless NODE_OPTIONS names one (V8 reads `_` and `-` alike), and they are told
+    how many workers to run, unless E2E_WORKERS asks for a count."""
+    env = dict(environ)
+    if name != "e2e":
+        return env
+    options = env.get("NODE_OPTIONS", "")
+    if "--max-semi-space-size" not in options.replace("_", "-"):
+        env["NODE_OPTIONS"] = f"{options} {NODE_YOUNG}".strip()
+    if "E2E_WORKERS" not in env:
+        env["E2E_WORKERS"] = str(workers(available(meminfo)))
+    return env
 
 
 def digest(command, files):
