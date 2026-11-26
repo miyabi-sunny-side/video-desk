@@ -1,5 +1,5 @@
-// The desks the page tests run against, and the scenes the tests of desk.spec.ts start theirs
-// from. Each worker has desks of its own (playwright.config.ts).
+// The desk the page tests run against, and the scenes the tests of desk.spec.ts start theirs
+// from. Each worker has a desk of its own (playwright.config.ts).
 //
 // A scene is the whole of ROOT (the desk's state, its output and the stand-ins' files) as a
 // helper left it: it is made once in a run, by the first test that asks for it (or by one
@@ -56,11 +56,7 @@ async function held(port: number): Promise<boolean> {
  * Waits until the desk on `port` answers while `child`, the process that serves it, still
  * runs: a process that ends is told with what it `said`.
  */
-export async function answering(
-  child: ChildProcess,
-  port: number,
-  said = () => "",
-) {
+async function answering(child: ChildProcess, port: number, said = () => "") {
   await expect
     .poll(
       async () => {
@@ -85,24 +81,20 @@ export async function answering(
  * `scene`. serve.sh starts the desk once its own stand-ins said "ready", on ports nothing held
  * before, and ends instead, naming the port, when one is taken.
  */
-export async function serve(
+async function serve(
   root: string,
   port: number,
-  { one = false, scene }: { one?: boolean; scene?: string } = {},
+  { scene }: { scene?: string } = {},
 ): Promise<ChildProcess> {
-  const started = spawn(
-    "sh",
-    [SERVE, root, String(port), ...(one ? ["one"] : [])],
-    {
-      env: {
-        ...process.env,
-        DESK_BIN: BIN,
-        DESK_TEMPO: String(TEMPO),
-        ...(scene === undefined ? {} : { SCENE: scene }),
-      },
-      stdio: ["ignore", "ignore", "pipe"],
+  const started = spawn("sh", [SERVE, root, String(port)], {
+    env: {
+      ...process.env,
+      DESK_BIN: BIN,
+      DESK_TEMPO: String(TEMPO),
+      ...(scene === undefined ? {} : { SCENE: scene }),
     },
-  );
+    stdio: ["ignore", "ignore", "pipe"],
+  });
   let said = "";
   started.stderr!.on("data", (chunk: Buffer) => {
     said += chunk.toString();
@@ -118,18 +110,13 @@ export async function serve(
 }
 
 /**
- * Ends a desk that serve.sh started (by `signal`, and waits until it is gone) and the
- * stand-ins it was started with, and waits until their ports are free.
+ * Ends a desk that serve.sh started (and waits until it is gone) and the stand-ins it was
+ * started with, and waits until their ports are free.
  */
-export async function halt(
-  child: ChildProcess | null,
-  root: string,
-  port: number,
-  signal: NodeJS.Signals = "SIGTERM",
-) {
+async function halt(child: ChildProcess | null, root: string, port: number) {
   if (child && child.exitCode === null && child.signalCode === null) {
     const gone = new Promise((done) => child.once("exit", done));
-    child.kill(signal);
+    child.kill("SIGTERM");
     await gone;
   }
   const file = join(root, "fakes.pid");

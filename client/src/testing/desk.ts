@@ -1,0 +1,669 @@
+// A desk in memory that answers what the page asks of the real one (src/lib/api.ts). Its
+// answers are copies of samples of the real desk (samples/*.json: tests/desk.rs fails when the
+// desk answers otherwise, and desk.test.ts when this does), with the fields a test names put
+// in. It follows none of the desk's rules: where a job stands is what a test says (`has`,
+// `becomes`), and the rules of the desk (the order of a list, the take a job uses, the R18
+// zone) are for tests/desk.rs to keep.
+import {
+  PAGE_VERSION,
+  type DepotPicture,
+  type Export,
+  type Info,
+  type Job,
+  type Label,
+  type Shape,
+} from "../lib/api";
+
+/** An answer of the real desk: what was asked, and what came back (its body when it is JSON). */
+export interface Sample<T = unknown> {
+  asked: string;
+  status: number;
+  type: string | null;
+  body: T;
+}
+
+const files = import.meta.glob<Sample>("./samples/*.json", {
+  eager: true,
+  import: "default",
+});
+
+/** Every sample, by the name of its file. */
+export const samples: Record<string, Sample> = Object.fromEntries(
+  Object.entries(files).map(([file, kept]) => [
+    file.slice("./samples/".length, -".json".length),
+    kept,
+  ]),
+);
+
+/** A copy of sample `name`. */
+export function sample<T = unknown>(name: string): Sample<T> {
+  const kept = samples[name];
+  if (!kept) {
+    throw new Error(`there is no sample ${name}`);
+  }
+  return structuredClone(kept) as Sample<T>;
+}
+
+/** Stands for a part of a path that a call fills in, while a path is read. */
+const FILLED = "\u0000";
+
+/** The index just after the string or template literal that begins at `at`. */
+function after(source: string, at: number): number {
+  const quote = source[at];
+  let next = at + 1;
+  while (next < source.length && source[next] !== quote) {
+    if (source[next] === "\\") {
+      next += 1;
+    } else if (quote === "`" && source.startsWith("${", next)) {
+      let depth = 0;
+      do {
+        depth += source[next] === "{" ? 1 : source[next] === "}" ? -1 : 0;
+        next += 1;
+      } while (next < source.length && depth > 0);
+      continue;
+    }
+    next += 1;
+  }
+  return next + 1;
+}
+
+/** The arguments of the call whose parenthesis opens just before `from`, as their texts. */
+function argumentsAt(source: string, from: number): string[] {
+  const found: string[] = [];
+  let [depth, start, at] = [0, from, from];
+  while (at < source.length) {
+    const one = source[at];
+    if (one === '"' || one === "'" || one === "`") {
+      at = after(source, at);
+      continue;
+    }
+    if ("([{".includes(one)) {
+      depth += 1;
+    } else if (")]}".includes(one)) {
+      if (depth === 0) {
+        found.push(source.slice(start, at));
+        break;
+      }
+      depth -= 1;
+    } else if (one === "," && depth === 0) {
+      found.push(source.slice(start, at));
+      start = at + 1;
+    }
+    at += 1;
+  }
+  return found.map((text) => text.trim()).filter((text) => text !== "");
+}
+
+/** What a string or template literal says, with what it fills in as FILLED; `null` for anything else. */
+function literal(text: string | undefined): string | null {
+  const found = text?.match(/^(["'`])([\s\S]*)\1$/);
+  return found ? found[2].replace(/\$\{[^}]*\}/g, FILLED) : null;
+}
+
+/** A path as a route reads it: without its query, and `{}` for a part a call fills in. */
+function pathOf(text: string): string {
+  const parts = text.split("?")[0].split("/");
+  return parts
+    .map((part, n) => {
+      if (!part.includes(FILLED)) {
+        return part;
+      }
+      // what is filled in at the end of the last part is a query
+      const bare = part.replaceAll(FILLED, "");
+      return n === parts.length - 1 && bare !== "" && part.startsWith(bare)
+        ? bare
+        : "{}";
+    })
+    .join("/");
+}
+
+/**
+ * The routes `source` (the text of src/lib/api.ts) asks of the desk, in its order: each
+ * "METHOD /path" with `{}` for a part of the path the call fills in. They are read from the
+ * calls of `fetch` that name their path, and of `send` that name their method and path.
+ */
+export function routesOf(source: string): string[] {
+  const found: string[] = [];
+  for (const call of source.matchAll(/\b(fetch|send)\s*(?:<[^>()]*>)?\s*\(/g)) {
+    const args = argumentsAt(source, call.index + call[0].length);
+    const [method, path] =
+      call[1] === "fetch"
+        ? [args[1]?.match(/method:\s*"(\w+)"/)?.[1] ?? "GET", literal(args[0])]
+        : [literal(args[0]), literal(args[1])];
+    if (method && path?.startsWith("/")) {
+      found.push(`${method} ${pathOf(path)}`);
+    }
+  }
+  return found;
+}
+
+/** Whether `asked` ("METHOD /path?query") is a request of `route`. */
+export function matches(route: string, asked: string): boolean {
+  const [method, path] = route.split(" ");
+  const [askedMethod, askedPath = ""] = asked.split(" ");
+  const [want, got] = [path.split("/"), askedPath.split("?")[0].split("/")];
+  return (
+    method === askedMethod &&
+    want.length === got.length &&
+    want.every((part, n) => (part === "{}" ? got[n] !== "" : part === got[n]))
+  );
+}
+
+/** The keys of `value` and the types of its values, all the way down: an array is the skeletons of its items, each once. */
+export function skeleton(value: unknown): unknown {
+  if (value === null) {
+    return "null";
+  }
+  if (Array.isArray(value)) {
+    const kinds = new Map(
+      value.map((one) => {
+        const shape = skeleton(one);
+        return [JSON.stringify(shape), shape];
+      }),
+    );
+    return [...kinds.keys()].sort().map((key) => kinds.get(key));
+  }
+  if (typeof value === "object") {
+    const fields = value as Record<string, unknown>;
+    return Object.fromEntries(
+      Object.keys(fields)
+        .sort()
+        .map((key) => [key, skeleton(fields[key])]),
+    );
+  }
+  return typeof value;
+}
+
+/** What the desk was asked: the method, the path with its query, and what came with it (a form as it is, JSON read). */
+export interface Asked {
+  method: string;
+  path: string;
+  body: unknown;
+}
+
+/** The routes the stand-in answers. */
+const ROUTES = [
+  "GET /api/info",
+  "GET /api/labels",
+  "POST /api/labels",
+  "PATCH /api/labels/{}",
+  "DELETE /api/labels/{}",
+  "GET /api/labels/{}/export",
+  "POST /api/labels/{}/export",
+  "DELETE /api/labels/{}/export",
+  "PUT /api/labels/{}/order",
+  "GET /api/jobs",
+  "POST /api/jobs",
+  "PATCH /api/jobs/{}",
+  "DELETE /api/jobs/{}",
+  "POST /api/jobs/{}/cancel",
+  "POST /api/jobs/{}/takes",
+  "DELETE /api/jobs/{}/takes/{}",
+  "POST /api/jobs/{}/takes/{}/settle",
+  "GET /api/jobs/{}/pictures/{}",
+  "GET /api/jobs/{}/takes/{}/still",
+  "POST /api/prompts",
+  "POST /api/translate",
+  "GET /api/depot/pictures",
+] as const;
+export const routes: readonly string[] = ROUTES;
+
+/** The fields of a job its order gave it: they stay when it goes on to another state. */
+const ORDERED = [
+  "id",
+  "created_unix",
+  "created_micros",
+  "instruction",
+  "raw",
+  "seconds",
+  "shape",
+  "pictures",
+  "label",
+  "model",
+  "kind",
+  "image_model",
+  "wording",
+];
+
+/** The words the jobs of the samples were ordered with. */
+const WORDS = sample<Job>("ordered").body.instruction;
+
+/** A PNG of 32x18: every picture of the stand-in. */
+const PNG = Uint8Array.from(
+  atob(
+    "iVBORw0KGgoAAAANSUhEUgAAACAAAAASCAIAAAC1qksFAAAAIUlEQVR4nGPUqDjBQEvARFPTRy0YtWDUglELRi0YtQAKABYMAYyh/y6gAAAAAElFTkSuQmCC",
+  ),
+  (letter) => letter.charCodeAt(0),
+);
+
+/** `value`, a copy, with `change` made to each of its strings. */
+function strings<T>(value: T, change: (text: string) => string): T {
+  const walk = (one: unknown): unknown => {
+    if (typeof one === "string") {
+      return change(one);
+    }
+    if (Array.isArray(one)) {
+      return one.map(walk);
+    }
+    if (one !== null && typeof one === "object") {
+      return Object.fromEntries(
+        Object.entries(one).map(([key, field]) => [key, walk(field)]),
+      );
+    }
+    return one;
+  };
+  return walk(value) as T;
+}
+
+/** `value`, a copy, with the id `from` put as `to` (where it is not part of a longer one), and the words of the samples as `words`. */
+function renamed<T>(value: T, from: string, to: string, words: string): T {
+  const name = new RegExp(`${from}(?!\\d)`, "g");
+  return strings(value, (text) =>
+    text.replace(name, to).replaceAll(WORDS, words),
+  );
+}
+
+/** `value` with its times (the fields named `…_unix` and `…_micros`) put to now, as the desk notes them when a state begins. */
+function stamped<T>(value: T): T {
+  const now = Date.now();
+  const walk = (one: unknown): unknown => {
+    if (Array.isArray(one)) {
+      return one.map(walk);
+    }
+    if (one !== null && typeof one === "object") {
+      return Object.fromEntries(
+        Object.entries(one).map(([key, field]) => [
+          key,
+          typeof field === "number" && key.endsWith("_unix")
+            ? Math.floor(now / 1000)
+            : typeof field === "number" && key.endsWith("_micros")
+              ? now * 1000
+              : walk(field),
+        ]),
+      );
+    }
+    return one;
+  };
+  return walk(value) as T;
+}
+
+/** The job of sample `name`: an answer that is a job, or the last job a list of jobs names. */
+function kept(name: string): Job {
+  const body = sample<Job | { jobs: Job[] }>(name).body;
+  return "jobs" in body ? body.jobs[body.jobs.length - 1] : body;
+}
+
+/**
+ * A desk in memory. `info` names the sample of what it offers: "info" (two video models and
+ * image models of three families) or "info.one" (one video model, no image model).
+ */
+export function fakeDesk(options: { info?: string } = {}) {
+  const info: Info = {
+    ...sample<Info>(options.info ?? "info").body,
+    version: PAGE_VERSION,
+  };
+  const labels: Label[] = sample<{ labels: Label[] }>("labels").body.labels;
+  const jobs: Job[] = [];
+  const exports: Record<string, Export> = {};
+  const pictures: DepotPicture[] = sample<{ pictures: DepotPicture[] }>("depot")
+    .body.pictures;
+  const asked: Asked[] = [];
+  const strays: string[] = [];
+  const held = new Map<string, (() => void)[]>();
+  const failing = new Map<string, Sample | null>();
+  let [jobsMade, labelsMade] = [0, 0];
+
+  /** A job of the state of `template` (a job of a sample), with `words` and an id of its own. */
+  function made(template: Job, words: string): Job {
+    jobsMade += 1;
+    const job = stamped(
+      renamed(template, template.id, `job-${jobsMade}`, words),
+    );
+    job.label = "default";
+    return job;
+  }
+
+  /** Puts `job` in the state of `template`: it keeps what its order gave it. */
+  function become(job: Job, template: Job) {
+    const next = stamped(
+      renamed(template, template.id, job.id, job.instruction),
+    ) as unknown as Record<string, unknown>;
+    const own = job as unknown as Record<string, unknown>;
+    for (const key of ORDERED) {
+      next[key] = own[key];
+    }
+    for (const key of Object.keys(own)) {
+      delete own[key];
+    }
+    Object.assign(own, next);
+  }
+
+  function job(id: string): Job | undefined {
+    return jobs.find((one) => one.id === id);
+  }
+
+  /** Adds a label after the others, as the real desk makes one. */
+  function label(name: string, r18 = false): Label {
+    labelsMade += 1;
+    const added = sample<Label>("label-added").body;
+    const one = { ...added, id: `label-${labelsMade}`, name, r18 };
+    labels.push(one);
+    return one;
+  }
+
+  /** A label as the desk tells it: with how many jobs and videos are under it. */
+  function counted(one: Label): Label {
+    const under = jobs.filter((job) => job.label === one.id);
+    return { ...one, jobs: under.length, videos: listed(under).length };
+  }
+
+  /** The ids of the finished videos among `under`: what an export of their label joins. */
+  function listed(under: Job[]): string[] {
+    return under
+      .filter((job) => job.kind === "video" && job.using !== null)
+      .map((job) => job.id);
+  }
+
+  function answer(status: number, body?: unknown): Response {
+    const headers: Record<string, string> = { "x-desk-version": desk.version };
+    if (body === undefined || status === 204) {
+      return new Response(null, { status, headers });
+    }
+    headers["content-type"] = "application/json";
+    return new Response(JSON.stringify(body), { status, headers });
+  }
+
+  function png(status: number): Response {
+    return new Response(new Blob([PNG], { type: "image/png" }), {
+      status,
+      headers: { "x-desk-version": desk.version, "content-type": "image/png" },
+    });
+  }
+
+  /** The status of sample `name`. */
+  const status = (name: string) => samples[name].status;
+
+  interface Call {
+    /** The parts of the path: `parts[3]` is the id in /api/jobs/{id}. */
+    parts: string[];
+    query: URLSearchParams;
+    body: unknown;
+  }
+  type Handler = (call: Call) => Response;
+
+  /** Runs `then` with the job the path names, or tells that there is none. */
+  const withJob =
+    (then: (one: Job, call: Call) => Response): Handler =>
+    (call) => {
+      const one = job(call.parts[3]);
+      if (!one) {
+        strays.push(`no job ${call.parts[3]}`);
+        return answer(404);
+      }
+      return then(one, call);
+    };
+  const labelOf = (call: Call) => decodeURIComponent(call.parts[3]);
+
+  const handlers: Record<(typeof ROUTES)[number], Handler> = {
+    "GET /api/info": () => answer(status("info"), info),
+    "GET /api/labels": () =>
+      answer(status("labels"), {
+        ...sample("labels").body!,
+        labels: labels.map(counted),
+      }),
+    "POST /api/labels": ({ body }) => {
+      const { name, r18 } = body as { name: string; r18?: boolean };
+      return answer(status("label-added"), counted(label(name, r18)));
+    },
+    "PATCH /api/labels/{}": (call) => {
+      const one = labels.find((each) => each.id === labelOf(call));
+      Object.assign(one ?? {}, call.body);
+      return answer(status("label-changed"), one && counted(one));
+    },
+    "DELETE /api/labels/{}": (call) => {
+      labels.splice(
+        labels.findIndex((each) => each.id === labelOf(call)),
+        1,
+      );
+      return answer(status("label-removed"));
+    },
+    "GET /api/labels/{}/export": (call) =>
+      answer(status("export.none"), {
+        ...sample("export.none").body!,
+        export: exports[labelOf(call)] ?? null,
+      }),
+    "POST /api/labels/{}/export": (call) => {
+      const started = stamped(
+        sample<{ export: Export }>("export-started").body,
+      );
+      exports[labelOf(call)] = started.export;
+      return answer(status("export-started"), started);
+    },
+    "DELETE /api/labels/{}/export": (call) => {
+      delete exports[labelOf(call)];
+      return answer(status("export-forgotten"));
+    },
+    "PUT /api/labels/{}/order": (call) => {
+      const { jobs: ids } = call.body as { jobs: string[] };
+      const under = jobs.filter((one) => one.label === labelOf(call));
+      const named = ids
+        .map((id) => under.find((one) => one.id === id))
+        .filter((one) => one !== undefined);
+      const order = [...named, ...under.filter((one) => !named.includes(one))];
+      let next = 0;
+      jobs.forEach((one, n) => {
+        if (one.label === labelOf(call)) {
+          jobs[n] = order[next];
+          next += 1;
+        }
+      });
+      return answer(status("order"), {
+        jobs: order.map((one) => one.id),
+        videos: listed(order),
+      });
+    },
+    "GET /api/jobs": ({ query }) => {
+      const under = jobs.filter(
+        (one) => one.label === (query.get("label") ?? "default"),
+      );
+      return answer(status("jobs.done"), {
+        ...sample("jobs.done").body!,
+        jobs: under,
+        videos: listed(under),
+      });
+    },
+    "POST /api/jobs": ({ body }) => {
+      const form = body as FormData;
+      const one = made(kept("ordered"), String(form.get("instruction") ?? ""));
+      one.label = String(form.get("label") ?? "default");
+      if (form.has("seconds")) {
+        one.seconds = Number(form.get("seconds"));
+      }
+      if (form.has("shape")) {
+        one.shape = form.get("shape") as Shape;
+      }
+      one.model =
+        info.models.find((model) => model.name === form.get("model")) ??
+        one.model;
+      jobs.push(one);
+      return answer(status("ordered"), one);
+    },
+    "PATCH /api/jobs/{}": withJob((one, { body }) => {
+      const { label: under, chosen } = body as {
+        label?: string;
+        chosen?: number;
+      };
+      if (chosen !== undefined) {
+        // which take the job then shows is the desk's rule: the state it answered with
+        become(one, kept("chosen"));
+      }
+      if (under !== undefined) {
+        one.label = under;
+      }
+      return answer(status(chosen === undefined ? "moved" : "chosen"), one);
+    }),
+    "DELETE /api/jobs/{}": withJob((one) => {
+      jobs.splice(jobs.indexOf(one), 1);
+      return answer(status("deleted"));
+    }),
+    "POST /api/jobs/{}/cancel": withJob((one) => {
+      become(one, kept("cancelled"));
+      return answer(status("cancelled"), one);
+    }),
+    "POST /api/jobs/{}/takes": withJob((one) => {
+      // the take the real desk added: the last of its answer
+      const added = kept("take-added").takes.at(-1)!;
+      const take = stamped({ ...added, n: one.last_take + 1 });
+      one.takes.push(take);
+      one.last_take = take.n;
+      return answer(status("take-added"), one);
+    }),
+    "DELETE /api/jobs/{}/takes/{}": withJob((one, { parts }) => {
+      one.takes = one.takes.filter((take) => take.n !== Number(parts[5]));
+      if (one.takes.length === 0) {
+        jobs.splice(jobs.indexOf(one), 1);
+      }
+      return answer(status("take-deleted"));
+    }),
+    "POST /api/jobs/{}/takes/{}/settle": withJob((one) => {
+      // the takes that go and the one the job then shows are the desk's rule: the state it
+      // answered with
+      become(one, kept("settled"));
+      return answer(status("settled"), one);
+    }),
+    "GET /api/jobs/{}/pictures/{}": () => png(status("picture")),
+    "GET /api/jobs/{}/takes/{}/still": () => png(status("still")),
+    "POST /api/prompts": ({ body }) => {
+      const words = String((body as FormData).get("instruction") ?? "");
+      const written = sample("prompt").body;
+      return answer(
+        status("prompt"),
+        strings(written, (text) => text.replaceAll(WORDS, words)),
+      );
+    },
+    "POST /api/translate": () =>
+      answer(status("translation"), sample("translation").body),
+    "GET /api/depot/pictures": () =>
+      answer(status("depot"), { ...sample("depot").body!, pictures }),
+  };
+
+  /** Waits while a test holds the answers to `key`; given up as fetch is, when `signal` aborts. */
+  async function waited(key: string, signal: AbortSignal | null | undefined) {
+    const aborted = () =>
+      new DOMException("The operation was aborted.", "AbortError");
+    for (const [hold, waiting] of held) {
+      if (hold === "*" || matches(hold, key)) {
+        await new Promise<void>((go, stop) => {
+          waiting.push(go);
+          signal?.addEventListener("abort", () => stop(aborted()));
+        });
+      }
+    }
+    if (signal?.aborted) {
+      throw aborted();
+    }
+  }
+
+  async function fetcher(
+    input: RequestInfo | URL,
+    init: RequestInit = {},
+  ): Promise<Response> {
+    const path =
+      input instanceof URL
+        ? `${input.pathname}${input.search}`
+        : typeof input === "string"
+          ? input
+          : input.url;
+    const method = (init.method ?? "GET").toUpperCase();
+    let body: unknown = init.body ?? undefined;
+    if (typeof body === "string") {
+      try {
+        body = JSON.parse(body);
+      } catch {
+        // as it is
+      }
+    }
+    asked.push({ method, path, body });
+    const key = `${method} ${path}`;
+    await waited(key, init.signal);
+    for (const [fails, instead] of failing) {
+      if (fails === "*" || matches(fails, key)) {
+        if (instead === null) {
+          throw new TypeError("Failed to fetch");
+        }
+        return instead.type === "image/png"
+          ? png(instead.status)
+          : answer(instead.status, instead.body ?? undefined);
+      }
+    }
+    const [route] = ROUTES.filter((one) => matches(one, key));
+    if (!route) {
+      strays.push(key);
+      return answer(404);
+    }
+    const [bare, query = ""] = path.split("?");
+    return handlers[route]({
+      parts: bare.split("/"),
+      query: new URLSearchParams(query),
+      body,
+    });
+  }
+
+  const desk = {
+    fetch: fetcher as typeof fetch,
+    /** What the desk offers. */
+    info,
+    labels,
+    /** The jobs of every label, in their order. */
+    jobs,
+    /** The pictures of the depot. */
+    pictures,
+    /** Every request, in the order it came. */
+    asked,
+    /** What was asked that the stand-in does not know: a page test ends with none. */
+    strays,
+    /** The version every answer names (`x-desk-version`): another than the page's is an update. */
+    version: PAGE_VERSION,
+    /** A job the desk holds, in `state` (a sample `jobs.<state>`: done, queued, failed-again…), ordered with `words` under the default label; `fields` puts in what else it was ordered with. */
+    has(words: string, state = "done", fields: Partial<Job> = {}): Job {
+      const one = made(kept(`jobs.${state}`), words);
+      Object.assign(one, fields);
+      jobs.push(one);
+      return one;
+    },
+    /** Moves job `id` on to `state`, as its making would: it keeps what its order gave it. */
+    becomes(id: string, state: string) {
+      const one = job(id);
+      if (!one) {
+        throw new Error(`there is no job ${id}`);
+      }
+      become(one, kept(`jobs.${state}`));
+    },
+    label,
+    /** Has the label `id` an export in `phase` (a sample `export.<phase>`). */
+    exported(id: string, phase: string) {
+      exports[id] = stamped(
+        sample<{ export: Export }>(`export.${phase}`).body,
+      ).export;
+    },
+    /** Holds the answers to `key` ("METHOD /path", a route, or "*" for all) until `release`. */
+    hold(key: string) {
+      held.set(key, []);
+    },
+    release(key: string) {
+      const waiting = held.get(key) ?? [];
+      held.delete(key);
+      waiting.forEach((go) => go());
+    },
+    /** Fails the requests of `key` until `mends`: as a desk that cannot be reached, or with `instead`, a sample of an answer. */
+    fails(key: string, instead: Sample | null = null) {
+      failing.set(key, instead);
+    },
+    mends(key: string) {
+      failing.delete(key);
+    },
+  };
+  return desk;
+}
+
+export type Desk = ReturnType<typeof fakeDesk>;

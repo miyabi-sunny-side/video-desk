@@ -1,0 +1,27 @@
+{
+  "asked": "GET /api/depot/pictures",
+  "body": {
+    "pictures": [
+      {
+        "height": 1,
+        "labels": [
+          "moca"
+        ],
+        "path": "office.png",
+        "source": "threejs",
+        "title": "執務室",
+        "width": 2
+      },
+      {
+        "height": 1,
+        "labels": [],
+        "path": "other.png",
+        "source": "threejs",
+        "title": null,
+        "width": 2
+      }
+    ]
+  },
+  "status": 200,
+  "type": "application/json"
+}

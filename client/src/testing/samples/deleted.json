@@ -1,0 +1,6 @@
+{
+  "asked": "DELETE /api/jobs/id-2",
+  "body": null,
+  "status": 204,
+  "type": null
+}

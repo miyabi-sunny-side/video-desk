@@ -1477,7 +1477,7 @@ alone.
 | `deps` | `npm ci` installs the page's dependencies | yes |
 | `format` | Prettier finds the page's code formatted | yes |
 | `check` | `svelte-check` finds no type error or warning (its cache is `client/.svelte-check/`) | yes |
-| `unit-client` | the page's unit tests (Vitest) | yes |
+| `unit-client` | the page's unit tests, and its tests in jsdom (Vitest) | yes |
 | `design` | [`DESIGN.md`](DESIGN.md), the design contract of the page, is well formed | yes |
 | `build` | Vite builds the page into `client/dist/`, which the binary embeds | yes |
 | `fmt` | `cargo fmt --check` | yes |
@@ -1488,6 +1488,18 @@ alone.
 | `integration` | `cargo test`: every Rust test, among them those that run the real binary | no |
 | `browser` | installs Chromium for Playwright | no |
 | `e2e` | Playwright drives the page of the real binary in Chromium | no |
+
+Most tests of the page run in jsdom (`client/src/pages/page.*.test.ts`), against a desk in
+memory (`client/src/testing/desk.ts`) that answers with copies of samples of the real desk's
+answers (`client/src/testing/samples/`). The integration tests take the real binary through the
+same requests and fail when it answers otherwise than a sample says, and the page's tests fail
+when the desk in memory does. After a change to what the desk answers, write the samples anew
+and look at what changed:
+
+```sh
+SAMPLES=write cargo test --test desk samples::
+git diff client/src/testing/samples
+```
 
 The integration and end-to-end tests start the real binary with stand-ins for ComfyUI,
 gpu-switch, the LLM and the depot (`tests/support/fakes.py`), so they need neither a GPU nor
@@ -1502,10 +1514,10 @@ two about 1.3 GiB (the summed PSS of all their processes at its peak, on Linux),
 2 GiB to the rest of the machine. These amounts are with the small young generation that
 `bin/verify` gives Playwright's node processes (`NODE_OPTIONS=--max-semi-space-size=2`, unless
 `NODE_OPTIONS` names one).
-`E2E_WORKERS=1 bin/verify` runs them one by one. Each browser has desks of its own on 15 ports,
-from port 5290 for the first and 20 ports further for each next one. `E2E_PORT` moves them, so that
-two copies of the repository can run the tests at once when their `E2E_PORT` lie 20 times the
-browsers apart. When something else holds one of these ports as a run begins, the run stops before
+`E2E_WORKERS=1 bin/verify` runs them one by one. Each browser has a desk of its own on 5 ports
+(the desk and its stand-ins), from port 5290 for the first and 20 ports further for each next
+one. `E2E_PORT` moves them, so that two copies of the repository can run the tests at once when
+their `E2E_PORT` lie 20 times the browsers apart. When something else holds one of these ports as a run begins, the run stops before
 its first test and the error names the port.
 
 To run some tests alone:
@@ -1514,6 +1526,7 @@ To run some tests alone:
 DESK_TEMPO=1 cargo test --test desk           # at the pace of a desk in use
 cargo test --test desk restart::               # the tests that end the server in the middle of its work
 cargo test --test desk -- --skip restart::     # the others
+npm --prefix client test -- page.order         # the page's tests in jsdom of one file
 npm --prefix client run test:e2e -- -g "title" # the end-to-end tests whose title has these words
 E2E_WORKERS=4 npm --prefix client run test:e2e # every end-to-end test, in four browsers
 ```

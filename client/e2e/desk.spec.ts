@@ -628,36 +628,6 @@ test("pictures are chosen from files and from the depot, and go with the order",
   ).toHaveCount(0);
 });
 
-test("a video of one second is chosen and ordered", async ({ page }) => {
-  await page.goto("/");
-  await words(page).fill("猫がゆっくり瞬きする");
-  const lengths = page.getByRole("group", { name: "長さ" }).getByRole("radio");
-  await expect(lengths).toHaveCount(4);
-  await page.getByText("1 秒", { exact: true }).click();
-  await expect(page.getByRole("radio", { name: "1 秒" })).toBeChecked();
-  await make(page).click();
-
-  const card = cards(page).last();
-  await expect(card.locator("video")).toBeVisible();
-  await unfold(card);
-  await expect(card).toContainText("・1 秒");
-  const asked = calls("llm", "/v1/chat/completions")[0].body as {
-    texts: string[];
-  };
-  expect(asked.texts[0]).toBe(
-    "Length of the video: 1 second. Frame: 16:9, landscape.",
-  );
-  const sent = calls("comfyui", "/prompt").at(-1)!.body as {
-    prompt: Record<string, { inputs: { length?: number } }>;
-  };
-  expect(sent.prompt["133"].inputs.length).toBe(22);
-
-  // put back into the form, the job brings its length along
-  await page.getByText("5 秒", { exact: true }).click();
-  await card.getByRole("button", { name: "直して作る", exact: true }).click();
-  await expect(page.getByRole("radio", { name: "1 秒" })).toBeChecked();
-});
-
 test("several reference pictures go in at once, from the depot and from files", async ({
   page,
 }) => {
@@ -812,76 +782,6 @@ test("a frame of a finished video becomes the first or the last picture of the n
   const [first, last] = [await bytes("first.png"), await bytes("last.png")];
   expect(first.length).toBeGreaterThan(500);
   expect(first.equals(last)).toBe(false);
-});
-
-test("a video in the making shows where it stands and can be stopped", async ({
-  page,
-}) => {
-  set("hold");
-  await page.goto("/");
-  await words(page).fill("一本目");
-  await make(page).click();
-  await words(page).fill("二本目");
-  await make(page).click();
-
-  const [first, second] = [cards(page).nth(0), cards(page).nth(1)];
-  await expect(first.getByRole("status")).toContainText(/生成中 \d:\d\d/);
-  await unfold(first);
-  await expect(first).toContainText("「一本目」の動画です。");
-  await expect(second.getByRole("status")).toHaveText("順番待ち");
-  await shot(page, "generating-dark");
-
-  await unfold(second);
-  await second.getByRole("button", { name: "止める" }).click();
-  await expect(second.getByRole("status")).toHaveText("止めました");
-  await first.getByRole("button", { name: "止める" }).click();
-  await expect(first.getByRole("status")).toHaveText("止めました");
-  expect(calls("comfyui", "/interrupt")).toHaveLength(1);
-});
-
-test("waiting for the GPU names who is busy", async ({ page }) => {
-  set("gpu_busy");
-  await page.goto("/");
-  await words(page).fill("猫");
-  await make(page).click();
-  const card = cards(page).last();
-  await expect(card.getByRole("status")).toHaveText(
-    "Render の仕事が終わるのを待っています",
-  );
-  clear("gpu_busy");
-  await expect(card.locator("video")).toBeVisible();
-});
-
-test("a failure says what went wrong, and the order can be made again", async ({
-  page,
-}) => {
-  set("llm_down");
-  await page.goto("/");
-  await words(page).fill("猫が振り向く");
-  await make(page).click();
-  const failed = cards(page).last();
-  await expect(failed.getByRole("status")).toHaveText(
-    "prompt を書けませんでした",
-  );
-  await unfold(failed);
-  await failed.getByText("詳しく").click();
-  await expect(failed).toContainText("HTTP 500");
-  await shot(page, "failed-dark");
-
-  clear("llm_down");
-  // another take of the job: the LLM is asked again for its prompt
-  await failed.getByRole("button", { name: "同じ内容でもう一度作る" }).click();
-  await expect(takePill(failed, 2)).toHaveAccessibleName(
-    "候補 2・出来た・採用",
-  );
-  await expect(cards(page)).toHaveCount(1);
-  // the card stays on the take it was turned to, which says why it failed
-  await expect(takePill(failed, 1)).toBeChecked();
-  await expect(takePill(failed, 1)).toHaveAccessibleName(
-    "候補 1・prompt を書けませんでした",
-  );
-  await takePill(failed, 2).click({ force: true });
-  await expect(failed.locator("video")).toBeVisible();
 });
 
 test("a job is put back into the form to be changed, with its prompt if wanted", async ({
@@ -1636,30 +1536,6 @@ test("a video is made once more with its own model, and put back into the form w
   await expect(model(page)).toHaveValue(MODEL_B);
 });
 
-test("an order without words is refused, and a job is deleted after a question", async ({
-  page,
-}) => {
-  await page.goto("/");
-  await make(page).click();
-  await expect(page.getByRole("alert")).toHaveText(
-    "どんな動画にするかを書いてください",
-  );
-  await words(page).fill("猫");
-  await make(page).click();
-  await expect(page.getByRole("alert")).toHaveCount(0);
-  const card = cards(page).last();
-  await expect(card.locator("video")).toBeVisible();
-
-  await unfold(card);
-  await card.getByRole("button", { name: "消す" }).click();
-  const dialog = page.getByRole("dialog", { name: "動画を消す" });
-  await dialog.getByRole("button", { name: "やめる" }).click();
-  await expect(cards(page)).toHaveCount(1);
-  await card.getByRole("button", { name: "消す" }).click();
-  await dialog.getByRole("button", { name: "消す" }).click();
-  await expect(cards(page)).toHaveCount(0);
-});
-
 test("a job given three takes through the API shows one card with the take it uses", async ({
   page,
   request,
@@ -1735,18 +1611,6 @@ test("a job given three takes through the API shows one card with the take it us
   expect(red).toBeLessThan(100);
   expect(blue).toBeLessThan(100);
   expect(await overflow(page)).toBeLessThanOrEqual(0);
-});
-
-test("a list that cannot be read offers to try again", async ({ page }) => {
-  await page.route("**/api/jobs?*", (route) => route.abort());
-  await page.goto("/");
-  await expect(page.getByText("読み込みに失敗しました")).toBeVisible();
-  // the form is there all the same: an order can still be written
-  await expect(words(page)).toBeVisible();
-  await page.unroute("**/api/jobs?*");
-  await page.getByRole("button", { name: "再試行" }).click();
-  await expect(page.getByText("読み込みに失敗しました")).toBeHidden();
-  await expect(page.getByRole("button", { name: "再試行" })).toHaveCount(0);
 });
 
 test("the form is worked with the keyboard alone", async ({ page }) => {
@@ -2438,64 +2302,6 @@ test("the order is changed with the keyboard", async ({ page }) => {
   await page.keyboard.press("Enter");
   await page.keyboard.press("Tab");
   await expect(cards(page).nth(2).locator("video")).toBeFocused();
-});
-
-test("orders made in quick succession reach the server one after the other", async ({
-  page,
-  request,
-}) => {
-  await request.post("/api/labels", { data: { name: "解説" } });
-  await page.goto("/");
-  await order(page, "一本目");
-  await order(page, "二本目");
-  await order(page, "三本目");
-  // the first new order is held on its way; a second one is made meanwhile
-  let puts = 0;
-  let free = () => {};
-  const held = new Promise<void>((resolve) => (free = resolve));
-  await page.route("**/api/labels/default/order", async (route) => {
-    puts += 1;
-    if (puts === 1) {
-      await held;
-    }
-    await route.continue();
-  });
-  await grip(page, 2).focus();
-  await page.keyboard.press("ArrowUp");
-  await page.keyboard.press("ArrowUp");
-  await expect.poll(() => listed(page)).toEqual(["三本目", "一本目", "二本目"]);
-  // another tab is read meanwhile: it does not wait for the order
-  await tab(page, "解説").click();
-  await expect(page.getByRole("tabpanel", { name: "解説" })).toHaveAttribute(
-    "data-state",
-    "success",
-  );
-  free();
-  await expect.poll(() => kept(page)).toEqual(["三本目", "一本目", "二本目"]);
-  expect(puts, "the second order waited for the first").toBe(2);
-  await tab(page, "未分類").click();
-  await expect.poll(() => listed(page)).toEqual(["三本目", "一本目", "二本目"]);
-});
-
-test("a page that comes back into sight reads the order again at once", async ({
-  page,
-  request,
-}) => {
-  await page.goto("/");
-  await order(page, "一本目");
-  await order(page, "二本目");
-  // from here the page does not read the list by itself: its clock stands still
-  await page.clock.install();
-  const list = await request.get("/api/jobs?label=default");
-  const ids = ((await list.json()) as Listed).jobs.map((job) => job.id);
-  // another page puts the videos in another order
-  await request.put("/api/labels/default/order", {
-    data: { jobs: [ids[1], ids[0]] },
-  });
-  await page.evaluate(() =>
-    document.dispatchEvent(new Event("visibilitychange")),
-  );
-  await expect.poll(() => listed(page)).toEqual(["二本目", "一本目"]);
 });
 
 test("a card held at the edge of the window scrolls the list, and no further than it reaches", async ({
@@ -8525,22 +8331,6 @@ test("the windows of pictures and of deleting are opened, used and closed with t
   await page.keyboard.press("Enter");
   await expect(cards(page)).toHaveCount(0);
   await expect(words(page)).toBeFocused();
-});
-
-test("a video in the making says about how long such a video takes", async ({
-  page,
-}) => {
-  await page.goto("/");
-  await order(page, "一本目");
-  set("hold");
-  await words(page).fill("二本目");
-  await make(page).click();
-  const second = cards(page).last();
-  await expect(second.getByRole("status")).toHaveText(
-    /生成中 \d+:\d\d（およそ \d+:\d\d）$/,
-  );
-  await expect(page.locator("body")).not.toContainText("いつもは");
-  await shot(page, "generating-about-dark");
 });
 
 test("the window of a reference picture fits, with each of its tabs @scene", async ({

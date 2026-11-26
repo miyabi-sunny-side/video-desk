@@ -1,0 +1,136 @@
+{
+  "asked": "GET /api/info",
+  "body": {
+    "default_image_model": "画像 A",
+    "default_model": "本体 A",
+    "default_seconds": 5,
+    "depot": true,
+    "ffmpeg": true,
+    "fps": 24,
+    "image_models": [
+      {
+        "family": "minimax-h3-image",
+        "megapixels": 2.0,
+        "name": "画像 A",
+        "sampler": "euler",
+        "scheduler": "simple",
+        "sigmas": null,
+        "steps": 6,
+        "text_encoder": "te.safetensors",
+        "unet": "image-a.safetensors",
+        "vae": "image-a-vae.safetensors"
+      },
+      {
+        "family": "p-h3-image",
+        "megapixels": 2.0,
+        "name": "画像 B",
+        "sampler": "euler",
+        "scheduler": null,
+        "sigmas": [
+          1.0,
+          0.9,
+          0.5,
+          0.0
+        ],
+        "steps": null,
+        "text_encoder": "image-b-te.safetensors",
+        "unet": "image-b.safetensors",
+        "vae": "image-b-vae.safetensors"
+      },
+      {
+        "family": "qwen-image-2.1",
+        "megapixels": 2.0,
+        "name": "画像 Q",
+        "pixel_head": "head.safetensors",
+        "sampler": "euler",
+        "scheduler": null,
+        "sigmas": [
+          1.0,
+          0.9,
+          0.5,
+          0.0
+        ],
+        "steps": null,
+        "text_encoder": "image-q-te.safetensors",
+        "unet": "image-q.safetensors",
+        "vae": "image-q-vae.safetensors"
+      },
+      {
+        "family": "qwen-image-2.1",
+        "loras": [
+          {
+            "file": "fast.safetensors",
+            "strength": 1.0
+          }
+        ],
+        "megapixels": 2.0,
+        "name": "画像 Q 8",
+        "pixel_head": "head.safetensors",
+        "sampler": "euler",
+        "scheduler": "simple",
+        "sigmas": null,
+        "steps": 8,
+        "text_encoder": "image-q-te.safetensors",
+        "unet": "image-q-full.safetensors",
+        "vae": "image-q-vae.safetensors"
+      },
+      {
+        "cfg": 5.0,
+        "family": "qwen-image-2.1",
+        "megapixels": 1.0,
+        "name": "画像 Q 35",
+        "sampler": "er_sde",
+        "scheduler": "simple",
+        "sigmas": null,
+        "steps": 35,
+        "text_encoder": "image-q-te.safetensors",
+        "unet": "image-q-full.safetensors",
+        "vae": "image-q-vae.safetensors"
+      },
+      {
+        "family": "qwen-image-2.1",
+        "megapixels": 0.5,
+        "name": "画像 Q 小",
+        "sampler": "euler",
+        "scheduler": null,
+        "sigmas": [
+          1.0,
+          0.9,
+          0.5,
+          0.0
+        ],
+        "steps": null,
+        "text_encoder": "image-q-te.safetensors",
+        "unet": "image-q.safetensors",
+        "vae": "image-q-vae.safetensors"
+      }
+    ],
+    "max_refs": 9,
+    "max_still_pictures": 8,
+    "models": [
+      {
+        "name": "本体 A",
+        "sampler": "euler",
+        "scheduler": "simple",
+        "steps": 8,
+        "unet": "model-a.safetensors"
+      },
+      {
+        "name": "本体 B",
+        "sampler": "lcm",
+        "scheduler": "beta",
+        "steps": 20,
+        "unet": "model-b.safetensors"
+      }
+    ],
+    "seconds": [
+      1,
+      3,
+      5,
+      8
+    ],
+    "version": "0.0.0"
+  },
+  "status": 200,
+  "type": "application/json"
+}

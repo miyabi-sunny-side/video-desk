@@ -1,0 +1,6 @@
+{
+  "asked": "DELETE /api/labels/default/export",
+  "body": null,
+  "status": 204,
+  "type": null
+}

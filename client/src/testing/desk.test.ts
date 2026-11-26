@@ -1,0 +1,304 @@
+// The stand-in for the desk (desk.ts) against the samples of the real one: tests/desk.rs keeps
+// the samples to what the desk answers, and these keep the stand-in to the samples.
+import { describe, expect, it } from "vitest";
+
+import type { Job } from "../lib/api";
+import api from "../lib/api.ts?raw";
+import {
+  fakeDesk,
+  matches,
+  routes,
+  routesOf,
+  sample,
+  samples,
+  skeleton,
+} from "./desk";
+
+describe("the routes a source asks of the desk", () => {
+  it("are read from fetch and from send, with what the calls fill in as {}", () => {
+    const source = `
+      export async function fetchInfo() { return json(await fetch("/api/info")); }
+      async function one(label) { await fetch(\`/api/jobs?label=\${encodeURIComponent(label)}\`); }
+      async function two(query = "") { await fetch(\`/api/depot/pictures\${query}\`); }
+      async function three(label, jobs) { return send("PUT", \`/api/labels/\${label}/order\`, { jobs }); }
+      async function four(id) { return (await send<Job | undefined>("DELETE", \`/api/jobs/\${id}\`)) ?? null; }
+      async function five(id, seed) {
+        return taken(
+          await fetch(\`/api/jobs/\${id}/takes\`, {
+            method: "POST",
+            body: seed,
+          }),
+        );
+      }
+      async function six(form) { return taken(await fetch("/api/jobs", { method: "POST", body: form })); }
+    `;
+    expect(routesOf(source)).toEqual([
+      "GET /api/info",
+      "GET /api/jobs",
+      "GET /api/depot/pictures",
+      "PUT /api/labels/{}/order",
+      "DELETE /api/jobs/{}",
+      "POST /api/jobs/{}/takes",
+      "POST /api/jobs",
+    ]);
+  });
+
+  it("leave out a call that names no route of its own", () => {
+    const source = `
+      async function send<T>(method: string, url: string, body?: unknown): Promise<T> {
+        return taken<T>(await fetch(url, { method, body: JSON.stringify(body) }));
+      }
+      async function picture(url) { return noted(await fetch(url)); }
+    `;
+    expect(routesOf(source)).toEqual([]);
+  });
+
+  it("are matched by a request of their method, whatever fills them in", () => {
+    expect(matches("GET /api/jobs", "GET /api/jobs?label=default")).toBe(true);
+    expect(matches("POST /api/jobs/{}/takes", "POST /api/jobs/j1/takes")).toBe(
+      true,
+    );
+    expect(matches("POST /api/jobs/{}/takes", "POST /api/jobs/j1")).toBe(false);
+    expect(matches("POST /api/jobs/{}/takes", "GET /api/jobs/j1/takes")).toBe(
+      false,
+    );
+    expect(matches("DELETE /api/jobs/{}", "DELETE /api/jobs/")).toBe(false);
+  });
+});
+
+describe("the skeleton of an answer", () => {
+  it("is its keys and the types of its values, all the way down", () => {
+    expect(
+      skeleton({
+        b: [1, 2],
+        a: { c: null, d: "x" },
+        e: [{ f: true }, { f: false }],
+      }),
+    ).toEqual({
+      a: { c: "null", d: "string" },
+      b: ["number"],
+      e: [{ f: "boolean" }],
+    });
+  });
+
+  it("tells apart a key that is missing, one more, and a value of another type", () => {
+    const one = skeleton({ phase: "done", video: "v.mp4" });
+    expect(skeleton({ phase: "done" })).not.toEqual(one);
+    expect(skeleton({ phase: "done", video: "v.mp4", more: 1 })).not.toEqual(
+      one,
+    );
+    expect(skeleton({ phase: "done", video: null })).not.toEqual(one);
+  });
+});
+
+/** Puts the stand-in where the real desk was when it gave each sample, and asks what was asked of it then. */
+const situations: Record<
+  string,
+  (desk: ReturnType<typeof fakeDesk>) => Promise<Response>
+> = {
+  info: (desk) => desk.fetch("/api/info"),
+  "info.one": () => fakeDesk({ info: "info.one" }).fetch("/api/info"),
+  labels: (desk) => desk.fetch("/api/labels"),
+  depot: (desk) => desk.fetch("/api/depot/pictures"),
+  "export.none": (desk) => desk.fetch("/api/labels/default/export"),
+  "export.done": (desk) => {
+    desk.exported("default", "done");
+    return desk.fetch("/api/labels/default/export");
+  },
+  "export-started": (desk) => {
+    desk.has("一本目");
+    return desk.fetch("/api/labels/default/export", { method: "POST" });
+  },
+  "export-forgotten": (desk) => {
+    desk.exported("default", "done");
+    return desk.fetch("/api/labels/default/export", { method: "DELETE" });
+  },
+  "label-added": (desk) =>
+    desk.fetch("/api/labels", {
+      method: "POST",
+      body: JSON.stringify({ name: "解説", r18: false }),
+    }),
+  "label-changed": (desk) =>
+    desk.fetch(`/api/labels/${desk.label("解説").id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ name: "解説 2" }),
+    }),
+  "label-removed": (desk) =>
+    desk.fetch(`/api/labels/${desk.label("解説").id}`, { method: "DELETE" }),
+  refused: (desk) => {
+    desk.fails("POST /api/jobs", sample("refused"));
+    return desk.fetch("/api/jobs", { method: "POST", body: new FormData() });
+  },
+  ordered: (desk) => {
+    const form = new FormData();
+    form.set("instruction", "一本目");
+    return desk.fetch("/api/jobs", { method: "POST", body: form });
+  },
+  "take-added": (desk) =>
+    desk.fetch(`/api/jobs/${desk.has("一本目").id}/takes`, { method: "POST" }),
+  cancelled: (desk) =>
+    desk.fetch(`/api/jobs/${desk.has("一本目", "queued").id}/cancel`, {
+      method: "POST",
+    }),
+  order: (desk) => {
+    const [one, two] = [desk.has("一本目"), desk.has("二本目")];
+    return desk.fetch("/api/labels/default/order", {
+      method: "PUT",
+      body: JSON.stringify({ jobs: [two.id, one.id] }),
+    });
+  },
+  chosen: (desk) =>
+    desk.fetch(`/api/jobs/${desk.has("一本目", "done-again").id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ chosen: 2 }),
+    }),
+  "take-deleted": (desk) =>
+    desk.fetch(`/api/jobs/${desk.has("一本目", "done-again").id}/takes/2`, {
+      method: "DELETE",
+    }),
+  settled: (desk) =>
+    desk.fetch(
+      `/api/jobs/${desk.has("一本目", "done-again").id}/takes/2/settle`,
+      {
+        method: "POST",
+      },
+    ),
+  deleted: (desk) =>
+    desk.fetch(`/api/jobs/${desk.has("一本目").id}`, { method: "DELETE" }),
+  moved: (desk) => {
+    const label = desk.label("移す先");
+    return desk.fetch(`/api/jobs/${desk.has("一本目").id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ label: label.id }),
+    });
+  },
+  prompt: (desk) => {
+    const form = new FormData();
+    form.set("instruction", "一本目");
+    return desk.fetch("/api/prompts", { method: "POST", body: form });
+  },
+  translation: (desk) =>
+    desk.fetch("/api/translate", {
+      method: "POST",
+      body: JSON.stringify({ text: "It begins.", to: "ja", context: "" }),
+    }),
+  picture: (desk) =>
+    desk.fetch(
+      `/api/jobs/${desk.has("一本目", "pictures").id}/pictures/first.png`,
+    ),
+  still: (desk) =>
+    desk.fetch(`/api/jobs/${desk.has("一本目", "still").id}/takes/1/still`),
+};
+// the jobs as each state lists them
+for (const name of Object.keys(samples).filter((one) =>
+  one.startsWith("jobs."),
+)) {
+  situations[name] = (desk) => {
+    desk.has("一本目", name.slice("jobs.".length));
+    return desk.fetch("/api/jobs?label=default");
+  };
+}
+
+describe("the stand-in for the desk", () => {
+  it("is put where each sample was given", () => {
+    expect(Object.keys(situations).sort()).toEqual(Object.keys(samples).sort());
+  });
+
+  for (const [name, situation] of Object.entries(situations)) {
+    it(`answers as sample ${name} does: its status, its type and the skeleton of its body`, async () => {
+      const kept = samples[name];
+      const answer = await situation(fakeDesk());
+      expect(answer.status).toBe(kept.status);
+      const type = answer.headers.get("content-type");
+      expect(type).toBe(kept.type);
+      const body = type === "application/json" ? await answer.json() : null;
+      expect(skeleton(body)).toEqual(skeleton(kept.body));
+    });
+  }
+
+  it("answers every route the page asks of the desk (src/lib/api.ts)", () => {
+    const asked = routesOf(api);
+    expect(asked.length).toBeGreaterThan(15);
+    expect(asked.filter((route) => !routes.includes(route))).toEqual([]);
+  });
+
+  it("answers no route without a sample, and every sample is of a route it answers", () => {
+    const kept = Object.values(samples).map((one) => one.asked);
+    expect(
+      routes.filter((route) => !kept.some((asked) => matches(route, asked))),
+    ).toEqual([]);
+    expect(
+      kept.filter((asked) => !routes.some((route) => matches(route, asked))),
+    ).toEqual([]);
+  });
+});
+
+describe("what a test makes the stand-in do", () => {
+  it("holds the answers to a route until it is released", async () => {
+    const desk = fakeDesk();
+    desk.hold("GET /api/labels");
+    let answered = false;
+    const asked = desk.fetch("/api/labels").then(() => (answered = true));
+    await new Promise((go) => setTimeout(go, 10));
+    expect(answered).toBe(false);
+    desk.release("GET /api/labels");
+    await asked;
+    expect(answered).toBe(true);
+  });
+
+  it("fails a route as a desk that cannot be reached, or with a sample's answer, until it is mended", async () => {
+    const desk = fakeDesk();
+    desk.fails("GET /api/jobs");
+    await expect(desk.fetch("/api/jobs?label=default")).rejects.toThrow(
+      TypeError,
+    );
+    desk.fails("*");
+    await expect(desk.fetch("/api/info")).rejects.toThrow(TypeError);
+    desk.mends("*");
+    desk.fails("POST /api/jobs", sample("refused"));
+    const refused = await desk.fetch("/api/jobs", { method: "POST" });
+    expect(refused.status).toBe(400);
+    desk.mends("GET /api/jobs");
+    desk.mends("POST /api/jobs");
+    expect((await desk.fetch("/api/jobs?label=default")).status).toBe(200);
+  });
+
+  it("names its version in every answer", async () => {
+    const desk = fakeDesk();
+    desk.version = "99.0.0";
+    const answer = await desk.fetch("/api/labels");
+    expect(answer.headers.get("x-desk-version")).toBe("99.0.0");
+  });
+
+  it("keeps what it was asked, and what it does not know", async () => {
+    const desk = fakeDesk();
+    await desk.fetch("/api/labels", {
+      method: "POST",
+      body: JSON.stringify({ name: "解説", r18: false }),
+    });
+    await desk.fetch("/api/nothing");
+    expect(desk.asked.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      "POST /api/labels",
+      "GET /api/nothing",
+    ]);
+    expect(desk.asked[0].body).toEqual({ name: "解説", r18: false });
+    expect(desk.strays).toEqual(["GET /api/nothing"]);
+  });
+
+  it("makes a job of a state with the words and the fields it is given", () => {
+    const desk = fakeDesk();
+    const job = desk.has("一本目", "generating", { seconds: 1 });
+    expect(job.instruction).toBe("一本目");
+    expect(job.phase).toBe("generating");
+    expect(job.seconds).toBe(1);
+    expect(job.prompt).toContain("一本目");
+    expect(job.prompt).not.toContain(sample<Job>("ordered").body.instruction);
+    desk.becomes(job.id, "done");
+    expect([job.phase, job.seconds, job.instruction]).toEqual([
+      "done",
+      1,
+      "一本目",
+    ]);
+    expect(job.video).toContain(job.id);
+  });
+});

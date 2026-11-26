@@ -1,0 +1,17 @@
+{
+  "asked": "GET /api/labels",
+  "body": {
+    "labels": [
+      {
+        "depot_mark": null,
+        "id": "default",
+        "jobs": 0,
+        "name": "未分類",
+        "r18": false,
+        "videos": 0
+      }
+    ]
+  },
+  "status": 200,
+  "type": "application/json"
+}

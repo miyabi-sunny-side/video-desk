@@ -1,0 +1,15 @@
+{
+  "asked": "PUT /api/labels/default/order",
+  "body": {
+    "jobs": [
+      "id-1",
+      "id-2"
+    ],
+    "videos": [
+      "id-1",
+      "id-2"
+    ]
+  },
+  "status": 200,
+  "type": "application/json"
+}

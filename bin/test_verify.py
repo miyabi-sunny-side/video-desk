@@ -207,6 +207,9 @@ class Read(unittest.TestCase):
         "client/tsconfig.json": "",
         "client/playwright.config.ts": "",
         "client/src/lib/view.ts": "",
+        "client/src/pages/page.order.test.ts": "",
+        "client/src/testing/desk.ts": "",
+        "client/src/testing/samples/info.json": "",
         "client/e2e/desk.spec.ts": "",
         "client/e2e/serve.sh": "",
         "client/.svelte-check/cache": "",
@@ -236,6 +239,12 @@ class Read(unittest.TestCase):
             "DESIGN.md": {"design"},
             "bin/verify": {"self"},
             "client/src/lib/view.ts": client,
+            # the page's tests and the stand-in for the desk they run on
+            "client/src/pages/page.order.test.ts": client,
+            "client/src/testing/desk.ts": client,
+            # a sample of the desk's answers: the page's tests answer with it, and the Rust
+            # tests (integration) compare the desk with it
+            "client/src/testing/samples/info.json": client,
             "client/tsconfig.json": client,
             "client/e2e/desk.spec.ts": {"e2e"},
             "client/e2e/serve.sh": {"e2e"},

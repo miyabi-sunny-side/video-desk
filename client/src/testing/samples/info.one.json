@@ -1,0 +1,32 @@
+{
+  "asked": "GET /api/info",
+  "body": {
+    "default_image_model": null,
+    "default_model": "unet",
+    "default_seconds": 5,
+    "depot": true,
+    "ffmpeg": true,
+    "fps": 24,
+    "image_models": [],
+    "max_refs": 9,
+    "max_still_pictures": 8,
+    "models": [
+      {
+        "name": "unet",
+        "sampler": "euler",
+        "scheduler": "simple",
+        "steps": 8,
+        "unet": "unet.safetensors"
+      }
+    ],
+    "seconds": [
+      1,
+      3,
+      5,
+      8
+    ],
+    "version": "0.0.0"
+  },
+  "status": 200,
+  "type": "application/json"
+}

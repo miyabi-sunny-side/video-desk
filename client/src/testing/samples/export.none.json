@@ -1,0 +1,8 @@
+{
+  "asked": "GET /api/labels/default/export",
+  "body": {
+    "export": null
+  },
+  "status": 200,
+  "type": "application/json"
+}

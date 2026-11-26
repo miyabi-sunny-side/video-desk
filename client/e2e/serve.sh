@@ -1,13 +1,11 @@
 #!/bin/sh
 # Starts the stand-ins (../tests/support/fakes.py) and the real server for the page tests.
-# usage: serve.sh ROOT PORT [one] — the stand-ins listen on PORT+1 to PORT+4. The desk
-# offers two video models, and four image models for stills, of three families; with "one"
-# it is given the settings of a single video model and of no image model. It runs the binary
-# DESK_BIN names as this process: a test that ends it and starts it again does so with
-# ROOT/desk.yaml and ROOT/state. With SCENE set, ROOT begins as a copy
-# of that directory (a ROOT kept earlier: state, output and the stand-ins' files) instead of
-# empty. The process ids of the stand-ins and of the desk are written to ROOT/fakes.pid and
-# ROOT/desk.pid.
+# usage: serve.sh ROOT PORT — the stand-ins listen on PORT+1 to PORT+4. The desk offers two
+# video models, and four image models for stills, of three families. It runs the binary
+# DESK_BIN names as this process, on ROOT/desk.yaml and ROOT/state. With SCENE set, ROOT
+# begins as a copy of that directory (a ROOT kept earlier: state, output and the stand-ins'
+# files) instead of empty. The process ids of the stand-ins and of the desk are written to
+# ROOT/fakes.pid and ROOT/desk.pid.
 #
 # First it ends what an earlier run left running on ROOT, and ends with 1, naming the port,
 # when one of PORT to PORT+4 is still taken. With CLEAR set, it does that alone. The desk is
@@ -15,14 +13,7 @@
 set -eu
 ROOT=$1
 PORT=$2
-if [ "${3:-}" = one ]; then
-  VIDEO_MODELS="  unet: unet.safetensors
-  steps: 8
-  sampler: euler
-  scheduler: simple"
-  IMAGE_MODELS=""
-else
-  IMAGE_MODELS="image:
+IMAGE_MODELS="image:
   megapixels: 2
   choices:
     - name: 画像 A
@@ -61,7 +52,7 @@ else
       loras:
         - file: look.safetensors
           strength: 0.8"
-  VIDEO_MODELS="  choices:
+VIDEO_MODELS="  choices:
     - name: 本体 A
       unet: model-a.safetensors
       steps: 8
@@ -72,7 +63,6 @@ else
       steps: 20
       sampler: lcm
       scheduler: beta"
-fi
 HERE=$(cd "$(dirname "$0")" && pwd)
 
 # Whether process $1 runs: one that ended and is not yet reaped does not.

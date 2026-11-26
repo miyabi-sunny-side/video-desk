@@ -1,0 +1,6 @@
+{
+  "asked": "GET /api/jobs/id-2/pictures/first.png",
+  "body": null,
+  "status": 200,
+  "type": "image/png"
+}

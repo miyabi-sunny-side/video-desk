@@ -26,6 +26,7 @@
     type Kind,
     type Shape,
   } from "../lib/api";
+  import { browser } from "../lib/browser";
   import {
     exportBlock,
     exportLine,
@@ -354,7 +355,7 @@
   /** Reads the page anew for `version`, and notes that it did: it is not read anew for it again by itself. */
   function readAnew(version: string) {
     sessionStorage.setItem(RELOADED, version);
-    location.reload();
+    browser.reload();
   }
 
   // The server was updated while the page stayed open: the page reads itself anew, unless it

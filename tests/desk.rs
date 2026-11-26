@@ -97,6 +97,9 @@ enum Offer {
     /// 画像 Q 35, in many steps without it, led by the prompt, decoded by the VAE; and 画像 Q
     /// 小, which names a pixel head for stills that are too small for one.
     Qwen,
+    /// The two video models of [`Offer::Two`] and the image models of [`Offer::Qwen`]: what
+    /// the desk of the page's tests offers.
+    All,
 }
 
 impl Default for Setup {
@@ -300,10 +303,14 @@ impl Rig {
         };
         let yaml = format!(
             "comfyui: http://127.0.0.1:{comfy}\noutput_dir: {output}\n{gpu}llm:\n  url: http://127.0.0.1:{llm}/v1\n{depot}model:\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n{video}{stills}",
-            video = if setup.offer == Offer::Two { TWO } else { ONE },
+            video = if matches!(setup.offer, Offer::Two | Offer::All) {
+                TWO
+            } else {
+                ONE
+            },
             stills = match setup.offer {
                 Offer::Stills => STILLS.to_owned(),
-                Offer::Qwen => format!("{STILLS}{QWEN}"),
+                Offer::Qwen | Offer::All => format!("{STILLS}{QWEN}"),
                 Offer::One | Offer::Two => String::new(),
             },
             comfy = ports[0],
@@ -9998,5 +10005,577 @@ mod others {
             ["free", A, "free", A],
             "what ComfyUI ran meanwhile is not known"
         );
+    }
+}
+
+/// The answers the page reads, as the page's tests keep them in `client/src/testing/samples`:
+/// their stand-in for the desk answers with copies of them. Each test here takes the real desk
+/// through a scenario, puts to fixed values what changes from run to run, and compares what
+/// the desk answered with the samples. `SAMPLES=write` writes them anew.
+mod samples {
+    use super::*;
+    use std::path::Path;
+
+    const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/client/src/testing/samples");
+
+    /// Every sample: a file that is not named here is one that no test compares.
+    const NAMES: &[&str] = &[
+        "cancelled",
+        "chosen",
+        "deleted",
+        "depot",
+        "export-forgotten",
+        "export-started",
+        "export.done",
+        "export.none",
+        "info",
+        "info.one",
+        "jobs.cancelled",
+        "jobs.done",
+        "jobs.done-again",
+        "jobs.failed",
+        "jobs.failed-again",
+        "jobs.generating",
+        "jobs.pictures",
+        "jobs.queued",
+        "jobs.still",
+        "jobs.waiting",
+        "jobs.writing",
+        "label-added",
+        "label-changed",
+        "label-removed",
+        "labels",
+        "moved",
+        "order",
+        "ordered",
+        "picture",
+        "prompt",
+        "refused",
+        "settled",
+        "still",
+        "take-added",
+        "take-deleted",
+        "translation",
+    ];
+
+    /// The words every job of the samples is ordered with: the page's stand-in puts its own
+    /// in their place.
+    const WORDS: &str = "猫が振り向く";
+    /// What the times of the samples are put to.
+    const TIME: u64 = 1_800_000_000;
+    /// What the seeds are put to.
+    const SEED: u64 = 7;
+    /// What the time a step took is put to, in seconds.
+    const TOOK: u64 = 60;
+
+    /// Whether `text` holds what `shape` is the shape of at `at`: `d` a digit, `h` a hex digit,
+    /// and anything else itself.
+    fn shaped(text: &[u8], at: usize, shape: &[u8]) -> bool {
+        text.len() >= at + shape.len()
+            && shape.iter().zip(&text[at..]).all(|(kind, b)| match kind {
+                b'd' => b.is_ascii_digit(),
+                b'h' => b.is_ascii_hexdigit(),
+                _ => b == kind,
+            })
+    }
+
+    /// An id of the desk: `20261124-153012-a1b2`.
+    const ID: &[u8] = b"dddddddd-dddddd-hhhh";
+    /// A time in a file's name: `20261124-153012`.
+    const STAMP: &[u8] = b"dddddddd-dddddd";
+    /// A UUID, as ComfyUI's prompts are named.
+    const UUID: &[u8] = b"hhhhhhhh-hhhh-hhhh-hhhh-hhhhhhhhhhhh";
+
+    /// `text` with the ids of the desk put as `id-1`, `id-2`… in the order `ids` met them, the
+    /// times in the names of files as one, UUIDs as nothing but zeros, and the ports of the
+    /// stand-ins as 0.
+    fn plain(text: &str, ids: &mut Vec<String>) -> String {
+        const HOST: &str = "127.0.0.1:";
+        let bytes = text.as_bytes();
+        let mut out = String::new();
+        let mut at = 0;
+        while at < bytes.len() {
+            if shaped(bytes, at, UUID) {
+                out.push_str("00000000-0000-0000-0000-000000000000");
+                at += UUID.len();
+            } else if shaped(bytes, at, ID) {
+                let id = &text[at..at + ID.len()];
+                let n = ids.iter().position(|one| one == id).unwrap_or_else(|| {
+                    ids.push(id.to_owned());
+                    ids.len() - 1
+                });
+                out.push_str("id-");
+                out.push_str(&(n + 1).to_string());
+                at += ID.len();
+            } else if shaped(bytes, at, STAMP) {
+                out.push_str("20300101-000000");
+                at += STAMP.len();
+            } else if text[at..].starts_with(HOST) {
+                out.push_str(HOST);
+                out.push('0');
+                at += HOST.len();
+                while at < bytes.len() && bytes[at].is_ascii_digit() {
+                    at += 1;
+                }
+            } else {
+                let one = text[at..].chars().next().unwrap();
+                out.push(one);
+                at += one.len_utf8();
+            }
+        }
+        out
+    }
+
+    /// `value` with what changes from run to run put to fixed values: the ids, the times (the
+    /// fields named `…_unix` and `…_micros`), the seeds, how long each step took, and the
+    /// version of the desk.
+    fn settled(value: &Value, ids: &mut Vec<String>) -> Value {
+        match value {
+            Value::String(text) => Value::String(plain(text, ids)),
+            Value::Array(items) => items.iter().map(|item| settled(item, ids)).collect(),
+            Value::Object(fields) => fields
+                .iter()
+                .map(|(key, field)| {
+                    let fixed = match (key.as_str(), field) {
+                        (time, Value::Number(_)) if time.ends_with("_unix") => json!(TIME),
+                        (time, Value::Number(_)) if time.ends_with("_micros") => {
+                            json!(TIME * 1_000_000)
+                        }
+                        ("seed", Value::Number(_)) => json!(SEED),
+                        ("version", Value::String(_)) => json!("0.0.0"),
+                        ("took", Value::Object(steps)) => steps
+                            .iter()
+                            .map(|(step, took)| {
+                                let took = if took.is_number() {
+                                    json!(TOOK)
+                                } else {
+                                    took.clone()
+                                };
+                                (step.clone(), took)
+                            })
+                            .collect(),
+                        _ => settled(field, ids),
+                    };
+                    (key.clone(), fixed)
+                })
+                .collect(),
+            other => other.clone(),
+        }
+    }
+
+    #[test]
+    fn what_changes_from_run_to_run_is_put_to_fixed_values() {
+        let mut ids = Vec::new();
+        let answer = json!({
+            "id": "20261126-224512-ab12",
+            "video": "video/desk/20261126-224512-ab12-t2_00001_.mp4",
+            "label": "20261126-224513-00f0",
+            "prompt_id": "0b9c7c2e-6f7d-4c1a-9a51-2f6d0f1e9c3d",
+            "page": "http://127.0.0.1:41234/view/video-desk/%E6%9C%AA-20261126-225250.mp4",
+            "created_unix": 1_764_200_000, "phase_since_unix": 1_764_200_001,
+            "created_micros": 1_764_200_000_123_456_u64,
+            "seed": 123_456_789, "version": "0.1.36",
+            "took": {"writing": 0.25, "waiting": null},
+            "takes": [{"seed": 99, "asked_micros": 1_764_200_000_654_321_u64,
+                       "video": "video/desk/20261126-224512-ab12_00001_.mp4"}],
+            "instruction": "猫が振り向く", "seconds": 5,
+        });
+        assert_eq!(
+            settled(&answer, &mut ids),
+            json!({
+                "id": "id-1",
+                "video": "video/desk/id-1-t2_00001_.mp4",
+                "label": "id-2",
+                "prompt_id": "00000000-0000-0000-0000-000000000000",
+                "page": "http://127.0.0.1:0/view/video-desk/%E6%9C%AA-20300101-000000.mp4",
+                "created_unix": TIME, "phase_since_unix": TIME,
+                "created_micros": TIME * 1_000_000,
+                "seed": SEED, "version": "0.0.0",
+                "took": {"writing": TOOK, "waiting": null},
+                "takes": [{"seed": SEED, "asked_micros": TIME * 1_000_000,
+                           "video": "video/desk/id-1_00001_.mp4"}],
+                "instruction": "猫が振り向く", "seconds": 5,
+            }),
+            "ids are numbered in the order they are met, and kept from one answer to the next"
+        );
+        assert_eq!(
+            plain("/api/jobs/20261126-224513-00f0/takes", &mut ids),
+            "/api/jobs/id-2/takes",
+            "a path names the ids the answers named"
+        );
+    }
+
+    /// What the page sends with a request.
+    enum Sent {
+        Nothing,
+        Json(Value),
+        Form(Form),
+    }
+
+    /// The samples a test takes, with the ids they named.
+    #[derive(Default)]
+    struct Samples {
+        ids: Vec<String>,
+        kept: Vec<(String, Value)>,
+    }
+
+    impl Samples {
+        /// Asks the desk what the page asks, and keeps the answer as sample `name`: the request,
+        /// the status, the type of what came back and, when it is JSON, what it says. Answers
+        /// with what came back.
+        async fn ask(
+            &mut self,
+            rig: &Rig,
+            name: &str,
+            method: &str,
+            path: &str,
+            sent: Sent,
+        ) -> Value {
+            let method = reqwest::Method::from_bytes(method.as_bytes()).unwrap();
+            let request = rig.http.request(method.clone(), rig.url(path));
+            let request = match sent {
+                Sent::Nothing => request,
+                Sent::Json(body) => request.json(&body),
+                Sent::Form(form) => request.multipart(form),
+            };
+            let response = request.send().await.unwrap();
+            let status = response.status().as_u16();
+            let kind = response
+                .headers()
+                .get("content-type")
+                .map(|kind| kind.to_str().unwrap().split(';').next().unwrap().to_owned());
+            let bytes = response.bytes().await.unwrap();
+            let body = if kind.as_deref() == Some("application/json") {
+                serde_json::from_slice(&bytes).unwrap()
+            } else {
+                Value::Null
+            };
+            let sample = json!({
+                "asked": format!("{method} {path}"),
+                "status": status,
+                "type": kind,
+                "body": body,
+            });
+            assert!(NAMES.contains(&name), "{name} is listed in NAMES");
+            let sample = settled(&sample, &mut self.ids);
+            self.kept.push((name.to_owned(), sample));
+            body
+        }
+
+        /// Keeps the jobs under `label`, as the page lists them, as sample `name`.
+        async fn list(&mut self, rig: &Rig, name: &str, label: &str) -> Value {
+            let path = format!("/api/jobs?label={label}");
+            self.ask(rig, name, "GET", &path, Sent::Nothing).await
+        }
+
+        /// Writes the samples, with `SAMPLES=write`; else fails unless the files say the same.
+        fn compare(self) {
+            let write = std::env::var("SAMPLES").is_ok_and(|asked| asked == "write");
+            let mut differ = Vec::new();
+            for (name, sample) in &self.kept {
+                let file = Path::new(DIR).join(format!("{name}.json"));
+                if write {
+                    let text = serde_json::to_string_pretty(sample).unwrap();
+                    std::fs::write(&file, format!("{text}\n")).unwrap();
+                    continue;
+                }
+                let kept: Option<Value> = std::fs::read_to_string(&file)
+                    .ok()
+                    .and_then(|text| serde_json::from_str(&text).ok());
+                if kept.as_ref() != Some(sample) {
+                    differ.push(name.clone());
+                }
+            }
+            assert!(
+                differ.is_empty(),
+                "the desk does not answer as the samples {differ:?} say, which the page's tests answer with: \
+                 write them anew (SAMPLES=write cargo test --test desk samples::), and see what changed \
+                 with git diff client/src/testing/samples"
+            );
+        }
+    }
+
+    #[test]
+    fn every_sample_is_one_a_test_compares() {
+        let mut files: Vec<String> = std::fs::read_dir(DIR)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        files.sort();
+        let mut named: Vec<String> = NAMES.iter().map(|name| format!("{name}.json")).collect();
+        named.sort();
+        assert_eq!(files, named, "the files of {DIR} are the samples of NAMES");
+    }
+
+    /// A depot of two pictures, one of them under a label: as the page's tests begin with it.
+    fn depot(rig: &Rig) {
+        std::fs::create_dir_all(rig.path("depot/threejs")).unwrap();
+        for name in ["office.png", "other.png"] {
+            std::fs::write(rig.path(&format!("depot/threejs/{name}")), png(2, 1)).unwrap();
+        }
+        rig.set(
+            "depot.json",
+            &json!({"items": [
+                {"kind": "image", "source": "threejs", "path": "office.png", "modified_ms": 2,
+                 "trashed_ms": null, "title": "執務室", "labels": ["moca"], "width": 2, "height": 1},
+                {"kind": "image", "source": "threejs", "path": "other.png", "modified_ms": 1,
+                 "trashed_ms": null, "title": null, "labels": [], "width": 2, "height": 1},
+            ]})
+            .to_string(),
+        );
+    }
+
+    #[tokio::test]
+    async fn the_answers_about_the_desk_and_its_labels_are_the_samples() {
+        let rig = Rig::set_up(Setup {
+            offer: Offer::All,
+            ..Setup::default()
+        })
+        .await;
+        depot(&rig);
+        let mut samples = Samples::default();
+        samples
+            .ask(&rig, "info", "GET", "/api/info", Sent::Nothing)
+            .await;
+        samples
+            .ask(&rig, "labels", "GET", "/api/labels", Sent::Nothing)
+            .await;
+        let path = "/api/depot/pictures";
+        samples.ask(&rig, "depot", "GET", path, Sent::Nothing).await;
+        let path = "/api/labels/default/export";
+        samples
+            .ask(&rig, "export.none", "GET", path, Sent::Nothing)
+            .await;
+        let added = json!({"name": "解説", "r18": false});
+        let label = samples
+            .ask(
+                &rig,
+                "label-added",
+                "POST",
+                "/api/labels",
+                Sent::Json(added),
+            )
+            .await;
+        let path = format!("/api/labels/{}", label["id"].as_str().unwrap());
+        let renamed = Sent::Json(json!({"name": "解説 2"}));
+        samples
+            .ask(&rig, "label-changed", "PATCH", &path, renamed)
+            .await;
+        samples
+            .ask(&rig, "label-removed", "DELETE", &path, Sent::Nothing)
+            .await;
+        samples.compare();
+    }
+
+    #[tokio::test]
+    async fn the_answers_of_a_desk_of_one_model_are_the_samples() {
+        let rig = Rig::new().await;
+        let mut samples = Samples::default();
+        samples
+            .ask(&rig, "info.one", "GET", "/api/info", Sent::Nothing)
+            .await;
+        samples.compare();
+    }
+
+    /// Orders the words of the samples under `label`, and answers with the job's id.
+    async fn order(rig: &Rig, label: &str) -> String {
+        rig.ordered(words(WORDS).text("label", label.to_owned()))
+            .await
+    }
+
+    /// Waits until the job under `label` is in `phase`, and keeps the list of the label as
+    /// sample `name`.
+    async fn listed_in(rig: &Rig, samples: &mut Samples, name: &str, label: &str, phase: &str) {
+        let id = rig.listed(Some(label)).await[0].clone();
+        rig.reaches(&id, phase).await;
+        samples.list(rig, name, label).await;
+    }
+
+    #[tokio::test]
+    async fn the_answers_about_orders_are_the_samples() {
+        let rig = Rig::set_up(Setup {
+            offer: Offer::All,
+            ..Setup::default()
+        })
+        .await;
+        let mut samples = Samples::default();
+        let empty = Sent::Form(words(""));
+        samples
+            .ask(&rig, "refused", "POST", "/api/jobs", empty)
+            .await;
+
+        let label = rig.label("出来た", false).await;
+        let form = Sent::Form(words(WORDS).text("label", label.clone()));
+        let job = samples
+            .ask(&rig, "ordered", "POST", "/api/jobs", form)
+            .await;
+        let id = job["id"].as_str().unwrap().to_owned();
+        listed_in(&rig, &mut samples, "jobs.done", &label, "done").await;
+        let path = format!("/api/jobs/{id}/takes");
+        samples
+            .ask(&rig, "take-added", "POST", &path, Sent::Nothing)
+            .await;
+        rig.take_reaches(&id, 2, "done").await;
+        samples.list(&rig, "jobs.done-again", &label).await;
+
+        let label = rig.label("失敗", false).await;
+        rig.set("llm_down", "");
+        let id = order(&rig, &label).await;
+        listed_in(&rig, &mut samples, "jobs.failed", &label, "failed").await;
+        rig.clear("llm_down");
+        assert_eq!(rig.added(&id).await, 2, "another take");
+        rig.take_reaches(&id, 2, "done").await;
+        samples.list(&rig, "jobs.failed-again", &label).await;
+        samples.compare();
+    }
+
+    #[tokio::test]
+    async fn the_answers_about_jobs_under_way_are_the_samples() {
+        let rig = Rig::set_up(Setup {
+            offer: Offer::All,
+            ..Setup::default()
+        })
+        .await;
+        let mut samples = Samples::default();
+        let label = rig.label("書いている", false).await;
+        rig.set("llm_hold", "");
+        let for_the_prompt = order(&rig, &label).await;
+        listed_in(&rig, &mut samples, "jobs.writing", &label, "writing").await;
+        rig.clear("llm_hold");
+        rig.reaches(&for_the_prompt, "done").await;
+
+        let label = rig.label("GPU を待つ", false).await;
+        rig.set("gpu_busy", "");
+        let for_the_gpu = order(&rig, &label).await;
+        // the desk names who holds the GPU once gpu-switch has told it
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let job = rig.job(&for_the_gpu).await;
+            if job["phase"] == "waiting" && job["waiting_for"] != json!([]) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the job did not wait: {job}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        samples.list(&rig, "jobs.waiting", &label).await;
+        rig.clear("gpu_busy");
+        rig.reaches(&for_the_gpu, "done").await;
+
+        let label = rig.label("作っている", false).await;
+        rig.set("hold", "");
+        let generating = order(&rig, &label).await;
+        listed_in(&rig, &mut samples, "jobs.generating", &label, "generating").await;
+        let label = rig.label("順番待ち", false).await;
+        let queued = order(&rig, &label).await;
+        listed_in(&rig, &mut samples, "jobs.queued", &label, "queued").await;
+        let path = format!("/api/jobs/{queued}/cancel");
+        samples
+            .ask(&rig, "cancelled", "POST", &path, Sent::Nothing)
+            .await;
+        listed_in(&rig, &mut samples, "jobs.cancelled", &label, "cancelled").await;
+        rig.clear("hold");
+        rig.reaches(&generating, "done").await;
+        samples.compare();
+    }
+
+    #[tokio::test]
+    async fn the_answers_to_changes_of_jobs_are_the_samples() {
+        let rig = Rig::set_up(Setup {
+            offer: Offer::All,
+            ..Setup::default()
+        })
+        .await;
+        let mut samples = Samples::default();
+        let first = order(&rig, "default").await;
+        let second = order(&rig, "default").await;
+        rig.reaches(&first, "done").await;
+        rig.reaches(&second, "done").await;
+        let turned = Sent::Json(json!({"jobs": [second, first]}));
+        let path = "/api/labels/default/order";
+        samples.ask(&rig, "order", "PUT", path, turned).await;
+
+        rig.added(&second).await;
+        rig.take_reaches(&second, 2, "done").await;
+        let path = format!("/api/jobs/{second}");
+        let chosen = Sent::Json(json!({"chosen": 2}));
+        samples.ask(&rig, "chosen", "PATCH", &path, chosen).await;
+        rig.added(&second).await;
+        rig.take_reaches(&second, 3, "done").await;
+        let path = format!("/api/jobs/{second}/takes/3");
+        samples
+            .ask(&rig, "take-deleted", "DELETE", &path, Sent::Nothing)
+            .await;
+        let path = format!("/api/jobs/{second}/takes/2/settle");
+        samples
+            .ask(&rig, "settled", "POST", &path, Sent::Nothing)
+            .await;
+
+        let path = "/api/labels/default/export";
+        samples
+            .ask(&rig, "export-started", "POST", path, Sent::Nothing)
+            .await;
+        rig.exported("default", "done").await;
+        samples
+            .ask(&rig, "export.done", "GET", path, Sent::Nothing)
+            .await;
+        samples
+            .ask(&rig, "export-forgotten", "DELETE", path, Sent::Nothing)
+            .await;
+
+        let label = rig.label("移す先", false).await;
+        let path = format!("/api/jobs/{first}");
+        let moved = Sent::Json(json!({"label": label}));
+        samples.ask(&rig, "moved", "PATCH", &path, moved).await;
+        samples
+            .ask(&rig, "deleted", "DELETE", &path, Sent::Nothing)
+            .await;
+        samples.compare();
+    }
+
+    #[tokio::test]
+    async fn the_answers_about_prompts_and_pictures_are_the_samples() {
+        let rig = Rig::set_up(Setup {
+            offer: Offer::All,
+            ..Setup::default()
+        })
+        .await;
+        let mut samples = Samples::default();
+        let form = Sent::Form(words(WORDS).text("label", "default"));
+        let written = samples
+            .ask(&rig, "prompt", "POST", "/api/prompts", form)
+            .await;
+        let passage = json!({
+            "text": "It begins. Slowly.",
+            "to": "ja",
+            "context": written["prompt"],
+        });
+        let path = "/api/translate";
+        samples
+            .ask(&rig, "translation", "POST", path, Sent::Json(passage))
+            .await;
+
+        let label = rig.label("絵つき", false).await;
+        let form = words(WORDS)
+            .text("label", label.clone())
+            .part("first", file(png(32, 18), "first.png"))
+            .part("ref", file(png(18, 32), "ref.png"));
+        let id = rig.ordered(form).await;
+        listed_in(&rig, &mut samples, "jobs.pictures", &label, "done").await;
+        let path = format!("/api/jobs/{id}/pictures/first.png");
+        samples
+            .ask(&rig, "picture", "GET", &path, Sent::Nothing)
+            .await;
+
+        let label = rig.label("静止画", false).await;
+        let form = words(WORDS)
+            .text("label", label.clone())
+            .text("kind", "still");
+        let id = rig.ordered(form).await;
+        listed_in(&rig, &mut samples, "jobs.still", &label, "done").await;
+        let path = format!("/api/jobs/{id}/takes/1/still");
+        samples
+            .ask(&rig, "still", "GET", &path, Sent::Nothing)
+            .await;
+        samples.compare();
     }
 }

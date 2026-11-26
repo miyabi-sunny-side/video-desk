@@ -1,0 +1,72 @@
+{
+  "asked": "PATCH /api/jobs/id-2",
+  "body": {
+    "chosen": null,
+    "created_micros": 1800000000000000,
+    "created_unix": 1800000000,
+    "failure": null,
+    "gist": "「猫が振り向く」の動画です。",
+    "id": "id-2",
+    "image_model": null,
+    "instruction": "猫が振り向く",
+    "kind": "video",
+    "label": "id-3",
+    "last_take": 1,
+    "model": {
+      "name": "本体 A",
+      "sampler": "euler",
+      "scheduler": "simple",
+      "steps": 8,
+      "unet": "model-a.safetensors"
+    },
+    "phase": "done",
+    "phase_since_unix": 1800000000,
+    "pictures": {
+      "base": null,
+      "first": null,
+      "last": null,
+      "refs": []
+    },
+    "place": 1,
+    "prompt": "A video of: 猫が振り向く\n\nTimeline:\n- [0s-2s] It begins. Slowly.\n- [2s-5s] It happens.\n\nStyle & Constraints:\n- Camera: A static camera.\n- Consistency: Everything else.\n- Audio: A soft thud. No speech.\n\nnon_diegetic_music: N/A",
+    "prompt_id": "00000000-0000-0000-0000-000000000000",
+    "raw": false,
+    "seconds": 5,
+    "seed": 7,
+    "sends": 1,
+    "shape": "wide",
+    "take": 1,
+    "takes": [
+      {
+        "asked_micros": 1800000000000000,
+        "failure": null,
+        "n": 1,
+        "phase": "done",
+        "phase_since_unix": 1800000000,
+        "prompt_id": "00000000-0000-0000-0000-000000000000",
+        "seed": 7,
+        "sends": 1,
+        "took": {
+          "generating": 60,
+          "swapping": null,
+          "waiting": 60,
+          "writing": 60
+        },
+        "video": "video/desk/id-2_00001_.mp4",
+        "waiting_for": []
+      }
+    ],
+    "took": {
+      "generating": 60,
+      "swapping": null,
+      "waiting": 60,
+      "writing": 60
+    },
+    "using": 1,
+    "video": "video/desk/id-2_00001_.mp4",
+    "waiting_for": [],
+    "wording": "written"
+  },
+  "status": 200,
+  "type": "application/json"
+}

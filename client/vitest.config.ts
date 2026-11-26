@@ -12,5 +12,9 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     include: ["src/**/*.test.ts"],
+    // the page's styles are in the document: getComputedStyle tells what they set
+    css: true,
+    setupFiles: ["src/testing/setup.ts"],
+    maxWorkers: 4,
   },
 });
