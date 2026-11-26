@@ -7412,6 +7412,295 @@ mod zoning {
     }
 }
 
+/// The pictures an order names where they lie, an earlier job, its still or the depot: those
+/// of the zone go into orders, and into the prompts written for them, under R18 labels alone.
+mod named {
+    use super::refs::{asked, coloured, filed, sha8};
+    use super::*;
+
+    /// What an answer says of a refusal: the status, the error and the slot.
+    fn said((status, said): (u16, Value)) -> (u16, Value, Value) {
+        (status, said["error"].clone(), said["slot"].clone())
+    }
+
+    /// The refusal of the picture of `slot` that would leave the zone.
+    fn zoned(slot: &str) -> (u16, Value, Value) {
+        (400, json!("label_zoned"), json!(slot))
+    }
+
+    /// `form` under label `label`, or under none.
+    fn under(form: Form, label: Option<&str>) -> Form {
+        match label {
+            Some(label) => form.text("label", label.to_owned()),
+            None => form,
+        }
+    }
+
+    /// A video and a still made under label `label`: the ids of their jobs. The video has a
+    /// first picture and a reference picture.
+    async fn made_under(rig: &Rig, label: &str) -> (String, String) {
+        let video = rig
+            .ordered(
+                words("灯台に明かりが灯る")
+                    .text("label", label.to_owned())
+                    .part("first", file(coloured([0, 0, 200]), "始め.png"))
+                    .part("ref", file(coloured([200, 120, 30]), "灯台.png")),
+            )
+            .await;
+        let still = rig
+            .ordered(still("灯台を描く").text("label", label.to_owned()))
+            .await;
+        rig.reaches(&video, "done").await;
+        rig.reaches(&still, "done").await;
+        filed(rig, &video).await;
+        (video, still)
+    }
+
+    /// Orders that name the pictures of video `video` and still `made`, with the slot each
+    /// names one in. A file of the job or a take that is not there is named as one that is:
+    /// from outside the zone, nothing tells what it holds.
+    fn reaching_in(video: &str, made: &str) -> Vec<(Form, &'static str)> {
+        vec![
+            (
+                words("猫が振り向く").text("first", format!("job:{video}/first.png")),
+                "first",
+            ),
+            (
+                words("猫が振り向く")
+                    .part("first", file(png(64, 36), "a.png"))
+                    .text("ref", format!("job:{video}/ref1.png")),
+                "ref1",
+            ),
+            (
+                words("猫が振り向く").text("last", format!("job:{video}/nothing.png")),
+                "last",
+            ),
+            (
+                still("猫を白くする").text("base", format!("still:{made}")),
+                "base",
+            ),
+            (
+                still("猫を白くする").text("base", format!("still:{made}/1")),
+                "base",
+            ),
+            (
+                still("猫を白くする")
+                    .part("base", file(png(64, 36), "a.png"))
+                    .text("ref", format!("still:{made}/9")),
+                "ref1",
+            ),
+        ]
+    }
+
+    #[tokio::test]
+    async fn a_picture_of_an_r18_label_is_refused_to_an_ordinary_order_and_to_its_prompt() {
+        let rig = Rig::stills().await;
+        let zone = rig.label("別室", true).await;
+        let open = rig.label("猫の部屋", false).await;
+        let (video, made) = made_under(&rig, &zone).await;
+        let jobs = rig.files("state/jobs");
+        let asked_llm = rig.posts("llm", "/v1/chat/completions").len();
+        let asked_depot = rig.calls("depot").len();
+        let logged = std::fs::read_to_string(rig.path("server.log"))
+            .unwrap()
+            .len();
+
+        for label in [None, Some(open.as_str()), Some("default")] {
+            for (form, slot) in reaching_in(&video, &made) {
+                let answer = rig.order(under(form, label)).await;
+                assert_eq!(said(answer), zoned(slot), "{label:?} {slot}");
+            }
+            for (form, slot) in reaching_in(&video, &made) {
+                let answer = rig.drafted(under(form, label)).await;
+                assert_eq!(said(answer), zoned(slot), "the prompt, {label:?} {slot}");
+            }
+        }
+        // a label that is not there is no R18 one
+        assert_eq!(
+            said(
+                rig.drafted(
+                    words("猫が振り向く")
+                        .text("label", "20990101-000000-0000")
+                        .text("first", format!("job:{video}/first.png"))
+                )
+                .await
+            ),
+            zoned("first")
+        );
+
+        assert_eq!(
+            rig.files("state/jobs"),
+            jobs,
+            "nothing kept outside the zone"
+        );
+        assert!(rig.listed(None).await.is_empty());
+        assert!(rig.listed(Some(&open)).await.is_empty());
+        assert_eq!(rig.listed(Some(&zone)).await.len(), 2, "nor in it");
+        assert_eq!(
+            rig.posts("llm", "/v1/chat/completions").len(),
+            asked_llm,
+            "the LLM saw none of the pictures"
+        );
+        assert_eq!(
+            rig.calls("depot").len(),
+            asked_depot,
+            "nothing was left there"
+        );
+        let log = std::fs::read_to_string(rig.path("server.log")).unwrap();
+        let since = &log[logged..];
+        for text in [
+            video.as_str(),
+            made.as_str(),
+            "別室",
+            "first.png",
+            "ref1.png",
+        ] {
+            assert!(!since.contains(text), "{text}: not in the log: {since}");
+        }
+    }
+
+    #[tokio::test]
+    async fn pictures_go_on_being_used_within_the_zone_among_the_others_and_into_the_zone() {
+        let rig = Rig::stills().await;
+        let zone = rig.label("別室", true).await;
+        let other_zone = rig.label("奥の間", true).await;
+        let open = rig.label("猫の部屋", false).await;
+        let (zoned_video, zoned_still) = made_under(&rig, &zone).await;
+        let (open_video, open_still) = made_under(&rig, &open).await;
+
+        for (label, video, made) in [
+            // within the zone, under another R18 label as well
+            (Some(other_zone.as_str()), &zoned_video, &zoned_still),
+            (Some(zone.as_str()), &zoned_video, &zoned_still),
+            // among the others, under a label or none
+            (None, &open_video, &open_still),
+            (Some(open.as_str()), &open_video, &open_still),
+            // from the others into the zone
+            (Some(zone.as_str()), &open_video, &open_still),
+        ] {
+            let id = rig
+                .ordered(under(
+                    words("猫が振り向く")
+                        .text("first", format!("job:{video}/first.png"))
+                        .text("ref", format!("job:{video}/ref1.png")),
+                    label,
+                ))
+                .await;
+            let still_id = rig
+                .ordered(under(
+                    still("猫を白くする")
+                        .text("base", format!("still:{made}"))
+                        .text("ref", format!("still:{made}/1")),
+                    label,
+                ))
+                .await;
+            let shown = label.unwrap_or("default");
+            let listed = rig.listed(Some(shown)).await;
+            assert!(
+                listed.contains(&id) && listed.contains(&still_id),
+                "{label:?}"
+            );
+            let (status, draft) = rig
+                .drafted(under(
+                    words("猫が振り向く").text("ref", format!("job:{video}/ref1.png")),
+                    label,
+                ))
+                .await;
+            assert_eq!(status, 200, "the prompt, {label:?}: {draft}");
+        }
+        let (zoned, _) = rig.order_of(&zone).await;
+        assert_eq!(zoned.len(), 2 + 2 + 2, "made in the zone, and come into it");
+    }
+
+    #[tokio::test]
+    async fn the_desks_zone_in_the_depot_is_named_from_r18_labels_alone() {
+        let rig = Rig::new().await;
+        let zone = rig.label("別室", true).await;
+        let open = rig.label("猫の部屋", false).await;
+        let cat = coloured([200, 120, 30]);
+        let first = rig
+            .ordered(
+                words("猫が振り向く")
+                    .text("label", zone.clone())
+                    .part("ref", file(cat.clone(), "猫.png")),
+            )
+            .await;
+        filed(&rig, &first).await;
+        let copy = format!("video-desk/r18/refs/猫-{}.png", sha8(&cat));
+        // a job made with it under the R18 label and taken out of it keeps where it came from
+        let left = rig
+            .ordered(
+                words("猫が座る")
+                    .text("label", zone.clone())
+                    .text("ref", format!("depot:{copy}")),
+            )
+            .await;
+        rig.reaches(&left, "done").await;
+        filed(&rig, &left).await;
+        let (status, moved) = rig.relabel(&left, &open).await;
+        assert_eq!(status, 200, "{moved}");
+        assert_eq!(moved["pictures"]["refs"][0]["depot"], copy.as_str());
+        let jobs = rig.files("state/jobs");
+        let before = asked(&rig).len();
+        let asked_llm = rig.posts("llm", "/v1/chat/completions").len();
+
+        for label in [None, Some(open.as_str())] {
+            let named = || {
+                words("猫が座る")
+                    .part("first", file(coloured([0, 0, 200]), "始め.png"))
+                    .text("ref", format!("depot:{copy}"))
+            };
+            // a file that says it came from there
+            let came = || {
+                words("猫が座る")
+                    .part("ref", file(cat.clone(), "猫.png"))
+                    .text("ref_depot", copy.clone())
+            };
+            assert_eq!(said(rig.order(under(named(), label)).await), zoned("ref1"));
+            assert_eq!(said(rig.order(under(came(), label)).await), zoned("ref1"));
+            assert_eq!(
+                said(rig.drafted(under(named(), label)).await),
+                zoned("ref1")
+            );
+            assert_eq!(said(rig.drafted(under(came(), label)).await), zoned("ref1"));
+            // the picture of the job that left the zone, which the page sends as `came`
+            let again = || words("猫が座る").text("ref", format!("job:{left}/ref1.png"));
+            assert_eq!(said(rig.order(under(again(), label)).await), zoned("ref1"));
+            assert_eq!(
+                said(rig.drafted(under(again(), label)).await),
+                zoned("ref1")
+            );
+        }
+        assert_eq!(rig.files("state/jobs"), jobs, "nothing kept");
+        let since = &asked(&rig)[before..];
+        assert!(
+            since.is_empty(),
+            "the depot is not asked for the picture, nor to label it: {since:?}"
+        );
+        assert_eq!(rig.posts("llm", "/v1/chat/completions").len(), asked_llm);
+
+        // under the R18 label, both
+        for form in [
+            words("猫が座る").text("ref", format!("depot:{copy}")),
+            words("猫が座る")
+                .part("ref", file(cat.clone(), "猫.png"))
+                .text("ref_depot", copy.clone()),
+        ] {
+            let id = rig.ordered(form.text("label", zone.clone())).await;
+            let job = filed(&rig, &id).await;
+            assert_eq!(job["pictures"]["refs"][0]["depot"], copy.as_str(), "{job}");
+        }
+        let (status, draft) = rig
+            .drafted(
+                words("猫が座る")
+                    .text("label", zone.clone())
+                    .text("ref", format!("depot:{copy}")),
+            )
+            .await;
+        assert_eq!(status, 200, "{draft}");
+    }
+}
+
 mod restart {
     use super::*;
 

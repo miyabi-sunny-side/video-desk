@@ -660,8 +660,26 @@
 
   /** The still take `n` of a job made becomes a picture of the next order: a copy of it, which the form holds once that take is deleted. */
   async function useStill(job: Job, to: Place, n: number) {
+    const side = formOf?.r18;
     const file = await fetchPicture(takeFile(job, n), stillName(job.id, n));
-    use(job, to, file ? fromFile(file) : { kind: "gone" });
+    const pick: Pick = file ? fromFile(file) : { kind: "gone" };
+    if (formOf?.r18 === side) {
+      use(job, to, pick);
+      return;
+    }
+    // the form of the other side of the zone came meanwhile: the copy goes into the form of
+    // its own side, which comes back with its tabs
+    const into = shelved;
+    if (!into || !info) {
+      release(pick);
+    } else if (to === "ref") {
+      const { refs, left } = addRefs(into.refs, [pick], refsRoom(into, info));
+      into.refs = refs;
+      left.forEach(release);
+    } else {
+      put(to, pick, into);
+      into.shape = job.shape;
+    }
   }
 
   /** Gives up what is under way about the prompt of the form: the form is another one now. */
@@ -721,7 +739,10 @@
     // what an order lacked may be just what is being written
     problem = null;
     try {
-      const written = await writePrompt(promptForm(target), mine.signal);
+      const written = await writePrompt(
+        promptForm(target, shelf.current),
+        mine.signal,
+      );
       if (target === draft) {
         target.prompt = written.prompt;
         target.filled = written.prompt;
@@ -912,6 +933,7 @@
       return;
     }
     const mine = ++editing;
+    const side = formOf?.r18;
     // fetched at once, while the question is still to be answered
     const copies = copiesOf(job);
     const next = draftFrom(job, from, info, draft.model, draft.imageModel);
@@ -922,16 +944,23 @@
         return;
       }
       const slot = (one: Got | null) => (one === null ? null : held(one));
-      putBack(
-        {
-          ...next,
-          first: slot(got.first),
-          last: slot(got.last),
-          refs: got.refs.map(held),
-        },
-        from,
-        job,
-      );
+      const filled = {
+        ...next,
+        first: slot(got.first),
+        last: slot(got.last),
+        refs: got.refs.map(held),
+      };
+      if (formOf?.r18 === side) {
+        putBack(filled, from, job);
+        return;
+      }
+      // the form of the other side of the zone came meanwhile: the job goes into the form of
+      // its own side, which comes back with its tabs
+      if (shelved) {
+        [shelved.first, shelved.last, ...shelved.refs].forEach(release);
+      }
+      filled.kind = info ? formKind(filled.kind, info) : filled.kind;
+      shelved = filled;
     };
     if (overwrites(draft) && next.prompt !== draft.prompt) {
       ask({

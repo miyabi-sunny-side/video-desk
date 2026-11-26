@@ -7779,3 +7779,128 @@ test("under an R18 label a job put back into the form and deleted leaves the for
   const all = (await (await request.get("/api/jobs")).json()) as Listed;
   expect(all.jobs, "the list that names no label").toEqual([]);
 });
+
+test("under an R18 tab a picture of the label in the depot's zone is ordered, put back with the pencil and written a prompt for", async ({
+  page,
+  request,
+}) => {
+  await page.goto("/");
+  await addLabel(page, "別室", "R18");
+  await expect(tab(page, "別室 R18")).toHaveAttribute("aria-selected", "true");
+  const labels = (await (await request.get("/api/labels")).json()) as Labels;
+  const zone = labels.labels.find((label) => label.name === "別室")!.id;
+  await words(page).fill("別室の一本目");
+  await pictureInto(page, "設定画", "設定画を選ぶ");
+  await make(page).click();
+  await expect(cards(page).first()).toHaveAttribute("data-phase", "done");
+  // its reference picture goes into the depot's zone, under the depot's label of the name
+  await expect
+    .poll(async () => {
+      const listed = await request.get(`/api/jobs?label=${zone}`);
+      const { jobs } = (await listed.json()) as {
+        jobs: { filing?: string[] }[];
+      };
+      return jobs[0]?.filing;
+    })
+    .toBeUndefined();
+
+  await test.step("chosen from the label's pictures in the depot", async () => {
+    await slot(page, "設定画", { exact: true })
+      .first()
+      .getByRole("button", { name: "設定画を外す" })
+      .click();
+    await slot(page, "設定画").getByRole("button").click();
+    const picker = page.getByRole("dialog", { name: "設定画を選ぶ" });
+    await picker.getByRole("button", { name: "picture.png" }).click();
+    await picker.getByRole("button", { name: "1 枚を入れる" }).click();
+    await words(page).fill("別室の二本目");
+    await make(page).click();
+    await expect(cards(page)).toHaveCount(2);
+    await expect(cards(page).last()).toHaveAttribute("data-phase", "done");
+    const refs = (await picturesOf(page, "別室の二本目", zone))?.refs;
+    expect(refs?.[0]?.depot).toMatch(/^video-desk\/r18\/refs\//);
+  });
+
+  await test.step("put back with the pencil, and a prompt written from it", async () => {
+    const second = cards(page).last();
+    await unfold(second);
+    await second
+      .getByRole("button", { name: "直して作る", exact: true })
+      .click();
+    await expect(shown(page, "設定画")).toHaveAttribute("src", /^blob:/);
+    await switchEditing(page);
+    await write(page).click();
+    await expect(prompt(page)).toHaveValue(/A video of: 別室の二本目/);
+    expect(writings().at(-1)!.texts).toContain("Reference image <Picture 1>:");
+    await expect(page.getByRole("alert")).toHaveCount(0);
+  });
+});
+
+/** Holds the page's requests to `pattern` on their way. Answers with what lets them go and waits until one of them has come back, and the page has had two frames to take it in. */
+async function holding(page: Page, pattern: string, part: string) {
+  let go = () => {};
+  const held = new Promise<void>((resolve) => (go = resolve));
+  await page.route(pattern, async (route) => {
+    await held;
+    await route.continue();
+  });
+  return async () => {
+    const came = page.waitForEvent("requestfinished", (one) =>
+      one.url().includes(part),
+    );
+    go();
+    await came;
+    await page.evaluate(
+      () =>
+        new Promise((done) =>
+          requestAnimationFrame(() => requestAnimationFrame(done)),
+        ),
+    );
+    await page.unroute(pattern);
+  };
+}
+
+test("a job or a still sent on under an R18 tab goes into the R18 form when another tab is opened before its copies come", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await addLabel(page, "別室", "R18");
+  await expect(tab(page, "別室 R18")).toHaveAttribute("aria-selected", "true");
+  await words(page).fill("別室の一本目");
+  await pictureInto(page, "設定画", "設定画を選ぶ");
+  await make(page).click();
+  const card = cards(page).first();
+  await expect(card).toHaveAttribute("data-phase", "done");
+  await words(page).fill("書きかけ");
+
+  await test.step("the pencil", async () => {
+    await unfold(card);
+    const come = await holding(page, "**/api/jobs/*/pictures/**", "/ref1.png");
+    await card.getByRole("button", { name: "直して作る", exact: true }).click();
+    await tab(page, "未分類").click();
+    await come();
+    await expect(words(page)).toHaveValue("");
+    await expect(shown(page, "設定画")).toHaveCount(0);
+    await tab(page, "別室 R18").click();
+    await expect(words(page)).toHaveValue("別室の一本目");
+    await expect(shown(page, "設定画")).toHaveAttribute("src", /^blob:/);
+  });
+
+  await test.step("次に使う", async () => {
+    await orderStill(page, "窓辺で眠る猫");
+    const made = cards(page).last();
+    await unfold(made);
+    await made.getByRole("button", { name: "次に使う" }).click();
+    const come = await holding(page, "**/api/jobs/*/takes/*/still", "/still");
+    await sendTo(
+      made.getByRole("group", { name: "この静止画を次に使う" }),
+      "元画像",
+    ).click();
+    await tab(page, "未分類").click();
+    await come();
+    await expect(kind(page, "動画")).toBeChecked();
+    await expect(shown(page, "開始画")).toHaveCount(0);
+    await tab(page, "別室 R18").click();
+    await expect(shown(page, "元画像")).toHaveAttribute("src", /^blob:/);
+  });
+});

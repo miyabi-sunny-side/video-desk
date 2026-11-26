@@ -418,9 +418,9 @@ function formOf(fields: [string, File | string][]): FormData {
   return form;
 }
 
-/** The body of `POST /api/prompts`: the order as the LLM is told it. A still names its image model: the prompt names the pictures by the tags that model reads. */
-export function promptForm(draft: Draft): FormData {
-  const form = formOf(told(draft));
+/** The body of `POST /api/prompts`: the order as the LLM is told it, under `label`, which says whether the pictures of an R18 label may be used. A still names its image model: the prompt names the pictures by the tags that model reads. */
+export function promptForm(draft: Draft, label: string): FormData {
+  const form = formOf([...told(draft), ["label", label]]);
   if (draft.kind === "still" && draft.imageModel !== "") {
     form.set("model", draft.imageModel);
   }
@@ -720,6 +720,8 @@ export function refusalText(
       return goneText(slot);
     case "depot_unavailable":
       return `depot から${slotName(slot)}を取れませんでした。少し待って、もう一度試してください`;
+    case "label_zoned":
+      return `${slotName(slot)}は R18 のラベルの絵です。このラベルでは使えません`;
     default:
       return message;
   }

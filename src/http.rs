@@ -635,6 +635,11 @@ fn refusal(refusal: Refusal) -> Response {
             status = StatusCode::BAD_GATEWAY;
             ("depot_unavailable", message, Some(slot))
         }
+        Refusal::LabelZoned { slot } => (
+            "label_zoned",
+            "the pictures of an R18 label are not used under an ordinary one".to_owned(),
+            Some(slot),
+        ),
         Refusal::NoSuchLabel => ("no_such_label", "no such label".to_owned(), None),
         Refusal::NoSuchModel => (
             "no_such_model",

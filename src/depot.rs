@@ -42,6 +42,13 @@ pub fn file_name(label: &str, stamp: &str) -> String {
     format!("{name}-{stamp}.mp4")
 }
 
+/// Whether the depot's item `source`/`path` is one the desk put into its zone: a file under
+/// [`ZONE`] of [`SOURCE`].
+#[must_use]
+pub fn in_zone(source: &str, path: &str) -> bool {
+    source == SOURCE && path.starts_with(&format!("{ZONE}/"))
+}
+
 /// Where the file goes under the source: in [`ZONE`] when it comes from an R18 label.
 #[must_use]
 pub fn item_path(file: &str, r18: bool) -> String {
@@ -164,10 +171,8 @@ pub fn filing(
     ext: &str,
     r18: bool,
 ) -> Filing {
-    let zoned =
-        |source: &str, path: &str| source == SOURCE && path.starts_with(&format!("{ZONE}/"));
     match from {
-        Some((source, path)) if !r18 || zoned(source, path) => Filing::Label {
+        Some((source, path)) if !r18 || in_zone(source, path) => Filing::Label {
             source: source.to_owned(),
             path: path.to_owned(),
         },
@@ -443,6 +448,20 @@ mod tests {
             },
             "an ordinary one is not"
         );
+    }
+
+    #[test]
+    fn the_desks_zone_in_the_depot_is_told_by_the_path() {
+        assert!(in_zone(SOURCE, "r18/refs/猫-ba7816bf.png"));
+        assert!(in_zone(SOURCE, "r18/解説-20261125-101500.mp4"), "an export");
+        assert!(!in_zone(SOURCE, "refs/猫-ba7816bf.png"));
+        assert!(
+            !in_zone("threejs", "r18/猫.png"),
+            "what another source keeps there is its own"
+        );
+        assert!(!in_zone(SOURCE, "r18"), "no file of the zone");
+        assert!(!in_zone(SOURCE, "r18x/猫.png"));
+        assert!(!in_zone(SOURCE, "refs/r18/猫.png"));
     }
 
     #[test]

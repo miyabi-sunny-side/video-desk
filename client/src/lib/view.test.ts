@@ -441,6 +441,15 @@ describe("refusalText", () => {
       "depot から開始画を取れませんでした。少し待って、もう一度試してください",
     );
   });
+
+  it("tells a picture of an R18 label that an ordinary label does not take", () => {
+    expect(refusalText("label_zoned", "ref2", "x")).toBe(
+      "設定画 2 は R18 のラベルの絵です。このラベルでは使えません",
+    );
+    expect(refusalText("label_zoned", "base", "x", "still")).toBe(
+      "元画像は R18 のラベルの絵です。このラベルでは使えません",
+    );
+  });
 });
 
 describe("when", () => {
@@ -971,7 +980,7 @@ describe("orderForm", () => {
     ]);
     // the prompt is written from the same pictures
     expect(
-      fields(promptForm(draft)).filter(([name]) =>
+      fields(promptForm(draft, "default")).filter(([name]) =>
         (name as string).endsWith("_depot"),
       ),
     ).toEqual([
@@ -1014,11 +1023,12 @@ describe("orderForm", () => {
     expect(form.getAll("ref")).toEqual([]);
   });
 
-  it("asks for a prompt with what the LLM is told, and no more", () => {
-    const form = promptForm({ ...draft, edit: true });
+  it("asks for a prompt with what the LLM is told and the label it is under, and no more", () => {
+    const form = promptForm({ ...draft, edit: true }, "20261125-101500-2abc");
     expect([...form.keys()].sort()).toEqual([
       "first",
       "instruction",
+      "label",
       "last",
       "last_depot",
       "ref",
@@ -1032,6 +1042,8 @@ describe("orderForm", () => {
     expect(form.get("seconds")).toBe("8");
     expect(form.get("seed")).toBe("7");
     expect(form.getAll("ref")).toHaveLength(2);
+    // a picture of an R18 label is used under one alone: the desk tells by the label
+    expect(form.get("label")).toBe("20261125-101500-2abc");
   });
 });
 
@@ -1180,13 +1192,14 @@ describe("stills", () => {
       ],
     );
     expect(
-      fields(promptForm({ ...draft, edit: true, prompt: "A cat." })),
+      fields(promptForm({ ...draft, edit: true, prompt: "A cat." }, "x")),
     ).toEqual([
       ["kind", "still"],
       ["instruction", "猫の毛を白くする"],
       ["seed", "7"],
       ["base", "file:frame.png"],
       ["ref", "file:20261124-153012-2abc-2.png"],
+      ["label", "x"],
       ["model", "画像 B"],
     ]);
   });
@@ -1294,11 +1307,18 @@ describe("stills", () => {
     const draft = { ...emptyDraft(INFO), kind: "still" as const };
     const asked = (form: FormData) => form.get("model");
     expect(
-      asked(promptForm({ ...draft, instruction: "猫", imageModel: "画像 Q" })),
+      asked(
+        promptForm(
+          { ...draft, instruction: "猫", imageModel: "画像 Q" },
+          "default",
+        ),
+      ),
       "the tags of a prompt have the form its model reads",
     ).toBe("画像 Q");
     expect(
-      asked(promptForm({ ...draft, kind: "video", instruction: "猫" })),
+      asked(
+        promptForm({ ...draft, kind: "video", instruction: "猫" }, "default"),
+      ),
       "a video is written the same for every model",
     ).toBeNull();
     // another model reads the same prompt: the desk rewrites its tags when it is ordered

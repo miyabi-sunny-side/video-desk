@@ -811,10 +811,20 @@ A label marked R18 is a zone, for videos that must not turn up among the others:
   names of its uploaded pictures, nothing of what it shows), and it is done in the same way.
   ["Limits"](#limits) says what this does not reach.
 - On the page, what you write into the form under an R18 tab stays with the R18 tabs, the
-  prompt box included: under the other tabs the form holds what you wrote there.
+  prompt box included: under the other tabs the form holds what you wrote there. A job or a
+  still sent to the form goes into the form of the tab it was sent from, also when another
+  tab is opened before its pictures arrive.
 - The reference pictures of its jobs go into the depot's zone, under `r18/refs/`
   ([below](#reference-pictures-in-the-depot)). The window of a 設定画 under an ordinary tab
   does not offer the R18 labels.
+- **Its pictures go into orders under R18 labels only.** An order under an ordinary label, or
+  under none, that names a picture of one of its jobs (`job:`, `still:`) or an item
+  video-desk put into the depot's zone (`depot:video-desk/r18/…`, also as the item a file
+  came from, `ref_depot` and the like) is refused with `400` and `label_zoned`, and so is
+  writing a prompt for it. A picture of a job that came from that item counts as well, also
+  after the job is taken out of the R18 label. Nothing more of the picture is looked at: the
+  answer is the same whether the picture is there or not. Pictures are used as before within
+  the zone, among the other labels, and from those into the zone.
 - Writing a prompt for the form and translating a passage keep nothing: the words go to the
   LLM and come back to the page, and neither a file nor a job is made.
 - The log names a job of an R18 label by its id and does not say why it failed. The reason
@@ -1070,7 +1080,7 @@ Fields of `POST /api/jobs`:
 | `seed` | A number; left out for a fresh one |
 | `label` | The id of the label the job goes under; left out for `default` |
 | `model` | The name of the video model; left out for the one `GET /api/info` names in `default_model`. For a still, the name of an image model, or left out for `default_image_model` |
-| `first`, `last`, `ref` (repeatable) | A file, or `job:<id>/<file>` for a picture of an earlier job, or `still:<id>` for the still of the take an earlier job uses, `still:<id>/<n>` for that of its take `n`, or `depot:<source>/<path>`. A still takes no `first` and no `last` |
+| `first`, `last`, `ref` (repeatable) | A file, or `job:<id>/<file>` for a picture of an earlier job, or `still:<id>` for the still of the take an earlier job uses, `still:<id>/<n>` for that of its take `n`, or `depot:<source>/<path>`. A still takes no `first` and no `last`. Under an ordinary label, a picture of a job of an R18 label or of video-desk's zone in the depot, named here or in a `_depot` field, is refused with `label_zoned` ([Labels and the R18 zone](#labels-and-the-r18-zone)) |
 | `base` | For a still: the picture it changes, given as the other pictures are. Left out, the still is made from the words alone |
 | `first_depot`, `last_depot`, `base_depot`, `ref_depot` | Right after a file in that slot (`ref_depot` after a `ref`): the depot item the file came from, as `<source>/<path>`. The job's picture keeps it as its `depot`, and the item is given the label in place of a copy. Anywhere else, or not of that form, it is `invalid` |
 
@@ -1102,8 +1112,10 @@ curl -s localhost:5018/api/jobs -F instruction='猫が振り向く' -F first=sti
 `POST /api/prompts` takes the same form and reads `instruction` (required), `kind`,
 `seconds`, `shape`, `seed`, `first`, `last`, `base` and `ref` from it, and for a still
 `model`: the prompt names the pictures by the tags that image model reads (those of the
-model offered first when none is named, or the name is not on offer). The other fields
-are not looked at. It
+model offered first when none is named, or the name is not on offer). Of `label` and the
+`_depot` fields it reads only whether the pictures may be used: under an ordinary label, or
+a label that is not there, the pictures of the R18 zone are refused as for an order. The
+other fields are not looked at. It
 answers with the `prompt` a job of that order would be made from, with `gist`, the steps
 said back in the language of the instruction, with `left_out`, the parts of the
 instruction that reached no step, and with `differs`, where the LLM, reading the prompt of a
@@ -1170,7 +1182,8 @@ still on a desk without image models `stills_not_offered`, and a picture in a sl
 what is ordered does not have (`base` for a video, `first` or `last` for a still)
 `picture_misplaced`. A picture that is not there any more (the job, the take or the depot
 item it names is gone) is `picture_gone`, and one that is no picture `picture_unusable`; a
-depot that does not give its picture answers `502` with `depot_unavailable`.
+depot that does not give its picture answers `502` with `depot_unavailable`. A picture of the
+R18 zone named under an ordinary label is `label_zoned`.
 `wording` is `given` for a job that was ordered with a `prompt` beside its instruction, and
 `written` for every other one; a `given` job has its `prompt` from the start and no `gist`.
 A `written` job has its `prompt` once the LLM wrote it, and every take is made from it.
@@ -1345,6 +1358,12 @@ marking the default label R18 or deleting it (`default_label`).
   old label.
 - A reference picture is told apart by its name as well as its content: the same picture
   handed in under another name is another item in the depot.
+- What an ordinary label may not take from the depot is told by the path video-desk puts
+  into the zone, `r18/` under the source `video-desk`. An item outside it that carries an
+  R18 label in the depot, of another source or one video-desk wrote before its label was
+  made R18, can still be named under an ordinary label (`depot:`, `ref_depot`): the picture
+  is used, and the item is given that label as well. Items under `r18/` stay refused to
+  ordinary labels after their depot label is made ordinary again.
 - What ComfyUI holds is told from what video-desk sent it and from the ids ComfyUI shows of
   its work. A prompt of others goes unseen when its entry leaves the history before
   video-desk looks, as under an R18 label of a second desk, or when it reaches ComfyUI in the

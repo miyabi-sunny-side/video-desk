@@ -15,7 +15,7 @@ use crate::{
     check,
     comfy::{Comfy, Progress, Unsent, Work},
     config::{Choice, Config, ImageChoice, STILL_PICTURES},
-    depict,
+    depict, depot,
     follow::{self, Next},
     gpu::{Asked, Switch},
     job::{self, Failure, Job, Kind, Phase, Picture, Pictures, Place, Slot, Stage, Take, Wording},
@@ -182,6 +182,36 @@ impl Source {
     }
 }
 
+/// Whether the picture of `source` would leave the zone if an order under a label that is R18
+/// (`r18`), or is not, used it: it is a picture of the zone, and the order's label is
+/// ordinary. Of the zone are the pictures of a job that is under an R18 label now, as
+/// `in_zone` tells by the job's id, and the depot's items in the desk's zone: named as the
+/// picture, as the item a file came from, or as the item a job's picture came from, as
+/// `came_from` tells by the job's id and the picture's file, also once the job has left the
+/// zone. Pictures go on being used within the zone, among the others, and from the others
+/// into the zone.
+fn leaves_zone(
+    source: &Source,
+    r18: bool,
+    in_zone: impl Fn(&str) -> bool,
+    came_from: impl Fn(&str, &str) -> Option<String>,
+) -> bool {
+    let zoned_item = |item: Option<&str>| {
+        item.and_then(|item| item.split_once('/'))
+            .is_some_and(|(source, path)| depot::in_zone(source, path))
+    };
+    if r18 {
+        return false;
+    }
+    match source {
+        // the job first: of a job in the zone, nothing more is looked at
+        Source::Job { id, file } => in_zone(id) || zoned_item(came_from(id, file).as_deref()),
+        Source::Still { id, .. } => in_zone(id),
+        Source::Depot { source, path } => depot::in_zone(source, path),
+        Source::Upload { depot, .. } => zoned_item(depot.as_deref()),
+    }
+}
+
 /// Where a picture of an order came from: the name of the file it was handed in as, and the
 /// item of the depot it was chosen from, as `<source>/<path>`.
 struct Origin {
@@ -199,6 +229,9 @@ enum Unread {
     Unreached(String),
     /// It is there, and could not be read as a picture.
     Unusable(String),
+    /// It is of the zone, and the order is not ([`leaves_zone`]). Nothing else is looked at:
+    /// from outside the zone, an answer does not tell whether a picture of it is there.
+    Zoned,
 }
 
 impl Unread {
@@ -227,6 +260,7 @@ impl Unread {
             Self::Gone(message) => Refusal::PictureGone { slot, message },
             Self::Unreached(message) => Refusal::DepotUnavailable { slot, message },
             Self::Unusable(message) => Refusal::Picture { slot, message },
+            Self::Zoned => Refusal::LabelZoned { slot },
         }
     }
 }
@@ -377,6 +411,10 @@ pub enum Refusal {
     DepotUnavailable {
         slot: String,
         message: String,
+    },
+    /// The picture for `slot` is of the zone, and the order's label is ordinary.
+    LabelZoned {
+        slot: String,
     },
     NoSuchLabel,
     /// No model of that name is on offer for what is ordered.
@@ -1234,9 +1272,20 @@ impl Desk {
         })
     }
 
-    /// The picture a source gives, and where it came from: the name of its file, and the item
-    /// of the depot it was chosen from. A picture of an earlier job came from where that one did.
-    async fn bytes(&self, source: Source) -> Result<(Vec<u8>, Origin), Unread> {
+    /// The picture a source gives to an order under a label that is R18 (`r18`), or is not,
+    /// and where it came from: the name of its file, and the item of the depot it was chosen
+    /// from. A picture of an earlier job came from where that one did. One that would leave
+    /// the zone is not looked for.
+    async fn bytes(&self, source: Source, r18: bool) -> Result<(Vec<u8>, Origin), Unread> {
+        let came_from = |id: &str, file: &str| {
+            let job = self.job(id)?;
+            let all = job.pictures.all();
+            let (_, picture) = all.iter().find(|(_, p)| p.file == file)?;
+            picture.depot.clone()
+        };
+        if leaves_zone(&source, r18, |id| self.in_zone(id), came_from) {
+            return Err(Unread::Zoned);
+        }
         let gone = |what: &str| Unread::Gone(format!("that {what} is gone"));
         match source {
             Source::Upload { bytes, name, depot } => Ok((bytes, Origin { name, depot })),
@@ -1309,13 +1358,21 @@ impl Desk {
         }
     }
 
-    async fn keep(&self, dir: &Path, slot: Slot, source: Source) -> Result<Picture, Refusal> {
+    /// Keeps the picture of `source` for `slot` of a new job in `dir`, the job's under a label
+    /// that is R18 (`r18`), or is not.
+    async fn keep(
+        &self,
+        dir: &Path,
+        slot: Slot,
+        source: Source,
+        r18: bool,
+    ) -> Result<Picture, Refusal> {
         let refuse = |message: String| Refusal::Picture {
             slot: slot.name(),
             message,
         };
         let (bytes, origin) = self
-            .bytes(source)
+            .bytes(source, r18)
             .await
             .map_err(|unread| unread.refusal(slot.name()))?;
         let dir = dir.to_owned();
@@ -1372,19 +1429,21 @@ impl Desk {
         Ok(())
     }
 
-    /// A picture of an order that is not kept, as the LLM looks at it.
+    /// A picture of an order that is not kept, as the LLM looks at it; the order's under a
+    /// label that is R18 (`r18`), or is not.
     async fn sight(
         &self,
         slot: Slot,
         role: rewrite::Role,
         source: Source,
+        r18: bool,
     ) -> Result<rewrite::Sight, Refusal> {
         let refuse = |message: String| Refusal::Picture {
             slot: slot.name(),
             message,
         };
         let (bytes, _) = self
-            .bytes(source)
+            .bytes(source, r18)
             .await
             .map_err(|unread| unread.refusal(slot.name()))?;
         let small = tokio::task::spawn_blocking(move || {
@@ -1401,15 +1460,20 @@ impl Desk {
     }
 
     /// Has the LLM write the prompt of an order without making it: nothing is kept, and no
-    /// job is queued. The order's label and prompt are not looked at, and of its model only
-    /// the form of the tags an image model reads its pictures under: a name that is not on
-    /// offer is as good as none.
+    /// job is queued. The order's prompt is not looked at, of its label only whether it is
+    /// R18 (one that is not there is not), for the pictures the order may use, and of its
+    /// model only the form of the tags an image model reads its pictures under: a name that
+    /// is not on offer is as good as none.
     pub async fn draft(&self, order: Order) -> Result<Draft, Undrafted> {
         let instruction = order.instruction.trim().to_owned();
         if instruction.is_empty() {
             return Err(Undrafted::Refused(Refusal::InstructionEmpty));
         }
         self.offers(&order).map_err(Undrafted::Refused)?;
+        let r18 = order
+            .label
+            .as_deref()
+            .is_some_and(|label| self.lock().shelf.r18(label));
         let tags = match order.kind {
             Kind::Video => Tags::Picture,
             Kind::Still => {
@@ -1443,7 +1507,7 @@ impl Desk {
         let mut sights = Vec::new();
         for (n, (slot, source)) in slots.enumerate() {
             let role = roles.get(n).copied().unwrap_or_else(|| role(slot));
-            let sight = self.sight(slot, role, source).await;
+            let sight = self.sight(slot, role, source, r18).await;
             sights.push(sight.map_err(Undrafted::Refused)?);
         }
         let seed = order.seed.unwrap_or_else(fresh_seed) % 0xffff_ffff;
@@ -1588,18 +1652,19 @@ impl Desk {
         let kept = async {
             let mut pictures = Pictures::default();
             if let Some(source) = order.first {
-                pictures.first = Some(self.keep(&dir, Slot::First, source).await?);
+                pictures.first = Some(self.keep(&dir, Slot::First, source, zoned).await?);
             }
             if let Some(source) = order.last {
-                pictures.last = Some(self.keep(&dir, Slot::Last, source).await?);
+                pictures.last = Some(self.keep(&dir, Slot::Last, source, zoned).await?);
             }
             if let Some(source) = order.base {
-                pictures.base = Some(self.keep(&dir, Slot::Base, source).await?);
+                pictures.base = Some(self.keep(&dir, Slot::Base, source, zoned).await?);
             }
             for (n, source) in order.refs.into_iter().enumerate() {
+                let slot = Slot::Reference(n + 1);
                 pictures
                     .refs
-                    .push(self.keep(&dir, Slot::Reference(n + 1), source).await?);
+                    .push(self.keep(&dir, slot, source, zoned).await?);
             }
             Ok::<_, Refusal>(pictures)
         }
@@ -3317,6 +3382,81 @@ mod tests {
                 path: "video/a b.png".into()
             })
         );
+    }
+
+    #[test]
+    fn a_picture_of_the_zone_is_used_under_r18_labels_alone() {
+        const ZONED: &str = "20261126-101500-2abc";
+        const OPEN: &str = "20261126-101600-3def";
+        // a job taken out of the zone, whose reference picture came from the depot's zone
+        const LEFT: &str = "20261126-101700-4abc";
+        let in_zone = |id: &str| id == ZONED;
+        let came_from = |id: &str, file: &str| match (id, file) {
+            (LEFT, "ref1.png") => Some("video-desk/r18/refs/猫-ba7816bf.png".to_owned()),
+            (OPEN | LEFT, "ref2.png") => Some("threejs/office.png".to_owned()),
+            _ => None,
+        };
+        let leaves = |source: &Source, r18: bool| leaves_zone(source, r18, in_zone, came_from);
+        let job = |id: &str, file: &str| Source::Job {
+            id: id.into(),
+            file: file.into(),
+        };
+        let upload = |depot: Option<&str>| Source::Upload {
+            bytes: Vec::new(),
+            name: None,
+            depot: depot.map(str::to_owned),
+        };
+        let zoned = [
+            Source::Job {
+                id: ZONED.into(),
+                file: "ref1.png".into(),
+            },
+            Source::Still {
+                id: ZONED.into(),
+                take: None,
+            },
+            Source::Still {
+                id: ZONED.into(),
+                take: Some(2),
+            },
+            Source::Depot {
+                source: depot::SOURCE.into(),
+                path: "r18/refs/猫-ba7816bf.png".into(),
+            },
+            upload(Some("video-desk/r18/refs/猫-ba7816bf.png")),
+            job(LEFT, "ref1.png"),
+        ];
+        let open = [
+            job(OPEN, "ref2.png"),
+            job(LEFT, "ref2.png"),
+            job(LEFT, "first.png"),
+            Source::Job {
+                id: OPEN.into(),
+                file: "ref1.png".into(),
+            },
+            Source::Still {
+                id: OPEN.into(),
+                take: Some(1),
+            },
+            Source::Depot {
+                source: depot::SOURCE.into(),
+                path: "refs/猫-ba7816bf.png".into(),
+            },
+            Source::Depot {
+                source: "threejs".into(),
+                path: "r18/office.png".into(),
+            },
+            upload(Some("threejs/office.png")),
+            upload(None),
+        ];
+        for source in &zoned {
+            assert!(leaves(source, false), "out of the zone: {source:?}");
+            assert!(!leaves(source, true), "within it: {source:?}");
+        }
+        for source in &open {
+            assert!(!leaves(source, false), "among the others: {source:?}");
+            assert!(!leaves(source, true), "into the zone: {source:?}");
+        }
     }
 
     #[test]
