@@ -2,12 +2,14 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-import { expect, test, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
 
 import {
   RESTART_PORT as PORT,
   RESTART_ROOT as ROOT,
+  TEMPO,
 } from "../playwright.config";
+import { expect, test } from "./fixtures";
 
 // A desk of its own, whose server is ended with SIGKILL and started again while the page
 // stays open: the binary the other desks run (`cargo run` built it), on the same state.
@@ -36,7 +38,7 @@ async function healthy() {
 /** Starts the stand-ins and the desk, as the other desks are started. */
 async function setUp() {
   server = spawn("sh", ["e2e/serve.sh", ROOT, String(PORT), "one"], {
-    env: { ...process.env, DESK_BIN: BIN },
+    env: { ...process.env, DESK_BIN: BIN, DESK_TEMPO: String(TEMPO) },
     stdio: "ignore",
   });
   await healthy();
@@ -48,7 +50,12 @@ async function startAgain() {
     BIN,
     [join(ROOT, "desk.yaml"), "--state", join(ROOT, "state")],
     {
-      env: { ...process.env, PORT: String(PORT), LOG_LEVEL: "warn" },
+      env: {
+        ...process.env,
+        PORT: String(PORT),
+        LOG_LEVEL: "warn",
+        DESK_TEMPO: String(TEMPO),
+      },
       stdio: "ignore",
     },
   );

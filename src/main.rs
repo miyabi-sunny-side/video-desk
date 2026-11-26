@@ -4,7 +4,7 @@ mod port;
 use std::{error::Error, future::IntoFuture, net::SocketAddr, time::Duration};
 use tokio::net::TcpListener;
 use tracing::info;
-use video_desk::{cli, config, desk::Desk};
+use video_desk::{cli, config, desk::Desk, pace};
 
 /// How long requests in flight get to finish after a stop signal.
 const STOP_GRACE: Duration = Duration::from_secs(2);
@@ -44,6 +44,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }
     };
     logging::init();
+    pace::set(pace::parse(std::env::var("DESK_TEMPO").ok().as_deref())?);
     let port = port::from_env()?;
     let state = state.unwrap_or_else(|| {
         cli::default_state(

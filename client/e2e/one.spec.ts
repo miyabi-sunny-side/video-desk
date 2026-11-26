@@ -1,6 +1,7 @@
-import { expect, test, type Locator } from "@playwright/test";
+import type { Locator } from "@playwright/test";
 
 import { ONE_URL } from "../playwright.config";
+import { expect, test } from "./fixtures";
 
 // A desk whose settings name a single video model: there is nothing to choose.
 test.use({ baseURL: ONE_URL });

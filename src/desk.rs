@@ -1994,7 +1994,7 @@ impl Desk {
                 if refused {
                     tokio::select! {
                         () = self.wake.notified() => {}
-                        () = tokio::time::sleep(retry_after(refusals)) => {}
+                        () = crate::pace::wait(retry_after(refusals)) => {}
                     }
                 } else {
                     self.wake.notified().await;
@@ -2486,7 +2486,7 @@ impl Desk {
                         });
                     }
                     waited = true;
-                    tokio::time::sleep(POLL).await;
+                    crate::pace::wait(POLL).await;
                 }
                 since => break (Some(work), since == Since::Others),
             }
@@ -2515,7 +2515,7 @@ impl Desk {
                 Asked::Granted { changed } => break changed,
                 Asked::Busy(names) => {
                     self.update_take(&job.id, n, |take| take.waiting_for = names);
-                    tokio::time::sleep(ASK_AGAIN).await;
+                    crate::pace::wait(ASK_AGAIN).await;
                 }
             }
         };
@@ -3013,7 +3013,7 @@ impl Desk {
                     }
                 }
             }
-            tokio::time::sleep(POLL).await;
+            crate::pace::wait(POLL).await;
         }
     }
 }

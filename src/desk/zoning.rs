@@ -96,7 +96,7 @@ impl Desk {
                 failures += 1;
                 tokio::select! {
                     () = self.zonings.notified() => {}
-                    () = tokio::time::sleep(retry_after(failures)) => {}
+                    () = crate::pace::wait(retry_after(failures)) => {}
                 }
             } else {
                 failures = 0;

@@ -412,7 +412,7 @@ impl Comfy {
             if !queued(&queue, id) || tokio::time::Instant::now() >= deadline {
                 return;
             }
-            tokio::time::sleep(LOOK).await;
+            crate::pace::wait(LOOK).await;
         }
     }
 
@@ -460,7 +460,7 @@ impl Comfy {
         self.ask_to_let_go().await?;
         let deadline = tokio::time::Instant::now() + LETTING_GO;
         loop {
-            tokio::time::sleep(LOOK).await;
+            crate::pace::wait(LOOK).await;
             match watch.look(self.free_memory().await) {
                 Look::Done => return Ok(()),
                 Look::Ask => self.ask_to_let_go().await?,

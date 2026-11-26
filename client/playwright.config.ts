@@ -20,6 +20,9 @@ export const ONE_URL = `http://127.0.0.1:${ONE_PORT}`;
 const ONE_ROOT = join(RUN, "one");
 export const RESTART_PORT = BASE + 20;
 export const RESTART_ROOT = join(RUN, "restart");
+// How many times as often the desks, the stand-ins and the page look again at what they
+// wait for (e2e/fixtures.ts), so that a test waits less for what it is shown.
+export const TEMPO = 10;
 
 export default defineConfig({
   testDir: "./e2e",
@@ -31,6 +34,7 @@ export default defineConfig({
   webServer: [
     {
       command: `sh e2e/serve.sh ${ONE_ROOT} ${ONE_PORT} one`,
+      env: { DESK_TEMPO: String(TEMPO) },
       url: `${ONE_URL}/healthz`,
       timeout: 300_000,
     },

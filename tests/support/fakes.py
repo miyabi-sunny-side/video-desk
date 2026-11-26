@@ -100,7 +100,8 @@ entries = []  # the ids of the prompts in the order they were queued, one for ea
 graphs = {}  # id -> the graph it was queued with
 stopped = {}  # id -> when the interrupted prompt leaves the queue and enters the history
 ended = []  # the ids in the history, in the order the prompts ended: the newest last
-LEAVES_AFTER = 0.3
+# as many times shorter as the desk's waits between two looks (DESK_TEMPO, the same for both)
+LEAVES_AFTER = 0.3 / float(os.environ.get("DESK_TEMPO", "1"))
 held = set()  # the video models in memory, by file
 letting_go = [None]  # when POST /free takes effect
 others_due = [None]  # when another program's prompt is made after a POST /free took effect

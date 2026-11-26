@@ -8,9 +8,10 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 
 import { ROOT } from "../playwright.config";
+import { expect, test } from "./fixtures";
 import { onScene, reopen, rewind, stop } from "./rig";
 
 test.describe.configure({ mode: "serial" });
@@ -1438,7 +1439,13 @@ test("a video is made with the model chosen in the form, which then offers that 
   const card = cards(page).filter({ hasText: "二本目" });
   await expect(card.getByRole("status")).toHaveText("モデルを入れ替えています");
   expect(unets()).toHaveLength(1);
-  // a video that waits its turn tells its model too, before it has a prompt
+  // a video that waits its turn tells its model too, before it has a prompt: the LLM is held
+  // on the prompt of one between, so that the one after it has none
+  set("llm_hold");
+  await words(page).fill("間の一本");
+  await make(page).click();
+  const between = cards(page).filter({ hasText: "間の一本" });
+  await expect(between.getByRole("status")).toHaveText("prompt を書いています");
   await words(page).fill("三本目");
   await make(page).click();
   const waiting = cards(page).last();
@@ -1450,6 +1457,10 @@ test("a video is made with the model chosen in the form, which then offers that 
   );
   await waiting.getByRole("button", { name: "止める" }).click();
   await expect(waiting.getByRole("status")).toHaveText("止めました");
+  await unfold(between);
+  await between.getByRole("button", { name: "止める" }).click();
+  await expect(between.getByRole("status")).toHaveText("止めました");
+  clear("llm_hold");
   set("hold");
   clear("comfy_slow");
   await expect(card.getByRole("status")).toHaveText(
@@ -1468,7 +1479,7 @@ test("a video is made with the model chosen in the form, which then offers that 
   await expect(model(page)).toHaveValue(MODEL_B);
   await page.reload();
   await expect(model(page)).toHaveValue(MODEL_B);
-  await expect(cards(page)).toHaveCount(3);
+  await expect(cards(page)).toHaveCount(4);
 
   // the choice goes along to an R18 tab, whose form is otherwise its own
   await model(page).selectOption("本体 A");

@@ -17,6 +17,15 @@ mod video;
 
 const SUPPORT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support");
 
+/// How many times as often the desk and the stand-ins look again at what they wait for: 10,
+/// unless `DESK_TEMPO` names another (1 runs them as the desk runs at home).
+fn tempo() -> u32 {
+    std::env::var("DESK_TEMPO")
+        .ok()
+        .and_then(|tempo| tempo.parse().ok())
+        .unwrap_or(10)
+}
+
 fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -267,6 +276,7 @@ impl Rig {
                 .arg(format!("{SUPPORT}/fakes.py"))
                 .arg(dir.path())
                 .args(ports.iter().map(u16::to_string))
+                .env("DESK_TEMPO", tempo().to_string())
                 .stdout(Stdio::piped())
                 .spawn()
                 .unwrap();
@@ -366,7 +376,8 @@ impl Rig {
                 .arg("--state")
                 .arg(self.path("state"))
                 .env("PORT", self.port.to_string())
-                .env("LOG_LEVEL", "info");
+                .env("LOG_LEVEL", "info")
+                .env("DESK_TEMPO", tempo().to_string());
             if let Some(tools) = &self.tools {
                 command.env("PATH", tools);
             }
@@ -1053,7 +1064,11 @@ async fn the_gpu_is_waited_for_while_someone_else_is_busy() {
     rig.clear("gpu_busy");
     let job = rig.reaches(&id, "done").await;
     assert_eq!(job["waiting_for"], json!([]));
-    assert!(job["took"]["waiting"].as_f64().unwrap() > 1.0, "{job}");
+    // it asked for the GPU again after its wait, which the tempo shortens
+    assert!(
+        job["took"]["waiting"].as_f64().unwrap() > 1.0 / f64::from(tempo()),
+        "{job}"
+    );
 }
 
 #[tokio::test]
@@ -2211,7 +2226,11 @@ async fn a_comfyui_that_did_not_hear_is_asked_again() {
         "1",
         "the first model had gone when the second came"
     );
-    assert!(job["took"]["swapping"].as_f64().unwrap() >= 1.0, "{job}");
+    // it asked again after its looks, which the tempo shortens
+    assert!(
+        job["took"]["swapping"].as_f64().unwrap() >= 1.0 / f64::from(tempo()),
+        "{job}"
+    );
 }
 
 #[tokio::test]
@@ -8392,6 +8411,7 @@ mod others {
                     .arg(self.path("twin-state"))
                     .env("PORT", port.to_string())
                     .env("LOG_LEVEL", "info")
+                    .env("DESK_TEMPO", tempo().to_string())
                     .stdout(output)
                     .spawn()
                     .unwrap();

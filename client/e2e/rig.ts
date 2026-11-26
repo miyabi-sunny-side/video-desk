@@ -11,7 +11,7 @@ import { join, resolve } from "node:path";
 
 import { expect, test, type Page } from "@playwright/test";
 
-import { PORT, ROOT, RUN } from "../playwright.config";
+import { PORT, ROOT, RUN, TEMPO } from "../playwright.config";
 
 /** Where the scenes are kept: removed at the beginning of a run. */
 export const SCENES = join(RUN, "scenes");
@@ -85,6 +85,7 @@ export async function reopen(name: string | null) {
     env: {
       ...process.env,
       DESK_BIN: BIN,
+      DESK_TEMPO: String(TEMPO),
       ...(name === null ? {} : { SCENE: join(SCENES, name) }),
     },
     stdio: ["ignore", "pipe", "inherit"],
