@@ -16,5 +16,8 @@ export default defineConfig({
     css: true,
     setupFiles: ["src/testing/setup.ts"],
     maxWorkers: 4,
+    // a small young generation: the page's tests leave much behind them, and a worker with
+    // the default one held about a third more memory, in no less time
+    execArgv: ["--max-semi-space-size=4"],
   },
 });

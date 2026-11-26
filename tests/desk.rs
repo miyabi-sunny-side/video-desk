@@ -10024,6 +10024,7 @@ mod samples {
         "chosen",
         "deleted",
         "depot",
+        "depot.zone",
         "export-forgotten",
         "export-started",
         "export.done",
@@ -10036,9 +10037,13 @@ mod samples {
         "jobs.failed",
         "jobs.failed-again",
         "jobs.generating",
+        "jobs.generating-swapped",
         "jobs.pictures",
         "jobs.queued",
         "jobs.still",
+        "jobs.still-again",
+        "jobs.still-failed",
+        "jobs.swapping",
         "jobs.waiting",
         "jobs.writing",
         "label-added",
@@ -10048,9 +10053,12 @@ mod samples {
         "moved",
         "order",
         "ordered",
+        "ordered.still",
         "picture",
         "prompt",
+        "prompt.still",
         "refused",
+        "refused.gone",
         "settled",
         "still",
         "take-added",
@@ -10479,6 +10487,43 @@ mod samples {
     }
 
     #[tokio::test]
+    async fn the_answers_about_a_job_that_swaps_models_are_the_samples() {
+        let rig = Rig::set_up(Setup {
+            offer: Offer::All,
+            ..Setup::default()
+        })
+        .await;
+        let mut samples = Samples::default();
+        rig.set("hold", "");
+        let first = rig.ordered(with_model(WORDS, "本体 A")).await;
+        rig.reaches(&first, "generating").await;
+        let label = rig.label("入れ替え", false).await;
+        let form = with_model(WORDS, "本体 B").text("label", label.clone());
+        let second = rig.ordered(form).await;
+        rig.set("comfy_slow", "");
+        rig.clear("hold");
+        rig.reaches(&first, "done").await;
+        // ComfyUI lets go of the first model slowly: meanwhile the job says that it swaps
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let job = rig.job(&second).await;
+            if job["phase"] == "waiting" && !job["took"]["swapping"].is_null() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the job did not swap: {job}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        samples.list(&rig, "jobs.swapping", &label).await;
+        rig.set("hold", "");
+        rig.clear("comfy_slow");
+        let (name, phase) = ("jobs.generating-swapped", "generating");
+        listed_in(&rig, &mut samples, name, &label, phase).await;
+        rig.clear("hold");
+        rig.reaches(&second, "done").await;
+        samples.compare();
+    }
+
+    #[tokio::test]
     async fn the_answers_to_changes_of_jobs_are_the_samples() {
         let rig = Rig::set_up(Setup {
             offer: Offer::All,
@@ -10570,12 +10615,70 @@ mod samples {
         let form = words(WORDS)
             .text("label", label.clone())
             .text("kind", "still");
-        let id = rig.ordered(form).await;
+        let still = samples
+            .ask(&rig, "ordered.still", "POST", "/api/jobs", Sent::Form(form))
+            .await;
+        let id = still["id"].as_str().unwrap().to_owned();
         listed_in(&rig, &mut samples, "jobs.still", &label, "done").await;
         let path = format!("/api/jobs/{id}/takes/1/still");
         samples
             .ask(&rig, "still", "GET", &path, Sent::Nothing)
             .await;
+        assert_eq!(rig.added(&id).await, 2, "another take");
+        rig.take_reaches(&id, 2, "done").await;
+        samples.list(&rig, "jobs.still-again", &label).await;
+
+        // a picture of the depot that is not there any more
+        let gone = words(WORDS).text("ref", "depot:threejs/office.png");
+        samples
+            .ask(&rig, "refused.gone", "POST", "/api/jobs", Sent::Form(gone))
+            .await;
+        samples.compare();
+    }
+
+    #[tokio::test]
+    async fn the_answers_about_the_depots_zone_are_the_samples() {
+        let rig = Rig::new().await;
+        let mut samples = Samples::default();
+        let zone = rig.label("別室", true).await;
+        let id = rig
+            .ordered(
+                words(WORDS)
+                    .text("label", zone.clone())
+                    .part("ref", file(png(32, 18), "picture.png")),
+            )
+            .await;
+        refs::filed(&rig, &id).await;
+        // the reference picture, left in the depot's zone under the label's name
+        let path = format!("/api/depot/pictures?label={zone}&from={zone}");
+        samples
+            .ask(&rig, "depot.zone", "GET", &path, Sent::Nothing)
+            .await;
+        samples.compare();
+    }
+
+    #[tokio::test]
+    async fn the_answers_about_the_prompt_of_a_still_and_a_still_that_fails_are_the_samples() {
+        let rig = Rig::set_up(Setup {
+            offer: Offer::All,
+            ..Setup::default()
+        })
+        .await;
+        let mut samples = Samples::default();
+        let form = Sent::Form(words(WORDS).text("kind", "still").text("label", "default"));
+        let path = "/api/prompts";
+        samples.ask(&rig, "prompt.still", "POST", path, form).await;
+
+        // ComfyUI lacks the node of the pixel head the model is decoded by
+        let label = rig.label("作れない静止画", false).await;
+        rig.set("comfy_lacks", "QwenImage21Pixel");
+        let form = words(WORDS)
+            .text("kind", "still")
+            .text("model", "画像 Q")
+            .text("label", label.clone());
+        rig.ordered(form).await;
+        listed_in(&rig, &mut samples, "jobs.still-failed", &label, "failed").await;
+        rig.clear("comfy_lacks");
         samples.compare();
     }
 }

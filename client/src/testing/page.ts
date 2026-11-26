@@ -8,9 +8,10 @@ import {
   getConfig,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/svelte";
-import { vi } from "vitest";
+import { expect, vi } from "vitest";
 
 import App from "../App.svelte";
 // the colours and the shared classes, as main.ts loads them for the page
@@ -45,6 +46,30 @@ configure({
     }),
 });
 
+// jsdom's getComputedStyle goes through every rule of every style sheet anew, and a query by
+// role asks it of each element it looks at and of what holds each, again and again. Nothing
+// can change the answer before the next microtask (the page and the test run no code in
+// between): until then, the answer for an element is kept.
+const computed = window.getComputedStyle.bind(window);
+let kept: Map<Element, CSSStyleDeclaration> | null = null;
+window.getComputedStyle = (element: Element, pseudo?: string | null) => {
+  if (pseudo) {
+    return computed(element, pseudo);
+  }
+  if (kept === null) {
+    kept = new Map();
+    queueMicrotask(() => {
+      kept = null;
+    });
+  }
+  let style = kept.get(element);
+  if (style === undefined) {
+    style = computed(element);
+    kept.set(element, style);
+  }
+  return style;
+};
+
 /** How often the page reads the list while something is under way (Home.svelte). */
 export const POLL_MS = 1500;
 
@@ -53,6 +78,12 @@ export function open(desk: Desk) {
   forget();
   vi.stubGlobal("fetch", desk.fetch);
   render(App);
+}
+
+/** Opens the page on `desk` and waits until it has read the desk: its form is there. */
+export async function ready(desk: Desk) {
+  open(desk);
+  await waitFor(() => expect(words()).toBeTruthy());
 }
 
 /** Lets the time of one reading of the list go by: the page reads it again. */
@@ -91,6 +122,15 @@ export const make = () => screen.getByRole("button", { name: "作る" });
 export const fill = (box: HTMLElement, text: string) =>
   fireEvent.input(box, { target: { value: text } });
 
+/** Orders `text` with the form, and answers with the job the desk made of it. */
+export async function order(desk: Desk, text: string) {
+  await fill(words(), text);
+  const before = desk.jobs.length;
+  await fireEvent.click(make());
+  await waitFor(() => expect(desk.jobs).toHaveLength(before + 1));
+  return desk.jobs[before];
+}
+
 /** The cards of the list, in their order: none while it is not there. */
 export function cards(): HTMLElement[] {
   const list = screen.queryByRole("list", { name: "作った動画" });
@@ -99,6 +139,19 @@ export function cards(): HTMLElement[] {
 /** What the cards say, in their order: the words each was ordered with. */
 export const listed = () =>
   cards().map((card) => card.querySelector(".words")?.textContent ?? "");
+/** The card of the job ordered with `text`. */
+export function cardOf(text: string): HTMLElement {
+  const card = cards().find(
+    (one) => one.querySelector(".words")?.textContent === text,
+  );
+  if (!card) {
+    throw new Error(`no card says ${text}`);
+  }
+  return card;
+}
+/** What the status line of a card says. */
+export const standing = (card: HTMLElement) =>
+  within(card).getByRole("status").textContent?.trim();
 /** The row of a card: pressed, it opens the card or folds it. */
 export const opener = (card: HTMLElement) =>
   card.querySelector<HTMLElement>(":scope > .toggle")!;
@@ -196,3 +249,141 @@ export function media(
 /** Fires what a video tells of itself: `loadedmetadata`, `timeupdate`, `ended`, `error`… */
 export const fire = (element: EventTarget, type: string) =>
   element.dispatchEvent(new Event(type));
+
+/** Clicks `element` as the mouse does: pressed, what it is (a button, a field) takes the focus, and then it is clicked. */
+export async function click(element: HTMLElement) {
+  element.focus();
+  await fireEvent.click(element);
+}
+
+/** Whether `one` is drawn: neither it nor what holds it is hidden, and no closed `<details>` holds it outside its summary. */
+function drawn(one: HTMLElement): boolean {
+  for (let at: Element | null = one; at; at = at.parentElement) {
+    if (at.hasAttribute("hidden") || getComputedStyle(at).display === "none") {
+      return false;
+    }
+    if (
+      at !== one &&
+      at instanceof HTMLDetailsElement &&
+      !at.open &&
+      !at.querySelector(":scope > summary")?.contains(one)
+    ) {
+      return false;
+    }
+  }
+  return getComputedStyle(one).visibility !== "hidden";
+}
+
+/**
+ * What Tab goes through, in its order, as a browser takes it: what can have the focus and is
+ * drawn, enabled and not taken out of the round (`tabindex="-1"`), in the order of the
+ * document; of a group of radios, the checked one alone (the first while none is).
+ */
+export function tabStops(): HTMLElement[] {
+  const found = [
+    ...document.querySelectorAll<HTMLElement>(
+      "a[href], button, input, select, textarea, summary, [tabindex]",
+    ),
+  ].filter(
+    (one) =>
+      one.tabIndex >= 0 &&
+      !(one as HTMLButtonElement).disabled &&
+      !(one instanceof HTMLInputElement && one.type === "hidden") &&
+      !one.closest("[inert]") &&
+      drawn(one),
+  );
+  return found.filter((one) => {
+    if (!(one instanceof HTMLInputElement) || one.type !== "radio") {
+      return true;
+    }
+    const group = found.filter(
+      (other): other is HTMLInputElement =>
+        other instanceof HTMLInputElement &&
+        other.type === "radio" &&
+        other.name === one.name &&
+        other.form === one.form,
+    );
+    return one === (group.find((other) => other.checked) ?? group[0]);
+  });
+}
+
+/** Steps along the options of a select, or the radios of a group, as the arrow keys do: answers the one stepped to. */
+function stepped<T>(items: T[], at: number, by: number, round: boolean): T {
+  const to = at + by;
+  if (round) {
+    return items[(to + items.length) % items.length];
+  }
+  return items[Math.min(Math.max(to, 0), items.length - 1)];
+}
+
+/**
+ * Presses `key` on what has the focus, as a browser does: the page hears it first (keydown),
+ * and what it does not keep from the browser (`preventDefault`) the browser then does. Tab
+ * (with `shiftKey`, back) moves the focus on along `tabStops`; Enter presses a button or a
+ * link, and Space a button, a checkbox or a radio; the arrows go through the radios of a
+ * group, checking the one they come to, and through the options of a select.
+ */
+export async function press(
+  key: string,
+  modifiers: { shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean } = {},
+) {
+  const active = (document.activeElement ?? document.body) as HTMLElement;
+  if (!(await fireEvent.keyDown(active, { key, ...modifiers }))) {
+    return;
+  }
+  const back = key === "ArrowUp" || key === "ArrowLeft" ? -1 : 1;
+  if (key === "Tab") {
+    const stops = tabStops();
+    const follows = (one: HTMLElement) =>
+      Boolean(
+        active.compareDocumentPosition(one) & Node.DOCUMENT_POSITION_FOLLOWING,
+      );
+    const next = modifiers.shiftKey
+      ? stops.filter((one) => one !== active && !follows(one)).at(-1)
+      : stops.find((one) => one !== active && follows(one));
+    if (next) {
+      next.focus();
+    } else {
+      active.blur();
+    }
+  } else if (
+    (key === "Enter" &&
+      (active instanceof HTMLButtonElement ||
+        active instanceof HTMLAnchorElement)) ||
+    (key === " " &&
+      (active instanceof HTMLButtonElement ||
+        (active instanceof HTMLInputElement &&
+          ["checkbox", "radio"].includes(active.type))))
+  ) {
+    await fireEvent.click(active);
+  } else if (
+    key.startsWith("Arrow") &&
+    active instanceof HTMLInputElement &&
+    active.type === "radio"
+  ) {
+    const group = [
+      ...document.querySelectorAll<HTMLInputElement>(
+        `input[type="radio"][name="${active.name}"]`,
+      ),
+    ].filter((one) => one.form === active.form && !one.disabled);
+    const next = stepped(group, group.indexOf(active), back, true);
+    next.focus();
+    await fireEvent.click(next);
+  } else if (
+    (key === "ArrowUp" || key === "ArrowDown") &&
+    active instanceof HTMLSelectElement
+  ) {
+    const options = [...active.options].filter((one) => !one.disabled);
+    const next = stepped(
+      options,
+      options.indexOf(active.selectedOptions[0]),
+      back,
+      false,
+    );
+    if (!next.selected) {
+      next.selected = true;
+      await fireEvent.input(active);
+      await fireEvent.change(active);
+    }
+  }
+}

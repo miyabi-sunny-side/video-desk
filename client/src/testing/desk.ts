@@ -11,6 +11,7 @@ import {
   type Info,
   type Job,
   type Label,
+  type Picture,
   type Shape,
 } from "../lib/api";
 
@@ -293,6 +294,12 @@ function kept(name: string): Job {
   return "jobs" in body ? body.jobs[body.jobs.length - 1] : body;
 }
 
+/** A picture an order handed in, as the desk keeps it: a picture of a job of the samples. */
+const PICTURE: Picture = kept("jobs.pictures").pictures.first!;
+
+/** The fields of an order that hand in a picture, each for its slot. */
+const SLOTS = ["first", "last", "base", "ref"];
+
 /**
  * A desk in memory. `info` names the sample of what it offers: "info" (two video models and
  * image models of three families) or "info.one" (one video model, no image model).
@@ -332,6 +339,10 @@ export function fakeDesk(options: { info?: string } = {}) {
     for (const key of ORDERED) {
       next[key] = own[key];
     }
+    // a prompt that came with the order is the one every take is made from
+    if (job.wording === "given") {
+      next.prompt = own.prompt;
+    }
     for (const key of Object.keys(own)) {
       delete own[key];
     }
@@ -340,6 +351,59 @@ export function fakeDesk(options: { info?: string } = {}) {
 
   function job(id: string): Job | undefined {
     return jobs.find((one) => one.id === id);
+  }
+
+  /**
+   * The pictures of the job `form` orders: each file it hands in, or item of the depot it
+   * names, in its slot (src/http.rs reads them so), under the name of its file in the job
+   * (as the samples name them: first.png, ref1.png…), with the name it was handed in as and
+   * the item of the depot it came from (`<slot>_depot` right after a file).
+   */
+  function picturesOf(form: FormData): Job["pictures"] {
+    const pictures: Job["pictures"] = {
+      first: null,
+      last: null,
+      base: null,
+      refs: [],
+    };
+    let filed: Picture | null = null;
+    for (const [field, value] of form.entries()) {
+      if (field.endsWith("_depot") && filed) {
+        filed.depot = String(value);
+        continue;
+      }
+      filed = null;
+      if (!SLOTS.includes(field)) {
+        continue;
+      }
+      const depot =
+        typeof value === "string" && value.startsWith("depot:")
+          ? value.slice("depot:".length)
+          : null;
+      if (typeof value === "string" && depot === null) {
+        // a picture the desk cannot read refuses the order: a test says so with `fails`
+        strays.push(`a picture the stand-in cannot keep: ${field} ${value}`);
+        continue;
+      }
+      const one: Picture = {
+        ...structuredClone(PICTURE),
+        file:
+          field === "ref"
+            ? `ref${pictures.refs.length + 1}.png`
+            : `${field}.png`,
+        name: depot === null ? (value as File).name : depot.split("/").at(-1),
+      };
+      if (depot !== null) {
+        one.depot = depot;
+      }
+      if (field === "ref") {
+        pictures.refs.push(one);
+      } else {
+        pictures[field as "first" | "last" | "base"] = one;
+      }
+      filed = one;
+    }
+    return pictures;
   }
 
   /** Adds a label after the others, as the real desk makes one. */
@@ -474,7 +538,9 @@ export function fakeDesk(options: { info?: string } = {}) {
     },
     "POST /api/jobs": ({ body }) => {
       const form = body as FormData;
-      const one = made(kept("ordered"), String(form.get("instruction") ?? ""));
+      const still = form.get("kind") === "still";
+      const ordered = still ? "ordered.still" : "ordered";
+      const one = made(kept(ordered), String(form.get("instruction") ?? ""));
       one.label = String(form.get("label") ?? "default");
       if (form.has("seconds")) {
         one.seconds = Number(form.get("seconds"));
@@ -482,11 +548,22 @@ export function fakeDesk(options: { info?: string } = {}) {
       if (form.has("shape")) {
         one.shape = form.get("shape") as Shape;
       }
-      one.model =
-        info.models.find((model) => model.name === form.get("model")) ??
-        one.model;
+      if (still) {
+        one.image_model =
+          info.image_models.find((model) => model.name === form.get("model")) ??
+          one.image_model;
+      } else {
+        one.model =
+          info.models.find((model) => model.name === form.get("model")) ??
+          one.model;
+      }
+      if (form.has("prompt")) {
+        one.prompt = String(form.get("prompt"));
+        one.wording = "given";
+      }
+      one.pictures = picturesOf(form);
       jobs.push(one);
-      return answer(status("ordered"), one);
+      return answer(status(ordered), one);
     },
     "PATCH /api/jobs/{}": withJob((one, { body }) => {
       const { label: under, chosen } = body as {
@@ -534,10 +611,13 @@ export function fakeDesk(options: { info?: string } = {}) {
     "GET /api/jobs/{}/pictures/{}": () => png(status("picture")),
     "GET /api/jobs/{}/takes/{}/still": () => png(status("still")),
     "POST /api/prompts": ({ body }) => {
-      const words = String((body as FormData).get("instruction") ?? "");
-      const written = sample("prompt").body;
+      const form = body as FormData;
+      const words = String(form.get("instruction") ?? "");
+      // the prompt of a still, or of a video
+      const name = form.get("kind") === "still" ? "prompt.still" : "prompt";
+      const written = sample(name).body;
       return answer(
-        status("prompt"),
+        status(name),
         strings(written, (text) => text.replaceAll(WORDS, words)),
       );
     },

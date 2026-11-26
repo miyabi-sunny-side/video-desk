@@ -12,6 +12,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { fakeDesk, sample, type Desk } from "../testing/desk";
 import {
   POLL_MS,
+  cardOf,
   cards,
   chooseFiles,
   fill,
@@ -20,10 +21,13 @@ import {
   make,
   open,
   opener,
+  order,
   png,
   poll,
   readings,
+  ready,
   slot,
+  standing,
   tab,
   takePill,
   unfold,
@@ -44,36 +48,6 @@ afterEach(() => {
   expect(desk.strays, "the page asked only what the desk answers").toEqual([]);
 });
 
-/** Opens the page and waits until it has read the desk: its form is there. */
-async function ready() {
-  open(desk);
-  await waitFor(() => expect(words()).toBeTruthy());
-}
-
-/** Orders `text` with the form, and answers with the job the desk made of it. */
-async function order(text: string) {
-  await fill(words(), text);
-  const before = desk.jobs.length;
-  await fireEvent.click(make());
-  await waitFor(() => expect(desk.jobs).toHaveLength(before + 1));
-  return desk.jobs[before];
-}
-
-/** The card of the job ordered with `text`. */
-function cardOf(text: string): HTMLElement {
-  const card = cards().find(
-    (one) => one.querySelector(".words")?.textContent === text,
-  );
-  if (!card) {
-    throw new Error(`no card says ${text}`);
-  }
-  return card;
-}
-
-/** What the status line of a card says. */
-const standing = (card: HTMLElement) =>
-  within(card).getByRole("status").textContent?.trim();
-
 /** The requests that stopped a job, by the job's id. */
 const stopped = () =>
   desk.asked
@@ -81,7 +55,7 @@ const stopped = () =>
     .map((one) => one.path.split("/")[3]);
 
 it("a video of one second is chosen and ordered", async () => {
-  await ready();
+  await ready(desk);
   await fill(words(), "猫がゆっくり瞬きする");
   const lengths = within(screen.getByRole("group", { name: "長さ" }));
   expect(lengths.getAllByRole("radio")).toHaveLength(4);
@@ -89,7 +63,7 @@ it("a video of one second is chosen and ordered", async () => {
   expect(
     screen.getByRole<HTMLInputElement>("radio", { name: "1 秒" }).checked,
   ).toBe(true);
-  const job = await order("猫がゆっくり瞬きする");
+  const job = await order(desk, "猫がゆっくり瞬きする");
   // the order names its length; how the desk asks the LLM and ComfyUI for it is the desk's
   const form = desk.asked.find((one) => one.method === "POST")!
     .body as FormData;
@@ -115,9 +89,9 @@ it("a video of one second is chosen and ordered", async () => {
 });
 
 it("a video in the making shows where it stands and can be stopped", async () => {
-  await ready();
-  const first = await order("一本目");
-  const second = await order("二本目");
+  await ready(desk);
+  const first = await order(desk, "一本目");
+  const second = await order(desk, "二本目");
   desk.becomes(first.id, "generating");
   await poll();
   await waitFor(() =>
@@ -141,8 +115,8 @@ it("a video in the making shows where it stands and can be stopped", async () =>
 });
 
 it("waiting for the GPU names who is busy", async () => {
-  await ready();
-  const job = await order("猫");
+  await ready(desk);
+  const job = await order(desk, "猫");
   desk.becomes(job.id, "waiting");
   await poll();
   await waitFor(() =>
@@ -158,8 +132,8 @@ it("waiting for the GPU names who is busy", async () => {
 });
 
 it("a failure says what went wrong, and the order can be made again", async () => {
-  await ready();
-  const job = await order("猫が振り向く");
+  await ready(desk);
+  const job = await order(desk, "猫が振り向く");
   desk.becomes(job.id, "failed");
   await poll();
   const failed = () => cardOf("猫が振り向く");
@@ -193,7 +167,7 @@ it("a failure says what went wrong, and the order can be made again", async () =
 });
 
 it("an order without words is refused, and a job is deleted after a question", async () => {
-  await ready();
+  await ready(desk);
   desk.fails("POST /api/jobs", sample("refused"));
   await fireEvent.click(make());
   await waitFor(() =>
@@ -204,7 +178,7 @@ it("an order without words is refused, and a job is deleted after a question", a
   // the page sent the order: refusing it is the desk's
   expect(desk.asked.filter((one) => one.method === "POST")).toHaveLength(1);
   desk.mends("POST /api/jobs");
-  const job = await order("猫");
+  const job = await order(desk, "猫");
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
   desk.becomes(job.id, "done");
   await poll();
@@ -250,7 +224,7 @@ it("orders made in quick succession reach the server one after the other", async
   for (const text of ["一本目", "二本目", "三本目"]) {
     desk.has(text);
   }
-  await ready();
+  await ready(desk);
   await waitFor(() => expect(cards()).toHaveLength(3));
   // the first new order is held on its way; a second one is made meanwhile
   desk.hold("PUT /api/labels/default/order");
@@ -279,7 +253,7 @@ it("orders made in quick succession reach the server one after the other", async
 
 it("a page that comes back into sight reads the order again at once", async () => {
   const [first, second] = [desk.has("一本目"), desk.has("二本目")];
-  await ready();
+  await ready(desk);
   await waitFor(() => expect(listed()).toEqual(["一本目", "二本目"]));
   // another page puts the videos in another order; the clock of this one stands still
   await desk.fetch("/api/labels/default/order", {
@@ -292,8 +266,8 @@ it("a page that comes back into sight reads the order again at once", async () =
 
 it("a video in the making says about how long such a video takes", async () => {
   desk.has("一本目");
-  await ready();
-  const second = await order("二本目");
+  await ready(desk);
+  const second = await order(desk, "二本目");
   desk.becomes(second.id, "generating");
   await poll();
   await waitFor(() =>
@@ -306,11 +280,11 @@ it("a video in the making says about how long such a video takes", async () => {
 
 it("a desk with one model offers no choice, and makes its videos with that one", async () => {
   desk = fakeDesk({ info: "info.one" });
-  await ready();
+  await ready(desk);
   expect(screen.queryByRole("combobox", { name: "モデル" })).toBeNull();
   expect(document.querySelectorAll("form select")).toHaveLength(0);
 
-  const job = await order("猫が振り向く");
+  const job = await order(desk, "猫が振り向く");
   desk.becomes(job.id, "done");
   await poll();
   const card = () => cardOf("猫が振り向く");
@@ -342,12 +316,12 @@ it("a desk with one model offers no choice, and makes its videos with that one",
 
 it("a desk without image models offers no still", async () => {
   desk = fakeDesk({ info: "info.one" });
-  await ready();
+  await ready(desk);
   expect(screen.queryByRole("group", { name: "作る物" })).toBeNull();
   expect(screen.queryByRole("radio", { name: "静止画" })).toBeNull();
   expect(screen.getByRole("group", { name: "長さ" })).toBeTruthy();
 
-  const job = await order("猫があくびをする");
+  const job = await order(desk, "猫があくびをする");
   desk.becomes(job.id, "done");
   await poll();
   const card = () => cardOf("猫があくびをする");
@@ -367,8 +341,8 @@ it("a desk without image models offers no still", async () => {
 
 it("a job under way goes on when the server is started again, and the page follows it", async () => {
   desk = fakeDesk({ info: "info.one" });
-  await ready();
-  const job = await order("猫が窓の外を見る");
+  await ready(desk);
+  const job = await order(desk, "猫が窓の外を見る");
   desk.becomes(job.id, "generating");
   await poll();
   const card = cardOf("猫が窓の外を見る");
@@ -411,7 +385,7 @@ it("a job under way goes on when the server is started again, and the page follo
 const idle = () => vi.advanceTimersByTimeAsync(4 * POLL_MS);
 
 it("an open page with nothing in its form reads itself anew, once, when another version starts", async () => {
-  await ready();
+  await ready(desk);
   const before = words();
   const read = readings(desk);
   // the desk is down, and starts again as another version
@@ -432,7 +406,7 @@ it("an open page with nothing in its form reads itself anew, once, when another 
 });
 
 it("an open page that holds words and a picture offers to read itself anew and keeps them", async () => {
-  await ready();
+  await ready(desk);
   await fill(words(), "書きかけの指示");
   await fireEvent.click(within(slot("開始画")).getByRole("button"));
   const picker = screen.getByRole("dialog", { name: "開始画を選ぶ" });

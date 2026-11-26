@@ -1,5 +1,5 @@
 {
-  "asked": "GET /api/jobs?label=id-3",
+  "asked": "GET /api/jobs?label=id-4",
   "body": {
     "jobs": [
       {
@@ -8,7 +8,7 @@
         "created_unix": 1800000000,
         "failure": null,
         "gist": "「猫が振り向く」の絵です。",
-        "id": "id-4",
+        "id": "id-3",
         "image_model": {
           "family": "minimax-h3-image",
           "megapixels": 2.0,
@@ -23,7 +23,7 @@
         },
         "instruction": "猫が振り向く",
         "kind": "still",
-        "label": "id-3",
+        "label": "id-4",
         "last_take": 1,
         "model": null,
         "phase": "done",
@@ -59,7 +59,7 @@
               "waiting": 60,
               "writing": 60
             },
-            "video": "video/desk/id-4_00001_.png",
+            "video": "video/desk/id-3_00001_.png",
             "waiting_for": []
           }
         ],
@@ -70,7 +70,7 @@
           "writing": 60
         },
         "using": 1,
-        "video": "video/desk/id-4_00001_.png",
+        "video": "video/desk/id-3_00001_.png",
         "waiting_for": [],
         "wording": "written"
       }

@@ -1,0 +1,19 @@
+{
+  "asked": "GET /api/depot/pictures?label=id-1&from=id-1",
+  "body": {
+    "pictures": [
+      {
+        "height": 18,
+        "labels": [
+          "別室"
+        ],
+        "path": "r18/refs/picture-aa99aa95.png",
+        "source": "video-desk",
+        "title": "picture.png",
+        "width": 32
+      }
+    ]
+  },
+  "status": 200,
+  "type": "application/json"
+}

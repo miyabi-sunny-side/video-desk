@@ -2,7 +2,7 @@
 // the samples to what the desk answers, and these keep the stand-in to the samples.
 import { describe, expect, it } from "vitest";
 
-import type { Job } from "../lib/api";
+import type { DepotPicture, Job } from "../lib/api";
 import api from "../lib/api.ts?raw";
 import {
   fakeDesk,
@@ -100,6 +100,13 @@ const situations: Record<
   "info.one": () => fakeDesk({ info: "info.one" }).fetch("/api/info"),
   labels: (desk) => desk.fetch("/api/labels"),
   depot: (desk) => desk.fetch("/api/depot/pictures"),
+  "depot.zone": (desk) => {
+    // the depot holds what an order under an R18 label left in its zone
+    const zone = sample<{ pictures: DepotPicture[] }>("depot.zone");
+    desk.pictures.splice(0, desk.pictures.length, ...zone.body.pictures);
+    const label = desk.label("別室", true).id;
+    return desk.fetch(`/api/depot/pictures?label=${label}&from=${label}`);
+  },
   "export.none": (desk) => desk.fetch("/api/labels/default/export"),
   "export.done": (desk) => {
     desk.exported("default", "done");
@@ -129,8 +136,22 @@ const situations: Record<
     desk.fails("POST /api/jobs", sample("refused"));
     return desk.fetch("/api/jobs", { method: "POST", body: new FormData() });
   },
+  "refused.gone": (desk) => {
+    // the depot no longer has the picture the order names
+    desk.fails("POST /api/jobs", sample("refused.gone"));
+    const form = new FormData();
+    form.set("instruction", "一本目");
+    form.set("ref", "depot:threejs/office.png");
+    return desk.fetch("/api/jobs", { method: "POST", body: form });
+  },
   ordered: (desk) => {
     const form = new FormData();
+    form.set("instruction", "一本目");
+    return desk.fetch("/api/jobs", { method: "POST", body: form });
+  },
+  "ordered.still": (desk) => {
+    const form = new FormData();
+    form.set("kind", "still");
     form.set("instruction", "一本目");
     return desk.fetch("/api/jobs", { method: "POST", body: form });
   },
@@ -174,6 +195,12 @@ const situations: Record<
   },
   prompt: (desk) => {
     const form = new FormData();
+    form.set("instruction", "一本目");
+    return desk.fetch("/api/prompts", { method: "POST", body: form });
+  },
+  "prompt.still": (desk) => {
+    const form = new FormData();
+    form.set("kind", "still");
     form.set("instruction", "一本目");
     return desk.fetch("/api/prompts", { method: "POST", body: form });
   },

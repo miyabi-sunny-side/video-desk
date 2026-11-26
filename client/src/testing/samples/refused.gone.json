@@ -1,0 +1,10 @@
+{
+  "asked": "POST /api/jobs",
+  "body": {
+    "error": "picture_gone",
+    "message": "the depot answered HTTP 404 Not Found",
+    "slot": "ref1"
+  },
+  "status": 400,
+  "type": "application/json"
+}
