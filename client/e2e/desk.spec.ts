@@ -2181,6 +2181,7 @@ test("every other window opens in front of the videos, and closes on Escape", as
   await order(page, "一本目の動画");
   await order(page, "二本目の動画");
   await order(page, "三本目の動画");
+  await addTakeOf(page, "二本目の動画");
   for (const n of [0, 1, 2]) {
     await unfold(cards(page).nth(n));
   }
@@ -2197,6 +2198,14 @@ test("every other window opens in front of the videos, and closes on Escape", as
       { name: "ラベルを足す", open: () => add.click(), back: add },
       { name: "ラベルを移す", open: () => move.click(), back: move },
       { name: "動画を消す", open: () => remove.click(), back: remove },
+      {
+        name: "候補 2 を本採用",
+        open: async () => {
+          await menuOf(cards(page).nth(1), 2);
+          await takeItem(page, "本採用").click();
+        },
+        back: takePill(cards(page).nth(1), 2),
+      },
       {
         name: "テーマ設定",
         open: async () => {
@@ -2217,6 +2226,7 @@ test("every other window opens in front of the videos, and closes on Escape", as
     await expect(back, name).toBeFocused();
   }
   await expect(cards(page)).toHaveCount(3);
+  await expect(takeList(cards(page).nth(1)).getByRole("radio")).toHaveCount(2);
 });
 
 test("a video is put under another label from its card", async ({ page }) => {
