@@ -1386,30 +1386,57 @@ marking the default label R18 or deleting it (`default_label`).
 
 ## Verify changes
 
-Run the complete set from the repository root before every commit; GitHub Actions does not run it.
+`bin/verify` checks the working tree before a commit; GitHub Actions does not run it. It needs
+`python3`, and the integration and end-to-end stages need `ffmpeg` and `ffprobe` as well.
 
 ```sh
-npm --prefix client ci
-npm --prefix client run format:check
-npm --prefix client run check
-npm --prefix client test
-npm --prefix client run build
-npm --prefix client run lint:design
-cargo fmt --check
-cargo clippy --all-targets --all-features -- -D warnings
-cargo test --locked
-npx --prefix client playwright install chromium
-npm --prefix client run test:e2e
+bin/verify quick   # while you work: every stage but those of the real binary and the browser
+bin/verify         # for the last commit of a change, and for a release: every stage
 ```
 
-`cargo test` and the end-to-end run start the real binary with stand-ins for ComfyUI,
-gpu-switch, the LLM and the depot (`tests/support/fakes.py`, needs `python3`), so they need
-neither a GPU nor those services. They start the binary and the stand-ins with
-`DESK_TEMPO=10`: the desk looks again ten times as often at what it waits for, and so do the
-stand-ins and, in the end-to-end run, the page; how long anything may take is not changed.
-`DESK_TEMPO=1 cargo test --test desk` runs those tests at the pace of a desk in use. The
-tests under `restart::` end the server with `kill -9` or `SIGTERM` in the middle of its work and start it again: `cargo test --test desk restart::`
-runs them alone, and `cargo test --test desk -- --skip restart::` the others. They do join videos, and need `ffmpeg` and `ffprobe`. [`DESIGN.md`](DESIGN.md) is the design contract of the page.
+A stage remembers its command and the files it read when it passed (under `target/verify/`).
+When they are the same, it is not run again and says `same`: after a change to `README.md`
+alone, `bin/verify` ends in about a second. The version of video-desk (the `version` line of
+`Cargo.toml` and its entry in `Cargo.lock`) counts only for `build`, which writes it into the
+page, so after a version bump only `build` and `compile` run. Stages that do not wait for one
+another run side by side. At the end it prints each stage's result and seconds, and the end of the log of a stage
+that failed; the whole log is `target/verify/<stage>.log`. `bin/verify --force` runs every stage
+again, except `deps` and `browser`, which depend on `client/package.json` and its lock file
+alone.
+
+| Stage | What it checks | In `quick` |
+|---|---|---|
+| `deps` | `npm ci` installs the page's dependencies | yes |
+| `format` | Prettier finds the page's code formatted | yes |
+| `check` | `svelte-check` finds no type error or warning (its cache is `client/.svelte-check/`) | yes |
+| `unit-client` | the page's unit tests (Vitest) | yes |
+| `design` | [`DESIGN.md`](DESIGN.md), the design contract of the page, is well formed | yes |
+| `build` | Vite builds the page into `client/dist/`, which the binary embeds | yes |
+| `fmt` | `cargo fmt --check` | yes |
+| `self` | the tests of `bin/verify` | yes |
+| `compile` | `cargo test --no-run` builds the binary and the tests; Cargo itself tells what is out of date, so it always runs | yes |
+| `clippy` | Clippy, with warnings as errors | yes |
+| `unit-rust` | the Rust unit tests | yes |
+| `integration` | `cargo test`: every Rust test, among them those that run the real binary | no |
+| `browser` | installs Chromium for Playwright | no |
+| `e2e` | Playwright drives the page of the real binary in Chromium | no |
+
+The integration and end-to-end tests start the real binary with stand-ins for ComfyUI,
+gpu-switch, the LLM and the depot (`tests/support/fakes.py`), so they need neither a GPU nor
+those services. They start the binary and the stand-ins with `DESK_TEMPO=10`: the desk looks
+again ten times as often at what it waits for, and so do the stand-ins and, in the end-to-end
+run, the page; how long anything may take is not changed. The end-to-end run listens on port
+5290 and the 24 after it; `E2E_PORT` moves them, so that two copies of the repository can run it
+at once.
+
+To run some tests alone:
+
+```sh
+DESK_TEMPO=1 cargo test --test desk           # at the pace of a desk in use
+cargo test --test desk restart::               # the tests that end the server in the middle of its work
+cargo test --test desk -- --skip restart::     # the others
+npm --prefix client run test:e2e -- -g "title" # the end-to-end tests whose title has these words
+```
 
 ## License
 
