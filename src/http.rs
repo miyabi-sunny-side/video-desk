@@ -71,6 +71,7 @@ pub fn app(desk: Arc<Desk>) -> Router {
         .route("/api", axum::routing::any(api_not_found))
         .route("/api/", axum::routing::any(api_not_found))
         .nest("/api", api)
+        .merge(crate::mcp::endpoint(&desk))
         .fallback_service(get(ui))
         .layer(axum::middleware::map_response(versioned))
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
@@ -1052,7 +1053,7 @@ struct Waiting {
 async fn standing(State(desk): State<Arc<Desk>>, Query(waiting): Query<Waiting>) -> Response {
     let seconds = match waiting.wait.as_deref().map(str::parse::<u64>) {
         None => 0,
-        Some(Ok(seconds)) => seconds.min(hold::MOST_WAIT),
+        Some(Ok(seconds)) => seconds,
         Some(Err(_)) => {
             return problem(
                 StatusCode::BAD_REQUEST,
@@ -1061,7 +1062,7 @@ async fn standing(State(desk): State<Arc<Desk>>, Query(waiting): Query<Waiting>)
             );
         }
     };
-    Json(desk.standing_after(Duration::from_secs(seconds)).await).into_response()
+    Json(desk.standing_after(hold::wait(seconds)).await).into_response()
 }
 
 /// What the queue is held with.

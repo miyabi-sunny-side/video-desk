@@ -14,6 +14,7 @@ pub mod http;
 pub mod job;
 pub mod join;
 pub mod label;
+pub mod mcp;
 pub mod model;
 pub mod order;
 pub mod pace;

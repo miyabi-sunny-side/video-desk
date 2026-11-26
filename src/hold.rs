@@ -4,6 +4,7 @@
 use crate::job::{Job, Take};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::time::Duration;
 
 /// How long a hold lasts when the asking names no time, in minutes.
 pub const DEFAULT_MINUTES: u64 = 30;
@@ -86,6 +87,23 @@ pub fn until(minutes: &Minutes, now: u64) -> Result<Option<u64>, Refusal> {
             .ok_or(Refusal::Minutes)?,
     };
     Ok(Some(now + minutes * 60))
+}
+
+/// How long a hold is asked for where it must run out by itself: an agent, over MCP, may
+/// forget to lift it. `null`, a hold that lasts until it is lifted, is refused there as a
+/// wrong number of minutes is.
+pub fn ending(minutes: Minutes) -> Result<Minutes, Refusal> {
+    match minutes {
+        Minutes::Said(Value::Null) => Err(Refusal::Minutes),
+        minutes => Ok(minutes),
+    }
+}
+
+/// How long a request waits for the desk to be idle when it asks for `seconds`: at most
+/// [`MOST_WAIT`].
+#[must_use]
+pub fn wait(seconds: u64) -> Duration {
+    Duration::from_secs(seconds.min(MOST_WAIT))
 }
 
 /// The hold `by` asks for at `now`, for `reason` and as long as `minutes` says.
@@ -272,6 +290,25 @@ mod tests {
                 "{said}"
             );
         }
+    }
+
+    #[test]
+    fn where_a_hold_must_end_one_without_an_end_is_refused() {
+        assert_eq!(ending(Minutes::Unsaid), Ok(Minutes::Unsaid), "30 minutes");
+        let five = minutes(json!({"minutes": 5}));
+        assert_eq!(ending(five.clone()), Ok(five));
+        assert_eq!(
+            ending(minutes(json!({"minutes": null}))),
+            Err(Refusal::Minutes)
+        );
+    }
+
+    #[test]
+    fn a_wait_for_the_desk_to_be_idle_lasts_ten_minutes_at_most() {
+        assert_eq!(wait(0), Duration::ZERO);
+        assert_eq!(wait(MOST_WAIT), Duration::from_mins(10));
+        assert_eq!(wait(601), Duration::from_mins(10));
+        assert_eq!(wait(u64::MAX), Duration::from_mins(10));
     }
 
     #[test]

@@ -42,7 +42,8 @@ plays the videos one after the other as they would be joined
 When another program needs the GPU of the same machine for a while, it can hold the queue.
 video-desk then finishes the video it is making, begins no other and gives the GPU back, until
 the program lets go or the time it asked for runs out
-([Holding the queue](#holding-the-queue)). The page has a button for it too.
+([Holding the queue](#holding-the-queue)). The page has a button for it too, and AI agents
+have MCP tools for it ([MCP tools for agents](#mcp-tools-for-agents)).
 
 It has no authentication: run it on a home network you trust and do not publish the port.
 
@@ -561,6 +562,32 @@ curl -s -X DELETE 'localhost:5018/api/hold?by=three-live'
   the queue as it was, finishes the take it was making, and takes out a hold whose time came
   while it was stopped. The log names who put, renewed, let go of or ran out of a hold, and
   leaves the reason out.
+
+### MCP tools for agents
+
+The same holds are offered as MCP tools over streamable HTTP at `/mcp`, for an AI agent that
+is about to use the GPU itself. Register the desk as an HTTP MCP server in the agent; with
+Claude Code, for example:
+
+```sh
+claude mcp add --transport http video-desk http://localhost:5018/mcp
+```
+
+| Tool | Arguments | What it does |
+| --- | --- | --- |
+| `queue_status` | `wait_seconds`: 0 when left out, at most 600 | Answers as `GET /api/hold` does; with `wait_seconds`, once the desk is idle or when the seconds have gone by |
+| `queue_hold` | `by`, `reason`; `minutes`: 1 to 240, 30 when left out; `wait_seconds` as above | Holds the queue under `by`, as `PUT /api/hold` does, then answers as `queue_status` |
+| `queue_resume` | `by` | Lets go of the hold of `by` alone, as `DELETE /api/hold?by=` does |
+
+An agent takes the same steps as the program above, with the tools: `queue_hold` with
+`wait_seconds` before its own work on the GPU, `queue_status` with `wait_seconds` while `idle`
+is `false`, `queue_hold` again under the same `by` when the work takes longer, and
+`queue_resume` when it is done.
+
+Unlike the HTTP API, the tools refuse a hold without an end (`"minutes": null`), so a hold an
+agent forgets runs out at its time; people can let every hold go from the page at any time. A
+call that cannot be done (an empty `by` or `reason`, `minutes` out of range, an unknown
+argument) comes back as a tool error that says why, and changes nothing.
 
 ## Changing the prompt before the video is made
 
@@ -1158,6 +1185,7 @@ picture a still changes are not.
 | `GET /api/hold` | Whether the queue is held: `{"held", "holds", "making", "queued", "idle"}`; with `wait=<seconds>`, once it is idle ([Holding the queue](#holding-the-queue)) |
 | `PUT /api/hold` | Holds the queue. JSON `{"by", "reason", "minutes"}`; answers as `GET` does |
 | `DELETE /api/hold` | Lets go of the hold of `?by=<name>`, or of every hold without `by`. Answers as `GET` does |
+| `/mcp` | The MCP tools `queue_status`, `queue_hold` and `queue_resume`, over streamable HTTP ([MCP tools for agents](#mcp-tools-for-agents)) |
 | `GET /healthz`, `GET /api/health` | Liveness |
 
 Fields of `POST /api/jobs`:

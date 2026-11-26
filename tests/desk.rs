@@ -10382,6 +10382,272 @@ mod holding {
         assert_eq!(standing(&rig).await["held"], false, "nothing was held");
         assert!(!rig.path("state/hold.json").exists(), "nothing was kept");
     }
+
+    /// The same holds through the MCP tools at `/mcp`: what the tools reach is what the API
+    /// reaches, so these see that each tool gets there.
+    mod mcp {
+        use super::*;
+        use tokio::task::JoinHandle;
+
+        /// A minimal MCP client: one session over streamable HTTP.
+        struct Mcp {
+            http: reqwest::Client,
+            url: String,
+            session: Option<String>,
+            next_id: u32,
+        }
+
+        impl Mcp {
+            /// Opens a session with the desk of `rig`.
+            async fn open(rig: &Rig) -> Self {
+                let mut mcp = Self {
+                    http: rig.http.clone(),
+                    url: rig.url("/mcp"),
+                    session: None,
+                    next_id: 0,
+                };
+                let hello = mcp
+                    .send(
+                        "initialize",
+                        json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}),
+                    )
+                    .await;
+                mcp.session = hello
+                    .headers()
+                    .get("mcp-session-id")
+                    .map(|id| id.to_str().unwrap().to_owned());
+                hello.text().await.unwrap();
+                mcp.send("notifications/initialized", json!({})).await;
+                mcp
+            }
+
+            async fn send(&mut self, method: &str, params: Value) -> reqwest::Response {
+                self.next_id += 1;
+                let mut body = json!({"jsonrpc": "2.0", "method": method, "params": params});
+                if !method.starts_with("notifications/") {
+                    body["id"] = json!(self.next_id);
+                }
+                let mut request = self
+                    .http
+                    .post(&self.url)
+                    .header("accept", "application/json, text/event-stream")
+                    .json(&body);
+                if let Some(id) = &self.session {
+                    request = request.header("mcp-session-id", id);
+                }
+                let answer = request.send().await.unwrap();
+                assert!(answer.status().is_success(), "{method}: {answer:?}");
+                answer
+            }
+
+            /// The JSON-RPC answer, taken from the event stream.
+            async fn call(&mut self, method: &str, params: Value) -> Value {
+                let text = self.send(method, params).await.text().await.unwrap();
+                let line = text
+                    .lines()
+                    .rev()
+                    .find(|line| line.starts_with("data: {"))
+                    .unwrap_or_else(|| panic!("no data in {text:?}"));
+                serde_json::from_str(&line["data: ".len()..]).unwrap()
+            }
+
+            /// The answer of the tool `name`: what it answered, or the text it was refused with.
+            async fn tool(&mut self, name: &str, arguments: Value) -> Result<Value, String> {
+                let answer = self
+                    .call("tools/call", json!({"name": name, "arguments": arguments}))
+                    .await;
+                let result = &answer["result"];
+                let text = result["content"][0]["text"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{answer}"));
+                if result["isError"] == true {
+                    Err(text.to_owned())
+                } else {
+                    Ok(serde_json::from_str(text).unwrap())
+                }
+            }
+
+            /// The answer of `name`, which the desk answers.
+            async fn answered(&mut self, name: &str, arguments: Value) -> Value {
+                self.tool(name, arguments.clone())
+                    .await
+                    .unwrap_or_else(|refused| panic!("{name} {arguments}: {refused}"))
+            }
+        }
+
+        /// Calls `name` in a session of its own, which may wait: its answer comes when it is
+        /// joined.
+        async fn asked(rig: &Rig, name: &'static str, arguments: Value) -> JoinHandle<Value> {
+            let mut mcp = Mcp::open(rig).await;
+            tokio::spawn(async move { mcp.answered(name, arguments).await })
+        }
+
+        /// Lets the take that the stand-in for ComfyUI keeps under way be made, and answers what
+        /// the call `waiting` answered, which it had not before: once the desk was idle.
+        async fn answered_once_made(rig: &Rig, waiting: JoinHandle<Value>) -> Value {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert!(!waiting.is_finished(), "not while the take is made");
+            rig.clear("hold");
+            let cleared = Instant::now();
+            let answered = waiting.await.unwrap();
+            assert!(
+                cleared.elapsed() < Duration::from_secs(10),
+                "answered once it was idle, not at the end of the wait"
+            );
+            assert_eq!(
+                (&answered["idle"], &answered["making"]),
+                (&json!(true), &json!(0)),
+                "{answered}"
+            );
+            assert!(!rig.path("owner").exists(), "the GPU was given back first");
+            answered
+        }
+
+        /// Holds the queue from the page: until it is lifted.
+        async fn held_by_the_page(rig: &Rig) {
+            let page = json!({"by": "画面", "reason": "画面から", "minutes": null});
+            let (status, held) = rig.send(Method::PUT, "/api/hold", page).await;
+            assert_eq!(status, 200, "{held}");
+        }
+
+        /// How many minutes the first hold of `standing` was put for.
+        fn minutes_of(standing: &Value) -> u64 {
+            let hold = &standing["holds"][0];
+            (hold["until_unix"].as_u64().unwrap() - hold["since_unix"].as_u64().unwrap()) / 60
+        }
+
+        /// A take the stand-in for ComfyUI keeps under way until the test clears `hold`.
+        async fn made_until_cleared(rig: &Rig, words: &str) -> String {
+            rig.set("hold", "");
+            let id = rig.ordered(super::words(words).text("raw", "true")).await;
+            rig.reaches(&id, "generating").await;
+            rig.posted("comfyui", "/prompt").await;
+            id
+        }
+
+        #[tokio::test]
+        async fn an_agent_holds_the_queue_waits_until_the_desk_is_idle_and_lifts_its_own_hold() {
+            let rig = Rig::new().await;
+            let mut mcp = Mcp::open(&rig).await;
+            let first = made_until_cleared(&rig, "一本目").await;
+            let second = rig.ordered(words("二本目").text("raw", "true")).await;
+            rig.reaches(&second, "queued").await;
+
+            let for_five = json!({"by": "render", "reason": "描画の書き出し", "minutes": 5});
+            let put = mcp.answered("queue_hold", for_five).await;
+            assert_eq!(holders(&put), ["render"]);
+            assert_eq!(
+                (&put["held"], &put["making"], &put["queued"], &put["idle"]),
+                (&json!(true), &json!(1), &json!(1), &json!(false)),
+                "{put}"
+            );
+            assert_eq!(minutes_of(&put), 5);
+            assert_eq!(standing(&rig).await, put, "the same as the API");
+            let text = put.to_string();
+            for named in [first.as_str(), second.as_str(), "一本目", "default"] {
+                assert!(!text.contains(named), "the answer names no job: {text}");
+            }
+
+            let waiting = asked(&rig, "queue_status", json!({"wait_seconds": 30})).await;
+            let idle = answered_once_made(&rig, waiting).await;
+            assert_eq!(idle["queued"], 1, "{idle}");
+            assert_eq!(rig.job(&first).await["phase"], "done");
+            a_while().await;
+            assert_eq!(rig.job(&second).await["phase"], "queued", "not begun");
+
+            // the hold of another stays when the agent lifts its own
+            held_by_the_page(&rig).await;
+            let own = mcp.answered("queue_resume", json!({"by": "render"})).await;
+            assert_eq!(
+                (&own["held"], holders(&own)),
+                (&json!(true), vec!["画面".to_owned()])
+            );
+            let none = mcp.answered("queue_resume", json!({"by": "画面"})).await;
+            assert_eq!(none["held"], false, "{none}");
+            rig.reaches(&second, "done").await;
+        }
+
+        #[tokio::test]
+        async fn an_agent_that_holds_the_queue_waits_for_the_desk_in_the_same_call() {
+            let rig = Rig::new().await;
+            made_until_cleared(&rig, "一本目").await;
+            let asked_for = json!({"by": "render", "reason": "描画", "wait_seconds": 30});
+            let waiting = asked(&rig, "queue_hold", asked_for).await;
+            let idle = answered_once_made(&rig, waiting).await;
+            assert_eq!(
+                (&idle["held"], holders(&idle)),
+                (&json!(true), vec!["render".to_owned()])
+            );
+            assert_eq!(minutes_of(&idle), 30, "when none are said");
+            let mut mcp = Mcp::open(&rig).await;
+            let lifted = mcp.answered("queue_resume", json!({"by": "render"})).await;
+            assert_eq!(lifted["held"], false, "{lifted}");
+        }
+
+        #[tokio::test]
+        async fn the_tools_are_offered_and_what_an_agent_cannot_put_or_lift_is_refused() {
+            let rig = Rig::new().await;
+            let mut mcp = Mcp::open(&rig).await;
+            let list = mcp.call("tools/list", json!({})).await;
+            let tools = list["result"]["tools"].as_array().unwrap();
+            let mut names: Vec<&str> = tools
+                .iter()
+                .map(|tool| tool["name"].as_str().unwrap())
+                .collect();
+            names.sort_unstable();
+            assert_eq!(names, ["queue_hold", "queue_resume", "queue_status"]);
+            let schema = |name: &str| {
+                let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
+                tool["inputSchema"].clone()
+            };
+            assert_eq!(schema("queue_resume")["required"], json!(["by"]));
+            assert_eq!(
+                schema("queue_hold")["properties"]["minutes"]["type"],
+                "integer",
+                "a hold without an end is not offered"
+            );
+
+            held_by_the_page(&rig).await;
+            let page = standing(&rig).await;
+            for (name, arguments, why) in [
+                (
+                    "queue_hold",
+                    json!({"by": "a", "reason": "b", "minutes": 0}),
+                    "`minutes`",
+                ),
+                (
+                    "queue_hold",
+                    json!({"by": "a", "reason": "b", "minutes": 241}),
+                    "`minutes`",
+                ),
+                (
+                    "queue_hold",
+                    json!({"by": "a", "reason": "b", "minutes": null}),
+                    "`minutes`",
+                ),
+                ("queue_hold", json!({"by": " ", "reason": "b"}), "`by`"),
+                ("queue_hold", json!({"by": "a", "reason": ""}), "`reason`"),
+                ("queue_resume", json!({"by": ""}), "`by`"),
+                ("queue_resume", json!({}), "`by`"),
+                (
+                    "queue_hold",
+                    json!({"by": "a", "reason": "b", "until": 1}),
+                    "`until`",
+                ),
+            ] {
+                let refused = mcp.tool(name, arguments.clone()).await;
+                assert!(
+                    refused.as_ref().is_err_and(|text| text.contains(why)),
+                    "{name} {arguments}: {refused:?}"
+                );
+            }
+            assert_eq!(
+                standing(&rig).await,
+                page,
+                "the hold of the page stays alone"
+            );
+        }
+    }
 }
 
 mod leases {
