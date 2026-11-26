@@ -9,6 +9,7 @@ pub mod depot;
 pub mod desk;
 pub mod follow;
 pub mod gpu;
+pub mod hold;
 pub mod http;
 pub mod job;
 pub mod join;

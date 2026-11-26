@@ -4,6 +4,7 @@
 import type {
   DepotPicture,
   Export,
+  Holding,
   Info,
   Job,
   Label,
@@ -20,6 +21,10 @@ import depotZone from "./samples/depot.zone.json";
 import exportStarted from "./samples/export-started.json";
 import exportDone from "./samples/export.done.json";
 import exportNone from "./samples/export.none.json";
+import holdLifted from "./samples/hold-lifted.json";
+import holdPlaced from "./samples/hold-placed.json";
+import hold from "./samples/hold.json";
+import holdAgent from "./samples/hold.agent.json";
 import info from "./samples/info.json";
 import infoOne from "./samples/info.one.json";
 import jobsCancelled from "./samples/jobs.cancelled.json";
@@ -140,4 +145,8 @@ export const checked = [
   translationLost.body satisfies Read<Translation>,
   translationFailed.body satisfies Read<{ error: string; message: string }>,
   translationTooLong.body satisfies Read<{ error: string; message: string }>,
+  hold.body satisfies Read<Holding>,
+  holdAgent.body satisfies Read<Holding>,
+  holdPlaced.body satisfies Read<Holding>,
+  holdLifted.body satisfies Read<Holding>,
 ];

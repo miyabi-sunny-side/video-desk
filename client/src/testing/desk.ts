@@ -8,6 +8,8 @@ import {
   PAGE_VERSION,
   type DepotPicture,
   type Export,
+  type Hold,
+  type Holding,
   type Info,
   type Job,
   type Label,
@@ -206,6 +208,9 @@ const ROUTES = [
   "POST /api/prompts",
   "POST /api/translate",
   "GET /api/depot/pictures",
+  "GET /api/hold",
+  "PUT /api/hold",
+  "DELETE /api/hold",
 ] as const;
 export const routes: readonly string[] = ROUTES;
 
@@ -326,6 +331,8 @@ export function fakeDesk(options: { info?: string } = {}) {
   const stocked = new Map<string, DepotPicture[]>();
   const asked: Asked[] = [];
   const strays: string[] = [];
+  /** Those who hold the queue, in the order they began to. */
+  const holds: Hold[] = [];
   const held = new Map<string, (() => void)[]>();
   const failing = new Map<string, Sample | null>();
   let [jobsMade, labelsMade] = [0, 0];
@@ -456,6 +463,51 @@ export function fakeDesk(options: { info?: string } = {}) {
 
   /** The status of sample `name`. */
   const status = (name: string) => samples[name].status;
+
+  /**
+   * Puts the hold of `by` (in the place of one of the same name, whose beginning it keeps) as
+   * the desk answered one: `template` names the sample it is a copy of, and `minutes` how long
+   * it lasts, `null` until it is lifted.
+   */
+  function put(
+    template: string,
+    by: string,
+    reason: string,
+    minutes: number | null,
+  ): Hold {
+    const now = Math.floor(Date.now() / 1000);
+    const one: Hold = {
+      ...sample<Holding>(template).body.holds[0],
+      by,
+      reason,
+      since_unix: now,
+      until_unix: minutes === null ? null : now + minutes * 60,
+    };
+    const at = holds.findIndex((each) => each.by === by);
+    if (at === -1) {
+      holds.push(one);
+    } else {
+      holds[at] = { ...one, since_unix: holds[at].since_unix };
+    }
+    return one;
+  }
+
+  /** Where the queue stands, as sample `name` answers it. The stand-in borrows no GPU: it is idle once no job is made. */
+  function standing(name: string): Response {
+    const takes = jobs.flatMap((one) => one.takes);
+    const making = takes.filter((take) =>
+      ["waiting", "generating"].includes(take.phase),
+    ).length;
+    return answer(status(name), {
+      ...sample<Holding>(name).body,
+      held: holds.length > 0,
+      holds: structuredClone(holds),
+      making,
+      queued: takes.filter((take) => ["queued", "writing"].includes(take.phase))
+        .length,
+      idle: making === 0,
+    });
+  }
 
   interface Call {
     /** The parts of the path: `parts[3]` is the id in /api/jobs/{id}. */
@@ -654,6 +706,25 @@ export function fakeDesk(options: { info?: string } = {}) {
         pictures: label === null ? pictures : (stocked.get(label) ?? []),
       });
     },
+    "GET /api/hold": () => standing("hold"),
+    "PUT /api/hold": ({ body }) => {
+      const { by, reason, minutes } = body as {
+        by: string;
+        reason: string;
+        minutes?: number | null;
+      };
+      put("hold-placed", by, reason, minutes === undefined ? 30 : minutes);
+      return standing("hold-placed");
+    },
+    "DELETE /api/hold": ({ query }) => {
+      const by = query.get("by");
+      holds.splice(
+        0,
+        holds.length,
+        ...holds.filter((one) => by !== null && one.by !== by),
+      );
+      return standing("hold-lifted");
+    },
   };
 
   /** Waits while a test holds the answers to `key`; given up as fetch is, when `signal` aborts. */
@@ -731,6 +802,8 @@ export function fakeDesk(options: { info?: string } = {}) {
     stocks(id: string, held: DepotPicture[]) {
       stocked.set(id, held);
     },
+    /** Those who hold the queue. */
+    holds,
     /** Every request, in the order it came. */
     asked,
     /** What was asked that the stand-in does not know: a page test ends with none. */
@@ -753,6 +826,10 @@ export function fakeDesk(options: { info?: string } = {}) {
       become(one, kept(`jobs.${state}`));
     },
     label,
+    /** Holds the queue for `by`, as an agent does with the desk's API: for `minutes`, or with `null` until it is lifted. */
+    holdBy(by: string, reason: string, minutes: number | null = 30): Hold {
+      return put("hold.agent", by, reason, minutes);
+    },
     /** Has the label `id` an export in `phase` (a sample `export.<phase>`). */
     exported(id: string, phase: string) {
       exports[id] = stamped(

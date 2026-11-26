@@ -1,0 +1,12 @@
+{
+  "asked": "GET /api/hold",
+  "body": {
+    "held": false,
+    "holds": [],
+    "idle": true,
+    "making": 0,
+    "queued": 0
+  },
+  "status": 200,
+  "type": "application/json"
+}

@@ -1,0 +1,19 @@
+{
+  "asked": "GET /api/hold",
+  "body": {
+    "held": true,
+    "holds": [
+      {
+        "by": "render",
+        "reason": "描画の確認",
+        "since_unix": 1800000000,
+        "until_unix": 1800000000
+      }
+    ],
+    "idle": false,
+    "making": 1,
+    "queued": 1
+  },
+  "status": 200,
+  "type": "application/json"
+}

@@ -4,10 +4,12 @@
 //! The jobs of an R18 label lie apart from the others, under [`ZONE`], with what they made: a
 //! tool that reads files can leave that directory alone without opening it.
 mod export;
+mod holding;
 mod refs;
 mod zoning;
 
 pub use export::{At, Export, Step, Stopped, Unstarted};
+pub use holding::Unheld;
 pub use refs::Unlisted;
 pub use zoning::DepotMark;
 
@@ -572,6 +574,13 @@ pub struct Desk {
     joining: tokio::sync::Mutex<()>,
     /// `ffmpeg` and `ffprobe` were found when the desk was opened.
     ffmpeg: bool,
+    /// Those who hold the queue: the worker begins no next take while one is left. Kept in
+    /// [`holding::HOLDS`] as well.
+    queue_holds: Mutex<crate::hold::Holds>,
+    holds_file: PathBuf,
+    /// Told when a take ends and when the GPU is given back: what waits for the desk to be
+    /// idle looks again.
+    stirs: tokio::sync::watch::Sender<()>,
 }
 
 fn now() -> u64 {
@@ -681,7 +690,9 @@ impl Desk {
         let zone_dir = state.join(ZONE).join("jobs");
         let labels_file = state.join(LABELS);
         let borrowed_file = state.join(BORROWED);
+        let holds_file = state.join(holding::HOLDS);
         std::fs::create_dir_all(&jobs_dir)?;
+        let holds = holding::kept(&holds_file)?;
         export::clear(state);
         let ffmpeg = export::tools();
         if !ffmpeg && config.depot.is_some() {
@@ -739,6 +750,9 @@ impl Desk {
             exports: Mutex::new(export::Ledger::default()),
             joining: tokio::sync::Mutex::new(()),
             ffmpeg,
+            queue_holds: Mutex::new(holds),
+            holds_file,
+            stirs: tokio::sync::watch::Sender::new(()),
         };
         desk.tidy()?;
         desk.let_go_of_ended();
@@ -2168,14 +2182,16 @@ impl Desk {
     }
 
     /// Takes the next take: the one a stopped server left under way, which goes on from where
-    /// it was, or the next one from the queue whose job has its prompt.
+    /// it was, or, unless the queue is held, the next one from the queue whose job has its
+    /// prompt.
     fn claim(&self) -> Option<(Job, Take, Arc<Notify>, bool)> {
+        let held = self.held();
         let mut running = self
             .running
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut book = self.lock();
-        let (id, n) = job::next(&book.jobs).map(|(job, take)| (job.id.clone(), take.n))?;
+        let (id, n) = job::next(&book.jobs, held).map(|(job, take)| (job.id.clone(), take.n))?;
         let cancel = Arc::new(Notify::new());
         *running = Some(Running {
             id: id.clone(),
@@ -2225,9 +2241,9 @@ impl Desk {
     /// The workers: one has the LLM write the prompts of the jobs, one at a time, as soon as
     /// they are ordered; one leaves their reference pictures in the depot; one makes the
     /// depot's labels R18 after the labels that were made R18; the last makes the takes one
-    /// at a time, for as long as the server runs. Each begins with what a stopped server left
-    /// under way: the prompts and the pictures still to send, the depot's labels still to
-    /// make R18, the exports, and the take it was making.
+    /// at a time, for as long as the server runs and the queue is not held. Each begins with
+    /// what a stopped server left under way: the prompts and the pictures still to send, the
+    /// depot's labels still to make R18, the exports, and the take it was making.
     pub async fn run(self: Arc<Self>) {
         tokio::spawn(self.clone().word());
         tokio::spawn(self.clone().file());
@@ -2243,15 +2259,15 @@ impl Desk {
             }
             let Some((job, take, cancel, resumed)) = self.claim() else {
                 self.sweep_zone();
-                // a GPU that was borrowed is kept for a take whose prompt is being written
-                let refused = !self.wording() && !self.settle(&mut refusals).await;
-                if refused {
-                    tokio::select! {
-                        () = self.wake.notified() => {}
-                        () = crate::pace::wait(retry_after(refusals)) => {}
-                    }
-                } else {
-                    self.wake.notified().await;
+                // a GPU that was borrowed is kept for a take whose prompt is being written,
+                // unless the queue is held
+                let held = self.held();
+                let refused = (held || !self.wording()) && !self.settle(&mut refusals).await;
+                let hold_ends = self.until_a_hold_ends();
+                tokio::select! {
+                    () = self.wake.notified() => {}
+                    () = crate::pace::wait(retry_after(refusals)), if refused => {}
+                    () = tokio::time::sleep(hold_ends.unwrap_or_default()), if hold_ends.is_some() => {}
                 }
                 continue;
             };
@@ -2306,6 +2322,7 @@ impl Desk {
                 .running
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            self.stir();
             // nothing of the job is under way now, but the takes that wait for their turn
             self.take_back(&job.id).await;
         }
@@ -2624,11 +2641,11 @@ impl Desk {
         }
     }
 
-    /// With nothing left to make, gives back a GPU that was borrowed: also one a stopped
-    /// server had borrowed. Answers `false` when gpu-switch did not take it back, which
-    /// `refusals` counts: the tenant is in the middle of a job, as while a take that was
-    /// stopped leaves ComfyUI's queue, or gpu-switch did not answer. The GPU is then still
-    /// borrowed, across a restart as well, and ComfyUI goes on as it is.
+    /// With nothing left to make, or while the queue is held, gives back a GPU that was
+    /// borrowed: also one a stopped server had borrowed. Answers `false` when gpu-switch did
+    /// not take it back, which `refusals` counts: the tenant is in the middle of a job, as
+    /// while a take that was stopped leaves ComfyUI's queue, or gpu-switch did not answer. The
+    /// GPU is then still borrowed, across a restart as well, and ComfyUI goes on as it is.
     async fn settle(&self, refusals: &mut u32) -> bool {
         if !self.borrowed.load(Ordering::SeqCst) {
             return true;
@@ -2659,6 +2676,7 @@ impl Desk {
         {
             warn!("{}: {e}", self.borrowed_file.display());
         }
+        self.stir();
         true
     }
 

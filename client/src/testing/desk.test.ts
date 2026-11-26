@@ -300,6 +300,23 @@ const situations: Record<
     ),
   still: (desk) =>
     desk.fetch(`/api/jobs/${desk.has("一本目", "still").id}/takes/1/still`),
+  hold: (desk) => desk.fetch("/api/hold"),
+  "hold-placed": (desk) =>
+    desk.fetch("/api/hold", {
+      method: "PUT",
+      body: JSON.stringify({ by: "画面", reason: "画面から", minutes: null }),
+    }),
+  "hold-lifted": (desk) => {
+    desk.holdBy("画面", "画面から", null);
+    return desk.fetch("/api/hold", { method: "DELETE" });
+  },
+  "hold.agent": (desk) => {
+    // one take is made and one waits, while an agent holds the queue for a while
+    desk.has("一本目", "generating");
+    desk.has("二本目", "queued");
+    desk.holdBy("render", "描画の確認", 30);
+    return desk.fetch("/api/hold");
+  },
 };
 // the jobs as each state lists them
 for (const name of Object.keys(samples).filter((one) =>
@@ -395,6 +412,28 @@ describe("what a test makes the stand-in do", () => {
     ]);
     expect(desk.asked[0].body).toEqual({ name: "解説", r18: false });
     expect(desk.strays).toEqual(["GET /api/nothing"]);
+  });
+
+  it("holds the queue for each name once, and lifts one hold by its name or every hold", async () => {
+    const desk = fakeDesk();
+    const put = (by: string, minutes?: number | null) =>
+      desk.fetch("/api/hold", {
+        method: "PUT",
+        body: JSON.stringify({ by, reason: "確認", minutes }),
+      });
+    await put("a");
+    await put("b", null);
+    const again = await (await put("a", 5)).json();
+    expect(again.holds.map((one: { by: string }) => one.by)).toEqual([
+      "a",
+      "b",
+    ]);
+    expect(again.holds[0].until_unix - again.holds[0].since_unix).toBe(300);
+    expect(again.holds[1].until_unix).toBeNull();
+    const lifted = await desk.fetch("/api/hold?by=a", { method: "DELETE" });
+    expect((await lifted.json()).holds).toHaveLength(1);
+    await desk.fetch("/api/hold", { method: "DELETE" });
+    expect(desk.holds).toEqual([]);
   });
 
   it("makes a job of a state with the words and the fields it is given", () => {

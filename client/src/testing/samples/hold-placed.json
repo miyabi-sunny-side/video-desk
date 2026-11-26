@@ -1,0 +1,19 @@
+{
+  "asked": "PUT /api/hold",
+  "body": {
+    "held": true,
+    "holds": [
+      {
+        "by": "画面",
+        "reason": "画面から",
+        "since_unix": 1800000000,
+        "until_unix": null
+      }
+    ],
+    "idle": true,
+    "making": 0,
+    "queued": 0
+  },
+  "status": 200,
+  "type": "application/json"
+}

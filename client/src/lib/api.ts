@@ -195,6 +195,29 @@ export interface DepotPicture {
   height: number | null;
 }
 
+/** One who holds the queue: no next take is begun while one does. */
+export interface Hold {
+  /** Who holds it. */
+  by: string;
+  /** What for. */
+  reason: string;
+  since_unix: number;
+  /** When it runs out by itself; `null` for one that lasts until it is lifted. */
+  until_unix: number | null;
+}
+
+/** Where the queue stands. It names no job. */
+export interface Holding {
+  held: boolean;
+  holds: Hold[];
+  /** How many takes are being made: the one under way is made to its end. */
+  making: number;
+  /** How many takes wait for their turn, of every label. */
+  queued: number;
+  /** Nothing is being made, and the GPU the desk borrowed is given back. */
+  idle: boolean;
+}
+
 /** The request was not taken. `error` is the server's code; `slot` the picture it is about. */
 export class Refused extends Error {
   error: string;
@@ -454,4 +477,23 @@ export async function settleOn(id: string, n: number): Promise<Job> {
 
 export async function cancelJob(id: string): Promise<void> {
   await json<Job>(await fetch(`/api/jobs/${id}/cancel`, { method: "POST" }));
+}
+
+/** Where the queue stands. */
+export async function fetchHold(): Promise<Holding> {
+  return json<Holding>(await fetch("/api/hold"));
+}
+
+/** Holds the queue from the page, until it is lifted. */
+export async function holdQueue(): Promise<Holding> {
+  return send<Holding>("PUT", "/api/hold", {
+    by: "画面",
+    reason: "画面から",
+    minutes: null,
+  });
+}
+
+/** Lifts every hold: the queue goes on. */
+export async function resumeQueue(): Promise<Holding> {
+  return send<Holding>("DELETE", "/api/hold");
 }

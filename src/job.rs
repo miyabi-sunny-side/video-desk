@@ -706,9 +706,9 @@ pub fn id(stamp: &str, noise: u32) -> String {
 /// The take to make next, and its job: one the server was making when it stopped, which goes
 /// on from where it was; else, of the takes whose job has its prompt, the one that was asked
 /// for first. A take that waits for the prompt of its job lets the ones behind it go first.
-/// `jobs` is oldest first.
+/// While the queue is `held`, the take under way alone. `jobs` is oldest first.
 #[must_use]
-pub fn next(jobs: &[Job]) -> Option<(&Job, &Take)> {
+pub fn next(jobs: &[Job], held: bool) -> Option<(&Job, &Take)> {
     let takes = || {
         jobs.iter()
             .enumerate()
@@ -720,6 +720,7 @@ pub fn next(jobs: &[Job]) -> Option<(&Job, &Take)> {
             .filter(|(_, job, take)| take.waits() && job.ready().is_some())
             .min_by_key(|(at, _, take)| (take.asked_micros, *at, take.n))
     };
+    let turn = || if held { None } else { turn() };
     under_way.or_else(turn).map(|(_, job, take)| (job, take))
 }
 
@@ -997,7 +998,11 @@ mod tests {
     }
 
     fn picked(jobs: &[Job]) -> Option<(String, u32)> {
-        next(jobs).map(|(job, take)| (job.id.clone(), take.n))
+        next(jobs, false).map(|(job, take)| (job.id.clone(), take.n))
+    }
+
+    fn picked_held(jobs: &[Job]) -> Option<(String, u32)> {
+        next(jobs, true).map(|(job, take)| (job.id.clone(), take.n))
     }
 
     fn worded(jobs: &mut [Job]) {
@@ -1049,6 +1054,31 @@ mod tests {
             worded(&mut jobs);
             assert_eq!(picked(&jobs), Some(("c".into(), 3)), "{phase:?}");
         }
+    }
+
+    #[test]
+    fn a_held_queue_goes_on_with_the_take_under_way_and_begins_no_other() {
+        let mut jobs = [
+            with_takes("a", 100, &[Phase::Done, Phase::Queued]),
+            with_takes("b", 200, &[Phase::Queued]),
+        ];
+        worded(&mut jobs);
+        assert_eq!(picked_held(&jobs), None, "nothing is begun");
+        for phase in [Phase::Waiting, Phase::Generating] {
+            jobs[1].take_mut(1).expect("a take").phase = phase;
+            assert_eq!(
+                picked_held(&jobs),
+                Some(("b".into(), 1)),
+                "made to its end: {phase:?}"
+            );
+        }
+        jobs[1].take_mut(1).expect("a take").phase = Phase::Done;
+        assert_eq!(picked_held(&jobs), None);
+        assert_eq!(
+            picked(&jobs),
+            Some(("a".into(), 2)),
+            "the queue goes on where it was once it is not held"
+        );
     }
 
     #[test]

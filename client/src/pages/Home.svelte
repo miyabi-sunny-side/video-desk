@@ -44,7 +44,7 @@
   import { closesStage, sequence, sources, taken } from "../lib/preview";
   import Preview from "../lib/Preview.svelte";
   import PromptEditor from "../lib/PromptEditor.svelte";
-  import { refreshLabels, shelf } from "../lib/shelf.svelte";
+  import { refreshHold, refreshLabels, shelf } from "../lib/shelf.svelte";
   import Slot from "../lib/Slot.svelte";
   import { heard } from "../lib/stale";
   import {
@@ -214,6 +214,7 @@
       const [list, last] = await Promise.all([
         fetchJobs(label),
         fetchExport(label),
+        refreshHold(),
       ]);
       // not shown: the answer for a tab that was left in the meantime, one that is older
       // than what is on screen, and one from before a new order of the list was kept

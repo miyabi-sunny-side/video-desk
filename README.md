@@ -39,6 +39,11 @@ the finished ones can be joined in that order into one video and written to
 plays the videos one after the other as they would be joined
 (["Playing the joined video on the page"](#playing-the-joined-video-on-the-page)).
 
+When another program needs the GPU of the same machine for a while, it can hold the queue.
+video-desk then finishes the video it is making, begins no other and gives the GPU back, until
+the program lets go or the time it asked for runs out
+([Holding the queue](#holding-the-queue)). The page has a button for it too.
+
 It has no authentication: run it on a home network you trust and do not publish the port.
 
 ## Requirements
@@ -384,7 +389,9 @@ switch for stills, and an order for one is refused.
    of a job, as for the seconds after a take is stopped, until ComfyUI has let go of it.
    video-desk then asks again by itself, after two seconds at first and twice as long after
    each refusal, up to once a minute. A take that is ordered meanwhile is made on the GPU
-   first, and the GPU is given back when nothing is left to make again.
+   first, and the GPU is given back when nothing is left to make again. While the queue is
+   held, the GPU is given back as soon as the take under way is made
+   ([Holding the queue](#holding-the-queue)).
 
 Stopping a job takes its prompt out of ComfyUI's queue and interrupts it when it is running.
 Deleting a job removes its pictures and its video.
@@ -489,6 +496,54 @@ Besides the jobs:
   left half-done, or did not reach ComfyUI, is finished when video-desk starts again, once
   the job it goes on with has ended: until then ComfyUI may still load a picture the two
   jobs share.
+
+## Holding the queue
+
+A program that needs the GPU of the same machine for a while, such as a renderer or a test
+that loads a model of its own, can hold the queue. While it is held, video-desk makes the take
+it is making to its end, begins no other, and gives back the GPU it borrowed for it, also
+while the LLM still writes a prompt. Orders are taken, and their prompts are written, as
+always; their takes wait in the queue. Once nobody holds the queue, the takes that waited are
+made in the order they were asked for.
+
+On the page, the pause button left of the menu holds the queue until you let it go. While the
+queue is held, the button turns into 再開, and a line under the header says who holds it, what
+for and when it goes on by itself, and, while a video is being made, that it is made to its
+end. The 再開 of that line lets every hold go at once. The line shows under every tab.
+
+A program holds the queue under a name of its own (`by`) and says what for (`reason`, which
+the page shows), then waits until the GPU is free:
+
+```sh
+curl -s -X PUT localhost:5018/api/hold -H 'Content-Type: application/json' \
+  -d '{"by": "three-live", "reason": "書き出し", "minutes": 30}'
+curl -s 'localhost:5018/api/hold?wait=600'
+# answers {"held":true,"holds":[{"by":"three-live","reason":"書き出し","since_unix":1795709384,
+#   "until_unix":1795711184}],"making":0,"queued":2,"idle":true}
+curl -s -X DELETE 'localhost:5018/api/hold?by=three-live'
+```
+
+- **Idle.** `idle` is `true` once no take is being made and video-desk has given back the GPU
+  it borrowed. `?wait=<seconds>` (at most 600) answers as soon as it is, or when the seconds
+  have gone by: ask again while it is `false`. Begin the work on the GPU once it is `true`.
+- **Until when.** `minutes` is a whole number from 1 to 240, 30 when it is left out, or `null`
+  for a hold that lasts until it is let go, as the page's does. A hold runs out by itself at
+  its time, so a program that forgets to let go holds the queue no longer than it said. For
+  longer work, hold the queue again before the time comes.
+- **Several at once.** Any number of names can hold the queue; it goes on once the last of
+  them lets go. Holding it again under the same name takes the place of that name's hold
+  (for a later time, or another reason) and keeps the time it began. `DELETE` with `by` lets
+  go of that name's hold alone, and without `by` of every hold. Letting go of a name that
+  holds nothing answers how the queue stands.
+- **What the answer tells.** Each hold has `by`, `reason`, `since_unix` and `until_unix`
+  (`null` for one that lasts until it is let go). `making` is the number of takes being made
+  (0 or 1), and `queued` the number of takes that wait, of every label, also while their
+  prompt is written. The answer names no job: no id, words or label of one.
+- **Across a restart.** The holds are written to `hold.json` in the state directory before the
+  request is answered. A video-desk that is started again, after an update or a crash, holds
+  the queue as it was, finishes the take it was making, and takes out a hold whose time came
+  while it was stopped. The log names who put, renewed, let go of or ran out of a hold, and
+  leaves the reason out.
 
 ## Changing the prompt before the video is made
 
@@ -1083,6 +1138,9 @@ picture a still changes are not.
 | `GET /api/jobs/{id}/pictures/{file}` | A picture of the job (`first.png`), or its small copy (`first.thumb.jpg`) |
 | `GET /api/depot/pictures` | The pictures of the depot for the picker, newest first, up to 300. With `label={id}`, those under the depot's label that has the name of that label: none when the depot has no such label, or when it is R18 there and the label is not. `from={id}` names the label the page is under: an R18 `label` from an ordinary one answers `400` with `label_zoned`. `404` for a label that does not exist |
 | `GET /api/depot/thumb/{source}/{path}` | The small copy of a picture of the depot |
+| `GET /api/hold` | Whether the queue is held: `{"held", "holds", "making", "queued", "idle"}`; with `wait=<seconds>`, once it is idle ([Holding the queue](#holding-the-queue)) |
+| `PUT /api/hold` | Holds the queue. JSON `{"by", "reason", "minutes"}`; answers as `GET` does |
+| `DELETE /api/hold` | Lets go of the hold of `?by=<name>`, or of every hold without `by`. Answers as `GET` does |
 | `GET /healthz`, `GET /api/health` | Liveness |
 
 Fields of `POST /api/jobs`:
@@ -1253,7 +1311,22 @@ label that does not exist in the body of a request (`no_such_label`), `409` for 
 another label has (`name_taken`), for a label jobs are still under (`not_empty`) and for
 marking the default label R18 or deleting it (`default_label`).
 
+A hold that is not put answers `400` with `{"error", "message"}`: `by_empty` and `by_too_long`
+for a name that is empty or longer than 40 characters, `reason_empty` and `reason_too_long`
+for a reason that is empty or longer than 120, `minutes_invalid` for `minutes` that are not a
+whole number from 1 to 240 or `null`, and `invalid` for a body that is not one of these
+fields. `DELETE /api/hold?by=` with an empty name is `by_empty`, and a `wait` that is not a
+whole number of seconds `invalid`. Names and reasons are kept on one line, without the space
+around them.
+
 ## Limits
+
+- Holding the queue does not stop the take being made: it is made to its end, which can take
+  minutes. Stop its job to end it sooner.
+- Holding the queue keeps video-desk from beginning takes; it does not keep others from the
+  GPU. Who gets it next is up to gpu-switch.
+- The page shows a hold that a program puts when it next reads the list: every 1.5 seconds
+  while a take is under way, every 6 seconds otherwise.
 
 - A still that changes a frame of a video is not a clean copy of it at a larger size. The
   frame has 0.4 megapixels, and the steps along its edges stay visible at 2 or 4.

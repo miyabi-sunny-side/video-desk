@@ -2,9 +2,10 @@
 use crate::{
     depot,
     desk::{
-        self, Desk, Export, Missing, Order, Passage, Refusal, Source, Unchanged, Undrafted,
+        self, Desk, Export, Missing, Order, Passage, Refusal, Source, Unchanged, Undrafted, Unheld,
         Unlisted, Unstarted, Untranslated,
     },
+    hold,
     job::{self, Job, Kind},
     label::{self, Label},
     shot::Shape,
@@ -62,6 +63,7 @@ pub fn app(desk: Arc<Desk>) -> Router {
         .route("/translate", post(translate_passage))
         .route("/depot/pictures", get(depot_pictures))
         .route("/depot/thumb/{source}/{*path}", get(depot_thumb))
+        .route("/hold", get(standing).put(hold_queue).delete(resume_queue))
         .fallback(api_not_found);
 
     Router::new()
@@ -1007,6 +1009,91 @@ async fn depot_pictures(State(desk): State<Arc<Desk>>, Query(asked): Query<Label
     match items {
         Ok(items) => Json(json!({"pictures": pictures_of(&items)})).into_response(),
         Err(problem) => problem,
+    }
+}
+
+/// The answer to a hold that was not put, or not lifted.
+fn unheld(unheld: Unheld) -> Response {
+    use hold::Refusal as R;
+    let (error, message) = match unheld {
+        Unheld::Storage(message) => {
+            return problem(StatusCode::INTERNAL_SERVER_ERROR, "storage", message);
+        }
+        Unheld::Refused(R::ByEmpty) => ("by_empty", "say who holds the queue".to_owned()),
+        Unheld::Refused(R::ByTooLong) => (
+            "by_too_long",
+            format!(
+                "who holds the queue is named in at most {} characters",
+                hold::BY_MAX
+            ),
+        ),
+        Unheld::Refused(R::ReasonEmpty) => ("reason_empty", "say what for".to_owned()),
+        Unheld::Refused(R::ReasonTooLong) => (
+            "reason_too_long",
+            format!("the reason is at most {} characters", hold::REASON_MAX),
+        ),
+        Unheld::Refused(R::Minutes) => (
+            "minutes_invalid",
+            format!(
+                "minutes is a whole number from 1 to {}, or null for a hold that lasts until it is lifted",
+                hold::MOST_MINUTES
+            ),
+        ),
+    };
+    problem(StatusCode::BAD_REQUEST, error, message)
+}
+
+#[derive(Deserialize)]
+struct Waiting {
+    wait: Option<String>,
+}
+
+/// Where the queue stands; with `wait`, once the desk is idle or after so many seconds.
+async fn standing(State(desk): State<Arc<Desk>>, Query(waiting): Query<Waiting>) -> Response {
+    let seconds = match waiting.wait.as_deref().map(str::parse::<u64>) {
+        None => 0,
+        Some(Ok(seconds)) => seconds.min(hold::MOST_WAIT),
+        Some(Err(_)) => {
+            return problem(
+                StatusCode::BAD_REQUEST,
+                "invalid",
+                "wait is a whole number of seconds",
+            );
+        }
+    };
+    Json(desk.standing_after(Duration::from_secs(seconds)).await).into_response()
+}
+
+/// What the queue is held with.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewHold {
+    by: String,
+    reason: String,
+    #[serde(default)]
+    minutes: hold::Minutes,
+}
+
+async fn hold_queue(State(desk): State<Arc<Desk>>, body: axum::body::Bytes) -> Response {
+    let new = match serde_json::from_slice::<NewHold>(&body) {
+        Ok(new) => new,
+        Err(e) => return problem(StatusCode::BAD_REQUEST, "invalid", e.to_string()),
+    };
+    match desk.hold(&new.by, &new.reason, &new.minutes) {
+        Ok(standing) => Json(standing).into_response(),
+        Err(refused) => unheld(refused),
+    }
+}
+
+#[derive(Deserialize)]
+struct Lifting {
+    by: Option<String>,
+}
+
+async fn resume_queue(State(desk): State<Arc<Desk>>, Query(lifting): Query<Lifting>) -> Response {
+    match desk.resume(lifting.by.as_deref()) {
+        Ok(standing) => Json(standing).into_response(),
+        Err(refused) => unheld(refused),
     }
 }
 

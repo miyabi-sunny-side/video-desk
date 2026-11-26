@@ -10012,6 +10012,378 @@ mod others {
 /// their stand-in for the desk answers with copies of them. Each test here takes the real desk
 /// through a scenario, puts to fixed values what changes from run to run, and compares what
 /// the desk answered with the samples. `SAMPLES=write` writes them anew.
+mod holding {
+    use super::*;
+    use reqwest::Method;
+
+    /// Holds the queue for `by`, as long as `minutes` says (`Value::Null` until it is lifted;
+    /// left out for the 30 minutes of a hold that names no time).
+    async fn hold(rig: &Rig, by: &str, minutes: Option<Value>) -> Value {
+        let mut body = json!({"by": by, "reason": format!("{by} の確認")});
+        if let Some(minutes) = minutes {
+            body["minutes"] = minutes;
+        }
+        let (status, standing) = rig.send(Method::PUT, "/api/hold", body).await;
+        assert_eq!(status, 200, "{standing}");
+        standing
+    }
+
+    /// Lifts the hold of `by`, or every hold.
+    async fn lift(rig: &Rig, by: Option<&str>) -> Value {
+        let path = by.map_or("/api/hold".to_owned(), |by| format!("/api/hold?by={by}"));
+        let (status, standing) = rig.send(Method::DELETE, &path, Value::Null).await;
+        assert_eq!(status, 200, "{standing}");
+        standing
+    }
+
+    async fn standing(rig: &Rig) -> Value {
+        let (status, standing) = rig.get("/api/hold").await;
+        assert_eq!(status, 200, "{standing}");
+        standing
+    }
+
+    /// Who holds the queue, as the desk answers.
+    fn holders(standing: &Value) -> Vec<String> {
+        let holds = standing["holds"].as_array().unwrap().iter();
+        holds
+            .map(|one| one["by"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// Long enough for a desk that is not held to begin the next take: it looks again at once,
+    /// and asks the GPU again every 3 seconds at tempo 1.
+    async fn a_while() {
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+    }
+
+    /// Waits until the desk is idle, as `?wait=` answers it.
+    async fn idle(rig: &Rig) -> Value {
+        let (status, standing) = rig.get("/api/hold?wait=20").await;
+        assert_eq!(status, 200, "{standing}");
+        assert_eq!(standing["idle"], true, "{standing}");
+        standing
+    }
+
+    #[tokio::test]
+    async fn a_held_queue_makes_the_take_under_way_gives_the_gpu_back_and_begins_no_other() {
+        let rig = Rig::new().await;
+        rig.set("hold", "");
+        let first = rig.ordered(words("一本目").text("raw", "true")).await;
+        rig.reaches(&first, "generating").await;
+        rig.posted("comfyui", "/prompt").await;
+        // the prompt of the second is written while the queue is held
+        rig.set("llm_hold", "");
+        let second = rig.ordered(words("二本目")).await;
+        rig.reaches(&second, "writing").await;
+
+        let held = hold(&rig, "render", Some(json!(30))).await;
+        assert_eq!(held["held"], true, "{held}");
+        assert_eq!(holders(&held), ["render"]);
+        assert_eq!(
+            (held["making"].clone(), held["queued"].clone()),
+            (json!(1), json!(1))
+        );
+        assert_eq!(held["idle"], false, "a take is made");
+        let until = held["holds"][0]["until_unix"].as_u64().unwrap();
+        let since = held["holds"][0]["since_unix"].as_u64().unwrap();
+        assert_eq!(until - since, 30 * 60, "{held}");
+        let text = held.to_string();
+        for named in [
+            first.as_str(),
+            second.as_str(),
+            "一本目",
+            "二本目",
+            "default",
+        ] {
+            assert!(!text.contains(named), "the answer names no job: {text}");
+        }
+
+        rig.clear("hold");
+        rig.reaches(&first, "done").await;
+        // given back while the prompt of the second is written: not kept for it
+        given_back(&rig).await;
+        let idle = idle(&rig).await;
+        assert_eq!(
+            (idle["making"].clone(), idle["queued"].clone()),
+            (json!(0), json!(1))
+        );
+        assert_eq!(rig.job(&second).await["phase"], "writing");
+        rig.clear("llm_hold");
+        rig.reaches(&second, "queued").await;
+        // an order is taken while the queue is held, and waits behind the one before it
+        let third = rig.ordered(words("三本目")).await;
+        rig.reaches(&third, "queued").await;
+        a_while().await;
+        assert_eq!(rig.job(&second).await["phase"], "queued", "not begun");
+        assert_eq!(restart::queued_in_order(&rig), std::slice::from_ref(&first));
+        assert_eq!(rig.posts("gpu-switch", "/api/switch").len(), 1);
+
+        let lifted = lift(&rig, Some("render")).await;
+        assert_eq!(lifted["held"], false, "{lifted}");
+        rig.reaches(&third, "done").await;
+        assert_eq!(rig.job(&second).await["phase"], "done");
+        assert_eq!(
+            restart::queued_in_order(&rig),
+            [first, second, third],
+            "in the order they were asked for, each once"
+        );
+        let logged = rig.logged("render");
+        assert!(
+            logged.iter().any(|line| line.contains("the queue is held"))
+                && logged.iter().any(|line| line.contains("a hold is lifted")),
+            "{logged:?}"
+        );
+        assert!(
+            !std::fs::read_to_string(rig.path("server.log"))
+                .unwrap()
+                .contains("render の確認"),
+            "the reason stays out of the log"
+        );
+    }
+
+    #[tokio::test]
+    async fn waiting_for_the_desk_to_be_idle_answers_once_the_take_is_made_and_the_gpu_given_back()
+    {
+        let rig = Rig::new().await;
+        rig.set("hold", "");
+        let id = rig.ordered(words("猫")).await;
+        rig.reaches(&id, "generating").await;
+        hold(&rig, "render", None).await;
+
+        let started = Instant::now();
+        let (status, busy) = rig.get("/api/hold?wait=1").await;
+        assert_eq!(status, 200);
+        assert_eq!(busy["idle"], false, "{busy}");
+        assert!(
+            started.elapsed() >= Duration::from_secs(1),
+            "it waited the second"
+        );
+
+        let waiting = {
+            let http = rig.http.clone();
+            let url = rig.url("/api/hold?wait=30");
+            tokio::spawn(async move {
+                let answer = http.get(url).send().await.unwrap();
+                answer.json::<Value>().await.unwrap()
+            })
+        };
+        a_while().await;
+        assert!(!waiting.is_finished(), "not while the take is made");
+        rig.clear("hold");
+        let cleared = Instant::now();
+        let answered = waiting.await.unwrap();
+        assert!(
+            cleared.elapsed() < Duration::from_secs(10),
+            "answered once it was idle, not at the end of the wait"
+        );
+        assert_eq!(answered["idle"], true, "{answered}");
+        assert_eq!(answered["making"], 0);
+        assert!(!rig.path("owner").exists(), "the GPU was given back first");
+        assert_eq!(rig.job(&id).await["phase"], "done");
+
+        let (status, at_once) = rig.get("/api/hold?wait=600").await;
+        assert_eq!(
+            (status, at_once["idle"].clone()),
+            (200, json!(true)),
+            "idle at once"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_queue_goes_on_once_the_last_of_two_holds_is_lifted() {
+        let rig = Rig::new().await;
+        hold(&rig, "a", None).await;
+        let both = hold(&rig, "b", Some(Value::Null)).await;
+        assert_eq!(holders(&both), ["a", "b"]);
+        assert_eq!(
+            both["holds"][1]["until_unix"],
+            Value::Null,
+            "until it is lifted"
+        );
+        let id = rig.ordered(words("猫")).await;
+        rig.reaches(&id, "queued").await;
+
+        let one = lift(&rig, Some("a")).await;
+        assert_eq!(
+            (one["held"].clone(), holders(&one)),
+            (json!(true), vec!["b".to_owned()])
+        );
+        let nobody = lift(&rig, Some("nobody")).await;
+        assert_eq!(
+            nobody, one,
+            "lifting what is not there answers how it stands"
+        );
+        a_while().await;
+        assert_eq!(rig.job(&id).await["phase"], "queued", "b holds it still");
+        assert!(rig.posts("gpu-switch", "/api/switch").is_empty());
+
+        let unix = || {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+            now.unwrap().as_secs()
+        };
+        let asked = unix();
+        let again = hold(&rig, "b", Some(json!(5))).await;
+        assert_eq!(holders(&again), ["b"], "the same name, now for 5 minutes");
+        let until = again["holds"][0]["until_unix"].as_u64().unwrap();
+        assert!(
+            (asked + 5 * 60..=unix() + 5 * 60).contains(&until),
+            "{again}"
+        );
+        assert_eq!(
+            again["holds"][0]["since_unix"], both["holds"][1]["since_unix"],
+            "held since it was first asked for"
+        );
+        lift(&rig, Some("b")).await;
+        rig.reaches(&id, "done").await;
+
+        hold(&rig, "a", None).await;
+        hold(&rig, "b", None).await;
+        let none = lift(&rig, None).await;
+        assert_eq!(
+            (none["held"].clone(), none["holds"].clone()),
+            (json!(false), json!([]))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_hold_runs_out_at_its_time_also_after_a_restart() {
+        let mut rig = Rig::new().await;
+        hold(&rig, "render", None).await;
+        let id = rig.ordered(words("猫")).await;
+        rig.reaches(&id, "queued").await;
+        rig.stop_server();
+        // the time has nearly come while the desk was stopped
+        let file = rig.path("state/hold.json");
+        let mut kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        kept[0]["until_unix"] = json!(now + 3);
+        std::fs::write(&file, kept.to_string()).unwrap();
+        rig.start_server().await;
+        let held = standing(&rig).await;
+        assert_eq!(held["held"], true, "{held}");
+        assert_eq!(held["holds"][0]["until_unix"], now + 3, "the time it had");
+        assert_eq!(rig.job(&id).await["phase"], "queued");
+        rig.reaches(&id, "done").await;
+        let done = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        assert!(done >= now + 3, "not before its time");
+        assert_eq!(standing(&rig).await["held"], false, "ran out");
+        assert!(
+            rig.logged("render")
+                .iter()
+                .any(|line| line.contains("a hold ran out")),
+            "said with who held it"
+        );
+
+        // one that ran out while the desk was stopped is gone when it starts
+        hold(&rig, "later", None).await;
+        rig.stop_server();
+        let mut kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        kept[0]["until_unix"] = json!(now - 1);
+        std::fs::write(&file, kept.to_string()).unwrap();
+        rig.start_server().await;
+        assert_eq!(standing(&rig).await["held"], false);
+        let logged = rig.logged("later");
+        assert!(
+            logged
+                .iter()
+                .any(|line| line.contains("ran out while the desk was stopped")),
+            "{logged:?}"
+        );
+        let other = rig.ordered(words("犬")).await;
+        rig.reaches(&other, "done").await;
+    }
+
+    #[tokio::test]
+    async fn a_held_queue_stays_held_after_a_kill_and_makes_the_take_it_was_making() {
+        let mut rig = Rig::new().await;
+        rig.set("hold", "");
+        let first = rig.ordered(words("一本目")).await;
+        rig.reaches(&first, "generating").await;
+        rig.posted("comfyui", "/prompt").await;
+        let second = rig.ordered(words("二本目")).await;
+        rig.reaches(&second, "queued").await;
+        hold(&rig, "画面", Some(Value::Null)).await;
+        rig.kill_server(KILL);
+
+        rig.start_server().await;
+        let held = standing(&rig).await;
+        assert_eq!(
+            (held["held"].clone(), holders(&held)),
+            (json!(true), vec!["画面".to_owned()])
+        );
+        assert_eq!(held["making"], 1, "the take it was making goes on");
+        rig.clear("hold");
+        rig.reaches(&first, "done").await;
+        idle(&rig).await;
+        a_while().await;
+        assert_eq!(rig.job(&second).await["phase"], "queued", "not begun");
+        assert!(!rig.path("owner").exists(), "the GPU was given back");
+        assert_eq!(
+            restart::queued_in_order(&rig),
+            std::slice::from_ref(&first),
+            "made once"
+        );
+
+        lift(&rig, None).await;
+        rig.reaches(&second, "done").await;
+        assert_eq!(restart::queued_in_order(&rig), [first, second]);
+    }
+
+    #[tokio::test]
+    async fn holds_that_cannot_be_put_are_refused_with_the_reason() {
+        let rig = Rig::new().await;
+        let put = |body: Value| rig.send(Method::PUT, "/api/hold", body);
+        for (body, error) in [
+            (json!({"by": " ", "reason": "描画"}), "by_empty"),
+            (
+                json!({"by": "x".repeat(41), "reason": "描画"}),
+                "by_too_long",
+            ),
+            (json!({"by": "render", "reason": ""}), "reason_empty"),
+            (
+                json!({"by": "render", "reason": "字".repeat(121)}),
+                "reason_too_long",
+            ),
+            (
+                json!({"by": "render", "reason": "描画", "minutes": 0}),
+                "minutes_invalid",
+            ),
+            (
+                json!({"by": "render", "reason": "描画", "minutes": 241}),
+                "minutes_invalid",
+            ),
+            (
+                json!({"by": "render", "reason": "描画", "minutes": "30"}),
+                "minutes_invalid",
+            ),
+            (json!({"by": "render"}), "invalid"),
+            (
+                json!({"by": "render", "reason": "描画", "until": 1}),
+                "invalid",
+            ),
+        ] {
+            let (status, refused) = put(body.clone()).await;
+            assert_eq!(
+                (status, refused["error"].as_str()),
+                (400, Some(error)),
+                "{body}"
+            );
+        }
+        let (status, refused) = rig.send(Method::DELETE, "/api/hold?by=", Value::Null).await;
+        assert_eq!((status, refused["error"].as_str()), (400, Some("by_empty")));
+        let (status, refused) = rig.get("/api/hold?wait=soon").await;
+        assert_eq!((status, refused["error"].as_str()), (400, Some("invalid")));
+        assert_eq!(standing(&rig).await["held"], false, "nothing was held");
+        assert!(!rig.path("state/hold.json").exists(), "nothing was kept");
+    }
+}
+
 mod samples {
     use super::*;
     use std::path::Path;
@@ -10031,6 +10403,10 @@ mod samples {
         "export-started",
         "export.done",
         "export.none",
+        "hold",
+        "hold-lifted",
+        "hold-placed",
+        "hold.agent",
         "info",
         "info.one",
         "jobs.cancelled",
@@ -10674,6 +11050,43 @@ mod samples {
         samples
             .ask(&rig, "depot.refs", "GET", path, Sent::Nothing)
             .await;
+        samples.compare();
+    }
+
+    #[tokio::test]
+    async fn the_answers_about_holding_the_queue_are_the_samples() {
+        let rig = Rig::new().await;
+        let mut samples = Samples::default();
+        samples
+            .ask(&rig, "hold", "GET", "/api/hold", Sent::Nothing)
+            .await;
+        // as the page holds it, until it is lifted
+        let page = json!({"by": "画面", "reason": "画面から", "minutes": null});
+        samples
+            .ask(&rig, "hold-placed", "PUT", "/api/hold", Sent::Json(page))
+            .await;
+        samples
+            .ask(&rig, "hold-lifted", "DELETE", "/api/hold", Sent::Nothing)
+            .await;
+
+        // an agent holds it for a while, with one take made and one waiting
+        rig.set("hold", "");
+        let first = order(&rig, "default").await;
+        rig.reaches(&first, "generating").await;
+        let second = order(&rig, "default").await;
+        rig.reaches(&second, "queued").await;
+        let agent = json!({"by": "render", "reason": "描画の確認", "minutes": 30});
+        let (status, _) = rig.send(reqwest::Method::PUT, "/api/hold", agent).await;
+        assert_eq!(status, 200);
+        samples
+            .ask(&rig, "hold.agent", "GET", "/api/hold", Sent::Nothing)
+            .await;
+        rig.clear("hold");
+        let (status, _) = rig
+            .send(reqwest::Method::DELETE, "/api/hold?by=render", Value::Null)
+            .await;
+        assert_eq!(status, 200);
+        rig.reaches(&second, "done").await;
         samples.compare();
     }
 
