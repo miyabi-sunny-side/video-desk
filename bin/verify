@@ -41,8 +41,9 @@ STAGES = {
     "compile": (["cargo", "test", "--locked", "--no-run"], ["build"], None, True),
     "clippy": (CLIPPY, ["compile"], RUST, True),
     "unit-rust": (["cargo", "test", "--locked", "--lib", "--bins"], ["compile"], RUST, True),
-    # every Rust test: `--test` would leave out a test file it does not name, and the doc tests
-    "integration": (["cargo", "test", "--locked"], ["compile"], CLIENT + RUST, False),
+    # every Rust test (`--test` would leave out a file it does not name, and the doc tests), on
+    # past a failing one
+    "integration": (["cargo", "test", "--locked", "--no-fail-fast"], ["compile"], CLIENT + RUST, False),
     "browser": (["npx", "--prefix", "client", "playwright", "install", "chromium"], ["deps"], LOCK, False),
     "e2e": (NPM + ["run", "test:e2e"], ["compile", "browser", "integration"], WHOLE, False),
 }
