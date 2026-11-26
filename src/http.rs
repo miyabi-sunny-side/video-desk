@@ -2,8 +2,8 @@
 use crate::{
     depot,
     desk::{
-        self, Desk, Export, Missing, Order, Passage, Refusal, Source, Unchanged, Undrafted, Unheld,
-        Unlisted, Unstarted, Untranslated,
+        self, Desk, Export, Missing, NewSeed, Order, Passage, Refusal, Source, Unchanged,
+        Undrafted, Unheld, Unlisted, Unstarted, Untranslated,
     },
     hold,
     job::{self, Job, Kind},
@@ -456,11 +456,13 @@ async fn change_job(
     card(&changed).into_response()
 }
 
-/// What a take is added with: its seed, or a fresh one when it is left out.
+/// What a take is added with: its seed, or the number of the take whose seed it is made with
+/// again, or neither for a fresh one.
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct NewTake {
     seed: Option<u64>,
+    retake: Option<u32>,
 }
 
 /// Adds a take to a job. The body, JSON, may be left out.
@@ -477,7 +479,28 @@ async fn add_take(
             Err(e) => return problem(StatusCode::BAD_REQUEST, "invalid", e.to_string()),
         }
     };
-    match desk.add_take(&id, new.seed) {
+    let seed = match new {
+        NewTake {
+            seed: None,
+            retake: None,
+        } => NewSeed::Fresh,
+        NewTake {
+            seed: Some(seed),
+            retake: None,
+        } => NewSeed::Given(seed),
+        NewTake {
+            seed: None,
+            retake: Some(n),
+        } => NewSeed::Of(n),
+        NewTake {
+            seed: Some(_),
+            retake: Some(_),
+        } => {
+            let message = "a take is added with a seed or as another take again, not both";
+            return problem(StatusCode::BAD_REQUEST, "invalid", message);
+        }
+    };
+    match desk.add_take(&id, seed) {
         Ok(job) => (StatusCode::CREATED, card(&job)).into_response(),
         Err(refused) => missing(refused, true),
     }

@@ -6041,6 +6041,75 @@ mod takes {
     }
 
     #[tokio::test]
+    async fn a_take_is_made_again_with_the_seed_of_another_last_and_under_a_new_number() {
+        let rig = Rig::new().await;
+        // its prompt could not be written: the take made again has the LLM asked once more
+        rig.set("llm_down", "");
+        let unwritten = rig.ordered(words("猫が振り向く").text("seed", "5")).await;
+        let failed = rig.take_reaches(&unwritten, 1, "failed").await;
+        assert_eq!(failed["failure"]["at"], "llm", "{failed}");
+        rig.clear("llm_down");
+        // a seed that a double does not hold whole
+        let big: u64 = (1 << 53) + 1;
+        let id = rig
+            .ordered(words("犬が走る").text("seed", big.to_string()))
+            .await;
+        rig.added(&id).await;
+        let path = format!("/api/jobs/{id}/takes");
+        let (status, job) = rig
+            .send(reqwest::Method::POST, &path, json!({"retake": 1}))
+            .await;
+        assert_eq!(status, 201, "{job}");
+        let takes = job["takes"].as_array().unwrap();
+        let numbers: Vec<&Value> = takes.iter().map(|take| &take["n"]).collect();
+        assert_eq!(numbers, [&json!(1), &json!(2), &json!(3)], "last");
+        assert_eq!(takes[2]["seed"].as_u64(), Some(big), "every digit of it");
+        // of take 2, whose seed is a fresh one
+        let (status, job) = rig
+            .send(reqwest::Method::POST, &path, json!({"retake": 2}))
+            .await;
+        assert_eq!(status, 201, "{job}");
+        assert_eq!(job["takes"][3]["n"], 4);
+        assert_eq!(job["takes"][3]["seed"], job["takes"][1]["seed"]);
+        rig.take_reaches(&id, 3, "done").await;
+        let graph = &rig.graphs(&id, 3)[0];
+        assert_eq!(graph["131"]["inputs"]["noise_seed"].as_u64(), Some(big));
+        // a take that is not there, and a seed besides
+        for (body, status, error) in [
+            (json!({"retake": 9}), 404, "no_such_take"),
+            (json!({"retake": 0}), 404, "no_such_take"),
+            (json!({"retake": 1, "seed": 5}), 400, "invalid"),
+            (json!({"retake": "1"}), 400, "invalid"),
+        ] {
+            let (got, answer) = rig.send(reqwest::Method::POST, &path, body.clone()).await;
+            assert_eq!((got, &answer["error"]), (status, &json!(error)), "{body}");
+        }
+        assert_eq!(rig.numbers(&id).await, [1, 2, 3, 4], "none added");
+        let (status, answer) = rig
+            .send(
+                reqwest::Method::POST,
+                "/api/jobs/20261125-000000-0000/takes",
+                json!({"retake": 1}),
+            )
+            .await;
+        assert_eq!((status, &answer["error"]), (404, &json!("not_found")));
+
+        let before = rig.written_for();
+        let (status, job) = rig
+            .send(
+                reqwest::Method::POST,
+                &format!("/api/jobs/{unwritten}/takes"),
+                json!({"retake": 1}),
+            )
+            .await;
+        assert_eq!(status, 201, "{job}");
+        let take = rig.take_reaches(&unwritten, 2, "done").await;
+        assert_eq!(take["seed"], 5);
+        assert!(take["took"]["writing"].as_f64().is_some(), "{take}");
+        assert_eq!(rig.written_for(), before + 1, "asked once more");
+    }
+
+    #[tokio::test]
     async fn a_take_added_while_the_prompt_is_written_waits_for_it() {
         let rig = Rig::new().await;
         rig.set("llm_hold", "");

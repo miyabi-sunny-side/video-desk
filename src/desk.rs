@@ -451,6 +451,17 @@ impl From<job::Untaken> for Missing {
     }
 }
 
+/// The seed of a take that is added to a job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NewSeed {
+    /// A fresh one, which none of the job's takes has.
+    Fresh,
+    /// This one, whichever take has it already.
+    Given(u64),
+    /// That of take `n` of the job, whatever became of it: the take is made again.
+    Of(u32),
+}
+
 /// What is left to remove of takes that went, once the book is let go: their job, as it is
 /// now, and whether it went with them.
 struct Gone {
@@ -1755,17 +1766,21 @@ impl Desk {
         Ok(job)
     }
 
-    /// Adds a take to a job: its words, pictures and prompt with a seed of its own, `seed`, or
-    /// a fresh one none of its takes has. A job without a prompt has the LLM write one, once
-    /// for all its takes. The take is written down before this answers.
-    pub fn add_take(&self, id: &str, seed: Option<u64>) -> Result<Job, Missing> {
+    /// Adds a take to a job, last: its words, pictures and prompt with the seed `seed` says. A
+    /// job without a prompt has the LLM write one, once for all its takes. The take is written
+    /// down before this answers.
+    pub fn add_take(&self, id: &str, seed: NewSeed) -> Result<Job, Missing> {
         let mut book = self.lock();
         let job = book
             .jobs
             .iter_mut()
             .find(|job| job.id == id)
             .ok_or(Missing::NoSuchJob)?;
-        let seed = seed.unwrap_or_else(|| job::untaken(&job.seeds(), fresh_seed()));
+        let seed = match seed {
+            NewSeed::Fresh => job::untaken(&job.seeds(), fresh_seed()),
+            NewSeed::Given(seed) => seed,
+            NewSeed::Of(n) => job.take(n).ok_or(Missing::NoSuchTake)?.seed,
+        };
         let n = job.add_take(seed, now_micros(), now());
         // the LLM is writing the job's prompt: the take waits for it with the others
         if job.ready().is_none()
