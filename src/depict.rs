@@ -31,14 +31,12 @@ pub const NEW: &str = include_str!("depict_new.txt");
 /// picture, and keeps in one sentence what no part touches.
 pub const CHANGE_QWEN: &str = include_str!("depict_change_qwen.txt");
 
-/// The line picture `role` is announced by, its tag in the form the model reads. For a model
-/// that reads `<image1>` it tells the name the user calls the picture by on the page too: the
-/// user counts the reference pictures from 1 whether or not there is a picture to change
-/// (`based`), and names the only one (`refs` is the count) without a number.
+/// The line picture `role` is announced by: its tag in the form the model reads, and the name
+/// the user calls it by on the page. The user counts the reference pictures from 1 whether or
+/// not there is a picture to change (`based`), and names the only one (`refs` is the count)
+/// without a number. Told only the tags, the LLM said them back to the user by the wrong
+/// numbers.
 fn announced(role: Role, tags: Tags, based: bool, refs: usize) -> String {
-    if tags == Tags::Picture {
-        return role.announce_in(tags);
-    }
     let called = match role {
         Role::Base => "元画像".to_owned(),
         Role::Reference(_) if refs == 1 => "設定画 or 設定画1".to_owned(),
@@ -66,19 +64,14 @@ pub struct Ask<'a> {
     pub tags: Tags,
 }
 
-/// What the LLM is told about its job: how a still with `pictures` pictures is asked for,
-/// the tags in the form the image model reads. A model that reads `<image1>` has a text of
-/// its own.
-fn system(pictures: usize, tags: Tags) -> String {
-    if pictures == 0 {
-        return NEW.to_owned();
+/// What the LLM is told about its job: how a still with `pictures` pictures is asked for. Each
+/// form of tags has a text of its own, written in that form.
+fn system(pictures: usize, tags: Tags) -> &'static str {
+    match (pictures, tags) {
+        (0, _) => NEW,
+        (_, Tags::Picture) => CHANGE,
+        (_, Tags::Image) => CHANGE_QWEN,
     }
-    if tags == Tags::Image {
-        return CHANGE_QWEN.to_owned();
-    }
-    // the text names the pictures in the one form, and any picture as number N
-    let any = |tags: Tags| tags.tag(0).replace('0', "N");
-    tags.rewritten(&CHANGE.replace(&any(Tags::Picture), &any(tags)))
 }
 
 /// The body for `POST /chat/completions`.
@@ -500,9 +493,9 @@ mod tests {
         assert_eq!(
             texts(&body),
             [
-                "The picture to change, <Picture 1>:",
-                "Reference image <Picture 2>:",
-                "Reference image <Picture 3>:",
+                "The picture to change, <Picture 1> (the user calls it 元画像):",
+                "Reference image <Picture 2> (the user calls it 設定画1):",
+                "Reference image <Picture 3> (the user calls it 設定画2):",
                 "The request:\n猫の毛を白くする"
             ],
             "no frame: the still has the shape of the picture it changes"
@@ -934,7 +927,7 @@ mod tests {
     }
 
     #[test]
-    fn the_third_family_is_told_each_picture_by_the_name_the_user_calls_it() {
+    fn each_picture_is_told_by_its_tag_and_the_name_the_user_calls_it() {
         let lines = |base: bool, refs: usize, tags: Tags| -> Vec<String> {
             roles(base, refs)
                 .into_iter()
@@ -972,20 +965,41 @@ mod tests {
             lines(false, 1, Tags::Image),
             ["Reference image <image1> (the user calls it 設定画 or 設定画1):"]
         );
-        // the other form is told as it always was
+        // the other form of tags, with the same names
+        assert_eq!(
+            lines(true, 2, Tags::Picture),
+            [
+                "The picture to change, <Picture 1> (the user calls it 元画像):",
+                "Reference image <Picture 2> (the user calls it 設定画1):",
+                "Reference image <Picture 3> (the user calls it 設定画2):",
+            ]
+        );
         assert_eq!(
             lines(true, 1, Tags::Picture),
             [
-                "The picture to change, <Picture 1>:",
-                "Reference image <Picture 2>:"
+                "The picture to change, <Picture 1> (the user calls it 元画像):",
+                "Reference image <Picture 2> (the user calls it 設定画 or 設定画1):",
             ]
+        );
+        assert_eq!(
+            lines(true, 0, Tags::Picture),
+            ["The picture to change, <Picture 1> (the user calls it 元画像):"]
         );
         assert_eq!(
             lines(false, 2, Tags::Picture),
             [
-                "Reference image <Picture 1>:",
-                "Reference image <Picture 2>:"
+                "Reference image <Picture 1> (the user calls it 設定画1):",
+                "Reference image <Picture 2> (the user calls it 設定画2):",
             ]
+        );
+        assert_eq!(
+            lines(false, 1, Tags::Picture),
+            ["Reference image <Picture 1> (the user calls it 設定画 or 設定画1):"]
+        );
+        // a video's pictures are not announced here
+        assert_eq!(
+            announced(Role::First, Tags::Picture, false, 0),
+            "First frame:"
         );
     }
 

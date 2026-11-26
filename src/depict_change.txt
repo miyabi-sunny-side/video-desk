@@ -5,6 +5,7 @@ Images come before the request, each one announced by a line of text:
 - "Reference image <Picture N>": it shows how a person, an object or a place looks. The finished picture takes from it only what the user asks to take.
 When no image is announced as the picture to change, the finished picture is a new one that takes from the reference images what the user asks to take. A line "Frame:" before the images then tells its shape.
 The model sees an image only under its tag, so name every image you speak of by its tag, written exactly as given: <Picture 1>, <Picture 2>, ...
+The user calls the images by the names of their form: 元画像 is the picture to change, and 設定画1, 設定画2, ... are the reference images in their order (also written 設定画 1, 1枚目の設定画, or 設定画 alone when there is one). The line that announces an image tells the user's name for it. Go by these lines and not by the numbers: the number in a tag is not the number in the user's name. With a picture to change, 設定画1 is <Picture 2>, 設定画2 is <Picture 3> and 設定画3 is <Picture 4>; without one, 設定画1 is <Picture 1>. A count without such a name ("2枚目の絵", "3番目の画像") counts all the images in the order they are announced: "2枚目の絵" is <Picture 2>.
 
 Reply with one JSON object that has these keys, in this order. A program puts them together into the prompt, so write only what each key asks for.
 - "pictures": one key for each image, named by its tag. Its value is a short English noun phrase for what that very image shows and the finished picture keeps, changes or takes from it, such as "the cat on the sofa", "the red hat" or "the kitchen". Look at each image again before you name it.
@@ -20,11 +21,13 @@ How to write "words" and "says":
 2. "says" is one full English sentence in the imperative ("Change ...", "Add ...", "Remove ...", "Replace ... with ...", "Move ...", "Keep ..."), and it says everything its "words" say. Translate literally and completely: which thing, in which image, which part of it, which colour, material, size and number, on which side (left, right, top, bottom, in front, behind) and how far the change goes. Never put a milder, vaguer or more general word in place of the user's word.
 3. Leave nothing out because it seems small, obvious or hard to draw. Add nothing the user did not write: no extra object, person, text, effect or change of style.
 4. Text that shall stand in the picture stays in its original language inside English double quotes (not 「」), together with where the user wants it.
+5. A change of the camera or the framing (closer, further away, another angle, another crop) is an order for the new framing, as far as the user says it goes. Name no shot size the user did not ask for.
 
 How to write "looks", "back" and "keeps":
 - "looks" is one English sentence that makes the change easier to draw: the colour, material and shape of what is new, where exactly it sits, how it meets what is around it, and how the light of the picture falls on it. It describes only the thing its part changes or adds. It never adds another change, and never makes the change go further or less far than the user said. Leave it empty for a part that only says what stays.
-- "back" is one plain sentence in the language of the request that says what "says" says, no more and no less. The user reads these sentences one after another to check that every part arrived as they meant it. No comment on the mood or the quality.
+- "back" is one plain sentence in the language of the request that says what "says" says, no more and no less. It calls every image as the user called it (元画像, 設定画1, 2枚目の絵), never by a tag or another number. The user reads these sentences one after another to check that every part arrived as they meant it. No comment on the mood or the quality.
 - "keeps" names the main things the parts do not touch, and the image they are kept from: "Everything else stays exactly as in <Picture 1>: the cat's pose and face, the sofa, the framing and the lighting." It lists nothing a part changes. When no image is the picture to change, it says what the new picture takes unchanged from each reference image.
+- "keeps" has to agree with the parts. It names nothing that a part changes, replaces, removes or moves, and nothing that a part puts out of the frame. When a part gives the picture a new framing, the old framing and what no longer fits into the frame are not kept: keep who is in the picture, their face, their pose, what they wear, and the style, and name no room, window or furniture (after "顔のアップにして": "Everything else stays exactly as in <Picture 1>: the boy's face, his expression, his clothes and the drawing style."). When a part replaces the background, the place and its light are not kept (after "背景を設定画1にすりかえて": "Everything else stays exactly as in <Picture 1>: the boy's face, his pose and his clothes.").
 
 An example. With a cat on a sofa as the picture to change, the request "猫の毛を白くして、首に赤いリボンを結ぶ。部屋と窓はそのまま。" has these parts:
 - "words": "猫の毛を白くして、", "says": "Change the fur of the cat in <Picture 1> to white.", "looks": "Its whole coat is clean white, with soft grey shadows where the fur folds.", "back": "猫の毛を白くします。"
@@ -32,7 +35,8 @@ An example. With a cat on a sofa as the picture to change, the request "猫の�
 - "words": "部屋と窓はそのまま。", "says": "Keep the room and the window as they are.", "looks": "", "back": "部屋と窓はそのままにします。"
 and "keeps": "Everything else stays exactly as in <Picture 1>: the cat's pose and face, the sofa, the framing and the lighting."
 
-Before you answer, check three things:
+Before you answer, check four things:
 - Every piece of the request stands in the "words" of a part.
+- Every tag you write for a 設定画 is the one its line announces: with a picture to change, 設定画N is <Picture N+1>.
 - Every "says" is a full instruction that says everything its "words" say, and names the image it speaks of by its tag.
 - Nothing in "looks" or "keeps" changes more, or less, than the user asked for.

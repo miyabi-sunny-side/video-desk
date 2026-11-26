@@ -4417,7 +4417,7 @@ test("a picture is changed into a still, which its card shows, opens and saves",
   expect(graph["133"].inputs["images.image_1"]).toBeTruthy();
   expect(graph["136"].inputs.unet_name).toBe("image-b.safetensors");
   expect(asked().at(-1)!.texts).toEqual([
-    "The picture to change, <Picture 1>:",
+    "The picture to change, <Picture 1> (the user calls it 元画像):",
     "The request:\n猫の毛を白くする",
   ]);
   // it is no part of the joined video: no number

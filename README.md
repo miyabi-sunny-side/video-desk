@@ -555,7 +555,9 @@ families of models read two forms of it:
 A `qwen-image-2.1` order with a single picture has no tag in its prompt: the picture is
 "the image" there, as the makers of the model write such an edit.
 
-The LLM writes the tags in the form of the model the order names. A prompt you write or
+The LLM is told the name each picture has on the form, so 設定画 1 is `<Picture 2>` (or
+`<image2>`) when there is a picture to change, and your words are said back to you by the
+same names. It writes the tags in the form of the model the order names. A prompt you write or
 change yourself may use either form: when a still is sent to ComfyUI, tags of the other
 form are rewritten into the form its model reads, so a prompt that was written for one
 model can be made with another, and the job shows the prompt as it was sent. The prompt
@@ -586,18 +588,18 @@ paragraph:
 
 - When pictures come with the order, each thing you ask for becomes an instruction
   ("Change the fur of the cat in `<Picture 1>` to white.") followed by a sentence on how
-  what is changed or added looks, and the paragraph ends with what stays as it is.
+  what is changed or added looks, and the paragraph ends with what stays as it is. That
+  last sentence never keeps what an instruction changes: after "顔のアップにして" it keeps
+  the person, their face and their clothes, not the room that no longer fits into the frame,
+  and after a new background it keeps neither the old place nor its light.
 - For a `qwen-image-2.1` model with pictures, the paragraph follows the rules the makers of
   the model give their own rewriter of edit prompts
   ([Qwen-Image 2.1](https://github.com/QwenLM/Qwen-Image-2.1), `prompt_rewrite/`). Each
   instruction leads with what is done. A thing taken from a reference picture is pointed at
   by its tag and not described ("Wrap the scarf from `<image3>` around the neck of the boy
   in `<image1>`."): words about how it looks lead the model to draw it anew. A remark such as
-  "帽子が設定画 1 と違う" becomes the order to put it right. The last sentence keeps what no
-  instruction touches, and never what one changes: after "顔のアップにして" it keeps the
-  person, their face and their clothes, not the room that no longer fits into the frame. The
-  LLM is told the name you call each picture by, so 設定画 1 is `<image2>` when there is a
-  picture to change.
+  "帽子が設定画 1 と違う" becomes the order to put it right. The last sentence keeps, in one
+  sentence, what no instruction touches.
 - From words alone, each thing you say becomes a sentence that describes it, and nothing is
   added but a last sentence on the medium when you name none.
 

@@ -4077,14 +4077,15 @@ async fn a_picture_is_changed_into_a_still_by_an_image_model() {
         })
     );
 
-    // the LLM is asked as for a still: the pictures by their tags, no length, no frame
+    // the LLM is asked as for a still: the pictures by their tags and the names the user
+    // calls them on the page, no length, no frame
     let asked = &rig.posts("llm", "/v1/chat/completions")[0];
     assert_eq!(asked["asked"], "still_prompt");
     assert_eq!(
         asked["texts"],
         json!([
-            "The picture to change, <Picture 1>:",
-            "Reference image <Picture 2>:",
+            "The picture to change, <Picture 1> (the user calls it 元画像):",
+            "Reference image <Picture 2> (the user calls it 設定画 or 設定画1):",
             "The request:\n猫の毛を白くする"
         ])
     );
@@ -4768,13 +4769,13 @@ async fn a_still_of_the_third_family_from_one_picture_names_it_by_no_tag() {
     assert_eq!(status, 200, "{draft}");
     assert_eq!(draft["prompt"], plain);
 
-    // the first families name their one picture as before
+    // the first families name their one picture by its tag
     let id = rig.ordered(form("画像 B")).await;
     let job = rig.reaches(&id, "done").await;
     let asked = rig.posts("llm", "/v1/chat/completions");
     assert_eq!(
         asked.last().unwrap()["texts"][0],
-        "The picture to change, <Picture 1>:"
+        "The picture to change, <Picture 1> (the user calls it 元画像):"
     );
     assert_eq!(
         job["prompt"],
