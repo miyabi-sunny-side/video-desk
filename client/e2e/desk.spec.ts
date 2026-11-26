@@ -327,6 +327,17 @@ async function overflow(page: Page): Promise<number> {
   );
 }
 
+/** A scene of the videos ordered with these words, made, under the open tab. */
+const ordered =
+  (...texts: string[]) =>
+  async (page: Page) => {
+    for (const text of texts) {
+      await order(page, text);
+    }
+  };
+/** The scene of an empty desk: what a test that changes the desk in every step goes back to. */
+const nothing = async () => {};
+
 /** Lays out the stand-ins' files as every test begins with them: no flag and no call, and a depot of two pictures that knows of nothing else. */
 function fresh() {
   FLAGS.forEach(clear);
@@ -1931,18 +1942,17 @@ async function translateOver(
 }
 
 /** Orders `count` videos and opens them, and has the LLM write a prompt to be changed before the next one. */
-const videosAndPrompt = prep(
-  "videosAndPrompt",
-  async (page: Page, count: number = 3) => {
-    const names = [
-      "一本目の動画",
-      "二本目の動画",
-      "三本目の動画",
-      "四本目の動画",
-    ];
-    for (const name of names.slice(0, count)) {
-      await order(page, name);
-    }
+const VIDEOS = ["一本目の動画", "二本目の動画", "三本目の動画", "四本目の動画"];
+/** Starts the desk on a copy of a scene of `count` videos ordered. */
+const onVideos = (page: Page, count: number) =>
+  onScene(page, `videos ${count}`, ordered(...VIDEOS.slice(0, count)), fresh);
+/** What `onVideos` leaves, once the page is open: the cards hold their videos. */
+const videosShown = (page: Page, count: number) =>
+  expect(cards(page).locator("video")).toHaveCount(count);
+/** Opens the `count` videos, and has the LLM write a prompt to be changed before the next one. */
+const promptOverVideos = prep(
+  "promptOverVideos",
+  async (page: Page, count: number) => {
     for (let n = 0; n < count; n += 1) {
       await unfold(cards(page).nth(n));
     }
@@ -1953,13 +1963,15 @@ const videosAndPrompt = prep(
   },
 );
 
-test("the window that translates anew opens in front of the videos; what lies around it is not pressed", async ({
+test("the window that translates anew opens in front of the videos; what lies around it is not pressed @scene", async ({
   page,
 }) => {
+  await onVideos(page, 3);
   await page.emulateMedia({ colorScheme: "dark" });
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto("/");
-  await videosAndPrompt(page);
+  await videosShown(page, 3);
+  await promptOverVideos(page, 3);
 
   // one video behind it, then another one the list is scrolled to
   const passage = await translateOver(
@@ -2012,33 +2024,39 @@ test("the window that translates anew opens in front of the videos; what lies ar
   expect(made()).toHaveLength(3);
 });
 
-for (const width of [900, 800, 400, 320]) {
-  test(`the window that translates anew opens in front of the videos at ${width}px`, async ({
-    page,
-  }) => {
-    await page.emulateMedia({ colorScheme: "dark" });
-    await page.setViewportSize({ width, height: 800 });
-    await page.goto("/");
-    // on a window split into halves the videos are smaller: the list is made long enough
-    // for the second and the third to be scrolled behind the window
-    await videosAndPrompt(page, 4);
-    const passage = await translateOver(
-      page,
-      "It begins. Slowly.",
-      1,
-      "猫がゆっくり振り向く。",
-      `retranslate-over-videos-dark-${width}`,
-    );
-    await page.emulateMedia({ colorScheme: "light" });
-    await translateOver(
-      page,
-      passage,
-      2,
-      "猫が二度振り向く。",
-      `retranslate-over-videos-light-${width}`,
-    );
-  });
-}
+test("the window that translates anew opens in front of the videos at a width @scene", async ({
+  page,
+}) => {
+  // each step has the time a test has
+  test.setTimeout(4 * 30_000);
+  for (const width of [900, 800, 400, 320]) {
+    await test.step(`${width}px`, async () => {
+      // on a window split into halves the videos are smaller: the list is made long enough
+      // for the second and the third to be scrolled behind the window
+      await onVideos(page, 4);
+      await page.emulateMedia({ colorScheme: "dark" });
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto("/");
+      await videosShown(page, 4);
+      await promptOverVideos(page, 4);
+      const passage = await translateOver(
+        page,
+        "It begins. Slowly.",
+        1,
+        "猫がゆっくり振り向く。",
+        `retranslate-over-videos-dark-${width}`,
+      );
+      await page.emulateMedia({ colorScheme: "light" });
+      await translateOver(
+        page,
+        passage,
+        2,
+        "猫が二度振り向く。",
+        `retranslate-over-videos-light-${width}`,
+      );
+    });
+  }
+});
 
 test("every other window opens in front of the videos, and closes on Escape", async ({
   page,
@@ -2484,160 +2502,174 @@ test("a change that fails after its tab was left is still said", async ({
   await expect.poll(() => listed(page)).toEqual(["一本目", "二本目"]);
 });
 
-for (const theme of ["dark", "light"] as const) {
-  for (const width of [1280, 800, 400, 320]) {
-    test(`the videos to be joined carry no mark between them, folded, open and playing: ${theme}, ${width}px`, async ({
-      page,
-    }) => {
-      await page.emulateMedia({ colorScheme: theme });
-      await page.setViewportSize({ width, height: 800 });
-      await page.goto("/");
-      await order(page, "一本目");
-      await order(page, "二本目");
-      await order(page, "三本目");
-      /** The names of the buttons on the page that say something of stopping. */
-      const stopping = () =>
-        page
-          .getByRole("button", { name: /止/ })
-          .evaluateAll((all) =>
-            all.map(
-              (button) =>
-                button.getAttribute("aria-label") ??
-                button.textContent?.trim() ??
-                "",
-            ),
+test("the videos to be joined carry no mark between them, folded, open and playing @scene", async ({
+  page,
+}) => {
+  // each step has the time a test has
+  test.setTimeout(8 * 30_000);
+  await onScene(page, "joins", ordered("一本目", "二本目", "三本目"), fresh);
+  for (const theme of ["dark", "light"] as const) {
+    for (const width of [1280, 800, 400, 320]) {
+      await test.step(`${theme}, ${width}px`, async () => {
+        await page.emulateMedia({ colorScheme: theme });
+        await page.setViewportSize({ width, height: 800 });
+        await page.goto("/");
+        await expect(cards(page).locator("video")).toHaveCount(3);
+        /** The names of the buttons on the page that say something of stopping. */
+        const stopping = () =>
+          page
+            .getByRole("button", { name: /止/ })
+            .evaluateAll((all) =>
+              all.map(
+                (button) =>
+                  button.getAttribute("aria-label") ??
+                  button.textContent?.trim() ??
+                  "",
+              ),
+            );
+        // folded: the grip, the row and its chevron, and nothing between the videos
+        for (const n of [0, 1, 2]) {
+          await expect(grip(page, n)).toHaveAccessibleName(
+            `${n + 1} 本目。順番を入れ替える`,
           );
-      // folded: the grip, the row and its chevron, and nothing between the videos
-      for (const n of [0, 1, 2]) {
-        await expect(grip(page, n)).toHaveAccessibleName(
-          `${n + 1} 本目。順番を入れ替える`,
-        );
-        await expect(cards(page).nth(n).locator(".marks button")).toHaveCount(
-          0,
-        );
-      }
-      expect(await stopping()).toEqual([]);
-      expect(await overflow(page)).toBeLessThanOrEqual(0);
-      await shot(page, `joins-folded-${theme}-${width}`);
-      // open
-      await unfold(cards(page).nth(0));
-      expect(await stopping()).toEqual([]);
-      expect(await overflow(page)).toBeLessThanOrEqual(0);
-      await shot(page, `joins-opened-${theme}-${width}`);
-      // playing: the button of the player that stops it is the one
-      await play(page);
-      await expect(player(page)).toHaveAttribute("data-state", "playing");
-      expect(await stopping()).toEqual(["一時停止"]);
-      for (const n of [0, 1, 2]) {
-        await expect(cards(page).nth(n).locator(".marks button")).toHaveCount(
-          1,
-        );
-        await expect(fromMark(page, n)).toBeVisible();
-      }
-      await player(page).getByRole("button", { name: "一時停止" }).click();
-      expect(await overflow(page)).toBeLessThanOrEqual(0);
-      await shot(page, `joins-player-${theme}-${width}`);
-    });
+          await expect(cards(page).nth(n).locator(".marks button")).toHaveCount(
+            0,
+          );
+        }
+        expect(await stopping()).toEqual([]);
+        expect(await overflow(page)).toBeLessThanOrEqual(0);
+        await shot(page, `joins-folded-${theme}-${width}`);
+        // open
+        await unfold(cards(page).nth(0));
+        expect(await stopping()).toEqual([]);
+        expect(await overflow(page)).toBeLessThanOrEqual(0);
+        await shot(page, `joins-opened-${theme}-${width}`);
+        // playing: the button of the player that stops it is the one
+        await play(page);
+        await expect(player(page)).toHaveAttribute("data-state", "playing");
+        expect(await stopping()).toEqual(["一時停止"]);
+        for (const n of [0, 1, 2]) {
+          await expect(cards(page).nth(n).locator(".marks button")).toHaveCount(
+            1,
+          );
+          await expect(fromMark(page, n)).toBeVisible();
+        }
+        await player(page).getByRole("button", { name: "一時停止" }).click();
+        expect(await overflow(page)).toBeLessThanOrEqual(0);
+        await shot(page, `joins-player-${theme}-${width}`);
+      });
+    }
   }
-}
+});
 
-for (const theme of ["dark", "light"] as const) {
-  for (const width of [1280, 400, 320]) {
-    test(`the prompt and the window that translates it fit: ${theme}, ${width}px`, async ({
-      page,
-    }) => {
-      const long =
-        "キーボードを打っていた彼女が、足先で床を軽く蹴って椅子ごと20cmほど下がり、もう一度蹴って椅子を回してこちらへ向き直り、控えめに微笑んで「お疲れ様です」と言う";
-      await page.emulateMedia({ colorScheme: theme });
-      await page.setViewportSize({ width, height: 800 });
-      await page.goto("/");
-      await model(page).selectOption(MODEL_B);
-      /** Where the model and the main button stand, and that they stand in one row, the model at the left. */
-      const row = async () => {
-        const select = (await model(page).boundingBox())!;
-        const button = (await make(page).boundingBox())!;
-        expect(select.x).toBeGreaterThanOrEqual(0);
-        expect(select.x + select.width).toBeLessThanOrEqual(button.x);
-        expect(button.x + button.width).toBeLessThanOrEqual(width);
-        expect(
-          Math.abs(
-            select.y + select.height / 2 - (button.y + button.height / 2),
+test("the prompt and the window that translates it fit @scene", async ({
+  page,
+}) => {
+  // each step has the time a test has
+  test.setTimeout(6 * 30_000);
+  await onScene(page, "empty", nothing, fresh);
+  for (const theme of ["dark", "light"] as const) {
+    for (const width of [1280, 400, 320]) {
+      await test.step(`${theme}, ${width}px`, async () => {
+        // the step before made a video
+        await rewind(page, "empty");
+        const long =
+          "キーボードを打っていた彼女が、足先で床を軽く蹴って椅子ごと20cmほど下がり、もう一度蹴って椅子を回してこちらへ向き直り、控えめに微笑んで「お疲れ様です」と言う";
+        await page.emulateMedia({ colorScheme: theme });
+        await page.setViewportSize({ width, height: 800 });
+        await page.goto("/");
+        await model(page).selectOption(MODEL_B);
+        /** Where the model and the main button stand, and that they stand in one row, the model at the left. */
+        const row = async () => {
+          const select = (await model(page).boundingBox())!;
+          const button = (await make(page).boundingBox())!;
+          expect(select.x).toBeGreaterThanOrEqual(0);
+          expect(select.x + select.width).toBeLessThanOrEqual(button.x);
+          expect(button.x + button.width).toBeLessThanOrEqual(width);
+          expect(
+            Math.abs(
+              select.y + select.height / 2 - (button.y + button.height / 2),
+            ),
+          ).toBeLessThan(2);
+          return { select, button };
+        };
+        const before = await row();
+        await shot(page, `form-${theme}-${width}`);
+
+        // the switch on, a long prompt written, and what the LLM left out told
+        set("llm_forgets", "控えめに微笑んで");
+        set("llm_deaf");
+        await words(page).fill(long.repeat(2));
+        await switchEditing(page);
+        await write(page).click();
+        await expect(prompt(page)).toHaveValue(/Timeline:/);
+        await expect(
+          page.getByText(/^prompt に入らなかった部分/),
+        ).toBeVisible();
+        await page.getByText("書かれた手順を日本語で読む").click();
+        await page.getByText("8 秒", { exact: true }).click();
+        await expect(
+          page.getByText(
+            "指示や絵を変えた分は、書かせ直すと prompt に入ります",
           ),
-        ).toBeLessThan(2);
-        return { select, button };
-      };
-      const before = await row();
-      await shot(page, `form-${theme}-${width}`);
+        ).toBeVisible();
+        expect(await overflow(page)).toBeLessThanOrEqual(0);
+        for (const button of [write(page), again(page)]) {
+          const at = (await button.boundingBox())!;
+          expect(at.x).toBeGreaterThanOrEqual(0);
+          expect(at.x + at.width).toBeLessThanOrEqual(width);
+        }
+        // the model and the main button are where they were, one row further down
+        const after = await row();
+        expect(after.select.x).toBe(before.select.x);
+        expect(after.select.width).toBe(before.select.width);
+        expect(after.button.x).toBe(before.button.x);
+        expect(after.button.width).toBe(before.button.width);
+        await shot(page, `prompt-${theme}-${width}`);
 
-      // the switch on, a long prompt written, and what the LLM left out told
-      set("llm_forgets", "控えめに微笑んで");
-      set("llm_deaf");
-      await words(page).fill(long.repeat(2));
-      await switchEditing(page);
-      await write(page).click();
-      await expect(prompt(page)).toHaveValue(/Timeline:/);
-      await expect(page.getByText(/^prompt に入らなかった部分/)).toBeVisible();
-      await page.getByText("書かれた手順を日本語で読む").click();
-      await page.getByText("8 秒", { exact: true }).click();
-      await expect(
-        page.getByText("指示や絵を変えた分は、書かせ直すと prompt に入ります"),
-      ).toBeVisible();
-      expect(await overflow(page)).toBeLessThanOrEqual(0);
-      for (const button of [write(page), again(page)]) {
-        const at = (await button.boundingBox())!;
-        expect(at.x).toBeGreaterThanOrEqual(0);
-        expect(at.x + at.width).toBeLessThanOrEqual(width);
-      }
-      // the model and the main button are where they were, one row further down
-      const after = await row();
-      expect(after.select.x).toBe(before.select.x);
-      expect(after.select.width).toBe(before.select.width);
-      expect(after.button.x).toBe(before.button.x);
-      expect(after.button.width).toBe(before.button.width);
-      await shot(page, `prompt-${theme}-${width}`);
+        // the window over it: a long passage read, and written anew
+        await caretOn(page, 0, 3);
+        await again(page).click();
+        await expect(japanese(page)).toHaveValue(/^訳: A video of: /);
+        await japanese(page).fill(long);
+        await toEnglish(page).click();
+        await expect(replace(page)).toBeFocused();
+        expect(await overflow(page)).toBeLessThanOrEqual(0);
+        const dialog = (await retranslate(page).boundingBox())!;
+        expect(dialog.x).toBeGreaterThanOrEqual(0);
+        expect(dialog.x + dialog.width).toBeLessThanOrEqual(width);
+        expect(dialog.y).toBeGreaterThanOrEqual(0);
+        expect(dialog.y + dialog.height).toBeLessThanOrEqual(800);
+        for (const button of [toEnglish(page), replace(page)]) {
+          const at = (await button.boundingBox())!;
+          expect(at.x).toBeGreaterThanOrEqual(dialog.x);
+          expect(at.x + at.width).toBeLessThanOrEqual(dialog.x + dialog.width);
+        }
+        await shot(page, `retranslate-${theme}-${width}`, true);
+        await replace(page).click();
+        await expect(retranslate(page)).toBeHidden();
+        expect(await overflow(page)).toBeLessThanOrEqual(0);
 
-      // the window over it: a long passage read, and written anew
-      await caretOn(page, 0, 3);
-      await again(page).click();
-      await expect(japanese(page)).toHaveValue(/^訳: A video of: /);
-      await japanese(page).fill(long);
-      await toEnglish(page).click();
-      await expect(replace(page)).toBeFocused();
-      expect(await overflow(page)).toBeLessThanOrEqual(0);
-      const dialog = (await retranslate(page).boundingBox())!;
-      expect(dialog.x).toBeGreaterThanOrEqual(0);
-      expect(dialog.x + dialog.width).toBeLessThanOrEqual(width);
-      expect(dialog.y).toBeGreaterThanOrEqual(0);
-      expect(dialog.y + dialog.height).toBeLessThanOrEqual(800);
-      for (const button of [toEnglish(page), replace(page)]) {
-        const at = (await button.boundingBox())!;
-        expect(at.x).toBeGreaterThanOrEqual(dialog.x);
-        expect(at.x + at.width).toBeLessThanOrEqual(dialog.x + dialog.width);
-      }
-      await shot(page, `retranslate-${theme}-${width}`, true);
-      await replace(page).click();
-      await expect(retranslate(page)).toBeHidden();
-      expect(await overflow(page)).toBeLessThanOrEqual(0);
+        // the question before a changed prompt is written over
+        await write(page).click();
+        await expect(
+          page.getByRole("dialog", { name: "prompt を書き直す" }),
+        ).toBeVisible();
+        expect(await overflow(page)).toBeLessThanOrEqual(0);
+        await shot(page, `prompt-rewrite-${theme}-${width}`, true);
+        await page.keyboard.press("Escape");
 
-      // the question before a changed prompt is written over
-      await write(page).click();
-      await expect(
-        page.getByRole("dialog", { name: "prompt を書き直す" }),
-      ).toBeVisible();
-      expect(await overflow(page)).toBeLessThanOrEqual(0);
-      await shot(page, `prompt-rewrite-${theme}-${width}`, true);
-      await page.keyboard.press("Escape");
-
-      // made: the card of a job that came with its prompt fits as the others do
-      await make(page).click();
-      await expect(cards(page).last()).toHaveAttribute("data-phase", "done");
-      await unfold(cards(page).last());
-      await cards(page).last().getByText("詳しく").click();
-      expect(await overflow(page)).toBeLessThanOrEqual(0);
-      await shot(page, `prompt-made-${theme}-${width}`);
-    });
+        // made: the card of a job that came with its prompt fits as the others do
+        await make(page).click();
+        await expect(cards(page).last()).toHaveAttribute("data-phase", "done");
+        await unfold(cards(page).last());
+        await cards(page).last().getByText("詳しく").click();
+        expect(await overflow(page)).toBeLessThanOrEqual(0);
+        await shot(page, `prompt-made-${theme}-${width}`);
+      });
+    }
   }
-}
+});
 
 test.describe("with a finger", () => {
   test.use({ hasTouch: true, viewport: { width: 400, height: 800 } });
@@ -3090,156 +3122,164 @@ test("tabs that were moved by hand stay where they were put", async ({
   await expect(tab(page, "練習")).toHaveAttribute("aria-selected", "true");
 });
 
-for (const theme of ["dark", "light"] as const) {
-  for (const width of [1280, 400, 320]) {
-    test(`nothing spills sideways: ${theme}, ${width}px`, async ({
-      page,
-      request,
-    }) => {
-      for (const [name, r18] of [
-        ["解説", false],
-        ["長い名前のラベルを横に並べて確かめる", false],
-        ["別室", true],
-        ["下書き", false],
-        ["保管", false],
-      ] as const) {
-        await request.post("/api/labels", { data: { name, r18 } });
-      }
-      await page.emulateMedia({ colorScheme: theme });
-      await page.setViewportSize({ width, height: 800 });
-      await page.goto("/");
-      await expect(tab(page, "保管")).toBeVisible();
-      expect(await overflow(page)).toBeLessThanOrEqual(0);
-      const long =
-        "キーボードを打っていた彼女が、足先で床を軽く蹴って椅子ごと20cmほど下がり、もう一度蹴って椅子を回してこちらへ向き直り、控えめに微笑んで「お疲れ様です」と言う".repeat(
-          2,
-        );
-      await words(page).fill(long);
-      await slot(page, "開始画").getByRole("button").click();
-      await page.getByRole("button", { name: "執務室" }).click();
-      await slot(page, "設定画").getByRole("button").click();
-      const refs = page.getByRole("dialog", { name: "設定画を選ぶ" });
-      await stockTab(refs, "depot").click();
-      await refs.getByRole("button", { name: "執務室" }).click();
-      await refs.getByRole("button", { name: "threejs/other.png" }).click();
-      expect(await overflow(page)).toBeLessThanOrEqual(0);
-      await shot(page, `picker-many-${theme}-${width}`);
-      await refs.getByRole("button", { name: "2 枚を入れる" }).click();
-      // the shortest length, so that its card is among those measured, and the model
-      // with the long name, in the form and on the card
-      await page.getByText("1 秒", { exact: true }).click();
-      await model(page).selectOption(MODEL_B);
-      const select = (await model(page).boundingBox())!;
-      expect(select.x).toBeGreaterThanOrEqual(0);
-      expect(select.x + select.width).toBeLessThanOrEqual(width);
-      await make(page).click();
-      await expect(cards(page).last()).toHaveAttribute("data-phase", "done");
-      await unfold(cards(page).last());
-      await expect(cards(page).last()).toContainText("・1 秒");
-      // two columns on a wide window, the videos on the left; one column on a narrow one
-      const form = (await page.locator("form").boundingBox())!;
-      const list = (await page
-        .getByRole("list", { name: "作った動画" })
-        .boundingBox())!;
-      if (width >= 800) {
-        expect(list.x + list.width).toBeLessThanOrEqual(form.x);
-        expect(Math.abs(list.y - form.y)).toBeLessThan(8);
-      } else {
-        expect(form.y + form.height).toBeLessThanOrEqual(list.y);
-        expect(list.x).toBeLessThan(16);
-        expect(list.width).toBeGreaterThan(width - 32);
-      }
-      await cards(page)
-        .last()
-        .getByRole("button", { name: "コマを切り出す" })
-        .click();
-      await expect(
-        cards(page).last().getByRole("group", { name: "コマを切り出す" }),
-      ).toBeVisible();
-      // another job: the same words once more would be another take of the first
-      set("comfy_error");
-      await words(page).fill(`${long}。`);
-      await make(page).click();
-      await expect(cards(page).last().getByRole("status")).toHaveText(
-        "ComfyUI で動画を作れませんでした",
-      );
-      clear("comfy_error");
-      for (const card of await cards(page).all()) {
-        await unfold(card);
-        await card.getByText("詳しく").click();
-      }
-      expect(await overflow(page)).toBeLessThanOrEqual(0);
-      await shot(page, `all-${theme}-${width}`);
-      // a card in hand: the rows are short and nothing spills
-      await take(page, 1, 300);
-      await over(page, 0, "upper");
-      await expect(mark(page)).toBeVisible();
-      expect(await overflow(page)).toBeLessThanOrEqual(0);
-      await shot(page, `sorting-${theme}-${width}`, true);
-      await page.keyboard.press("Escape");
-      await page.mouse.up();
-      if (width >= 800) {
-        // the form stays in sight while the videos scroll
-        await page.evaluate(() =>
-          window.scrollTo(0, document.body.scrollHeight),
-        );
-        await expect(make(page)).toBeInViewport();
-      }
-      await page.evaluate(() => window.scrollTo(0, 0));
-      await slot(page, "終了画").getByRole("button").click();
-      await expect(page.getByRole("dialog")).toBeVisible();
-      expect(await overflow(page)).toBeLessThanOrEqual(0);
-      await page.keyboard.press("Escape");
-
-      // the tabs and what opens from them
-      await cards(page)
-        .last()
-        .getByRole("button", { name: "ラベルを移す" })
-        .click();
-      await expect(
-        page.getByRole("dialog", { name: "ラベルを移す" }),
-      ).toBeVisible();
-      expect(await overflow(page)).toBeLessThanOrEqual(0);
-      await shot(page, `move-${theme}-${width}`, true);
-      await page.keyboard.press("Escape");
-      await page.getByRole("button", { name: "ラベルを足す" }).click();
-      await expect(
-        page.getByRole("dialog", { name: "ラベルを足す" }),
-      ).toBeVisible();
-      expect(await overflow(page)).toBeLessThanOrEqual(0);
-      await shot(page, `add-${theme}-${width}`, true);
-      await page.keyboard.press("Escape");
-      // the last tab is brought into view when it is open; its menu stays inside the window
-      await tab(page, "保管").click();
-      await tab(page, "保管").click({ button: "right" });
-      const box = await menu(page).boundingBox();
-      expect(box?.x).toBeGreaterThanOrEqual(0);
-      expect((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(width);
-      expect(await overflow(page)).toBeLessThanOrEqual(0);
-      await shot(page, `tabs-${theme}-${width}`, true);
-      await page.keyboard.press("Escape");
-
-      // writing a label's videos to the depot: a failure with its reason, then the result
-      await tab(page, "未分類").click();
-      set("depot_full");
-      await play(page);
-      await exportButton(page).click();
-      await expect(exportRow(page).getByRole("status")).toHaveText(
-        "depot へ送れませんでした",
-      );
-      await exportRow(page).getByText("詳しく").click();
-      expect(await overflow(page)).toBeLessThanOrEqual(0);
-      await shot(page, `export-failed-${theme}-${width}`);
-      clear("depot_full");
-      await exportRow(page)
-        .getByRole("button", { name: "もう一度書き出す" })
-        .click();
-      await expect(exportRow(page).getByRole("link")).toBeVisible();
-      expect(await overflow(page)).toBeLessThanOrEqual(0);
-      await shot(page, `export-done-${theme}-${width}`);
-    });
+/** Five labels, one of them R18, and one with a long name. */
+async function fiveLabels(page: Page) {
+  for (const [name, r18] of [
+    ["解説", false],
+    ["長い名前のラベルを横に並べて確かめる", false],
+    ["別室", true],
+    ["下書き", false],
+    ["保管", false],
+  ] as const) {
+    await page.request.post("/api/labels", { data: { name, r18 } });
   }
 }
+
+test("nothing spills sideways @scene", async ({ page }) => {
+  // each step has the time a test has
+  test.setTimeout(6 * 30_000);
+  await onScene(page, "labels", fiveLabels, fresh);
+  for (const theme of ["dark", "light"] as const) {
+    for (const width of [1280, 400, 320]) {
+      await test.step(`${theme}, ${width}px`, async () => {
+        // the step before made videos and wrote them to the depot
+        await rewind(page, "labels");
+        await page.emulateMedia({ colorScheme: theme });
+        await page.setViewportSize({ width, height: 800 });
+        await page.goto("/");
+        await expect(tab(page, "保管")).toBeVisible();
+        expect(await overflow(page)).toBeLessThanOrEqual(0);
+        const long =
+          "キーボードを打っていた彼女が、足先で床を軽く蹴って椅子ごと20cmほど下がり、もう一度蹴って椅子を回してこちらへ向き直り、控えめに微笑んで「お疲れ様です」と言う".repeat(
+            2,
+          );
+        await words(page).fill(long);
+        await slot(page, "開始画").getByRole("button").click();
+        await page.getByRole("button", { name: "執務室" }).click();
+        await slot(page, "設定画").getByRole("button").click();
+        const refs = page.getByRole("dialog", { name: "設定画を選ぶ" });
+        await stockTab(refs, "depot").click();
+        await refs.getByRole("button", { name: "執務室" }).click();
+        await refs.getByRole("button", { name: "threejs/other.png" }).click();
+        expect(await overflow(page)).toBeLessThanOrEqual(0);
+        await shot(page, `picker-many-${theme}-${width}`);
+        await refs.getByRole("button", { name: "2 枚を入れる" }).click();
+        // the shortest length, so that its card is among those measured, and the model
+        // with the long name, in the form and on the card
+        await page.getByText("1 秒", { exact: true }).click();
+        await model(page).selectOption(MODEL_B);
+        const select = (await model(page).boundingBox())!;
+        expect(select.x).toBeGreaterThanOrEqual(0);
+        expect(select.x + select.width).toBeLessThanOrEqual(width);
+        await make(page).click();
+        await expect(cards(page).last()).toHaveAttribute("data-phase", "done");
+        await unfold(cards(page).last());
+        await expect(cards(page).last()).toContainText("・1 秒");
+        // two columns on a wide window, the videos on the left; one column on a narrow one
+        const form = (await page.locator("form").boundingBox())!;
+        const list = (await page
+          .getByRole("list", { name: "作った動画" })
+          .boundingBox())!;
+        if (width >= 800) {
+          expect(list.x + list.width).toBeLessThanOrEqual(form.x);
+          expect(Math.abs(list.y - form.y)).toBeLessThan(8);
+        } else {
+          expect(form.y + form.height).toBeLessThanOrEqual(list.y);
+          expect(list.x).toBeLessThan(16);
+          expect(list.width).toBeGreaterThan(width - 32);
+        }
+        await cards(page)
+          .last()
+          .getByRole("button", { name: "コマを切り出す" })
+          .click();
+        await expect(
+          cards(page).last().getByRole("group", { name: "コマを切り出す" }),
+        ).toBeVisible();
+        // another job: the same words once more would be another take of the first
+        set("comfy_error");
+        await words(page).fill(`${long}。`);
+        await make(page).click();
+        await expect(cards(page).last().getByRole("status")).toHaveText(
+          "ComfyUI で動画を作れませんでした",
+        );
+        clear("comfy_error");
+        for (const card of await cards(page).all()) {
+          await unfold(card);
+          await card.getByText("詳しく").click();
+        }
+        expect(await overflow(page)).toBeLessThanOrEqual(0);
+        await shot(page, `all-${theme}-${width}`);
+        // a card in hand: the rows are short and nothing spills
+        await take(page, 1, 300);
+        await over(page, 0, "upper");
+        await expect(mark(page)).toBeVisible();
+        expect(await overflow(page)).toBeLessThanOrEqual(0);
+        await shot(page, `sorting-${theme}-${width}`, true);
+        await page.keyboard.press("Escape");
+        await page.mouse.up();
+        if (width >= 800) {
+          // the form stays in sight while the videos scroll
+          await page.evaluate(() =>
+            window.scrollTo(0, document.body.scrollHeight),
+          );
+          await expect(make(page)).toBeInViewport();
+        }
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await slot(page, "終了画").getByRole("button").click();
+        await expect(page.getByRole("dialog")).toBeVisible();
+        expect(await overflow(page)).toBeLessThanOrEqual(0);
+        await page.keyboard.press("Escape");
+
+        // the tabs and what opens from them
+        await cards(page)
+          .last()
+          .getByRole("button", { name: "ラベルを移す" })
+          .click();
+        await expect(
+          page.getByRole("dialog", { name: "ラベルを移す" }),
+        ).toBeVisible();
+        expect(await overflow(page)).toBeLessThanOrEqual(0);
+        await shot(page, `move-${theme}-${width}`, true);
+        await page.keyboard.press("Escape");
+        await page.getByRole("button", { name: "ラベルを足す" }).click();
+        await expect(
+          page.getByRole("dialog", { name: "ラベルを足す" }),
+        ).toBeVisible();
+        expect(await overflow(page)).toBeLessThanOrEqual(0);
+        await shot(page, `add-${theme}-${width}`, true);
+        await page.keyboard.press("Escape");
+        // the last tab is brought into view when it is open; its menu stays inside the window
+        await tab(page, "保管").click();
+        await tab(page, "保管").click({ button: "right" });
+        const box = await menu(page).boundingBox();
+        expect(box?.x).toBeGreaterThanOrEqual(0);
+        expect((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(width);
+        expect(await overflow(page)).toBeLessThanOrEqual(0);
+        await shot(page, `tabs-${theme}-${width}`, true);
+        await page.keyboard.press("Escape");
+
+        // writing a label's videos to the depot: a failure with its reason, then the result
+        await tab(page, "未分類").click();
+        set("depot_full");
+        await play(page);
+        await exportButton(page).click();
+        await expect(exportRow(page).getByRole("status")).toHaveText(
+          "depot へ送れませんでした",
+        );
+        await exportRow(page).getByText("詳しく").click();
+        expect(await overflow(page)).toBeLessThanOrEqual(0);
+        await shot(page, `export-failed-${theme}-${width}`);
+        clear("depot_full");
+        await exportRow(page)
+          .getByRole("button", { name: "もう一度書き出す" })
+          .click();
+        await expect(exportRow(page).getByRole("link")).toBeVisible();
+        expect(await overflow(page)).toBeLessThanOrEqual(0);
+        await shot(page, `export-done-${theme}-${width}`);
+      });
+    }
+  }
+});
 
 // ---- playing the videos of a label one after the other ----
 
@@ -3840,56 +3880,65 @@ test("from the player the videos are written to the depot; another tab closes it
   await expect(player(page)).toContainText("depot の設定がありません");
 });
 
-for (const [width, height] of [
-  [1280, 800],
-  [800, 700],
-  [400, 800],
-] as const) {
-  test(`the cross in the top right corner of the player closes it, and the form is as it was: ${width}x${height}`, async ({
-    page,
-  }) => {
-    await page.setViewportSize({ width, height });
-    await page.goto("/");
-    await order(page, "猫が窓の外を見る");
-    await order(page, "りんごが机の上で転がる");
-    // what the form holds before the videos are played
-    await words(page).fill("色の板がゆっくり回る");
-    await slot(page, "開始画").getByRole("button").click();
-    await page.getByRole("button", { name: "執務室" }).click();
-    await expect(slot(page, "開始画").locator("img")).toBeVisible();
+/** Two videos, of a cat and of an apple. */
+const catAndApple = ordered("猫が窓の外を見る", "りんごが机の上で転がる");
 
-    await play(page);
-    // one cross, in the top right corner, above the picture, in sight as the player opens
-    await expect(closer(page)).toHaveCount(1);
-    await expect(closer(page)).toHaveAttribute("title", "閉じる");
-    await expect(closer(page)).toBeInViewport({ ratio: 1 });
-    const box = (await player(page).boundingBox())!;
-    const cross = (await closer(page).boundingBox())!;
-    const stage = (await player(page).locator(".stage").boundingBox())!;
-    expect(cross.width).toBeCloseTo(36, 0);
-    expect(cross.height).toBeCloseTo(36, 0);
-    expect(cross.y - box.y).toBeLessThanOrEqual(48);
-    expect(box.x + box.width - (cross.x + cross.width)).toBeLessThanOrEqual(16);
-    expect(cross.y + cross.height).toBeLessThanOrEqual(stage.y);
-    expect(await overflow(page)).toBeLessThanOrEqual(0);
-    await shot(page, `preview-cross-${width}x${height}`, true);
-
-    await closer(page).click();
-    await expect(player(page)).toHaveCount(0);
-    await expect(words(page)).toBeVisible();
-    await expect(words(page)).toHaveValue("色の板がゆっくり回る");
-    await expect(slot(page, "開始画").locator("img")).toBeVisible();
-    await expect(tab(page, "未分類")).toBeFocused();
-  });
-}
-
-test("Escape closes the player wherever the focus is; a window, a menu or a drag over the page gives way first", async ({
+test("the cross in the top right corner of the player closes it, and the form is as it was @scene", async ({
   page,
 }) => {
+  // each step has the time a test has
+  test.setTimeout(3 * 30_000);
+  await onScene(page, "two", catAndApple, fresh);
+  for (const [width, height] of [
+    [1280, 800],
+    [800, 700],
+    [400, 800],
+  ] as const) {
+    await test.step(`${width}x${height}`, async () => {
+      await page.setViewportSize({ width, height });
+      await page.goto("/");
+      await expect(cards(page).locator("video")).toHaveCount(2);
+      // what the form holds before the videos are played
+      await words(page).fill("色の板がゆっくり回る");
+      await slot(page, "開始画").getByRole("button").click();
+      await page.getByRole("button", { name: "執務室" }).click();
+      await expect(slot(page, "開始画").locator("img")).toBeVisible();
+
+      await play(page);
+      // one cross, in the top right corner, above the picture, in sight as the player opens
+      await expect(closer(page)).toHaveCount(1);
+      await expect(closer(page)).toHaveAttribute("title", "閉じる");
+      await expect(closer(page)).toBeInViewport({ ratio: 1 });
+      const box = (await player(page).boundingBox())!;
+      const cross = (await closer(page).boundingBox())!;
+      const stage = (await player(page).locator(".stage").boundingBox())!;
+      expect(cross.width).toBeCloseTo(36, 0);
+      expect(cross.height).toBeCloseTo(36, 0);
+      expect(cross.y - box.y).toBeLessThanOrEqual(48);
+      expect(box.x + box.width - (cross.x + cross.width)).toBeLessThanOrEqual(
+        16,
+      );
+      expect(cross.y + cross.height).toBeLessThanOrEqual(stage.y);
+      expect(await overflow(page)).toBeLessThanOrEqual(0);
+      await shot(page, `preview-cross-${width}x${height}`, true);
+
+      await closer(page).click();
+      await expect(player(page)).toHaveCount(0);
+      await expect(words(page)).toBeVisible();
+      await expect(words(page)).toHaveValue("色の板がゆっくり回る");
+      await expect(slot(page, "開始画").locator("img")).toBeVisible();
+      await expect(tab(page, "未分類")).toBeFocused();
+    });
+  }
+});
+
+test("Escape closes the player wherever the focus is; a window, a menu or a drag over the page gives way first @scene", async ({
+  page,
+}) => {
+  await onScene(page, "two", catAndApple, fresh);
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto("/");
-  await order(page, "猫が窓の外を見る");
-  await order(page, "りんごが机の上で転がる");
+  await expect(cards(page).locator("video")).toHaveCount(2);
   await words(page).fill("色の板がゆっくり回る");
 
   // from a row of the list
@@ -4190,6 +4239,8 @@ test("the video on the stage is kept in sight where its card is higher than the 
 });
 
 test("the player fits @scene", async ({ page }) => {
+  // each step has the time a test has
+  test.setTimeout(6 * 30_000);
   await onThree(page);
   for (const theme of ["dark", "light"] as const) {
     for (const width of [1280, 400, 320]) {
@@ -4875,86 +4926,91 @@ test("reference pictures that are too many for what is ordered are said before t
   await expect(cards(page).last().locator("video")).toBeVisible();
 });
 
-for (const theme of ["dark", "light"] as const) {
-  for (const width of [1280, 800, 400, 320]) {
-    test(`stills fit, in the form and in the list: ${theme}, ${width}px`, async ({
-      page,
-    }) => {
-      const long =
-        "窓辺に座っている猫の毛を真っ白にして、首に赤くて大きいリボンを結び、窓の外を夜の雨の街に変えて、鉢植えの隣に小さな木の札を立てる";
-      await page.emulateMedia({ colorScheme: theme });
-      await page.setViewportSize({ width, height: 800 });
-      await page.goto("/");
-      await pickKind(page, "静止画");
-      await stillWords(page).fill(long);
-      await pictureInto(page, "元画像", "元画像を選ぶ");
-      await pictureInto(page, "設定画", "設定画を選ぶ");
-      await model(page).selectOption(IMAGE_B);
-      // the model and the main button stand in one row, within the page
-      const select = (await model(page).boundingBox())!;
-      const button = (await make(page).boundingBox())!;
-      expect(select.x).toBeGreaterThanOrEqual(0);
-      expect(select.x + select.width).toBeLessThanOrEqual(button.x);
-      expect(button.x + button.width).toBeLessThanOrEqual(width);
-      expect(await overflow(page)).toBeLessThanOrEqual(0);
-      await make(page).click();
-      await expect(cards(page).last()).toHaveAttribute("data-phase", "done");
-      // a still that failed, and a video beside them
-      set("comfy_error");
-      await stillWords(page).fill("失敗する静止画");
-      await make(page).click();
-      await expect(cards(page).last()).toContainText(
-        "ComfyUI で静止画を作れませんでした",
-      );
-      clear("comfy_error");
-      await pickKind(page, "動画");
-      await order(page, "一本目");
-      expect(await overflow(page)).toBeLessThanOrEqual(0);
+test("stills fit, in the form and in the list @scene", async ({ page }) => {
+  // each step has the time a test has
+  test.setTimeout(8 * 30_000);
+  await onScene(page, "empty", nothing, fresh);
+  for (const theme of ["dark", "light"] as const) {
+    for (const width of [1280, 800, 400, 320]) {
+      await test.step(`${theme}, ${width}px`, async () => {
+        // the step before made stills and a video
+        await rewind(page, "empty");
+        const long =
+          "窓辺に座っている猫の毛を真っ白にして、首に赤くて大きいリボンを結び、窓の外を夜の雨の街に変えて、鉢植えの隣に小さな木の札を立てる";
+        await page.emulateMedia({ colorScheme: theme });
+        await page.setViewportSize({ width, height: 800 });
+        await page.goto("/");
+        await pickKind(page, "静止画");
+        await stillWords(page).fill(long);
+        await pictureInto(page, "元画像", "元画像を選ぶ");
+        await pictureInto(page, "設定画", "設定画を選ぶ");
+        await model(page).selectOption(IMAGE_B);
+        // the model and the main button stand in one row, within the page
+        const select = (await model(page).boundingBox())!;
+        const button = (await make(page).boundingBox())!;
+        expect(select.x).toBeGreaterThanOrEqual(0);
+        expect(select.x + select.width).toBeLessThanOrEqual(button.x);
+        expect(button.x + button.width).toBeLessThanOrEqual(width);
+        expect(await overflow(page)).toBeLessThanOrEqual(0);
+        await make(page).click();
+        await expect(cards(page).last()).toHaveAttribute("data-phase", "done");
+        // a still that failed, and a video beside them
+        set("comfy_error");
+        await stillWords(page).fill("失敗する静止画");
+        await make(page).click();
+        await expect(cards(page).last()).toContainText(
+          "ComfyUI で静止画を作れませんでした",
+        );
+        clear("comfy_error");
+        await pickKind(page, "動画");
+        await order(page, "一本目");
+        expect(await overflow(page)).toBeLessThanOrEqual(0);
 
-      // what a still is used as next, and the frame of a video that becomes one
-      await unfold(cards(page).first());
-      await unfold(cards(page).last());
-      await cards(page)
-        .first()
-        .getByRole("button", { name: "次に使う" })
-        .click();
-      await cards(page)
-        .last()
-        .getByRole("button", { name: "コマを切り出す" })
-        .click();
-      for (const row of [
-        cards(page)
+        // what a still is used as next, and the frame of a video that becomes one
+        await unfold(cards(page).first());
+        await unfold(cards(page).last());
+        await cards(page)
           .first()
-          .getByRole("group", { name: "この静止画を次に使う" }),
-        cards(page).last().getByRole("group", { name: "コマを切り出す" }),
-      ]) {
-        for (const one of await row.getByRole("button").all()) {
-          const at = (await one.boundingBox())!;
-          expect(at.x).toBeGreaterThanOrEqual(0);
-          expect(at.x + at.width).toBeLessThanOrEqual(width);
+          .getByRole("button", { name: "次に使う" })
+          .click();
+        await cards(page)
+          .last()
+          .getByRole("button", { name: "コマを切り出す" })
+          .click();
+        for (const row of [
+          cards(page)
+            .first()
+            .getByRole("group", { name: "この静止画を次に使う" }),
+          cards(page).last().getByRole("group", { name: "コマを切り出す" }),
+        ]) {
+          for (const one of await row.getByRole("button").all()) {
+            const at = (await one.boundingBox())!;
+            expect(at.x).toBeGreaterThanOrEqual(0);
+            expect(at.x + at.width).toBeLessThanOrEqual(width);
+          }
         }
-      }
-      expect(await overflow(page)).toBeLessThanOrEqual(0);
-      await shot(page, `stills-${theme}-${width}`);
+        expect(await overflow(page)).toBeLessThanOrEqual(0);
+        await shot(page, `stills-${theme}-${width}`);
 
-      // the prompt of a still, written into the form
-      await pickKind(page, "静止画");
-      await switchEditing(page);
-      await write(page).click();
-      await expect(stillPrompt(page)).toHaveValue(/^<Picture 1> shows/);
-      expect(await overflow(page)).toBeLessThanOrEqual(0);
-      await shot(page, `still-prompt-${theme}-${width}`);
-      // one column, or two
-      const form = (await page.locator("form.order").boundingBox())!;
-      const list = (await page.locator(".shelf").boundingBox())!;
-      if (width >= 800) {
-        expect(form.x).toBeGreaterThan(list.x + list.width - 1);
-      } else {
-        expect(form.y + form.height).toBeLessThanOrEqual(list.y + 1);
-      }
-    });
+        // the prompt of a still, written into the form
+        await pickKind(page, "静止画");
+        await switchEditing(page);
+        await write(page).click();
+        await expect(stillPrompt(page)).toHaveValue(/^<Picture 1> shows/);
+        expect(await overflow(page)).toBeLessThanOrEqual(0);
+        await shot(page, `still-prompt-${theme}-${width}`);
+        // one column, or two
+        const form = (await page.locator("form.order").boundingBox())!;
+        const list = (await page.locator(".shelf").boundingBox())!;
+        if (width >= 800) {
+          expect(form.x).toBeGreaterThan(list.x + list.width - 1);
+        } else {
+          expect(form.y + form.height).toBeLessThanOrEqual(list.y + 1);
+        }
+      });
+    }
   }
-}
+});
 
 test("a still is made by a model of the third family, which reads its pictures under its own tags", async ({
   page,
@@ -5140,65 +5196,72 @@ test("a ComfyUI that lacks the pixel head says so on the card", async ({
   await expect(cards(page).last()).toHaveAttribute("data-phase", "done");
 });
 
-for (const theme of ["dark", "light"] as const) {
-  for (const width of [1280, 400, 320]) {
-    test(`stills of the third family fit, in the form and in the list: ${theme}, ${width}px`, async ({
-      page,
-    }) => {
-      await page.emulateMedia({ colorScheme: theme });
-      await page.setViewportSize({ width, height: 800 });
-      await page.goto("/");
-      await pickKind(page, "静止画");
-      await stillWords(page).fill(
-        "窓辺に座っている猫の毛を真っ白にして、首に赤くて大きいリボンを結ぶ",
-      );
-      await pictureInto(page, "元画像", "元画像を選ぶ");
-      await pictureInto(page, "設定画", "設定画を選ぶ");
-      await model(page).selectOption(IMAGE_Q_FULL);
-      // the model and the main button stand in one row, within the page
-      const select = (await model(page).boundingBox())!;
-      const button = (await make(page).boundingBox())!;
-      expect(select.x).toBeGreaterThanOrEqual(0);
-      expect(select.x + select.width).toBeLessThanOrEqual(button.x);
-      expect(button.x + button.width).toBeLessThanOrEqual(width);
-      await make(page).click();
-      const card = cards(page).last();
-      await expect(card).toHaveAttribute("data-phase", "done");
-      await unfold(card);
-      await expect(picture(card)).toBeVisible();
-      // what it was made with: the longest such line, and the prompt with its tags
-      await card.getByText("詳しく").click();
-      await expect(card.locator(".made")).toHaveText(
-        /（35 step・er_sde・simple・1MP・CFG 5・LoRA 1）$/,
-      );
-      await expect(card.locator("pre")).toContainText("<image1> shows");
-      expect(await overflow(page)).toBeLessThanOrEqual(0);
+test("stills of the third family fit, in the form and in the list @scene", async ({
+  page,
+}) => {
+  // each step has the time a test has
+  test.setTimeout(6 * 30_000);
+  await onScene(page, "empty", nothing, fresh);
+  for (const theme of ["dark", "light"] as const) {
+    for (const width of [1280, 400, 320]) {
+      await test.step(`${theme}, ${width}px`, async () => {
+        // the step before made stills
+        await rewind(page, "empty");
+        await page.emulateMedia({ colorScheme: theme });
+        await page.setViewportSize({ width, height: 800 });
+        await page.goto("/");
+        await pickKind(page, "静止画");
+        await stillWords(page).fill(
+          "窓辺に座っている猫の毛を真っ白にして、首に赤くて大きいリボンを結ぶ",
+        );
+        await pictureInto(page, "元画像", "元画像を選ぶ");
+        await pictureInto(page, "設定画", "設定画を選ぶ");
+        await model(page).selectOption(IMAGE_Q_FULL);
+        // the model and the main button stand in one row, within the page
+        const select = (await model(page).boundingBox())!;
+        const button = (await make(page).boundingBox())!;
+        expect(select.x).toBeGreaterThanOrEqual(0);
+        expect(select.x + select.width).toBeLessThanOrEqual(button.x);
+        expect(button.x + button.width).toBeLessThanOrEqual(width);
+        await make(page).click();
+        const card = cards(page).last();
+        await expect(card).toHaveAttribute("data-phase", "done");
+        await unfold(card);
+        await expect(picture(card)).toBeVisible();
+        // what it was made with: the longest such line, and the prompt with its tags
+        await card.getByText("詳しく").click();
+        await expect(card.locator(".made")).toHaveText(
+          /（35 step・er_sde・simple・1MP・CFG 5・LoRA 1）$/,
+        );
+        await expect(card.locator("pre")).toContainText("<image1> shows");
+        expect(await overflow(page)).toBeLessThanOrEqual(0);
 
-      // a still the pixel head could not make, with what ComfyUI said
-      set("comfy_lacks", "QwenImage21Pixel");
-      await model(page).selectOption(IMAGE_Q);
-      await make(page).click();
-      const failed = cards(page).last();
-      await expect(failed.getByRole("status")).toHaveText(
-        "ComfyUI で静止画を作れませんでした",
-      );
-      await unfold(failed);
-      await failed.getByText("詳しく").click();
-      await expect(failed).toContainText(
-        "The custom node may not be installed.",
-      );
-      expect(await overflow(page)).toBeLessThanOrEqual(0);
-      await shot(page, `stills-third-${theme}-${width}`);
+        // a still the pixel head could not make, with what ComfyUI said
+        set("comfy_lacks", "QwenImage21Pixel");
+        await model(page).selectOption(IMAGE_Q);
+        await make(page).click();
+        const failed = cards(page).last();
+        await expect(failed.getByRole("status")).toHaveText(
+          "ComfyUI で静止画を作れませんでした",
+        );
+        await unfold(failed);
+        await failed.getByText("詳しく").click();
+        await expect(failed).toContainText(
+          "The custom node may not be installed.",
+        );
+        expect(await overflow(page)).toBeLessThanOrEqual(0);
+        await shot(page, `stills-third-${theme}-${width}`);
 
-      // the prompt of a still of the family, written into the form
-      await switchEditing(page);
-      await write(page).click();
-      await expect(stillPrompt(page)).toHaveValue(/^<image1> shows/);
-      expect(await overflow(page)).toBeLessThanOrEqual(0);
-      await shot(page, `still-third-prompt-${theme}-${width}`);
-    });
+        // the prompt of a still of the family, written into the form
+        await switchEditing(page);
+        await write(page).click();
+        await expect(stillPrompt(page)).toHaveValue(/^<image1> shows/);
+        expect(await overflow(page)).toBeLessThanOrEqual(0);
+        await shot(page, `still-third-prompt-${theme}-${width}`);
+      });
+    }
   }
-}
+});
 
 // ---- the two halves of the window, and the cards folded into rows ----
 
@@ -5627,6 +5690,8 @@ test("a new order comes in as a folded row, says how it goes, and stays folded w
 });
 
 test("folded and open cards fit @scene", async ({ page }) => {
+  // each step has the time a test has
+  test.setTimeout(8 * 30_000);
   await onScene(page, "six", six, fresh);
   for (const theme of ["dark", "light"] as const) {
     for (const width of [1280, 800, 400, 320]) {
@@ -6436,82 +6501,94 @@ test("made again, compared, chosen and joined: the player and the export take th
   await shot(page, "flow-7-exported");
 });
 
-for (const theme of ["dark", "light"] as const) {
-  for (const width of [1280, 800, 400, 320]) {
-    test(`cards of 1, 3 and 12 takes fit, folded and open: ${theme}, ${width}px`, async ({
-      page,
-    }) => {
-      await page.emulateMedia({ colorScheme: theme });
-      await page.setViewportSize({ width, height: 800 });
-      await page.goto("/");
-      await order(page, "一本の動画");
-      await order(page, "三本の動画");
-      await order(page, "十二本の動画");
-      const three = await heldJob(page, "三本の動画");
-      const twelve = await heldJob(page, "十二本の動画");
-      for (let n = 0; n < 2; n += 1) {
-        await page.request.post(`/api/jobs/${three.id}/takes`);
-      }
-      await takesOver(page, "三本の動画", 3);
-      set("comfy_error");
-      await page.request.post(`/api/jobs/${three.id}/takes`);
-      await takesOver(page, "三本の動画", 4);
-      clear("comfy_error");
-      await page.request.delete(`/api/jobs/${three.id}/takes/2`);
-      for (let n = 0; n < 11; n += 1) {
-        await page.request.post(`/api/jobs/${twelve.id}/takes`);
-      }
-      await takesOver(page, "十二本の動画", 12);
-      await page.request.patch(`/api/jobs/${twelve.id}`, {
-        data: { chosen: 7 },
-      });
-      set("hold");
-      await page.request.post(`/api/jobs/${twelve.id}/takes`);
-      await page.request.delete(`/api/jobs/${twelve.id}/takes/12`);
-      await page.reload();
-      await expect(cards(page)).toHaveCount(3);
-      const fits = async () => {
-        expect(await overflow(page)).toBeLessThanOrEqual(0);
-        for (const n of [0, 1, 2]) {
-          const card = (await cards(page).nth(n).boundingBox())!;
-          const parts = await cards(page)
-            .nth(n)
-            .locator(
-              ":scope > *, .takes .take, .takes .choose, .foot > *, .count",
-            )
-            .evaluateAll((all) =>
-              all
-                .filter((part) => part.checkVisibility())
-                .map((part) => {
-                  const { x, width } = part.getBoundingClientRect();
-                  return { x, right: x + width };
-                }),
-            );
-          for (const part of parts) {
-            expect(part.x).toBeGreaterThanOrEqual(card.x - 0.5);
-            expect(part.right).toBeLessThanOrEqual(card.x + card.width + 0.5);
-          }
-        }
-      };
-      await expect(tallied(cards(page).nth(1))).toHaveText("2/3");
-      await expect(tallied(cards(page).nth(2))).toHaveText("11/12");
-      await fits();
-      await pictured(page);
-      await shot(page, `takes-folded-${theme}-${width}`);
-      const single = cards(page).first();
-      await unfold(single);
-      await expect(takeList(single)).toHaveCount(0);
-      await unfold(cards(page).nth(1));
-      await takePill(cards(page).nth(1), 4).click({ force: true });
-      await unfold(cards(page).nth(2));
-      await expect(takePill(cards(page).nth(2), 7)).toBeChecked();
-      await fits();
-      await pictured(page);
-      await shot(page, `takes-open-${theme}-${width}`);
-      clear("hold");
-    });
+/**
+ * Three jobs of 1, 3 and 12 takes: of the three, one failed and one was deleted; of the
+ * twelve, the seventh is chosen, the twelfth was deleted and another is held in the making.
+ */
+const manyTakes = prep("manyTakes", async (page: Page) => {
+  await order(page, "一本の動画");
+  await order(page, "三本の動画");
+  await order(page, "十二本の動画");
+  const three = await heldJob(page, "三本の動画");
+  const twelve = await heldJob(page, "十二本の動画");
+  for (let n = 0; n < 2; n += 1) {
+    await page.request.post(`/api/jobs/${three.id}/takes`);
   }
-}
+  await takesOver(page, "三本の動画", 3);
+  set("comfy_error");
+  await page.request.post(`/api/jobs/${three.id}/takes`);
+  await takesOver(page, "三本の動画", 4);
+  clear("comfy_error");
+  await page.request.delete(`/api/jobs/${three.id}/takes/2`);
+  for (let n = 0; n < 11; n += 1) {
+    await page.request.post(`/api/jobs/${twelve.id}/takes`);
+  }
+  await takesOver(page, "十二本の動画", 12);
+  await page.request.patch(`/api/jobs/${twelve.id}`, {
+    data: { chosen: 7 },
+  });
+  set("hold");
+  await page.request.post(`/api/jobs/${twelve.id}/takes`);
+  await page.request.delete(`/api/jobs/${twelve.id}/takes/12`);
+});
+
+test("cards of 1, 3 and 12 takes fit, folded and open @scene", async ({
+  page,
+}) => {
+  // each step has the time a test has
+  test.setTimeout(8 * 30_000);
+  await onScene(page, "takes", manyTakes, fresh);
+  for (const theme of ["dark", "light"] as const) {
+    for (const width of [1280, 800, 400, 320]) {
+      await test.step(`${theme}, ${width}px`, async () => {
+        await page.emulateMedia({ colorScheme: theme });
+        await page.setViewportSize({ width, height: 800 });
+        await page.goto("/");
+        await expect(cards(page)).toHaveCount(3);
+        const fits = async () => {
+          expect(await overflow(page)).toBeLessThanOrEqual(0);
+          for (const n of [0, 1, 2]) {
+            const card = (await cards(page).nth(n).boundingBox())!;
+            const parts = await cards(page)
+              .nth(n)
+              .locator(
+                ":scope > *, .takes .take, .takes .choose, .foot > *, .count",
+              )
+              .evaluateAll((all) =>
+                all
+                  .filter((part) => part.checkVisibility())
+                  .map((part) => {
+                    const { x, width } = part.getBoundingClientRect();
+                    return { x, right: x + width };
+                  }),
+              );
+            for (const part of parts) {
+              expect(part.x).toBeGreaterThanOrEqual(card.x - 0.5);
+              expect(part.right).toBeLessThanOrEqual(card.x + card.width + 0.5);
+            }
+          }
+        };
+        await expect(tallied(cards(page).nth(1))).toHaveText("2/3");
+        await expect(tallied(cards(page).nth(2))).toHaveText("11/12");
+        await fits();
+        await pictured(page);
+        await shot(page, `takes-folded-${theme}-${width}`);
+        const single = cards(page).first();
+        await unfold(single);
+        await expect(takeList(single)).toHaveCount(0);
+        await unfold(cards(page).nth(1));
+        await takePill(cards(page).nth(1), 4).click({ force: true });
+        await unfold(cards(page).nth(2));
+        await expect(takePill(cards(page).nth(2), 7)).toBeChecked();
+        await fits();
+        await pictured(page);
+        await shot(page, `takes-open-${theme}-${width}`);
+      });
+    }
+  }
+  // the take in the making ends
+  clear("hold");
+});
 
 /** Puts pictures in the stand-in for the depot under labels, as another program or an earlier order would have: `threejs/<path>`, made at `ms`. `labels` says which labels the depot has, and whether each is R18. */
 function depotHas(
@@ -6788,63 +6865,70 @@ test("a video in the making says about how long such a video takes", async ({
   await shot(page, "generating-about-dark");
 });
 
-for (const theme of ["dark", "light"] as const) {
-  for (const width of [1280, 800, 400, 320]) {
-    test(`the window of a reference picture fits, with each of its tabs: ${theme}, ${width}px`, async ({
-      page,
-    }) => {
-      const long = "背景と小物と人物の見た目をまとめたラベル";
-      depotHas({ 未分類: false, [long]: false }, [
-        ...[1, 2, 3, 4, 5].map((n) => ({
-          path: `same-${n}.png`,
-          title: `同じラベルの絵 ${n}`,
-          labels: ["未分類"],
-          ms: 10 + n,
-          buffer: n % 2 === 0 ? TALL_PNG : PNG,
-        })),
-        ...[1, 2].map((n) => ({
-          path: `other-${n}.png`,
-          title: `別のラベルの絵 ${n}`,
-          labels: [long],
-          ms: 20 + n,
-        })),
-      ]);
-      await page.emulateMedia({ colorScheme: theme });
-      await page.setViewportSize({ width, height: 800 });
-      await page.goto("/");
-      await addLabel(page, long);
-      await tab(page, "未分類").click();
-      await slot(page, "設定画").getByRole("button").click();
-      const picker = page.getByRole("dialog", { name: "設定画を選ぶ" });
-      for (const [name, file] of [
-        ["同ラベル", "same"],
-        ["別ラベル", "other"],
-        ["depot", "depot"],
-      ] as const) {
-        await stockTab(picker, name).click();
-        await expect(picker.getByRole("listitem").first()).toBeVisible();
-        expect(await overflow(page)).toBeLessThanOrEqual(0);
-        // the tabs and every control stay inside the window
-        const frame = (await picker.boundingBox())!;
-        for (const part of [
-          picker.getByRole("tablist"),
-          picker.getByRole("button", { name: "ファイルから" }),
-          picker.getByRole("searchbox"),
-          picker.getByRole("button", { name: /枚を入れる$/ }),
-          ...(name === "別ラベル"
-            ? [picker.getByRole("combobox", { name: "ラベル" })]
-            : []),
-        ]) {
-          const box = (await part.boundingBox())!;
-          expect(box.x).toBeGreaterThanOrEqual(frame.x);
-          expect(box.x + box.width).toBeLessThanOrEqual(
-            frame.x + frame.width + 0.5,
-          );
+test("the window of a reference picture fits, with each of its tabs @scene", async ({
+  page,
+}) => {
+  // each step has the time a test has
+  test.setTimeout(8 * 30_000);
+  await onScene(page, "empty", nothing, fresh);
+  for (const theme of ["dark", "light"] as const) {
+    for (const width of [1280, 800, 400, 320]) {
+      await test.step(`${theme}, ${width}px`, async () => {
+        // the step before added a label
+        await rewind(page, "empty");
+        const long = "背景と小物と人物の見た目をまとめたラベル";
+        depotHas({ 未分類: false, [long]: false }, [
+          ...[1, 2, 3, 4, 5].map((n) => ({
+            path: `same-${n}.png`,
+            title: `同じラベルの絵 ${n}`,
+            labels: ["未分類"],
+            ms: 10 + n,
+            buffer: n % 2 === 0 ? TALL_PNG : PNG,
+          })),
+          ...[1, 2].map((n) => ({
+            path: `other-${n}.png`,
+            title: `別のラベルの絵 ${n}`,
+            labels: [long],
+            ms: 20 + n,
+          })),
+        ]);
+        await page.emulateMedia({ colorScheme: theme });
+        await page.setViewportSize({ width, height: 800 });
+        await page.goto("/");
+        await addLabel(page, long);
+        await tab(page, "未分類").click();
+        await slot(page, "設定画").getByRole("button").click();
+        const picker = page.getByRole("dialog", { name: "設定画を選ぶ" });
+        for (const [name, file] of [
+          ["同ラベル", "same"],
+          ["別ラベル", "other"],
+          ["depot", "depot"],
+        ] as const) {
+          await stockTab(picker, name).click();
+          await expect(picker.getByRole("listitem").first()).toBeVisible();
+          expect(await overflow(page)).toBeLessThanOrEqual(0);
+          // the tabs and every control stay inside the window
+          const frame = (await picker.boundingBox())!;
+          for (const part of [
+            picker.getByRole("tablist"),
+            picker.getByRole("button", { name: "ファイルから" }),
+            picker.getByRole("searchbox"),
+            picker.getByRole("button", { name: /枚を入れる$/ }),
+            ...(name === "別ラベル"
+              ? [picker.getByRole("combobox", { name: "ラベル" })]
+              : []),
+          ]) {
+            const box = (await part.boundingBox())!;
+            expect(box.x).toBeGreaterThanOrEqual(frame.x);
+            expect(box.x + box.width).toBeLessThanOrEqual(
+              frame.x + frame.width + 0.5,
+            );
+          }
+          // the picture shows the tabs at rest, without the hover of the pointer
+          await page.mouse.move(1, 799);
+          await shot(page, `picker-${file}-${theme}-${width}`, true);
         }
-        // the picture shows the tabs at rest, without the hover of the pointer
-        await page.mouse.move(1, 799);
-        await shot(page, `picker-${file}-${theme}-${width}`, true);
-      }
-    });
+      });
+    }
   }
-}
+});
