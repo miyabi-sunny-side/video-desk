@@ -361,8 +361,8 @@ it("a picture is changed into a still, which its card shows, opens and saves", a
   expect(shown("開始画")).toBe(changed);
   await pickKind("静止画");
 
-  // a page that is opened now offers the image model that was sent last (the desk names it,
-  // tests/desk.rs), and the video model as it was
+  // a page that is opened now offers the image model the desk offers first (the first of its
+  // settings, tests/desk.rs), whichever that is, and the video model as it was
   desk.info.default_image_model = "画像 B";
   cleanup();
   await ready(desk);

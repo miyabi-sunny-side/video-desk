@@ -472,13 +472,13 @@
     {/if}
   {:else if atMade}
     <!-- one video, the small picture of the folded row or the player of the open job: it
-         keeps where it was as the job is opened and folded -->
+         keeps where it was as the job is opened and folded. Played once, it stops at its last
+         frame: the end of a video is what is looked at most -->
     <!-- svelte-ignore a11y_media_has_caption -->
     <video
       class={[job.shape, !shown && "thumb"]}
       src={made}
       controls={shown}
-      loop
       playsinline
       preload="metadata"
       bind:this={video}

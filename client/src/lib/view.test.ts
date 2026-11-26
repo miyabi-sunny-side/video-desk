@@ -834,6 +834,18 @@ describe("madeWith", () => {
       "本体 B（20 step・lcm・beta）",
     );
   });
+
+  it("names the volume of a model that turns the sound up or down, and of no other", () => {
+    expect(madeWith(job({ model: { ...MODEL_B, volume_db: -6 } }))).toBe(
+      "seed 42・本体 B（20 step・lcm・beta・音量 -6 dB）",
+    );
+    expect(madeWith(job({ model: { ...MODEL_B, volume_db: 3 } }), false)).toBe(
+      "本体 B（20 step・lcm・beta・音量 +3 dB）",
+    );
+    expect(madeWith(job({ model: { ...MODEL_B, volume_db: 0 } }))).toBe(
+      "seed 42・本体 B（20 step・lcm・beta）",
+    );
+  });
 });
 
 describe("sameness", () => {

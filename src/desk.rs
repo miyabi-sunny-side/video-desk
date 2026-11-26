@@ -566,10 +566,6 @@ pub struct Desk {
     /// What the desk saw of ComfyUI's work before it queued its last prompt: what others have
     /// made since shows against it.
     seen: Mutex<Mark>,
-    /// The video model ComfyUI was sent last: the one the page offers first.
-    last: Mutex<Option<Choice>>,
-    /// The image model ComfyUI was sent last: the one the page offers first for a still.
-    last_still: Mutex<Option<ImageChoice>>,
     /// Where the videos of a label are joined before they are sent to the depot, and where
     /// those of an R18 label are.
     exports_dir: PathBuf,
@@ -724,8 +720,6 @@ impl Desk {
             ))
         });
         let http = reqwest::Client::new();
-        let last = model::last_sent(&jobs).cloned();
-        let last_still = model::last_still(&jobs).cloned();
         let desk = Self {
             comfy: Comfy::new(http.clone(), &config.comfyui),
             switch: config.gpu.clone().map(|gpu| Switch::new(http.clone(), gpu)),
@@ -752,8 +746,6 @@ impl Desk {
             lease_line: tokio::sync::Mutex::new(()),
             held: Mutex::new(Held::Unknown),
             seen: Mutex::new(Mark::Blind),
-            last: Mutex::new(last),
-            last_still: Mutex::new(last_still),
             exports_dir: state.join(export::DIR),
             zone_exports_dir: state.join(ZONE).join(export::DIR),
             exports: Mutex::new(export::Ledger::default()),
@@ -923,30 +915,22 @@ impl Desk {
         Ok(arrangement(jobs, label))
     }
 
-    /// The video models on offer, and the one among them that is offered first: the one
-    /// ComfyUI was sent last, which it holds still unless the GPU went elsewhere since.
+    /// The video models on offer, and the one among them that is offered first: the first
+    /// the settings name.
     #[must_use]
     pub fn models(&self) -> (&[Choice], &Choice) {
         let choices = &self.config.model.choices;
-        let last = self
-            .last
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // the settings are refused without a model
-        let first = model::offered(choices, last.as_ref()).unwrap_or(&choices[0]);
+        let first = model::offered(choices).unwrap_or(&choices[0]);
         (choices, first)
     }
 
-    /// The image models on offer, and the one among them that is offered first: the one
-    /// ComfyUI was sent last. `None` when the settings offer no stills.
+    /// The image models on offer, and the one among them that is offered first: the first
+    /// the settings name. `None` when the settings offer no stills.
     #[must_use]
     pub fn image_models(&self) -> Option<(&[ImageChoice], &ImageChoice)> {
         let choices = &self.config.image.as_ref()?.choices;
-        let last = self
-            .last_still
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let first = model::offered(choices, last.as_ref())?;
+        let first = model::offered(choices)?;
         Some((choices, first))
     }
 
@@ -1665,22 +1649,14 @@ impl Desk {
     ) -> Result<(Option<Choice>, Option<ImageChoice>), Refusal> {
         Ok(match kind {
             Kind::Video => {
-                let last = self
-                    .last
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let choices = &self.config.model.choices;
-                let asked = model::asked(choices, named, last.as_ref());
+                let asked = model::asked(choices, named);
                 (Some(asked.ok_or(Refusal::NoSuchModel)?.clone()), None)
             }
             Kind::Still => {
-                let last = self
-                    .last_still
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let image = self.config.image.as_ref();
                 let choices = &image.ok_or(Refusal::StillsNotOffered)?.choices;
-                let asked = model::asked(choices, named, last.as_ref());
+                let asked = model::asked(choices, named);
                 (None, Some(asked.ok_or(Refusal::NoSuchModel)?.clone()))
             }
         })
@@ -3250,20 +3226,6 @@ impl Desk {
             self.update_take(&job.id, take.n, |take| {
                 take.prompt_id = Some(queued.clone());
             });
-        }
-        match with {
-            With::Video(choice) => {
-                *self
-                    .last
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(choice.clone());
-            }
-            With::Still(choice) => {
-                *self
-                    .last_still
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(choice.clone());
-            }
         }
         Ok(queued)
     }

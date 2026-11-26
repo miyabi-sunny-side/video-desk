@@ -182,7 +182,8 @@ const ONE: &str = "  unet: unet.safetensors
   scheduler: simple
 ";
 
-/// The video models of the settings that offer two.
+/// The video models of the settings that offer two. 本体 B makes the sound of its videos
+/// quieter, by 6 dB.
 const TWO: &str = "  choices:
     - name: 本体 A
       unet: model-a.safetensors
@@ -194,6 +195,7 @@ const TWO: &str = "  choices:
       steps: 20
       sampler: lcm
       scheduler: beta
+      volume_db: -6
 ";
 
 /// Where a program is, as the shell would find it.
@@ -2016,7 +2018,7 @@ async fn the_page_is_told_what_can_be_ordered() {
         json!({
             "seconds": [1, 3, 5, 8], "default_seconds": 5, "max_refs": 9, "fps": 24,
             "depot": true, "ffmpeg": true,
-            "models": [{"name": "unet", "unet": "unet.safetensors", "steps": 8, "sampler": "euler", "scheduler": "simple"}],
+            "models": [{"name": "unet", "unet": "unet.safetensors", "steps": 8, "sampler": "euler", "scheduler": "simple", "volume_db": 0}],
             "default_model": "unet",
             "image_models": [], "default_image_model": null, "max_still_pictures": 8,
             "version": version,
@@ -2041,8 +2043,8 @@ async fn a_video_is_made_with_the_model_its_order_names() {
     assert_eq!(
         info["models"],
         json!([
-            {"name": "本体 A", "unet": "model-a.safetensors", "steps": 8, "sampler": "euler", "scheduler": "simple"},
-            {"name": "本体 B", "unet": "model-b.safetensors", "steps": 20, "sampler": "lcm", "scheduler": "beta"},
+            {"name": "本体 A", "unet": "model-a.safetensors", "steps": 8, "sampler": "euler", "scheduler": "simple", "volume_db": 0},
+            {"name": "本体 B", "unet": "model-b.safetensors", "steps": 20, "sampler": "lcm", "scheduler": "beta", "volume_db": -6},
         ])
     );
     assert_eq!(info["default_model"], "本体 A", "the first, before any job");
@@ -2073,35 +2075,50 @@ async fn a_video_is_made_with_the_model_its_order_names() {
 }
 
 #[tokio::test]
-async fn the_model_that_was_sent_to_comfyui_last_is_offered_first() {
+async fn the_first_model_on_offer_is_offered_first_whatever_was_sent_last() {
     let mut rig = Rig::two().await;
-    rig.set("llm_down", "");
-    let unsent = rig.ordered(with_model("届かない", "本体 B")).await;
-    rig.reaches(&unsent, "failed").await;
-    rig.clear("llm_down");
-    assert_eq!(rig.offered().await, "本体 A", "it never reached ComfyUI");
-    rig.set("comfy_reject", "");
-    let refused = rig.ordered(with_model("断られる", "本体 B")).await;
-    rig.reaches(&refused, "failed").await;
-    rig.clear("comfy_reject");
-    assert_eq!(rig.offered().await, "本体 A", "ComfyUI did not take it");
-
     let id = rig.ordered(with_model("猫が振り向く", "本体 B")).await;
     rig.reaches(&id, "done").await;
-    assert_eq!(rig.offered().await, "本体 B");
-    // an order that names no model is made with it
-    let unnamed = rig.ordered(words("猫が座る")).await;
-    let job = rig.reaches(&unnamed, "done").await;
-    assert_eq!(job["model"]["name"], "本体 B");
+    // 本体 B turns the sound down between its decoding and the video
+    let graph = rig.graph();
+    assert_eq!(graph["136"]["inputs"]["unet_name"], "model-b.safetensors");
+    let volume = rig.node("AudioAdjustVolume");
+    assert_eq!(volume["volume"], -6);
+    assert_eq!(volume["audio"], json!(["125", 0]));
+    assert_eq!(graph["125"]["class_type"], "VAEDecodeAudio");
+    let audio = &rig.node("CreateVideo")["audio"];
     assert_eq!(
-        rig.graph()["136"]["inputs"]["unet_name"],
-        "model-b.safetensors"
+        graph[audio[0].as_str().unwrap()]["class_type"],
+        "AudioAdjustVolume"
+    );
+    assert_eq!(
+        rig.offered().await,
+        "本体 A",
+        "the first, though 本体 B was sent last"
     );
 
-    // the jobs' records tell it to a desk that starts again
+    // an order that names no model is made with the first, which leaves the sound be
+    let unnamed = rig.ordered(words("猫が座る")).await;
+    let job = rig.reaches(&unnamed, "done").await;
+    assert_eq!(job["model"]["name"], "本体 A");
+    let graph = rig.graph();
+    assert_eq!(graph["136"]["inputs"]["unet_name"], "model-a.safetensors");
+    assert_eq!(rig.node("CreateVideo")["audio"], json!(["125", 0]));
+    assert!(
+        !rig.classes()
+            .iter()
+            .any(|class| class == "AudioAdjustVolume")
+    );
+
+    // and so once more, after 本体 B, for a desk that starts again
+    let again = rig.ordered(with_model("猫が伸びる", "本体 B")).await;
+    rig.reaches(&again, "done").await;
     rig.stop_server();
     rig.start_server().await;
-    assert_eq!(rig.offered().await, "本体 B");
+    assert_eq!(rig.offered().await, "本体 A");
+    let unnamed = rig.ordered(words("猫が眠る")).await;
+    let job = rig.reaches(&unnamed, "done").await;
+    assert_eq!(job["model"]["name"], "本体 A");
 }
 
 #[tokio::test]
@@ -4908,7 +4925,7 @@ async fn a_still_becomes_a_picture_of_the_next_job() {
 }
 
 #[tokio::test]
-async fn the_image_model_that_was_sent_last_is_offered_first_for_a_still() {
+async fn the_first_image_model_on_offer_is_offered_first_for_a_still_whatever_was_sent_last() {
     let mut rig = Rig::stills().await;
     let (_, info) = rig.get("/api/info").await;
     assert_eq!(info["default_image_model"], "画像 A", "the first on offer");
@@ -4923,22 +4940,27 @@ async fn the_image_model_that_was_sent_last_is_offered_first_for_a_still() {
     assert_eq!(info["image_models"][1]["family"], "p-h3-image");
 
     let id = rig.ordered(still("猫").text("model", "画像 B")).await;
-    rig.reaches(&id, "done").await;
-    let (_, info) = rig.get("/api/info").await;
-    assert_eq!(info["default_image_model"], "画像 B");
-    assert_eq!(
-        info["default_model"], "unet",
-        "the video model is its own matter"
-    );
-    // a still that names no model is made with it
-    let id = rig.ordered(still("犬")).await;
     let job = rig.reaches(&id, "done").await;
     assert_eq!(job["image_model"]["name"], "画像 B");
+    let (_, info) = rig.get("/api/info").await;
+    assert_eq!(
+        info["default_image_model"], "画像 A",
+        "though 画像 B was sent last"
+    );
+    // a still that names no model is made with the first
+    let id = rig.ordered(still("犬")).await;
+    let job = rig.reaches(&id, "done").await;
+    assert_eq!(job["image_model"]["name"], "画像 A");
 
+    let id = rig.ordered(still("鳥").text("model", "画像 B")).await;
+    rig.reaches(&id, "done").await;
     rig.stop_server();
     rig.start_server().await;
     let (_, info) = rig.get("/api/info").await;
-    assert_eq!(info["default_image_model"], "画像 B", "read from the jobs");
+    assert_eq!(
+        info["default_image_model"], "画像 A",
+        "after a start as well"
+    );
 }
 
 #[tokio::test]

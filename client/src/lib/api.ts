@@ -27,6 +27,8 @@ export interface Model {
   steps: number;
   sampler: string;
   scheduler: string;
+  /** How far the sound of its videos is turned up or down, in dB. `GET /api/info` gives it for every model; a job's record only where it is not 0. */
+  volume_db?: number;
 }
 
 /** An image model on offer, for stills, and how it is sampled. */
@@ -174,11 +176,11 @@ export interface Info {
   ffmpeg: boolean;
   /** The video models on offer. */
   models: Model[];
-  /** The name of the one offered first: the one ComfyUI was sent last. */
+  /** The name of the one offered first: the first of the settings. */
   default_model: string;
   /** The image models on offer. None: the desk makes videos only. */
   image_models: ImageModel[];
-  /** The name of the one offered first for a still. */
+  /** The name of the one offered first for a still: the first of the settings. */
   default_image_model: string | null;
   /** How many pictures one still takes, the one to change among them. */
   max_still_pictures: number;

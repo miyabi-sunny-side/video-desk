@@ -16,7 +16,8 @@
         "sampler": "euler",
         "scheduler": "simple",
         "steps": 8,
-        "unet": "unet.safetensors"
+        "unet": "unet.safetensors",
+        "volume_db": 0
       }
     ],
     "seconds": [

@@ -156,6 +156,15 @@ async fn info(State(desk): State<Arc<Desk>>) -> Json<Value> {
     let (models, first) = desk.models();
     // no image model: the desk makes videos only, and the page offers no stills
     let stills = desk.image_models();
+    // the volume of every model, 0 as well: what the settings were read as
+    let models: Vec<Value> = models
+        .iter()
+        .map(|choice| {
+            let mut model = json!(choice);
+            model["volume_db"] = choice.volume_db.into();
+            model
+        })
+        .collect();
     Json(json!({
         "models": models,
         "default_model": first.name,

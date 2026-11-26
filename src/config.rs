@@ -66,6 +66,19 @@ pub struct Choice {
     pub steps: u32,
     pub sampler: String,
     pub scheduler: String,
+    /// How far the sound of its videos is turned up or down, in dB: -6 halves it, 0 leaves
+    /// it as the model makes it. Written down only where it is not 0, so a record keeps the
+    /// form of the versions before.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub volume_db: i32,
+}
+
+/// The volumes `AudioAdjustVolume` takes, in dB.
+const VOLUME: std::ops::RangeInclusive<i32> = -100..=100;
+
+/// Whether `value` is the one a key that is left out stands for.
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 /// `model` as it is written: with one video model beside the shared files, or with a list.
@@ -79,6 +92,7 @@ struct ModelFile {
     steps: Option<u32>,
     sampler: Option<String>,
     scheduler: Option<String>,
+    volume_db: Option<i32>,
     choices: Option<Vec<ChoiceFile>>,
 }
 
@@ -90,6 +104,8 @@ struct ChoiceFile {
     steps: u32,
     sampler: String,
     scheduler: String,
+    #[serde(default)]
+    volume_db: i32,
 }
 
 /// The name a model has when the file gives it none: its file, without the directory and the
@@ -118,12 +134,19 @@ fn choice(at: &str, written: ChoiceFile) -> Result<Choice, String> {
     if written.steps == 0 {
         return Err(format!("{at}.steps is 0"));
     }
+    if !VOLUME.contains(&written.volume_db) {
+        return Err(format!(
+            "{at}.volume_db: {} is outside -100 to 100",
+            written.volume_db
+        ));
+    }
     Ok(Choice {
         name,
         unet: written.unet,
         steps: written.steps,
         sampler: written.sampler,
         scheduler: written.scheduler,
+        volume_db: written.volume_db,
     })
 }
 
@@ -142,7 +165,7 @@ impl TryFrom<ModelFile> for Model {
         }
         let alone = (file.unet, file.steps, file.sampler, file.scheduler);
         let choices = match (file.choices, alone) {
-            (Some(list), (None, None, None, None)) => {
+            (Some(list), (None, None, None, None)) if file.volume_db.is_none() => {
                 if list.is_empty() {
                     return Err("model.choices is empty".into());
                 }
@@ -154,11 +177,11 @@ impl TryFrom<ModelFile> for Model {
             }
             (Some(_), _) => {
                 return Err(
-                    "model: write unet, steps, sampler and scheduler under each of choices, or leave choices out; not both"
+                    "model: write unet, steps, sampler, scheduler and volume_db under each of choices, or leave choices out; not both"
                         .into(),
                 );
             }
-            (None, (None, None, None, None)) => {
+            (None, (None, None, None, None)) if file.volume_db.is_none() => {
                 return Err("model.choices is missing: the video models on offer".into());
             }
             (None, (unet, steps, sampler, scheduler)) => {
@@ -169,6 +192,7 @@ impl TryFrom<ModelFile> for Model {
                     steps: steps.ok_or_else(|| missing("steps"))?,
                     sampler: sampler.ok_or_else(|| missing("sampler"))?,
                     scheduler: scheduler.ok_or_else(|| missing("scheduler"))?,
+                    volume_db: file.volume_db.unwrap_or_default(),
                 };
                 vec![choice("model", written)?]
             }
@@ -709,6 +733,7 @@ mod tests {
                 steps: 8,
                 sampler: "euler".into(),
                 scheduler: "simple".into(),
+                volume_db: 0,
             }],
             "one model, named after its file"
         );
@@ -752,6 +777,7 @@ mod tests {
                     steps: 8,
                     sampler: "lcm".into(),
                     scheduler: "simple".into(),
+                    volume_db: 0,
                 },
                 Choice {
                     name: "model-b".into(),
@@ -759,6 +785,7 @@ mod tests {
                     steps: 20,
                     sampler: "euler".into(),
                     scheduler: "beta".into(),
+                    volume_db: 0,
                 },
             ],
             "a model without a name is called by its file"
@@ -812,6 +839,49 @@ mod tests {
         )
         .expect("one file may be offered with other settings");
         assert_eq!(config.model.choices[1].unet, config.model.choices[0].unet);
+    }
+
+    #[test]
+    fn a_model_turns_the_sound_of_its_videos_down_by_the_decibels_it_is_given() {
+        let home = Some("/h");
+        let quiet = TWO.replace(
+            "      scheduler: beta\n",
+            "      scheduler: beta\n      volume_db: -6\n",
+        );
+        let config = parse(&offering(&quiet), home).expect("a volume");
+        let volumes: Vec<i32> = config.model.choices.iter().map(|c| c.volume_db).collect();
+        assert_eq!(volumes, [0, -6], "as it is, where none is written");
+        for edge in ["-100", "100"] {
+            let yaml = offering(&quiet.replace("-6", edge));
+            assert!(parse(&yaml, home).is_ok(), "{edge}");
+        }
+        for outside in ["-101", "101"] {
+            refused(
+                &offering(&quiet.replace("-6", outside)),
+                home,
+                &format!("model.choices[2].volume_db: {outside} is outside -100 to 100"),
+            );
+        }
+        refused(&offering(&quiet.replace("-6", "-6.5")), home, "volume_db");
+
+        // the one model written directly under `model`
+        let alone = SAMPLE.replace("  steps: 8\n", "  steps: 8\n  volume_db: -6\n");
+        let config = parse(&alone, home).expect("a volume beside unet");
+        assert_eq!(config.model.choices[0].volume_db, -6);
+        assert_eq!(
+            parse(SAMPLE, home).expect("valid").model.choices[0].volume_db,
+            0
+        );
+        refused(
+            &alone.replace("-6", "101"),
+            home,
+            "model.volume_db: 101 is outside",
+        );
+        refused(
+            &offering(TWO).replace("  text_encoder", "  volume_db: -6\n  text_encoder"),
+            home,
+            "not both",
+        );
     }
 
     #[test]

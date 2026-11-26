@@ -1737,6 +1737,7 @@ mod tests {
             steps: 20,
             sampler: "euler".into(),
             scheduler: "beta".into(),
+            volume_db: 0,
         });
         job.takes[0].took.swapping = Some(2.5);
         let kept = serde_json::to_value(&job).expect("a job is JSON");
@@ -1750,6 +1751,40 @@ mod tests {
         assert_eq!(kept["takes"][0]["took"]["swapping"], 2.5);
         let read: Job = serde_json::from_value(kept).expect("readable");
         assert_eq!(read, job);
+
+        // made quieter: the record keeps by how much
+        job.model.as_mut().expect("a model").volume_db = -6;
+        let kept = serde_json::to_value(&job).expect("a job is JSON");
+        assert_eq!(kept["model"]["volume_db"], -6);
+        let read: Job = serde_json::from_value(kept).expect("readable");
+        assert_eq!(read, job);
+    }
+
+    #[test]
+    fn a_model_of_a_record_from_before_volumes_leaves_the_sound_be_and_is_written_as_it_was() {
+        let kept = serde_json::json!({
+            "id": "20261127-101500-1aaa", "created_unix": 1_795_000_000_u64,
+            "created_micros": 1_795_000_000_123_456_u64, "instruction": "猫が振り向く",
+            "raw": false, "seconds": 5, "shape": "wide",
+            "pictures": {"first": null, "last": null, "base": null, "refs": []},
+            "prompt": "A cat turns around.", "wording": "written", "gist": null,
+            "label": "default", "place": 1,
+            "model": {"name": "本体 B", "unet": "model-b.safetensors", "steps": 20,
+                      "sampler": "lcm", "scheduler": "beta"},
+            "kind": "video", "image_model": null,
+            "takes": [
+                {"n": 1, "asked_micros": 1_795_000_000_123_456_u64, "seed": 3,
+                 "phase": "done", "phase_since_unix": 1_795_000_090_u64, "waiting_for": [],
+                 "failure": null, "video": "video/desk/20261127-101500-1aaa_00001_.mp4",
+                 "took": {"writing": 9.5, "waiting": 1.0, "swapping": null, "generating": 30.0},
+                 "prompt_id": "5b0c1f0e-2f7c-4a43-9f0e-7d1a2b3c4d5e", "sends": 1}
+            ],
+            "chosen": null, "last_take": 1
+        });
+        let job: Job = serde_json::from_value(kept.clone()).expect("readable");
+        assert_eq!(job.model.as_ref().expect("a model").volume_db, 0);
+        let again = serde_json::to_value(&job).expect("a job is JSON");
+        assert_eq!(again, kept, "written as it was");
     }
 
     #[test]

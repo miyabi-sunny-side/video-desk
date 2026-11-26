@@ -321,3 +321,52 @@ describe("the takes and the operations of an open card", () => {
     expect(await names(job("still", "a", [take(1, "failed")]))).toEqual(still);
   });
 });
+
+describe("the video of an open card", () => {
+  afterEach(cleanup);
+
+  /** Says where `video` stands, as a browser that read its file does. */
+  function stands(
+    video: HTMLVideoElement,
+    state: { paused: boolean; currentTime: number; duration: number },
+  ) {
+    for (const [name, value] of Object.entries(state)) {
+      Object.defineProperty(video, name, {
+        value,
+        configurable: true,
+        writable: true,
+      });
+    }
+  }
+
+  it("is not looped: played once, it stops at its last frame", async () => {
+    const { container } = card(
+      job("video", "猫が窓の外を見る", [take(1, "done")]),
+    );
+    await fireEvent.click(row(container));
+    const video = container.querySelector("video")!;
+    expect(video.getAttribute("controls")).not.toBeNull();
+    expect(video.hasAttribute("loop")).toBe(false);
+    expect(video.loop).toBe(false);
+  });
+
+  it("plays from its start once more, when it has ended, as the take on show is pressed", async () => {
+    const { container } = card(
+      job("video", "りんごが転がる", [take(1, "done"), take(2, "done")]),
+    );
+    await fireEvent.click(row(container));
+    const video = container.querySelector("video")!;
+    const onShow = screen.getByRole("radio", { name: "候補 1・出来た・採用" });
+    expect(onShow).toHaveProperty("checked", true);
+    // at its end the browser leaves it paused there
+    stands(video, { paused: true, currentTime: 5, duration: 5 });
+    await fireEvent(video, new Event("ended"));
+    await fireEvent.click(onShow);
+    expect(video.currentTime).toBe(0);
+    expect(video.paused).toBe(false);
+    // while it plays, a press goes on playing where it is
+    video.currentTime = 2;
+    await fireEvent.click(onShow);
+    expect(video.currentTime).toBe(2);
+  });
+});

@@ -96,6 +96,7 @@ const AUDIO_VAE: &str = "124";
 const SIZE: &str = "115";
 const TAKE: &str = "133";
 const VIDEO_VAE: &str = "123";
+const VOLUME: &str = "volume";
 
 fn link(node: &str, slot: u32) -> Value {
     json!([node, slot])
@@ -217,6 +218,21 @@ fn take(g: &mut Map<String, Value>, shot: &Shot) -> Value {
     conditioning
 }
 
+/// The sound `decoded` turned up or down by `volume_db`. At 0 it is left as it is, and the
+/// graph is the one of a model that has no volume of its own.
+fn sound(g: &mut Map<String, Value>, volume_db: i32, decoded: Value) -> Value {
+    if volume_db == 0 {
+        return decoded;
+    }
+    node(
+        g,
+        VOLUME,
+        "AudioAdjustVolume",
+        json!({"audio": decoded, "volume": volume_db}),
+    );
+    link(VOLUME, 0)
+}
+
 /// The graph for `POST /prompt`: `shot`, made with the video model `choice` and the files
 /// every choice shares.
 #[must_use]
@@ -272,11 +288,12 @@ pub fn graph(model: &Model, choice: &Choice, shot: &Shot) -> Value {
         "VAEDecodeAudio",
         json!({"samples": link("129", 0), "vae": link(AUDIO_VAE, 0)}),
     );
+    let audio = sound(&mut g, choice.volume_db, link("125", 0));
     node(
         &mut g,
         "132",
         "CreateVideo",
-        json!({"images": link("126", 0), "audio": link("125", 0), "fps": f64::from(FPS), "bit_depth": 8}),
+        json!({"images": link("126", 0), "audio": audio, "fps": f64::from(FPS), "bit_depth": 8}),
     );
     node(
         &mut g,
@@ -298,6 +315,7 @@ mod tests {
             steps,
             sampler: sampler.into(),
             scheduler: scheduler.into(),
+            volume_db: 0,
         }
     }
 
@@ -509,20 +527,77 @@ mod tests {
         assert_eq!(g, other, "nothing else depends on the choice");
     }
 
-    #[test]
-    fn every_link_leads_to_a_node_of_the_graph() {
+    /// The graph of every kind: words alone, the first and the last pictures in each of their
+    /// four ways, with reference pictures and without.
+    fn every_kind(model: &Model, choice: &Choice) -> Vec<Value> {
         let refs = ["sheet.png".to_owned()];
         let none: [String; 0] = [];
+        let mut graphs = Vec::new();
         for refs in [&none[..], &refs[..]] {
             for first in [None, Some("a.png")] {
                 for last in [None, Some("b.png")] {
-                    let g = graph(&shot(first, last, refs));
-                    for (from, input, to) in links(&g) {
-                        assert!(
-                            g.get(&to).is_some(),
-                            "{from}.{input} leads to a missing node {to}"
-                        );
-                    }
+                    graphs.push(super::graph(model, choice, &shot(first, last, refs)));
+                }
+            }
+        }
+        graphs
+    }
+
+    #[test]
+    fn the_sound_goes_into_the_video_as_it_is_decoded_for_a_model_that_leaves_it_be() {
+        let model = model();
+        for g in every_kind(&model, &model.choices[0]) {
+            assert_eq!(g["132"]["inputs"]["audio"], json!(["125", 0]));
+            let classes = g.as_object().expect("graph").values();
+            assert!(
+                classes
+                    .into_iter()
+                    .all(|n| n["class_type"] != "AudioAdjustVolume"),
+                "{g}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_sound_is_turned_down_between_its_decoding_and_the_video_for_a_quieter_model() {
+        let mut model = model();
+        model.choices[1].volume_db = -6;
+        let loud = every_kind(&model, &model.choices[0]);
+        for (n, g) in every_kind(&model, &model.choices[1])
+            .into_iter()
+            .enumerate()
+        {
+            let to = g["132"]["inputs"]["audio"][0].as_str().expect("a link");
+            let volume = &g[to];
+            assert_eq!(volume["class_type"], "AudioAdjustVolume", "{g}");
+            assert_eq!(volume["inputs"]["audio"], json!(["125", 0]));
+            assert_eq!(volume["inputs"]["volume"], -6);
+            assert_eq!(g["125"]["class_type"], "VAEDecodeAudio");
+            // the rest is the graph of the model of the same files that leaves the sound be
+            let mut rest = g.clone();
+            let nodes = rest.as_object_mut().expect("graph");
+            nodes.remove(to);
+            nodes["132"]["inputs"]["audio"] = json!(["125", 0]);
+            let mut other = loud[n].clone();
+            other[UNET]["inputs"]["unet_name"] = "model-b.safetensors".into();
+            other["128"]["inputs"]["steps"] = 20.into();
+            other["128"]["inputs"]["scheduler"] = "beta".into();
+            other["127"]["inputs"]["sampler_name"] = "lcm".into();
+            assert_eq!(rest, other, "graph {n}");
+        }
+    }
+
+    #[test]
+    fn every_link_leads_to_a_node_of_the_graph() {
+        let mut model = model();
+        model.choices[1].volume_db = -6;
+        for choice in &model.choices {
+            for g in every_kind(&model, choice) {
+                for (from, input, to) in links(&g) {
+                    assert!(
+                        g.get(&to).is_some(),
+                        "{from}.{input} leads to a missing node {to}"
+                    );
                 }
             }
         }

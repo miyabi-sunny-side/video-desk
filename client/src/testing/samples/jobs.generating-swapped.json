@@ -19,7 +19,8 @@
           "sampler": "lcm",
           "scheduler": "beta",
           "steps": 20,
-          "unet": "model-b.safetensors"
+          "unet": "model-b.safetensors",
+          "volume_db": -6
         },
         "phase": "generating",
         "phase_since_unix": 1800000000,

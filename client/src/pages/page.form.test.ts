@@ -440,7 +440,7 @@ it("a job is put back into the form to be changed, with its prompt if wanted", a
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-it("a video is made with the model chosen in the form, which then offers that one first", async () => {
+it("a video is made with the model chosen in the form, which keeps it, and a page opened anew is on the one the desk offers first", async () => {
   await ready(desk);
   expect([...model().options].map(text)).toEqual(["本体 A", "本体 B"]);
   await pick(model(), "本体 A");
@@ -477,8 +477,9 @@ it("a video is made with the model chosen in the form, which then offers that on
   await waitFor(() => expect(standing(waiting())).toBe("順番待ち"));
   await unfold(waiting());
   await fireEvent.click(within(waiting()).getByText("詳しく"));
+  // 本体 B makes its videos quieter: the card says by how much
   expect(text(waiting().querySelector(".made")!)).toBe(
-    "本体 B（20 step・lcm・beta）",
+    "本体 B（20 step・lcm・beta・音量 -6 dB）",
   );
   await fireEvent.click(
     within(waiting()).getByRole("button", { name: "止める" }),
@@ -502,11 +503,11 @@ it("a video is made with the model chosen in the form, which then offers that on
   await unfold(card);
   await fireEvent.click(within(card).getByText("詳しく"));
   expect(text(card.querySelector(".made")!)).toMatch(
-    /^seed \d+・本体 B（20 step・lcm・beta）$/,
+    /^seed \d+・本体 B（20 step・lcm・beta・音量 -6 dB）$/,
   );
 
-  // the form keeps what was chosen, and a page that is opened anew offers it first: the desk
-  // offers first the model it sent ComfyUI last (tests/desk.rs)
+  // the form keeps what was chosen, and a page that is opened anew is on the model the desk
+  // offers first (the first of its settings, tests/desk.rs), whichever that is
   expect(model().value).toBe("本体 B");
   desk.info.default_model = "本体 B";
   cleanup();

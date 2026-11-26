@@ -4540,7 +4540,7 @@ test("作る pressed again on the same form gives its job another take; a change
   const changes: [string, () => Promise<unknown>][] = [
     ["長さ", () => page.getByText("3 秒", { exact: true }).click()],
     ["向き", () => page.getByText("縦", { exact: true }).click()],
-    // the other model than the one the form shows: the desk offers the one it used last
+    // the other model than the one the form shows
     [
       "モデル",
       async () =>

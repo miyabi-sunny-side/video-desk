@@ -206,7 +206,7 @@ export function imageModelFor(job: Job, info: Info, otherwise: string): string {
   return still ? still.name : otherwise;
 }
 
-/** What a job is made with, for its details: the seed, once the prompt is there, and the model with how it is sampled. Without `seed` for a job whose takes tell their own. */
+/** What a job is made with, for its details: the seed, once the prompt is there, and the model with how it is sampled, and how loud a video model makes the sound where it changes it. Without `seed` for a job whose takes tell their own. */
 export function madeWith(job: Job, seed = true): string {
   const model = job.model;
   const image = job.image_model;
@@ -225,10 +225,20 @@ export function madeWith(job: Job, seed = true): string {
     ]
       .filter((part) => part)
       .join("・");
+  const volume = model?.volume_db ?? 0;
+  const sounded =
+    model &&
+    [
+      `${model.steps} step`,
+      model.sampler,
+      model.scheduler,
+      volume !== 0 && `音量 ${volume > 0 ? "+" : ""}${volume} dB`,
+    ]
+      .filter((part) => part)
+      .join("・");
   return [
     seed && job.prompt !== null && `seed ${job.seed}`,
-    model &&
-      `${model.name}（${model.steps} step・${model.sampler}・${model.scheduler}）`,
+    model && `${model.name}（${sounded}）`,
     image && `${image.name}（${sampled}）`,
   ]
     .filter((part) => part)

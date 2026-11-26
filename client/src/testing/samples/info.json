@@ -113,14 +113,16 @@
         "sampler": "euler",
         "scheduler": "simple",
         "steps": 8,
-        "unet": "model-a.safetensors"
+        "unet": "model-a.safetensors",
+        "volume_db": 0
       },
       {
         "name": "本体 B",
         "sampler": "lcm",
         "scheduler": "beta",
         "steps": 20,
-        "unet": "model-b.safetensors"
+        "unet": "model-b.safetensors",
+        "volume_db": -6
       }
     ],
     "seconds": [

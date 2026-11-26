@@ -141,7 +141,7 @@ first and the videos follow below it.
   marked under different tabs go in together.
 - モデル is the video model, when the settings offer more than one
   (["Choosing the video model"](#choosing-the-video-model)). When the page is opened it is on
-  the model that was used last.
+  the first model of the settings.
 - 長さ is the length in seconds, 向き the shape of the frame (横 16:9, 縦 9:16, 正方形 1:1).
   1 秒 is for a pose that is held a moment longer, or for a short bridge between a first and a
   last picture; it lasts a little less than a second
@@ -237,6 +237,7 @@ model:                               # file names as ComfyUI's loader nodes list
   steps: 8
   sampler: euler
   scheduler: simple
+  volume_db: 0                       # optional: turns the sound up or down, in dB
 
 video:                               # optional; these are the defaults
   megapixels: 0.4                    # the size of a frame; 0.4 is 864x480 in 16:9
@@ -267,11 +268,20 @@ model:
       steps: 20
       sampler: euler
       scheduler: simple
+      volume_db: -6                  # optional: its videos sound half as loud
 ```
 
-The names must differ. One file may be listed twice under two names, to offer it with other
-steps or another sampler. A file with `unet`, `steps`, `sampler` and `scheduler` directly
-under `model` offers that one model, named after its file; writing both forms is refused.
+The first model of the list is the one the page offers first, and the one an order that
+names no model is made with. The names must differ. One file may be listed twice under two
+names, to offer it with other steps or another sampler. A file with `unet`, `steps`,
+`sampler`, `scheduler` and `volume_db` directly under `model` offers that one model, named
+after its file; writing both forms is refused.
+
+`volume_db` turns the sound of a model's videos up or down by that many decibels, a whole
+number from -100 to 100: -6 halves it, 6 doubles it. Left out, it is 0, and the sound is left
+as the model makes it. Where it is not 0, the sound goes through ComfyUI's
+`AudioAdjustVolume` between `VAEDecodeAudio` and `CreateVideo`. Models that differ in their
+volume alone are one model to ComfyUI: switching between them loads nothing.
 
 To make stills, name the image models under `image`. Each one brings its own text encoder
 and VAE, and its `family` says which of ComfyUI's image nodes it is made for, and with that
@@ -804,10 +814,10 @@ video joined from the label, and the player on the page passes it by.
 
 With more than one model under `model.choices`, the form has a select, モデル, and every job
 is made with the model that was chosen for it. When the page is opened the select is on the
-model that was last sent to ComfyUI, which is the one ComfyUI holds unless the GPU went
-elsewhere since; before any job it is the first of the list. From then on it stays as you
+first model of the list, whichever model ComfyUI was sent last. From then on it stays as you
 set it, under every tab. A job says what it is made with under 詳しく: the name of the
-model, its steps, sampler and scheduler, as the settings had them when it was ordered. The
+model, its steps, sampler and scheduler, and its volume where it is not 0 (音量 -6 dB), as
+the settings had them when it was ordered. The
 icon that adds a take uses the job's own model, and putting a job back into the form sets the
 select to it; for a job whose model is no longer in the settings the select stays as it is,
 and 作る orders a new job with it. With a single model there is no select.
@@ -868,7 +878,7 @@ part of generating. Jobs with different models in the queue are made in the orde
 given, each swap as above.
 
 Image models are part of this. For a still the select lists the image models, and is on
-the one that was last sent to ComfyUI. A video model makes way for an image model, an image
+the first of them. A video model makes way for an image model, an image
 model for a video model, and one image model for another, in the way described above: the
 models are told apart by their files. Where the settings name one video model and no image
 model, video-desk never asks ComfyUI to let go of anything.
@@ -1154,7 +1164,7 @@ picture a still changes are not.
 
 | Request | Meaning |
 | --- | --- |
-| `GET /api/info` | The lengths on offer, the number of reference pictures allowed, the frames per second of the videos, whether a depot is set (`depot`), whether `ffmpeg` was found (`ffmpeg`), the video models on offer (`models`: `name`, `unet`, `steps`, `sampler`, `scheduler`) and the name of the one offered first (`default_model`), the image models on offer for stills (`image_models`, as the settings name them; empty when there are none) with the name of the one offered first (`default_image_model`, or `null`), how many pictures a still takes (`max_still_pictures`), and the version of video-desk (`version`) |
+| `GET /api/info` | The lengths on offer, the number of reference pictures allowed, the frames per second of the videos, whether a depot is set (`depot`), whether `ffmpeg` was found (`ffmpeg`), the video models on offer (`models`: `name`, `unet`, `steps`, `sampler`, `scheduler`, `volume_db`) and the name of the one offered first, the first of the settings (`default_model`), the image models on offer for stills (`image_models`, as the settings name them; empty when there are none) with the name of the one offered first, the first of them (`default_image_model`, or `null`), how many pictures a still takes (`max_still_pictures`), and the version of video-desk (`version`) |
 | `GET /api/labels` | Every label, in the order of the tabs: `id`, `name`, `r18`, `jobs`, the number of jobs under it, `videos`, the number of finished videos among them, and `depot_mark`: `null`, or for a label that was made R18 and whose depot label is still to be made R18, `{"name", "failure"}`, the name of that depot label and why the depot did not do it the last time it was asked (`null` until it failed) |
 | `POST /api/labels` | Adds a label. JSON `{"name", "r18"}`; `r18` is `false` when left out. `201` with the label |
 | `PATCH /api/labels/{id}` | Renames a label or marks it R18 or not. JSON with `name`, `r18` or both. Answers with the label; one made R18 has the depot's label of its name made R18 after the answer |
@@ -1309,8 +1319,9 @@ R18 zone named under an ordinary label is `label_zoned`.
 `wording` is `given` for a job that was ordered with a `prompt` beside its instruction, and
 `written` for every other one; a `given` job has its `prompt` from the start and no `gist`.
 A `written` job has its `prompt` once the LLM wrote it, and every take is made from it.
-A job names the model it is made with in `model`, as `GET /api/info` lists it (`null` for a
-job from before there was a choice, and for a still). `kind` is `video` or `still`. A still
+A job names the model it is made with in `model`, as `GET /api/info` lists it, without
+`volume_db` where that is 0 (`null` for a job from before there was a choice, and for a
+still). `kind` is `video` or `still`. A still
 names its image model in `image_model`, has 0 `seconds`, and holds the picture it changes
 in `pictures.base`. A take's `took` holds the seconds each step took: `took.writing` how
 long the LLM wrote the prompt it waited for (`null` for a take that found it written), and
