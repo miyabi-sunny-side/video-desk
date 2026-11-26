@@ -20,7 +20,6 @@ import {
   listed,
   make,
   open,
-  opener,
   order,
   png,
   poll,

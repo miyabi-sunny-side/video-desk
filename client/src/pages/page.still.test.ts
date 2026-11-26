@@ -13,25 +13,36 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Job } from "../lib/api";
 import { fakeDesk, type Desk } from "../testing/desk";
 import {
+  OUTDATED,
   cardOf,
   cards,
   chooseFiles,
+  chooseModel,
   fill,
   fire,
   make,
   media,
-  open,
+  model,
   opener,
+  orderStill,
+  pickKind,
+  pictureInto,
   png,
   poll,
   press,
   ready,
+  send,
+  shown,
   slot,
   standing,
+  stillPrompt,
+  stillWords,
+  switchEditing,
   tab,
   takePill,
   unfold,
   words,
+  write,
 } from "../testing/page";
 
 let desk: Desk;
@@ -51,38 +62,14 @@ afterEach(() => {
 /** The radio of what the form makes. */
 const kind = (name: "動画" | "静止画") =>
   screen.getByRole<HTMLInputElement>("radio", { name });
-/** Chooses what the form makes with the mouse: its name is what is pressed. */
-const pickKind = (name: "動画" | "静止画") =>
-  fireEvent.click(
-    within(screen.getByRole("group", { name: "作る物" })).getByText(name, {
-      exact: true,
-    }),
-  );
-const stillWords = () =>
-  screen.getByRole<HTMLTextAreaElement>("textbox", {
-    name: "どんな絵にするか",
-  });
-const stillPrompt = () =>
-  screen.getByRole<HTMLTextAreaElement>("textbox", { name: "静止画の prompt" });
-/** The select of the form that names the model. */
-const model = () =>
-  screen.getByRole<HTMLSelectElement>("combobox", { name: "モデル" });
 /** What the select offers, in its order. */
 const offered = () => [...model().options].map((one) => one.textContent);
-const chooseModel = (name: string) =>
-  fireEvent.change(model(), { target: { value: name } });
 /** The still an open card shows. */
 const picture = (card: HTMLElement) =>
   within(card).getByRole("img", { name: /^出来た静止画/ });
 /** Whether the form has a slot of this name. */
 const hasSlot = (name: string) =>
   screen.queryAllByRole("group", { name }).length > 0;
-/** Where the picture in the (first) slot called `name` is shown from; `null` while it holds none. */
-const shown = (name: string) =>
-  screen
-    .getAllByRole("group", { name })[0]
-    .querySelector("img")
-    ?.getAttribute("src") ?? null;
 /** The buttons of a card's row of choices: where a picture can be sent. */
 const sentTo = (choices: HTMLElement) =>
   [...choices.querySelectorAll(".ends button")].map((one) =>
@@ -90,27 +77,6 @@ const sentTo = (choices: HTMLElement) =>
   );
 const sendTo = (choices: HTMLElement, name: string) =>
   within(choices).getByRole("button", { name });
-/** The words that say the prompt was written from another order. */
-const OUTDATED = "指示や絵を変えた分は、書かせ直すと prompt に入ります";
-/** The switch that has the form made with its prompt as it is. */
-const switchEditing = () =>
-  fireEvent.click(screen.getByText("prompt を直してから作る"));
-const write = () =>
-  fireEvent.click(screen.getByRole("button", { name: "prompt を書かせる" }));
-
-/** Puts `file` into the (first) slot called `name`, through the window called `title`. */
-async function pictureInto(name: string, title: string, file = png()) {
-  const holder = screen.getAllByRole("group", { name })[0];
-  await fireEvent.click(within(holder).getAllByRole("button")[0]);
-  const picker = screen.getByRole("dialog", { name: title });
-  await fireEvent.click(
-    within(picker).getByRole("button", { name: "ファイルから" }),
-  );
-  await chooseFiles([file]);
-  await waitFor(() =>
-    expect(screen.queryByRole("dialog", { name: title })).toBeNull(),
-  );
-}
 
 /** Chooses the depot's picture 執務室 as the next reference picture. */
 async function officeAsRef() {
@@ -140,14 +106,6 @@ function sent(): FormData {
 const files = (form: FormData, field: string) =>
   form.getAll(field).map((one) => (one instanceof File ? one.name : one));
 
-/** Presses 作る, and answers with the job the desk made of it. */
-async function placed(): Promise<Job> {
-  const before = desk.jobs.length;
-  await fireEvent.click(make());
-  await waitFor(() => expect(desk.jobs).toHaveLength(before + 1));
-  return desk.jobs[before];
-}
-
 /** The card of `job`. */
 const cardFor = (job: Job) => document.getElementById(`job-${job.id}`)!;
 
@@ -161,19 +119,10 @@ async function made(job: Job, state: "still" | "done") {
   return cardFor(job);
 }
 
-/** Orders a still from words alone and has it made. */
-async function orderStill(text: string) {
-  await pickKind("静止画");
-  await fill(stillWords(), text);
-  const job = await placed();
-  await made(job, "still");
-  return job;
-}
-
 /** Orders a video and has it made: its card holds the video. */
 async function orderVideo(text: string) {
   await fill(words(), text);
-  const job = await placed();
+  const job = await send(desk);
   const card = await made(job, "done");
   expect(card.querySelector("video")).not.toBeNull();
   return job;
@@ -285,7 +234,7 @@ it("the picture a video begins with is the picture a still changes", async () =>
   expect(shown("元画像")).toBe(start);
   expect(hasSlot("終了画")).toBe(false);
   await fill(stillWords(), "猫の毛を白くする");
-  const still = await placed();
+  const still = await send(desk);
   await made(still, "still");
   // the order is a still's, with the picture it changes and no ends; the sizes the desk
   // keeps of them are tests/desk.rs's
@@ -335,7 +284,7 @@ it("a picture is changed into a still, which its card shows, opens and saves", a
   await fill(stillWords(), "猫の毛を白くする");
   await pictureInto("元画像", "元画像を選ぶ", png("cat.png"));
   await chooseModel("画像 B");
-  const job = await placed();
+  const job = await send(desk);
   const card = await made(job, "still");
   expect(card.getAttribute("data-phase")).toBe("done");
   await unfold(card);
@@ -451,7 +400,7 @@ it("a frame of a video becomes the picture a still changes", async () => {
   expect(kind("静止画").checked).toBe(true);
   await fill(stillWords(), "猫を白くする");
   await chooseModel("画像 A");
-  const still = await placed();
+  const still = await send(desk);
   await waitFor(() => expect(cards()).toHaveLength(2));
   await made(still, "still");
 
@@ -537,7 +486,7 @@ it("frames go after the reference pictures there, as far as the order has room",
 
 it("a still is used next as a picture of what the form orders, which goes on ordering it", async () => {
   await ready(desk);
-  const still = await orderStill("窓辺で眠る猫");
+  const still = await orderStill(desk, "窓辺で眠る猫");
   // the card of the still, whatever is ordered after it
   const card = () => document.getElementById(`job-${still.id}`)!;
   await unfold(card());
@@ -567,7 +516,7 @@ it("a still is used next as a picture of what the form orders, which goes on ord
   expect(kind("静止画").checked).toBe(true);
   expect(shown("元画像")).toMatch(/^blob:/);
   await fill(stillWords(), "猫に帽子をかぶせる");
-  const changed = await placed();
+  const changed = await send(desk);
   await waitFor(() => expect(cards()).toHaveLength(2));
   await made(changed, "still");
   const ordered = sent();
@@ -678,7 +627,7 @@ it("a still under an R18 label shows under its tab alone", async () => {
     )?.body,
   ).toEqual({ name: "別室", r18: true });
   const zone = desk.labels.find((one) => one.name === "別室")!;
-  await orderStill("窓辺で眠る猫");
+  await orderStill(desk, "窓辺で眠る猫");
   // ordered under the label: the list that names no label leaves it out (tests/desk.rs)
   expect(sent().get("label")).toBe(zone.id);
   // the form of the other side holds nothing of it
@@ -729,7 +678,7 @@ it("reference pictures that are too many for what is ordered are said before the
   await fireEvent.click(
     within(slot(`設定画 ${room}`)).getByRole("button", { name: /外す/ }),
   );
-  const job = await placed();
+  const job = await send(desk);
   await made(job, "still");
   expect(files(sent(), "ref")).toHaveLength(room - 1);
 });
@@ -741,7 +690,7 @@ it("a still is made by a model of the third family, which reads its pictures und
   await pictureInto("元画像", "元画像を選ぶ", png("cat.png"));
   await pictureInto("設定画", "設定画を選ぶ", png("hat.png"));
   await chooseModel("画像 Q");
-  const job = await placed();
+  const job = await send(desk);
   const card = await made(job, "still");
   await unfold(card);
   expect(picture(card).getAttribute("src")).toBe(
@@ -792,7 +741,7 @@ it("a prompt written for one image model is made by another: its tags are rewrit
   await chooseModel("画像 Q");
   expect(stillPrompt().value).toBe(written);
   expect(screen.queryByText(OUTDATED)).toBeNull();
-  const job = await placed();
+  const job = await send(desk);
   const card = await made(job, "still");
   await unfold(card);
   expect(picture(card)).toBeTruthy();
@@ -814,7 +763,7 @@ it("a prompt written for one image model is made by another: its tags are rewrit
   const plain = stillPrompt().value;
   // and is made by a model of the other form as it stands
   await chooseModel("画像 B");
-  const other = await placed();
+  const other = await send(desk);
   await waitFor(() => expect(cards()).toHaveLength(2));
   await made(other, "still");
   expect(sent().get("prompt")).toBe(plain);
@@ -826,7 +775,7 @@ it("a ComfyUI that lacks the pixel head says so on the card", async () => {
   await pickKind("静止画");
   await fill(stillWords(), "猫の毛を白くする");
   await chooseModel("画像 Q");
-  const job = await placed();
+  const job = await send(desk);
   expect(sent().get("model")).toBe("画像 Q");
   // ComfyUI has no node of the pixel head: the desk says what it lacks (tests/desk.rs)
   desk.becomes(job.id, "still-failed");
@@ -842,7 +791,7 @@ it("a ComfyUI that lacks the pixel head says so on the card", async () => {
   );
   // a model that is decoded by the VAE is made all the same
   await chooseModel("画像 Q 35");
-  const other = await placed();
+  const other = await send(desk);
   expect(sent().get("model")).toBe("画像 Q 35");
   await waitFor(() => expect(cards()).toHaveLength(2));
   await made(other, "still");

@@ -14,21 +14,26 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { DepotPicture } from "../lib/api";
 import { fakeDesk, sample, type Desk } from "../testing/desk";
 import {
+  addLabel,
   cardOf,
   cards,
-  chooseFiles,
   fill,
   make,
-  open,
   order,
-  png,
+  orderStill,
+  orders,
+  pencil,
+  pictureInto,
   poll,
+  prompt,
   ready,
   slot,
+  switchEditing,
   tab,
   takePill,
   unfold,
   words,
+  writer,
 } from "../testing/page";
 
 let desk: Desk;
@@ -56,21 +61,6 @@ function shown(name: string): string | null {
   return pictures[0]?.getAttribute("src") ?? null;
 }
 
-/** Puts a picture from a file into the first slot called `name`, in place of the one there, through its window `title`. */
-async function pictureInto(name: string, title: string) {
-  await fireEvent.click(
-    within(screen.getAllByRole("group", { name })[0]).getAllByRole("button")[0],
-  );
-  const picker = screen.getByRole("dialog", { name: title });
-  await fireEvent.click(
-    within(picker).getByRole("button", { name: "ファイルから" }),
-  );
-  await chooseFiles([png("picture.png")]);
-  await waitFor(() =>
-    expect(screen.queryByRole("dialog", { name: title })).toBeNull(),
-  );
-}
-
 /** Puts the depot's picture `name` into the slot of the reference pictures, through its window. */
 async function fromDepot(name: string) {
   await fireEvent.click(within(slot("設定画")).getAllByRole("button")[0]);
@@ -96,12 +86,6 @@ async function made(text: string, state = "done") {
   return job;
 }
 
-/** The orders the page sent to the desk, as the forms they were sent as. */
-const orders = () =>
-  desk.asked
-    .filter((one) => one.method === "POST" && one.path === "/api/jobs")
-    .map((one) => one.body as FormData);
-
 /** The asking for a prompt the page sent to the desk, as the forms they were sent as. */
 const askings = () =>
   desk.asked
@@ -118,28 +102,6 @@ function named(form: FormData, field: string): string[] {
 /** No alert is on the page. */
 const quiet = () => expect(screen.queryByRole("alert")).toBeNull();
 
-/** Adds a label through the window the "+" opens, of the kind `r18` says. */
-async function addLabel(name: string, r18: boolean) {
-  await fireEvent.click(
-    await screen.findByRole("button", { name: "ラベルを足す" }),
-  );
-  const dialog = screen.getByRole("dialog", { name: "ラベルを足す" });
-  await fill(
-    within(dialog).getByRole("textbox", { name: "ラベルの名前" }),
-    name,
-  );
-  await fireEvent.change(
-    within(dialog).getByRole("combobox", { name: "種類" }),
-    {
-      target: { value: String(r18) },
-    },
-  );
-  await fireEvent.click(within(dialog).getByRole("button", { name: "足す" }));
-  await waitFor(() =>
-    expect(screen.queryByRole("dialog", { name: "ラベルを足す" })).toBeNull(),
-  );
-}
-
 /** Deletes the job of a card of one take, after the question: `left` cards stay. */
 async function deleteJob(card: HTMLElement, left: number) {
   await unfold(card);
@@ -147,29 +109,6 @@ async function deleteJob(card: HTMLElement, left: number) {
   const asking = screen.getByRole("dialog", { name: /を消す$/ });
   await fireEvent.click(within(asking).getByRole("button", { name: "消す" }));
   await waitFor(() => expect(cards()).toHaveLength(left));
-}
-
-/** The pencil of a card: it puts the card's job back into the form. */
-const pencil = (card: HTMLElement) =>
-  within(card).getByRole("button", { name: "直して作る" });
-
-/** The switch under the words: on, the prompt of the form shows. */
-const switchEditing = () =>
-  fireEvent.click(
-    screen.getByRole("switch", { name: "prompt を直してから作る" }),
-  );
-const prompt = () =>
-  screen.getByRole<HTMLTextAreaElement>("textbox", { name: "動画の prompt" });
-const write = () => screen.getByRole("button", { name: "prompt を書かせる" });
-
-/** Orders a still from words alone and has the desk make it. */
-async function orderStill(text: string) {
-  await fireEvent.click(screen.getByRole("radio", { name: "静止画" }));
-  await fill(screen.getByRole("textbox", { name: "どんな絵にするか" }), text);
-  const before = desk.jobs.length;
-  await fireEvent.click(make());
-  await waitFor(() => expect(desk.jobs).toHaveLength(before + 1));
-  return made(text, "still");
 }
 
 /** Lets the answers to `route` go, and waits until the page has a copy of what came: a file given a URL of its own. */
@@ -218,7 +157,7 @@ it("a job put back into the form, ordered with other words and deleted, leaves t
   quiet();
   // the copies go with the order: files under the names they were handed in as; the depot's
   // picture with the item it came from, which is given the label: nothing is copied to the depot
-  const sent = orders().at(-1)!;
+  const sent = orders(desk).at(-1)!;
   expect(named(sent, "first")).toEqual(["file picture.png"]);
   expect(named(sent, "last")).toEqual(["file picture.png"]);
   expect(named(sent, "ref")).toEqual(["file office.png"]);
@@ -230,7 +169,7 @@ it("a job put back into the form, ordered with other words and deleted, leaves t
 
   // the prompt is written from them as well
   await switchEditing();
-  await fireEvent.click(write());
+  await fireEvent.click(writer());
   await waitFor(() =>
     expect(prompt().value).toMatch(/A video of: 言葉を替えた三本目/),
   );
@@ -249,7 +188,7 @@ it("a job put back into the form and deleted before anything is ordered leaves t
   await made("三枚の絵の動画");
   quiet();
   // a new job, from the copies the form holds
-  const sent = orders().at(-1)!;
+  const sent = orders(desk).at(-1)!;
   expect(desk.asked.filter((one) => one.path.endsWith("/takes"))).toEqual([]);
   expect(named(sent, "first")).toEqual(["file picture.png"]);
   expect(named(sent, "last")).toEqual(["file picture.png"]);
@@ -273,13 +212,16 @@ it("a job put back into the form with its pictures and ordered unchanged gets an
   // another take of the job: neither another order nor a prompt is asked for
   expect(
     desk.asked.filter((one) => one.method === "POST").map((one) => one.path),
-  ).toEqual([...orders().map(() => "/api/jobs"), `/api/jobs/${job.id}/takes`]);
+  ).toEqual([
+    ...orders(desk).map(() => "/api/jobs"),
+    `/api/jobs/${job.id}/takes`,
+  ]);
   expect(askings()).toHaveLength(0);
 });
 
 it("a still used next stays in the form when its take is deleted", async () => {
   await ready(desk);
-  await orderStill("窓辺で眠る猫");
+  await orderStill(desk, "窓辺で眠る猫");
   const card = cardOf("窓辺で眠る猫");
   const id = card.getAttribute("id")!.replace("job-", "");
   await unfold(card);
@@ -326,7 +268,7 @@ it("a still used next stays in the form when its take is deleted", async () => {
   await made("猫に帽子をかぶせる", "still");
   quiet();
   // its copy goes with the order, named as the desk names the still of a take from the second on
-  expect(named(orders().at(-1)!, "base")).toEqual([`file ${id}-2.png`]);
+  expect(named(orders(desk).at(-1)!, "base")).toEqual([`file ${id}-2.png`]);
 });
 
 it("a picture the depot no longer has says so in its slot, stops the order, and is chosen again", async () => {
@@ -354,13 +296,13 @@ it("a picture the depot no longer has says so in its slot, stops the order, and 
   await fireEvent.click(make());
   expect(problem()?.textContent).toBe(said);
   await switchEditing();
-  await fireEvent.click(write());
+  await fireEvent.click(writer());
   await waitFor(() =>
     expect(
       screen.getAllByRole("alert").map((one) => one.textContent?.trim()),
     ).toEqual([said]),
   );
-  expect(orders(), "the order went once").toHaveLength(1);
+  expect(orders(desk), "the order went once").toHaveLength(1);
   expect(askings(), "the LLM is not asked").toHaveLength(0);
   await switchEditing();
 
@@ -377,7 +319,7 @@ it("a picture the depot no longer has says so in its slot, stops the order, and 
   ).toBeTruthy();
   await fireEvent.click(make());
   await waitFor(() => expect(cards()).toHaveLength(1));
-  expect(named(orders().at(-1)!, "ref")).toEqual(["file picture.png"]);
+  expect(named(orders(desk).at(-1)!, "ref")).toEqual(["file picture.png"]);
   await made("執務室の猫");
   expect(document.querySelector(".problem")).toBeNull();
 });
@@ -417,7 +359,7 @@ it("under an R18 label a job put back into the form and deleted leaves the form 
     expect(within(third).getByAltText(name)).toBeTruthy();
   }
   // the new job is ordered under the R18 label, with the copies; where the desk keeps it is its own
-  const sent = orders().at(-1)!;
+  const sent = orders(desk).at(-1)!;
   expect(sent.get("label")).toBe(zone);
   expect(named(sent, "first")).toEqual(["file picture.png"]);
   expect(named(sent, "last")).toEqual(["file picture.png"]);
@@ -438,7 +380,7 @@ it("under an R18 tab a picture of the label in the depot's zone is ordered, put 
   // its reference picture went into the depot's zone, under the depot's label of the name
   const zoned = sample<{ pictures: DepotPicture[] }>("depot.zone").body
     .pictures;
-  desk.pictures.splice(0, desk.pictures.length, ...zoned);
+  desk.stocks(zone, zoned);
 
   // chosen from the label's pictures in the depot
   await fireEvent.click(
@@ -460,7 +402,7 @@ it("under an R18 tab a picture of the label in the depot's zone is ordered, put 
   await order(desk, "別室の二本目");
   await waitFor(() => expect(cards()).toHaveLength(2));
   await made("別室の二本目");
-  const sent = orders().at(-1)!;
+  const sent = orders(desk).at(-1)!;
   expect(sent.get("label")).toBe(zone);
   expect(named(sent, "ref")).toEqual([
     expect.stringMatching(/^depot:video-desk\/r18\/refs\//),
@@ -472,7 +414,7 @@ it("under an R18 tab a picture of the label in the depot's zone is ordered, put 
   await fireEvent.click(pencil(second));
   await waitFor(() => expect(shown("設定画")).toMatch(/^blob:/));
   await switchEditing();
-  await fireEvent.click(write());
+  await fireEvent.click(writer());
   await waitFor(() =>
     expect(prompt().value).toMatch(/A video of: 別室の二本目/),
   );
@@ -517,7 +459,7 @@ it("a job or a still sent on under an R18 tab goes into the R18 form when anothe
   expect(shown("設定画")).toMatch(/^blob:/);
 
   // 次に使う
-  await orderStill("窓辺で眠る猫");
+  await orderStill(desk, "窓辺で眠る猫");
   const still = cardOf("窓辺で眠る猫");
   await unfold(still);
   await fireEvent.click(

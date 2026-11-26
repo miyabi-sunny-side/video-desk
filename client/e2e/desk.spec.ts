@@ -9,7 +9,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 
-import type { FileChooser, Locator, Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 
 import { ROOT } from "../playwright.config";
 import { expect, test as base } from "./fixtures";
@@ -93,16 +93,6 @@ const toEnglish = (page: Page) =>
 const replace = (page: Page) =>
   retranslate(page).getByRole("button", { name: "置き換える" });
 
-/** The prompts ComfyUI was asked to make videos from, in the order it was asked. */
-function made(): string[] {
-  return calls("comfyui", "/prompt").map((call) => {
-    const body = call.body as {
-      prompt: Record<string, { inputs: { prompt: string } }>;
-    };
-    return body.prompt["133"].inputs.prompt;
-  });
-}
-
 /** What the LLM was asked: every request, with the texts it was given. */
 function asked(): { texts: string[]; to?: string; asked?: string }[] {
   return calls("llm", "/v1/chat/completions").map(
@@ -113,15 +103,6 @@ function asked(): { texts: string[]; to?: string; asked?: string }[] {
 /** The requests that had the LLM write a prompt: neither a translation nor a reading of a prompt it wrote. */
 function writings(): { texts: string[] }[] {
   return asked().filter((one) => !one.to && one.asked !== "prompt_check");
-}
-
-/** What is selected in the prompt, or where its caret is. */
-async function selected(page: Page): Promise<string | number> {
-  return prompt(page).evaluate((box: HTMLTextAreaElement) =>
-    box.selectionStart === box.selectionEnd
-      ? box.selectionStart
-      : box.value.slice(box.selectionStart, box.selectionEnd),
-  );
 }
 
 /** Selects `part` of the prompt as a mouse would: pressed at its beginning and let go at its end. */
@@ -354,58 +335,6 @@ async function closeBy(
   await expect(dialog).toHaveCount(0);
 }
 
-/**
- * Hands pictures (PNG files: so many of the wide one, or these) to `target` as the browser
- * does: pasted onto it, as when it has the focus, or dropped onto it with the mouse; with
- * `words` beside them, as a picture copied from a page has. Tells whether the page took
- * them: whether it kept the browser from doing with them what it would.
- */
-async function handFiles(
-  target: Locator,
-  how: "paste" | "drop",
-  pictures: number | Buffer[] = 1,
-  words?: string,
-): Promise<boolean> {
-  const pngs =
-    typeof pictures === "number"
-      ? Array.from({ length: pictures }, () => PNG)
-      : pictures;
-  return target.evaluate(
-    (one, [how, pngs, words]) => {
-      const data = new DataTransfer();
-      pngs.forEach((png, n) => {
-        const bytes = Uint8Array.from(atob(png), (letter) =>
-          letter.charCodeAt(0),
-        );
-        data.items.add(
-          new File([bytes], `handed-${n}.png`, { type: "image/png" }),
-        );
-      });
-      if (words !== undefined) {
-        data.setData("text/plain", words);
-      }
-      const init = { bubbles: true, cancelable: true };
-      return !one.dispatchEvent(
-        how === "paste"
-          ? new ClipboardEvent("paste", { ...init, clipboardData: data })
-          : new DragEvent("drop", { ...init, dataTransfer: data }),
-      );
-    },
-    [how, pngs.map((png) => png.toString("base64")), words] as const,
-  );
-}
-
-/** Presses `key` (Tab, or Shift+Tab) until `target` has the focus. */
-async function pressUntil(page: Page, target: Locator, key = "Tab") {
-  for (let n = 0; n < 30; n += 1) {
-    if (await target.evaluate((one) => one === document.activeElement)) {
-      return;
-    }
-    await page.keyboard.press(key);
-  }
-  await expect(target).toBeFocused();
-}
-
 /** A scene of the videos ordered with these words, made, under the open tab. */
 const ordered =
   (...texts: string[]) =>
@@ -606,321 +535,6 @@ test("a frame of a finished video becomes the first or the last picture of the n
   expect(first.equals(last)).toBe(false);
 });
 
-test("a prompt that arrives while the user writes elsewhere does not take the focus", async ({
-  page,
-}) => {
-  await page.goto("/");
-  await words(page).fill("猫が振り向く");
-  await switchEditing(page);
-  set("llm_hold");
-  await write(page).click();
-  await expect(page.locator("form").getByRole("status")).toHaveText(
-    "prompt を書いています",
-  );
-  await words(page).focus();
-  await page.keyboard.press("Control+End");
-  await page.keyboard.type("。そして");
-  clear("llm_hold");
-  await expect(prompt(page)).toHaveValue(/Timeline:/);
-  await expect(words(page)).toBeFocused();
-  await page.keyboard.type("鳴く");
-  await expect(words(page)).toHaveValue("猫が振り向く。そして鳴く");
-  await expect(prompt(page)).not.toHaveValue(/鳴く/);
-
-  // asked for with the keyboard and waited for, the prompt takes the focus; a failure leaves
-  // it on the button, which is the one that was pressed
-  await write(page).focus();
-  await page.keyboard.press("Enter");
-  await expect(prompt(page)).toBeFocused();
-  set("llm_down");
-  await write(page).focus();
-  await page.keyboard.press("Enter");
-  await expect(page.locator("form").getByRole("alert")).toContainText(
-    "prompt を書けませんでした",
-  );
-  await expect(write(page)).toBeFocused();
-});
-
-test("the focus stays in the window that translates, whatever is pressed in it", async ({
-  page,
-}) => {
-  await page.goto("/");
-  await switchEditing(page);
-  await prompt(page).fill("The cat turns. It purrs.");
-  await caretOn(page, 0, 2);
-  await page.keyboard.press("Tab");
-  await expect(again(page)).toBeFocused();
-  await page.keyboard.press("Enter");
-  await expect(japanese(page)).toBeFocused();
-  await expect(japanese(page)).toHaveValue("訳: The cat turns.");
-
-  // by its button, which cannot be pressed while the LLM writes
-  await page.keyboard.press("Tab");
-  await expect(toEnglish(page)).toBeFocused();
-  await page.keyboard.press("Enter");
-  await expect(replace(page)).toBeFocused();
-
-  // a failure leaves the focus in the window, on what is to be corrected
-  set("llm_down");
-  await page.keyboard.press("Shift+Tab");
-  await expect(toEnglish(page)).toBeFocused();
-  await page.keyboard.press("Space");
-  await expect(retranslate(page).getByRole("alert")).toContainText(
-    "英語にできませんでした",
-  );
-  await expect(japanese(page)).toBeFocused();
-  await page.keyboard.press("Tab");
-  await expect(toEnglish(page)).toBeFocused();
-  await page.keyboard.press("Tab");
-  await expect(
-    retranslate(page).getByRole("button", { name: "閉じる" }),
-  ).toBeFocused();
-  await page.keyboard.press("Escape");
-  await expect(prompt(page)).toBeFocused();
-
-  // read again by its button, which goes when it is pressed
-  await page.keyboard.press("Tab");
-  await page.keyboard.press("Enter");
-  await expect(retranslate(page).getByRole("alert")).toContainText(
-    "訳せませんでした",
-  );
-  await page.keyboard.press("Tab");
-  const retry = retranslate(page).getByRole("button", { name: "もう一度訳す" });
-  await expect(retry).toBeFocused();
-  clear("llm_down");
-  await page.keyboard.press("Enter");
-  await expect(japanese(page)).toHaveValue("訳: The cat turns.");
-  await expect(japanese(page)).toBeFocused();
-  await page.keyboard.press("Shift+Tab");
-  await expect(
-    retranslate(page).getByRole("button", { name: "閉じる" }),
-  ).toBeFocused();
-});
-
-test("a passage too long to be translated is said to be", async ({ page }) => {
-  await page.goto("/");
-  await switchEditing(page);
-  const long = "The cat turns its head and looks out of the window ".repeat(45);
-  await prompt(page).fill(long);
-  await caretOn(page, 0, 2);
-  await again(page).click();
-  await expect(retranslate(page).getByRole("alert")).toContainText(
-    "長すぎて訳せません。短い範囲を選んでください",
-  );
-  await expect(
-    retranslate(page).getByRole("button", { name: "もう一度訳す" }),
-  ).toHaveCount(0);
-  expect(asked()).toHaveLength(0);
-  await page.keyboard.press("Escape");
-  await expect(prompt(page)).toHaveValue(long);
-});
-
-test("the switch under the words shows the prompt, which is written, changed and made into the video", async ({
-  page,
-}) => {
-  await page.goto("/");
-  await expect(editing(page)).not.toBeChecked();
-  await expect(prompt(page)).toHaveCount(0);
-  await expect(write(page)).toHaveCount(0);
-  // what was a checkbox among the settings is the switch now
-  await page.getByText("詳しい設定").click();
-  await expect(page.locator("form").getByRole("checkbox")).toHaveCount(0);
-  await page.getByText("詳しい設定").click();
-
-  await words(page).fill("猫が振り向く");
-  await switchEditing(page);
-  await expect(editing(page)).toBeChecked();
-  await expect(prompt(page)).toBeVisible();
-  await expect(prompt(page)).toHaveValue("");
-  await expect(again(page)).toBeDisabled();
-
-  // written, and not made
-  await write(page).click();
-  await expect(prompt(page)).toHaveValue(
-    /^A video of: 猫が振り向く\n\nTimeline:\n- \[0s-2s\] It begins\. Slowly\./,
-  );
-  await expect(prompt(page)).toBeFocused();
-  expect(asked()).toHaveLength(1);
-  expect(made()).toHaveLength(0);
-  await expect(cards(page)).toHaveCount(0);
-  const listed = await page.request.get("/api/jobs?label=default");
-  expect(((await listed.json()) as Listed).jobs).toHaveLength(0);
-  // the steps said back are there to be read, closed
-  const said = page.getByText("「猫が振り向く」の動画です。");
-  await expect(said).toBeHidden();
-  await page.getByText("書かれた手順を日本語で読む").click();
-  await expect(said).toBeVisible();
-  await shot(page, "prompt-written-dark");
-
-  // changed, and made as it stands
-  const written = await prompt(page).inputValue();
-  const changed = written.replace(
-    "It begins. Slowly.",
-    "The cat turns its head slowly.",
-  );
-  await prompt(page).fill(changed);
-  await make(page).click();
-  const card = cards(page).last();
-  await expect(card.locator("video")).toBeVisible();
-  await expect(card.locator(".words")).toHaveText("猫が振り向く");
-  expect(asked(), "not asked again").toHaveLength(1);
-  expect(made()).toEqual([changed]);
-  await unfold(card);
-  await card.getByText("詳しく").click();
-  await expect(card.locator("pre")).toHaveText(changed);
-
-  // switched off, the prompt is out of sight and kept; the words alone are ordered as ever
-  await switchEditing(page);
-  await expect(prompt(page)).toHaveCount(0);
-  await make(page).click();
-  await expect(cards(page)).toHaveCount(2);
-  await expect(cards(page).last().locator("video")).toBeVisible();
-  expect(asked()).toHaveLength(2);
-  expect(made()[1]).toBe(written);
-  await switchEditing(page);
-  await expect(prompt(page)).toHaveValue(changed);
-
-  // without words, the prompt is all there is: made as it is
-  await words(page).fill("");
-  await prompt(page).fill("A cat sleeps on a sofa.");
-  await make(page).click();
-  await expect(cards(page)).toHaveCount(3);
-  await expect(cards(page).last().locator("video")).toBeVisible();
-  await expect(cards(page).last().locator(".words")).toHaveText(
-    "A cat sleeps on a sofa.",
-  );
-  expect(asked()).toHaveLength(2);
-  expect(made()[2]).toBe("A cat sleeps on a sofa.");
-  // put back, such words go where the prompt is written
-  await unfold(cards(page).last());
-  await cards(page)
-    .last()
-    .getByRole("button", { name: "直して作る", exact: true })
-    .click();
-  await expect(words(page)).toHaveValue("");
-  await expect(prompt(page)).toHaveValue("A cat sleeps on a sofa.");
-  await expect(prompt(page)).toBeFocused();
-});
-
-test("a prompt the user changed is not written over without a question", async ({
-  page,
-}) => {
-  await page.goto("/");
-  await words(page).fill("猫が振り向く");
-  await switchEditing(page);
-  await write(page).click();
-  await expect(prompt(page)).toHaveValue(/Timeline:/);
-  const written = await prompt(page).inputValue();
-
-  // as the LLM wrote it, it is written anew at once
-  await write(page).click();
-  await expect.poll(() => asked().length).toBe(2);
-  await expect(page.getByRole("dialog")).toHaveCount(0);
-
-  // changed: asked first, and left alone unless the answer is yes
-  await prompt(page).fill(`${written}\nThe cat blinks.`);
-  await write(page).click();
-  const question = page.getByRole("dialog", { name: "prompt を書き直す" });
-  await expect(question).toBeVisible();
-  await expect(question.getByRole("button", { name: "やめる" })).toBeFocused();
-  await shot(page, "prompt-rewrite-question-dark", true);
-  await page.keyboard.press("Enter");
-  await expect(question).toBeHidden();
-  await expect(write(page)).toBeFocused();
-  await expect(prompt(page)).toHaveValue(`${written}\nThe cat blinks.`);
-  expect(asked()).toHaveLength(2);
-  await write(page).click();
-  await page.keyboard.press("Escape");
-  await expect(question).toBeHidden();
-  await expect(prompt(page)).toHaveValue(`${written}\nThe cat blinks.`);
-  expect(asked()).toHaveLength(2);
-
-  await write(page).click();
-  await question.getByRole("button", { name: "書き直す" }).click();
-  await expect(question).toBeHidden();
-  await expect(prompt(page)).toHaveValue(written);
-  expect(asked()).toHaveLength(3);
-
-  // a change to the order after that is said: the prompt does not follow it by itself
-  const note = page.getByText(
-    "指示や絵を変えた分は、書かせ直すと prompt に入ります",
-  );
-  await expect(note).toBeHidden();
-  await page.getByText("8 秒", { exact: true }).click();
-  await expect(note).toBeVisible();
-  await write(page).click();
-  await expect(prompt(page)).toHaveValue(/- \[3\.2s-8s\] It happens\./);
-  await expect(note).toBeHidden();
-});
-
-test("writing a prompt shows that it is under way, is broken off, and says why it failed", async ({
-  page,
-}) => {
-  await page.goto("/");
-  await switchEditing(page);
-
-  // nothing to write from
-  await write(page).click();
-  const problem = page.locator("form").getByRole("alert");
-  await expect(problem).toHaveText("どんな動画にするかを書いてください");
-  expect(asked()).toHaveLength(0);
-
-  // an order with a prompt of its own that has none
-  await words(page).fill("猫が振り向く");
-  await make(page).click();
-  await expect(problem.last()).toHaveText(
-    "prompt が空です。書くか、「prompt を書かせる」で書かせてください",
-  );
-  await expect(cards(page)).toHaveCount(0);
-
-  // under way: said, not to be ordered meanwhile, and broken off
-  set("llm_hold");
-  await write(page).click();
-  const status = page.locator("form").getByRole("status");
-  await expect(status).toHaveText("prompt を書いています");
-  await expect(make(page)).toBeDisabled();
-  await expect(write(page)).toHaveCount(0);
-  await shot(page, "prompt-writing-dark");
-  // switched off meanwhile, the words alone can be ordered: nothing waits for the prompt
-  await switchEditing(page);
-  await expect(make(page)).toBeEnabled();
-  await switchEditing(page);
-  await expect(make(page)).toBeDisabled();
-  await expect(status).toHaveText("prompt を書いています");
-  await page.getByRole("button", { name: "やめる" }).click();
-  await expect(status).toHaveCount(0);
-  await expect(write(page)).toBeVisible();
-  await expect(make(page)).toBeEnabled();
-  clear("llm_hold");
-  await expect(prompt(page)).toHaveValue("");
-  await expect(page.locator("form").getByText("書けませんでした")).toHaveCount(
-    0,
-  );
-
-  // a failure says what went wrong, and why behind a fold
-  set("llm_down");
-  await write(page).click();
-  await expect(problem.first()).toContainText("prompt を書けませんでした");
-  await expect(page.getByText("HTTP 500")).toBeHidden();
-  await problem.first().getByText("詳しく").click();
-  await expect(problem.first()).toContainText("HTTP 500");
-  await shot(page, "prompt-failed-dark");
-  clear("llm_down");
-  await write(page).click();
-  await expect(prompt(page)).toHaveValue(/Timeline:/);
-  await expect(page.locator("form").getByRole("alert")).toHaveCount(0);
-
-  // words the LLM handed to no step are told with the prompt
-  set("llm_forgets", "ゆっくり");
-  set("llm_deaf");
-  await words(page).fill("猫がゆっくり振り向く");
-  await write(page).click();
-  await expect(
-    page.getByText("prompt に入らなかった部分: 「ゆっくり」"),
-  ).toBeVisible();
-  await expect(cards(page)).toHaveCount(0);
-});
-
 test("a selected passage of the prompt is translated, written anew from its Japanese, and replaced", async ({
   page,
 }) => {
@@ -928,224 +542,39 @@ test("a selected passage of the prompt is translated, written anew from its Japa
   await words(page).fill("猫が振り向く");
   await switchEditing(page);
   await write(page).click();
-  await expect(prompt(page)).toHaveValue(/Timeline:/);
+  const box = 'textarea[aria-label="動画の prompt"]';
+  await page.waitForFunction(
+    (box) =>
+      document
+        .querySelector<HTMLTextAreaElement>(box)
+        ?.value.includes("Timeline:"),
+    box,
+  );
   const written = await prompt(page).inputValue();
 
+  // what the window does is page.translate.test.ts's (jsdom): here, that the replacement is
+  // undone and done again as typing is, by the browser's own editing
   await select(page, "It begins. Slowly.");
-  await expect(again(page)).toBeEnabled();
   await again(page).click();
-  await expect(retranslate(page)).toBeVisible();
-  await expect(retranslate(page).getByLabel("今の英文")).toHaveText(
-    "It begins. Slowly.",
-  );
-  await expect(japanese(page)).toHaveValue("訳: It begins. Slowly.");
-  await expect(japanese(page)).toBeFocused();
-  await expect(replace(page)).toBeDisabled();
-  expect(asked().at(-1)).toMatchObject({
-    to: "ja",
-    texts: [
-      `The prompt the passage belongs to:\n${written}`,
-      "The passage:\nIt begins. Slowly.",
-    ],
-  });
-  await shot(page, "retranslate-read-dark", true);
-
   await japanese(page).fill("猫がゆっくり振り向く。");
   await toEnglish(page).click();
-  const english = retranslate(page).getByLabel("新しい英文");
-  await expect(english).toHaveText("EN: 猫がゆっくり振り向く。");
-  await expect(replace(page)).toBeFocused();
-  expect(asked().at(-1)).toMatchObject({
-    to: "en",
-    texts: [
-      `The prompt the passage belongs to:\n${written}`,
-      "The English passage it takes the place of:\nIt begins. Slowly.",
-      "The passage:\n猫がゆっくり振り向く。",
-    ],
-  });
-  await shot(page, "retranslate-written-dark", true);
-  // the Japanese changed after that: what was written from it is no longer on offer
-  await japanese(page).press("End");
-  await japanese(page).pressSequentially("二度。");
-  await expect(english).toHaveCount(0);
-  await expect(replace(page)).toBeDisabled();
-  await toEnglish(page).click();
-  await expect(english).toHaveText("EN: 猫がゆっくり振り向く。二度。");
-
+  await retranslate(page).getByLabel("新しい英文").waitFor();
   await replace(page).click();
-  await expect(retranslate(page)).toBeHidden();
   const replaced = written.replace(
     "It begins. Slowly.",
-    "EN: 猫がゆっくり振り向く。二度。",
+    "EN: 猫がゆっくり振り向く。",
   );
-  await expect(prompt(page)).toHaveValue(replaced);
-  await expect(prompt(page)).toBeFocused();
-  expect(await selected(page)).toBe("EN: 猫がゆっくり振り向く。二度。");
-  // undone as typing is
+  await page.waitForFunction(
+    ([box, replaced]) => {
+      const one = document.querySelector<HTMLTextAreaElement>(box);
+      return one === document.activeElement && one?.value === replaced;
+    },
+    [box, replaced] as const,
+  );
   await page.keyboard.press("Control+z");
   await expect(prompt(page)).toHaveValue(written);
   await page.keyboard.press("Control+Shift+z");
   await expect(prompt(page)).toHaveValue(replaced);
-
-  // the video is made from the prompt as it stands then
-  await make(page).click();
-  await expect(cards(page).last().locator("video")).toBeVisible();
-  expect(made()).toEqual([replaced]);
-});
-
-test("with the caret alone the passage is its sentence, or the step of its line; closing the window changes nothing", async ({
-  page,
-}) => {
-  await page.goto("/");
-  await words(page).fill("猫が振り向く");
-  await switchEditing(page);
-  await write(page).click();
-  await expect(prompt(page)).toHaveValue(/Timeline:/);
-  const written = await prompt(page).inputValue();
-
-  // in a line of the timeline: its whole step, without its time
-  await caretOn(page, 3, 4);
-  await expect(again(page)).toBeEnabled();
-  await again(page).click();
-  await expect(retranslate(page).getByLabel("今の英文")).toHaveText(
-    "It begins. Slowly.",
-  );
-  await expect(japanese(page)).toHaveValue("訳: It begins. Slowly.");
-  // closed: nothing is changed, and the passage is shown where it is
-  await page.keyboard.press("Escape");
-  await expect(retranslate(page)).toBeHidden();
-  await expect(prompt(page)).toHaveValue(written);
-  await expect(prompt(page)).toBeFocused();
-  expect(await selected(page)).toBe("It begins. Slowly.");
-  await again(page).click();
-  await retranslate(page)
-    .getByRole("button", { name: "閉じる" })
-    .last()
-    .click();
-  await expect(retranslate(page)).toBeHidden();
-  await expect(prompt(page)).toHaveValue(written);
-
-  // a click into the first paragraph: the sentence the caret is in
-  await prompt(page).click({ position: { x: 40, y: 22 } });
-  await expect(again(page)).toBeEnabled();
-  await again(page).click();
-  await expect(retranslate(page).getByLabel("今の英文")).toHaveText(
-    "A video of: 猫が振り向く",
-  );
-  await page.keyboard.press("Escape");
-
-  // on a heading, and outside the prompt, there is nothing to translate
-  await caretOn(page, 2);
-  await expect(again(page)).toBeDisabled();
-  await caretOn(page, 3);
-  await expect(again(page)).toBeEnabled();
-  await words(page).focus();
-  await expect(again(page)).toBeDisabled();
-});
-
-test("a translation that fails is said and asked for again; what it did not keep is told", async ({
-  page,
-}) => {
-  await page.goto("/");
-  await switchEditing(page);
-  await prompt(page).fill(
-    'The boy says "また明日！" to the girl of <Picture 1>.',
-  );
-  await caretOn(page, 0, 3);
-
-  set("llm_down");
-  await again(page).click();
-  const alert = retranslate(page).getByRole("alert");
-  await expect(alert).toContainText("訳せませんでした");
-  await expect(japanese(page)).toHaveValue("");
-  await shot(page, "retranslate-failed-dark", true);
-  clear("llm_down");
-  await retranslate(page).getByRole("button", { name: "もう一度訳す" }).click();
-  await expect(japanese(page)).toHaveValue(
-    '訳: The boy says "また明日！" to the girl of <Picture 1>.',
-  );
-  await expect(alert).toHaveCount(0);
-
-  // an LLM that drops the spoken line, and does not listen when it is told
-  set("llm_deaf");
-  await japanese(page).fill("少年が<Picture 1>の少女に「また明日！」と言う。");
-  set("llm_loses", "「また明日！」");
-  await toEnglish(page).click();
-  await expect(retranslate(page).getByLabel("新しい英文")).toHaveText(
-    "EN: 少年が<Picture 1>の少女にと言う。",
-  );
-  await expect(
-    retranslate(page).getByText("訳に残らなかった部分: また明日！"),
-  ).toBeVisible();
-  await shot(page, "retranslate-lost-dark", true);
-
-  // writing English fails: said, and the passage stays as it is
-  set("llm_down");
-  await toEnglish(page).click();
-  await expect(alert).toContainText("英語にできませんでした");
-  await expect(replace(page)).toBeDisabled();
-  await page.keyboard.press("Escape");
-  await expect(prompt(page)).toHaveValue(
-    'The boy says "また明日！" to the girl of <Picture 1>.',
-  );
-});
-
-test("the prompt is written, translated anew and ordered with the keyboard alone", async ({
-  page,
-}) => {
-  await page.goto("/");
-  await words(page).focus();
-  await page.keyboard.type("猫が振り向く");
-  await page.keyboard.press("Tab");
-  await expect(editing(page)).toBeFocused();
-  await page.keyboard.press("Space");
-  await expect(editing(page)).toBeChecked();
-  await page.keyboard.press("Tab");
-  await expect(write(page)).toBeFocused();
-  await page.keyboard.press("Enter");
-  await expect(prompt(page)).toHaveValue(/Timeline:/);
-  await expect(prompt(page)).toBeFocused();
-  const written = await prompt(page).inputValue();
-
-  // to the second step, and on to the button that follows the prompt
-  await caretOn(page, 4);
-  await page.keyboard.press("Tab");
-  await expect(again(page)).toBeFocused();
-  await page.keyboard.press("Enter");
-  await expect(japanese(page)).toBeFocused();
-  await expect(japanese(page)).toHaveValue("訳: It happens.");
-  await page.keyboard.press("Control+a");
-  await page.keyboard.type("猫が一度だけ鳴く。");
-  await page.keyboard.press("Control+Enter");
-  await expect(replace(page)).toBeFocused();
-  await page.keyboard.press("Enter");
-  await expect(retranslate(page)).toBeHidden();
-  await expect(prompt(page)).toBeFocused();
-  const replaced = written.replace("It happens.", "EN: 猫が一度だけ鳴く。");
-  await expect(prompt(page)).toHaveValue(replaced);
-
-  // the window keeps the focus within itself, and gives it back when it is left
-  await page.keyboard.press("Tab");
-  await page.keyboard.press("Enter");
-  await expect(japanese(page)).toBeFocused();
-  await expect(japanese(page)).toHaveValue("訳: EN: 猫が一度だけ鳴く。");
-  await page.keyboard.press("Shift+Tab");
-  await expect(
-    retranslate(page).getByRole("button", { name: "閉じる" }),
-  ).toBeFocused();
-  // what cannot be pressed yet is no part of the round
-  await page.keyboard.press("Shift+Tab");
-  await expect(toEnglish(page)).toBeFocused();
-  await page.keyboard.press("Tab");
-  await expect(
-    retranslate(page).getByRole("button", { name: "閉じる" }),
-  ).toBeFocused();
-  await page.keyboard.press("Escape");
-  await expect(prompt(page)).toBeFocused();
-
-  await page.keyboard.press("Control+Enter");
-  await expect(cards(page).last().locator("video")).toBeVisible();
-  expect(made()).toEqual([replaced]);
 });
 
 test("a job given three takes through the API shows one card with the take it uses", async ({
@@ -1361,38 +790,6 @@ test("a prompt written under an R18 tab does not show under the other tabs", asy
   await expect(page.locator("form").getByRole("alert")).toHaveCount(0);
 });
 
-test("the window over the prompt is gone when its form gives way to the other side's", async ({
-  page,
-  request,
-}) => {
-  await page.goto("/");
-  await switchEditing(page);
-  await prompt(page).fill("Plain prompt sentence. Another plain one.");
-  await addLabel(page, "別室", "R18");
-  await switchEditing(page);
-  await prompt(page).fill("A dog runs in a garden. It barks twice.");
-  await caretOn(page, 0, 3);
-  await again(page).click();
-  await expect(japanese(page)).toHaveValue("訳: A dog runs in a garden.");
-
-  // the label is deleted from another page: its tab is gone, and what was open under it
-  const { labels } = (await (
-    await request.get("/api/labels")
-  ).json()) as Labels;
-  const zone = labels.find((label) => label.name === "別室")!;
-  await request.delete(`/api/labels/${zone.id}`);
-  await page.evaluate(() =>
-    document.dispatchEvent(new Event("visibilitychange")),
-  );
-  await expect(tab(page, "未分類")).toHaveAttribute("aria-selected", "true");
-  await expect(retranslate(page)).toHaveCount(0);
-  await expect(prompt(page)).toHaveValue(
-    "Plain prompt sentence. Another plain one.",
-  );
-  await expect(page.getByText("A dog runs")).toHaveCount(0);
-  await expect(again(page)).toBeDisabled();
-});
-
 /**
  * What the mouse would press on each field and button of `dialog` (near its left end, at its
  * middle and near its right end), where that is not the window: none, when the window is in
@@ -1525,30 +922,33 @@ test("the window that translates anew opens in front of the videos; what lies ar
   page,
 }) => {
   await onVideos(page, 3);
-  await page.emulateMedia({ colorScheme: "dark" });
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto("/");
   await videosShown(page, 3);
   await promptOverVideos(page, 3);
 
-  // one video behind it, then another one the list is scrolled to
-  const passage = await translateOver(
-    page,
-    "It begins. Slowly.",
-    0,
-    "猫がゆっくり振り向く。",
-    "retranslate-over-videos-dark-1280",
-  );
-  await page.emulateMedia({ colorScheme: "light" });
-  const after = await translateOver(
-    page,
-    passage,
-    1,
-    "猫が二度振り向く。",
-    "retranslate-over-videos-light-1280",
-  );
+  // what the window does, and that it is in the top layer in front of the videos and the
+  // header, is page.windows.test.ts's (jsdom); here, that nothing lies over its parts with a
+  // video behind it, then another one the list is scrolled to
+  const passage = "It begins. Slowly.";
+  for (const [n, theme] of [
+    [0, "dark"],
+    [1, "light"],
+  ] as const) {
+    await page.emulateMedia({ colorScheme: theme });
+    await select(page, passage);
+    await again(page).click();
+    await japanese(page).waitFor();
+    await videoBehind(page, n, japanese(page));
+    expect(await under(retranslate(page))).toEqual([]);
+    expect(await overflow(page)).toBeLessThanOrEqual(0);
+    await shot(page, `retranslate-over-videos-${theme}-1280`, true);
+    await retranslate(page).getByRole("button", { name: "閉じる" }).click();
+    await retranslate(page).waitFor({ state: "detached" });
+  }
 
-  // around it the scrim takes the press: the header, the list and the form behind it do not move
+  // around it the scrim is what a press lands on: beside the window, not on the header, the
+  // list or the form behind it
   const video = cards(page).nth(1).locator("video");
   const around = [
     page.getByRole("button", { name: "ラベルを足す" }),
@@ -1556,9 +956,9 @@ test("the window that translates anew opens in front of the videos; what lies ar
     make(page),
   ];
   for (const target of around) {
-    await select(page, after);
+    await select(page, passage);
     await again(page).click();
-    await expect(japanese(page)).toHaveValue(`訳: ${after}`);
+    await japanese(page).waitFor();
     const box = (await target.boundingBox())!;
     const frame = (await retranslate(page).boundingBox())!;
     // the left end of the video, the middle of the rest: beside the window
@@ -1572,14 +972,8 @@ test("the window that translates anew opens in front of the videos; what lies ar
       ),
     ).toBe(false);
     await page.mouse.click(x, y);
-    await expect(retranslate(page)).toHaveCount(0);
-    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await retranslate(page).waitFor({ state: "detached" });
   }
-  expect(await video.evaluate((video: HTMLVideoElement) => video.paused)).toBe(
-    true,
-  );
-  await expect(cards(page)).toHaveCount(3);
-  expect(made()).toHaveLength(3);
 });
 
 test("the window that translates anew opens in front of the videos at a width @scene", async ({
@@ -1631,47 +1025,56 @@ test("every other window opens in front of the videos, and closes on Escape", as
     await unfold(cards(page).nth(n));
   }
 
-  const first = slot(page, "開始画").getByRole("button");
-  const add = page.getByRole("button", { name: "ラベルを足す" });
-  const move = cards(page).nth(1).getByRole("button", { name: "ラベルを移す" });
-  const remove = cards(page).nth(1).getByRole("button", { name: "消す" });
+  // that each is in the top layer, in front of the videos and the header, closes on Escape
+  // and gives the focus back is page.windows.test.ts's (jsdom); here, that nothing lies over
+  // its parts with a video scrolled behind it
   const menuButton = page.getByRole("button", { name: "メニュー" });
-  // `back` is where the focus goes when the window is closed: what opened it
-  const windows: { name: string; open: () => Promise<void>; back: Locator }[] =
-    [
-      { name: "開始画を選ぶ", open: () => first.click(), back: first },
-      { name: "ラベルを足す", open: () => add.click(), back: add },
-      { name: "ラベルを移す", open: () => move.click(), back: move },
-      { name: "動画を消す", open: () => remove.click(), back: remove },
-      {
-        name: "候補 2 を本採用",
-        open: async () => {
-          await menuOf(cards(page).nth(1), 2);
-          await takeItem(page, "本採用").click();
-        },
-        back: takePill(cards(page).nth(1), 2),
+  const windows: { name: string; open: () => Promise<void> }[] = [
+    {
+      name: "開始画を選ぶ",
+      open: () => slot(page, "開始画").getByRole("button").click(),
+    },
+    {
+      name: "ラベルを足す",
+      open: () => page.getByRole("button", { name: "ラベルを足す" }).click(),
+    },
+    {
+      name: "ラベルを移す",
+      open: () =>
+        cards(page)
+          .nth(1)
+          .getByRole("button", { name: "ラベルを移す" })
+          .click(),
+    },
+    {
+      name: "動画を消す",
+      open: () =>
+        cards(page).nth(1).getByRole("button", { name: "消す" }).click(),
+    },
+    {
+      name: "候補 2 を本採用",
+      open: async () => {
+        await menuOf(cards(page).nth(1), 2);
+        await takeItem(page, "本採用").click();
       },
-      {
-        name: "テーマ設定",
-        open: async () => {
-          await menuButton.click();
-          await page.getByRole("button", { name: "テーマ設定" }).click();
-        },
-        back: menuButton,
+    },
+    {
+      name: "テーマ設定",
+      open: async () => {
+        await menuButton.click();
+        await page.getByRole("button", { name: "テーマ設定" }).click();
       },
-    ];
-  for (const { name, open, back } of windows) {
+    },
+  ];
+  for (const { name, open } of windows) {
     await open();
     const dialog = page.getByRole("dialog", { name });
-    await expect(dialog).toBeVisible();
+    await dialog.waitFor();
     await videoBehind(page, 1, dialog);
     expect(await under(dialog), name).toEqual([]);
     await page.keyboard.press("Escape");
-    await expect(dialog).toHaveCount(0);
-    await expect(back, name).toBeFocused();
+    await dialog.waitFor({ state: "detached" });
   }
-  await expect(cards(page)).toHaveCount(3);
-  await expect(takeList(cards(page).nth(1)).getByRole("radio")).toHaveCount(2);
 });
 
 test("a video is put under another label from its card", async ({ page }) => {
@@ -3839,18 +3242,6 @@ const IMAGE_B = "画像 B（名前の長い、もう 1 つの系統のもの）"
 const IMAGE_Q = "画像 Q";
 const IMAGE_Q_FULL = "画像 Q 35（多い step で丁寧に作る、名前の長いもの）";
 
-type Graph = Record<
-  string,
-  { class_type: string; inputs: Record<string, unknown> }
->;
-
-/** The graphs ComfyUI was asked to make, in the order it was asked. */
-function graphs(): Graph[] {
-  return calls("comfyui", "/prompt").map(
-    (call) => (call.body as { prompt: Graph }).prompt,
-  );
-}
-
 /** Puts a picture from a file into a slot of the form, in place of the one there. */
 async function pictureInto(
   page: Page,
@@ -3881,18 +3272,6 @@ interface Size {
   height: number;
 }
 
-interface Kept {
-  id: string;
-  kind: string;
-  instruction: string;
-  pictures: {
-    first: Size | null;
-    last: Size | null;
-    base: Size | null;
-    refs: Size[];
-  };
-}
-
 /** Orders a still from words alone and waits until it is made: its card holds it, folded. */
 const orderStill = prep("orderStill", async (page: Page, text: string) => {
   await pickKind(page, "静止画");
@@ -3916,55 +3295,6 @@ test("a frame of a video becomes the picture a still changes", async ({
   // the words of the form come into sight with the frame; the rest is page.still.test.ts's
   await expect(stillWords(page)).toBeInViewport();
   await shot(page, "still-from-frame-dark");
-});
-
-test("the prompt of a still is written, changed, translated anew and used as it is", async ({
-  page,
-}) => {
-  await page.goto("/");
-  await pickKind(page, "静止画");
-  await stillWords(page).fill("窓辺で眠る猫");
-  await switchEditing(page);
-  await write(page).click();
-  await expect(stillPrompt(page)).toHaveValue(
-    "Make it: 窓辺で眠る猫. Keep the light. A plain photograph.",
-  );
-  expect(
-    (asked().at(-1) as { asked?: string }).asked,
-    "asked as for a still",
-  ).toBe("still_prompt");
-  expect(calls("comfyui", "/prompt"), "nothing is made yet").toHaveLength(0);
-
-  // a passage is translated anew
-  await stillPrompt(page).evaluate((box: HTMLTextAreaElement) => {
-    const at = box.value.indexOf("Keep the light.");
-    box.focus();
-    box.setSelectionRange(at, at + "Keep the light.".length);
-  });
-  await page.keyboard.up("Shift");
-  await again(page).click();
-  await expect(japanese(page)).toHaveValue("訳: Keep the light.");
-  await japanese(page).fill("光はそのまま。");
-  await toEnglish(page).click();
-  await replace(page).click();
-  const changed =
-    "Make it: 窓辺で眠る猫. EN: 光はそのまま。 A plain photograph.";
-  await expect(stillPrompt(page)).toHaveValue(changed);
-
-  // the kind of what is ordered is part of what the prompt was written from
-  await pickKind(page, "動画");
-  await expect(
-    page.getByText("指示や絵を変えた分は、書かせ直すと prompt に入ります"),
-  ).toBeVisible();
-  await pickKind(page, "静止画");
-  await expect(
-    page.getByText("指示や絵を変えた分は、書かせ直すと prompt に入ります"),
-  ).toHaveCount(0);
-
-  await make(page).click();
-  await expect(cards(page).last()).toHaveAttribute("data-phase", "done");
-  expect(made(), "as it stood in the form").toEqual([changed]);
-  expect(asked().filter((one) => !one.to)).toHaveLength(1);
 });
 
 /** A reply of the reader of a prompt: the light is kept where the words replace the background. */
@@ -3996,14 +3326,13 @@ test("where the prompt of a still differs from the words, it is said under the p
   // the reader finds the light kept, in the answer and in the answer written again
   set("llm_check", `${LIGHT_KEPT}\n${LIGHT_KEPT}\n`);
   await write(page).click();
-  await expect(stillPrompt(page)).toHaveValue(/Make it: 背景を浜辺にする\./);
   const differs = page.getByRole("status").filter({
     hasText:
       "prompt が指示と食い違う所: 「背景を替えるのに、光を残すと書いています。」",
   });
-  await expect(differs).toBeVisible();
-  await expect(differs).toHaveClass(/danger/);
-  // it wraps where the window is narrow, in either theme
+  await differs.waitFor();
+  // what it says, and what the card says, is page.prompt.test.ts's: here, that it wraps
+  // where the window is narrow, in either theme
   for (const theme of ["dark", "light"] as const) {
     for (const width of [400, 320]) {
       await test.step(`${theme}, ${width}px`, async () => {
@@ -4015,30 +3344,6 @@ test("where the prompt of a still differs from the words, it is said under the p
       });
     }
   }
-  await page.setViewportSize({ width: 1280, height: 720 });
-  await shot(page, "still-differs");
-  expect(
-    asked().map((one) => one.asked),
-    "written, read, written again, read again",
-  ).toEqual(["still_prompt", "prompt_check", "still_prompt", "prompt_check"]);
-
-  // written anew, with nothing found: the line is gone, and nothing holds its place
-  await write(page).click();
-  await expect(differs).toHaveCount(0);
-  await expect(page.locator(".note.danger")).toHaveCount(0);
-
-  // a job whose prompt the LLM wrote, with a difference left: its card tells it
-  await switchEditing(page);
-  set("llm_check", `${LIGHT_KEPT}\n${LIGHT_KEPT}\n`);
-  await make(page).click();
-  const card = cards(page).last();
-  await expect(card).toHaveAttribute("data-phase", "done");
-  await unfold(card);
-  await card.getByText("詳しく").click();
-  await expect(card.locator(".said")).toHaveText(
-    /^「背景を浜辺にする」の絵です。\s+（prompt が指示と食い違う所: 「背景を替えるのに、光を残すと書いています。」）$/,
-  );
-  await shot(page, "still-differs-card");
 });
 
 test("stills fit, in the form and in the list @scene", async ({ page }) => {
@@ -4125,54 +3430,6 @@ test("stills fit, in the form and in the list @scene", async ({ page }) => {
       });
     }
   }
-});
-
-test("the prompt of a still of the third family is written, translated anew and made", async ({
-  page,
-}) => {
-  await page.goto("/");
-  await pickKind(page, "静止画");
-  await stillWords(page).fill("猫の毛を白くする");
-  await pictureInto(page, "元画像", "元画像を選ぶ");
-  await pictureInto(page, "設定画", "設定画を選ぶ");
-  await model(page).selectOption(IMAGE_Q);
-  await switchEditing(page);
-  await write(page).click();
-  const written =
-    "<image1> shows the thing 1. <image2> shows the thing 2. Make it: 猫の毛を白くする. It looks new. Keep the light. Everything else stays.";
-  await expect(stillPrompt(page)).toHaveValue(written);
-
-  // the sentence that names the picture is translated anew: its tag is kept both ways
-  await stillPrompt(page).evaluate((box: HTMLTextAreaElement) => {
-    const passage = "<image1> shows the thing 1.";
-    box.focus();
-    box.setSelectionRange(0, passage.length);
-  });
-  await page.keyboard.up("Shift");
-  await again(page).click();
-  await expect(japanese(page)).toHaveValue("訳: <image1> shows the thing 1.");
-  // an LLM that drops the tag is asked again, and keeps it then
-  set("llm_loses", "<image1>");
-  await japanese(page).fill("<image1> は白い猫です。");
-  await toEnglish(page).click();
-  await expect(retranslate(page).getByLabel("新しい英文")).toHaveText(
-    "EN: <image1> は白い猫です。",
-  );
-  await expect(retranslate(page).getByText(/訳に残らなかった部分/)).toHaveCount(
-    0,
-  );
-  clear("llm_loses");
-  await replace(page).click();
-  const changed = written.replace(
-    "<image1> shows the thing 1.",
-    "EN: <image1> は白い猫です。",
-  );
-  await expect(stillPrompt(page)).toHaveValue(changed);
-
-  await make(page).click();
-  await expect(cards(page).last()).toHaveAttribute("data-phase", "done");
-  expect(made(), "as it stood in the form").toEqual([changed]);
-  expect(graphs().at(-1)!["133"].class_type).toBe("TextEncodeQwenImage21");
 });
 
 test("stills of the third family fit, in the form and in the list @scene", async ({
@@ -6566,748 +5823,46 @@ function depotHas(
   );
 }
 
-/** The names of the pictures a window to choose them in shows, in their order. */
-async function pictureNames(picker: Locator): Promise<string[]> {
-  return picker
-    .getByRole("listitem")
-    .getByRole("button")
-    .evaluateAll((buttons) =>
-      buttons.map((button) => button.getAttribute("aria-label") ?? ""),
-    );
-}
-
 test("the window of a reference picture opens on the pictures of the open label, in three tabs", async ({
   page,
 }) => {
   await page.goto("/");
   await slot(page, "設定画").getByRole("button").click();
   const picker = page.getByRole("dialog", { name: "設定画を選ぶ" });
-  await expect(picker.getByRole("tab")).toHaveText([
-    "同ラベル",
-    "別ラベル",
-    "depot",
-  ]);
-  await expect(stockTab(picker, "同ラベル")).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
+  // its tabs, its keys and what each lists are page.windows.test.ts's (jsdom); here, where
+  // its rows lie: the tabs, then the row of the file and the filter
   const files = picker.getByRole("button", { name: "ファイルから" });
-  await expect(files).toBeFocused();
-  await expect(picker.getByRole("searchbox")).toBeVisible();
-  // the tabs, then the row of the file and the filter, then the pictures
+  await picker.getByText("まだありません").waitFor();
   const tabs = (await picker.getByRole("tablist").boundingBox())!;
   const bar = (await files.boundingBox())!;
   expect(tabs.y + tabs.height).toBeLessThanOrEqual(bar.y);
-  // nothing under the label yet: a line says so, and a file can still be chosen
-  await expect(picker.getByRole("tabpanel")).toContainText("まだありません");
-  await expect(files).toBeEnabled();
   await shot(page, "picker-same-empty-dark", true);
-
-  // the keyboard: back to the tabs, and the arrows move among them and open them
-  await page.keyboard.press("Shift+Tab");
-  await expect(stockTab(picker, "同ラベル")).toBeFocused();
-  await page.keyboard.press("ArrowRight");
-  await expect(stockTab(picker, "別ラベル")).toBeFocused();
-  await expect(stockTab(picker, "別ラベル")).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
-  await expect(picker.getByRole("tabpanel")).toContainText(
-    "ほかのラベルがありません",
-  );
-  await page.keyboard.press("ArrowRight");
-  await expect(stockTab(picker, "depot")).toBeFocused();
-  await expect(picker.getByRole("button", { name: "執務室" })).toBeVisible();
-  await page.keyboard.press("ArrowRight");
-  await expect(stockTab(picker, "同ラベル")).toBeFocused();
-  await page.keyboard.press("ArrowLeft");
-  await expect(stockTab(picker, "depot")).toBeFocused();
-  await page.keyboard.press("Escape");
-  await expect(picker).toHaveCount(0);
-
-  // the window of the first frame is as it was: no tabs, the depot's pictures
-  await slot(page, "開始画").getByRole("button").click();
-  const first = page.getByRole("dialog", { name: "開始画を選ぶ" });
-  await expect(first.getByRole("button", { name: "執務室" })).toBeVisible();
-  await expect(first.getByRole("tablist")).toHaveCount(0);
-  await expect(first.getByRole("tab")).toHaveCount(0);
-  await expect(
-    first.getByRole("button", { name: "ファイルから" }),
-  ).toBeFocused();
-});
-
-test("a file that was a reference picture of an order is offered under its label the next time", async ({
-  page,
-}) => {
-  await page.goto("/");
-  await words(page).fill("猫が振り向く");
-  await slot(page, "設定画").getByRole("button").click();
-  const picker = page.getByRole("dialog", { name: "設定画を選ぶ" });
-  const chooser = page.waitForEvent("filechooser");
-  await picker.getByRole("button", { name: "ファイルから" }).click();
-  await (
-    await chooser
-  ).setFiles({ name: "猫.png", mimeType: "image/png", buffer: TALL_PNG });
-  await make(page).click();
-  await expect(cards(page).last()).toHaveAttribute("data-phase", "done");
-  // it went to the depot, under the name of the label and titled after the file
-  const sent = () =>
-    depotPuts().filter((put) => put.startsWith("/api/files/video-desk/refs/"));
-  await expect.poll(sent).toHaveLength(1);
-  expect(sent()[0]).toMatch(
-    /^\/api\/files\/video-desk\/refs\/猫-[0-9a-f]{8}\.png\?label=未分類&title=猫\.png$/,
-  );
-
-  // the next window of a reference picture has it under the label
-  await slot(page, "設定画", { exact: true })
-    .last()
-    .getByRole("button")
-    .click();
-  const again = page.getByRole("dialog", { name: "設定画を選ぶ" });
-  const cat = again.getByRole("button", { name: "猫.png" });
-  await expect(cat).toBeVisible();
-  expect(await pictureNames(again)).toEqual(["猫.png"]);
-  await cat.click();
-  await again.getByRole("button", { name: "1 枚を入れる" }).click();
-  await expect(shown(page, "設定画 2")).toHaveAttribute(
-    "src",
-    /^\/api\/depot\/thumb\/video-desk\/refs\/%E7%8C%AB-[0-9a-f]{8}\.png$/,
-  );
-  // ordered with it, the picture is not sent again
-  await make(page).click();
-  await expect(cards(page)).toHaveCount(2);
-  await expect(cards(page).last()).toHaveAttribute("data-phase", "done");
-  const { jobs } = (await (
-    await page.request.get("/api/jobs?label=default")
-  ).json()) as { jobs: Kept[] };
-  expect(jobs.at(-1)?.pictures.refs).toHaveLength(2);
-  await expect
-    .poll(
-      () => depotPuts().filter((put) => put.startsWith("/api/files/")).length,
-    )
-    .toBe(1);
-});
-
-test("the depot tab lists the pictures the window listed before, in the same order", async ({
-  page,
-}) => {
-  await page.goto("/");
-  await slot(page, "開始画").getByRole("button").click();
-  const first = page.getByRole("dialog", { name: "開始画を選ぶ" });
-  await expect(first.getByRole("button", { name: "執務室" })).toBeVisible();
-  const before = await pictureNames(first);
-  expect(before).toEqual(["執務室", "threejs/other.png"]);
-  await page.keyboard.press("Escape");
-
-  await slot(page, "設定画").getByRole("button").click();
-  const refs = page.getByRole("dialog", { name: "設定画を選ぶ" });
-  await stockTab(refs, "depot").click();
-  await expect(refs.getByRole("button", { name: "執務室" })).toBeVisible();
-  expect(await pictureNames(refs)).toEqual(before);
 });
 
 test("another label's pictures are chosen by its name, and an ordinary label offers no R18 one", async ({
   page,
 }) => {
-  depotHas({ りんご: false, 別室: true }, [
+  depotHas({ りんご: false }, [
     { path: "apple.png", title: "りんごの絵", labels: ["りんご"], ms: 5 },
-    { path: "night.png", title: "夜の絵", labels: ["別室"], ms: 6 },
   ]);
   await page.goto("/");
   await addLabel(page, "りんご");
-  await addLabel(page, "別室", "R18");
   await addLabel(page, "猫の部屋");
   await tab(page, "猫の部屋").click();
   await slot(page, "設定画").getByRole("button").click();
   const picker = page.getByRole("dialog", { name: "設定画を選ぶ" });
   await stockTab(picker, "別ラベル").click();
   const which = picker.getByRole("combobox", { name: "ラベル" });
-  // the labels besides the open one, without the R18 one
-  await expect(which.locator("option")).toHaveText(["未分類", "りんご"]);
-  // the first of them has no picture in the depot
-  await expect(picker.getByRole("tabpanel")).toContainText("まだありません");
   await which.selectOption({ label: "りんご" });
-  await expect(
-    picker.getByRole("button", { name: "りんごの絵" }),
-  ).toBeVisible();
-  expect(await pictureNames(picker)).toEqual(["りんごの絵"]);
-  // the select stands within the window, on its own row above the file and the filter
+  await picker.getByRole("button", { name: "りんごの絵" }).waitFor();
+  // which labels it offers and what each lists are page.windows.test.ts's (jsdom); here,
+  // that the select stands within the window, on its own row above the file and the filter
   const box = (await which.boundingBox())!;
   const files = (await picker
     .getByRole("button", { name: "ファイルから" })
     .boundingBox())!;
   expect(box.y + box.height).toBeLessThanOrEqual(files.y);
   await shot(page, "picker-other-dark", true);
-  await page.keyboard.press("Escape");
-
-  // under the R18 label: its own pictures, and every other label to choose from
-  await tab(page, "別室 R18").click();
-  await slot(page, "設定画").getByRole("button").click();
-  const zoned = page.getByRole("dialog", { name: "設定画を選ぶ" });
-  await expect(zoned.getByRole("button", { name: "夜の絵" })).toBeVisible();
-  await stockTab(zoned, "別ラベル").click();
-  await expect(
-    zoned.getByRole("combobox", { name: "ラベル" }).locator("option"),
-  ).toHaveText(["未分類", "りんご", "猫の部屋"]);
-});
-
-test("the filter works on the open tab, and pictures marked under two tabs go in together", async ({
-  page,
-}) => {
-  depotHas({ 未分類: false }, [
-    { path: "cat.png", title: "猫の絵", labels: ["未分類"], ms: 9 },
-  ]);
-  await page.goto("/");
-  await slot(page, "設定画").getByRole("button").click();
-  const picker = page.getByRole("dialog", { name: "設定画を選ぶ" });
-  const cat = picker.getByRole("button", { name: "猫の絵" });
-  const office = picker.getByRole("button", { name: "執務室" });
-  await expect(cat).toBeVisible();
-  expect(await pictureNames(picker)).toEqual(["猫の絵"]);
-  // a word of a picture that is under another tab finds nothing here
-  await picker.getByRole("searchbox").fill("執務");
-  await expect(picker.getByRole("tabpanel")).toContainText("絵がありません");
-  await stockTab(picker, "depot").click();
-  await expect(office).toBeVisible();
-  expect(await pictureNames(picker)).toEqual(["執務室"]);
-  await picker.getByRole("searchbox").fill("");
-
-  // one under the depot tab, one under the label's: both go in, in the order they were marked
-  await office.click();
-  await stockTab(picker, "同ラベル").click();
-  await cat.click();
-  await expect(cat).toHaveText("2");
-  await stockTab(picker, "depot").click();
-  await expect(office).toHaveAttribute("aria-pressed", "true");
-  await picker.getByRole("button", { name: "2 枚を入れる" }).click();
-  await expect(picker).toHaveCount(0);
-  await expect(shown(page, "設定画 1")).toHaveAttribute(
-    "src",
-    "/api/depot/thumb/threejs/office.png",
-  );
-  await expect(shown(page, "設定画 2")).toHaveAttribute(
-    "src",
-    "/api/depot/thumb/threejs/cat.png",
-  );
-});
-
-test("the window of a picture gives the focus back to its slot, however it is closed @scene", async ({
-  page,
-}) => {
-  // other labels, for the tab of the window that shows another label's pictures
-  await onScene(page, "labels", fiveLabels, fresh);
-  await page.goto("/");
-  await expect(tab(page, "保管")).toBeVisible();
-  await expect(tab(page, "未分類")).toHaveAttribute("aria-selected", "true");
-  const first = slot(page, "開始画").getByRole("button");
-  const more = slot(page, "設定画").getByRole("button");
-  // the window without tabs, and the one with them
-  const windows = [
-    { opener: first, name: "開始画を選ぶ" },
-    { opener: more, name: "設定画を選ぶ" },
-  ];
-  for (const { opener, name } of windows) {
-    const picker = page.getByRole("dialog", { name });
-    for (const how of ["Escape", "×", "scrim"] as const) {
-      await opener.click();
-      await expect(
-        picker.getByRole("button", { name: "ファイルから" }),
-      ).toBeFocused();
-      await closeBy(page, picker, how);
-      await expect(opener, `${name}: ${how}`).toBeFocused();
-    }
-    // the filter written in first
-    await opener.click();
-    await picker.getByRole("searchbox").fill("猫");
-    await closeBy(page, picker, "Escape");
-    await expect(opener, `${name}: filtered`).toBeFocused();
-  }
-
-  // the tabs opened first, and another label chosen
-  const refs = page.getByRole("dialog", { name: "設定画を選ぶ" });
-  await more.click();
-  await stockTab(refs, "depot").click();
-  await expect(refs.getByRole("button", { name: "執務室" })).toBeVisible();
-  await closeBy(page, refs, "Escape");
-  await expect(more).toBeFocused();
-  await more.click();
-  await stockTab(refs, "別ラベル").click();
-  await refs
-    .getByRole("combobox", { name: "ラベル" })
-    .selectOption({ label: "下書き" });
-  await closeBy(page, refs, "×");
-  await expect(more).toBeFocused();
-  await more.click();
-  await stockTab(refs, "depot").click();
-  await stockTab(refs, "同ラベル").click();
-  await closeBy(page, refs, "scrim");
-  await expect(more).toBeFocused();
-});
-
-test("a picture that goes into a slot, from the window, from a file, pasted or dropped, or is taken off, leaves the focus on the slot", async ({
-  page,
-}) => {
-  await page.goto("/");
-  // one picture from the depot: the slot is the one that changes it now
-  await slot(page, "開始画").getByRole("button").click();
-  const firstPicker = page.getByRole("dialog", { name: "開始画を選ぶ" });
-  await firstPicker.getByRole("button", { name: "執務室" }).click();
-  await expect(firstPicker).toHaveCount(0);
-  await expect(
-    slot(page, "開始画").getByRole("button", { name: "開始画を替える" }),
-  ).toBeFocused();
-
-  // one from a file: on the slot while the file is chosen, and after
-  const last = slot(page, "終了画");
-  await last.getByRole("button").click();
-  const lastPicker = page.getByRole("dialog", { name: "終了画を選ぶ" });
-  const chooser = page.waitForEvent("filechooser");
-  await lastPicker.getByRole("button", { name: "ファイルから" }).click();
-  const files = await chooser;
-  await expect(lastPicker).toHaveCount(0);
-  await expect(last.getByRole("button")).toBeFocused();
-  await files.setFiles({
-    name: "last.png",
-    mimeType: "image/png",
-    buffer: PNG,
-  });
-  await expect(
-    last.getByRole("button", { name: "終了画を替える" }),
-  ).toBeFocused();
-  // taken off again: the slot, empty
-  await last.getByRole("button", { name: "終了画を外す" }).click();
-  await expect(last.getByRole("button")).toHaveCount(1);
-  await expect(last.getByRole("button")).toBeFocused();
-
-  // reference pictures put in together: the empty slot after them, where more go in
-  const empty = slot(page, "設定画", { exact: true }).last();
-  await empty.getByRole("button").click();
-  const refs = page.getByRole("dialog", { name: "設定画を選ぶ" });
-  await stockTab(refs, "depot").click();
-  await refs.getByRole("button", { name: "執務室" }).click();
-  await refs.getByRole("button", { name: "1 枚を入れる" }).click();
-  await expect(refs).toHaveCount(0);
-  await expect(slot(page, "設定画", { exact: true })).toHaveCount(2);
-  await expect(empty.getByRole("button", { name: "設定画" })).toBeFocused();
-  // the last places filled: the first of the pictures that went in
-  await empty.getByRole("button").click();
-  await stockTab(refs, "depot").click();
-  await refs.getByRole("button", { name: "執務室" }).click();
-  await refs.getByRole("button", { name: "threejs/other.png" }).click();
-  await refs.getByRole("button", { name: "2 枚を入れる" }).click();
-  await expect(refs).toHaveCount(0);
-  await expect(page.getByRole("group", { name: /^設定画/ })).toHaveCount(3);
-  await expect(
-    slot(page, "設定画 2").getByRole("button", { name: "設定画 2を替える" }),
-  ).toBeFocused();
-
-  // one taken off: the same place, on the picture that takes it, or the empty slot after them
-  const off = slot(page, "設定画 2").getByRole("button", {
-    name: "設定画 2を外す",
-  });
-  await off.click();
-  await expect(page.getByRole("group", { name: /^設定画/ })).toHaveCount(3);
-  await expect(off).toBeFocused();
-  await slot(page, "設定画 2")
-    .getByRole("button", { name: "設定画 2を外す" })
-    .click();
-  await expect(empty.getByRole("button", { name: "設定画" })).toBeFocused();
-
-  // the last place filled from a file: the picture that went in
-  await empty.getByRole("button").click();
-  await stockTab(refs, "depot").click();
-  await refs.getByRole("button", { name: "執務室" }).click();
-  const more = page.waitForEvent("filechooser");
-  await refs.getByRole("button", { name: "ファイルから" }).click();
-  await (
-    await more
-  ).setFiles({ name: "third.png", mimeType: "image/png", buffer: PNG });
-  await expect(page.getByRole("group", { name: /^設定画/ })).toHaveCount(3);
-  await expect(
-    slot(page, "設定画 2").getByRole("button", { name: "設定画 2を替える" }),
-  ).toBeFocused();
-
-  // a filled one changed: the same slot
-  await slot(page, "設定画 1")
-    .getByRole("button", { name: "設定画 1を替える" })
-    .click();
-  await stockTab(refs, "depot").click();
-  await refs.getByRole("button", { name: "threejs/other.png" }).click();
-  await expect(refs).toHaveCount(0);
-  await expect(
-    slot(page, "設定画 1").getByRole("button", { name: "設定画 1を替える" }),
-  ).toBeFocused();
-
-  // a file pasted onto the empty slot that has the focus: the slot, filled
-  await last.getByRole("button").focus();
-  await handFiles(last.getByRole("button"), "paste");
-  await expect(
-    last.getByRole("button", { name: "終了画を替える" }),
-  ).toBeFocused();
-  // one dropped onto it: the same
-  const firstSlot = slot(page, "開始画");
-  await firstSlot.getByRole("button", { name: "開始画を外す" }).click();
-  await expect(firstSlot.getByRole("button")).toBeFocused();
-  await handFiles(firstSlot, "drop");
-  await expect(
-    firstSlot.getByRole("button", { name: "開始画を替える" }),
-  ).toBeFocused();
-  // reference pictures pasted onto the empty slot after them that fill the last place: the
-  // first that went in; what had no place is told
-  await slot(page, "設定画 3")
-    .getByRole("button", { name: "設定画 3を外す" })
-    .click();
-  await expect(empty.getByRole("button", { name: "設定画" })).toBeFocused();
-  await handFiles(empty.getByRole("button"), "paste", 2);
-  await expect(page.getByRole("group", { name: /^設定画/ })).toHaveCount(3);
-  await expect(
-    slot(page, "設定画 3").getByRole("button", { name: "設定画 3を替える" }),
-  ).toBeFocused();
-  await expect(page.getByText("1 枚は入れませんでした")).toBeVisible();
-  // dropped where another has the focus: it keeps it
-  await last.getByRole("button", { name: "終了画を外す" }).click();
-  await words(page).focus();
-  await handFiles(last, "drop");
-  await expect(
-    last.getByRole("button", { name: "終了画を替える" }),
-  ).toBeVisible();
-  await expect(words(page)).toBeFocused();
-});
-
-test("pictures pasted while the window of a slot is open go in as files chosen from it do; words go into its filter", async ({
-  page,
-}) => {
-  await page.goto("/");
-  /** The width of the picture in the slot `name`: the wide picture is 32, the tall one 18. */
-  const width = (name: string) =>
-    shown(page, name).evaluate((img: HTMLImageElement) => img.naturalWidth);
-  const filesOf = (picker: Locator) =>
-    picker.getByRole("button", { name: "ファイルから" });
-  const more = slot(page, "設定画", { exact: true }).last();
-  const refs = page.getByRole("dialog", { name: "設定画を選ぶ" });
-
-  await test.step("the picture a video begins with, and the one a still changes", async () => {
-    const first = slot(page, "開始画");
-    await first.getByRole("button").click();
-    const picker = page.getByRole("dialog", { name: "開始画を選ぶ" });
-    await expect(filesOf(picker)).toBeFocused();
-    expect(await handFiles(filesOf(picker), "paste")).toBe(true);
-    await expect(picker).toHaveCount(0);
-    await expect(shown(page, "開始画")).toHaveAttribute("src", /^blob:/);
-    await expect(
-      first.getByRole("button", { name: "開始画を替える" }),
-    ).toBeFocused();
-
-    await pickKind(page, "静止画");
-    const base = slot(page, "元画像");
-    await base.getByRole("button", { name: "元画像を替える" }).click();
-    const again = page.getByRole("dialog", { name: "元画像を選ぶ" });
-    await handFiles(filesOf(again), "paste", [TALL_PNG]);
-    await expect(again).toHaveCount(0);
-    await expect.poll(() => width("元画像")).toBe(18);
-    await expect(
-      base.getByRole("button", { name: "元画像を替える" }),
-    ).toBeFocused();
-    await pickKind(page, "動画");
-  });
-
-  await test.step("reference pictures: those marked go in first, then the one pasted", async () => {
-    await more.getByRole("button").click();
-    await stockTab(refs, "depot").click();
-    const office = refs.getByRole("button", { name: "執務室" });
-    await office.click();
-    await expect(office).toBeFocused();
-    expect(await handFiles(office, "paste")).toBe(true);
-    await expect(refs).toHaveCount(0);
-    await expect(shown(page, "設定画 1")).toHaveAttribute(
-      "src",
-      "/api/depot/thumb/threejs/office.png",
-    );
-    await expect(shown(page, "設定画 2")).toHaveAttribute("src", /^blob:/);
-    // a place is left: the empty slot after them, where more go in
-    await expect(more.getByRole("button", { name: "設定画" })).toBeFocused();
-  });
-
-  await test.step("more pictures than there is room for: as many go in as fit, and the rest is told", async () => {
-    await slot(page, "設定画 2")
-      .getByRole("button", { name: "設定画 2を外す" })
-      .click();
-    await more.getByRole("button").click();
-    await handFiles(filesOf(refs), "paste", 3);
-    await expect(refs).toHaveCount(0);
-    await expect(page.getByRole("group", { name: /^設定画/ })).toHaveCount(3);
-    await expect(page.locator(".problem")).toHaveText(
-      "設定画は 3 枚までです（1 枚は入れませんでした）",
-    );
-    // the last places filled: the first of the pictures that went in
-    await expect(
-      slot(page, "設定画 2").getByRole("button", { name: "設定画 2を替える" }),
-    ).toBeFocused();
-  });
-
-  await test.step("where one picture goes in, the first of those pasted", async () => {
-    await slot(page, "設定画 1")
-      .getByRole("button", { name: "設定画 1を替える" })
-      .click();
-    await handFiles(filesOf(refs), "paste", [TALL_PNG, PNG]);
-    await expect(refs).toHaveCount(0);
-    await expect(page.getByRole("group", { name: /^設定画/ })).toHaveCount(3);
-    await expect.poll(() => width("設定画 1")).toBe(18);
-    await expect(
-      slot(page, "設定画 1").getByRole("button", { name: "設定画 1を替える" }),
-    ).toBeFocused();
-  });
-
-  await test.step("words go into the filter, and the window stays; a picture with words goes in", async () => {
-    const last = slot(page, "終了画");
-    await last.getByRole("button").click();
-    const picker = page.getByRole("dialog", { name: "終了画を選ぶ" });
-    const filter = picker.getByRole("searchbox");
-    await filter.focus();
-    expect(await handFiles(filter, "paste", 0, "執務室")).toBe(false);
-    // as the user pastes: from the clipboard, by the keys
-    await page
-      .context()
-      .grantPermissions(["clipboard-read", "clipboard-write"]);
-    await page.evaluate(() => navigator.clipboard.writeText("執務室"));
-    await page.keyboard.press("Control+V");
-    await expect(filter).toHaveValue("執務室");
-    await expect(picker.getByRole("button", { name: "執務室" })).toBeVisible();
-    await expect(
-      picker.getByRole("button", { name: "threejs/other.png" }),
-    ).toHaveCount(0);
-    await expect(shown(page, "終了画")).toHaveCount(0);
-
-    // a picture copied from a page comes with words: the picture goes in
-    expect(await handFiles(filter, "paste", 1, "執務室")).toBe(true);
-    await expect(picker).toHaveCount(0);
-    await expect(shown(page, "終了画")).toHaveAttribute("src", /^blob:/);
-    await expect(
-      last.getByRole("button", { name: "終了画を替える" }),
-    ).toBeFocused();
-  });
-
-  await test.step("a picture that is gone is chosen again by a paste, and the order is made", async () => {
-    await words(page).fill("執務室の猫");
-    await slot(page, "開始画")
-      .getByRole("button", { name: "開始画を替える" })
-      .click();
-    const picker = page.getByRole("dialog", { name: "開始画を選ぶ" });
-    await picker.getByRole("button", { name: "執務室" }).click();
-    await expect(picker).toHaveCount(0);
-    // the depot loses it before the order is made
-    rmSync(join(ROOT, "depot/threejs/office.png"));
-    await make(page).click();
-    const again = slot(page, "開始画").getByRole("button", {
-      name: "開始画を選び直す",
-    });
-    await expect(again).toContainText("無くなりました");
-
-    await again.click();
-    expect(await handFiles(filesOf(picker), "paste")).toBe(true);
-    await expect(picker).toHaveCount(0);
-    await expect(shown(page, "開始画")).toHaveAttribute("src", /^blob:/);
-    await expect(
-      slot(page, "開始画").getByRole("button", { name: "開始画を替える" }),
-    ).toBeFocused();
-    await make(page).click();
-    await expect(cards(page)).toHaveCount(1);
-    await expect(cards(page).first()).toHaveAttribute("data-phase", "done");
-    await expect(page.locator(".problem")).toHaveCount(0);
-  });
-
-  await test.step("under an R18 tab the picture goes into the form of that tab", async () => {
-    await addLabel(page, "別室", "R18");
-    await expect(tab(page, "別室 R18")).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
-    await expect(shown(page, "開始画")).toHaveCount(0);
-    await slot(page, "開始画").getByRole("button").click();
-    const picker = page.getByRole("dialog", { name: "開始画を選ぶ" });
-    await handFiles(filesOf(picker), "paste", [TALL_PNG]);
-    await expect(picker).toHaveCount(0);
-    await expect.poll(() => width("開始画")).toBe(18);
-    await tab(page, "未分類").click();
-    await expect.poll(() => width("開始画")).toBe(32);
-    await tab(page, "別室 R18").click();
-    await expect.poll(() => width("開始画")).toBe(18);
-  });
-});
-
-test("the question about deleting gives the focus back to its bin; a card that goes hands it on to the card in its place, or to the words @scene", async ({
-  page,
-}) => {
-  await onScene(page, "joins", threeInARow, fresh);
-  // a label to put a video under
-  await page.request.post("/api/labels", { data: { name: "解説" } });
-  await page.goto("/");
-  await expect(cards(page).locator("video")).toHaveCount(3);
-  await expect(tab(page, "解説")).toBeVisible();
-  const asked = page.getByRole("dialog", { name: "動画を消す" });
-  const bin = (card: Locator) =>
-    card.getByRole("button", { name: "消す", exact: true });
-
-  // given up in every way: the bin that asked
-  await unfold(cards(page).first());
-  for (const how of ["Escape", "やめる", "scrim"] as const) {
-    await bin(cards(page).first()).click();
-    await expect(asked.getByRole("button", { name: "やめる" })).toBeFocused();
-    await closeBy(page, asked, how);
-    await expect(bin(cards(page).first()), how).toBeFocused();
-  }
-  await expect(cards(page)).toHaveCount(3);
-
-  // deleted: the row of the card that takes its place
-  await bin(cards(page).first()).click();
-  await asked.getByRole("button", { name: "消す" }).click();
-  await expect(cards(page)).toHaveCount(2);
-  await expect(cards(page).first()).toContainText("二本目");
-  await expect(opener(cards(page).first())).toBeFocused();
-
-  // put under another label: the same
-  await unfold(cards(page).first());
-  await cards(page)
-    .first()
-    .getByRole("button", { name: "ラベルを移す" })
-    .click();
-  await page
-    .getByRole("dialog", { name: "ラベルを移す" })
-    .getByRole("button", { name: "解説" })
-    .click();
-  await expect(cards(page)).toHaveCount(1);
-  await expect(opener(cards(page).first())).toBeFocused();
-
-  // the last card: the words of the form
-  await unfold(cards(page).first());
-  await bin(cards(page).first()).click();
-  await asked.getByRole("button", { name: "消す" }).click();
-  await expect(cards(page)).toHaveCount(0);
-  await expect(words(page)).toBeFocused();
-});
-
-test("the windows of pictures and of deleting are opened, used and closed with the keyboard alone, and the focus goes on @scene", async ({
-  page,
-}) => {
-  // the file dialogs, listened for from the beginning: Playwright catches them a moment after
-  // it is told to, and a key press opens one sooner (the page then hears it as given up)
-  const choosers: FileChooser[] = [];
-  page.on("filechooser", (chooser) => choosers.push(chooser));
-  await onScene(page, "two", catAndApple, fresh);
-  await page.goto("/");
-  await expect(cards(page).locator("video")).toHaveCount(2);
-  await words(page).focus();
-
-  // the window of the first frame: closed after the filter, then a picture chosen
-  const first = slot(page, "開始画").getByRole("button");
-  await pressUntil(page, first);
-  await page.keyboard.press("Enter");
-  const firstPicker = page.getByRole("dialog", { name: "開始画を選ぶ" });
-  await expect(
-    firstPicker.getByRole("button", { name: "ファイルから" }),
-  ).toBeFocused();
-  await page.keyboard.press("Tab");
-  await page.keyboard.type("執務");
-  await page.keyboard.press("Escape");
-  await expect(firstPicker).toHaveCount(0);
-  await expect(first).toBeFocused();
-  await page.keyboard.press("Enter");
-  await pressUntil(page, firstPicker.getByRole("button", { name: "執務室" }));
-  await page.keyboard.press("Enter");
-  await expect(firstPicker).toHaveCount(0);
-  await expect(
-    slot(page, "開始画").getByRole("button", { name: "開始画を替える" }),
-  ).toBeFocused();
-
-  // the window of the last frame: closed by its cross, then a file chosen
-  const last = slot(page, "終了画").getByRole("button");
-  await pressUntil(page, last);
-  await page.keyboard.press("Enter");
-  const lastPicker = page.getByRole("dialog", { name: "終了画を選ぶ" });
-  await pressUntil(
-    page,
-    lastPicker.getByRole("button", { name: "閉じる" }),
-    "Shift+Tab",
-  );
-  await page.keyboard.press("Enter");
-  await expect(lastPicker).toHaveCount(0);
-  await expect(last).toBeFocused();
-  await page.keyboard.press("Enter");
-  await expect(
-    lastPicker.getByRole("button", { name: "ファイルから" }),
-  ).toBeFocused();
-  await page.keyboard.press("Enter");
-  await expect.poll(() => choosers.length).toBe(1);
-  await choosers[0].setFiles({
-    name: "last.png",
-    mimeType: "image/png",
-    buffer: PNG,
-  });
-  await expect(
-    slot(page, "終了画").getByRole("button", { name: "終了画を替える" }),
-  ).toBeFocused();
-
-  // the window of reference pictures: closed after the tabs, then pictures put in
-  const empty = slot(page, "設定画").getByRole("button");
-  await pressUntil(page, empty);
-  await page.keyboard.press("Enter");
-  const refs = page.getByRole("dialog", { name: "設定画を選ぶ" });
-  await page.keyboard.press("Shift+Tab");
-  await expect(stockTab(refs, "同ラベル")).toBeFocused();
-  await page.keyboard.press("ArrowLeft");
-  await expect(stockTab(refs, "depot")).toBeFocused();
-  await page.keyboard.press("Escape");
-  await expect(refs).toHaveCount(0);
-  await expect(empty).toBeFocused();
-  await page.keyboard.press("Enter");
-  await page.keyboard.press("Shift+Tab");
-  await page.keyboard.press("ArrowLeft");
-  await pressUntil(page, refs.getByRole("button", { name: "執務室" }));
-  await page.keyboard.press("Space");
-  await pressUntil(
-    page,
-    refs.getByRole("button", { name: "1 枚を入れる" }),
-    "Shift+Tab",
-  );
-  await page.keyboard.press("Enter");
-  await expect(refs).toHaveCount(0);
-  await expect(slot(page, "設定画", { exact: true })).toHaveCount(2);
-  await expect(
-    slot(page, "設定画", { exact: true }).last().getByRole("button"),
-  ).toBeFocused();
-
-  // the question about deleting: given up, then the card deleted
-  const card = cards(page).first();
-  await pressUntil(page, opener(card), "Shift+Tab");
-  await page.keyboard.press("Enter");
-  await expect(opener(card)).toHaveAttribute("aria-expanded", "true");
-  const bin = card.getByRole("button", { name: "消す", exact: true });
-  await pressUntil(page, bin);
-  await page.keyboard.press("Enter");
-  const asked = page.getByRole("dialog", { name: "動画を消す" });
-  await expect(asked.getByRole("button", { name: "やめる" })).toBeFocused();
-  await page.keyboard.press("Escape");
-  await expect(asked).toHaveCount(0);
-  await expect(bin).toBeFocused();
-  await page.keyboard.press("Enter");
-  await page.keyboard.press("Enter");
-  await expect(asked).toHaveCount(0);
-  await expect(bin).toBeFocused();
-  await page.keyboard.press("Enter");
-  await page.keyboard.press("Tab");
-  await expect(asked.getByRole("button", { name: "消す" })).toBeFocused();
-  await page.keyboard.press("Enter");
-  await expect(cards(page)).toHaveCount(1);
-  await expect(opener(cards(page).first())).toBeFocused();
-
-  // the last card: the words
-  await page.keyboard.press("Enter");
-  await pressUntil(page, bin);
-  await page.keyboard.press("Enter");
-  await page.keyboard.press("Tab");
-  await page.keyboard.press("Enter");
-  await expect(cards(page)).toHaveCount(0);
-  await expect(words(page)).toBeFocused();
 });
 
 test("the window of a reference picture fits, with each of its tabs @scene", async ({

@@ -1,0 +1,11 @@
+{
+  "asked": "POST /api/prompts",
+  "body": {
+    "differs": [],
+    "gist": "「猫が振り向く」の絵です。",
+    "left_out": [],
+    "prompt": "<image1> shows the thing 1. <image2> shows the thing 2. Make it: 猫が振り向く. It looks new. Keep the light. Everything else stays."
+  },
+  "status": 200,
+  "type": "application/json"
+}

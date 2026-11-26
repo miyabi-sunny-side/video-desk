@@ -1,0 +1,9 @@
+{
+  "asked": "POST /api/prompts",
+  "body": {
+    "error": "llm_unavailable",
+    "message": "the LLM answered HTTP 500 Internal Server Error: {\"error\": \"overloaded\"}"
+  },
+  "status": 502,
+  "type": "application/json"
+}

@@ -10024,6 +10024,8 @@ mod samples {
         "chosen",
         "deleted",
         "depot",
+        "depot.none",
+        "depot.refs",
         "depot.zone",
         "export-forgotten",
         "export-started",
@@ -10042,6 +10044,7 @@ mod samples {
         "jobs.queued",
         "jobs.still",
         "jobs.still-again",
+        "jobs.still-differs",
         "jobs.still-failed",
         "jobs.swapping",
         "jobs.waiting",
@@ -10053,17 +10056,28 @@ mod samples {
         "moved",
         "order",
         "ordered",
+        "ordered.raw",
         "ordered.still",
         "picture",
         "prompt",
+        "prompt.left-out",
+        "prompt.refused",
         "prompt.still",
+        "prompt.still-differs",
+        "prompt.still-qwen",
+        "prompt.unavailable",
         "refused",
         "refused.gone",
+        "refused.gone-first",
         "settled",
         "still",
         "take-added",
         "take-deleted",
         "translation",
+        "translation.en",
+        "translation.failed",
+        "translation.lost",
+        "translation.too-long",
     ];
 
     /// The words every job of the samples is ordered with: the page's stand-in puts its own
@@ -10586,17 +10600,8 @@ mod samples {
         .await;
         let mut samples = Samples::default();
         let form = Sent::Form(words(WORDS).text("label", "default"));
-        let written = samples
-            .ask(&rig, "prompt", "POST", "/api/prompts", form)
-            .await;
-        let passage = json!({
-            "text": "It begins. Slowly.",
-            "to": "ja",
-            "context": written["prompt"],
-        });
-        let path = "/api/translate";
         samples
-            .ask(&rig, "translation", "POST", path, Sent::Json(passage))
+            .ask(&rig, "prompt", "POST", "/api/prompts", form)
             .await;
 
         let label = rig.label("絵つき", false).await;
@@ -10632,6 +10637,42 @@ mod samples {
         let gone = words(WORDS).text("ref", "depot:threejs/office.png");
         samples
             .ask(&rig, "refused.gone", "POST", "/api/jobs", Sent::Form(gone))
+            .await;
+        // the same, the picture a video begins with
+        let gone = words(WORDS).text("first", "depot:threejs/office.png");
+        samples
+            .ask(
+                &rig,
+                "refused.gone-first",
+                "POST",
+                "/api/jobs",
+                Sent::Form(gone),
+            )
+            .await;
+        samples.compare();
+    }
+
+    #[tokio::test]
+    async fn the_answers_about_the_depots_labels_are_the_samples() {
+        let rig = Rig::new().await;
+        depot(&rig);
+        let mut samples = Samples::default();
+        // the depot holds nothing under the name of the default label
+        let path = "/api/depot/pictures?label=default&from=default";
+        samples
+            .ask(&rig, "depot.none", "GET", path, Sent::Nothing)
+            .await;
+        // a reference picture an order left in the depot, under the name of its label
+        let id = rig
+            .ordered(
+                words(WORDS)
+                    .text("label", "default")
+                    .part("ref", file(png(18, 32), "猫.png")),
+            )
+            .await;
+        refs::filed(&rig, &id).await;
+        samples
+            .ask(&rig, "depot.refs", "GET", path, Sent::Nothing)
             .await;
         samples.compare();
     }
@@ -10679,6 +10720,116 @@ mod samples {
         rig.ordered(form).await;
         listed_in(&rig, &mut samples, "jobs.still-failed", &label, "failed").await;
         rig.clear("comfy_lacks");
+        samples.compare();
+    }
+
+    #[tokio::test]
+    async fn the_answers_about_writing_prompts_are_the_samples() {
+        let rig = Rig::set_up(Setup {
+            offer: Offer::All,
+            ..Setup::default()
+        })
+        .await;
+        let mut samples = Samples::default();
+        let path = "/api/prompts";
+        let form = Sent::Form(words("").text("label", "default"));
+        samples
+            .ask(&rig, "prompt.refused", "POST", path, form)
+            .await;
+        rig.set("llm_down", "");
+        let form = Sent::Form(words(WORDS).text("label", "default"));
+        samples
+            .ask(&rig, "prompt.unavailable", "POST", path, form)
+            .await;
+        rig.clear("llm_down");
+
+        // the LLM hands a part of the words to no step, and does not mend it when told
+        rig.set("llm_forgets", "ゆっくり");
+        rig.set("llm_deaf", "");
+        let form = Sent::Form(words("猫がゆっくり振り向く").text("label", "default"));
+        samples
+            .ask(&rig, "prompt.left-out", "POST", path, form)
+            .await;
+        rig.clear("llm_forgets");
+        rig.clear("llm_deaf");
+
+        // the reader finds the light kept, in the answer and in the answer written again
+        let differs = format!("{LIGHT_KEPT}\n{LIGHT_KEPT}\n");
+        rig.set("llm_check", &differs);
+        let form = Sent::Form(still_with_pictures(WORDS).text("label", "default"));
+        samples
+            .ask(&rig, "prompt.still-differs", "POST", path, form)
+            .await;
+        rig.clear("llm_check");
+        // a model of the third family reads the pictures under its own tags
+        let form = still_with_pictures(WORDS)
+            .text("model", "画像 Q")
+            .text("label", "default");
+        samples
+            .ask(&rig, "prompt.still-qwen", "POST", path, Sent::Form(form))
+            .await;
+        // a still made with the difference left: its job tells it
+        let label = rig.label("食い違う静止画", false).await;
+        rig.set("llm_check", &differs);
+        rig.ordered(still_with_pictures(WORDS).text("label", label.clone()))
+            .await;
+        listed_in(&rig, &mut samples, "jobs.still-differs", &label, "done").await;
+        rig.clear("llm_check");
+
+        // a prompt without words: it is the words, used as they are
+        let form = Sent::Form(Form::new().text("prompt", WORDS).text("label", "default"));
+        samples
+            .ask(&rig, "ordered.raw", "POST", "/api/jobs", form)
+            .await;
+        samples.compare();
+    }
+
+    #[tokio::test]
+    async fn the_answers_about_translations_are_the_samples() {
+        let rig = Rig::new().await;
+        let mut samples = Samples::default();
+        let path = "/api/translate";
+        // the words of the samples, read into Japanese and written into English: the page's
+        // stand-in puts the passage it is given in their place
+        let context = format!("A video of: {WORDS}\n\nTimeline:\n- [0s-5s] It begins.");
+        let read = json!({"text": WORDS, "to": "ja", "context": context});
+        samples
+            .ask(&rig, "translation", "POST", path, Sent::Json(read.clone()))
+            .await;
+        let written = json!({
+            "text": WORDS,
+            "to": "en",
+            "context": context,
+            "replaces": "It begins.",
+        });
+        samples
+            .ask(&rig, "translation.en", "POST", path, Sent::Json(written))
+            .await;
+        // an LLM that drops the spoken line, and does not listen when it is told
+        rig.set("llm_deaf", "");
+        rig.set("llm_loses", "「また明日！」");
+        let spoken = json!({
+            "text": "少年が<Picture 1>の少女に「また明日！」と言う。",
+            "to": "en",
+            "context": context,
+            "replaces": "It begins.",
+        });
+        samples
+            .ask(&rig, "translation.lost", "POST", path, Sent::Json(spoken))
+            .await;
+        rig.clear("llm_loses");
+        rig.clear("llm_deaf");
+        // an LLM that cannot be reached
+        rig.set("llm_down", "");
+        samples
+            .ask(&rig, "translation.failed", "POST", path, Sent::Json(read))
+            .await;
+        rig.clear("llm_down");
+        // a passage longer than the LLM is asked to translate
+        let long = json!({"text": "門".repeat(2001), "to": "ja", "context": context});
+        samples
+            .ask(&rig, "translation.too-long", "POST", path, Sent::Json(long))
+            .await;
         samples.compare();
     }
 }

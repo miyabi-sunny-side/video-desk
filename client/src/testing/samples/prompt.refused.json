@@ -1,0 +1,10 @@
+{
+  "asked": "POST /api/prompts",
+  "body": {
+    "error": "instruction_empty",
+    "message": "say what the video should show",
+    "slot": null
+  },
+  "status": 400,
+  "type": "application/json"
+}

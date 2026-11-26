@@ -1,0 +1,72 @@
+{
+  "asked": "POST /api/jobs",
+  "body": {
+    "chosen": null,
+    "created_micros": 1800000000000000,
+    "created_unix": 1800000000,
+    "failure": null,
+    "gist": null,
+    "id": "id-3",
+    "image_model": null,
+    "instruction": "猫が振り向く",
+    "kind": "video",
+    "label": "default",
+    "last_take": 1,
+    "model": {
+      "name": "本体 A",
+      "sampler": "euler",
+      "scheduler": "simple",
+      "steps": 8,
+      "unet": "model-a.safetensors"
+    },
+    "phase": "queued",
+    "phase_since_unix": 1800000000,
+    "pictures": {
+      "base": null,
+      "first": null,
+      "last": null,
+      "refs": []
+    },
+    "place": 1,
+    "prompt": null,
+    "prompt_id": null,
+    "raw": true,
+    "seconds": 5,
+    "seed": 7,
+    "sends": 0,
+    "shape": "wide",
+    "take": 1,
+    "takes": [
+      {
+        "asked_micros": 1800000000000000,
+        "failure": null,
+        "n": 1,
+        "phase": "queued",
+        "phase_since_unix": 1800000000,
+        "prompt_id": null,
+        "seed": 7,
+        "sends": 0,
+        "took": {
+          "generating": null,
+          "swapping": null,
+          "waiting": null,
+          "writing": null
+        },
+        "video": null,
+        "waiting_for": []
+      }
+    ],
+    "took": {
+      "generating": null,
+      "swapping": null,
+      "waiting": null,
+      "writing": null
+    },
+    "using": null,
+    "video": null,
+    "waiting_for": [],
+    "wording": "written"
+  },
+  "status": 201,
+  "type": "application/json"
+}

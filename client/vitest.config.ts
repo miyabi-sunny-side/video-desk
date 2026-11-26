@@ -19,5 +19,8 @@ export default defineConfig({
     // a small young generation: the page's tests leave much behind them, and a worker with
     // the default one held about a third more memory, in no less time
     execArgv: ["--max-semi-space-size=4"],
+    // a test of the whole page takes one or two seconds, and five times that while bin/verify
+    // builds and lints beside it on a busy machine: it is given time to finish rather than cut
+    testTimeout: 15_000,
   },
 });

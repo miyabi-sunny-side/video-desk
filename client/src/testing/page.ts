@@ -125,11 +125,51 @@ export const fill = (box: HTMLElement, text: string) =>
 /** Orders `text` with the form, and answers with the job the desk made of it. */
 export async function order(desk: Desk, text: string) {
   await fill(words(), text);
+  return send(desk);
+}
+
+/** Sends the form, and answers with the job the desk made of it. */
+export async function send(desk: Desk) {
   const before = desk.jobs.length;
   await fireEvent.click(make());
   await waitFor(() => expect(desk.jobs).toHaveLength(before + 1));
   return desk.jobs[before];
 }
+
+/** Has job `id` made (`state`: a sample `jobs.<state>`), and waits until its card shows it. */
+export async function made(desk: Desk, id: string, state = "done") {
+  desk.becomes(id, state);
+  await poll();
+  await waitFor(() =>
+    expect(
+      document.querySelector(`[id="job-${id}"]`)?.getAttribute("data-phase"),
+    ).toBe("done"),
+  );
+}
+
+/** The orders the page sent to the desk, each the form it was. */
+export const orders = (desk: Desk) =>
+  desk.asked
+    .filter((one) => one.method === "POST" && one.path === "/api/jobs")
+    .map((one) => one.body as FormData);
+/** The requests that had a prompt written, each the form it was. */
+export const writings = (desk: Desk) =>
+  desk.asked
+    .filter((one) => one.method === "POST" && one.path === "/api/prompts")
+    .map((one) => one.body as FormData);
+/** What the page asked the desk to translate, each request as it was sent. */
+export const translations = (desk: Desk) =>
+  desk.asked
+    .filter((one) => one.method === "POST" && one.path === "/api/translate")
+    .map(
+      (one) =>
+        one.body as {
+          text: string;
+          to: string;
+          context: string;
+          replaces?: string;
+        },
+    );
 
 /** The cards of the list, in their order: none while it is not there. */
 export function cards(): HTMLElement[] {
@@ -174,6 +214,26 @@ export const takePill = (card: HTMLElement, n: number) =>
 export const slot = (name: string) => screen.getByRole("group", { name });
 /** A tab by its whole name: an R18 label's ends in "R18". */
 export const tab = (name: string) => screen.getByRole("tab", { name });
+
+/** Adds a label through the window the "+" opens: an R18 one with `r18`. Its tab is opened. */
+export async function addLabel(name: string, r18: boolean) {
+  await fireEvent.click(
+    await screen.findByRole("button", { name: "ラベルを足す" }),
+  );
+  const dialog = screen.getByRole("dialog", { name: "ラベルを足す" });
+  await fill(
+    within(dialog).getByRole("textbox", { name: "ラベルの名前" }),
+    name,
+  );
+  await fireEvent.change(
+    within(dialog).getByRole("combobox", { name: "種類" }),
+    { target: { value: String(r18) } },
+  );
+  await fireEvent.click(within(dialog).getByRole("button", { name: "足す" }));
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "ラベルを足す" })).toBeNull(),
+  );
+}
 
 /** A PNG file of 32x18, named `name`. */
 export function png(name = "picture.png"): File {
@@ -338,8 +398,13 @@ export async function press(
       Boolean(
         active.compareDocumentPosition(one) & Node.DOCUMENT_POSITION_FOLLOWING,
       );
+    // past either end the focus leaves the page; from there Tab begins again at the first,
+    // and Shift+Tab at the last
+    const outside = active === document.body;
     const next = modifiers.shiftKey
-      ? stops.filter((one) => one !== active && !follows(one)).at(-1)
+      ? stops
+          .filter((one) => one !== active && (outside || !follows(one)))
+          .at(-1)
       : stops.find((one) => one !== active && follows(one));
     if (next) {
       next.focus();
@@ -387,3 +452,115 @@ export async function press(
     }
   }
 }
+
+/** The switch under the words: on, the form is made with its prompt as it stands. */
+export const editing = () =>
+  screen.getByRole<HTMLInputElement>("switch", {
+    name: "prompt を直してから作る",
+  });
+/** Switches it with the mouse: its words are what is pressed. */
+export const switchEditing = () =>
+  fireEvent.click(screen.getByText("prompt を直してから作る"));
+/** Where the prompt of a video is written and changed, while the switch is on. */
+export const prompt = () =>
+  screen.getByRole<HTMLTextAreaElement>("textbox", { name: "動画の prompt" });
+/** What has the LLM write the prompt of the form. */
+export const writer = () =>
+  screen.getByRole("button", { name: "prompt を書かせる" });
+
+/** Chooses what the form makes with the mouse: its name is what is pressed. */
+export const pickKind = (name: "動画" | "静止画") =>
+  fireEvent.click(
+    within(screen.getByRole("group", { name: "作る物" })).getByText(name, {
+      exact: true,
+    }),
+  );
+/** The words of the form, while it orders a still. */
+export const stillWords = () =>
+  screen.getByRole<HTMLTextAreaElement>("textbox", {
+    name: "どんな絵にするか",
+  });
+/** Where the prompt of a still is written and changed, while the switch is on. */
+export const stillPrompt = () =>
+  screen.getByRole<HTMLTextAreaElement>("textbox", { name: "静止画の prompt" });
+/** The select of the form that names the model. */
+export const model = () =>
+  screen.getByRole<HTMLSelectElement>("combobox", { name: "モデル" });
+/** Chooses the model called `name`, as picking it in the select does. */
+export const chooseModel = (name: string) =>
+  fireEvent.change(model(), { target: { value: name } });
+
+/** Puts `file` into the (first) slot called `name`, through the window called `title`. */
+export async function pictureInto(name: string, title: string, file = png()) {
+  const holder = screen.getAllByRole("group", { name })[0];
+  await fireEvent.click(within(holder).getAllByRole("button")[0]);
+  const picker = screen.getByRole("dialog", { name: title });
+  await fireEvent.click(
+    within(picker).getByRole("button", { name: "ファイルから" }),
+  );
+  await chooseFiles([file]);
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: title })).toBeNull(),
+  );
+}
+
+/** Orders a still from words alone and has the desk make it. */
+export async function orderStill(desk: Desk, text: string) {
+  await pickKind("静止画");
+  await fill(stillWords(), text);
+  const job = await send(desk);
+  await made(desk, job.id, "still");
+  return job;
+}
+
+/** The pencil of a card: it puts the card's job back into the form. */
+export const pencil = (card: HTMLElement) =>
+  within(card).getByRole("button", { name: "直して作る" });
+/** Where the picture in the (first) slot called `name` is shown from; `null` while it holds none. */
+export const shown = (name: string) =>
+  screen
+    .getAllByRole("group", { name })[0]
+    .querySelector("img")
+    ?.getAttribute("src") ?? null;
+
+/** The window called `name`. */
+export const dialog = (name: string) => screen.getByRole("dialog", { name });
+/** Waits until the window called `name` is gone. */
+export const closed = (name: string) =>
+  waitFor(() => expect(screen.queryByRole("dialog", { name })).toBeNull());
+/** A tab of the window a reference picture is chosen in: 同ラベル, 別ラベル or depot. */
+export const stockTab = (picker: HTMLElement, name: string) =>
+  within(picker).getByRole("tab", { name });
+
+/** The words that say the prompt was written from another order. */
+export const OUTDATED = "指示や絵を変えた分は、書かせ直すと prompt に入ります";
+/** Has the LLM write the prompt of the form, once its button is there. */
+export const write = async () =>
+  fireEvent.click(
+    await screen.findByRole("button", { name: "prompt を書かせる" }),
+  );
+
+/** Selects `part` of `box` as a mouse does: the page learns of it as it does of a selection made by hand. */
+export async function select(box: HTMLTextAreaElement, part: string) {
+  const at = box.value.indexOf(part);
+  box.focus();
+  box.setSelectionRange(at, at + part.length);
+  await fireEvent.keyUp(box, { key: "Shift" });
+}
+/** What opens the window that translates a passage of the prompt anew. */
+export const again = () =>
+  screen.getByRole<HTMLButtonElement>("button", { name: "訳し直す" });
+/** That window, and what it holds. */
+export const retranslate = () => dialog("訳し直す");
+export const japanese = () =>
+  within(retranslate()).getByRole<HTMLTextAreaElement>("textbox", {
+    name: "日本語の訳",
+  });
+export const toEnglish = () =>
+  within(retranslate()).getByRole<HTMLButtonElement>("button", {
+    name: "英語にする",
+  });
+export const replace = () =>
+  within(retranslate()).getByRole<HTMLButtonElement>("button", {
+    name: "置き換える",
+  });

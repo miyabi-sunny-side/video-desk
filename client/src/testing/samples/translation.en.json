@@ -1,0 +1,9 @@
+{
+  "asked": "POST /api/translate",
+  "body": {
+    "lost": [],
+    "text": "EN: 猫が振り向く"
+  },
+  "status": 200,
+  "type": "application/json"
+}

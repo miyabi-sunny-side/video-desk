@@ -1,0 +1,9 @@
+{
+  "asked": "POST /api/translate",
+  "body": {
+    "error": "text_too_long",
+    "message": "a passage has at most 2000 letters"
+  },
+  "status": 400,
+  "type": "application/json"
+}

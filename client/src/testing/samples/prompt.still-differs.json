@@ -1,0 +1,13 @@
+{
+  "asked": "POST /api/prompts",
+  "body": {
+    "differs": [
+      "背景を替えるのに、光を残すと書いています。"
+    ],
+    "gist": "「猫が振り向く」の絵です。",
+    "left_out": [],
+    "prompt": "<Picture 1> shows the thing 1. <Picture 2> shows the thing 2. Make it: 猫が振り向く. It looks new. Keep the light. Everything else stays."
+  },
+  "status": 200,
+  "type": "application/json"
+}

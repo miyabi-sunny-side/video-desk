@@ -2,7 +2,7 @@
   "asked": "POST /api/translate",
   "body": {
     "lost": [],
-    "text": "訳: It begins. Slowly."
+    "text": "訳: 猫が振り向く"
   },
   "status": 200,
   "type": "application/json"

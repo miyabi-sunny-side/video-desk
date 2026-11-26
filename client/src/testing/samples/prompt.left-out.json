@@ -1,0 +1,13 @@
+{
+  "asked": "POST /api/prompts",
+  "body": {
+    "differs": [],
+    "gist": "「猫がゆっくり振り向く」の動画です。",
+    "left_out": [
+      "ゆっくり"
+    ],
+    "prompt": "A video of: 猫がゆっくり振り向く\n\nTimeline:\n- [0s-2s] It begins. Slowly.\n- [2s-5s] It happens.\n\nStyle & Constraints:\n- Camera: A static camera.\n- Consistency: Everything else.\n- Audio: A soft thud. No speech.\n\nnon_diegetic_music: N/A"
+  },
+  "status": 200,
+  "type": "application/json"
+}

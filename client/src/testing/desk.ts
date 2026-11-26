@@ -300,6 +300,14 @@ const PICTURE: Picture = kept("jobs.pictures").pictures.first!;
 /** The fields of an order that hand in a picture, each for its slot. */
 const SLOTS = ["first", "last", "base", "ref"];
 
+/** A picture of the depot as the desk lists it, put there by another program: a copy of the first of the samples, with `fields` put in. */
+export function depotPicture(fields: Partial<DepotPicture>): DepotPicture {
+  return {
+    ...sample<{ pictures: DepotPicture[] }>("depot").body.pictures[0],
+    ...fields,
+  };
+}
+
 /**
  * A desk in memory. `info` names the sample of what it offers: "info" (two video models and
  * image models of three families) or "info.one" (one video model, no image model).
@@ -314,6 +322,8 @@ export function fakeDesk(options: { info?: string } = {}) {
   const exports: Record<string, Export> = {};
   const pictures: DepotPicture[] = sample<{ pictures: DepotPicture[] }>("depot")
     .body.pictures;
+  /** What the depot holds under the name of each label, by the label's id: nothing until a test says (`stocks`). */
+  const stocked = new Map<string, DepotPicture[]>();
   const asked: Asked[] = [];
   const strays: string[] = [];
   const held = new Map<string, (() => void)[]>();
@@ -539,8 +549,12 @@ export function fakeDesk(options: { info?: string } = {}) {
     "POST /api/jobs": ({ body }) => {
       const form = body as FormData;
       const still = form.get("kind") === "still";
-      const ordered = still ? "ordered.still" : "ordered";
-      const one = made(kept(ordered), String(form.get("instruction") ?? ""));
+      const instruction = String(form.get("instruction") ?? "");
+      const prompt = String(form.get("prompt") ?? "");
+      // a video ordered with a prompt and no words: its words are the prompt
+      const raw = !still && instruction.trim() === "" && prompt.trim() !== "";
+      const ordered = still ? "ordered.still" : raw ? "ordered.raw" : "ordered";
+      const one = made(kept(ordered), raw ? prompt : instruction);
       one.label = String(form.get("label") ?? "default");
       if (form.has("seconds")) {
         one.seconds = Number(form.get("seconds"));
@@ -557,8 +571,9 @@ export function fakeDesk(options: { info?: string } = {}) {
           info.models.find((model) => model.name === form.get("model")) ??
           one.model;
       }
-      if (form.has("prompt")) {
-        one.prompt = String(form.get("prompt"));
+      // an empty prompt is none: the LLM writes one
+      if (prompt.trim() !== "" && !raw) {
+        one.prompt = prompt;
         one.wording = "given";
       }
       one.pictures = picturesOf(form);
@@ -621,10 +636,24 @@ export function fakeDesk(options: { info?: string } = {}) {
         strings(written, (text) => text.replaceAll(WORDS, words)),
       );
     },
-    "POST /api/translate": () =>
-      answer(status("translation"), sample("translation").body),
-    "GET /api/depot/pictures": () =>
-      answer(status("depot"), { ...sample("depot").body!, pictures }),
+    "POST /api/translate": ({ body }) => {
+      // the samples had the words of the samples read into Japanese, and written into
+      // English: the passage given takes their place
+      const { text, to } = body as { text: string; to: string };
+      const name = to === "en" ? "translation.en" : "translation";
+      return answer(
+        status(name),
+        strings(sample(name).body, (one) => one.replaceAll(WORDS, text)),
+      );
+    },
+    "GET /api/depot/pictures": ({ query }) => {
+      // the whole depot, or what it holds under the name of one label
+      const label = query.get("label");
+      return answer(status(label === null ? "depot" : "depot.none"), {
+        ...sample("depot").body!,
+        pictures: label === null ? pictures : (stocked.get(label) ?? []),
+      });
+    },
   };
 
   /** Waits while a test holds the answers to `key`; given up as fetch is, when `signal` aborts. */
@@ -698,6 +727,10 @@ export function fakeDesk(options: { info?: string } = {}) {
     jobs,
     /** The pictures of the depot. */
     pictures,
+    /** Has the depot hold `held` (pictures of samples: `depot`, `depot.refs`…) under the name of label `id`: what the desk lists under that label from then on. Besides, the depot holds `pictures` under no label of the page. */
+    stocks(id: string, held: DepotPicture[]) {
+      stocked.set(id, held);
+    },
     /** Every request, in the order it came. */
     asked,
     /** What was asked that the stand-in does not know: a page test ends with none. */
@@ -737,6 +770,10 @@ export function fakeDesk(options: { info?: string } = {}) {
     },
     /** Fails the requests of `key` until `mends`: as a desk that cannot be reached, or with `instead`, a sample of an answer. */
     fails(key: string, instead: Sample | null = null) {
+      failing.set(key, instead);
+    },
+    /** Answers the requests of `key` with `instead`, a sample of what the desk answered where the stand-in does not follow it (an LLM that drops words…), until `mends`. */
+    answers(key: string, instead: Sample) {
       failing.set(key, instead);
     },
     mends(key: string) {
