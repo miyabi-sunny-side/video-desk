@@ -1013,7 +1013,13 @@ async fn a_borrowed_gpu_is_given_back_when_the_queue_is_empty() {
     let first = rig.ordered(words("一本目")).await;
     let second = rig.ordered(words("二本目")).await;
     rig.reaches(&first, "generating").await;
-    assert_eq!(rig.job(&second).await["phase"], "queued", "one at a time");
+    // its prompt is written while the first is made
+    rig.reaches(&second, "queued").await;
+    assert_eq!(
+        rig.job(&first).await["phase"],
+        "generating",
+        "one at a time"
+    );
     assert_eq!(
         rig.posts("gpu-switch", "/api/switch"),
         [json!({"to": "video"})]
