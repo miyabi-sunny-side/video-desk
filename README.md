@@ -604,6 +604,10 @@ agent forgets runs out at its time; people can let every hold go from the page a
 call that cannot be done (an empty `by` or `reason`, `minutes` out of range, an unknown
 argument) comes back as a tool error that says why, and changes nothing.
 
+The endpoint keeps no sessions: every request is answered on its own, whatever session id it
+carries. An agent that is connected goes on calling the tools after the desk is restarted or
+updated, without connecting again. It offers no event stream (`GET /mcp` answers 405).
+
 ## Changing the prompt before the video is made
 
 There are two ways from your words to a video, chosen by the switch under them.

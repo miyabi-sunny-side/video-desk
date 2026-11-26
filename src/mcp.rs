@@ -13,7 +13,7 @@ use rmcp::{
     },
     schemars, tool, tool_handler, tool_router,
     transport::streamable_http_server::{
-        StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
+        StreamableHttpServerConfig, StreamableHttpService, session::never::NeverSessionManager,
     },
 };
 use serde::Deserialize;
@@ -150,12 +150,17 @@ impl ServerHandler for Tools {
     }
 }
 
+/// The endpoint keeps no sessions: each request is answered on its own, whatever session id it
+/// carries. A session in memory would be gone once a release starts the desk anew, and a client
+/// that does not open a new one could neither lift its hold nor see the queue.
 pub fn endpoint<S: Clone + Send + Sync + 'static>(desk: &Arc<Desk>) -> Router<S> {
     let tools = Tools::new(desk.clone());
     let service = StreamableHttpService::new(
         move || Ok(tools.clone()),
-        Arc::new(LocalSessionManager::default()),
-        StreamableHttpServerConfig::default().disable_allowed_hosts(),
+        Arc::new(NeverSessionManager::default()),
+        StreamableHttpServerConfig::default()
+            .disable_allowed_hosts()
+            .with_legacy_session_mode(false),
     );
     Router::new().nest_service("/mcp", service)
 }

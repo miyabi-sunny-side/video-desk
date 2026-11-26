@@ -10443,6 +10443,17 @@ mod holding {
                 mcp
             }
 
+            /// A client that calls the desk of `rig` straight away: it has not said hello, and
+            /// it sends no session id.
+            fn bare(rig: &Rig) -> Self {
+                Self {
+                    http: rig.http.clone(),
+                    url: rig.url("/mcp"),
+                    session: None,
+                    next_id: 0,
+                }
+            }
+
             async fn send(&mut self, method: &str, params: Value) -> reqwest::Response {
                 self.next_id += 1;
                 let mut body = json!({"jsonrpc": "2.0", "method": method, "params": params});
@@ -10604,6 +10615,38 @@ mod holding {
             let mut mcp = Mcp::open(&rig).await;
             let lifted = mcp.answered("queue_resume", json!({"by": "render"})).await;
             assert_eq!(lifted["held"], false, "{lifted}");
+        }
+
+        #[tokio::test]
+        async fn an_agent_goes_on_with_its_tools_after_the_desk_is_started_anew() {
+            let mut rig = Rig::new().await;
+            let mut mcp = Mcp::open(&rig).await;
+            let first = made_until_cleared(&rig, "一本目").await;
+            let second = rig.ordered(words("二本目").text("raw", "true")).await;
+            rig.reaches(&second, "queued").await;
+            let for_five = json!({"by": "render", "reason": "描画の書き出し", "minutes": 5});
+            let put = mcp.answered("queue_hold", for_five).await;
+
+            // a release puts a new desk in place while the agent holds the queue
+            rig.stop_server();
+            rig.start_server().await;
+            mcp.url = rig.url("/mcp");
+            // what an agent sends that opened its session with the desk before
+            mcp.session = Some("6f9a2c1e-4b7d-4e0a-9c3f-2d8b5e1a7c40".to_owned());
+            let after = mcp.answered("queue_status", json!({})).await;
+            assert_eq!(
+                (&after["held"], &after["holds"]),
+                (&json!(true), &put["holds"]),
+                "{after}"
+            );
+            let mut bare = Mcp::bare(&rig);
+            assert_eq!(bare.answered("queue_status", json!({})).await, after);
+
+            rig.clear("hold");
+            rig.reaches(&first, "done").await;
+            let lifted = mcp.answered("queue_resume", json!({"by": "render"})).await;
+            assert_eq!(lifted["held"], false, "{lifted}");
+            rig.reaches(&second, "done").await;
         }
 
         #[tokio::test]
