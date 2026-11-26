@@ -48,6 +48,13 @@ import depotZone from "./samples/depot.zone.json";
 import exportStarted from "./samples/export-started.json";
 import exportDone from "./samples/export.done.json";
 import exportNone from "./samples/export.none.json";
+import exportFailed from "./samples/export.failed.json";
+import exportSending from "./samples/export.sending.json";
+import exportDoneZone from "./samples/export.done-zone.json";
+import labelsZoning from "./samples/labels.zoning.json";
+import labelsZoneRefused from "./samples/labels.zone-refused.json";
+import refusedExportRunning from "./samples/refused.export-running.json";
+import refusedNameTaken from "./samples/refused.name-taken.json";
 import holdLifted from "./samples/hold-lifted.json";
 import holdPlaced from "./samples/hold-placed.json";
 import hold from "./samples/hold.json";
@@ -124,6 +131,13 @@ export const checked = [
   exportNone.body satisfies Read<{ export: Export | null }>,
   exportDone.body satisfies Read<{ export: Export | null }>,
   exportStarted.body satisfies Read<{ export: Export }>,
+  exportFailed.body satisfies Read<{ export: Export | null }>,
+  exportSending.body satisfies Read<{ export: Export | null }>,
+  exportDoneZone.body satisfies Read<{ export: Export | null }>,
+  labelsZoning.body satisfies Read<{ labels: Label[] }>,
+  labelsZoneRefused.body satisfies Read<{ labels: Label[] }>,
+  refusedExportRunning.body satisfies Read<{ error: string; message: string }>,
+  refusedNameTaken.body satisfies Read<{ error: string; message: string }>,
   order.body satisfies Read<{ jobs: string[]; videos: string[] }>,
   refused.body satisfies Read<{
     error: string;

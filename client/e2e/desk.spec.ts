@@ -1,11 +1,5 @@
 import { execFileSync } from "node:child_process";
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import type { Locator, Page } from "@playwright/test";
@@ -67,9 +61,6 @@ const TALL_PNG = Buffer.from(
 
 const words = (page: Page) =>
   page.getByRole("textbox", { name: "どんな動画にするか" });
-/** The switch under the words: on, the video is made with the prompt of the form as it is. */
-const editing = (page: Page) =>
-  page.getByRole("switch", { name: "prompt を直してから作る" });
 /** Switches it with the mouse: its label is what is pressed. */
 const switchEditing = (page: Page) =>
   page.getByText("prompt を直してから作る").click();
@@ -253,23 +244,6 @@ function set(flag: string, content = "") {
 
 function clear(flag: string) {
   rmSync(join(ROOT, flag), { force: true });
-}
-
-/** What the stand-in for the depot was asked to change, in order: each path, with its query. */
-function depotPuts(): string[] {
-  const file = join(ROOT, "calls");
-  if (!existsSync(file)) {
-    return [];
-  }
-  return readFileSync(file, "utf8")
-    .split("\n")
-    .filter((line) => line !== "")
-    .map(
-      (line) =>
-        JSON.parse(line) as { service: string; method: string; path: string },
-    )
-    .filter((call) => call.service === "depot" && call.method === "PUT")
-    .map((call) => decodeURIComponent(call.path));
 }
 
 /** Saves a picture for a person to look at when SHOTS names a directory: the whole page, or the `window` alone, as it is for what opens over the page. */
@@ -576,142 +550,6 @@ test("a job given three takes through the API shows one card with the take it us
   expect(red).toBeLessThan(100);
   expect(blue).toBeLessThan(100);
   expect(await overflow(page)).toBeLessThanOrEqual(0);
-});
-
-test("a label is a tab: its videos are listed under it and new ones go into it", async ({
-  page,
-}) => {
-  await page.goto("/");
-  await expect(tab(page, "未分類")).toHaveAttribute("aria-selected", "true");
-  await order(page, "猫が窓の外を見る");
-  // every video has the label icon; with one label it says there is nowhere to move to yet
-  await unfold(cards(page).last());
-  await cards(page)
-    .last()
-    .getByRole("button", { name: "ラベルを移す" })
-    .click();
-  const nowhere = page.getByRole("dialog", { name: "ラベルを移す" });
-  await expect(nowhere).toContainText("移す先のラベルがまだありません");
-  await expect(nowhere.getByRole("button")).toHaveCount(1);
-  await shot(page, "move-nowhere", true);
-  await page.keyboard.press("Escape");
-  await expect(nowhere).toBeHidden();
-
-  await addLabel(page, "解説");
-  await expect(tab(page, "解説")).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByRole("tabpanel", { name: "解説" })).toBeVisible();
-  await expect(cards(page)).toHaveCount(0);
-  await order(page, "犬が庭を走る");
-  await expect(cards(page)).toHaveCount(1);
-
-  await tab(page, "未分類").click();
-  await expect(cards(page)).toHaveCount(1);
-  await expect(cards(page).last()).toContainText("猫が窓の外を見る");
-
-  // the tab that was open is open again
-  await tab(page, "解説").click();
-  await expect(cards(page).last()).toContainText("犬が庭を走る");
-  await page.reload();
-  await expect(tab(page, "解説")).toHaveAttribute("aria-selected", "true");
-  await expect(cards(page).last()).toContainText("犬が庭を走る");
-  await expect(cards(page)).toHaveCount(1);
-});
-
-test("the videos of an R18 label show under its tab and nowhere else", async ({
-  page,
-  request,
-}) => {
-  await page.goto("/");
-  await order(page, "猫が窓の外を見る");
-  await addLabel(page, "別室", "R18");
-  // the mark is said in letters, not by a colour
-  await expect(tab(page, "別室 R18")).toHaveAttribute("aria-selected", "true");
-  await order(page, "犬が庭を走る");
-  await shot(page, "r18-tab");
-
-  await tab(page, "未分類").click();
-  await expect(cards(page)).toHaveCount(1);
-  await expect(cards(page).last()).toContainText("猫が窓の外を見る");
-  const unnamed = (await (await request.get("/api/jobs")).json()) as Listed;
-  expect(unnamed.jobs.map((job) => job.instruction)).toEqual([
-    "猫が窓の外を見る",
-  ]);
-  const { labels } = (await (
-    await request.get("/api/labels")
-  ).json()) as Labels;
-  expect(labels.map((label) => [label.name, label.r18, label.jobs])).toEqual([
-    ["未分類", false, 1],
-    ["別室", true, 1],
-  ]);
-});
-
-test("what is written under an R18 tab does not show under the other tabs", async ({
-  page,
-}) => {
-  await page.goto("/");
-  await addLabel(page, "別室", "R18");
-  await words(page).fill("犬が庭を走る");
-  await slot(page, "開始画").getByRole("button").click();
-  await page.getByRole("button", { name: "執務室" }).click();
-  await expect(slot(page, "開始画").locator("img")).toBeVisible();
-
-  // each side keeps what was written for it
-  await tab(page, "未分類").click();
-  await expect(words(page)).toHaveValue("");
-  await expect(slot(page, "開始画").locator("img")).toHaveCount(0);
-  await words(page).fill("猫が窓の外を見る");
-  await tab(page, "別室 R18").click();
-  await expect(words(page)).toHaveValue("犬が庭を走る");
-  await expect(slot(page, "開始画").locator("img")).toBeVisible();
-  await tab(page, "未分類").click();
-  await expect(words(page)).toHaveValue("猫が窓の外を見る");
-
-  // between two ordinary tabs the form goes along
-  await addLabel(page, "解説");
-  await expect(tab(page, "解説")).toHaveAttribute("aria-selected", "true");
-  await expect(words(page)).toHaveValue("猫が窓の外を見る");
-});
-
-test("a prompt written under an R18 tab does not show under the other tabs", async ({
-  page,
-}) => {
-  await page.goto("/");
-  await addLabel(page, "別室", "R18");
-  await words(page).fill("犬が庭を走る");
-  await switchEditing(page);
-  await write(page).click();
-  await expect(prompt(page)).toHaveValue(/^A video of: 犬が庭を走る/);
-  await page.getByText("書かれた手順を日本語で読む").click();
-  await expect(page.getByText("「犬が庭を走る」の動画です。")).toBeVisible();
-
-  // the other side has its own switch, and its own prompt
-  await tab(page, "未分類").click();
-  await expect(editing(page)).not.toBeChecked();
-  await expect(prompt(page)).toHaveCount(0);
-  await expect(page.getByText("犬が庭を走る")).toHaveCount(0);
-  await switchEditing(page);
-  await expect(prompt(page)).toHaveValue("");
-  await expect(page.getByText("書かれた手順を日本語で読む")).toHaveCount(0);
-  await tab(page, "別室 R18").click();
-  await expect(prompt(page)).toHaveValue(/^A video of: 犬が庭を走る/);
-
-  // a prompt that is still being written when the tab is left arrives nowhere
-  set("llm_hold");
-  await prompt(page).fill("");
-  await write(page).click();
-  await expect(page.locator("form").getByRole("status")).toHaveText(
-    "prompt を書いています",
-  );
-  await tab(page, "未分類").click();
-  await expect(page.locator("form").getByRole("status")).toHaveCount(0);
-  await expect(write(page)).toBeVisible();
-  clear("llm_hold");
-  await words(page).fill("猫が窓の外を見る");
-  await write(page).click();
-  await expect(prompt(page)).toHaveValue(/^A video of: 猫が窓の外を見る/);
-  await tab(page, "別室 R18").click();
-  await expect(prompt(page)).toHaveValue("");
-  await expect(page.locator("form").getByRole("alert")).toHaveCount(0);
 });
 
 /**
@@ -1217,41 +1055,6 @@ test("on a low window the words of the form come into sight and keep their heigh
   await expect(make(page)).toBeInViewport({ ratio: 1 });
 });
 
-test("a change that fails after its tab was left is still said", async ({
-  page,
-  request,
-}) => {
-  await request.post("/api/labels", { data: { name: "解説" } });
-  await page.goto("/");
-  await order(page, "一本目");
-  await order(page, "二本目");
-  // the server does not answer until the other tab is open, and then fails
-  let free = () => {};
-  const held = new Promise<void>((resolve) => (free = resolve));
-  await page.route("**/api/labels/default/order", async (route) => {
-    if (route.request().method() !== "PUT") {
-      return route.continue();
-    }
-    await held;
-    return route.abort();
-  });
-  await grip(page, 1).focus();
-  await page.keyboard.press("ArrowUp");
-  await tab(page, "解説").click();
-  await expect(page.getByRole("tabpanel", { name: "解説" })).toHaveAttribute(
-    "data-state",
-    "success",
-  );
-  await expect(page.getByRole("alert")).toHaveCount(0);
-  free();
-  await expect(page.getByRole("alert")).toHaveText(
-    "順番を保存できませんでした。もう一度入れ替えてください",
-  );
-  // back under the first tab the list is as the server has it
-  await tab(page, "未分類").click();
-  await expect.poll(() => listed(page)).toEqual(["一本目", "二本目"]);
-});
-
 /** Three videos, the first, the second and the third. */
 const threeInARow = ordered("一本目", "二本目", "三本目");
 
@@ -1268,45 +1071,13 @@ test("the videos to be joined carry no mark between them, folded, open and playi
         await page.setViewportSize({ width, height: 800 });
         await page.goto("/");
         await expect(cards(page).locator("video")).toHaveCount(3);
-        /** The names of the buttons on the page that say something of stopping. */
-        const stopping = () =>
-          page
-            .getByRole("button", { name: /止/ })
-            .evaluateAll((all) =>
-              all.map(
-                (button) =>
-                  button.getAttribute("aria-label") ??
-                  button.textContent?.trim() ??
-                  "",
-              ),
-            );
-        // folded: the grip, the row and its chevron, and nothing between the videos
-        for (const n of [0, 1, 2]) {
-          await expect(grip(page, n)).toHaveAccessibleName(
-            `${n + 1} 本目。順番を入れ替える`,
-          );
-          await expect(cards(page).nth(n).locator(".marks button")).toHaveCount(
-            0,
-          );
-        }
-        expect(await stopping()).toEqual([]);
+        // folded, open and playing, nothing spills sideways
         expect(await overflow(page)).toBeLessThanOrEqual(0);
         await shot(page, `joins-folded-${theme}-${width}`);
-        // open
         await unfold(cards(page).nth(0));
-        expect(await stopping()).toEqual([]);
         expect(await overflow(page)).toBeLessThanOrEqual(0);
         await shot(page, `joins-opened-${theme}-${width}`);
-        // playing: the button of the player that stops it is the one
         await play(page);
-        await expect(player(page)).toHaveAttribute("data-state", "playing");
-        expect(await stopping()).toEqual(["一時停止"]);
-        for (const n of [0, 1, 2]) {
-          await expect(cards(page).nth(n).locator(".marks button")).toHaveCount(
-            1,
-          );
-          await expect(fromMark(page, n)).toBeVisible();
-        }
         await player(page).getByRole("button", { name: "一時停止" }).click();
         expect(await overflow(page)).toBeLessThanOrEqual(0);
         await shot(page, `joins-player-${theme}-${width}`);
@@ -1464,230 +1235,9 @@ test.describe("with a finger", () => {
   });
 });
 
-test("the menu of a tab renames the label, makes it R18 or not, and deletes it", async ({
-  page,
-}) => {
-  await page.goto("/");
-  await addLabel(page, "解説");
-  await order(page, "猫が窓の外を見る");
-
-  // right click: another name
-  await tab(page, "解説").click({ button: "right" });
-  await expect(menu(page).getByRole("menuitem")).toHaveText([
-    /^動画をつなぐ/,
-    "名前を変える",
-    "R18 にする",
-    /^消す/,
-  ]);
-  await expect(
-    menu(page).getByRole("menuitem", { name: /depot に書き出す/ }),
-  ).toHaveCount(0);
-  await shot(page, "menu", true);
-  await menu(page).getByRole("menuitem", { name: "名前を変える" }).click();
-  const rename = page.getByRole("dialog", { name: "名前を変える" });
-  await expect(rename.getByRole("textbox")).toHaveValue("解説");
-  await rename.getByRole("textbox").fill("未分類");
-  await rename.getByRole("button", { name: "変える" }).click();
-  await expect(rename.getByRole("alert")).toHaveText(
-    "同じ名前のラベルがあります",
-  );
-  await rename.getByRole("textbox").fill("講座");
-  await page.keyboard.press("Enter");
-  await expect(rename).toBeHidden();
-  await expect(tab(page, "講座")).toBeFocused();
-
-  // the keyboard: R18, at once
-  await page.keyboard.press("Shift+F10");
-  await expect(menu(page).getByRole("menuitem").first()).toBeFocused();
-  await page.keyboard.press("ArrowDown");
-  await page.keyboard.press("ArrowDown");
-  await expect(
-    menu(page).getByRole("menuitem", { name: "R18 にする" }),
-  ).toBeFocused();
-  await page.keyboard.press("Enter");
-  await expect(tab(page, "講座 R18")).toBeFocused();
-
-  // a label with videos is not deleted, and the menu says why
-  await page.keyboard.press("ContextMenu");
-  const remove = menu(page).getByRole("menuitem", { name: "消す" });
-  await expect(remove).toHaveAttribute("aria-disabled", "true");
-  await expect(remove).toContainText("動画が残っています");
-  // pressing it all the same does nothing
-  await remove.click({ force: true });
-  await expect(menu(page)).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(menu(page)).toBeHidden();
-  await expect(tab(page, "講座 R18")).toBeFocused();
-
-  // back to an ordinary label: asked first, because its videos show everywhere again
-  await tab(page, "講座 R18").click({ button: "right" });
-  await menu(page)
-    .getByRole("menuitem", { name: "普通のラベルにする" })
-    .click();
-  const open = page.getByRole("dialog", { name: "普通のラベルにする" });
-  await expect(open.getByRole("button", { name: "やめる" })).toBeFocused();
-  await open.getByRole("button", { name: "普通にする" }).click();
-  await expect(open).toBeHidden();
-  await expect(tab(page, "講座")).toBeVisible();
-
-  // emptied, it is deleted, and the default label takes its place
-  await unfold(cards(page).last());
-  await cards(page).last().getByRole("button", { name: "消す" }).click();
-  await page
-    .getByRole("dialog", { name: "動画を消す" })
-    .getByRole("button", { name: "消す" })
-    .click();
-  await expect(cards(page)).toHaveCount(0);
-  await tab(page, "講座").click({ button: "right" });
-  await menu(page).getByRole("menuitem", { name: "消す" }).click();
-  await expect(tab(page, "講座")).toHaveCount(0);
-  await expect(tab(page, "未分類")).toHaveAttribute("aria-selected", "true");
-
-  // the default label is played and renamed, and nothing else
-  await tab(page, "未分類").click({ button: "right" });
-  await expect(menu(page).getByRole("menuitem")).toHaveText([
-    /^動画をつなぐ/,
-    "名前を変える",
-  ]);
-});
-
-test("the menu of a tab joins the label's videos, which the player writes to the depot", async ({
-  page,
-}) => {
-  await page.goto("/");
-  await addLabel(page, "解説");
-  // nothing to join yet: the item is there and says why it cannot be chosen
-  await tab(page, "解説").click({ button: "right" });
-  await expect(previewItem(page)).toHaveAttribute("aria-disabled", "true");
-  await expect(previewItem(page)).toContainText("出来た動画がありません");
-  await page.keyboard.press("Escape");
-  await expect(exportRow(page)).toHaveCount(0);
-
-  await order(page, "猫が窓の外を見る");
-  // the video is there: so is the item, without waiting for the labels to be read again
-  await tab(page, "解説").click({ button: "right" });
-  await expect(previewItem(page)).not.toHaveAttribute("aria-disabled", {
-    timeout: 1500,
-  });
-  await page.keyboard.press("Escape");
-  await order(page, "猫がこちらを向く");
-  // joined from another tab: the label's tab opens, and the player writes its videos out
-  // and shows how it goes
-  await tab(page, "未分類").click();
-  set("depot_hold");
-  await play(page, "解説");
-  await expect(tab(page, "解説")).toHaveAttribute("aria-selected", "true");
-  await expect(cards(page)).toHaveCount(2, { timeout: 1000 });
-  await exportButton(page).click();
-  await expect(player(page)).toHaveCount(0);
-  await expect(exportRow(page).getByRole("status")).toHaveText(
-    "depot へ送っています",
-  );
-  await expect(exportRow(page).getByRole("button")).toHaveCount(0);
-  await shot(page, "export-sending");
-  // asked once more while it is under way: no second one begins
-  await play(page, "解説");
-  await exportButton(page).click();
-  await expect(exportRow(page).getByRole("status")).toHaveText(
-    "depot へ送っています",
-  );
-
-  clear("depot_hold");
-  await expect(exportRow(page).getByRole("status")).toHaveText(
-    "書き出しました",
-  );
-  const sent = depotPuts();
-  expect(sent).toHaveLength(1);
-  expect(sent[0]).toMatch(
-    /^\/api\/files\/video-desk\/解説-\d{8}-\d{6}\.mp4\?label=解説$/,
-  );
-  const name = sent[0].split("?")[0].split("/").pop() ?? "";
-  const link = exportRow(page).getByRole("link", { name: "depot で見る" });
-  expect(decodeURIComponent((await link.getAttribute("href")) ?? "")).toMatch(
-    new RegExp(`^http://127\\.0\\.0\\.1:\\d+/view/video-desk/${name}$`),
-  );
-  await shot(page, "export-done");
-
-  // the result stays until it is put away
-  await page.reload();
-  await expect(exportRow(page).getByRole("status")).toHaveText(
-    "書き出しました",
-  );
-  await tab(page, "未分類").click();
-  await expect(cards(page)).toHaveCount(0);
-  await expect(exportRow(page)).toHaveCount(0);
-  await tab(page, "解説").click();
-  await exportRow(page).getByRole("button", { name: "閉じる" }).click();
-  await expect(exportRow(page)).toHaveCount(0);
-  await page.reload();
-  await expect(cards(page)).toHaveCount(2);
-  await expect(exportRow(page)).toHaveCount(0);
-});
-
-test("a failed export says where it stopped and is tried again; an R18 label goes into the depot's zone", async ({
-  page,
-}) => {
-  await page.goto("/");
-  await addLabel(page, "別室", "R18");
-  await order(page, "猫が眠る");
-
-  // with the keyboard alone: the menu joins the videos, and the player writes them out
-  set("depot_label_refused");
-  await tab(page, "別室 R18").focus();
-  await page.keyboard.press("Shift+F10");
-  await expect(previewItem(page)).toBeFocused();
-  await page.keyboard.press("Enter");
-  await expect(
-    player(page).getByRole("button", { name: "一時停止" }),
-  ).toBeFocused();
-  await page.keyboard.press("Tab");
-  await page.keyboard.press("Tab");
-  await expect(exportButton(page)).toBeFocused();
-  await page.keyboard.press("Enter");
-  await expect(exportRow(page).getByRole("status")).toHaveText(
-    "depot のラベルを R18 にできませんでした",
-  );
-  await exportRow(page).getByText("詳しく").click();
-  await expect(exportRow(page)).toContainText("HTTP 500");
-  await shot(page, "export-failed");
-  expect(depotPuts()).toEqual(["/api/labels/別室"]);
-
-  clear("depot_label_refused");
-  await exportRow(page)
-    .getByRole("button", { name: "もう一度書き出す" })
-    .click();
-  await expect(exportRow(page).getByRole("status")).toHaveText(
-    "書き出しました",
-  );
-  const sent = depotPuts();
-  expect(sent.slice(0, 3)).toEqual([
-    "/api/labels/別室",
-    "/api/labels/別室",
-    expect.stringMatching(
-      /^\/api\/files\/video-desk\/r18\/別室-\d{8}-\d{6}\.mp4\?label=別室&zone=r18$/,
-    ),
-  ]);
-  expect(sent).toHaveLength(3);
-  await expect(
-    exportRow(page).getByRole("link", { name: "depot で見る" }),
-  ).toHaveAttribute("href", /\/view\/video-desk\/r18\//);
-});
-
 /** What the page says, under the open tab, about making the depot's label R18 with its label. */
 const zoningRow = (page: Page) =>
   page.getByRole("group", { name: "depot のラベル" });
-
-/** Whether the stand-in for the depot holds its label `name` as an R18 one; `undefined` when it has no such label. */
-function depotR18(name: string): boolean | undefined {
-  const file = join(ROOT, "depot_catalog.json");
-  if (!existsSync(file)) {
-    return undefined;
-  }
-  const known = JSON.parse(readFileSync(file, "utf8")) as {
-    labels: Record<string, boolean>;
-  };
-  return known.labels[name];
-}
 
 /** Puts an ordinary label in the stand-in for the depot, as one that videos were written to. */
 function inDepot(name: string) {
@@ -1696,30 +1246,6 @@ function inDepot(name: string) {
     JSON.stringify({ labels: { [name]: false }, items: [] }),
   );
 }
-
-test("a label made R18 has the depot make its label of the name R18, and says so while it asks", async ({
-  page,
-}) => {
-  await page.goto("/");
-  await addLabel(page, "講座");
-  await order(page, "猫が窓の外を見る");
-  inDepot("講座");
-  // the depot does not answer for a while
-  set("depot_labels_hold");
-  await tab(page, "講座").click({ button: "right" });
-  await menu(page).getByRole("menuitem", { name: "R18 にする" }).click();
-  await expect(zoningRow(page).getByRole("status")).toHaveText(
-    "depot のラベルを R18 にしています",
-  );
-  await expect(zoningRow(page).locator(".spinner")).toBeVisible();
-  await expect(tab(page, "講座 R18")).toBeVisible();
-  await shot(page, "zoning-asking");
-  clear("depot_labels_hold");
-  await expect(zoningRow(page)).toHaveCount(0);
-  expect(depotR18("講座")).toBe(true);
-  expect(depotPuts()).toEqual(["/api/labels/講座"]);
-  await expect(tab(page, "講座 R18")).toBeVisible();
-});
 
 test("a depot that does not make the label R18 is told on the tab and under it, and is asked again", async ({
   page,
@@ -1733,17 +1259,12 @@ test("a depot that does not make the label R18 is told on the tab and under it, 
   // made R18 from the menu of a tab that is not open
   await tab(page, "講座").click({ button: "right" });
   await menu(page).getByRole("menuitem", { name: "R18 にする" }).click();
-  await expect(tab(page, "別の棚")).toHaveAttribute("aria-selected", "true");
-  const warned = tab(page, "講座 R18 depot のラベルを R18 にできていません");
-  await expect(warned).toBeVisible({ timeout: 10_000 });
-  await expect(zoningRow(page)).toHaveCount(0);
-  await warned.click();
-  await expect(zoningRow(page).getByRole("status")).toHaveText(
-    "depot のラベルを R18 にできていません。やり直しています",
-  );
+  await tab(page, "講座 R18 depot のラベルを R18 にできていません").click({
+    timeout: 10_000,
+  });
+  // what the page says of it under the tab, with the reason open, stays in the window
   await zoningRow(page).getByText("詳しく").click();
-  await expect(zoningRow(page)).toContainText("HTTP 500");
-  await expect(cards(page)).toHaveCount(1);
+  await zoningRow(page).getByText("HTTP 500").waitFor();
   for (const theme of ["dark", "light"] as const) {
     for (const width of [1280, 800, 400, 320]) {
       await page.emulateMedia({ colorScheme: theme });
@@ -1755,11 +1276,6 @@ test("a depot that does not make the label R18 is told on the tab and under it, 
       await shot(page, `zoning-failed-${theme}-${width}`);
     }
   }
-  // the depot answers again: the label is made R18 there without a word from the user
-  clear("depot_label_refused");
-  await expect(zoningRow(page)).toHaveCount(0, { timeout: 40_000 });
-  await expect(tab(page, "講座 R18")).toBeVisible();
-  expect(depotR18("講座")).toBe(true);
 });
 
 test("without a depot or without ffmpeg the player says why nothing can be written, beside its button", async ({
@@ -1777,15 +1293,10 @@ test("without a depot or without ffmpeg the player says why nothing can be writt
       await route.fulfill({ response, json: { ...info, ...patch } });
     });
     await page.goto("/");
-    // the menu joins the videos all the same, and says nothing of the depot
-    await tab(page, "未分類").click({ button: "right" });
-    await expect(previewItem(page)).not.toHaveAttribute("aria-disabled");
-    await expect(menu(page)).not.toContainText(why);
-    await previewItem(page).click();
-    await expect(player(page)).toHaveAttribute("data-state", "playing");
-    await expect(exportButton(page)).toBeDisabled();
+    await play(page);
+    await player(page).getByRole("button", { name: "一時停止" }).waitFor();
     const reason = player(page).getByText(why, { exact: true });
-    await expect(reason).toBeVisible();
+    await reason.waitFor();
     // on the same line, just before the button
     const said = (await reason.boundingBox())!;
     const button = (await exportButton(page).boundingBox())!;
@@ -1794,59 +1305,8 @@ test("without a depot or without ffmpeg the player says why nothing can be writt
     expect(
       Math.abs(said.y + said.height / 2 - (button.y + button.height / 2)),
     ).toBeLessThanOrEqual(4);
-    await exportButton(page).click({ force: true });
-    await expect(player(page)).toBeVisible();
-    // the page is as usual otherwise: this is no failure
-    await expect(page.getByRole("alert")).toHaveCount(0);
-    await expect(exportRow(page)).toHaveCount(0);
     await page.unroute("**/api/info");
   }
-});
-
-test("the tabs are worked with the keyboard and with a long press", async ({
-  page,
-}) => {
-  await page.goto("/");
-  await addLabel(page, "解説");
-  await addLabel(page, "別室", "R18");
-  await tab(page, "未分類").click();
-
-  // arrows move along the tabs without opening them; Enter opens
-  await page.keyboard.press("ArrowRight");
-  await expect(tab(page, "解説")).toBeFocused();
-  await page.keyboard.press("End");
-  await expect(tab(page, "別室 R18")).toBeFocused();
-  await expect(tab(page, "未分類")).toHaveAttribute("aria-selected", "true");
-  await page.keyboard.press("ArrowRight");
-  await expect(tab(page, "未分類")).toBeFocused();
-  await page.keyboard.press("ArrowLeft");
-  await page.keyboard.press("Enter");
-  await expect(tab(page, "別室 R18")).toHaveAttribute("aria-selected", "true");
-
-  // a finger that rests on a tab opens its menu and does not open the tab
-  const rested = tab(page, "解説");
-  const box = (await rested.boundingBox()) ?? { x: 0, y: 0 };
-  const finger = {
-    pointerType: "touch",
-    clientX: box.x + 8,
-    clientY: box.y + 8,
-    bubbles: true,
-  };
-  await rested.dispatchEvent("pointerdown", finger);
-  await expect(menu(page)).toBeVisible();
-  await rested.dispatchEvent("pointerup", finger);
-  await rested.dispatchEvent("click");
-  await expect(menu(page).getByRole("menuitem").nth(1)).toHaveText(
-    "名前を変える",
-  );
-  await page.keyboard.press("Escape");
-  await expect(rested).toHaveAttribute("aria-selected", "false");
-
-  // one that moves on is scrolling the tabs
-  await rested.dispatchEvent("pointerdown", finger);
-  await rested.dispatchEvent("pointermove", { ...finger, clientX: box.x + 60 });
-  await page.waitForTimeout(700);
-  await expect(menu(page)).toBeHidden();
 });
 
 test("tabs that were moved by hand stay where they were put", async ({
@@ -2130,17 +1590,12 @@ async function play(page: Page, name = "未分類") {
 interface Note {
   /** When it was noted, in milliseconds since the epoch. */
   at: number;
-  /** Where the whole stands, and how long it is, in seconds. */
-  time: number;
-  total: number;
   state: string;
   /** Which card (from 0) is marked as the one on the stage. */
   card: number;
-  /** What the screen behind the stage holds, and how much of it is read. */
-  ahead: { src: string; ready: number; at: number } | null;
 }
 
-/** Begins to note, every frame of the page, where the player stands. Read back with `noted`. */
+/** Begins to note, every frame of the page, how the player stands and which video it marks. Read back with `noted`. */
 async function note(page: Page) {
   await page.evaluate(() => {
     const notes: unknown[] = [];
@@ -2149,27 +1604,13 @@ async function note(page: Page) {
       const player = document.querySelector<HTMLElement>(
         '[role="group"][aria-label="つないだ動画の再生"]',
       );
-      const slider = player?.querySelector<HTMLInputElement>(
-        'input[type="range"]',
-      );
-      if (player && slider) {
-        const back =
-          player.querySelector<HTMLVideoElement>("video:not(.front)");
+      if (player) {
         notes.push({
           at: performance.timeOrigin + performance.now(),
-          time: slider.valueAsNumber,
-          total: Number(slider.max),
           state: player.dataset.state,
           card: [
             ...document.querySelectorAll('ul[aria-label="作った動画"] > li'),
           ].findIndex((card) => card.querySelector('[aria-current="true"]')),
-          ahead: back
-            ? {
-                src: back.currentSrc,
-                ready: back.readyState,
-                at: back.currentTime,
-              }
-            : null,
         });
       }
       requestAnimationFrame(tick);
@@ -2295,13 +1736,6 @@ async function settled(page: Page): Promise<number> {
   return last;
 }
 
-/** How long the whole is, in seconds. */
-async function whole(page: Page): Promise<number> {
-  return position(page).evaluate((slider: HTMLInputElement) =>
-    Number(slider.max),
-  );
-}
-
 /** The runs of one value among `values`, in their order: each value once for as long as it lasts. */
 function runs<T>(values: T[]): T[] {
   return values.filter((value, n) => n === 0 || value !== values[n - 1]);
@@ -2328,34 +1762,9 @@ test("the videos of a label play one after the other as they would be joined @sc
   const began = playing[0];
   const ended = notes.find((note) => note.state === "ended")!;
 
-  // the whole is as long as the joined video: the three videos of a second, one after the
-  // other
-  expect(began.total).toBeCloseTo(total, 2);
-  expect(ended.time).toBeCloseTo(total, 2);
-  await expect(player(page).getByText(/^0:03 \/ 0:03$/)).toBeVisible();
-  // the line of the whole is a block for each video, and nothing else
-  const parts = player(page).locator(".parts > *");
-  await expect(parts).toHaveCount(3);
-  await expect(player(page).locator(".parts > .clip")).toHaveCount(3);
-  // it goes forward only, and takes as long as it is: nothing was waited for
-  for (const [n, note] of playing.entries()) {
-    expect(note.time).toBeGreaterThanOrEqual(playing[Math.max(n - 1, 0)].time);
-  }
+  // it takes as long as it is: nothing was waited for
   expect((ended.at - began.at) / 1000).toBeGreaterThan(total - 0.3);
   expect((ended.at - began.at) / 1000).toBeLessThan(total + 0.6);
-
-  // the list marks the video that is on the stage: each in its turn
-  expect(runs(playing.map((note) => note.card))).toEqual([0, 1, 2]);
-  // while a video plays, the next one lies behind it, read and at its beginning, and takes
-  // the stage the moment the video ends
-  for (const card of [0, 1]) {
-    const before = playing.filter((note) => note.card === card);
-    const last = before[before.length - 1];
-    expect(last.ahead?.ready).toBeGreaterThanOrEqual(2);
-    expect(last.ahead?.at).toBe(0);
-    const next = playing.find((note) => note.card === card + 1)!;
-    expect(next.at - last.at).toBeLessThan(100);
-  }
 
   // on the screen: each video from its first pictures to its last, and no other picture
   // between two videos, black or not
@@ -2390,15 +1799,7 @@ test("the videos of a label play one after the other as they would be joined @sc
     expect(first - took).toBeGreaterThan(-50);
     expect(first - took).toBeLessThan(100);
   }
-
-  // at its end the stage shows the last picture; played again, it begins anew
-  await expect(
-    player(page).getByRole("button", { name: "再生" }),
-  ).toBeFocused();
   await shot(page, "preview-ended");
-  await player(page).getByRole("button", { name: "再生" }).click();
-  await expect(player(page)).toHaveAttribute("data-state", "playing");
-  await expect(fromMark(page, 0)).toHaveAttribute("aria-current", "true");
 });
 
 test("the player is stopped and moved, with the mouse and with the keyboard @scene", async ({
@@ -2407,136 +1808,49 @@ test("the player is stopped and moved, with the mouse and with the keyboard @sce
   await onThree(page);
   await page.goto("/");
   await threeShown(page);
-  const [first, second] = await lengths(page);
-  // a video of the list that plays falls silent when the stage begins
-  const listed = cards(page).first().locator("video");
-  await listed.evaluate((video: HTMLVideoElement) => video.play());
+  const [first] = await lengths(page);
   await play(page);
-  await expect
-    .poll(() => listed.evaluate((video: HTMLVideoElement) => video.paused))
-    .toBe(true);
-
-  const stop = player(page).getByRole("button", { name: "一時停止" });
+  await player(page).getByRole("button", { name: "一時停止" }).click();
   const start = player(page).getByRole("button", { name: "再生" });
-  // the keyboard goes on from the button of the player
-  await expect(stop).toBeFocused();
-  await expect(player(page)).toHaveAttribute("data-state", "playing");
-  await stop.click();
-  await expect(player(page)).toHaveAttribute("data-state", "paused");
-  // it stands where it was stopped (the browser may still settle the stopped time by a
-  // few thousandths of a second)
-  const stood = await stands(page);
-  await page.waitForTimeout(300);
-  expect(Math.abs((await stands(page)) - stood)).toBeLessThan(0.05);
+  await start.waitFor();
 
   // moved with the slider: near the end of the first video, where its last pictures show
   await position(page).fill(String(first - 0.1));
-  await expect(fromMark(page, 0)).toHaveAttribute("aria-current", "true");
   await expect.poll(() => onStage(page)).toBe("yellow");
-  expect(await stands(page)).toBeCloseTo(first - 0.1, 2);
-  await expect(position(page)).toHaveAttribute("aria-valuetext", /1 本目$/);
   // to where the first video ends: the second begins there
   await position(page).fill(String(first));
-  await expect(fromMark(page, 1)).toHaveAttribute("aria-current", "true");
-  await expect(fromMark(page, 0)).not.toHaveAttribute("aria-current");
   await expect.poll(() => onStage(page)).toBe("lime");
-  await expect(position(page)).toHaveAttribute("aria-valuetext", /2 本目$/);
   // into the second video
   await position(page).fill(String(first + 0.25));
-  await expect(fromMark(page, 1)).toHaveAttribute("aria-current", "true");
   await expect.poll(() => onStage(page)).toBe("lime");
-  // it stays stopped where it was put
-  await expect(player(page)).toHaveAttribute("data-state", "paused");
   await shot(page, "preview-paused");
 
   // with the keyboard, from anywhere in the player
   await start.focus();
   await page.keyboard.press("Home");
-  await expect.poll(() => stands(page)).toBe(0);
   await expect.poll(() => onStage(page)).toBe("red");
-  await page.keyboard.press("ArrowRight");
-  await expect.poll(() => stands(page)).toBeCloseTo(1, 2);
-  await page.keyboard.press("ArrowLeft");
-  await expect.poll(() => stands(page)).toBe(0);
   await page.keyboard.press("Shift+ArrowRight");
-  await expect.poll(() => stands(page)).toBeCloseTo(first, 2);
-  await expect(fromMark(page, 1)).toHaveAttribute("aria-current", "true");
   await page.keyboard.press("Shift+ArrowRight");
-  await expect.poll(() => stands(page)).toBeCloseTo(first + second, 2);
-  await expect(fromMark(page, 2)).toHaveAttribute("aria-current", "true");
   await expect.poll(() => onStage(page)).toBe("blue");
-  await page.keyboard.press("Shift+ArrowLeft");
-  await expect.poll(() => stands(page)).toBeCloseTo(first, 2);
   await page.keyboard.press("End");
-  await expect(player(page)).toHaveAttribute("data-state", "ended");
   await expect.poll(() => onStage(page)).toBe("magenta");
-  expect(await stands(page)).toBeCloseTo(await whole(page), 6);
-  // Space on its button plays it again from the beginning, and stops it
-  await page.keyboard.press("Space");
-  await expect(player(page)).toHaveAttribute("data-state", "playing");
-  await expect(fromMark(page, 0)).toHaveAttribute("aria-current", "true");
-  await page.keyboard.press("Space");
-  await expect(player(page)).toHaveAttribute("data-state", "paused");
-  // so does Space on the slider, and a click on the picture
-  await position(page).focus();
-  await page.keyboard.press("Space");
-  await expect(player(page)).toHaveAttribute("data-state", "playing");
-  await player(page).locator(".stage").click();
-  await expect(player(page)).toHaveAttribute("data-state", "paused");
-
-  // from a video of the list on: with the mouse, and with the keyboard
-  await fromMark(page, 2).click();
-  await expect(fromMark(page, 2)).toHaveAttribute("aria-current", "true");
-  await expect(player(page)).toHaveAttribute("data-state", "playing");
-  expect(await stands(page)).toBeGreaterThanOrEqual(first + second);
-  await fromMark(page, 1).focus();
-  await page.keyboard.press("Enter");
-  await expect(fromMark(page, 1)).toHaveAttribute("aria-current", "true");
-
-  // Escape closes it: the form is back, and the focus is on the tab it was opened from
-  await position(page).focus();
-  await page.keyboard.press("Escape");
-  await expect(player(page)).toHaveCount(0);
-  await expect(words(page)).toBeVisible();
-  await expect(tab(page, "未分類")).toBeFocused();
-  await expect(
-    page.getByRole("button", { name: "この動画から再生する" }),
-  ).toHaveCount(0);
 });
 
 test("the player follows the list as it is changed", async ({ page }) => {
-  await page.goto("/");
-  // nothing to play yet: the item is there and says why it cannot be chosen
-  await tab(page, "未分類").click({ button: "right" });
-  await expect(previewItem(page)).toHaveAttribute("aria-disabled", "true");
-  await expect(previewItem(page)).toContainText("出来た動画がありません");
-  await previewItem(page).click({ force: true });
-  await expect(menu(page)).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(player(page)).toHaveCount(0);
-
-  await page.goto("about:blank");
   await onThree(page);
   await page.goto("/");
   await threeShown(page);
-  const [first, second, third] = await lengths(page);
   await play(page);
-  await player(page).getByRole("button", { name: "一時停止" }).click();
-  // the whole is as long as the videos together
-  await expect.poll(() => whole(page)).toBeCloseTo(first + second + third, 2);
 
-  // the video on the stage is put at another place: it stays on the stage, and the whole
-  // stands where that video now lies
+  // the video on the stage is put at another place: it stays on the stage
   await fromMark(page, 2).click();
   await player(page).getByRole("button", { name: "一時停止" }).click();
-  const into = (await settled(page)) - (first + second);
+  await settled(page);
   await grip(page, 2).focus();
   await page.keyboard.press("ArrowUp");
   await expect
     .poll(() => listed(page))
     .toEqual(["一本目の動画", "三本目の動画", "二本目の動画"]);
-  await expect(fromMark(page, 1)).toHaveAttribute("aria-current", "true");
-  await expect.poll(() => stands(page)).toBeCloseTo(first + into, 2);
   await expect.poll(() => onStage(page)).toBe("blue");
 
   // the video on the stage is deleted: the one that stands where it stood shows, from its beginning
@@ -2547,45 +1861,7 @@ test("the player follows the list as it is changed", async ({ page }) => {
     .getByRole("button", { name: "消す" })
     .click();
   await expect(cards(page)).toHaveCount(2);
-  await expect(fromMark(page, 1)).toHaveAttribute("aria-current", "true");
   await expect.poll(() => onStage(page)).toBe("lime");
-  await expect.poll(() => whole(page)).toBeCloseTo(first + second, 2);
-  await expect.poll(() => stands(page)).toBeCloseTo(first, 2);
-
-  // a video is put back into the form to be changed: the form takes the place of the stage
-  await unfold(cards(page).first());
-  await cards(page).first().getByRole("button", { name: "直して作る" }).click();
-  await expect(player(page)).toHaveCount(0);
-  await expect(words(page)).toBeFocused();
-  await expect(words(page)).toHaveValue("一本目の動画");
-
-  // a video is made while the player is open: it is played after the others, and the
-  // whole stands where it stood
-  await play(page);
-  await player(page).getByRole("button", { name: "一時停止" }).click();
-  await position(page).fill("0.5");
-  await orderBehind(page, "三本目の動画");
-  // a page with nothing under way reads the list at every fourth look: in 6 s
-  await expect(cards(page)).toHaveCount(3, { timeout: 10_000 });
-  await expect(fromMark(page, 2)).toBeVisible();
-  const [, , added] = await lengths(page);
-  await expect.poll(() => whole(page)).toBeCloseTo(first + second + added, 2);
-  expect(await stands(page)).toBeCloseTo(0.5, 2);
-  await expect(fromMark(page, 0)).toHaveAttribute("aria-current", "true");
-
-  // no video is left: the stage closes
-  for (const left of [2, 1, 0]) {
-    await unfold(cards(page).first());
-    await cards(page).first().getByRole("button", { name: "消す" }).click();
-    await page
-      .getByRole("dialog", { name: "動画を消す" })
-      .getByRole("button", { name: "消す" })
-      .click();
-    await expect(cards(page)).toHaveCount(left);
-  }
-  await expect(cards(page)).toHaveCount(0);
-  await expect(player(page)).toHaveCount(0);
-  await expect(words(page)).toBeVisible();
 });
 
 test("from the player the videos are written to the depot; another tab closes it", async ({
@@ -2594,43 +1870,12 @@ test("from the player the videos are written to the depot; another tab closes it
   await page.goto("/");
   await addLabel(page, "解説");
   await three(page);
-  // opened from another tab: the label's tab opens, and its videos play
   await tab(page, "未分類").click();
   await play(page, "解説");
-  await expect(tab(page, "解説")).toHaveAttribute("aria-selected", "true");
-  await expect(cards(page)).toHaveCount(3);
-  await expect(fromMark(page, 0)).toHaveAttribute("aria-current", "true");
-  // another tab: the stage is gone at once, and is not there when the tab is opened again
-  await tab(page, "未分類").click();
-  await expect(player(page)).toHaveCount(0);
-  await expect(words(page)).toBeVisible();
-  await tab(page, "解説").click();
-  await expect(cards(page)).toHaveCount(3);
-  await expect(player(page)).toHaveCount(0);
-
-  await play(page, "解説");
-  await player(page).getByRole("button", { name: "depot に書き出す" }).click();
-  await expect(player(page)).toHaveCount(0);
-  await expect(words(page)).toBeVisible();
-  await expect(exportRow(page).getByRole("status")).toHaveText(
-    "書き出しました",
-  );
+  await exportButton(page).click();
+  // what the page says of the export is in sight once the player is gone
+  await exportRow(page).getByText("書き出しました").waitFor();
   await expect(exportRow(page)).toBeInViewport();
-  expect(depotPuts()).toHaveLength(1);
-
-  // without a depot the videos still play; the way on says why it is closed
-  await page.route("**/api/info", async (route) => {
-    const response = await route.fetch();
-    const info = (await response.json()) as Record<string, unknown>;
-    await route.fulfill({ response, json: { ...info, depot: false } });
-  });
-  await page.goto("/");
-  await play(page, "解説");
-  await expect(player(page)).toHaveAttribute("data-state", "playing");
-  await expect(
-    player(page).getByRole("button", { name: "depot に書き出す" }),
-  ).toBeDisabled();
-  await expect(player(page)).toContainText("depot の設定がありません");
 });
 
 /** Two videos, of a cat and of an apple. */
@@ -2651,16 +1896,8 @@ test("the cross in the top right corner of the player closes it, and the form is
       await page.setViewportSize({ width, height });
       await page.goto("/");
       await expect(cards(page).locator("video")).toHaveCount(2);
-      // what the form holds before the videos are played
-      await words(page).fill("色の板がゆっくり回る");
-      await slot(page, "開始画").getByRole("button").click();
-      await page.getByRole("button", { name: "執務室" }).click();
-      await expect(slot(page, "開始画").locator("img")).toBeVisible();
-
       await play(page);
       // one cross, in the top right corner, above the picture, in sight as the player opens
-      await expect(closer(page)).toHaveCount(1);
-      await expect(closer(page)).toHaveAttribute("title", "閉じる");
       await expect(closer(page)).toBeInViewport({ ratio: 1 });
       const box = (await player(page).boundingBox())!;
       const cross = (await closer(page).boundingBox())!;
@@ -2674,69 +1911,8 @@ test("the cross in the top right corner of the player closes it, and the form is
       expect(cross.y + cross.height).toBeLessThanOrEqual(stage.y);
       expect(await overflow(page)).toBeLessThanOrEqual(0);
       await shot(page, `preview-cross-${width}x${height}`, true);
-
-      await closer(page).click();
-      await expect(player(page)).toHaveCount(0);
-      await expect(words(page)).toBeVisible();
-      await expect(words(page)).toHaveValue("色の板がゆっくり回る");
-      await expect(slot(page, "開始画").locator("img")).toBeVisible();
-      await expect(tab(page, "未分類")).toBeFocused();
     });
   }
-});
-
-test("Escape closes the player wherever the focus is; a window, a menu or a drag over the page gives way first @scene", async ({
-  page,
-}) => {
-  await onScene(page, "two", catAndApple, fresh);
-  await page.setViewportSize({ width: 1280, height: 800 });
-  await page.goto("/");
-  await expect(cards(page).locator("video")).toHaveCount(2);
-  await words(page).fill("色の板がゆっくり回る");
-
-  // from a row of the list
-  await play(page);
-  await opener(cards(page).first()).focus();
-  await page.keyboard.press("Escape");
-  await expect(player(page)).toHaveCount(0);
-  await expect(words(page)).toBeVisible();
-  await expect(words(page)).toHaveValue("色の板がゆっくり回る");
-  await expect(opener(cards(page).first())).toHaveAttribute(
-    "aria-expanded",
-    "false",
-  );
-
-  // a window opened from a card: Escape closes the window alone, then the player
-  await play(page);
-  await unfold(cards(page).first());
-  const move = cards(page)
-    .first()
-    .getByRole("button", { name: "ラベルを移す" });
-  await move.click();
-  const dialog = page.getByRole("dialog", { name: "ラベルを移す" });
-  await expect(dialog).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(dialog).toBeHidden();
-  await expect(player(page)).toBeVisible();
-  await expect(move).toBeFocused();
-  await page.keyboard.press("Escape");
-  await expect(player(page)).toHaveCount(0);
-  await expect(words(page)).toBeVisible();
-
-  // the menu of a tab, and a card in hand
-  await play(page);
-  await tab(page, "未分類").click({ button: "right" });
-  await expect(menu(page)).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(menu(page)).toBeHidden();
-  await expect(player(page)).toBeVisible();
-  await take(page, 1, 300);
-  await page.keyboard.press("Escape");
-  await expect(cards(page).nth(1)).not.toHaveClass(/held/);
-  await page.mouse.up();
-  await expect(player(page)).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(player(page)).toHaveCount(0);
 });
 
 test("the icon that deletes a job is in the colour of danger, in the dark and in the light", async ({
@@ -2778,45 +1954,6 @@ test("the icon that deletes a job is in the colour of danger, in the dark and in
   }
 });
 
-test("the videos of an R18 label play under its tab, and are gone with it", async ({
-  page,
-}) => {
-  await page.goto("/");
-  await addLabel(page, "別室", "R18");
-  await order(page, "猫が窓の外を見る");
-  await order(page, "猫がこちらを向く");
-  await play(page, "別室 R18");
-  await expect(player(page)).toHaveAttribute("data-state", "playing");
-  await expect(fromMark(page, 0)).toHaveAttribute("aria-current", "true");
-  // another tab: nothing of the label is left on the page, on the stage or behind it
-  await tab(page, "未分類").click();
-  await expect(player(page)).toHaveCount(0);
-  await expect(page.locator("video")).toHaveCount(0);
-  await expect(words(page)).toBeVisible();
-
-  // left while its videos are still being read: nothing more of the label is asked for
-  await tab(page, "別室 R18").click();
-  await lengths(page);
-  const asked: string[] = [];
-  let letGo = () => {};
-  const held = new Promise<void>((resolve) => (letGo = resolve));
-  await page.route("**/api/jobs/*/takes/*/video", async (route) => {
-    asked.push(new URL(route.request().url()).pathname);
-    await held;
-    await route.continue();
-  });
-  await play(page, "別室 R18");
-  await expect.poll(() => asked.length).toBeGreaterThan(0);
-  await tab(page, "未分類").click();
-  await expect(player(page)).toHaveCount(0);
-  // what was asked for while the tab was open is answered now; nothing new follows it
-  const before = asked.length;
-  letGo();
-  await page.waitForTimeout(500);
-  expect(asked).toHaveLength(before);
-  await page.unroute("**/api/jobs/*/takes/*/video");
-});
-
 test("a video that cannot be read is said, and read again @scene", async ({
   page,
 }) => {
@@ -2831,21 +1968,13 @@ test("a video that cannot be read is said, and read again @scene", async ({
   await page.reload();
   await expect(cards(page)).toHaveCount(3);
   // the second video is not answered
-  let down = true;
   await page.route(`**/api/jobs/${jobs[1].id}/takes/1/video`, (route) =>
-    down ? route.abort() : route.continue(),
+    route.abort(),
   );
   await play(page);
-  await expect(player(page).getByRole("alert")).toHaveText(
-    "動画を読み込めませんでした",
-  );
-  await expect(player(page)).toHaveAttribute("data-state", "error");
+  await player(page).getByRole("alert").waitFor();
   await expect(player(page)).toBeInViewport({ ratio: 1 });
   await shot(page, "preview-broken");
-  down = false;
-  await player(page).getByRole("button", { name: "もう一度読み込む" }).click();
-  await expect(player(page).getByRole("alert")).toHaveCount(0);
-  await expect(player(page)).toHaveAttribute("data-state", "playing");
 });
 
 test("videos whose lengths do not add up evenly are found where they begin", async ({
@@ -2866,10 +1995,6 @@ test("videos whose lengths do not add up evenly are found where they begin", asy
   }
   clear("sample");
   await expect(cards(page)).toHaveCount(4);
-  const all = await lengths(page);
-  const begins = all.map((_, n) =>
-    all.slice(0, n).reduce((sum, seconds) => sum + seconds, 0),
-  );
 
   await play(page);
   await player(page).getByRole("button", { name: "一時停止" }).click();
@@ -2878,88 +2003,13 @@ test("videos whose lengths do not add up evenly are found where they begin", asy
   for (const n of [1, 2, 3]) {
     await page.keyboard.press("Shift+ArrowRight");
     await expect(fromMark(page, n)).toHaveAttribute("aria-current", "true");
-    await expect.poll(() => stands(page)).toBeCloseTo(begins[n], 3);
-    await expect(position(page)).toHaveAttribute(
-      "aria-valuetext",
-      new RegExp(`${n + 1} 本目$`),
-    );
     await expect.poll(() => onStage(page)).toBe(films[n][1]);
   }
   // from the last video on: that video plays, not the one before it once more
   await fromMark(page, 0).click();
   await expect(fromMark(page, 0)).toHaveAttribute("aria-current", "true");
   await fromMark(page, 3).click();
-  await expect(fromMark(page, 3)).toHaveAttribute("aria-current", "true");
-  await expect(player(page)).toHaveAttribute("data-state", "playing");
   await expect.poll(() => onStage(page)).toBe("cyan");
-  await page.waitForTimeout(500);
-  await expect(fromMark(page, 3)).toHaveAttribute("aria-current", "true");
-  expect(await stands(page)).toBeGreaterThan(begins[3]);
-  expect(await stands(page)).toBeLessThan(begins[3] + 2);
-
-  // several presses in one breath count each, back and forth
-  await player(page).getByRole("button", { name: "一時停止" }).click();
-  await page.keyboard.press("Home");
-  await expect.poll(() => stands(page)).toBe(0);
-  const press = (key: string, times: number) =>
-    position(page).evaluate(
-      (slider, { key, times }) => {
-        for (let n = 0; n < times; n++) {
-          slider.dispatchEvent(
-            new KeyboardEvent("keydown", {
-              key,
-              shiftKey: true,
-              bubbles: true,
-            }),
-          );
-        }
-      },
-      { key, times },
-    );
-  await press("ArrowRight", 3);
-  await expect.poll(() => stands(page)).toBeCloseTo(begins[3], 3);
-  await expect(fromMark(page, 3)).toHaveAttribute("aria-current", "true");
-  await press("ArrowLeft", 2);
-  await expect.poll(() => stands(page)).toBeCloseTo(begins[1], 3);
-  await expect(fromMark(page, 1)).toHaveAttribute("aria-current", "true");
-});
-
-test("played again after the list was changed at its end, the player begins anew @scene", async ({
-  page,
-}) => {
-  await onThree(page);
-  await page.goto("/");
-  await threeShown(page);
-  await play(page);
-  await player(page).getByRole("button", { name: "一時停止" }).click();
-  await page.keyboard.press("End");
-  await expect(player(page)).toHaveAttribute("data-state", "ended");
-  // the two videos before the last change places: the stage stays at the end
-  const before = await whole(page);
-  await grip(page, 1).focus();
-  await page.keyboard.press("ArrowUp");
-  await expect
-    .poll(() => listed(page))
-    .toEqual(["二本目の動画", "一本目の動画", "三本目の動画"]);
-  expect(await whole(page)).toBeCloseTo(before, 6);
-  await expect(player(page)).toHaveAttribute("data-state", "ended");
-  // one press plays it from the beginning
-  await player(page).getByRole("button", { name: "再生" }).click();
-  await expect(player(page)).toHaveAttribute("data-state", "playing");
-  await expect(fromMark(page, 0)).toHaveAttribute("aria-current", "true");
-  expect(await stands(page)).toBeLessThan(1);
-  await player(page).getByRole("button", { name: "一時停止" }).click();
-
-  // a video made behind the end is still to be played: it plays on from there, then ends
-  await page.keyboard.press("End");
-  await expect(player(page)).toHaveAttribute("data-state", "ended");
-  await orderBehind(page, "四本目の動画");
-  // a page with nothing under way reads the list at every fourth look: in 6 s
-  await expect(fromMark(page, 3)).toBeVisible({ timeout: 10_000 });
-  await expect(player(page)).toHaveAttribute("data-state", "paused");
-  await player(page).getByRole("button", { name: "再生" }).click();
-  await expect(fromMark(page, 3)).toHaveAttribute("aria-current", "true");
-  await expect(player(page)).toHaveAttribute("data-state", "ended");
 });
 
 test("the video on the stage is kept in sight where its card is higher than the room below the stage @scene", async ({
@@ -4157,14 +3207,6 @@ async function pictured(page: Page) {
     )
     .toBe(true);
 }
-
-/** Orders a video under the default label through the API, as another page would while this one shows the player in the place of the form. */
-const orderBehind = prep("orderBehind", async (page: Page, text: string) => {
-  const ordered = await page.request.post("/api/jobs", {
-    multipart: { instruction: text, label: "default" },
-  });
-  expect(ordered.status()).toBe(201);
-});
 
 test("the takes of a card are turned through and played, adopted by a double click, and deleted from their menu without a question", async ({
   page,

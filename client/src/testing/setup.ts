@@ -93,9 +93,11 @@ beforeEach(() => {
   // jsdom has no editing commands: as a browser that cannot type into a field for the page,
   // it says so, and the page changes the value itself
   document.execCommand = () => false;
-  // a frame is drawn on a canvas, which gives it as a small PNG
+  // a frame is drawn on a canvas, which gives it as a small PNG; the stage of the player
+  // blacks out what a picture of another shape leaves of it
   HTMLCanvasElement.prototype.getContext = (() => ({
     drawImage() {},
+    fillRect() {},
   })) as unknown as HTMLCanvasElement["getContext"];
   HTMLCanvasElement.prototype.toBlob = function (made: BlobCallback) {
     made(new Blob([PIXELS], { type: "image/png" }));

@@ -7571,7 +7571,7 @@ mod zoning {
     }
 
     /// Waits until the depot failed label `id`, and answers with why.
-    async fn failed(rig: &Rig, id: &str) -> String {
+    pub(super) async fn failed(rig: &Rig, id: &str) -> String {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             let owed = owed(rig, id).await;
@@ -11509,7 +11509,10 @@ mod samples {
         "export-forgotten",
         "export-started",
         "export.done",
+        "export.done-zone",
+        "export.failed",
         "export.none",
+        "export.sending",
         "hold",
         "hold-lifted",
         "hold-placed",
@@ -11558,6 +11561,8 @@ mod samples {
         "label-changed",
         "label-removed",
         "labels",
+        "labels.zone-refused",
+        "labels.zoning",
         "moved",
         "order",
         "ordered",
@@ -11572,8 +11577,10 @@ mod samples {
         "prompt.still-qwen",
         "prompt.unavailable",
         "refused",
+        "refused.export-running",
         "refused.gone",
         "refused.gone-first",
+        "refused.name-taken",
         "settled",
         "settled.second",
         "settled.stopping",
@@ -12646,6 +12653,70 @@ mod samples {
             assert!(Instant::now() < deadline, "the job stays");
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+        samples.compare();
+    }
+
+    #[tokio::test]
+    async fn the_answers_about_exports_into_the_depots_zone_and_its_labels_are_the_samples() {
+        let rig = Rig::new().await;
+        let mut samples = Samples::default();
+        // the videos of an R18 label, where the depot does not make its label R18
+        let zone = rig.label("別室", true).await;
+        let id = order(&rig, &zone).await;
+        rig.reaches(&id, "done").await;
+        let path = format!("/api/labels/{zone}/export");
+        rig.set("depot_label_refused", "");
+        rig.export(&zone).await;
+        rig.exported(&zone, "failed").await;
+        samples
+            .ask(&rig, "export.failed", "GET", &path, Sent::Nothing)
+            .await;
+        rig.clear("depot_label_refused");
+        // tried again: the upload is held, and another export is refused meanwhile
+        rig.set("depot_hold", "");
+        rig.export(&zone).await;
+        rig.exported(&zone, "sending").await;
+        samples
+            .ask(&rig, "export.sending", "GET", &path, Sent::Nothing)
+            .await;
+        samples
+            .ask(&rig, "refused.export-running", "POST", &path, Sent::Nothing)
+            .await;
+        rig.clear("depot_hold");
+        rig.exported(&zone, "done").await;
+        samples
+            .ask(&rig, "export.done-zone", "GET", &path, Sent::Nothing)
+            .await;
+
+        // an ordinary label the depot has a label of the name of, made R18: the depot does not
+        // answer for a while, then it refuses
+        let lessons = rig.label("講座", false).await;
+        let id = order(&rig, &lessons).await;
+        rig.reaches(&id, "done").await;
+        rig.set(
+            "depot_catalog.json",
+            &json!({"labels": {"別室": true, "講座": false}, "items": []}).to_string(),
+        );
+        rig.set("depot_labels_hold", "");
+        zoning::make_r18(&rig, &lessons, true).await;
+        samples
+            .ask(&rig, "labels.zoning", "GET", "/api/labels", Sent::Nothing)
+            .await;
+        rig.set("depot_label_refused", "");
+        rig.clear("depot_labels_hold");
+        zoning::failed(&rig, &lessons).await;
+        let list = "/api/labels";
+        samples
+            .ask(&rig, "labels.zone-refused", "GET", list, Sent::Nothing)
+            .await;
+        rig.clear("depot_label_refused");
+        zoning::settled(&rig, &lessons).await;
+        // the name of another label
+        let path = format!("/api/labels/{lessons}");
+        let taken = Sent::Json(json!({"name": "未分類"}));
+        samples
+            .ask(&rig, "refused.name-taken", "PATCH", &path, taken)
+            .await;
         samples.compare();
     }
 }

@@ -1,0 +1,9 @@
+{
+  "asked": "POST /api/labels/id-1/export",
+  "body": {
+    "error": "export_running",
+    "message": "the videos of the label are being written already"
+  },
+  "status": 409,
+  "type": "application/json"
+}

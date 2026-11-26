@@ -86,6 +86,15 @@ export async function ready(desk: Desk) {
   await waitFor(() => expect(words()).toBeTruthy());
 }
 
+/** Opens the page on `desk` with the videos `texts`, made, and waits until the list holds them. */
+export async function holding(desk: Desk, ...texts: string[]) {
+  for (const text of texts) {
+    desk.has(text);
+  }
+  await ready(desk);
+  await waitFor(() => expect(cards()).toHaveLength(texts.length));
+}
+
 /** Lets the time of one reading of the list go by: the page reads it again. */
 export const poll = () => vi.advanceTimersByTimeAsync(POLL_MS);
 
@@ -314,9 +323,16 @@ export const fire = (element: EventTarget, type: string) =>
  * Has every video the page is given from now on read its file as a browser does: a moment
  * after its address is set, it knows how long it is (`seconds` of its address) and how large
  * (160x96), and stands at its first picture, ready to play (`loadedmetadata`, `loadeddata`,
- * `canplay`). Where it plays, and that it ended, a test says (`media`).
+ * `canplay`). Where it plays a test says (`media`): at its end, it is over (`ended`). The file comes once
+ * `read` of its address resolves; where it rejects, the file cannot be read (`error`).
+ * Answers with the addresses the videos were given, in their order: what the browser asked
+ * the desk for.
  */
-export function films(seconds: (url: string) => number = () => 1) {
+export function films(
+  seconds: (url: string) => number = () => 1,
+  read: (url: string) => Promise<void> = () => Promise.resolve(),
+): { asked: string[] } {
+  const asked: string[] = [];
   const own = Object.getOwnPropertyDescriptor(
     HTMLMediaElement.prototype,
     "src",
@@ -324,34 +340,50 @@ export function films(seconds: (url: string) => number = () => 1) {
   vi.spyOn(HTMLMediaElement.prototype, "src", "set").mockImplementation(
     function (this: HTMLMediaElement, url: string) {
       own.set!.call(this, url);
-      setTimeout(() => {
-        if (this.getAttribute("src") !== url) {
-          return;
-        }
-        media(this, {
-          duration: seconds(url),
-          videoWidth: 160,
-          videoHeight: 96,
-          readyState: 4,
-          seeking: false,
-          currentTime: 0,
-        });
-        Object.defineProperty(this, "ended", {
-          value: false,
-          configurable: true,
-          writable: true,
-        });
-        for (const type of ["loadedmetadata", "loadeddata", "canplay"]) {
-          fire(this, type);
-        }
+      asked.push(url);
+      // another file: what was known of the one before is gone, and it stands still
+      media(this, {
+        readyState: 0,
+        duration: Number.NaN,
+        currentTime: 0,
+        seeking: false,
+        paused: true,
       });
+      const there = () => this.getAttribute("src") === url;
+      read(url).then(
+        () => setTimeout(() => there() && loaded(this, url)),
+        () => there() && fire(this, "error"),
+      );
     },
   );
+  /** The video `video` has read the file at `url`. */
+  function loaded(video: HTMLMediaElement, url: string) {
+    media(video, {
+      duration: seconds(url),
+      videoWidth: 160,
+      videoHeight: 96,
+      readyState: 4,
+      seeking: false,
+      currentTime: 0,
+    });
+    // over once it stands at its end, played or moved there
+    Object.defineProperty(video, "ended", {
+      get: () => video.currentTime >= video.duration,
+      configurable: true,
+    });
+    for (const type of ["loadedmetadata", "loadeddata", "canplay"]) {
+      fire(video, type);
+    }
+  }
+  return { asked };
 }
 
-/** Clicks `element` as the mouse does: pressed, what it is (a button, a field) takes the focus, and then it is clicked. */
+/** Clicks `element` as the mouse does: pressed, what it is (a button, a field) takes the focus, and then it is clicked. A disabled control is given no click by the browser. */
 export async function click(element: HTMLElement) {
   element.focus();
+  if (element.matches(":disabled")) {
+    return;
+  }
   await fireEvent.click(element);
 }
 

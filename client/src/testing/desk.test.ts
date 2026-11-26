@@ -2,7 +2,7 @@
 // the samples to what the desk answers, and these keep the stand-in to the samples.
 import { describe, expect, it } from "vitest";
 
-import type { DepotPicture, Job } from "../lib/api";
+import type { DepotPicture, Job, Label } from "../lib/api";
 import api from "../lib/api.ts?raw";
 import {
   fakeDesk,
@@ -127,6 +127,42 @@ const situations: Record<
   "export-forgotten": (desk) => {
     desk.exported("default", "done");
     return desk.fetch("/api/labels/default/export", { method: "DELETE" });
+  },
+  // an export of an R18 label: the depot did not make its label R18, the upload is under
+  // way, and it is done, in the depot's zone
+  "export.failed": (desk) => {
+    desk.exported("default", "failed");
+    return desk.fetch("/api/labels/default/export");
+  },
+  "export.sending": (desk) => {
+    desk.exported("default", "sending");
+    return desk.fetch("/api/labels/default/export");
+  },
+  "export.done-zone": (desk) => {
+    desk.exported("default", "done-zone");
+    return desk.fetch("/api/labels/default/export");
+  },
+  "refused.export-running": (desk) => {
+    // another export is asked for while one is under way
+    desk.fails("POST /api/labels/{}/export", sample("refused.export-running"));
+    return desk.fetch("/api/labels/default/export", { method: "POST" });
+  },
+  // the depot is asked to make its label of the name R18, and refuses
+  "labels.zoning": (desk) => {
+    desk.owes(desk.label("講座", true).id, "zoning");
+    return desk.fetch("/api/labels");
+  },
+  "labels.zone-refused": (desk) => {
+    desk.owes(desk.label("講座", true).id, "zone-refused");
+    return desk.fetch("/api/labels");
+  },
+  "refused.name-taken": (desk) => {
+    // another label has the name
+    desk.fails("PATCH /api/labels/{}", sample("refused.name-taken"));
+    return desk.fetch(`/api/labels/${desk.label("講座").id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ name: "未分類" }),
+    });
   },
   "label-added": (desk) =>
     desk.fetch("/api/labels", {
@@ -510,6 +546,25 @@ describe("what a test makes the stand-in do", () => {
     expect((await lifted.json()).holds).toHaveLength(1);
     await desk.fetch("/api/hold", { method: "DELETE" });
     expect(desk.holds).toEqual([]);
+  });
+
+  it("has a label owe the depot as the label of a sample did, under its own name, until it owes nothing", async () => {
+    const desk = fakeDesk();
+    const id = desk.label("棚", true).id;
+    const listed = async () =>
+      ((await (await desk.fetch("/api/labels")).json()) as { labels: Label[] })
+        .labels;
+    desk.owes(id, "zone-refused");
+    const [, owing] = await listed();
+    expect(owing.depot_mark?.name).toBe("棚");
+    expect(owing.depot_mark?.failure).toContain("HTTP 500");
+    desk.owes(id, "zoning");
+    expect((await listed())[1].depot_mark).toEqual({
+      name: "棚",
+      failure: null,
+    });
+    desk.owes(id, null);
+    expect((await listed())[1].depot_mark).toBeNull();
   });
 
   it("makes a job of a state with the words and the fields it is given", () => {

@@ -1,0 +1,9 @@
+{
+  "asked": "PATCH /api/labels/id-2",
+  "body": {
+    "error": "name_taken",
+    "message": "another label has that name"
+  },
+  "status": 409,
+  "type": "application/json"
+}

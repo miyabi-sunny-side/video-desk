@@ -864,6 +864,23 @@ export function fakeDesk(options: { info?: string } = {}) {
         sample<{ export: Export }>(`export.${phase}`).body,
       ).export;
     },
+    /**
+     * Has the label `id` owe the depot what the label the desk owed it in sample
+     * `labels.<state>` did (zoning: the depot is being asked to make its label of the name R18;
+     * zone-refused: it refused), under the label's own name; `null` puts it out of debt.
+     */
+    owes(id: string, state: string | null) {
+      const one = labels.find((each) => each.id === id);
+      if (!one) {
+        throw new Error(`there is no label ${id}`);
+      }
+      const owing = state
+        ? sample<{ labels: Label[] }>(`labels.${state}`).body.labels.find(
+            (each) => each.depot_mark !== null,
+          )!.depot_mark!
+        : null;
+      one.depot_mark = owing && { ...owing, name: one.name };
+    },
     /** Holds the answers to `key` ("METHOD /path", a route, or "*" for all) until `release`. */
     hold(key: string) {
       held.set(key, []);

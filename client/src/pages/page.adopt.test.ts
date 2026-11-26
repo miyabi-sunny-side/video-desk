@@ -36,7 +36,6 @@ import {
   pressPick,
   ready,
   settlingAsk,
-  tab,
   takeItem,
   takeList,
   takeMenu,
@@ -44,6 +43,7 @@ import {
   unfold,
   words,
 } from "../testing/page";
+import { play, player } from "../testing/player";
 
 let desk: Desk;
 
@@ -75,18 +75,6 @@ const adoptions = () =>
 const kept = (id: string) =>
   desk.jobs.find((one) => one.id === id)?.takes.map((take) => take.n);
 
-/** Where the videos of the open tab are played one after the other. */
-const player = () => screen.getByRole("group", { name: "つないだ動画の再生" });
-
-/** Opens the menu of the tab `name` and has its videos played one after the other. */
-async function play(name = "未分類") {
-  await fireEvent.contextMenu(tab(name));
-  await fireEvent.click(
-    await screen.findByRole("menuitem", { name: /^動画をつなぐ/ }),
-  );
-  await waitFor(player);
-}
-
 /**
  * Plays the videos of the open tab to their end: answers with what the player played, in
  * turn, each the file of a take (a video tells the player its end once it is over).
@@ -94,11 +82,11 @@ async function play(name = "未分類") {
 async function played(): Promise<string[]> {
   await play();
   const seen: string[] = [];
-  const screens = () => [...player().querySelectorAll("video")];
+  const screens = () => [...player()!.querySelectorAll("video")];
   for (let turn = 0; turn < 10; turn += 1) {
     await waitFor(() =>
       expect(
-        player().getAttribute("data-state") === "ended" ||
+        player()!.getAttribute("data-state") === "ended" ||
           screens().some((one) => !one.paused),
       ).toBe(true),
     );
@@ -112,7 +100,7 @@ async function played(): Promise<string[]> {
     // the next frame of the page finds it over
     await vi.advanceTimersByTimeAsync(50);
   }
-  expect(player().getAttribute("data-state")).toBe("ended");
+  expect(player()!.getAttribute("data-state")).toBe("ended");
   return seen;
 }
 
@@ -160,7 +148,7 @@ it("made again, compared, adopted and joined: the player and the export take the
   // the player plays the adopted take of the first job, then the second job
   expect(await played()).toEqual([takeFile(job.id, 2), takeFile(other.id, 1)]);
   await fireEvent.click(
-    within(player()).getByRole("button", { name: "閉じる" }),
+    within(player()!).getByRole("button", { name: "閉じる" }),
   );
   // adopted anew, the next play is that take
   desk.leads("PATCH /api/jobs/{}", "chosen.three-third");
@@ -170,7 +158,7 @@ it("made again, compared, adopted and joined: the player and the export take the
 
   // written to the depot: which take of each job is joined is the desk's (tests/desk.rs)
   await fireEvent.click(
-    within(player()).getByRole("button", { name: "depot に書き出す" }),
+    within(player()!).getByRole("button", { name: "depot に書き出す" }),
   );
   await waitFor(() =>
     expect(

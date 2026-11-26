@@ -1,0 +1,17 @@
+{
+  "asked": "GET /api/labels/id-1/export",
+  "body": {
+    "export": {
+      "failure": {
+        "at": "label",
+        "message": "the depot answered HTTP 500 Internal Server Error: the catalog could not be written"
+      },
+      "page": null,
+      "phase": "failed",
+      "started_unix": 1800000000,
+      "videos": 1
+    }
+  },
+  "status": 200,
+  "type": "application/json"
+}
