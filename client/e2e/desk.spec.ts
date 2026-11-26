@@ -11,8 +11,15 @@ import { join } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { ROOT } from "../playwright.config";
+import { onScene, reopen, stop } from "./rig";
 
 test.describe.configure({ mode: "serial" });
+
+/** Measures a helper: the time it takes is counted apart from what the test looks at. */
+const prep =
+  <A extends unknown[], R>(name: string, fn: (...a: A) => Promise<R>) =>
+  (...a: A): Promise<R> =>
+    test.step(`prep:${name}`, () => fn(...a));
 
 const FLAGS = [
   "hold",
@@ -242,23 +249,26 @@ async function over(page: Page, n: number, half: "upper" | "lower") {
 }
 
 /** Adds a label through the window the "+" opens. */
-async function addLabel(page: Page, name: string, kind = "普通") {
-  await page.getByRole("button", { name: "ラベルを足す" }).click();
-  const dialog = page.getByRole("dialog", { name: "ラベルを足す" });
-  await dialog.getByRole("textbox", { name: "ラベルの名前" }).fill(name);
-  await dialog.getByRole("combobox", { name: "種類" }).selectOption(kind);
-  await dialog.getByRole("button", { name: "足す" }).click();
-  await expect(dialog).toBeHidden();
-}
+const addLabel = prep(
+  "addLabel",
+  async (page: Page, name: string, kind: string = "普通") => {
+    await page.getByRole("button", { name: "ラベルを足す" }).click();
+    const dialog = page.getByRole("dialog", { name: "ラベルを足す" });
+    await dialog.getByRole("textbox", { name: "ラベルの名前" }).fill(name);
+    await dialog.getByRole("combobox", { name: "種類" }).selectOption(kind);
+    await dialog.getByRole("button", { name: "足す" }).click();
+    await expect(dialog).toBeHidden();
+  },
+);
 
 /** Orders a video under the open tab and waits until it is made: its card holds it, folded. */
-async function order(page: Page, text: string) {
+const order = prep("order", async (page: Page, text: string) => {
   await words(page).fill(text);
   await make(page).click();
   await expect(cards(page).last()).toContainText(text);
   await expect(cards(page).last()).toHaveAttribute("data-phase", "done");
   await expect(cards(page).last().locator("video")).toHaveCount(1);
-}
+});
 
 function set(flag: string, content = "") {
   writeFileSync(join(ROOT, flag), content);
@@ -317,7 +327,8 @@ async function overflow(page: Page): Promise<number> {
   );
 }
 
-test.beforeEach(async ({ request }) => {
+/** Lays out the stand-ins' files as every test begins with them: no flag and no call, and a depot of two pictures that knows of nothing else. */
+function fresh() {
   FLAGS.forEach(clear);
   clear("calls");
   // the depot begins anew: what earlier tests sent to it, and its labels, are forgotten
@@ -354,6 +365,22 @@ test.beforeEach(async ({ request }) => {
       ],
     }),
   );
+}
+
+test.beforeAll(async () => {
+  await reopen(null);
+});
+
+test.afterAll(async () => {
+  await stop();
+});
+
+// A test whose title ends in @scene begins on a copy of a scene (onScene) instead.
+test.beforeEach(async ({ request }, testInfo) => {
+  if (testInfo.tags.includes("@scene")) {
+    return;
+  }
+  fresh();
   // every label is emptied by its name: the list that names none leaves the R18 ones out
   const { labels } = (await (
     await request.get("/api/labels")
@@ -1904,24 +1931,27 @@ async function translateOver(
 }
 
 /** Orders `count` videos and opens them, and has the LLM write a prompt to be changed before the next one. */
-async function videosAndPrompt(page: Page, count = 3) {
-  const names = [
-    "一本目の動画",
-    "二本目の動画",
-    "三本目の動画",
-    "四本目の動画",
-  ];
-  for (const name of names.slice(0, count)) {
-    await order(page, name);
-  }
-  for (let n = 0; n < count; n += 1) {
-    await unfold(cards(page).nth(n));
-  }
-  await words(page).fill("猫が振り向く");
-  await switchEditing(page);
-  await write(page).click();
-  await expect(prompt(page)).toHaveValue(/It begins\. Slowly\./);
-}
+const videosAndPrompt = prep(
+  "videosAndPrompt",
+  async (page: Page, count: number = 3) => {
+    const names = [
+      "一本目の動画",
+      "二本目の動画",
+      "三本目の動画",
+      "四本目の動画",
+    ];
+    for (const name of names.slice(0, count)) {
+      await order(page, name);
+    }
+    for (let n = 0; n < count; n += 1) {
+      await unfold(cards(page).nth(n));
+    }
+    await words(page).fill("猫が振り向く");
+    await switchEditing(page);
+    await write(page).click();
+    await expect(prompt(page)).toHaveValue(/It begins\. Slowly\./);
+  },
+);
 
 test("the window that translates anew opens in front of the videos; what lies around it is not pressed", async ({
   page,
@@ -3257,7 +3287,7 @@ function film(
 }
 
 /** Orders three videos that are told apart on the screen: two wide ones and a tall one. */
-async function three(page: Page) {
+const three = prep("three", async (page: Page) => {
   film("red.mp4", "red", "yellow");
   film("lime.mp4", "lime", "cyan");
   film("blue.mp4", "blue", "magenta", "96x160");
@@ -3270,7 +3300,7 @@ async function three(page: Page) {
     await order(page, text);
   }
   clear("sample");
-}
+});
 
 /** How long the video of each card is, in seconds, as the browser reads it. */
 async function lengths(page: Page): Promise<number[]> {
@@ -4270,13 +4300,13 @@ async function keptJob(page: Page, text: string, label = "default") {
 }
 
 /** Orders a still from words alone and waits until it is made: its card holds it, folded. */
-async function orderStill(page: Page, text: string) {
+const orderStill = prep("orderStill", async (page: Page, text: string) => {
   await pickKind(page, "静止画");
   await stillWords(page).fill(text);
   await make(page).click();
   await expect(cards(page).last()).toContainText(text);
   await expect(cards(page).last()).toHaveAttribute("data-phase", "done");
-}
+});
 
 test("the form orders a video or a still, and shows what each takes", async ({
   page,
@@ -5146,7 +5176,7 @@ const SIX = [
  * Lists six jobs under the open tab: three finished videos, a finished still, one that
  * failed and one in the making, which is held there.
  */
-async function six(page: Page) {
+const six = prep("six", async (page: Page) => {
   for (const text of SIX.slice(0, 3)) {
     await order(page, text);
   }
@@ -5166,7 +5196,7 @@ async function six(page: Page) {
     /生成中 \d:\d\d/,
   );
   await expect(cards(page)).toHaveCount(6);
-}
+});
 
 /** Where the list and the form (or the stage) lie: the left and the right column, or one above the other. */
 async function columns(page: Page) {
@@ -5221,12 +5251,13 @@ async function opened(page: Page): Promise<boolean[]> {
     );
 }
 
-test("from 800px the list and the form are the two halves of the whole window; below it, one column", async ({
+test("from 800px the list and the form are the two halves of the whole window; below it, one column @scene", async ({
   page,
 }) => {
+  await onScene(page, "six", six, fresh);
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto("/");
-  await six(page);
+  await expect(cards(page)).toHaveCount(6);
   for (const [width, height] of [
     [1280, 800],
     [1920, 1080],
@@ -5250,12 +5281,13 @@ test("from 800px the list and the form are the two halves of the whole window; b
   }
 });
 
-test("every card is folded into one row at first, and all six fit in the window", async ({
+test("every card is folded into one row at first, and all six fit in the window @scene", async ({
   page,
 }) => {
+  await onScene(page, "six", six, fresh);
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto("/");
-  await six(page);
+  await expect(cards(page)).toHaveCount(6);
   await page.reload();
   await expect(cards(page)).toHaveCount(6);
   expect(await opened(page)).toEqual([
@@ -5310,12 +5342,13 @@ test("every card is folded into one row at first, and all six fit in the window"
   await shot(page, "folded-dark-1280");
 });
 
-test("a row opens its card when pressed, and folds it when pressed again", async ({
+test("a row opens its card when pressed, and folds it when pressed again @scene", async ({
   page,
 }) => {
+  await onScene(page, "six", six, fresh);
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto("/");
-  await six(page);
+  await expect(cards(page)).toHaveCount(6);
   const card = cards(page).nth(1);
   // pressed on its words
   const words = (await card.locator(".words").boundingBox())!;
@@ -5358,12 +5391,13 @@ test("a row opens its card when pressed, and folds it when pressed again", async
   expect(await opened(page)).toEqual([false, true, false, true, true, true]);
 });
 
-test("a row is opened and folded with the keyboard, and shows that it is focused", async ({
+test("a row is opened and folded with the keyboard, and shows that it is focused @scene", async ({
   page,
 }) => {
+  await onScene(page, "six", six, fresh);
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto("/");
-  await six(page);
+  await expect(cards(page)).toHaveCount(6);
   await grip(page, 0).focus();
   await page.keyboard.press("Tab");
   const row = opener(cards(page).nth(0));
@@ -5394,14 +5428,15 @@ test("a row is opened and folded with the keyboard, and shows that it is focused
   await expect(grip(page, 1)).toBeFocused();
 });
 
-test("cards are folded again after the page is read anew, and after another tab", async ({
+test("cards are folded again after the page is read anew, and after another tab @scene", async ({
   page,
 }) => {
+  await onScene(page, "six", six, fresh);
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto("/");
   await addLabel(page, "解説");
   await tab(page, "未分類").click();
-  await six(page);
+  await expect(cards(page)).toHaveCount(6);
   await unfold(cards(page).nth(0));
   await unfold(cards(page).nth(2));
   expect(await opened(page)).toEqual([true, false, true, false, false, false]);
@@ -5433,12 +5468,13 @@ test("cards are folded again after the page is read anew, and after another tab"
   ]);
 });
 
-test("folded rows are put in another order with the mouse and the keys; an open card is open again after a drag", async ({
+test("folded rows are put in another order with the mouse and the keys; an open card is open again after a drag @scene", async ({
   page,
 }) => {
+  await onScene(page, "six", six, fresh);
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto("/");
-  await six(page);
+  await expect(cards(page)).toHaveCount(6);
   // the first is taken below the third
   await take(page, 0);
   await over(page, 2, "lower");
@@ -5472,12 +5508,13 @@ test("folded rows are put in another order with the mouse and the keys; an open 
   await expect(cards(page).nth(0).locator("video[controls]")).toBeVisible();
 });
 
-test("while the videos play one after the other, the stage is the right half and the folded rows play from theirs", async ({
+test("while the videos play one after the other, the stage is the right half and the folded rows play from theirs @scene", async ({
   page,
 }) => {
+  await onScene(page, "six", six, fresh);
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto("/");
-  await six(page);
+  await expect(cards(page)).toHaveCount(6);
   await play(page);
   await halves(page);
   const at = await columns(page);
@@ -5549,60 +5586,61 @@ test("a new order comes in as a folded row, says how it goes, and stays folded w
   expect(await opened(page)).toEqual([false, false]);
 });
 
-for (const theme of ["dark", "light"] as const) {
-  for (const width of [1280, 800, 400, 320]) {
-    test(`folded and open cards fit: ${theme}, ${width}px`, async ({
-      page,
-    }) => {
-      await page.emulateMedia({ colorScheme: theme });
-      await page.setViewportSize({ width, height: 800 });
-      await page.goto("/");
-      await six(page);
-      await page.evaluate(() => window.scrollTo(0, 0));
-      /** Every part of every row lies inside its card, and the page does not overflow. */
-      const fits = async () => {
-        expect(await overflow(page)).toBeLessThanOrEqual(0);
-        for (const n of [0, 1, 2, 3, 4, 5]) {
-          const card = (await cards(page).nth(n).boundingBox())!;
-          const parts = await cards(page)
-            .nth(n)
-            .locator(
-              ":scope > .rail, :scope > .line, :scope > .marks, :scope > .thumb, :scope > video",
-            )
-            .evaluateAll((all) =>
-              all
-                .filter((part) => part.checkVisibility())
-                .map((part) => {
-                  const { x, width } = part.getBoundingClientRect();
-                  return { x, right: x + width };
-                }),
-            );
-          for (const part of parts) {
-            expect(part.x).toBeGreaterThanOrEqual(card.x);
-            expect(part.right).toBeLessThanOrEqual(card.x + card.width + 0.5);
+test("folded and open cards fit @scene", async ({ page }) => {
+  await onScene(page, "six", six, fresh);
+  for (const theme of ["dark", "light"] as const) {
+    for (const width of [1280, 800, 400, 320]) {
+      await test.step(`${theme}, ${width}px`, async () => {
+        await page.emulateMedia({ colorScheme: theme });
+        await page.setViewportSize({ width, height: 800 });
+        await page.goto("/");
+        await expect(cards(page)).toHaveCount(6);
+        await page.evaluate(() => window.scrollTo(0, 0));
+        /** Every part of every row lies inside its card, and the page does not overflow. */
+        const fits = async () => {
+          expect(await overflow(page)).toBeLessThanOrEqual(0);
+          for (const n of [0, 1, 2, 3, 4, 5]) {
+            const card = (await cards(page).nth(n).boundingBox())!;
+            const parts = await cards(page)
+              .nth(n)
+              .locator(
+                ":scope > .rail, :scope > .line, :scope > .marks, :scope > .thumb, :scope > video",
+              )
+              .evaluateAll((all) =>
+                all
+                  .filter((part) => part.checkVisibility())
+                  .map((part) => {
+                    const { x, width } = part.getBoundingClientRect();
+                    return { x, right: x + width };
+                  }),
+              );
+            for (const part of parts) {
+              expect(part.x).toBeGreaterThanOrEqual(card.x);
+              expect(part.right).toBeLessThanOrEqual(card.x + card.width + 0.5);
+            }
           }
-        }
-      };
-      await fits();
-      // the words of a row are cut short within it, not wrapped
-      const line = await cards(page)
-        .nth(0)
-        .locator(".words")
-        .evaluate((words) => getComputedStyle(words).whiteSpace);
-      expect(line).toBe("nowrap");
-      await shot(page, `folded-${theme}-${width}`);
-      await unfold(cards(page).nth(0));
-      await unfold(cards(page).nth(4));
-      await cards(page).nth(4).getByText("詳しく").click();
-      await fits();
-      await shot(page, `open-${theme}-${width}`);
-      await play(page);
-      await expect(closer(page)).toBeInViewport({ ratio: 1 });
-      await fits();
-      await shot(page, `playing-${theme}-${width}`);
-    });
+        };
+        await fits();
+        // the words of a row are cut short within it, not wrapped
+        const line = await cards(page)
+          .nth(0)
+          .locator(".words")
+          .evaluate((words) => getComputedStyle(words).whiteSpace);
+        expect(line).toBe("nowrap");
+        await shot(page, `folded-${theme}-${width}`);
+        await unfold(cards(page).nth(0));
+        await unfold(cards(page).nth(4));
+        await cards(page).nth(4).getByText("詳しく").click();
+        await fits();
+        await shot(page, `open-${theme}-${width}`);
+        await play(page);
+        await expect(closer(page)).toBeInViewport({ ratio: 1 });
+        await fits();
+        await shot(page, `playing-${theme}-${width}`);
+      });
+    }
   }
-}
+});
 
 // The takes of a job: what is made once over with a seed of its own, shown in one card.
 
@@ -5669,16 +5707,19 @@ async function takesOver(page: Page, text: string, n: number) {
 const prompts = () => asked().filter((call) => call.to === undefined).length;
 
 /** Gives the job with these words another take through the API, made from `sample`, and waits until it is over. */
-async function addTakeOf(page: Page, text: string, sample?: string) {
-  const job = await heldJob(page, text);
-  if (sample) {
-    writeFileSync(join(ROOT, "sample"), sample);
-  }
-  expect((await page.request.post(`/api/jobs/${job.id}/takes`)).status()).toBe(
-    201,
-  );
-  await takesOver(page, text, job.takes.length + 1);
-}
+const addTakeOf = prep(
+  "addTakeOf",
+  async (page: Page, text: string, sample?: string) => {
+    const job = await heldJob(page, text);
+    if (sample) {
+      writeFileSync(join(ROOT, "sample"), sample);
+    }
+    expect(
+      (await page.request.post(`/api/jobs/${job.id}/takes`)).status(),
+    ).toBe(201);
+    await takesOver(page, text, job.takes.length + 1);
+  },
+);
 
 /** The colour in the middle of a card's video, as the browser draws the picture it stands on. */
 async function cardColour(card: Locator): Promise<string> {
@@ -5729,12 +5770,12 @@ async function pictured(page: Page) {
 }
 
 /** Orders a video under the default label through the API, as another page would while this one shows the player in the place of the form. */
-async function orderBehind(page: Page, text: string) {
+const orderBehind = prep("orderBehind", async (page: Page, text: string) => {
   const ordered = await page.request.post("/api/jobs", {
     multipart: { instruction: text, label: "default" },
   });
   expect(ordered.status()).toBe(201);
-}
+});
 
 /** Where the focus is: not on the body, where it falls when what had it is gone. */
 async function focusKept(page: Page) {
@@ -6531,7 +6572,9 @@ test("the window of a reference picture opens on the pictures of the open label,
   await expect(first.getByRole("button", { name: "執務室" })).toBeVisible();
   await expect(first.getByRole("tablist")).toHaveCount(0);
   await expect(first.getByRole("tab")).toHaveCount(0);
-  await expect(first.getByRole("button", { name: "ファイルから" })).toBeFocused();
+  await expect(
+    first.getByRole("button", { name: "ファイルから" }),
+  ).toBeFocused();
 });
 
 test("a file that was a reference picture of an order is offered under its label the next time", async ({
@@ -6557,7 +6600,10 @@ test("a file that was a reference picture of an order is offered under its label
   );
 
   // the next window of a reference picture has it under the label
-  await slot(page, "設定画", { exact: true }).last().getByRole("button").click();
+  await slot(page, "設定画", { exact: true })
+    .last()
+    .getByRole("button")
+    .click();
   const again = page.getByRole("dialog", { name: "設定画を選ぶ" });
   const cat = again.getByRole("button", { name: "猫.png" });
   await expect(cat).toBeVisible();
@@ -6577,8 +6623,8 @@ test("a file that was a reference picture of an order is offered under its label
   ).json()) as { jobs: Kept[] };
   expect(jobs.at(-1)?.pictures.refs).toHaveLength(2);
   await expect
-    .poll(() =>
-      depotPuts().filter((put) => put.startsWith("/api/files/")).length,
+    .poll(
+      () => depotPuts().filter((put) => put.startsWith("/api/files/")).length,
     )
     .toBe(1);
 });
@@ -6622,7 +6668,9 @@ test("another label's pictures are chosen by its name, and an ordinary label off
   // the first of them has no picture in the depot
   await expect(picker.getByRole("tabpanel")).toContainText("まだありません");
   await which.selectOption({ label: "りんご" });
-  await expect(picker.getByRole("button", { name: "りんごの絵" })).toBeVisible();
+  await expect(
+    picker.getByRole("button", { name: "りんごの絵" }),
+  ).toBeVisible();
   expect(await pictureNames(picker)).toEqual(["りんごの絵"]);
   // the select stands within the window, on its own row above the file and the filter
   const box = (await which.boundingBox())!;

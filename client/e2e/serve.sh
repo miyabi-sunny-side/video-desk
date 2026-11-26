@@ -4,8 +4,9 @@
 # offers two video models, and four image models for stills, of three families; with "one"
 # it is given the settings of a single video model and of no image model. With DESK_BIN set,
 # that binary is run in place of `cargo run`, as this process: a test that ends it and starts
-# it again does so with ROOT/desk.yaml and ROOT/state. The stand-ins' process id is written
-# to ROOT/fakes.pid.
+# it again does so with ROOT/desk.yaml and ROOT/state. With SCENE set, ROOT begins as a copy
+# of that directory (a ROOT kept earlier: state, output and the stand-ins' files) instead of
+# empty. The stand-ins' process id is written to ROOT/fakes.pid.
 set -eu
 ROOT=$1
 PORT=$2
@@ -69,7 +70,11 @@ else
 fi
 HERE=$(cd "$(dirname "$0")" && pwd)
 rm -rf "$ROOT"
-mkdir -p "$ROOT"
+if [ -n "${SCENE:-}" ]; then
+  cp -r "$SCENE" "$ROOT"
+else
+  mkdir -p "$ROOT"
+fi
 python3 "$HERE/../../tests/support/fakes.py" "$ROOT" $((PORT + 1)) $((PORT + 2)) $((PORT + 3)) $((PORT + 4)) &
 echo $! > "$ROOT/fakes.pid"
 cat > "$ROOT/desk.yaml" <<YAML

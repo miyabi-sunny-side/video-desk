@@ -4,11 +4,14 @@ import { join, resolve } from "node:path";
 
 import { expect, test, type Page } from "@playwright/test";
 
+import {
+  RESTART_PORT as PORT,
+  RESTART_ROOT as ROOT,
+} from "../playwright.config";
+
 // A desk of its own, whose server is ended with SIGKILL and started again while the page
 // stays open: the binary the other desks run (`cargo run` built it), on the same state.
-const PORT = 5310;
 const URL = `http://127.0.0.1:${PORT}`;
-const ROOT = resolve(import.meta.dirname, "../../target/e2e-restart");
 const BIN = resolve(import.meta.dirname, "../../target/debug/video-desk");
 
 test.use({ baseURL: URL });
