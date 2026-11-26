@@ -38,10 +38,29 @@ that did not have it, and stops it when the GPU is given back.
   A prompt enters the history when it ends, on top of the ones that ended before, as the real
   one's does: GET /history?max_items=N answers the newest N entries (all without max_items),
   POST /history takes entries out ({"delete": [ids]}) or all of them ({"clear": true}).
-gpu-switch (SWITCH_PORT)
+gpu-switch (SWITCH_PORT), as gpu-switch 0.1.4 answers, with leases: a request with "lease"
+  takes one, or renews the one the tenant holds; while a tenant holds one, nobody else is
+  handed the GPU. POST /api/done ends it, as does POST /api/release by its holder. A request
+  with wait_seconds waits that long for the GPU before it is refused.
   owner         the current owner (absent: nobody)
   gpu_busy      while present, POST /api/switch answers 409 with the tenant "render" busy
   release_busy  while present, POST /api/release answers 409: the tenant is in the middle of a job
+  lease_seconds how long a lease lasts unless it is renewed (absent: 120); it is renewed every
+                quarter of that, at least every second. A lease that runs out leaves lease_expired
+  next_tenant   the tenant first in line: when the holder of the lease says it is done, the GPU
+                goes to it (the flag is removed) and it is at work there (gpu_busy). gpu-switch
+                stops ComfyUI then, which answers nothing until the GPU is handed back, and
+                starts it anew, having forgotten its queue, its history and its models
+  take_back     the tenant first in line: at the next request of the holder of the lease, the
+                lease is taken back from it, as from a holder that shows no work, and the GPU
+                goes to that tenant as with next_tenant (the flag is removed)
+  switch_old    while present, it answers as gpu-switch 0.1.3, which has no leases: 422 to
+                "lease", 404 to POST /api/done
+  switch_down   while present, every request is closed without an answer
+  A holder of a lease that gives the GPU back leaves stopped_before_done: ComfyUI would be
+  stopped under a take that has not said it is done. POST /api/done is noted with whether the
+  tenant held a lease then ("held"), the files ComfyUI's output holds for the desk ("output")
+  and the number of takes the desk's records under DIR/state/jobs say are done ("done").
 LLM (LLM_PORT)
   llm_reply     the content of the next replies (absent: the parts of a prompt, with the request
                 in the scene and handed whole to the first step; for a passage to translate,
@@ -117,6 +136,9 @@ leaving = [0]  # how often the memory was looked at while a model was slow to le
 unheard = [False]  # a POST /free that was not heard is still to be acted on
 asking = [0, 0]  # the requests the LLM has at the moment, and the most it had at once
 GIB = 1 << 30
+lease = [None]  # the lease gpu-switch holds for a tenant: tenant, since, renewed
+taken_back = [None]  # the last lease gpu-switch took back
+comfy_off = [False]  # gpu-switch has ComfyUI stopped for another tenant
 
 
 REF_NAMES = {f"ref_images.ref_image_{n}" for n in range(9)}
@@ -247,11 +269,8 @@ def empty():
         unheard[0] = False
 
 
-def restarted():
-    """Forgets the queue and the history when ComfyUI was started anew."""
-    if not flag("comfy_restarted"):
-        return
-    os.remove(path("comfy_restarted"))
+def forget():
+    """ComfyUI was started anew: it has forgotten its queue, its history and its models."""
     empty()
     with lock:
         for kept in (prompts, graphs, stopped, unknown):
@@ -259,6 +278,14 @@ def restarted():
         stills.clear()
         entries.clear()
         ended.clear()
+
+
+def restarted():
+    """Forgets the queue and the history when ComfyUI was started anew."""
+    if not flag("comfy_restarted"):
+        return
+    os.remove(path("comfy_restarted"))
+    forget()
 
 
 def end():
@@ -294,6 +321,10 @@ class Comfy(Base):
     service = "comfyui"
 
     def do_GET(self):
+        if comfy_off[0]:
+            # stopped: the connection is closed without an answer
+            self.close_connection = True
+            return
         if flag("comfy_down"):
             return self.answer({}, 503)
         restarted()
@@ -354,6 +385,9 @@ class Comfy(Base):
         self.answer({}, 404)
 
     def do_POST(self):
+        if comfy_off[0]:
+            self.close_connection = True
+            return
         if flag("comfy_down"):
             return self.answer({}, 503)
         restarted()
@@ -453,6 +487,58 @@ class Comfy(Base):
         self.answer({})
 
 
+def lease_seconds():
+    return float(open(path("lease_seconds")).read().strip()) if flag("lease_seconds") else 120.0
+
+
+def lease_status(held, renewed=None):
+    """The lease as the real one tells it: with "renewed" in the answer to a request for it."""
+    span = lease_seconds()
+    left = max(0.0, span - (time.time() - held["renewed"]))
+    status = {"tenant": held["tenant"], "since_unix": int(held["since"]), "seconds_left": int(-(-left // 1)),
+              "renew_every_seconds": max(1, int(span) // 4), "idle_seconds": 0}
+    if renewed is not None:
+        status["renewed"] = renewed
+    return status
+
+
+def mark(name):
+    open(path(name), "a").close()
+
+
+def expire():
+    """Ends a lease that was not renewed in time."""
+    with lock:
+        held = lease[0]
+        if held and time.time() - held["renewed"] > lease_seconds():
+            lease[0] = None
+            taken_back[0] = {"tenant": held["tenant"], "reason": "expired", "at_unix": int(time.time()),
+                             "after_seconds": int(lease_seconds())}
+            mark("lease_expired")
+
+
+def hand_away(tenant):
+    """The GPU goes to `tenant`, which is at work on it: ComfyUI is stopped for it."""
+    with open(path("owner"), "w") as f:
+        f.write(tenant)
+    mark("gpu_busy")
+    comfy_off[0] = True
+
+
+def done_takes():
+    """How many takes the desk's records say are done."""
+    count = 0
+    jobs = path(os.path.join("state", "jobs"))
+    for name in os.listdir(jobs) if os.path.isdir(jobs) else []:
+        try:
+            with open(os.path.join(jobs, name, "job.json")) as f:
+                job = json.load(f)
+        except (OSError, ValueError):
+            continue
+        count += sum(1 for take in job.get("takes", []) if take.get("phase") == "done")
+    return count
+
+
 class Switch(Base):
     service = "gpu-switch"
 
@@ -460,27 +546,113 @@ class Switch(Base):
         return open(path("owner")).read().strip() if flag("owner") else None
 
     def do_GET(self):
+        if flag("switch_down"):
+            self.close_connection = True
+            return
+        expire()
         tenants = [{"id": "video", "title": "動画"}, {"id": "render", "title": "Render"}]
-        self.answer({"owner": self.owner(), "tenants": tenants})
+        with lock:
+            held = lease[0]
+            status = {"owner": self.owner(), "tenants": tenants, "lease": lease_status(held) if held else None,
+                      "waiting": [], "taken_back": taken_back[0]}
+        self.answer(status)
+
+    def refused(self, to):
+        """Who keeps `to` from the GPU: a tenant at work, or one that holds a lease."""
+        if flag("gpu_busy"):
+            return ["render"]
+        with lock:
+            held = lease[0]
+        if held and held["tenant"] != to:
+            return [held["tenant"]]
+        return None
 
     def do_POST(self):
-        data = self.json()
+        if flag("switch_down"):
+            self.close_connection = True
+            return
+        expire()
+        if self.path == "/api/done":
+            data = json.loads(self.body() or b"null")
+            saved = path(os.path.join("output", "video", "desk"))
+            kept = sorted(os.listdir(saved)) if os.path.isdir(saved) else []
+            with lock:
+                held = bool(lease[0]) and lease[0]["tenant"] == data.get("tenant")
+            note(self.service, "POST", self.path, dict(data, held=held, output=kept, done=done_takes()))
+        else:
+            data = self.json()
         if self.path == "/api/switch":
-            if flag("gpu_busy"):
-                return self.answer({"error": "busy", "message": "in the middle of a job: render", "busy": ["render"]}, 409)
+            to = data["to"]
+            if flag("switch_old") and "lease" in data:
+                return self.answer(b"Failed to deserialize the JSON body into the target type: unknown field `lease`\n",
+                                   422, "text/plain; charset=utf-8")
+            if flag("take_back"):
+                with lock:
+                    held = lease[0]
+                if held and held["tenant"] == to:
+                    tenant = open(path("take_back")).read().strip()
+                    os.remove(path("take_back"))
+                    with lock:
+                        lease[0] = None
+                        taken_back[0] = {"tenant": to, "reason": "idle", "at_unix": int(time.time()), "after_seconds": 180}
+                    hand_away(tenant)
+            deadline = time.time() + data.get("wait_seconds", 0)
+            while True:
+                busy = self.refused(to)
+                if not busy:
+                    break
+                if time.time() >= deadline:
+                    return self.answer({"error": "busy", "message": f"in the middle of a job: {busy[0]}", "busy": busy, "ahead": []}, 409)
+                time.sleep(0.05)
             before = self.owner()
-            changed = before != data["to"]
+            changed = before != to
             if changed:
                 # as the real one: what the tenant runs is started, or emptied of the last one's work
+                if comfy_off[0]:
+                    forget()
+                    comfy_off[0] = False
                 empty()
             with open(path("owner"), "w") as f:
-                f.write(data["to"])
-            return self.answer({"from": before, "to": data["to"], "owner": data["to"], "changed": changed, "freed": True})
+                f.write(to)
+            status = None
+            if data.get("lease"):
+                now = time.time()
+                with lock:
+                    held = lease[0]
+                    if held and held["tenant"] == to:
+                        held["renewed"] = now
+                        status = lease_status(held, True)
+                    else:
+                        lease[0] = {"tenant": to, "since": now, "renewed": now}
+                        status = lease_status(lease[0], False)
+            return self.answer({"from": before, "to": to, "owner": to, "changed": changed, "freed": True, "lease": status})
+        if self.path == "/api/done":
+            if flag("switch_old"):
+                return self.answer(b"API route not found\n", 404, "text/plain; charset=utf-8")
+            tenant = data["tenant"]
+            with lock:
+                held = lease[0]
+                if not held or held["tenant"] != tenant:
+                    back = taken_back[0] if taken_back[0] and taken_back[0]["tenant"] == tenant else None
+                    return self.answer({"error": "no_lease", "message": f"{tenant} holds no lease: nothing to end", "owner": self.owner(),
+                                        "lease": lease_status(held) if held else None, "taken_back": back}, 409)
+                lease[0] = None
+            following = None
+            if flag("next_tenant"):
+                following = open(path("next_tenant")).read().strip()
+                os.remove(path("next_tenant"))
+                hand_away(following)
+            return self.answer({"tenant": tenant, "ended": True, "owner": self.owner(), "next": following})
         if self.path == "/api/release":
             if flag("release_busy"):
                 return self.answer({"error": "busy", "message": "in the middle of a job: video", "busy": ["video"]}, 409)
             before = self.owner()
             changed = before == data.get("tenant")
+            with lock:
+                held = lease[0]
+                if held and held["tenant"] == data.get("tenant"):
+                    lease[0] = None
+                    mark("stopped_before_done")
             if changed:
                 os.remove(path("owner"))
                 empty()

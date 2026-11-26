@@ -1,23 +1,58 @@
-//! Asking gpu-switch for the GPU and giving it back.
+//! Asking gpu-switch for the GPU, holding it with a lease while a take is made, saying when
+//! the take is done, and giving the GPU back.
 use crate::config::Gpu;
 use serde_json::{Value, json};
 use std::time::Duration;
 
+/// A lease gpu-switch granted: nobody else is handed the GPU until the tenant says that its
+/// job is done, gives the GPU back, or stops renewing the lease.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lease {
+    /// How often it is to be renewed.
+    pub every: Duration,
+    /// The tenant held it already: the request renewed it.
+    pub renewed: bool,
+}
+
+/// How often a lease is renewed when gpu-switch does not say: its default.
+const RENEW_EVERY: Duration = Duration::from_secs(30);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Asked {
     /// The tenant has the GPU. `changed`: it did not have it before this request, so the
-    /// switch has just started what the tenant runs, or emptied it of another tenant's work.
-    Granted { changed: bool },
-    /// The titles of the tenants in the middle of a job.
+    /// switch has just started what the tenant runs, or emptied it of another tenant's work;
+    /// `from` had it then. `lease`: the lease the tenant holds from now on, when it asked for
+    /// one and gpu-switch keeps leases.
+    Granted {
+        from: Option<String>,
+        changed: bool,
+        lease: Option<Lease>,
+    },
+    /// The titles of the tenants in the middle of a job, holding a lease, or before the tenant
+    /// in line.
     Busy(Vec<String>),
+    /// gpu-switch is older than leases: it refused the request for one.
+    Unleased,
 }
 
 /// Reads the answer to `POST /api/switch`. `tenants` is the list from `GET /api/status`, for titles.
 pub fn asked(status: u16, body: &Value, tenants: &Value) -> Result<Asked, String> {
     if (200..300).contains(&status) {
-        return Ok(Asked::Granted {
-            changed: body["changed"] == true,
+        let lease = body["lease"].as_object().map(|lease| Lease {
+            every: lease
+                .get("renew_every_seconds")
+                .and_then(Value::as_u64)
+                .map_or(RENEW_EVERY, |seconds| Duration::from_secs(seconds.max(1))),
+            renewed: lease.get("renewed") == Some(&Value::Bool(true)),
         });
+        return Ok(Asked::Granted {
+            from: body["from"].as_str().map(str::to_owned),
+            changed: body["changed"] == true,
+            lease,
+        });
+    }
+    if status == 422 {
+        return Ok(Asked::Unleased);
     }
     if status == 409 && body["error"] == "busy" {
         let title = |id: &str| {
@@ -47,6 +82,69 @@ pub fn asked(status: u16, body: &Value, tenants: &Value) -> Result<Asked, String
     ))
 }
 
+/// What gpu-switch answered when the tenant said that its job is done.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Done {
+    /// The lease ended. `next` is the tenant first in line, which the GPU goes to now.
+    Ended { next: Option<String> },
+    /// The tenant held no lease any more: it ran out, or was taken back for `taken_back`.
+    Unheld { taken_back: Option<String> },
+    /// gpu-switch is older than leases.
+    Unknown,
+}
+
+/// Reads the answer to `POST /api/done`.
+pub fn done(status: u16, body: &Value) -> Result<Done, String> {
+    match (status, body["error"].as_str()) {
+        (200..300, _) => Ok(Done::Ended {
+            next: body["next"].as_str().map(str::to_owned),
+        }),
+        (409, Some("no_lease")) => Ok(Done::Unheld {
+            taken_back: body["taken_back"]["reason"].as_str().map(str::to_owned),
+        }),
+        // a tenant it does not know answers in JSON; an older switch has no such route
+        (404, None) => Ok(Done::Unknown),
+        _ => Err(format!(
+            "gpu-switch: {}",
+            body["message"]
+                .as_str()
+                .map_or_else(|| format!("HTTP {status}"), str::to_owned)
+        )),
+    }
+}
+
+/// What the desk knows of the lease the take under way holds on the GPU.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Leasing {
+    /// How often it is renewed, while it is held.
+    pub every: Option<Duration>,
+    /// The take took one: it says that it is done when it ends.
+    pub taken: bool,
+    /// The GPU came back from another tenant since the take's prompt was sent: gpu-switch
+    /// started ComfyUI anew, which lost the prompt through no fault of its own.
+    pub anew: bool,
+}
+
+impl Leasing {
+    /// Puts down what gpu-switch answered to a request for the GPU, a first one or a renewal.
+    pub fn answered(&mut self, asked: &Asked) {
+        match asked {
+            Asked::Granted { changed, lease, .. } => {
+                self.every = lease.map(|lease| lease.every);
+                self.taken |= lease.is_some();
+                self.anew |= *changed;
+            }
+            // a renewal that is refused: the lease went to another tenant
+            Asked::Busy(_) | Asked::Unleased => self.every = None,
+        }
+    }
+
+    /// The take's prompt was sent to ComfyUI: one that ComfyUI loses from now on is lost anew.
+    pub fn sent(&mut self) {
+        self.anew = false;
+    }
+}
+
 #[derive(Clone)]
 pub struct Switch {
     http: reqwest::Client,
@@ -55,6 +153,9 @@ pub struct Switch {
 
 /// Stopping the previous owner and starting ComfyUI can take minutes.
 const SWITCHING: Duration = Duration::from_mins(10);
+/// Ending a lease changes nothing on the machine: the tenant next in line is handed the GPU
+/// through its own request.
+const QUICK: Duration = Duration::from_secs(30);
 
 impl Switch {
     #[must_use]
@@ -85,13 +186,22 @@ impl Switch {
         &self.gpu.tenant
     }
 
-    /// Asks for the GPU. Does not wait for others to finish: the caller shows who is busy and asks again.
-    pub async fn take(&self) -> Result<Asked, String> {
+    /// Asks for the GPU, with a lease (`lease`), which renews the one the tenant holds. With
+    /// `wait` seconds the request stands in gpu-switch's line for up to that long; without,
+    /// a refusal comes at once. Either way the caller shows who is busy and asks again.
+    pub async fn ask(&self, lease: bool, wait: u64) -> Result<Asked, String> {
+        let mut request = json!({"to": self.gpu.tenant});
+        if lease {
+            request["lease"] = json!(true);
+        }
+        if wait > 0 {
+            request["wait_seconds"] = json!(wait);
+        }
         let response = self
             .http
             .post(format!("{}/api/switch", self.gpu.switch))
-            .json(&json!({"to": self.gpu.tenant}))
-            .timeout(SWITCHING)
+            .json(&request)
+            .timeout(SWITCHING + Duration::from_secs(wait))
             .send()
             .await
             .map_err(|e| format!("gpu-switch did not answer: {e}"))?;
@@ -121,6 +231,21 @@ impl Switch {
             Err(format!("gpu-switch: HTTP {}", response.status()))
         }
     }
+
+    /// Says that the job the tenant holds a lease for is done: what it made is kept.
+    pub async fn done(&self) -> Result<Done, String> {
+        let response = self
+            .http
+            .post(format!("{}/api/done", self.gpu.switch))
+            .json(&json!({"tenant": self.gpu.tenant}))
+            .timeout(QUICK)
+            .send()
+            .await
+            .map_err(|e| format!("gpu-switch did not answer: {e}"))?;
+        let status = response.status().as_u16();
+        let body: Value = response.json().await.unwrap_or(Value::Null);
+        done(status, &body)
+    }
 }
 
 #[cfg(test)]
@@ -132,19 +257,188 @@ mod tests {
         let handed = json!({"from": "render", "to": "video", "owner": "video", "changed": true});
         assert_eq!(
             asked(200, &handed, &Value::Null),
-            Ok(Asked::Granted { changed: true })
+            Ok(Asked::Granted {
+                from: Some("render".into()),
+                changed: true,
+                lease: None
+            })
         );
         // the tenant had it already: whatever it runs was not touched
-        let kept = json!({"from": "video", "to": "video", "owner": "video", "changed": false});
+        let kept = json!({"from": "video", "to": "video", "owner": "video", "changed": false, "lease": null});
         assert_eq!(
             asked(200, &kept, &Value::Null),
-            Ok(Asked::Granted { changed: false })
+            Ok(Asked::Granted {
+                from: Some("video".into()),
+                changed: false,
+                lease: None
+            })
         );
         assert_eq!(
             asked(200, &json!({"to": "video"}), &Value::Null),
-            Ok(Asked::Granted { changed: false }),
+            Ok(Asked::Granted {
+                from: None,
+                changed: false,
+                lease: None
+            }),
             "an answer that does not say is not taken for a handover"
         );
+    }
+
+    #[test]
+    fn a_lease_is_renewed_as_often_as_gpu_switch_says() {
+        // as gpu-switch 0.1.4 answers
+        let lease = json!({"tenant": "video", "since_unix": 1_764_201_600, "seconds_left": 120,
+            "renew_every_seconds": 30, "idle_seconds": 0, "renewed": false});
+        let taken =
+            json!({"from": null, "to": "video", "owner": "video", "changed": true, "lease": lease});
+        assert_eq!(
+            asked(200, &taken, &Value::Null),
+            Ok(Asked::Granted {
+                from: None,
+                changed: true,
+                lease: Some(Lease {
+                    every: Duration::from_secs(30),
+                    renewed: false
+                })
+            })
+        );
+        let mut lease = lease;
+        lease["renewed"] = json!(true);
+        lease["renew_every_seconds"] = json!(1);
+        let renewed = json!({"from": "video", "to": "video", "owner": "video", "changed": false, "lease": lease});
+        assert_eq!(
+            asked(200, &renewed, &Value::Null),
+            Ok(Asked::Granted {
+                from: Some("video".into()),
+                changed: false,
+                lease: Some(Lease {
+                    every: Duration::from_secs(1),
+                    renewed: true
+                })
+            })
+        );
+        let unsaid = json!({"to": "video", "changed": false, "lease": {"tenant": "video"}});
+        assert_eq!(
+            asked(200, &unsaid, &Value::Null),
+            Ok(Asked::Granted {
+                from: None,
+                changed: false,
+                lease: Some(Lease {
+                    every: Duration::from_secs(30),
+                    renewed: false
+                })
+            }),
+            "renewed as often as gpu-switch does by default, when it does not say"
+        );
+    }
+
+    #[test]
+    fn a_switch_older_than_leases_refuses_the_request_for_one() {
+        // as axum answers a JSON body with a field it does not know
+        assert_eq!(asked(422, &Value::Null, &Value::Null), Ok(Asked::Unleased));
+    }
+
+    #[test]
+    fn done_ends_the_lease_or_finds_none() {
+        let ended = json!({"tenant": "video", "ended": true, "owner": "render", "next": "render"});
+        assert_eq!(
+            done(200, &ended),
+            Ok(Done::Ended {
+                next: Some("render".into())
+            })
+        );
+        let kept = json!({"tenant": "video", "ended": true, "owner": "video", "next": null});
+        assert_eq!(done(200, &kept), Ok(Done::Ended { next: None }));
+        let taken = json!({"error": "no_lease", "message": "video holds no lease: nothing to end",
+            "owner": "render", "lease": {"tenant": "render"},
+            "taken_back": {"tenant": "video", "reason": "idle", "at_unix": 1, "after_seconds": 180}});
+        assert_eq!(
+            done(409, &taken),
+            Ok(Done::Unheld {
+                taken_back: Some("idle".into())
+            })
+        );
+        let none = json!({"error": "no_lease", "message": "video holds no lease: nothing to end",
+            "owner": "video", "lease": null, "taken_back": null});
+        assert_eq!(done(409, &none), Ok(Done::Unheld { taken_back: None }));
+        // what gpu-switch 0.1.3 answers: "API route not found", which is no JSON
+        assert_eq!(done(404, &Value::Null), Ok(Done::Unknown));
+        assert_eq!(
+            done(
+                404,
+                &json!({"error": "unknown_tenant", "message": "no tenant \"video\""})
+            ),
+            Err("gpu-switch: no tenant \"video\"".into())
+        );
+        assert_eq!(done(500, &Value::Null), Err("gpu-switch: HTTP 500".into()));
+    }
+
+    fn granted(changed: bool, lease: Option<Lease>) -> Asked {
+        Asked::Granted {
+            from: None,
+            changed,
+            lease,
+        }
+    }
+
+    const HELD: Lease = Lease {
+        every: Duration::from_secs(30),
+        renewed: false,
+    };
+
+    #[test]
+    fn a_lease_that_was_taken_is_renewed_until_it_is_refused() {
+        let mut leasing = Leasing::default();
+        leasing.answered(&Asked::Busy(vec!["Render".into()]));
+        assert_eq!(
+            leasing,
+            Leasing::default(),
+            "a take that waits for the GPU has lost nothing"
+        );
+        leasing.answered(&granted(false, Some(HELD)));
+        assert_eq!(leasing.every, Some(Duration::from_secs(30)));
+        assert!(leasing.taken);
+        leasing.answered(&granted(
+            false,
+            Some(Lease {
+                every: Duration::from_secs(5),
+                renewed: true,
+            }),
+        ));
+        assert_eq!(leasing.every, Some(Duration::from_secs(5)), "renewed");
+        leasing.answered(&Asked::Busy(vec!["Render".into()]));
+        assert_eq!(leasing.every, None, "not renewed any more");
+        assert!(leasing.taken, "said to be done all the same");
+        leasing.answered(&granted(true, Some(HELD)));
+        assert_eq!(leasing.every, Some(Duration::from_secs(30)), "taken again");
+    }
+
+    #[test]
+    fn a_gpu_without_a_lease_is_not_renewed_and_said_to_be_done() {
+        let mut leasing = Leasing::default();
+        leasing.answered(&Asked::Unleased);
+        leasing.answered(&granted(false, None));
+        assert_eq!(leasing, Leasing::default());
+        let mut leasing = Leasing::default();
+        leasing.answered(&granted(false, Some(HELD)));
+        leasing.answered(&Asked::Unleased);
+        assert_eq!(
+            leasing.every, None,
+            "a switch that went back to an older version"
+        );
+    }
+
+    #[test]
+    fn a_prompt_is_lost_anew_when_the_gpu_came_back_from_another_tenant_after_it_was_sent() {
+        let mut leasing = Leasing::default();
+        leasing.answered(&granted(true, Some(HELD)));
+        assert!(leasing.anew);
+        leasing.sent();
+        assert!(!leasing.anew, "sent after ComfyUI was started");
+        leasing.answered(&granted(false, Some(HELD)));
+        assert!(!leasing.anew);
+        leasing.answered(&granted(true, None));
+        assert!(leasing.anew, "also without a lease");
     }
 
     #[test]

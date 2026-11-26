@@ -6,7 +6,7 @@ your own language, and may add a first picture, a last picture and reference pic
 page turns that into a video and plays it:
 
 1. A local LLM looks at your words and pictures and carries them over, step by step, into the English prompt the video model follows.
-2. [gpu-switch](https://github.com/miyabi-sunny-side/gpu-switch) hands the GPU to ComfyUI and starts it.
+2. [gpu-switch](https://github.com/miyabi-sunny-side/gpu-switch) hands the GPU to ComfyUI, starts it, and keeps it there until the video is kept.
 3. ComfyUI generates the video. The page shows where the job stands and plays the result.
 4. With nothing left to make, the GPU is given back.
 
@@ -69,7 +69,8 @@ It has no authentication: run it on a home network you trust and do not publish 
   the stills are served from it)
 - An OpenAI-compatible chat API that takes pictures (`image_url` parts) and a JSON schema
   (`response_format`). It is used with llama.cpp's server and Gemma 4
-- Optional: gpu-switch, when ComfyUI shares its GPU with other work; depot-server, to pick
+- Optional: gpu-switch, when ComfyUI shares its GPU with other work (0.1.4 or later holds the
+  GPU for each video until it is kept; an older one is asked as before); depot-server, to pick
   pictures from and to write joined videos to (0.1.1 or later, for the R18 labels)
 - Optional, to join videos: `ffmpeg` and `ffprobe` on the `PATH` of video-desk when it
   starts, with the `libx264` and `aac` encoders
@@ -367,8 +368,14 @@ switch for stills, and an order for one is refused.
    The prompt is written as soon as the job is ordered, while the GPU makes other videos: the
    LLM writes one prompt at a time, in the order the jobs were ordered, and a job's prompt is
    written once for all its [takes](#takes-of-a-job).
-3. **GPU.** With `gpu` set, gpu-switch is asked for the GPU. While another tenant is in the
-   middle of a job the page says which one, and the request is repeated until it is granted.
+3. **GPU.** With `gpu` set, gpu-switch is asked for the GPU, with a lease, for each take
+   ([Takes of a job](#takes-of-a-job)) once its prompt is written: while the LLM writes, no
+   lease is held. While another tenant is in the middle of a job, holds a lease or waits in
+   line before the tenant, the page says which one, and the request waits in gpu-switch's line
+   until it is granted. Who gets the GPU next is up to gpu-switch. The lease is renewed as
+   often as gpu-switch says for as long as the take is under way, so nobody else is handed the
+   GPU, and ComfyUI is not stopped, while a long video is made. A gpu-switch older than leases (before
+   0.1.4) is asked without one, every three seconds while others are busy.
 4. **Model.** When ComfyUI holds another video model than the job's, or may do, it is made to
    let go of it first. Where several models are on offer, prompts that others queued in
    ComfyUI are waited for before that (["Choosing the video model"](#choosing-the-video-model)).
@@ -381,9 +388,14 @@ switch for stills, and an order for one is refused.
    Under an R18 label it is taken out of there as soon as it is
    made ([below](#labels-and-the-r18-zone)). The length goes to the model as a number of
    frames (["How long a video is"](#how-long-a-video-is)).
-6. **Giving back.** The GPU makes one take at a time, of the takes whose job has its prompt,
+6. **Done.** Once the take is kept (its record says `done` and its video lies where the record
+   says), or once it has failed or was stopped, and what it left in ComfyUI is taken back out
+   ([below](#labels-and-the-r18-zone)), gpu-switch is told that its job is done
+   (`POST /api/done`). From then on it may hand the GPU to a tenant waiting in line, which stops
+   ComfyUI; the next take then waits for the GPU as in step 3, and has ComfyUI started again.
+7. **Giving back.** The GPU makes one take at a time, of the takes whose job has its prompt,
    in the order they were asked for: a take that waits for its prompt lets the ones behind it
-   go first. When nothing is left to make, the GPU is
+   go first. When nothing is left to make, after the last take is done, the GPU is
    given back — unless the tenant owned it before the first job asked, which means someone is
    using ComfyUI by hand. gpu-switch refuses to take it back while the tenant is in the middle
    of a job, as for the seconds after a take is stopped, until ComfyUI has let go of it.
@@ -465,7 +477,7 @@ was sent. For a take that was generating:
 | Its history holds the video | The video is taken in; the job is done. |
 | Its history holds a failure | The job fails, with ComfyUI's reason. |
 | It runs or queues the prompt | It is waited for, and not sent again. |
-| It knows nothing of the prompt, because it was started anew | A finished file ComfyUI saved for the job in its output directory is taken in. Without one, the same graph, with the same seed, is queued once more under the same id, after the GPU is asked for as for a new job. A job ComfyUI loses a second time fails. |
+| It knows nothing of the prompt, because it was started anew | A finished file ComfyUI saved for the job in its output directory is taken in. Without one, the same graph, with the same seed, is queued once more under the same id, after the GPU is asked for as for a new job. A job ComfyUI loses a second time fails, unless gpu-switch had handed the GPU to another tenant in between, which stopped ComfyUI. |
 | Nothing, because it does not run | The GPU is asked for, as for a new job: gpu-switch starts ComfyUI when it hands the GPU over. |
 
 ComfyUI is taken to know nothing of a prompt when neither its history nor its queue shows it
@@ -478,6 +490,11 @@ Besides the jobs:
   says so, with the tenant that had it before. A video-desk that starts again gives it back
   when its queue is empty. A GPU that was the tenant's before the first job asked for it is
   not given back, as always.
+- **The lease.** gpu-switch keeps the lease of the take that was under way, for as long as it
+  lasts without being renewed. A take that was generating asks for it again before ComfyUI is
+  asked about its prompt: it is still held, or held anew, or the take waits in line while
+  another tenant has the GPU, which stopped ComfyUI and the take is made again once the GPU
+  is back. Its job is said to be done once it is kept, as always.
 - **Exports.** What an export was begun with is kept beside the file it joins into, while it
   is under way: the label, its jobs in their order, and the time the file is named after
   (`exports/<label>.json`, or `r18/exports/<label>.json` for an R18 label). An
@@ -501,8 +518,8 @@ Besides the jobs:
 
 A program that needs the GPU of the same machine for a while, such as a renderer or a test
 that loads a model of its own, can hold the queue. While it is held, video-desk makes the take
-it is making to its end, begins no other, and gives back the GPU it borrowed for it, also
-while the LLM still writes a prompt. Orders are taken, and their prompts are written, as
+it is making to its end, tells gpu-switch that it is done, begins no other, and gives back the
+GPU it borrowed for it, also while the LLM still writes a prompt. Orders are taken, and their prompts are written, as
 always; their takes wait in the queue. Once nobody holds the queue, the takes that waited are
 made in the order they were asked for.
 
@@ -1464,6 +1481,15 @@ around them.
   may then be loaded beside the job's. A history emptied after video-desk's last job ended
   there, as when ComfyUI is started anew by other means, counts as others: the next job has
   ComfyUI let go once more.
+- The lease is renewed by a worker of its own, as often as gpu-switch says (every 30 seconds
+  by default). While gpu-switch does not answer, the take goes on, and a lease that ran out
+  meanwhile is taken anew when it answers again, unless another tenant was handed the GPU.
+- When a lease goes to another tenant while ComfyUI still makes the take, as one that ran out
+  with a tenant in line, whom gpu-switch holds off until ComfyUI is done, the take is followed
+  to its end without it. The GPU is asked for again once ComfyUI does not answer.
+- A video-desk that stops after a take ended and before it told gpu-switch so leaves the
+  lease to run out (two minutes by default), unless the next take renews it or the GPU is
+  given back. So does a take that was being stopped when video-desk stopped.
 - While gpu-switch refuses to take the GPU back, it stays with the tenant and ComfyUI keeps
   the model it holds: after a stopped take, for the seconds until ComfyUI has let go of it;
   behind work queued in ComfyUI by other means, until that work ends, and up to a minute

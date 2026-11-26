@@ -1029,7 +1029,7 @@ async fn a_borrowed_gpu_is_given_back_when_the_queue_is_empty() {
     );
     assert_eq!(
         rig.posts("gpu-switch", "/api/switch"),
-        [json!({"to": "video"})]
+        [json!({"to": "video", "lease": true})]
     );
     rig.clear("hold");
     rig.reaches(&second, "done").await;
@@ -8367,8 +8367,8 @@ mod restart {
         assert_eq!(job["sends"], 2);
         assert_eq!(
             rig.posts("gpu-switch", "/api/switch").len(),
-            2,
-            "the GPU is asked for again, as for a new job"
+            3,
+            "the lease is taken again once the desk starts, and the GPU asked for again as for a new job"
         );
         assert_eq!(job["prompt_id"], prompt, "under the same id");
         let sent = rig.posts("comfyui", "/prompt");
@@ -10381,6 +10381,537 @@ mod holding {
         assert_eq!((status, refused["error"].as_str()), (400, Some("invalid")));
         assert_eq!(standing(&rig).await["held"], false, "nothing was held");
         assert!(!rig.path("state/hold.json").exists(), "nothing was kept");
+    }
+}
+
+mod leases {
+    //! The lease each take holds on the GPU, against the stand-in for gpu-switch 0.1.4: taken
+    //! before the take is queued, renewed while it is made, and ended with "done" once what it
+    //! made is kept and what it left in ComfyUI is taken back out.
+    use super::*;
+    use reqwest::Method;
+    use takes::stem;
+
+    /// Every request the stand-ins got, in the order they got them.
+    fn every_call(rig: &Rig) -> Vec<Value> {
+        std::fs::read_to_string(rig.path("calls"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect()
+    }
+
+    /// What the desk asked of gpu-switch and ComfyUI about its takes, in the order it asked:
+    /// `lease` for a request for the GPU with a lease, `ask` for one without, `prompt <stem>`
+    /// for a take queued in ComfyUI, `forget` for an entry taken out of ComfyUI's history,
+    /// `done` and `release`.
+    fn steps(rig: &Rig) -> Vec<String> {
+        let step = |call: &Value| {
+            let (service, method) = (call["service"].as_str()?, call["method"].as_str()?);
+            if method != "POST" {
+                return None;
+            }
+            Some(match (service, call["path"].as_str()?) {
+                ("gpu-switch", "/api/switch") if call["body"]["lease"] == true => {
+                    "lease".to_owned()
+                }
+                ("gpu-switch", "/api/switch") => "ask".to_owned(),
+                ("gpu-switch", "/api/done") => "done".to_owned(),
+                ("gpu-switch", "/api/release") => "release".to_owned(),
+                ("comfyui", "/prompt") => {
+                    let nodes = call["body"]["prompt"].as_object()?;
+                    let prefix = nodes
+                        .values()
+                        .find_map(|node| node["inputs"]["filename_prefix"].as_str())?;
+                    format!("prompt {}", prefix.strip_prefix("video/desk/")?)
+                }
+                ("comfyui", "/history") if call["body"]["delete"].is_array() => "forget".to_owned(),
+                _ => return None,
+            })
+        };
+        every_call(rig).iter().filter_map(step).collect()
+    }
+
+    /// How often ComfyUI was asked to queue the take whose files are named after `stem`.
+    fn sent(rig: &Rig, stem: &str) -> usize {
+        steps(rig)
+            .iter()
+            .filter(|step| step.strip_prefix("prompt ") == Some(stem))
+            .count()
+    }
+
+    /// Waits until ComfyUI was asked to queue the take of `stem` `times` times.
+    async fn sent_times(rig: &Rig, stem: &str, times: usize) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while sent(rig, stem) < times {
+            assert!(
+                Instant::now() < deadline,
+                "{stem} was not sent {times} times: {:?}",
+                steps(rig)
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// Waits until gpu-switch was told `times` times that a take is done.
+    async fn said_done(rig: &Rig, times: usize) -> Vec<Value> {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let dones = rig.posts("gpu-switch", "/api/done");
+            if dones.len() >= times {
+                return dones;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "done was said {} times: {:?}",
+                dones.len(),
+                steps(rig)
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// Waits until take `n` of a job waits for the GPU, which the tenant `title` has.
+    async fn waits_for(rig: &Rig, id: &str, n: u64, title: &str) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let take = rig.take(id, n).await;
+            if take["waiting_for"] == json!([title]) {
+                assert_eq!(take["phase"], "waiting", "{take}");
+                return take;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "never said who has the GPU: {take}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// Whether the stand-in for gpu-switch saw ComfyUI stopped under a take that had not said
+    /// it was done, or a lease run out.
+    fn untoward(rig: &Rig) -> Vec<&'static str> {
+        ["stopped_before_done", "lease_expired"]
+            .into_iter()
+            .filter(|flag| rig.path(flag).exists())
+            .collect()
+    }
+
+    /// The name of the video ComfyUI saves for the take of `stem`.
+    fn video(stem: &str) -> String {
+        format!("{stem}_00001_.mp4")
+    }
+
+    #[tokio::test]
+    async fn each_take_holds_the_lease_until_what_it_made_is_kept_and_then_says_it_is_done() {
+        let rig = Rig::new().await;
+        rig.set("hold", "");
+        let id = rig.ordered(words("猫が振り向く")).await;
+        rig.reaches(&id, "generating").await;
+        let two = rig.added(&id).await;
+        let three = rig.added(&id).await;
+        rig.clear("hold");
+        for n in [1, two, three] {
+            rig.take_reaches(&id, n, "done").await;
+        }
+        let dones = said_done(&rig, 3).await;
+        rig.posted("gpu-switch", "/api/release").await;
+        let stems: Vec<String> = [1, two, three].iter().map(|&n| stem(&id, n)).collect();
+        let mut expected = Vec::new();
+        for stem in &stems {
+            expected.extend([
+                "lease".to_owned(),
+                format!("prompt {stem}"),
+                "done".to_owned(),
+            ]);
+        }
+        expected.push("release".to_owned());
+        assert_eq!(
+            steps(&rig),
+            expected,
+            "one take at a time, and the GPU given back at the end"
+        );
+        for (n, done) in dones.iter().enumerate() {
+            assert_eq!(done["held"], true, "{done}");
+            assert_eq!(
+                done["done"],
+                n + 1,
+                "said once its record says done: {done}"
+            );
+            let kept = done["output"].as_array().unwrap();
+            assert!(
+                kept.contains(&json!(video(&stems[n]))),
+                "said once its video is kept: {done}"
+            );
+            assert_eq!(kept.len(), n + 1, "{done}");
+        }
+        assert!(untoward(&rig).is_empty(), "{:?}", untoward(&rig));
+    }
+
+    #[tokio::test]
+    async fn a_tenant_in_line_gets_the_gpu_once_a_take_is_done_and_the_next_take_waits_for_it() {
+        let rig = Rig::new().await;
+        let id = rig.ordered(words("猫が振り向く")).await;
+        rig.reaches(&id, "done").await;
+        rig.set("hold", "");
+        let two = rig.added(&id).await;
+        rig.take_reaches(&id, two, "generating").await;
+        // another tenant asks for the GPU while the second take is made: it is first in line
+        rig.set("next_tenant", "render");
+        let three = rig.added(&id).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(
+            rig.take(&id, two).await["phase"],
+            "generating",
+            "not taken away"
+        );
+        rig.clear("hold");
+        rig.take_reaches(&id, two, "done").await;
+        waits_for(&rig, &id, three, "Render").await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(
+            sent(&rig, &stem(&id, three)),
+            0,
+            "not begun while the other tenant has the GPU"
+        );
+        assert_eq!(rig.take(&id, three).await["phase"], "waiting");
+        // the other tenant is done with the GPU
+        rig.clear("gpu_busy");
+        let made = rig.take_reaches(&id, three, "done").await;
+        assert_eq!(made["failure"], Value::Null, "{made}");
+        for n in [1, two, three] {
+            assert_eq!(rig.take(&id, n).await["phase"], "done", "take {n}");
+            assert_eq!(sent(&rig, &stem(&id, n)), 1, "take {n} made once");
+        }
+        said_done(&rig, 3).await;
+        assert!(untoward(&rig).is_empty(), "{:?}", untoward(&rig));
+    }
+
+    #[tokio::test]
+    async fn comfyui_is_not_stopped_under_a_take_before_it_says_it_is_done() {
+        let rig = Rig::new().await;
+        rig.set("hold", "");
+        let id = rig.ordered(words("猫が振り向く")).await;
+        rig.reaches(&id, "generating").await;
+        rig.posted("comfyui", "/prompt").await;
+        // stopped while it is made
+        let (status, job) = rig.cancel_take(&id, "1").await;
+        assert_eq!(status, 200, "{job}");
+        rig.take_reaches(&id, 1, "cancelled").await;
+        said_done(&rig, 1).await;
+        // failed in ComfyUI
+        rig.set("comfy_error", "");
+        rig.clear("hold");
+        let two = rig.added(&id).await;
+        rig.take_reaches(&id, two, "failed").await;
+        said_done(&rig, 2).await;
+        rig.clear("comfy_error");
+        // made, while the queue is held: the GPU is given back after it
+        rig.set("hold", "");
+        let three = rig.added(&id).await;
+        rig.take_reaches(&id, three, "generating").await;
+        let (status, held) = rig
+            .send(
+                Method::PUT,
+                "/api/hold",
+                json!({"by": "render", "reason": "確認"}),
+            )
+            .await;
+        assert_eq!(status, 200, "{held}");
+        rig.clear("hold");
+        rig.take_reaches(&id, three, "done").await;
+        said_done(&rig, 3).await;
+        rig.posted("gpu-switch", "/api/release").await;
+        // the GPU is given back only between a done and the next lease
+        let steps = steps(&rig);
+        let mut leased = false;
+        for step in &steps {
+            match step.as_str() {
+                "lease" => leased = true,
+                "done" => leased = false,
+                "release" => assert!(!leased, "given back under a take: {steps:?}"),
+                _ => {}
+            }
+        }
+        assert_eq!(
+            steps.iter().filter(|step| *step == "done").count(),
+            3,
+            "{steps:?}"
+        );
+        assert!(untoward(&rig).is_empty(), "{:?}", untoward(&rig));
+    }
+
+    #[tokio::test]
+    async fn a_take_that_held_the_lease_when_the_desk_was_killed_is_followed_and_not_sent_again() {
+        let mut rig = Rig::new().await;
+        rig.set("hold", "");
+        let id = rig.ordered(words("猫が振り向く")).await;
+        rig.reaches(&id, "generating").await;
+        rig.posted("comfyui", "/prompt").await;
+        rig.kill_server(KILL);
+        rig.start_server().await;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while rig.posts("gpu-switch", "/api/switch").len() < 2 {
+            assert!(
+                Instant::now() < deadline,
+                "the lease was not asked for again"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            rig.posts("gpu-switch", "/api/done").is_empty(),
+            "not done yet"
+        );
+        rig.clear("hold");
+        let job = rig.reaches(&id, "done").await;
+        assert_eq!(job["failure"], Value::Null, "{job}");
+        let dones = said_done(&rig, 1).await;
+        assert_eq!(sent(&rig, &id), 1, "not sent again");
+        assert!(
+            dones[0]["output"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(video(&id))),
+            "{dones:?}"
+        );
+        assert_eq!(dones[0]["done"], 1, "{dones:?}");
+        assert_eq!(dones[0]["held"], true, "the lease was held on: {dones:?}");
+        assert!(untoward(&rig).is_empty(), "{:?}", untoward(&rig));
+    }
+
+    #[tokio::test]
+    async fn a_take_whose_lease_ran_out_while_the_desk_was_stopped_waits_for_the_gpu_and_is_made_again()
+     {
+        let mut rig = Rig::new().await;
+        rig.set("lease_seconds", "2");
+        rig.set("hold", "");
+        let id = rig.ordered(words("猫が振り向く")).await;
+        rig.reaches(&id, "generating").await;
+        rig.posted("comfyui", "/prompt").await;
+        rig.kill_server(KILL);
+        // the lease runs out without being renewed, and the GPU goes to another tenant, which
+        // stops ComfyUI: it forgets the take
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        rig.set("owner", "render");
+        rig.set("gpu_busy", "");
+        rig.set("comfy_restarted", "");
+        rig.start_server().await;
+        waits_for(&rig, &id, 1, "Render").await;
+        assert!(rig.path("lease_expired").exists(), "the lease ran out");
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(
+            sent(&rig, &id),
+            1,
+            "not sent while the other tenant has the GPU"
+        );
+        rig.clear("gpu_busy");
+        sent_times(&rig, &id, 2).await;
+        rig.clear("hold");
+        let job = rig.reaches(&id, "done").await;
+        assert_eq!(job["failure"], Value::Null, "{job}");
+        assert_eq!(job["sends"], 2, "made again, once");
+        assert_eq!(rig.saved(), [video(&id)], "one video");
+        let dones = said_done(&rig, 1).await;
+        assert_eq!(
+            dones[0]["held"], true,
+            "the lease was taken again: {dones:?}"
+        );
+        assert!(!rig.path("stopped_before_done").exists());
+    }
+
+    #[tokio::test]
+    async fn a_take_whose_lease_was_taken_back_waits_for_the_gpu_and_is_made_once() {
+        let rig = Rig::new().await;
+        // renewed every second
+        rig.set("lease_seconds", "2");
+        rig.set("hold", "");
+        let id = rig.ordered(words("猫が振り向く")).await;
+        rig.reaches(&id, "generating").await;
+        rig.posted("comfyui", "/prompt").await;
+        // gpu-switch takes the lease back at its next renewal, hands the GPU to the tenant in
+        // line and stops ComfyUI
+        rig.set("take_back", "render");
+        waits_for(&rig, &id, 1, "Render").await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let job = rig.job(&id).await;
+        assert_eq!(job["phase"], "waiting", "not failed: {job}");
+        assert_eq!(
+            sent(&rig, &id),
+            1,
+            "not sent while the other tenant has the GPU"
+        );
+        rig.clear("gpu_busy");
+        // ComfyUI was started anew and lost it: it is made again
+        sent_times(&rig, &id, 2).await;
+        rig.clear("hold");
+        let job = rig.reaches(&id, "done").await;
+        assert_eq!(job["failure"], Value::Null, "{job}");
+        assert_eq!(rig.saved(), [video(&id)], "made once, and kept");
+        let dones = said_done(&rig, 1).await;
+        assert_eq!(dones[0]["done"], 1, "{dones:?}");
+        assert_eq!(
+            dones[0]["held"], true,
+            "the lease was taken again: {dones:?}"
+        );
+        assert!(!rig.path("stopped_before_done").exists());
+    }
+
+    #[tokio::test]
+    async fn a_take_whose_lease_is_taken_back_twice_is_made_all_the_same() {
+        let rig = Rig::new().await;
+        rig.set("lease_seconds", "2");
+        rig.set("hold", "");
+        let id = rig.ordered(words("猫が振り向く")).await;
+        rig.reaches(&id, "generating").await;
+        rig.posted("comfyui", "/prompt").await;
+        for times in [2, 3] {
+            rig.set("take_back", "render");
+            waits_for(&rig, &id, 1, "Render").await;
+            rig.clear("gpu_busy");
+            sent_times(&rig, &id, times).await;
+            rig.take_reaches(&id, 1, "generating").await;
+        }
+        rig.clear("hold");
+        let job = rig.reaches(&id, "done").await;
+        assert_eq!(
+            job["failure"],
+            Value::Null,
+            "not lost by ComfyUI itself: {job}"
+        );
+        assert_eq!(rig.saved(), [video(&id)]);
+        said_done(&rig, 1).await;
+    }
+
+    #[tokio::test]
+    async fn a_switch_that_does_not_answer_while_a_take_is_made_fails_nothing() {
+        let rig = Rig::new().await;
+        rig.set("lease_seconds", "2");
+        rig.set("hold", "");
+        let id = rig.ordered(words("猫が振り向く")).await;
+        rig.reaches(&id, "generating").await;
+        rig.posted("comfyui", "/prompt").await;
+        // longer than the lease lasts
+        rig.set("switch_down", "");
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        rig.clear("switch_down");
+        let renewed = steps(&rig).len();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !rig.path("lease_expired").exists() || steps(&rig).len() == renewed {
+            assert!(
+                Instant::now() < deadline,
+                "not renewed again: {:?}",
+                steps(&rig)
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        rig.clear("hold");
+        let job = rig.reaches(&id, "done").await;
+        assert_eq!(job["failure"], Value::Null, "{job}");
+        let dones = said_done(&rig, 1).await;
+        assert_eq!(
+            dones[0]["held"], true,
+            "the lease that ran out was held anew: {dones:?}"
+        );
+        assert_eq!(sent(&rig, &id), 1);
+        assert!(!rig.path("stopped_before_done").exists());
+    }
+
+    #[tokio::test]
+    async fn a_take_longer_than_its_lease_renews_it_and_keeps_it() {
+        let rig = Rig::new().await;
+        rig.set("lease_seconds", "2");
+        rig.set("hold", "");
+        let id = rig.ordered(words("猫が振り向く")).await;
+        rig.reaches(&id, "generating").await;
+        tokio::time::sleep(Duration::from_millis(4500)).await;
+        let leases = steps(&rig).iter().filter(|step| *step == "lease").count();
+        assert!(leases >= 4, "taken once and renewed every second: {leases}");
+        rig.clear("hold");
+        rig.reaches(&id, "done").await;
+        said_done(&rig, 1).await;
+        rig.posted("gpu-switch", "/api/release").await;
+        assert!(untoward(&rig).is_empty(), "{:?}", untoward(&rig));
+    }
+
+    #[tokio::test]
+    async fn under_an_r18_label_a_take_says_it_is_done_once_its_entry_left_comfyuis_history() {
+        let rig = Rig::new().await;
+        let zone = rig.label("夜", true).await;
+        let id = rig.ordered(words("猫が振り向く").text("label", zone)).await;
+        rig.reaches(&id, "done").await;
+        said_done(&rig, 1).await;
+        let steps = steps(&rig);
+        let forget = steps.iter().position(|step| step == "forget");
+        let done = steps.iter().position(|step| step == "done");
+        assert!(
+            forget.is_some() && forget < done,
+            "the entry goes before done: {steps:?}"
+        );
+        assert!(untoward(&rig).is_empty(), "{:?}", untoward(&rig));
+    }
+
+    #[tokio::test]
+    async fn a_held_queue_says_the_take_under_way_is_done_and_asks_for_no_next_lease() {
+        let rig = Rig::new().await;
+        rig.set("hold", "");
+        let first = rig.ordered(words("一本目")).await;
+        rig.reaches(&first, "generating").await;
+        let second = rig.ordered(words("二本目")).await;
+        rig.reaches(&second, "queued").await;
+        let (status, held) = rig
+            .send(
+                Method::PUT,
+                "/api/hold",
+                json!({"by": "render", "reason": "確認"}),
+            )
+            .await;
+        assert_eq!(status, 200, "{held}");
+        rig.clear("hold");
+        rig.reaches(&first, "done").await;
+        rig.posted("gpu-switch", "/api/release").await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(
+            steps(&rig),
+            ["lease", &format!("prompt {first}"), "done", "release"]
+        );
+        assert_eq!(rig.job(&second).await["phase"], "queued");
+        let (status, lifted) = rig
+            .send(Method::DELETE, "/api/hold?by=render", Value::Null)
+            .await;
+        assert_eq!(status, 200, "{lifted}");
+        rig.reaches(&second, "done").await;
+        said_done(&rig, 2).await;
+        assert!(untoward(&rig).is_empty(), "{:?}", untoward(&rig));
+    }
+
+    #[tokio::test]
+    async fn a_switch_older_than_leases_is_asked_as_before() {
+        let rig = Rig::new().await;
+        rig.set("switch_old", "");
+        rig.set("hold", "");
+        let first = rig.ordered(words("一本目")).await;
+        rig.reaches(&first, "generating").await;
+        let second = rig.ordered(words("二本目")).await;
+        rig.reaches(&second, "queued").await;
+        rig.clear("hold");
+        rig.reaches(&second, "done").await;
+        let job = rig.reaches(&first, "done").await;
+        assert_eq!(job["failure"], Value::Null, "{job}");
+        rig.posted("gpu-switch", "/api/release").await;
+        assert_eq!(
+            steps(&rig),
+            [
+                "lease",
+                "ask",
+                &format!("prompt {first}"),
+                "lease",
+                "ask",
+                &format!("prompt {second}"),
+                "release"
+            ],
+            "each take tries a lease, and asks as before"
+        );
+        assert!(rig.posts("gpu-switch", "/api/done").is_empty());
     }
 }
 
