@@ -31,6 +31,8 @@
     onedit,
     oncancel,
     ondelete,
+    onforget,
+    onsettle,
     onchoose,
     onmove,
   }: {
@@ -57,12 +59,16 @@
     /** The job gets another take. */
     onagain: (job: Job) => void;
     onedit: (job: Job, words: "instruction" | "prompt") => void;
-    /** Take `n` of a job is stopped, or with `null` every take of it that is not over. */
-    oncancel: (job: Job, n: number | null) => void;
-    /** Take `n` of a job is to be deleted. */
-    ondelete: (job: Job, n: number) => void;
-    /** Take `n` becomes the job's video. */
-    onchoose: (job: Job, n: number) => Promise<void>;
+    /** Every take of a job that is not over is stopped. */
+    oncancel: (job: Job) => void;
+    /** A job is to be deleted, with every take of it: asked first. */
+    ondelete: (job: Job) => void;
+    /** Take `n` of a job is deleted at once. */
+    onforget: (job: Job, n: number) => void;
+    /** Take `n` of a job is to be settled on, and every other take deleted: asked first. */
+    onsettle: (job: Job, n: number) => void;
+    /** Take `n` is adopted: it becomes the job's video for now. */
+    onchoose: (job: Job, n: number) => void;
     onmove: (job: Job) => void;
   } = $props();
 
@@ -306,8 +312,10 @@
         onuse={(to, n) => onuse(job, to, n)}
         onagain={() => onagain(job)}
         onedit={(words) => onedit(job, words)}
-        oncancel={(n) => oncancel(job, n)}
-        ondelete={(n) => ondelete(job, n)}
+        oncancel={() => oncancel(job)}
+        ondelete={() => ondelete(job)}
+        onforget={(n) => onforget(job, n)}
+        onsettle={(n) => onsettle(job, n)}
         onchoose={(n) => onchoose(job, n)}
         onmove={() => onmove(job)}
       />

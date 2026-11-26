@@ -4,12 +4,17 @@ import type { Job, Phase, Take } from "./api";
 import { emptyDraft, type Draft } from "./view";
 import {
   addsTo,
+  adopts,
   forgetting,
   madeAs,
   made,
+  playsOnTurn,
   replaced,
+  settling,
+  stoppable,
   takeFile,
   takeLine,
+  takeMenu,
   takeName,
   tally,
   tookLine,
@@ -149,14 +154,204 @@ describe("replaced", () => {
 });
 
 describe("takeName", () => {
-  it("names the take by its number and says where it stands", () => {
+  it("names the take by its number, says where it stands, and whether it is adopted", () => {
     expect(takeName(take(2, "done"), "出来た", false)).toBe("候補 2・出来た");
-    expect(takeName(take(1, "done"), "出来た", true)).toBe(
-      "候補 1・出来た・使う候補",
+    expect(takeName(take(2, "done"), "出来た", true)).toBe(
+      "候補 2・出来た・採用",
     );
     expect(takeName(take(3, "generating"), "生成中 0:31", false)).toBe(
       "候補 3・生成中 0:31",
     );
+  });
+
+  it("says that a take under way that is to go is being stopped", () => {
+    expect(
+      takeName(
+        take(4, "generating", { stopping: true, discard: true }),
+        "生成中 0:31",
+        false,
+      ),
+    ).toBe("候補 4・止めています");
+  });
+
+  it("never says 使う候補", () => {
+    for (const adopted of [true, false]) {
+      expect(takeName(take(1, "done"), "出来た", adopted)).not.toContain(
+        "使う候補",
+      );
+    }
+  });
+});
+
+/** The menu of a take, as its entries say: the words of an item and why it cannot be chosen, or a line. */
+function shown(entries: ReturnType<typeof takeMenu>): string[] {
+  return entries.map((entry) =>
+    "separator" in entry
+      ? "---"
+      : entry.disabled
+        ? `${entry.text}（${entry.note}）`
+        : entry.text,
+  );
+}
+
+describe("takeMenu", () => {
+  const PHASES: Phase[] = [
+    "queued",
+    "writing",
+    "waiting",
+    "generating",
+    "done",
+    "failed",
+    "cancelled",
+  ];
+
+  it("holds 採用, 本採用, a line and 削除, and nothing else, on every card", () => {
+    for (const kind of ["video", "still"] as const) {
+      for (const phase of PHASES) {
+        const one = take(2, phase);
+        const menu = takeMenu(job([take(1, "done"), one], { kind }), one);
+        expect(
+          menu.map((entry) => ("separator" in entry ? "---" : entry.text)),
+          `${kind} ${phase}`,
+        ).toEqual(["採用", "本採用", "---", "削除"]);
+      }
+    }
+  });
+
+  it("lets a take that was made be adopted and settled on, and any take be deleted", () => {
+    const one = take(2, "done");
+    expect(shown(takeMenu(job([take(1, "done"), one]), one))).toEqual([
+      "採用",
+      "本採用",
+      "---",
+      "削除",
+    ]);
+    const actions = takeMenu(job([take(1, "done"), one]), one).flatMap(
+      (entry) => ("separator" in entry ? [] : [entry.action]),
+    );
+    expect(actions).toEqual(["adopt", "settle", "delete"]);
+  });
+
+  it("says why a take that was not made can be neither adopted nor settled on", () => {
+    for (const phase of [
+      "queued",
+      "writing",
+      "waiting",
+      "generating",
+    ] as const) {
+      const one = take(2, phase);
+      expect(shown(takeMenu(job([take(1, "done"), one]), one)), phase).toEqual([
+        "採用（まだ出来ていません）",
+        "本採用（まだ出来ていません）",
+        "---",
+        "削除",
+      ]);
+    }
+    for (const phase of ["failed", "cancelled"] as const) {
+      const one = take(2, phase);
+      expect(shown(takeMenu(job([take(1, "done"), one]), one)), phase).toEqual([
+        "採用（出来ていません）",
+        "本採用（出来ていません）",
+        "---",
+        "削除",
+      ]);
+    }
+  });
+
+  it("does not adopt the take that is adopted already, and settles on it", () => {
+    const one = take(2, "done");
+    expect(
+      shown(
+        takeMenu(job([take(1, "done"), one], { chosen: 2, using: 2 }), one),
+      ),
+    ).toEqual(["採用（採用しています）", "本採用", "---", "削除"]);
+  });
+
+  it("adopts the take in use before one was chosen: it is not chosen yet", () => {
+    const first = take(1, "done");
+    expect(
+      shown(
+        takeMenu(
+          job([first, take(2, "done")], { chosen: null, using: 1 }),
+          first,
+        ),
+      ),
+    ).toEqual(["採用", "本採用", "---", "削除"]);
+  });
+
+  it("does not delete a take twice while it is being stopped", () => {
+    const going = take(2, "generating", { stopping: true, discard: true });
+    expect(shown(takeMenu(job([take(1, "done"), going]), going))).toEqual([
+      "採用（まだ出来ていません）",
+      "本採用（まだ出来ていません）",
+      "---",
+      "削除（止めています）",
+    ]);
+  });
+});
+
+describe("adopts", () => {
+  it("is true for a take that was made and is not the chosen one", () => {
+    const two = job([take(1, "done"), take(2, "done"), take(3, "generating")]);
+    expect(adopts(two, two.takes[1])).toBe(true);
+    expect(adopts(two, two.takes[0]), "in use, not chosen yet").toBe(true);
+    expect(adopts({ ...two, chosen: 2 }, two.takes[1])).toBe(false);
+    expect(adopts(two, two.takes[2])).toBe(false);
+    expect(adopts(two, take(4, "failed"))).toBe(false);
+  });
+});
+
+describe("playsOnTurn", () => {
+  it("is true for a take of a video that was made", () => {
+    const takes = [take(1, "done"), take(2, "generating"), take(3, "failed")];
+    expect(playsOnTurn(job(takes), takes[0])).toBe(true);
+    expect(playsOnTurn(job(takes), takes[1])).toBe(false);
+    expect(playsOnTurn(job(takes), takes[2])).toBe(false);
+    expect(playsOnTurn(job(takes, { kind: "still" }), takes[0])).toBe(false);
+  });
+});
+
+describe("settling", () => {
+  it("asks once before every other take goes", () => {
+    const four = job([1, 2, 3, 4].map((n) => take(n, "done")));
+    expect(settling(four, 3)).toEqual({
+      title: "候補 3 を本採用",
+      text: "ほかの候補 3 本を消します。",
+    });
+  });
+
+  it("says that the ones in the making are stopped first", () => {
+    for (const phase of [
+      "queued",
+      "writing",
+      "waiting",
+      "generating",
+    ] as const) {
+      const takes = [take(1, "done"), take(2, "done"), take(3, phase)];
+      expect(settling(job(takes), 1).text, phase).toBe(
+        "ほかの候補 2 本を消します。作っている途中の物は、止めて消します。",
+      );
+    }
+    const ended = [take(1, "done"), take(2, "failed"), take(3, "cancelled")];
+    expect(settling(job(ended), 1).text).toBe("ほかの候補 2 本を消します。");
+  });
+});
+
+describe("stoppable", () => {
+  it("is true while a take is not over and is not being stopped", () => {
+    expect(stoppable(job([take(1, "done"), take(2, "failed")]))).toBe(false);
+    for (const phase of [
+      "queued",
+      "writing",
+      "waiting",
+      "generating",
+    ] as const) {
+      expect(stoppable(job([take(1, "done"), take(2, phase)])), phase).toBe(
+        true,
+      );
+    }
+    const going = take(2, "generating", { stopping: true });
+    expect(stoppable(job([take(1, "done"), going]))).toBe(false);
   });
 });
 
@@ -186,34 +381,48 @@ describe("takeFile", () => {
 });
 
 describe("forgetting", () => {
-  it("asks about one take of several: the job and its pictures stay", () => {
-    const two = job([take(1, "done"), take(2, "failed")]);
-    expect(forgetting(two, 1)).toEqual({
-      title: "候補 1 を消す",
-      text: "この動画を消します。",
-    });
-    expect(forgetting(two, 2)).toEqual({
-      title: "候補 2 を消す",
-      text: "この記録を消します。",
-    });
-    expect(forgetting({ ...two, kind: "still" }, 1).text).toBe(
-      "この静止画を消します。",
-    );
-  });
-
-  it("asks about the job, with its pictures, when its last take goes", () => {
-    expect(forgetting(job([take(3, "done")]), 3)).toEqual({
+  it("asks about a job of one take as before", () => {
+    expect(forgetting(job([take(3, "done")]))).toEqual({
       title: "動画を消す",
       text: "この動画と、渡した絵を消します。",
     });
-    expect(forgetting(job([take(1, "cancelled")]), 1)).toEqual({
+    expect(forgetting(job([take(1, "cancelled")]))).toEqual({
       title: "動画を消す",
       text: "この記録を消します。",
     });
-    expect(forgetting(job([take(1, "done")], { kind: "still" }), 1)).toEqual({
+    expect(forgetting(job([take(1, "done")], { kind: "still" }))).toEqual({
       title: "静止画を消す",
       text: "この静止画と、渡した絵を消します。",
     });
+  });
+
+  it("asks about every take of a job of several", () => {
+    const three = job([take(1, "done"), take(2, "failed"), take(3, "done")]);
+    expect(forgetting(three)).toEqual({
+      title: "動画を消す",
+      text: "候補 3 本を全部と、渡した絵を消します。",
+    });
+    expect(forgetting({ ...three, kind: "still" })).toEqual({
+      title: "静止画を消す",
+      text: "候補 3 本を全部と、渡した絵を消します。",
+    });
+  });
+
+  it("says that what is in the making is stopped first", () => {
+    const suffix = "作っている途中の物は、止めて消します。";
+    for (const phase of [
+      "queued",
+      "writing",
+      "waiting",
+      "generating",
+    ] as const) {
+      expect(forgetting(job([take(1, phase)])).text, phase).toBe(
+        `この記録を消します。${suffix}`,
+      );
+      expect(forgetting(job([take(1, "done"), take(2, phase)])).text).toBe(
+        `候補 2 本を全部と、渡した絵を消します。${suffix}`,
+      );
+    }
   });
 });
 

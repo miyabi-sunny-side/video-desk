@@ -6,6 +6,9 @@
     disabled?: boolean;
     onselect: () => void;
   }
+
+  /** An item, or a line that parts the items before it from those after it: nothing to press. */
+  export type MenuEntry = MenuItem | { separator: true };
 </script>
 
 <script lang="ts">
@@ -23,7 +26,7 @@
     /** Where its top left corner is asked for, in the window. */
     x: number;
     y: number;
-    items: MenuItem[];
+    items: MenuEntry[];
     onclose: () => void;
   } = $props();
 
@@ -99,19 +102,23 @@
   bind:this={menu}
   {onkeydown}
 >
-  {#each items as item (item.text)}
-    <button
-      class="menu-item"
-      type="button"
-      role="menuitem"
-      aria-disabled={item.disabled ? "true" : undefined}
-      onclick={() => choose(item)}
-    >
-      {item.text}
-      {#if item.note}
-        <span class="note">{item.note}</span>
-      {/if}
-    </button>
+  {#each items as item, at ("separator" in item ? `line-${at}` : item.text)}
+    {#if "separator" in item}
+      <div class="line" role="separator"></div>
+    {:else}
+      <button
+        class="menu-item"
+        type="button"
+        role="menuitem"
+        aria-disabled={item.disabled ? "true" : undefined}
+        onclick={() => choose(item)}
+      >
+        {item.text}
+        {#if item.note}
+          <span class="note">{item.note}</span>
+        {/if}
+      </button>
+    {/if}
   {/each}
 </div>
 
@@ -121,6 +128,12 @@
     position: fixed
     width: max-content
     max-width: calc(100vw - 16px)
+
+  // a line across the menu, with room above and below it that presses nothing
+  .line
+    flex-shrink: 0
+    margin: var(--sp-2) 0
+    border-top: 1px solid var(--c-border)
 
   .note
     display: block

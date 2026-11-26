@@ -16,13 +16,9 @@
   } from "./labels";
   import Menu, { type MenuItem } from "./Menu.svelte";
   import Modal from "./Modal.svelte";
+  import { menuOpener } from "./press";
   import { previewBlock } from "./preview";
   import { askPreview, refreshLabels, select, shelf } from "./shelf.svelte";
-
-  /** How long a finger rests on a tab before its menu opens. */
-  const LONG_PRESS_MS = 500;
-  /** How far a resting finger may stray. */
-  const LONG_PRESS_SLOP = 10;
 
   type Dialog =
     | { kind: "add" }
@@ -46,9 +42,6 @@
   let busy = $state(false);
   /** Where the focus goes back to when the menu closes: the tab it was opened from. A dialog opened from the menu gives the focus back to the same tab. */
   let back: HTMLElement | null = null;
-  let press: { timer: number; x: number; y: number } | null = null;
-  /** A long press opened the menu: the click that ends the press does not open the tab. */
-  let pressed = false;
 
   function tab(id: string): HTMLElement | null {
     return document.getElementById(`tab-${id}`);
@@ -94,10 +87,6 @@
   }
 
   function open(label: Label) {
-    if (pressed) {
-      pressed = false;
-      return;
-    }
     select(label.id);
   }
 
@@ -136,49 +125,7 @@
     dialog = null;
   }
 
-  function endPress() {
-    if (press) {
-      window.clearTimeout(press.timer);
-      press = null;
-    }
-  }
-
-  function onpointerdown(event: PointerEvent, label: Label) {
-    pressed = false;
-    endPress();
-    if (event.pointerType === "mouse") {
-      return;
-    }
-    press = {
-      x: event.clientX,
-      y: event.clientY,
-      timer: window.setTimeout(() => {
-        press = null;
-        pressed = true;
-        openMenu(label);
-      }, LONG_PRESS_MS),
-    };
-  }
-
-  function onpointermove(event: PointerEvent) {
-    if (
-      press &&
-      Math.hypot(event.clientX - press.x, event.clientY - press.y) >
-        LONG_PRESS_SLOP
-    ) {
-      endPress();
-    }
-  }
-
-  function onkeydown(event: KeyboardEvent, label: Label, index: number) {
-    if (
-      event.key === "ContextMenu" ||
-      (event.key === "F10" && event.shiftKey)
-    ) {
-      event.preventDefault();
-      openMenu(label);
-      return;
-    }
+  function onkeydown(event: KeyboardEvent, index: number) {
     const labels = shelf.labels ?? [];
     const to = stepTab(index, labels.length, event.key);
     if (to !== null) {
@@ -302,15 +249,8 @@
         aria-haspopup="menu"
         tabindex={label.id === shelf.current ? 0 : -1}
         onclick={() => open(label)}
-        oncontextmenu={(event) => {
-          event.preventDefault();
-          openMenu(label);
-        }}
-        onkeydown={(event) => onkeydown(event, label, index)}
-        onpointerdown={(event) => onpointerdown(event, label)}
-        {onpointermove}
-        onpointerup={endPress}
-        onpointercancel={endPress}
+        onkeydown={(event) => onkeydown(event, index)}
+        use:menuOpener={() => openMenu(label)}
       >
         <span class="name">{label.name}</span>
         {#if label.r18}

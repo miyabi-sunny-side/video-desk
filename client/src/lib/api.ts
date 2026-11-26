@@ -429,11 +429,6 @@ export async function addTake(id: string, seed?: string): Promise<Job> {
   );
 }
 
-/** Stops a take of a job. Answers with the job. */
-export async function cancelTake(id: string, n: number): Promise<Job> {
-  return send<Job>("POST", `/api/jobs/${id}/takes/${n}/cancel`);
-}
-
 /** Deletes a take of a job, and the job with its last take. Answers `null` once the take is gone, or the job while the take, under way, is stopped to go once it ends. */
 export async function deleteTake(id: string, n: number): Promise<Job | null> {
   return (

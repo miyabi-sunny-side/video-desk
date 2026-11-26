@@ -2,7 +2,7 @@
 // shows, what it says of them, and to which job an order adds one. Nothing here touches the
 // page or the server.
 import type { Job, Take } from "./api";
-import { clock, kindName, type Draft } from "./view";
+import { clock, finished, kindName, type Draft } from "./view";
 
 /** The job the form was last ordered as, and what the form ordered then ({@link sameness}). */
 export interface Last {
@@ -71,11 +71,82 @@ export function replaced(jobs: readonly Job[], fresh: Job): Job[] {
   );
 }
 
-/** What a take is called among the takes of its card: its number, where it stands (`standing`), and whether it is the one in use. */
-export function takeName(take: Take, standing: string, using: boolean): string {
-  return [`候補 ${take.n}`, standing, using && "使う候補"]
+/** What a take is called among the takes of its card: its number, where it stands (`standing`), or that it is being stopped to go, and whether it is the adopted one. */
+export function takeName(
+  take: Take,
+  standing: string,
+  adopted: boolean,
+): string {
+  return [
+    `候補 ${take.n}`,
+    take.stopping ? "止めています" : standing,
+    adopted && "採用",
+  ]
     .filter((part) => part)
     .join("・");
+}
+
+/** What can be done to a take from its menu. */
+export type TakeAction = "adopt" | "settle" | "delete";
+
+/** An entry of the menu of a take: an item, which cannot be chosen when it has a `note` that says why, or a line between items. */
+export type TakeEntry =
+  | { action: TakeAction; text: string; disabled: boolean; note?: string }
+  | { separator: true };
+
+/**
+ * The menu of a take: 採用, which makes it the job's video for now; 本採用, which makes it so for
+ * good and deletes every other take; a line; and 削除. The line parts what cannot be undone
+ * from its neighbour. An item that cannot be chosen stays, and says why.
+ */
+export function takeMenu(job: Job, take: Take): TakeEntry[] {
+  const unmade = made(take)
+    ? null
+    : finished(take.phase)
+      ? "出来ていません"
+      : "まだ出来ていません";
+  const item = (action: TakeAction, text: string, note: string | null) =>
+    note === null
+      ? { action, text, disabled: false }
+      : { action, text, disabled: true, note };
+  return [
+    item(
+      "adopt",
+      "採用",
+      unmade ?? (job.chosen === take.n ? "採用しています" : null),
+    ),
+    item("settle", "本採用", unmade),
+    { separator: true },
+    item("delete", "削除", take.stopping ? "止めています" : null),
+  ];
+}
+
+/** Whether adopting a take changes anything: it was made, and is not the chosen one already. */
+export function adopts(job: Job, take: Take): boolean {
+  return made(take) && job.chosen !== take.n;
+}
+
+/** Whether the video begins to play when the card is turned to a take: one that was made, of a video. */
+export function playsOnTurn(job: Job, take: Take): boolean {
+  return job.kind === "video" && made(take);
+}
+
+/** Whether the job has a take to stop: one that is not over, and is not being stopped already. */
+export function stoppable(job: Job): boolean {
+  return job.takes.some((take) => !finished(take.phase) && !take.stopping);
+}
+
+/** What is said of the takes in the making that go with the others. */
+const IN_THE_MAKING = "作っている途中の物は、止めて消します。";
+
+/** What is asked before take `n` of a job is settled on, and every other take goes. */
+export function settling(job: Job, n: number): { title: string; text: string } {
+  const others = job.takes.filter((take) => take.n !== n);
+  const making = others.some((take) => !finished(take.phase));
+  return {
+    title: `候補 ${n} を本採用`,
+    text: `ほかの候補 ${others.length} 本を消します。${making ? IN_THE_MAKING : ""}`,
+  };
 }
 
 /** What the details of a card say of a take: its seed, and how long it took to make. */
@@ -96,22 +167,19 @@ export function takeFile(job: Job, n: number): string {
   return `/api/jobs/${job.id}/takes/${n}/${job.kind === "still" ? "still" : "video"}`;
 }
 
-/** What is asked before take `n` of a job is deleted: of one take among several, or of the job, which goes with its last take. */
-export function forgetting(
-  job: Job,
-  n: number,
-): { title: string; text: string } {
+/** What is asked before a job is deleted, with every take of it and its pictures. */
+export function forgetting(job: Job): { title: string; text: string } {
   const kind = kindName(job.kind);
-  const take = job.takes.find((one) => one.n === n);
-  const what = take && made(take) ? `この${kind}` : "この記録";
-  if (job.takes.length > 1) {
-    return { title: `候補 ${n} を消す`, text: `${what}を消します。` };
-  }
+  const making = job.takes.some((take) => !finished(take.phase));
+  const one = job.takes.length === 1 ? job.takes[0] : null;
+  const what =
+    one === null
+      ? `候補 ${job.takes.length} 本を全部と、渡した絵を消します。`
+      : made(one)
+        ? `この${kind}と、渡した絵を消します。`
+        : "この記録を消します。";
   return {
     title: `${kind}を消す`,
-    text:
-      take && made(take)
-        ? `${what}と、渡した絵を消します。`
-        : `${what}を消します。`,
+    text: `${what}${making ? IN_THE_MAKING : ""}`,
   };
 }

@@ -4,19 +4,25 @@
 
   import type { Job, Kind, Take } from "./api";
   import Icon from "./Icon.svelte";
+  import Menu, { type MenuEntry } from "./Menu.svelte";
   import { gripName } from "./order";
+  import { menuOpener } from "./press";
   import {
+    adopts,
     made as hasMade,
+    playsOnTurn,
+    stoppable,
     takeFile,
     takeLine,
+    takeMenu,
     takeName,
     tally,
     tookLine,
     viewed,
+    type TakeAction,
   } from "./takes";
   import {
     destinations,
-    finished as ended,
     frameAt,
     frameCount,
     frameName,
@@ -51,6 +57,8 @@
     onedit,
     oncancel,
     ondelete,
+    onforget,
+    onsettle,
     onchoose,
     onmove,
   }: {
@@ -85,12 +93,16 @@
     onagain: () => void;
     /** Put the job's words (or its written prompt) back into the form. */
     onedit: (words: "instruction" | "prompt") => void;
-    /** Stop take `n`, or with `null` every take that is not over. */
-    oncancel: (n: number | null) => void;
-    /** Delete take `n`: the job goes with its last take. */
-    ondelete: (n: number) => void;
-    /** Make take `n` the job's video. Resolves once the job says so. */
-    onchoose: (n: number) => Promise<void>;
+    /** Stop every take of the job that is not over. */
+    oncancel: () => void;
+    /** Delete the job, with every take of it: asked first. */
+    ondelete: () => void;
+    /** Delete take `n` at once: the job goes with its last take. */
+    onforget: (n: number) => void;
+    /** Settle on take `n`, which deletes every other take: asked first. */
+    onsettle: (n: number) => void;
+    /** Adopt take `n`: make it the job's video for now. */
+    onchoose: (n: number) => void;
     /** Put the job under another label. */
     onmove: () => void;
   } = $props();
@@ -110,6 +122,7 @@
       video?.pause();
       cutting = false;
       using = false;
+      menu = null;
     }
   }
 
@@ -143,7 +156,12 @@
     const reason = at.failure?.message ?? null;
     return text || reason ? { text, reason } : null;
   });
-  let strip = $state<HTMLElement | undefined>();
+  /** Some take of the job was made: switching to one that was not keeps the room of what was made, so that nothing under it moves. */
+  const anyMade = $derived(job.takes.some(hasMade));
+  /** The shape of the still that was shown, width over height, to keep its room while a take without one is shown. */
+  let stillShape = $state<number | null>(null);
+  /** There is no take to stop: the operation keeps its place, unseen. */
+  const canStop = $derived(stoppable(job));
 
   /** What a take is called in the list of takes. */
   function nameOf(take: Take): string {
@@ -151,23 +169,89 @@
     return takeName(take, said || "出来た", take.n === job.using);
   }
 
-  /** Makes the take on show the job's video. What chose it is gone then: the focus goes to the take. */
-  async function choose() {
-    await onchoose(at.n);
-    await tick();
-    const lost =
-      document.activeElement === null ||
-      document.activeElement === document.body;
-    if (lost) {
-      strip?.querySelector<HTMLElement>("input:checked")?.focus();
+  /** Plays the video from its start. A browser that does not let it play leaves it as it is. */
+  function fromStart() {
+    if (video) {
+      video.currentTime = 0;
+      video.play().catch(() => undefined);
     }
   }
 
-  /** Turns the open card to take `n`. A video that was on stops; the frame or the still that was being used is let go. */
-  function turn(n: number) {
+  /** Turns the open card to take `n`: a video that was made plays from its start. The frame or the still that was being used is let go. */
+  async function turn(n: number) {
     viewing = n;
     cutting = false;
     using = false;
+    const take = job.takes.find((one) => one.n === n);
+    if (take && playsOnTurn(job, take)) {
+      await tick();
+      fromStart();
+    }
+  }
+
+  /** A press on the take on show plays its video again from the start, unless it plays already: a double click goes on playing. */
+  function again(take: Take) {
+    if (take.n === at.n && playsOnTurn(job, take) && video?.paused) {
+      fromStart();
+    }
+  }
+
+  /** Adopts a take that was made and is not the chosen one. What plays goes on playing. */
+  function adopt(take: Take) {
+    if (adopts(job, take)) {
+      onchoose(take.n);
+    }
+  }
+
+  /** The menu of a take: which, and where its top left corner goes. */
+  let menu = $state<{ n: number; x: number; y: number } | null>(null);
+  /** The take of the open menu, as it is now. */
+  const menuTake = $derived(
+    job.takes.find((take) => take.n === menu?.n) ?? null,
+  );
+  /** Where the focus goes back to when the menu closes: the take it was opened from. */
+  let back: HTMLElement | null = null;
+
+  /** Opens the menu of take `n` under its pill, from the left edge of the pill. */
+  function openMenu(n: number, pick: HTMLElement) {
+    const rect = (pick.querySelector(".pill") ?? pick).getBoundingClientRect();
+    back = pick.querySelector("input");
+    menu = { n, x: rect.left, y: rect.bottom };
+  }
+
+  function closeMenu() {
+    menu = null;
+    back?.focus();
+  }
+
+  // the take of an open menu went: the menu closes as it would on Escape
+  $effect(() => {
+    if (menu && !menuTake) {
+      closeMenu();
+    }
+  });
+
+  function act(action: TakeAction, take: Take) {
+    if (action === "adopt") {
+      adopt(take);
+    } else if (action === "settle") {
+      onsettle(take.n);
+    } else {
+      onforget(take.n);
+    }
+  }
+
+  function menuItems(take: Take): MenuEntry[] {
+    return takeMenu(job, take).map((entry) =>
+      "separator" in entry
+        ? entry
+        : {
+            text: entry.text,
+            note: entry.note,
+            disabled: entry.disabled,
+            onselect: () => act(entry.action, take),
+          },
+    );
   }
   /** What the still is used as next is being chosen. */
   let using = $state(false);
@@ -351,7 +435,17 @@
   {#if atMade && still}
     {#if shown}
       <a class="still" href={made} target="_blank" rel="noreferrer">
-        <img src={made} alt="出来た静止画（別の窓で開く）" loading="lazy" />
+        <img
+          src={made}
+          alt="出来た静止画（別の窓で開く）"
+          loading="lazy"
+          onload={(event) => {
+            const { naturalWidth, naturalHeight } =
+              event.currentTarget as HTMLImageElement;
+            stillShape =
+              naturalHeight > 0 ? naturalWidth / naturalHeight : null;
+          }}
+        />
       </a>
       {#if using}
         <div
@@ -423,9 +517,19 @@
         </span>
       </div>
     {/if}
-  {:else if shown && aside}
-    <div class="aside">
-      {#if aside.text}
+  {:else if shown && (aside || (anyMade && several))}
+    <!-- where a take that made nothing is shown in the room of what the others made: the
+         takes and the operations under it stay where they are -->
+    <div
+      class={[
+        "aside",
+        anyMade && several && (still ? "room" : ["room", job.shape]),
+      ]}
+      style:aspect-ratio={anyMade && several && still && stillShape !== null
+        ? `${stillShape}`
+        : undefined}
+    >
+      {#if aside?.text}
         <p
           class="state-line"
           class:danger={aside.text.tone === "danger"}
@@ -440,75 +544,11 @@
           <span>{aside.text.text}</span>
         </p>
       {/if}
-      {#if aside.reason}
+      {#if aside?.reason}
         <details>
           <summary>理由</summary>
           <p class="reason">{aside.reason}</p>
         </details>
-      {/if}
-    </div>
-  {/if}
-
-  {#if shown && several}
-    <div class="takes" role="group" aria-label="候補" bind:this={strip}>
-      {#each job.takes as take (take.n)}
-        {@const name = nameOf(take)}
-        <span class="take">
-          <label class="pick" title={name}>
-            <input
-              type="radio"
-              name={`take-${job.id}`}
-              value={take.n}
-              checked={take.n === at.n}
-              aria-label={name}
-              onchange={() => turn(take.n)}
-            />
-            <span class="pill">
-              <span class="n">{take.n}</span>
-              {#if take.phase === "waiting" || take.phase === "generating"}
-                <span class="spinner" aria-hidden="true"></span>
-              {:else if take.phase === "queued" || take.phase === "writing"}
-                <span class="sign-of muted"><Icon name="clock" /></span>
-              {:else if take.phase === "failed"}
-                <span class="sign-of danger"
-                  ><Icon name="alert-triangle" /></span
-                >
-              {:else if take.phase === "cancelled"}
-                <span class="sign-of muted"><Icon name="ban" /></span>
-              {/if}
-              {#if take.n === job.using}
-                <span class="sign-of"><Icon name="star-filled" /></span>
-              {/if}
-            </span>
-          </label>
-          {#if ended(take.phase)}
-            <button
-              class="icon-btn danger"
-              type="button"
-              aria-label={`候補 ${take.n} を消す`}
-              title="消す"
-              onclick={() => ondelete(take.n)}
-            >
-              <Icon name="trash" />
-            </button>
-          {:else}
-            <button
-              class="icon-btn"
-              type="button"
-              aria-label={`候補 ${take.n} を止める`}
-              title="止める"
-              disabled={take.stopping}
-              onclick={() => oncancel(take.n)}
-            >
-              <Icon name="square" />
-            </button>
-          {/if}
-        </span>
-      {/each}
-      {#if atMade && at.n !== job.using}
-        <button class="btn choose" type="button" onclick={() => void choose()}>
-          これを使う
-        </button>
       {/if}
     </div>
   {/if}
@@ -529,7 +569,19 @@
             title={picture.label}
           />
         {/each}
+        <!-- the same operations in the same places, whatever the takes are: one that cannot
+             be used now keeps its place -->
         <span class="actions">
+          <button
+            class="icon-btn"
+            class:unseen={!canStop}
+            type="button"
+            aria-label="止める"
+            title="止める"
+            onclick={oncancel}
+          >
+            <Icon name="square" />
+          </button>
           <button
             class="icon-btn"
             type="button"
@@ -539,33 +591,38 @@
           >
             <Icon name="tag" />
           </button>
-          {#if atMade && still}
+          {#if still}
             <button
               class="icon-btn"
               type="button"
               aria-label="次に使う"
-              title="次に使う"
+              title={atMade ? "次に使う" : "次に使う（出来た候補で使えます）"}
               aria-expanded={using}
+              disabled={!atMade}
               onclick={() => void toggleUse()}
             >
               <Icon name="corner-up-right" />
             </button>
             <a
               class="icon-btn"
-              href={saved.href}
-              download={saved.name}
+              href={atMade ? saved.href : undefined}
+              download={atMade ? saved.name : undefined}
+              aria-disabled={atMade ? undefined : "true"}
               aria-label="保存する"
-              title="保存する"
+              title={atMade ? "保存する" : "保存する（出来た候補で使えます）"}
             >
               <Icon name="download" />
             </a>
-          {:else if atMade}
+          {:else}
             <button
               class="icon-btn"
               type="button"
               aria-label="コマを切り出す"
-              title="コマを切り出す"
+              title={atMade
+                ? "コマを切り出す"
+                : "コマを切り出す（出来た候補で使えます）"}
               aria-expanded={cutting}
+              disabled={!atMade}
               onclick={toggleCut}
             >
               <Icon name="scissors" />
@@ -589,32 +646,70 @@
           >
             <Icon name="pencil" />
           </button>
-          <!-- a job of several takes deletes and stops each of them in their list -->
-          {#if several}
-            <!-- nothing more -->
-          {:else if finished}
-            <button
-              class="icon-btn danger"
-              type="button"
-              aria-label="消す"
-              title="消す"
-              onclick={() => ondelete(at.n)}
-            >
-              <Icon name="trash" />
-            </button>
-          {:else}
-            <button
-              class="icon-btn"
-              type="button"
-              aria-label="止める"
-              title="止める"
-              onclick={() => oncancel(null)}
-            >
-              <Icon name="square" />
-            </button>
-          {/if}
+          <button
+            class="icon-btn danger"
+            type="button"
+            aria-label="消す"
+            title="消す"
+            onclick={ondelete}
+          >
+            <Icon name="trash" />
+          </button>
         </span>
       </div>
+
+      {#if several}
+        <!-- the takes, by their numbers: pressed, one is shown, and played; pressed twice,
+             it is adopted; its menu holds the rest. Under the operations, so that a take that
+             is added moves none of them. -->
+        <div class="takes" role="group" aria-label="候補">
+          {#each job.takes as take (take.n)}
+            {@const name = nameOf(take)}
+            <label
+              class="pick"
+              class:stopping={take.stopping}
+              title={`${name}（ダブルクリックで採用・右クリックでメニュー）`}
+              ondblclick={() => adopt(take)}
+              use:menuOpener={(pick) => openMenu(take.n, pick)}
+            >
+              <input
+                type="radio"
+                name={`take-${job.id}`}
+                value={take.n}
+                checked={take.n === at.n}
+                aria-label={name}
+                onclick={() => again(take)}
+                onchange={() => void turn(take.n)}
+                onkeydown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    adopt(take);
+                  }
+                }}
+              />
+              <span class="pill">
+                <span class="n">{take.n}</span>
+                {#if take.phase === "waiting" || take.phase === "generating"}
+                  <span class="spinner" aria-hidden="true"></span>
+                {:else if take.phase === "queued" || take.phase === "writing"}
+                  <span class="sign-of muted"><Icon name="clock" /></span>
+                {:else if take.phase === "failed"}
+                  <span class="sign-of danger"
+                    ><Icon name="alert-triangle" /></span
+                  >
+                {:else if take.phase === "cancelled"}
+                  <span class="sign-of muted"><Icon name="ban" /></span>
+                {/if}
+                {#if take.n === job.using}
+                  <span class="adopted"
+                    ><Icon name="star-filled" /><span>採用</span></span
+                  >
+                {/if}
+              </span>
+            </label>
+          {/each}
+        </div>
+      {/if}
 
       {#if job.failure || job.prompt || job.gist || with_ || several}
         <details>
@@ -656,18 +751,28 @@
       {/if}
     </div>
   {/if}
+
+  {#if menu && menuTake && shown}
+    <Menu
+      label={`候補 ${menuTake.n}`}
+      x={menu.x}
+      y={menu.y}
+      items={menuItems(menuTake)}
+      onclose={closeMenu}
+    />
+  {/if}
 </li>
 
 <style lang="sass">
   // A job is folded into one row: the grip at its left edge, then a small picture, the mark
   // of what it makes, what it says and its marks. Open, what it holds lies under the row: the
-  // video or the still, the frame that is cut out, and the foot. The grip runs down the whole
-  // of the left edge.
+  // video or the still, the frame that is cut out, and the foot with the takes under it. The
+  // grip runs down the whole of the left edge.
   .job
     display: grid
     grid-template-columns: 36px auto auto minmax(0, 1fr) auto
     // the row is 64px high with the border, folded or open
-    grid-template-rows: minmax(62px, auto) auto auto auto auto
+    grid-template-rows: minmax(62px, auto) auto auto auto
     border: 1px solid var(--c-border)
     border-radius: var(--radius-md)
     background: var(--c-surface-raised)
@@ -946,23 +1051,36 @@
     gap: var(--sp-1)
     padding: var(--sp-2) var(--sp-3) 0
 
-  // The takes of a job of several, under what the take on show made (and the frame or the
-  // still that is being used next): a pill for each, which turns the card to it, with what
-  // deletes it or stops it; at the end, what makes the take on show the job's video.
+  // ... in the room of what the other takes made, when one of them made something
+  .room
+    justify-content: center
+    align-items: center
+    width: 100%
+    max-height: 70vh
+    padding: var(--sp-3)
+    background: var(--c-surface)
+
+    &.wide
+      aspect-ratio: 16 / 9
+
+    &.tall
+      aspect-ratio: 9 / 16
+
+    &.square
+      aspect-ratio: 1
+
+  // The takes of a job of several, under the operations: a pill for each, which shows the
+  // take, with its number, where it stands and whether it is adopted.
   .takes
     display: flex
     flex-wrap: wrap
-    grid-area: 4 / 2 / 5 / -1
     align-items: center
     gap: var(--sp-1) var(--sp-2)
-    padding: var(--sp-2) var(--sp-3) 0
-
-  .take
-    display: flex
-    align-items: center
 
   .pick
     cursor: pointer
+    // a double click adopts the take, and selects no words
+    user-select: none
 
     input
       position: absolute
@@ -979,6 +1097,10 @@
     input:focus-visible + .pill
       outline: 2px solid var(--c-accent)
       outline-offset: 2px
+
+    // being stopped, to go once it has
+    &.stopping .pill
+      opacity: 0.5
 
   .pill
     display: flex
@@ -998,7 +1120,7 @@
       height: 12px
       margin: 0
 
-  // the marks of a take: where it stands, and the star of the one in use
+  // the marks of a take: where it stands
   .sign-of
     display: flex
     font-size: var(--fs-xs)
@@ -1009,13 +1131,18 @@
     &.danger
       color: var(--c-danger)
 
-  .choose
-    margin-left: auto
+  // the take that is adopted: a filled star and the word, by shape and words, not by colour
+  .adopted
+    display: flex
+    align-items: center
+    gap: 2px
+    color: var(--c-on-surface)
+    font-size: var(--fs-xs)
 
   .body
     display: flex
     flex-direction: column
-    grid-area: 5 / 2 / 6 / -1
+    grid-area: 4 / 2 / 5 / -1
     gap: var(--sp-2)
     padding: var(--sp-2) var(--sp-3) var(--sp-3)
 
@@ -1077,8 +1204,28 @@
 
   .actions
     display: flex
+    flex-wrap: wrap
+    justify-content: flex-end
     gap: var(--sp-1)
     margin-left: auto
+
+    // what cannot be used now keeps its place
+    .icon-btn:disabled, .icon-btn[aria-disabled="true"]
+      opacity: 0.5
+      cursor: default
+
+      &:hover
+        background: transparent
+
+  // nothing to stop: the place stays, and nothing is there to press, to reach or to read
+  .unseen
+    visibility: hidden
+
+  // a narrow card keeps the operations of a video on one line: the icons stand apart within
+  // their 36px all the same
+  @media (max-width: 359.98px)
+    .actions
+      gap: 0
 
   details
     color: var(--c-muted)

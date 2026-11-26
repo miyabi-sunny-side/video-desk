@@ -1,0 +1,106 @@
+// What opens the menu of something on the page: a right click, a finger that rests on it, or
+// the key for menus. One place for the label tabs and the takes of a card.
+
+/** How long a finger rests on something before its menu opens. */
+export const LONG_PRESS_MS = 500;
+/** How far a resting finger may stray. */
+export const LONG_PRESS_SLOP = 10;
+
+/** Whether a key opens a menu: the menu key, or Shift+F10. */
+export function opensMenu(key: string, shiftKey: boolean): boolean {
+  return key === "ContextMenu" || (key === "F10" && shiftKey);
+}
+
+/** Whether a finger that came down at `from` and is at `to` now moved on: it scrolls, and does not rest. */
+export function strayed(
+  from: { x: number; y: number },
+  to: { x: number; y: number },
+): boolean {
+  return Math.hypot(to.x - from.x, to.y - from.y) > LONG_PRESS_SLOP;
+}
+
+/**
+ * Has `open` called with `node` when the menu of `node` is asked for: by a right click, by a finger (or a
+ * pen) that rests on it for {@link LONG_PRESS_MS}, or by the key for menus while it has the
+ * focus. The click that ends a press that opened the menu does nothing more: what a click on
+ * `node` does is not done then.
+ */
+export function menuOpener(
+  node: HTMLElement,
+  open: (node: HTMLElement) => void,
+) {
+  let ask = open;
+  let press: { timer: number; x: number; y: number } | null = null;
+  /** A press opened the menu: the click that ends it is not a click. */
+  let pressed = false;
+
+  function endPress() {
+    if (press) {
+      window.clearTimeout(press.timer);
+      press = null;
+    }
+  }
+
+  const oncontextmenu = (event: MouseEvent) => {
+    event.preventDefault();
+    ask(node);
+  };
+  const onkeydown = (event: KeyboardEvent) => {
+    if (opensMenu(event.key, event.shiftKey)) {
+      event.preventDefault();
+      ask(node);
+    }
+  };
+  const onpointerdown = (event: PointerEvent) => {
+    pressed = false;
+    endPress();
+    if (event.pointerType === "mouse") {
+      return;
+    }
+    press = {
+      x: event.clientX,
+      y: event.clientY,
+      timer: window.setTimeout(() => {
+        press = null;
+        pressed = true;
+        ask(node);
+      }, LONG_PRESS_MS),
+    };
+  };
+  const onpointermove = (event: PointerEvent) => {
+    if (press && strayed(press, { x: event.clientX, y: event.clientY })) {
+      endPress();
+    }
+  };
+  // before anything on the page hears of it
+  const onclick = (event: MouseEvent) => {
+    if (pressed) {
+      pressed = false;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  };
+
+  node.addEventListener("contextmenu", oncontextmenu);
+  node.addEventListener("keydown", onkeydown);
+  node.addEventListener("pointerdown", onpointerdown);
+  node.addEventListener("pointermove", onpointermove);
+  node.addEventListener("pointerup", endPress);
+  node.addEventListener("pointercancel", endPress);
+  node.addEventListener("click", onclick, { capture: true });
+  return {
+    update(next: (node: HTMLElement) => void) {
+      ask = next;
+    },
+    destroy() {
+      endPress();
+      node.removeEventListener("contextmenu", oncontextmenu);
+      node.removeEventListener("keydown", onkeydown);
+      node.removeEventListener("pointerdown", onpointerdown);
+      node.removeEventListener("pointermove", onpointermove);
+      node.removeEventListener("pointerup", endPress);
+      node.removeEventListener("pointercancel", endPress);
+      node.removeEventListener("click", onclick, { capture: true });
+    },
+  };
+}

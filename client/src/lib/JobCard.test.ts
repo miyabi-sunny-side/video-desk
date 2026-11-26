@@ -75,7 +75,9 @@ function card(one: Job) {
       onedit: () => {},
       oncancel: () => {},
       ondelete: () => {},
-      onchoose: async () => {},
+      onforget: () => {},
+      onsettle: () => {},
+      onchoose: () => {},
       onmove: () => {},
     },
   });
@@ -203,5 +205,119 @@ describe("the mark of the kind of an open card", () => {
     await rerender({ small: false });
     expect(row(container).getAttribute("aria-expanded")).toBe("true");
     expect(marks(container)).toHaveLength(0);
+  });
+});
+
+describe("the takes and the operations of an open card", () => {
+  afterEach(cleanup);
+
+  /** The card of `one`, opened. */
+  async function opened(one: Job) {
+    const drawn = card(one);
+    await fireEvent.click(row(drawn.container));
+    return drawn.container;
+  }
+
+  const cases: [string, Job][] = [
+    ["one take", job("video", "猫が窓の外を見る", [take(1, "done")])],
+    [
+      "one take in the making",
+      job("video", "猫が窓の外を見る", [take(1, "generating")]),
+    ],
+    [
+      "three takes",
+      job("video", "りんごが転がる", [
+        take(1, "done"),
+        take(2, "done"),
+        take(3, "failed"),
+      ]),
+    ],
+    [
+      "takes in the making",
+      job("still", "青い空と白い雲", [
+        take(1, "done"),
+        take(2, "generating"),
+        take(3, "queued"),
+      ]),
+    ],
+  ];
+
+  it.each(cases)("has one bin, in the foot, with %s", async (_, one) => {
+    const container = await opened(one);
+    const bins = screen.getAllByRole("button", { name: "消す" });
+    expect(bins).toHaveLength(1);
+    expect(container.querySelector(".foot .actions")?.lastElementChild).toBe(
+      bins[0],
+    );
+    expect(
+      screen.queryByRole("button", { name: /^候補 \d+ を(消す|止める)$/ }),
+    ).toBeNull();
+    expect(screen.queryByText("これを使う")).toBeNull();
+    expect(container.querySelectorAll(".takes button")).toHaveLength(0);
+  });
+
+  it("marks the adopted take with a star and its word, and no other", async () => {
+    const one = job("video", "りんごが転がる", [
+      take(1, "done"),
+      take(2, "done"),
+      take(3, "failed"),
+    ]);
+    const container = await opened({ ...one, chosen: 2, using: 2 });
+    const pills = Array.from(
+      container.querySelectorAll<HTMLElement>(".takes .pill"),
+    );
+    expect(pills).toHaveLength(3);
+    const star = drawn("star-filled");
+    const marked = pills.map((pill) => {
+      const adopted = pill.querySelector(".adopted");
+      return (
+        adopted !== null &&
+        adopted.textContent?.trim() === "採用" &&
+        adopted.querySelector("svg")?.outerHTML === star
+      );
+    });
+    expect(marked).toEqual([false, true, false]);
+    expect(
+      screen.getByRole("radio", { name: "候補 2・出来た・採用" }),
+    ).toBeTruthy();
+    expect(container.textContent).not.toContain("使う候補");
+  });
+
+  it("keeps the same operations in the foot, whether a take is in the making or not", async () => {
+    const names = async (one: Job) => {
+      const container = await opened(one);
+      const actions = Array.from(
+        container.querySelectorAll<HTMLElement>(".foot .actions > *"),
+      );
+      const said = actions.map((action) => action.getAttribute("aria-label"));
+      cleanup();
+      return said;
+    };
+    const video = [
+      "止める",
+      "ラベルを移す",
+      "コマを切り出す",
+      "同じ内容でもう一度作る",
+      "直して作る",
+      "消す",
+    ];
+    expect(await names(job("video", "a", [take(1, "done")]))).toEqual(video);
+    expect(await names(job("video", "a", [take(1, "generating")]))).toEqual(
+      video,
+    );
+    expect(
+      await names(job("video", "a", [take(1, "done"), take(2, "queued")])),
+    ).toEqual(video);
+    const still = [
+      "止める",
+      "ラベルを移す",
+      "次に使う",
+      "保存する",
+      "同じ内容でもう一度作る",
+      "直して作る",
+      "消す",
+    ];
+    expect(await names(job("still", "a", [take(1, "done")]))).toEqual(still);
+    expect(await names(job("still", "a", [take(1, "failed")]))).toEqual(still);
   });
 });

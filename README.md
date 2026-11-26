@@ -158,14 +158,19 @@ first and the videos follow below it.
 - 詳しく opens the written prompt, the seed and the model it was made with, how long it took
   and, for a failure, the reason; この prompt を直して作る there puts that prompt into the prompt box, beside the
   job's words. The icons add a take to the job, put the job back into the form to change it,
-  and delete it (the red trash can, which asks first); while the job is made, a square stops
-  it in the place of the trash can.
+  and delete it with all its takes (the red trash can at the right end, which asks first);
+  while a take is made, a square at the left end stops it. The icons keep their places
+  whatever the job's takes are: one that cannot be used for the take on show is dimmed.
 - A job of several takes says in its row how many of them were made and how many there are
-  (`2/3`). Open, it lists its takes under the video. Press a take, or move with the left and
-  the right arrow, to see it; the star marks the take in use, which is what the videos are
-  joined with, and これを使う ("use this") makes the take on show that one. Each take has its
-  own trash can, or while it is made a square that stops it. Saving a still, cutting a frame
-  and using a still next take the take on show.
+  (`2/3`). Open, it lists its takes by their numbers under the icons. Click a number, or move
+  with the left and the right arrow, to see that take; a video plays from its start. The star
+  and 採用 ("adopted") mark the take the videos are joined with: double-click a number, or
+  press Enter on it, to adopt that take, and the others stay. Right-click a number, hold a
+  finger on it, or press the menu key or Shift+F10, for its menu: 採用; 本採用 ("adopt for
+  good"), which deletes every other take after asking once; and, below a line, 削除, which
+  deletes that take without asking. A take that is being made when it is deleted is dimmed
+  until it has stopped, and goes then. Saving a still, cutting a frame and using a still next
+  take the take on show.
 - The videos of a tab are listed first to last, and a new one goes last. Take a video by the
   grip at its left edge and drop it at another place, or put the focus on the grip and press
   the up or the down arrow, to change the order
@@ -390,7 +395,7 @@ A job holds one set of words, pictures and prompt. Each time it is made is a **t
 same prompt, the same pictures and the same settings, with a seed of its own. A job is
 ordered with one take, and `POST /api/jobs/{id}/takes` adds another, to try the same video
 again and keep the best one. On the page, 作る on an unchanged form and the icon of a card add
-a take, and the card is where the take to use is chosen.
+a take, and the card is where a take is adopted, adopted for good, or deleted.
 
 - **Numbers.** The takes of a job are numbered from 1. A number is given once: a take that
   is deleted leaves a gap.
@@ -400,9 +405,9 @@ a take, and the card is where the take to use is chosen.
   is not asked. A take added while the prompt is written waits for it with the others. When
   the LLM does not write it, every take that waited fails at `llm`; a take added after that
   has the LLM asked again.
-- **The take in use.** One take is the job's video: the one you chose
-  (`PATCH /api/jobs/{id}` with `chosen`), or while none is chosen, the first one that was
-  made (the smallest number among the done takes). It is what an export joins, what the page
+- **The take in use.** One take is the job's video, which the page marks 採用 ("adopted"):
+  the one you chose (`PATCH /api/jobs/{id}` with `chosen`), or while none is chosen, the
+  first one that was made (the smallest number among the done takes). It is what an export joins, what the page
   plays one after the other, what `GET /api/jobs/{id}/video` (or `/still`) serves, and what
   `still:<id>` gives the next order. A take made later does not take its place.
 - **Stopping and deleting.** A take is stopped and deleted on its own; the others go on, and

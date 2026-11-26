@@ -6,8 +6,8 @@
     Refused,
     addTake,
     cancelJob,
-    cancelTake,
     chooseTake,
+    deleteJob,
     deleteTake,
     fetchExport,
     fetchInfo,
@@ -18,6 +18,7 @@
     moveJob,
     postOrder,
     putOrder,
+    settleOn,
     startExport,
     writePrompt,
     type Export,
@@ -50,6 +51,7 @@
     forgetting,
     madeAs,
     replaced,
+    settling,
     takeFile,
     type Last,
   } from "../lib/takes";
@@ -187,8 +189,10 @@
   /** The slot a picture was last chosen for: its button has the focus again when the picture went in, from the window or from a file. */
   let chosenFor: Target | null = null;
   let pickerOpen = $state(false);
-  /** The take that is to be deleted, with its job. */
-  let deleting = $state<{ job: Job; n: number } | null>(null);
+  /** The job that is to be deleted, with every take of it. */
+  let deleting = $state<Job | null>(null);
+  /** The take that is to be settled on, every other take of its job deleted. */
+  let settlingOn = $state<{ job: Job; n: number } | null>(null);
   /** The job that is being put under another label. */
   let moving = $state<Job | null>(null);
   let moveProblem = $state<string | null>(null);
@@ -1031,18 +1035,16 @@
     orders.put(shelf.current, { ids, moved });
   }
 
-  /** Stops take `n` of a job, or with `null` every take of it that is not over. */
-  async function cancel(job: Job, n: number | null) {
-    await (n === null ? cancelJob(job.id) : cancelTake(job.id, n)).catch(
-      () => undefined,
-    );
+  /** Stops every take of a job that is not over. */
+  async function cancel(job: Job) {
+    await cancelJob(job.id).catch(() => undefined);
     outdate();
     await load();
   }
 
-  /** Asks before take `n` of a job is deleted. */
-  function askDelete(job: Job, n: number) {
-    deleting = { job, n };
+  /** Asks before a job is deleted. */
+  function askDelete(job: Job) {
+    deleting = job;
   }
 
   /** Closes the question about deleting. The window gives the focus back to what asked it. */
@@ -1053,41 +1055,87 @@
   /** Where the focus goes once job `id`, at place `at` of the list, changed or went: to the take on show in its card, or its row, or to the row of the job that took its place, or to the words of the form when no job is left. */
   function inPlaceOf(id: string, at: number): HTMLElement | null {
     const card = document.getElementById(`job-${id}`);
-    const rows = document.querySelectorAll<HTMLElement>(
-      "#panel .jobs > li > .toggle",
-    );
     return (
       card?.querySelector<HTMLElement>(".takes input:checked") ??
       card?.querySelector<HTMLElement>(":scope > .toggle") ??
-      rows[Math.min(at, rows.length - 1)] ??
-      words ??
-      null
+      besides(id, at)
     );
   }
 
-  /** Deletes take `n` of a job, and the job with its last take. The focus goes on to the job's takes, or to the job that takes its place in the list. */
-  async function remove(job: Job, n: number) {
+  /** The row that takes the place of job `id`, at place `at` of the list, as it goes: the next one, or the one before the last, or the words of the form when no other job is left. A job that stays until its take in the making has stopped is passed over. */
+  function besides(id: string, at: number): HTMLElement | null {
+    const rows = Array.from(
+      document.querySelectorAll<HTMLElement>("#panel .jobs > li > .toggle"),
+    ).filter((row) => row.parentElement?.id !== `job-${id}`);
+    return rows[Math.min(at, rows.length - 1)] ?? words ?? null;
+  }
+
+  /** Deletes a job with every take of it. The focus goes on to the job that takes its place in the list, also while the job stays until its take in the making has stopped. */
+  async function remove(job: Job) {
     deleting = null;
+    const at = (jobs ?? []).findIndex((one) => one.id === job.id);
+    await deleteJob(job.id).catch(() => undefined);
+    outdate();
+    await load();
+    await tick();
+    besides(job.id, at)?.focus();
+  }
+
+  /** Deletes take `n` of a job at once, and the job with its last take. Where the focus went with the take, it goes on to the take on show, or the job's row, or the job that takes its place. */
+  async function forgetTake(job: Job, n: number) {
     const at = (jobs ?? []).findIndex((one) => one.id === job.id);
     await deleteTake(job.id, n).catch(() => undefined);
     outdate();
     await load();
     await tick();
-    inPlaceOf(job.id, at)?.focus();
+    regain(inPlaceOf(job.id, at));
   }
 
-  /** Makes take `n` the job's video. */
-  async function useTake(job: Job, n: number) {
-    try {
-      const fresh = await chooseTake(job.id, n);
-      if (fresh.label === shelf.current) {
-        outdate();
-        jobs = replaced(jobs ?? [], fresh);
-      }
-    } catch {
+  /** Asks before take `n` of a job is settled on. */
+  function askSettle(job: Job, n: number) {
+    settlingOn = { job, n };
+  }
+
+  /** Closes the question about settling. The window gives the focus back to what asked it. */
+  function keepTakes() {
+    settlingOn = null;
+  }
+
+  /** Settles on take `n` of a job: every other take of it goes. The focus stays on the take, or goes on to the job's row once its takes are no longer listed. */
+  async function settle(job: Job, n: number) {
+    settlingOn = null;
+    const at = (jobs ?? []).findIndex((one) => one.id === job.id);
+    await settleOn(job.id, n).catch(() => undefined);
+    outdate();
+    await load();
+    await tick();
+    regain(inPlaceOf(job.id, at));
+  }
+
+  /** The jobs the server answered a take that was adopted with, by their ids, until the page takes them. */
+  const adopted = new Map<string, Job>();
+  /** The takes that are to be adopted, by the jobs' ids: sent one at a time, so that the take asked for last is the one that stays. */
+  const choices = keeper<number>(
+    async (id, n) => {
+      adopted.set(id, await chooseTake(id, n));
+    },
+    async (id, _n, kept) => {
+      const fresh = adopted.get(id);
+      adopted.delete(id);
       outdate();
-      await load();
-    }
+      if (kept && fresh) {
+        if (fresh.label === shelf.current) {
+          jobs = replaced(jobs ?? [], fresh);
+        }
+      } else {
+        await load();
+      }
+    },
+  );
+
+  /** Adopts take `n`: it is the job's video for now, and the other takes stay. */
+  function useTake(job: Job, n: number) {
+    choices.put(job.id, n);
   }
 
   function askWhere(job: Job) {
@@ -1529,8 +1577,10 @@
             onuse={useStill}
             onagain={(job) => void again(job)}
             onedit={edit}
-            oncancel={(job, n) => void cancel(job, n)}
+            oncancel={(job) => void cancel(job)}
             ondelete={askDelete}
+            onforget={(job, n) => void forgetTake(job, n)}
+            onsettle={askSettle}
             onchoose={useTake}
             onmove={askWhere}
           />
@@ -1559,20 +1609,36 @@
 {/if}
 
 {#if deleting}
-  {@const { job, n } = deleting}
-  {@const asked = forgetting(job, n)}
+  {@const job = deleting}
+  {@const asked = forgetting(job)}
   <Modal title={asked.title} onclose={keep}>
     <p class="confirm">{asked.text}</p>
     <div class="actions">
       <button class="btn" type="button" data-autofocus onclick={keep}>
         やめる
       </button>
+      <button class="btn danger" type="button" onclick={() => void remove(job)}>
+        消す
+      </button>
+    </div>
+  </Modal>
+{/if}
+
+{#if settlingOn}
+  {@const { job, n } = settlingOn}
+  {@const asked = settling(job, n)}
+  <Modal title={asked.title} onclose={keepTakes}>
+    <p class="confirm">{asked.text}</p>
+    <div class="actions">
+      <button class="btn" type="button" data-autofocus onclick={keepTakes}>
+        やめる
+      </button>
       <button
         class="btn danger"
         type="button"
-        onclick={() => void remove(job, n)}
+        onclick={() => void settle(job, n)}
       >
-        消す
+        本採用
       </button>
     </div>
   </Modal>
