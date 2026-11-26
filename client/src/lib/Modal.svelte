@@ -1,23 +1,42 @@
 <script lang="ts">
-  import type { Snippet } from "svelte";
+  import { onDestroy, type Snippet } from "svelte";
 
+  import { regain } from "./focus";
   import Icon from "./Icon.svelte";
 
   let {
     title,
     wide = false,
+    instead,
     onclose,
     children,
   }: {
     title: string;
     /** For content that is a grid, such as pictures to choose from. */
     wide?: boolean;
+    /** Where the focus goes when the window is gone and what opened it went with it: what took its place. Asked once the page has followed what closed the window. */
+    instead?: () => HTMLElement | null | undefined;
     onclose: () => void;
     children: Snippet;
   } = $props();
 
   let layer = $state<HTMLElement | undefined>();
   let dialog = $state<HTMLElement | undefined>();
+  /** What had the focus when the window opened: it has it again when the window is gone. */
+  const opener =
+    document.activeElement instanceof HTMLElement &&
+    document.activeElement !== document.body
+      ? document.activeElement
+      : null;
+
+  // However the window is closed: by Escape, its cross, the scrim, or what was done in it.
+  // After the page has followed (what opened the window may have been put in another's
+  // place meanwhile), and only where the focus went with the window: what put it elsewhere
+  // meant it to be there.
+  onDestroy(() => {
+    const other = instead;
+    queueMicrotask(() => regain(opener, other?.()));
+  });
 
   $effect(() => {
     // in the top layer, in front of everything on the page, wherever the window is opened

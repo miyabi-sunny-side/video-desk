@@ -11,6 +11,7 @@
     stocks = false,
     labels = [],
     current = "",
+    instead,
     onfiles,
     onpick,
     onclose,
@@ -23,6 +24,8 @@
     /** The labels of the desk, and the id of the open one. */
     labels?: Label[];
     current?: string;
+    /** Where the focus goes when the window is gone and what opened it went with it. */
+    instead?: () => HTMLElement | null | undefined;
     /** The user wants files from this computer instead; `picks` are the pictures marked so far. */
     onfiles: (picks: Pick[]) => void;
     onpick: (picks: Pick[]) => void;
@@ -134,7 +137,7 @@
   }
 </script>
 
-<Modal {title} {onclose} wide>
+<Modal {title} {instead} {onclose} wide>
   {#if stocks}
     <div class="tabs" role="tablist" aria-label="絵の置き場">
       {#each TABS as tab, at (tab.id)}

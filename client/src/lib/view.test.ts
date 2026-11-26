@@ -31,6 +31,7 @@ import {
   refusalText,
   sameness,
   scrollToShow,
+  slotId,
   status,
   unfinished,
   untouched,
@@ -1229,5 +1230,25 @@ describe("quoted", () => {
       "「残すと書いている: the lighting」",
     );
     expect(quoted([])).toBe("");
+  });
+});
+
+describe("slotId", () => {
+  it("names the slot of either end by its place", () => {
+    expect(slotId("first", 0)).toBe("slot-first");
+    expect(slotId("last", 2)).toBe("slot-last");
+  });
+
+  it("names a reference picture that is there by its number, and one that is not yet the empty slot after them", () => {
+    expect(slotId({ ref: 0 }, 2)).toBe("slot-ref-0");
+    expect(slotId({ ref: 1 }, 2)).toBe("slot-ref-1");
+    expect(slotId({ ref: 2 }, 2)).toBe("slot-more");
+    expect(slotId({ ref: 0 }, 0)).toBe("slot-more");
+  });
+
+  it("names the first of the pictures that went into the empty slot once they are there", () => {
+    const chosenFor = { ref: 1 };
+    expect(slotId(chosenFor, 1)).toBe("slot-more");
+    expect(slotId(chosenFor, 3)).toBe("slot-ref-1");
   });
 });

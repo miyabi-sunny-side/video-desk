@@ -3,6 +3,7 @@
   import { pickThumb, type Pick } from "./view";
 
   let {
+    id,
     label,
     hint,
     pick,
@@ -11,6 +12,8 @@
     onclear,
     many = false,
   }: {
+    /** Names the slot on the page: the focus is put back on its button when the picture in it changes. */
+    id: string;
     label: string;
     /** What the picture does to the video, shown on hover. */
     hint: string;
@@ -57,6 +60,7 @@
 </script>
 
 <div
+  {id}
   class="slot"
   class:over
   role="group"

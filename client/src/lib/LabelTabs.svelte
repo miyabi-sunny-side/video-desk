@@ -44,7 +44,7 @@
   let r18 = $state(false);
   let problem = $state<string | null>(null);
   let busy = $state(false);
-  /** Where the focus goes back to when the menu or the dialog closes. */
+  /** Where the focus goes back to when the menu closes: the tab it was opened from. A dialog opened from the menu gives the focus back to the same tab. */
   let back: HTMLElement | null = null;
   let press: { timer: number; x: number; y: number } | null = null;
   /** A long press opened the menu: the click that ends the press does not open the tab. */
@@ -131,10 +131,9 @@
     dialog = next;
   }
 
+  /** Closes the dialog. The window gives the focus back to what opened it. */
   function closeDialog() {
     dialog = null;
-    back?.focus();
-    back = null;
   }
 
   function endPress() {
@@ -332,10 +331,7 @@
       type="button"
       aria-label="ラベルを足す"
       title="ラベルを足す"
-      onclick={(event) => {
-        back = event.currentTarget;
-        show({ kind: "add" });
-      }}
+      onclick={() => show({ kind: "add" })}
     >
       <Icon name="plus" />
     </button>

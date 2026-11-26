@@ -12,14 +12,14 @@
     menuButton?.focus();
   }
 
+  /** The menu closes first: the window of the theme gives the focus back to the menu button. */
   function openTheme() {
-    menuOpen = false;
+    closeMenu();
     themeOpen = true;
   }
 
   function closeTheme() {
     themeOpen = false;
-    menuButton?.focus();
   }
 
   function onkeydown(event: KeyboardEvent) {

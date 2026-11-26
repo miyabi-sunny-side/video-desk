@@ -31,6 +31,7 @@
     exportRunning,
     type ExportLine,
   } from "../lib/export";
+  import { regain } from "../lib/focus";
   import Icon from "../lib/Icon.svelte";
   import JobList from "../lib/JobList.svelte";
   import { keeper } from "../lib/keep";
@@ -65,6 +66,7 @@
     refusalText,
     sameness,
     scrollToShow,
+    slotId,
     unfinished,
     unready,
     untouched,
@@ -72,6 +74,7 @@
     type Draft,
     type Pick,
     type Place,
+    type Target,
   } from "../lib/view";
 
   /** How often the list is read while a video is in the making. */
@@ -86,9 +89,6 @@
     { value: "tall", label: "縦" },
     { value: "square", label: "正方形" },
   ];
-
-  /** A place a picture can go: where the order begins from (the first frame of a video, the picture a still changes), the last frame of a video, or reference picture `ref` (from 0). */
-  type Target = "first" | "last" | { ref: number };
 
   const info = $derived(shelf.info);
   /** The jobs under the open tab, in the order of its label. `null` until they are read: another tab's are never shown in their place. */
@@ -172,22 +172,18 @@
     yes: string;
     run: () => void;
   } | null>(null);
-  /** Where the focus goes back to when that question is closed. */
-  let questionBack: HTMLElement | null = null;
   let editor = $state<PromptEditor | undefined>();
   let now = $state(Date.now() / 1000);
   /** The slot a picture is being chosen for. */
   let choosing = $state<Target | null>(null);
+  /** The slot a picture was last chosen for: its button has the focus again when the picture went in, from the window or from a file. */
+  let chosenFor: Target | null = null;
   let pickerOpen = $state(false);
   /** The take that is to be deleted, with its job. */
   let deleting = $state<{ job: Job; n: number } | null>(null);
-  /** Where the focus goes back to when the question about deleting is closed without a deletion. */
-  let deleteBack: HTMLElement | null = null;
   /** The job that is being put under another label. */
   let moving = $state<Job | null>(null);
   let moveProblem = $state<string | null>(null);
-  /** Where the focus goes back to when the question about a label is closed. */
-  let moveBack: HTMLElement | null = null;
   const others = $derived(
     (shelf.labels ?? []).filter((label) => label.id !== shelf.current),
   );
@@ -461,6 +457,7 @@
 
   function choose(target: Target) {
     choosing = target;
+    chosenFor = target;
     if (info?.depot) {
       pickerOpen = true;
     } else {
@@ -492,12 +489,40 @@
     choosing = null;
   }
 
-  function onfilechange() {
+  async function onfilechange() {
     chosen(Array.from(fileInput?.files ?? []).map(fromFile));
     if (fileInput) {
       fileInput.value = "";
     }
+    await tick();
+    regain(slotButton(chosenFor));
   }
+
+  /** What chooses the picture of the slot of `target`, as the form stands now. */
+  function slotButton(target: Target | null): HTMLElement | null {
+    if (target === null || !draft) {
+      return null;
+    }
+    return (
+      document
+        .getElementById(slotId(target, draft.refs.length))
+        ?.querySelector("button") ?? null
+    );
+  }
+
+  /** Changes what the slot of `target` holds, by `how`. The focus that went with the slot's button is put on the slot again, or on the picture that took its place. */
+  async function change(target: Target, how: () => void) {
+    how();
+    await tick();
+    regain(slotButton(target));
+  }
+
+  /** Takes the picture of `target` off. */
+  const clear = (target: Target) => change(target, () => put(target, null));
+
+  /** Puts the first of the files dropped or pasted onto the slot of `target` in it. */
+  const putFile = (target: Target, files: File[]) =>
+    change(target, () => put(target, fromFile(files[0])));
 
   /** The form is back where the stage was. */
   function leavePreview() {
@@ -610,15 +635,12 @@
 
   /** Asks before the prompt the user wrote is replaced. */
   function ask(asked: NonNullable<typeof question>) {
-    questionBack = document.activeElement as HTMLElement | null;
     question = asked;
   }
 
-  /** Closes the question. The focus goes back to what asked it. */
+  /** Closes the question. The window gives the focus back to what asked it. */
   function closeQuestion() {
     question = null;
-    questionBack?.focus();
-    questionBack = null;
   }
 
   function answerYes() {
@@ -898,36 +920,38 @@
 
   /** Asks before take `n` of a job is deleted. */
   function askDelete(job: Job, n: number) {
-    deleteBack = document.activeElement as HTMLElement | null;
     deleting = { job, n };
   }
 
-  /** Closes the question about deleting. The focus goes back to what asked it. */
+  /** Closes the question about deleting. The window gives the focus back to what asked it. */
   function keep() {
     deleting = null;
-    deleteBack?.focus();
-    deleteBack = null;
+  }
+
+  /** Where the focus goes once job `id`, at place `at` of the list, changed or went: to the take on show in its card, or its row, or to the row of the job that took its place, or to the words of the form when no job is left. */
+  function inPlaceOf(id: string, at: number): HTMLElement | null {
+    const card = document.getElementById(`job-${id}`);
+    const rows = document.querySelectorAll<HTMLElement>(
+      "#panel .jobs > li > .toggle",
+    );
+    return (
+      card?.querySelector<HTMLElement>(".takes input:checked") ??
+      card?.querySelector<HTMLElement>(":scope > .toggle") ??
+      rows[Math.min(at, rows.length - 1)] ??
+      words ??
+      null
+    );
   }
 
   /** Deletes take `n` of a job, and the job with its last take. The focus goes on to the job's takes, or to the job that takes its place in the list. */
   async function remove(job: Job, n: number) {
     deleting = null;
-    deleteBack = null;
     const at = (jobs ?? []).findIndex((one) => one.id === job.id);
     await deleteTake(job.id, n).catch(() => undefined);
     outdate();
     await load();
     await tick();
-    const card = document.getElementById(`job-${job.id}`);
-    const rows = document.querySelectorAll<HTMLElement>(
-      "#panel .jobs > li > .toggle",
-    );
-    const next =
-      card?.querySelector<HTMLElement>(".takes input:checked") ??
-      card?.querySelector<HTMLElement>(":scope > .toggle") ??
-      rows[Math.min(at, rows.length - 1)] ??
-      words;
-    next?.focus();
+    inPlaceOf(job.id, at)?.focus();
   }
 
   /** Makes take `n` the job's video. */
@@ -945,15 +969,12 @@
   }
 
   function askWhere(job: Job) {
-    moveBack = document.activeElement as HTMLElement | null;
     moveProblem = null;
     moving = job;
   }
 
   function closeMove() {
     moving = null;
-    moveBack?.focus();
-    moveBack = null;
   }
 
   async function move(job: Job, label: string) {
@@ -967,9 +988,13 @@
       await load();
       return;
     }
+    const at = (jobs ?? []).findIndex((other) => other.id === job.id);
     moving = null;
     outdate();
     jobs = (jobs ?? []).filter((other) => other.id !== job.id);
+    // what opened the window went with the job: the job that takes its place has the focus
+    await tick();
+    regain(inPlaceOf(job.id, at));
     await load();
   }
 
@@ -1141,42 +1166,49 @@
       <div class="slots">
         <!-- one place for the two kinds: what a video begins with is what a still changes -->
         <Slot
+          id={slotId("first", draft.refs.length)}
           label={placeName("first", ordering)}
           hint={still
             ? "この絵を直します。無ければ、言葉だけから絵を作ります"
             : "動画の最初のコマになります"}
           pick={draft.first}
           onchoose={() => choose("first")}
-          onfiles={(files) => put("first", fromFile(files[0]))}
-          onclear={() => put("first", null)}
+          onfiles={(files) => void putFile("first", files)}
+          onclear={() => void clear("first")}
         />
         {#if !still}
           <Slot
+            id={slotId("last", draft.refs.length)}
             label={placeName("last", ordering)}
             hint="動画の最後のコマになります"
             pick={draft.last}
             onchoose={() => choose("last")}
-            onfiles={(files) => put("last", fromFile(files[0]))}
-            onclear={() => put("last", null)}
+            onfiles={(files) => void putFile("last", files)}
+            onclear={() => void clear("last")}
           />
         {/if}
         {#each draft.refs as pick, n (n)}
           <Slot
+            id={slotId({ ref: n }, draft.refs.length)}
             label={draft.refs.length > 1 ? `設定画 ${n + 1}` : "設定画"}
             hint={refHint}
             {pick}
             onchoose={() => choose({ ref: n })}
-            onfiles={(files) => put({ ref: n }, fromFile(files[0]))}
-            onclear={() => put({ ref: n }, null)}
+            onfiles={(files) => void putFile({ ref: n }, files)}
+            onclear={() => void clear({ ref: n })}
           />
         {/each}
         {#if draft.refs.length < refsRoom(draft, info)}
           <Slot
+            id={slotId({ ref: draft.refs.length }, draft.refs.length)}
             label="設定画"
             hint={refHint}
             pick={null}
             onchoose={() => choose({ ref: draft?.refs.length ?? 0 })}
-            onfiles={(files) => addMany(files.map(fromFile))}
+            onfiles={(files) =>
+              void change({ ref: draft?.refs.length ?? 0 }, () =>
+                addMany(files.map(fromFile)),
+              )}
             onclear={() => undefined}
             many
           />
@@ -1393,6 +1425,7 @@
     stocks={choosing !== null && typeof choosing !== "string"}
     labels={shelf.labels ?? []}
     current={shelf.current}
+    instead={() => slotButton(chosenFor)}
     onfiles={filesInstead}
     onpick={chosen}
     onclose={() => {

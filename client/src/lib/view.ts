@@ -55,6 +55,17 @@ export function quoted(parts: string[]): string {
   return parts.map((part) => `「${part}」`).join("");
 }
 
+/** A place a picture can go: where the order begins from (the first frame of a video, the picture a still changes), the last frame of a video, or reference picture `ref` (from 0). */
+export type Target = "first" | "last" | { ref: number };
+
+/** The id of the slot of the form that holds the picture of `target`, while the form holds `refs` reference pictures: one that is not there yet goes into the empty slot after them. */
+export function slotId(target: Target, refs: number): string {
+  if (typeof target === "string") {
+    return `slot-${target}`;
+  }
+  return target.ref < refs ? `slot-ref-${target.ref}` : "slot-more";
+}
+
 /** What the pictures of an order are called, by the field they are sent in. */
 const PICTURES = { base: "元画像", first: "開始画", last: "終了画" } as const;
 
