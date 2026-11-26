@@ -62,6 +62,9 @@ pub struct Ask<'a> {
     pub missed: &'a [String],
     /// The form of the tags the image model reads its pictures under.
     pub tags: Tags,
+    /// What a reader found the last answer's prompt not to say of the request
+    /// ([`crate::check::told`]).
+    pub told: Option<&'a str>,
 }
 
 /// What the LLM is told about its job: how a still with `pictures` pictures is asked for. Each
@@ -137,27 +140,53 @@ pub fn body(model: Option<&str>, ask: &Ask) -> Body {
             ),
         }));
     }
+    if let Some(told) = ask.told {
+        content.push(json!({"type": "text", "text": told}));
+    }
     let pictures = ask.sights.len();
-    Body {
-        model: model.map(str::to_owned),
-        messages: json!([
-            {"role": "system", "content": system(pictures, ask.tags)},
-            {"role": "user", "content": content},
-        ]),
-        max_tokens: 2048,
-        // low: the user's words are carried over, not retold
-        temperature: 0.3,
-        seed: ask.seed,
-        // llama.cpp hands this to the chat template: answer without thinking first
-        chat_template_kwargs: json!({"enable_thinking": false}),
-        response_format: Format {
-            kind: "json_schema",
-            json_schema: Named {
-                name: "still_prompt",
-                strict: true,
-                schema: schema(pictures, ask.tags),
+    let messages = json!([
+        {"role": "system", "content": system(pictures, ask.tags)},
+        {"role": "user", "content": content},
+    ]);
+    // low: the user's words are carried over, not retold
+    Body::new(
+        model,
+        messages,
+        0.3,
+        ask.seed,
+        "still_prompt",
+        schema(pictures, ask.tags),
+    )
+}
+
+impl Body {
+    /// A request for an answer in JSON that follows `schema`, called `name`, given without
+    /// thinking first.
+    pub(crate) fn new(
+        model: Option<&str>,
+        messages: Value,
+        temperature: f64,
+        seed: u64,
+        name: &'static str,
+        schema: Box<RawValue>,
+    ) -> Self {
+        Self {
+            model: model.map(str::to_owned),
+            messages,
+            max_tokens: 2048,
+            temperature,
+            seed,
+            // llama.cpp hands this to the chat template: answer without thinking first
+            chat_template_kwargs: json!({"enable_thinking": false}),
+            response_format: Format {
+                kind: "json_schema",
+                json_schema: Named {
+                    name,
+                    strict: true,
+                    schema,
+                },
             },
-        },
+        }
     }
 }
 
@@ -205,6 +234,19 @@ fn schema(pictures: usize, tags: Tags) -> Box<RawValue> {
     RawValue::from_string(schema).expect("the schema is JSON")
 }
 
+/// What a sentence of a prompt is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Line {
+    /// An instruction: what a part says.
+    Order,
+    /// How the thing of the instruction before it looks.
+    Looks,
+    /// What stays as it is.
+    Stays,
+    /// The medium and style of a still made from words alone.
+    Style,
+}
+
 /// One thing the user asks of the picture, carried over from their words.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Part {
@@ -236,6 +278,13 @@ impl Written {
     /// and the style. One paragraph, as the image models are written to.
     #[must_use]
     pub fn prompt(&self) -> String {
+        let sentences: Vec<String> = self.laid().into_iter().map(|(_, text)| text).collect();
+        sentences.join(" ")
+    }
+
+    /// The sentences of the prompt, in its order, each with what it is.
+    #[must_use]
+    pub fn laid(&self) -> Vec<(Line, String)> {
         // a style the LLM names once more, after a part that carries the user's own
         let said = |text: &str| text.trim_end_matches(['.', ' ']).to_lowercase();
         let style = said(&self.style);
@@ -248,6 +297,7 @@ impl Written {
         // a part cut off before its sentence ends leads into the next one: what it looks
         // like is told after the sentence they make together
         let (mut lead, mut held) = (String::new(), Vec::new());
+        let looks = |text: &str| (Line::Looks, text.to_owned());
         for part in &self.parts {
             let says = format!("{lead}{}", part.says);
             if part.says.ends_with(',') {
@@ -256,19 +306,21 @@ impl Written {
                 continue;
             }
             lead.clear();
-            sentences.push(says);
-            sentences.extend(held.drain(..).map(str::to_owned));
-            sentences.push(part.looks.clone());
+            sentences.push((Line::Order, says));
+            sentences.extend(held.drain(..).map(looks));
+            sentences.push(looks(&part.looks));
         }
-        sentences.push(lead.trim_end_matches([',', ' ']).to_owned());
-        sentences.extend(held.into_iter().map(str::to_owned));
-        sentences.extend([self.keeps.clone(), style.to_owned()]);
+        sentences.push((Line::Order, lead.trim_end_matches([',', ' ']).to_owned()));
+        sentences.extend(held.into_iter().map(looks));
+        sentences.extend([
+            (Line::Stays, self.keeps.clone()),
+            (Line::Style, style.to_owned()),
+        ]);
         sentences
-            .iter()
-            .filter(|text| !text.is_empty())
-            .map(|text| closed(text))
-            .collect::<Vec<_>>()
-            .join(" ")
+            .into_iter()
+            .filter(|(_, text)| !text.is_empty())
+            .map(|(line, text)| (line, closed(&text)))
+            .collect()
     }
 
     /// The answer for a model that reads its pictures as `tags`: for one that reads `<image1>`,
@@ -302,10 +354,11 @@ impl Written {
     }
 
     /// What the user reads to check the answer against their `request`
-    /// ([`rewrite::Written::gist`]).
+    /// ([`rewrite::Written::gist`]), with where a reader found its prompt to differ from it
+    /// (`differs`, [`crate::check::Difference::shown`]).
     #[must_use]
-    pub fn gist(&self, request: &str) -> String {
-        rewrite::gist(&self.said(), &self.left_out(request))
+    pub fn gist(&self, request: &str, differs: &[String]) -> String {
+        rewrite::gist(&self.said(), &self.left_out(request), differs)
     }
 }
 
@@ -369,9 +422,9 @@ fn part(entry: &Value) -> Option<(String, Part)> {
 /// prompt: that picture is "the image" there.
 #[must_use]
 pub fn with_tags(prompt: &str, pictures: usize, shows: &[String], tags: Tags) -> String {
-    let prompt = tags.rewritten(prompt);
+    let prompt = tagged(prompt, pictures, tags);
     if tags == Tags::Image && pictures == 1 {
-        return untagged(&prompt, &tags.tag(1));
+        return prompt;
     }
     let named = (1..=pictures)
         .map(|n| tags.tag(n))
@@ -384,6 +437,17 @@ pub fn with_tags(prompt: &str, pictures: usize, shows: &[String], tags: Tags) ->
             },
         );
     named.chain([prompt.clone()]).collect::<Vec<_>>().join(" ")
+}
+
+/// `prompt` with its tags in the form the model reads (`tags`), as [`with_tags`] makes it but
+/// for the sentences that name the pictures it forgot.
+#[must_use]
+pub fn tagged(prompt: &str, pictures: usize, tags: Tags) -> String {
+    let prompt = tags.rewritten(prompt);
+    if tags == Tags::Image && pictures == 1 {
+        return untagged(&prompt, &tags.tag(1));
+    }
+    prompt
 }
 
 /// `prompt` with `tag` called "the image", and "The image" where a sentence begins.
@@ -429,6 +493,7 @@ mod tests {
             seed: 11,
             missed: &[],
             tags: Tags::Picture,
+            told: None,
         }
     }
 
@@ -741,6 +806,104 @@ mod tests {
     }
 
     #[test]
+    fn the_prompt_is_laid_out_sentence_by_sentence_with_what_each_one_is() {
+        let written = Written {
+            parts: vec![
+                part(
+                    "Replace the background of <image1> with the beach from <image4>.",
+                    "",
+                    "",
+                ),
+                part("On the sand,", "The sand is pale.", ""),
+                part("the doll waves", "Her hand is up", ""),
+                part("Keep the clothes as they are.", "", ""),
+            ],
+            keeps: "Keep the doll's face unchanged".into(),
+            style: String::new(),
+            shows: Vec::new(),
+            quoted: Vec::new(),
+        };
+        assert_eq!(
+            written.laid(),
+            [
+                (
+                    Line::Order,
+                    "Replace the background of <image1> with the beach from <image4>.".to_owned()
+                ),
+                (Line::Order, "On the sand, the doll waves.".to_owned()),
+                (Line::Looks, "The sand is pale.".to_owned()),
+                (Line::Looks, "Her hand is up.".to_owned()),
+                (Line::Order, "Keep the clothes as they are.".to_owned()),
+                (Line::Stays, "Keep the doll's face unchanged.".to_owned()),
+            ],
+            "no empty sentence; a part cut off before its sentence ends is one order with the next"
+        );
+        let new = Written {
+            parts: vec![part("A cat sleeps,", "", "")],
+            keeps: String::new(),
+            style: "A photograph".into(),
+            shows: Vec::new(),
+            quoted: Vec::new(),
+        };
+        assert_eq!(
+            new.laid(),
+            [
+                (Line::Order, "A cat sleeps.".to_owned()),
+                (Line::Style, "A photograph.".to_owned()),
+            ],
+            "a part left cut off at the end is closed there"
+        );
+    }
+
+    #[test]
+    fn what_a_reader_found_is_told_last_when_asking_again() {
+        let sights = [sight(Role::Base, "data:a")];
+        let missed = ["首に".to_owned()];
+        let again = Ask {
+            missed: &missed,
+            told: Some("A reader checked the prompt."),
+            ..ask(None, &sights)
+        };
+        let (body, _) = sent(None, &again);
+        let told = texts(&body);
+        assert_eq!(
+            told[told.len() - 2..],
+            [
+                "Your last answer left these pieces of the request out of the \"words\" of every \
+                 part: 「首に」. Hand them out too.",
+                "A reader checked the prompt."
+            ]
+        );
+        let (plain, _) = sent(None, &ask(None, &sights));
+        assert_eq!(
+            texts(&plain).last(),
+            Some(&"The request:\n猫の毛を白くする"),
+            "nothing when no reader found anything"
+        );
+    }
+
+    #[test]
+    fn the_prompt_names_its_pictures_in_the_form_of_the_model_without_the_sentences_added() {
+        assert_eq!(
+            tagged(
+                "Put the hat of <Picture 2> on the cat in <image1>.",
+                2,
+                Tags::Image
+            ),
+            "Put the hat of <image2> on the cat in <image1>."
+        );
+        assert_eq!(
+            tagged("<image1> is dark. Keep <image1> unchanged.", 1, Tags::Image),
+            "The image is dark. Keep the image unchanged."
+        );
+        assert_eq!(
+            tagged("Make the cat white.", 2, Tags::Picture),
+            "Make the cat white.",
+            "no sentence names a picture it forgot"
+        );
+    }
+
+    #[test]
     fn a_new_picture_is_described_part_by_part_and_its_style_comes_last() {
         let written = Written {
             parts: vec![
@@ -801,8 +964,13 @@ mod tests {
         assert_eq!(written.left_out(request), ["首に赤いリボンを結ぶ"]);
         assert_eq!(written.said(), "猫の毛を白くします。リボンを結びます。");
         assert_eq!(
-            written.gist(request),
+            written.gist(request, &[]),
             "猫の毛を白くします。リボンを結びます。\n（prompt に入らなかった部分: 「首に赤いリボンを結ぶ」）"
+        );
+        assert_eq!(
+            written.gist(request, &["指示になっていない: 首に".to_owned()]),
+            "猫の毛を白くします。リボンを結びます。\n（prompt に入らなかった部分: 「首に赤いリボンを結ぶ」）\n\
+             （prompt が指示と食い違う所: 「指示になっていない: 首に」）"
         );
     }
 

@@ -663,6 +663,7 @@
         target.wrote = {
           gist: written.gist,
           leftOut: written.left_out,
+          differs: written.differs,
           from,
         };
         // on into the prompt, unless the user has gone on with something else meanwhile

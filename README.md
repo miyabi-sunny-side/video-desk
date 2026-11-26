@@ -479,9 +479,10 @@ There are two ways from your words to a video, chosen by the switch under them.
 - **On: the prompt first.** A second box holds the prompt. prompt を書かせる sends your words,
   the length, the shape and the pictures to the LLM as an order would, and puts the prompt
   it writes into the box. No job is made, the GPU is not asked for, and nothing is kept on
-  disk. Under the box the page tells which of your words reached no step and, behind
-  書かれた手順を日本語で読む, says your steps back in your language. 作る then makes the video
-  from the box as it stands. The LLM is not asked again, and nothing is added: neither the
+  disk. Under the box the page tells which of your words reached no step and, for a still
+  with pictures, where the prompt still differs from them (["Making a still"](#making-a-still));
+  behind 書かれた手順を日本語で読む it says your steps back in your language. 作る then makes
+  the video from the box as it stands. The LLM is not asked again, and nothing is added: neither the
   line that rules background music out, nor a sentence for a reference picture the prompt
   does not name.
 
@@ -602,6 +603,23 @@ paragraph:
   sentence, what no instruction touches.
 - From words alone, each thing you say becomes a sentence that describes it, and nothing is
   added but a last sentence on the medium when you name none.
+
+When pictures come with the order, the LLM then reads the prompt once more against your
+words, sentence by sentence and with each picture called by the name you call it. Three
+kinds of fault are acted on:
+
+- the last sentence keeps what your words change (the old light after "背景を設定画にすりかえて");
+- an instruction does not point at the 設定画 your words name (`<Picture 3>` where you wrote
+  設定画3, which is `<Picture 4>`);
+- a part of your words stands in no instruction, or an instruction carries nothing you
+  asked for.
+
+On a fault, the LLM writes its answer once more, told where, and that answer is used if it
+has fewer faults and leaves no more of your words out. A fault still found is told on the
+job and under the prompt box ("prompt が指示と食い違う所: …"); the still is made all the same.
+This costs one more request to the LLM, and two more on a fault. A reading the LLM does not
+answer leaves the prompt as it was written, and a prompt you bring or change yourself is
+used as it is.
 
 These two forms were chosen by making the same orders in several forms with the
 `minimax-h3-image` and the `p-h3-image` model. Told without how the change looks, an image model added three halves of an egg
@@ -1019,7 +1037,7 @@ picture a still changes are not.
 | `GET /api/jobs` | The jobs outside the R18 labels, newest first |
 | `GET /api/jobs?label={id}` | The jobs under one label, R18 or not, in the order of the label, with `videos` as above. `404` for a label that does not exist |
 | `POST /api/jobs` | Orders a video, or a still (multipart form, below). `201` with the job |
-| `POST /api/prompts` | Has the LLM write the prompt of an order, and makes no job (the same form). `200` with `{"prompt", "gist", "left_out"}` |
+| `POST /api/prompts` | Has the LLM write the prompt of an order, and makes no job (the same form). `200` with `{"prompt", "gist", "left_out", "differs"}` |
 | `POST /api/translate` | Translates a passage of a prompt into Japanese or into English. JSON `{"text", "to", "context", "replaces"}`. `200` with `{"text", "lost"}` |
 | `PATCH /api/jobs/{id}` | Puts a job under another label, chooses the take it uses, or both. JSON `{"label": "<id>"}`, `{"chosen": <n>}`, or `{"chosen": null}` for none |
 | `POST /api/jobs/{id}/cancel` | Stops the takes of a job that wait or run |
@@ -1081,15 +1099,17 @@ curl -s localhost:5018/api/jobs -F instruction='猫が振り向く' -F first=sti
 model offered first when none is named, or the name is not on offer). The other fields
 are not looked at. It
 answers with the `prompt` a job of that order would be made from, with `gist`, the steps
-said back in the language of the instruction, and with `left_out`, the parts of the
-instruction that reached no step. An order that would be refused is refused in the same
+said back in the language of the instruction, with `left_out`, the parts of the
+instruction that reached no step, and with `differs`, where the LLM, reading the prompt of a
+still with pictures once more, still finds it to differ from the instruction (empty for a
+video and for a still from words alone). An order that would be refused is refused in the same
 way, and `502` with `llm_unavailable` says that the LLM did not write the prompt. To make
 the video from it, send it back as `prompt`:
 
 ```sh
 curl -s localhost:5018/api/prompts -F instruction='猫が窓の外を見て、こちらへ振り向く'
 # answers {"prompt":"A cat sits on a windowsill …\n\nTimeline:\n- [0s-2.5s] …",
-#   "gist":"猫が窓の外を見ます。こちらへ振り向きます。","left_out":[]}
+#   "gist":"猫が窓の外を見ます。こちらへ振り向きます。","left_out":[],"differs":[]}
 curl -s localhost:5018/api/jobs -F instruction='猫が窓の外を見て、こちらへ振り向く' \
   -F prompt='A cat sits on a windowsill and looks out. Then it turns its head to the camera.'
 ```

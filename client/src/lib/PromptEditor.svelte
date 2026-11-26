@@ -3,7 +3,7 @@
 
   import { passageAt, replaceSpan, type Span } from "./passage";
   import Retranslate from "./Retranslate.svelte";
-  import type { Wrote } from "./view";
+  import { quoted, type Wrote } from "./view";
 
   let {
     value = $bindable(),
@@ -177,9 +177,12 @@
   {/if}
   {#if wrote && wrote.leftOut.length > 0}
     <p class="note danger" role="status">
-      prompt に入らなかった部分: {wrote.leftOut
-        .map((part) => `「${part}」`)
-        .join("")}
+      prompt に入らなかった部分: {quoted(wrote.leftOut)}
+    </p>
+  {/if}
+  {#if wrote && wrote.differs.length > 0}
+    <p class="note danger" role="status">
+      prompt が指示と食い違う所: {quoted(wrote.differs)}
     </p>
   {/if}
   {#if wrote && wrote.gist}

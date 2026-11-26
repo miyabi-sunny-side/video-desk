@@ -1,5 +1,6 @@
 #![allow(clippy::missing_errors_doc, clippy::missing_panics_doc)]
 
+pub mod check;
 pub mod cli;
 pub mod comfy;
 pub mod config;

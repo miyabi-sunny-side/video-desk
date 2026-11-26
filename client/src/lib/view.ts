@@ -13,6 +13,8 @@ export interface Wrote {
   gist: string;
   /** The parts of the instruction that reached no step. */
   leftOut: string[];
+  /** Where the prompt of a still with pictures differs from the instruction, as the LLM found it reading the prompt again. */
+  differs: string[];
   /** What it was written from ({@link writtenFrom}). */
   from: string;
 }
@@ -47,6 +49,11 @@ export interface Draft {
 
 /** A place of the form a picture is put in: where the order begins from, where a video ends, or among the reference pictures. */
 export type Place = "first" | "last" | "ref";
+
+/** `parts` in the brackets the instruction quotes with: 「a」「b」. */
+export function quoted(parts: string[]): string {
+  return parts.map((part) => `「${part}」`).join("");
+}
 
 /** What the pictures of an order are called, by the field they are sent in. */
 const PICTURES = { base: "元画像", first: "開始画", last: "終了画" } as const;

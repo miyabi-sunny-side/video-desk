@@ -29,6 +29,7 @@ const FLAGS = [
   "llm_hold",
   "llm_loses",
   "llm_deaf",
+  "llm_check",
   "comfy_error",
   "gpu_busy",
   "owner",
@@ -90,10 +91,15 @@ function made(): string[] {
 }
 
 /** What the LLM was asked: every request, with the texts it was given. */
-function asked(): { texts: string[]; to?: string }[] {
+function asked(): { texts: string[]; to?: string; asked?: string }[] {
   return calls("llm", "/v1/chat/completions").map(
-    (call) => call.body as { texts: string[]; to?: string },
+    (call) => call.body as { texts: string[]; to?: string; asked?: string },
   );
+}
+
+/** The requests that had the LLM write a prompt: neither a translation nor a reading of a prompt it wrote. */
+function writings(): { texts: string[] }[] {
+  return asked().filter((one) => !one.to && one.asked !== "prompt_check");
 }
 
 /** What is selected in the prompt, or where its caret is. */
@@ -4580,7 +4586,7 @@ test("a picture is changed into a still, which its card shows, opens and saves",
   expect(graph["133"].class_type).toBe("PH3ImageConditioning");
   expect(graph["133"].inputs["images.image_1"]).toBeTruthy();
   expect(graph["136"].inputs.unet_name).toBe("image-b.safetensors");
-  expect(asked().at(-1)!.texts).toEqual([
+  expect(writings().at(-1)!.texts).toEqual([
     "The picture to change, <Picture 1> (the user calls it 元画像):",
     "The request:\n猫の毛を白くする",
   ]);
@@ -4864,6 +4870,80 @@ test("the prompt of a still is written, changed, translated anew and used as it 
   expect(asked().filter((one) => !one.to)).toHaveLength(1);
 });
 
+/** A reply of the reader of a prompt: the light is kept where the words replace the background. */
+const LIGHT_KEPT = JSON.stringify({
+  orders: [1, 3].map((n) => ({
+    words: "",
+    by: [n],
+    back: "",
+    same: "yes",
+    note: "",
+  })),
+  stays: [
+    {
+      thing: "the light",
+      fate: "gone with the background",
+      note: "背景を替えるのに、光を残すと書いています。",
+    },
+  ],
+});
+
+test("where the prompt of a still differs from the words, it is said under the prompt and on the card", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await pickKind(page, "静止画");
+  await stillWords(page).fill("背景を浜辺にする");
+  await pictureInto(page, "元画像", "元画像を選ぶ");
+  await switchEditing(page);
+  // the reader finds the light kept, in the answer and in the answer written again
+  set("llm_check", `${LIGHT_KEPT}\n${LIGHT_KEPT}\n`);
+  await write(page).click();
+  await expect(stillPrompt(page)).toHaveValue(/Make it: 背景を浜辺にする\./);
+  const differs = page.getByRole("status").filter({
+    hasText:
+      "prompt が指示と食い違う所: 「背景を替えるのに、光を残すと書いています。」",
+  });
+  await expect(differs).toBeVisible();
+  await expect(differs).toHaveClass(/danger/);
+  // it wraps where the window is narrow, in either theme
+  for (const theme of ["dark", "light"] as const) {
+    for (const width of [400, 320]) {
+      await test.step(`${theme}, ${width}px`, async () => {
+        await page.emulateMedia({ colorScheme: theme });
+        await page.setViewportSize({ width, height: 800 });
+        await expect(differs).toBeVisible();
+        expect(await overflow(page)).toBe(0);
+        await shot(page, `still-differs-${theme}-${width}`);
+      });
+    }
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await shot(page, "still-differs");
+  expect(
+    asked().map((one) => one.asked),
+    "written, read, written again, read again",
+  ).toEqual(["still_prompt", "prompt_check", "still_prompt", "prompt_check"]);
+
+  // written anew, with nothing found: the line is gone, and nothing holds its place
+  await write(page).click();
+  await expect(differs).toHaveCount(0);
+  await expect(page.locator(".note.danger")).toHaveCount(0);
+
+  // a job whose prompt the LLM wrote, with a difference left: its card tells it
+  await switchEditing(page);
+  set("llm_check", `${LIGHT_KEPT}\n${LIGHT_KEPT}\n`);
+  await make(page).click();
+  const card = cards(page).last();
+  await expect(card).toHaveAttribute("data-phase", "done");
+  await unfold(card);
+  await card.getByText("詳しく").click();
+  await expect(card.locator(".said")).toHaveText(
+    /^「背景を浜辺にする」の絵です。\s+（prompt が指示と食い違う所: 「背景を替えるのに、光を残すと書いています。」）$/,
+  );
+  await shot(page, "still-differs-card");
+});
+
 test("a still is ordered and used next with the keyboard alone", async ({
   page,
 }) => {
@@ -5077,7 +5157,7 @@ test("a still is made by a model of the third family, which reads its pictures u
 
   // the LLM is told the pictures by the tags of the model and the names of their places,
   // and ComfyUI by the tags
-  expect(asked().at(-1)!.texts).toEqual([
+  expect(writings().at(-1)!.texts).toEqual([
     "The picture to change, <image1> (the user calls it 元画像):",
     "Reference image <image2> (the user calls it 設定画 or 設定画1):",
     "The request:\n猫に帽子をかぶせる",
@@ -5146,10 +5226,7 @@ test("a prompt written for one image model is made by another: its tags are rewr
   expect(graphs().at(-1)!["133"].class_type).toBe("TextEncodeQwenImage21");
   await card.getByText("詳しく").click();
   await expect(card.locator("pre")).toHaveText(sent);
-  expect(
-    asked().filter((one) => !one.to),
-    "the LLM wrote once",
-  ).toHaveLength(1);
+  expect(writings(), "the LLM wrote once").toHaveLength(1);
 
   // written for the model of the third family, the prompt calls its one picture
   // "the image" and names it by no tag
@@ -5852,7 +5929,7 @@ async function takesOver(page: Page, text: string, n: number) {
 }
 
 /** How often the LLM was asked to write a prompt. */
-const prompts = () => asked().filter((call) => call.to === undefined).length;
+const prompts = () => writings().length;
 
 /** Gives the job with these words another take through the API, made from `sample`, and waits until it is over. */
 const addTakeOf = prep(

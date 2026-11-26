@@ -56,6 +56,12 @@ LLM (LLM_PORT)
   An answer is cut off where the room the request gives it (max_tokens, a letter for a
   token) ends, as the real one's is: what is left is no JSON.
   llm_hold      while present, a request is not answered
+  A request to read a prompt against the request (prompt_check) is answered before llm_reply
+  is looked at: by default with no difference, every [order] sentence carrying a piece of the
+  request and nothing named as kept.
+  llm_check     the replies to the next such requests, one line each, taken in turn (the line
+                is removed); once they are used up, the default
+  llm_check_down  while present, such a request answers 500
   DIR/llm_most holds the most requests the LLM had at once
 depot (DEPOT_PORT)
   lists the items of depot.json, with what was sent to it, as depot-server v0.1.1 does:
@@ -500,6 +506,9 @@ class Llm(Base):
     def reply(self):
         data = json.loads(self.body())
         content = data["messages"][1]["content"]
+        if isinstance(content, str):
+            # a request that is one text, with no picture
+            content = [{"type": "text", "text": content}]
         texts = [part["text"] for part in content if part["type"] == "text"]
         images = [part["image_url"]["url"][:23] for part in content if part["type"] == "image_url"]
         passage = next((text.split("\n", 1)[1] for text in texts if text.startswith("The passage:")), None)
@@ -517,7 +526,11 @@ class Llm(Base):
             time.sleep(0.05)
         if flag("llm_down"):
             return self.answer({"error": "overloaded"}, 500)
-        if flag("llm_reply"):
+        if asked == "prompt_check":
+            if flag("llm_check_down"):
+                return self.answer({"error": "overloaded"}, 500)
+            reply = checked(texts[0])
+        elif flag("llm_reply"):
             reply = open(path("llm_reply")).read()
         elif passage is not None:
             told = any(text.startswith("Your last answer did not keep") for text in texts) and not flag("llm_deaf")
@@ -554,6 +567,21 @@ class Llm(Base):
             open(path("llm_down"), "w").close()
         room = data.get("max_tokens") or len(reply)
         self.answer({"choices": [{"message": {"content": reply[:room]}, "finish_reason": "stop" if len(reply) <= room else "length"}]})
+
+
+def checked(text):
+    """The reply to a request to read a prompt: the next line of llm_check, or no difference."""
+    with lock:
+        if flag("llm_check"):
+            lines = open(path("llm_check")).read().splitlines()
+            if lines:
+                with open(path("llm_check"), "w") as f:
+                    f.write("".join(line + "\n" for line in lines[1:]))
+                return lines[0]
+    sentences = text.split("The prompt:\n", 1)[1].split("\n")
+    orders = [{"words": "", "by": [n], "back": "", "same": "yes", "note": ""}
+              for n, sentence in enumerate(sentences, 1) if sentence.startswith(f"{n}. [order] ")]
+    return json.dumps({"orders": orders, "stays": []})
 
 
 def catalog():

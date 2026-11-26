@@ -355,6 +355,8 @@ export interface Written {
   gist: string;
   /** The parts of the instruction that reached no step. */
   left_out: string[];
+  /** Where the prompt of a still with pictures differs from the instruction. Empty for a video. */
+  differs: string[];
 }
 
 /** Has the LLM write the prompt of an order. `form` is the order (`promptForm`). */

@@ -27,6 +27,7 @@ import {
   pickThumb,
   pictureName,
   placeName,
+  quoted,
   refusalText,
   sameness,
   scrollToShow,
@@ -587,6 +588,7 @@ describe("what the LLM wrote for the form", () => {
   const wrote = (draft: Draft) => ({
     gist: "",
     leftOut: [],
+    differs: [],
     from: writtenFrom(draft),
   });
 
@@ -1217,5 +1219,15 @@ describe("destinations", () => {
     expect(placeName("first", "still")).toBe(pictureName("base"));
     expect(placeName("first", "video")).toBe(pictureName("first"));
     expect(placeName("last", "video")).toBe(pictureName("last"));
+  });
+});
+
+describe("quoted", () => {
+  it("puts each part in the brackets the instruction quotes with", () => {
+    expect(quoted(["首に", "赤いリボン"])).toBe("「首に」「赤いリボン」");
+    expect(quoted(["残すと書いている: the lighting"])).toBe(
+      "「残すと書いている: the lighting」",
+    );
+    expect(quoted([])).toBe("");
   });
 });

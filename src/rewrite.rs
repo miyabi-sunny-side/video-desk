@@ -282,7 +282,7 @@ impl Written {
     /// their language, and the parts of the request that reached no step.
     #[must_use]
     pub fn gist(&self, request: &str) -> String {
-        gist(&self.said(), &self.left_out(request))
+        gist(&self.said(), &self.left_out(request), &[])
     }
 }
 
@@ -302,20 +302,25 @@ pub(crate) fn said<'a>(backs: impl Iterator<Item = &'a str>) -> String {
         .collect()
 }
 
-/// What the user reads to check an answer: what it `said` back, and the parts of the
-/// request it `missed`.
-pub(crate) fn gist(said: &str, missed: &[String]) -> String {
-    let note = if missed.is_empty() {
-        String::new()
-    } else {
-        format!("（prompt に入らなかった部分: {}）", quoted(missed))
+/// What the user reads to check an answer: what it `said` back, the parts of the request it
+/// `missed`, and where its prompt `differs` from the request (as a reader found it).
+pub(crate) fn gist(said: &str, missed: &[String], differs: &[String]) -> String {
+    let note = |head: &str, texts: &[String]| {
+        if texts.is_empty() {
+            String::new()
+        } else {
+            format!("（{head}: {}）", quoted(texts))
+        }
     };
-    [said, note.as_str()]
-        .iter()
-        .filter(|part| !part.is_empty())
-        .copied()
-        .collect::<Vec<_>>()
-        .join("\n")
+    [
+        said.to_owned(),
+        note("prompt に入らなかった部分", missed),
+        note("prompt が指示と食い違う所", differs),
+    ]
+    .into_iter()
+    .filter(|part| !part.is_empty())
+    .collect::<Vec<_>>()
+    .join("\n")
 }
 
 /// `texts` in the brackets the user's language quotes with: 「a」「b」.
@@ -923,6 +928,29 @@ mod tests {
             "the steps alone, for what tells the missing parts apart"
         );
         assert_eq!(written(vec![step("It rains.", "", 1.0)]).gist(""), "");
+    }
+
+    #[test]
+    fn where_a_prompt_differs_from_the_request_is_told_after_what_it_left_out() {
+        let missed = strings(&["首に"]);
+        let differs = strings(&[
+            "設定画3を指していない: 背景を設定画3にすりかえて。",
+            "残すと書いている: the lighting",
+        ]);
+        assert_eq!(
+            gist("猫が振り向きます。", &missed, &differs),
+            "猫が振り向きます。\n（prompt に入らなかった部分: 「首に」）\n\
+             （prompt が指示と食い違う所: 「設定画3を指していない: 背景を設定画3にすりかえて。」「残すと書いている: the lighting」）"
+        );
+        assert_eq!(
+            gist("猫が振り向きます。", &[], &differs[1..]),
+            "猫が振り向きます。\n（prompt が指示と食い違う所: 「残すと書いている: the lighting」）"
+        );
+        assert_eq!(
+            gist("", &[], &differs[..1]),
+            "（prompt が指示と食い違う所: 「設定画3を指していない: 背景を設定画3にすりかえて。」）"
+        );
+        assert_eq!(gist("猫が振り向きます。", &[], &[]), "猫が振り向きます。");
     }
 
     #[test]

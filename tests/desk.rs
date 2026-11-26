@@ -1241,8 +1241,9 @@ async fn a_prompt_is_written_for_an_order_that_is_not_made() {
                        non_diegetic_music: N/A",
             "gist": "「猫が振り向く」の動画です。",
             "left_out": [],
+            "differs": [],
         }),
-        "the prompt a job of this order would be made with"
+        "the prompt a job of this order would be made with; a video's prompt is not read again"
     );
     let asked = rig.posts("llm", "/v1/chat/completions");
     assert_eq!(asked.len(), 1, "{asked:?}");
@@ -4295,6 +4296,239 @@ async fn words_a_still_left_out_are_asked_for_again() {
     assert_eq!(job["gist"], "「猫の首に赤いリボンを結ぶ」の絵です。");
 }
 
+/// A still that changes a picture after a reference picture, with a fixed seed.
+fn still_with_pictures(instruction: &str) -> Form {
+    still(instruction)
+        .text("seed", "42")
+        .part("base", file(png(64, 36), "frame.png"))
+        .part("ref", file(png(80, 40), "beach.png"))
+}
+
+/// The prompt the stand-in's answer makes for an instruction, without the sentences that name
+/// the pictures.
+fn made_of(instruction: &str) -> String {
+    format!("Make it: {instruction}. It looks new. Keep the light. Everything else stays.")
+}
+
+/// A reply of the reader that finds the light kept where the request replaces the background.
+const LIGHT_KEPT: &str = r#"{"orders": [{"words": "", "by": [1], "back": "", "same": "yes", "note": ""}, {"words": "", "by": [3], "back": "", "same": "yes", "note": ""}], "stays": [{"thing": "the light", "fate": "gone with the background", "note": "背景を替えるのに、光を残すと書いています。"}]}"#;
+
+#[tokio::test]
+async fn the_prompt_of_a_still_with_pictures_is_read_again_against_the_request() {
+    let rig = Rig::stills().await;
+    let id = rig.ordered(still_with_pictures("背景を浜辺にする")).await;
+    let job = rig.reaches(&id, "done").await;
+    let asked = rig.posts("llm", "/v1/chat/completions");
+    assert_eq!(asked.len(), 2, "written, then read: {asked:?}");
+    assert_eq!(asked[0]["asked"], "still_prompt");
+    let read = &asked[1];
+    assert_eq!(read["asked"], "prompt_check");
+    assert_eq!(read["images"], json!([]), "the reader is shown no picture");
+    assert_eq!(read["seed"], 42);
+    assert_eq!(read["order"], json!(["orders", "stays"]));
+    assert_eq!(
+        read["system"],
+        "You check a prompt that was written for an image model against what the user asked for"
+    );
+    assert_eq!(
+        read["texts"],
+        json!([
+            "The pictures: 元画像 (the picture to change), 設定画 (reference image)\n\
+             \n\
+             The request:\n\
+             背景を浜辺にする\n\
+             \n\
+             The prompt:\n\
+             1. [order] Make it: 背景を浜辺にする.\n\
+             2. [looks] It looks new.\n\
+             3. [order] Keep the light.\n\
+             4. [stays] Everything else stays."
+        ]),
+        "the sentences as the code put them together, the pictures by their names"
+    );
+    assert_eq!(
+        job["prompt"],
+        format!(
+            "<Picture 1> shows the thing 1. <Picture 2> shows the thing 2. {}",
+            made_of("背景を浜辺にする")
+        ),
+        "a prompt the reader finds no fault in is made as it was written"
+    );
+    assert_eq!(job["gist"], "「背景を浜辺にする」の絵です。");
+    let checked = rig.logged("the prompt is checked");
+    assert_eq!(checked.len(), 1, "{checked:?}");
+    assert!(
+        checked[0].contains("found=0") && checked[0].contains("again_asked=false"),
+        "{checked:?}"
+    );
+    assert!(
+        !checked[0].contains("浜辺"),
+        "the log quotes nothing of the job: {checked:?}"
+    );
+
+    // the one picture of the third family is "the image" to the reader too
+    let qwen = Rig::qwen().await;
+    let form = still("猫の毛を白くする")
+        .text("model", "画像 Q")
+        .part("base", file(png(64, 36), "frame.png"));
+    let id = qwen.ordered(form).await;
+    qwen.reaches(&id, "done").await;
+    let asked = qwen.posts("llm", "/v1/chat/completions");
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    let text = asked[1]["texts"][0].as_str().unwrap();
+    assert!(
+        text.starts_with(
+            "The pictures: 元画像 (the picture to change). The prompt calls it \"the image\".\n"
+        ),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn a_still_whose_prompt_differs_from_the_request_is_written_again_once() {
+    let rig = Rig::stills().await;
+    // the reader finds the light kept once; the answer written again it finds right
+    rig.set("llm_check", LIGHT_KEPT);
+    let id = rig.ordered(still_with_pictures("背景を浜辺にする")).await;
+    let job = rig.reaches(&id, "done").await;
+    let asked = rig.posts("llm", "/v1/chat/completions");
+    let kinds: Vec<&Value> = asked.iter().map(|asked| &asked["asked"]).collect();
+    assert_eq!(
+        kinds,
+        [
+            "still_prompt",
+            "prompt_check",
+            "still_prompt",
+            "prompt_check"
+        ],
+        "written, read, written again, read again"
+    );
+    let again = asked[2]["texts"].as_array().unwrap();
+    assert_eq!(
+        again.last().unwrap(),
+        &format!(
+            "A reader checked the prompt that was put together from your last answer against the \
+             request. That prompt was:\n\
+             {}\n\
+             It does not say what the user said in these places:\n\
+             - \"keeps\" names \"the light\", which the request does not leave as it is. \
+             背景を替えるのに、光を残すと書いています。\n\
+             Write your answer again so that these places say what the user said. Change nothing else.",
+            made_of("背景を浜辺にする")
+        ),
+        "told last, after the request"
+    );
+    assert_eq!(
+        asked[2]["images"].as_array().unwrap().len(),
+        2,
+        "with the pictures"
+    );
+    assert_eq!(asked[2]["seed"], 45, "a seed of its own");
+    assert_eq!(
+        job["gist"], "「背景を浜辺にする」の絵です。",
+        "nothing differs in the answer written again"
+    );
+
+    // a reader that finds the same fault every time: it is written again once, and the
+    // difference is told with the job, which is made all the same
+    rig.set(
+        "llm_check",
+        &format!("{LIGHT_KEPT}\n{LIGHT_KEPT}\n{LIGHT_KEPT}\n"),
+    );
+    let id = rig.ordered(still_with_pictures("背景を浜辺にする")).await;
+    let job = rig.reaches(&id, "done").await;
+    let asked = rig.posts("llm", "/v1/chat/completions");
+    assert_eq!(asked.len(), 8, "four more, and no third time: {asked:?}");
+    assert_eq!(
+        job["gist"],
+        "「背景を浜辺にする」の絵です。\n（prompt が指示と食い違う所: 「背景を替えるのに、光を残すと書いています。」）"
+    );
+    assert_eq!(
+        job["prompt"],
+        format!(
+            "<Picture 1> shows the thing 1. <Picture 2> shows the thing 2. {}",
+            made_of("背景を浜辺にする")
+        )
+    );
+    rig.clear("llm_check");
+
+    // the page is told it with a prompt written without making it
+    rig.set("llm_check", &format!("{LIGHT_KEPT}\n{LIGHT_KEPT}\n"));
+    let (status, draft) = rig.drafted(still_with_pictures("背景を浜辺にする")).await;
+    assert_eq!(status, 200, "{draft}");
+    assert_eq!(
+        draft["differs"],
+        json!(["背景を替えるのに、光を残すと書いています。"]),
+        "{draft}"
+    );
+    assert_eq!(draft["gist"], "「背景を浜辺にする」の絵です。", "{draft}");
+    let (status, draft) = rig.drafted(still_with_pictures("背景を浜辺にする")).await;
+    assert_eq!(status, 200, "{draft}");
+    assert_eq!(draft["differs"], json!([]), "nothing differs: {draft}");
+    let checked = rig.logged("the prompt is checked");
+    assert!(
+        checked
+            .iter()
+            .all(|line| !line.contains("浜辺") && !line.contains("光")),
+        "the log quotes nothing of the job: {checked:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_prompt_the_reader_cannot_read_is_used_as_it_was_written() {
+    let rig = Rig::stills().await;
+    rig.set("llm_check_down", "");
+    let id = rig.ordered(still_with_pictures("背景を浜辺にする")).await;
+    let job = rig.reaches(&id, "done").await;
+    let asked = rig.posts("llm", "/v1/chat/completions");
+    assert_eq!(asked.len(), 2, "not written again: {asked:?}");
+    assert_eq!(job["gist"], "「背景を浜辺にする」の絵です。");
+    assert_eq!(
+        job["prompt"],
+        format!(
+            "<Picture 1> shows the thing 1. <Picture 2> shows the thing 2. {}",
+            made_of("背景を浜辺にする")
+        )
+    );
+    let warned = rig.logged("the prompt could not be checked");
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert!(
+        warned[0].contains("WARN") && warned[0].contains(&id),
+        "{warned:?}"
+    );
+    assert!(!warned[0].contains("500"), "why is not told: {warned:?}");
+    rig.clear("llm_check_down");
+
+    // nor a reply that is no reading
+    rig.set("llm_check", "Looks fine to me.");
+    let (status, draft) = rig.drafted(still_with_pictures("背景を浜辺にする")).await;
+    assert_eq!(status, 200, "{draft}");
+    assert_eq!(draft["differs"], json!([]));
+    assert_eq!(rig.posts("llm", "/v1/chat/completions").len(), 4);
+}
+
+#[tokio::test]
+async fn only_a_still_with_pictures_has_its_prompt_read_again() {
+    let rig = Rig::stills().await;
+    let id = rig.ordered(still("窓辺で眠る猫")).await;
+    rig.reaches(&id, "done").await;
+    let id = rig
+        .ordered(words("猫が振り向く").part("first", file(png(64, 36), "a.png")))
+        .await;
+    rig.reaches(&id, "done").await;
+    let (status, draft) = rig.drafted(still("窓辺で眠る猫")).await;
+    assert_eq!(status, 200, "{draft}");
+    assert_eq!(draft["differs"], json!([]));
+    let asked = rig.posts("llm", "/v1/chat/completions");
+    let kinds: Vec<&Value> = asked.iter().map(|asked| &asked["asked"]).collect();
+    assert_eq!(
+        kinds,
+        ["still_prompt", "video_prompt", "still_prompt"],
+        "words alone and a video are written once"
+    );
+    assert!(rig.logged("the prompt is checked").is_empty());
+}
+
 #[tokio::test]
 async fn one_model_makes_way_for_the_next_between_videos_and_stills() {
     let rig = Rig::stills().await;
@@ -4798,8 +5032,12 @@ async fn a_still_of_the_third_family_from_one_picture_names_it_by_no_tag() {
     let id = rig.ordered(form("画像 B")).await;
     let job = rig.reaches(&id, "done").await;
     let asked = rig.posts("llm", "/v1/chat/completions");
+    let written = asked
+        .iter()
+        .rev()
+        .find(|asked| asked["asked"] == "still_prompt");
     assert_eq!(
-        asked.last().unwrap()["texts"][0],
+        written.unwrap()["texts"][0],
         "The picture to change, <Picture 1> (the user calls it 元画像):"
     );
     assert_eq!(
