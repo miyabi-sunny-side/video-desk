@@ -9,7 +9,11 @@ import {
   emptyDraft,
   failureText,
   formKind,
+  goneAt,
   imageModelFor,
+  lost,
+  stillName,
+  wanted,
   refsRoom,
   frameAt,
   frameCount,
@@ -425,6 +429,18 @@ describe("refusalText", () => {
     );
     expect(refusalText("storage", null, "disk full")).toBe("disk full");
   });
+
+  it("tells a picture that is gone from a depot that did not answer", () => {
+    expect(refusalText("picture_gone", "ref1", "x")).toBe(
+      "設定画 1 の絵が無くなっています。選び直すか、外してください",
+    );
+    expect(refusalText("picture_gone", "base", "x", "still")).toBe(
+      "元画像の絵が無くなっています。選び直すか、外してください",
+    );
+    expect(refusalText("depot_unavailable", "first", "x")).toBe(
+      "depot から開始画を取れませんでした。少し待って、もう一度試してください",
+    );
+  });
 });
 
 describe("when", () => {
@@ -517,7 +533,7 @@ describe("drafts", () => {
     expect(modelFor(job({ model: other }), twice, "丁寧")).toBe("本体 A");
   });
 
-  it("take over the words, the pictures and the settings of a job, with a fresh seed", () => {
+  it("take over the words and the settings of a job, with a fresh seed: its pictures come as copies", () => {
     const made = job({
       seconds: 8,
       shape: "tall",
@@ -540,9 +556,10 @@ describe("drafts", () => {
       seed: "",
       model: "本体 A",
       imageModel: "画像 B",
-      first: { kind: "job", id: made.id, file: "first.png" },
+      // the form holds copies of its own (copiesOf): the job may be deleted meanwhile
+      first: null,
       last: null,
-      refs: [{ kind: "job", id: made.id, file: "ref1.jpg" }],
+      refs: [],
     });
   });
 
@@ -617,7 +634,8 @@ describe("what the LLM wrote for the form", () => {
       { seed: "7" },
       { first: null },
       { first: { kind: "file" as const, file, url: "blob:2" } },
-      { last: { kind: "job" as const, id: "j1", file: "last.png" } },
+      { last: { kind: "file" as const, file, url: "blob:3" } },
+      { first: { kind: "gone" as const } },
       { refs: [{ kind: "depot" as const, source: "a", path: "b.png" }] },
     ]) {
       expect(outdated({ ...draft, ...change }), JSON.stringify(change)).toBe(
@@ -657,7 +675,7 @@ describe("unready", () => {
   });
 
   it("says how many reference pictures are too many for what is ordered", () => {
-    const picture: Pick = { kind: "job", id: "j1", file: "ref1.png" };
+    const picture: Pick = { kind: "depot", source: "comfyui", path: "a.png" };
     const refs = (n: number) => Array.from({ length: n }, () => picture);
     const draft: Draft = { ...emptyDraft(INFO), instruction: "猫" };
     // the pictures stay in the form when what is ordered is changed: a video takes 4 here
@@ -672,6 +690,115 @@ describe("unready", () => {
     );
     // the picture a video ends with is no picture of a still
     expect(unready({ ...still, last: picture }, INFO)).toBeNull();
+  });
+
+  it("names the first slot whose picture is gone, as the server would, and is not sent", () => {
+    const gone: Pick = { kind: "gone" };
+    const there: Pick = { kind: "depot", source: "comfyui", path: "a.png" };
+    const draft: Draft = { ...emptyDraft(INFO), instruction: "猫" };
+    const said = (place: string) =>
+      `${place}の絵が無くなっています。選び直すか、外してください`;
+    expect(unready({ ...draft, first: gone }, INFO)).toBe(said("開始画"));
+    expect(unready({ ...draft, last: gone }, INFO)).toBe(said("終了画"));
+    expect(unready({ ...draft, refs: [there, gone] }, INFO)).toBe(
+      said("設定画 2 "),
+    );
+    expect(
+      unready({ ...draft, first: there, last: gone, refs: [gone] }, INFO),
+      "the first of them",
+    ).toBe(said("終了画"));
+    const still: Draft = { ...draft, kind: "still" };
+    expect(unready({ ...still, first: gone }, INFO)).toBe(said("元画像"));
+    expect(
+      unready({ ...still, last: gone }, INFO),
+      "what a still does not send",
+    ).toBeNull();
+    // the prompt is written from the same pictures: the same check, without the prompt's
+    expect(lost({ ...draft, edit: true, first: gone })).toBe(said("開始画"));
+    expect(lost({ ...draft, edit: true, prompt: "" })).toBeNull();
+    expect(lost({ ...still, last: gone })).toBeNull();
+  });
+});
+
+describe("goneAt", () => {
+  it("is the place of the form a slot the server names is in", () => {
+    expect(goneAt("first")).toBe("first");
+    expect(goneAt("base"), "the picture a still changes").toBe("first");
+    expect(goneAt("last")).toBe("last");
+    expect(goneAt("ref1")).toEqual({ ref: 0 });
+    expect(goneAt("ref9")).toEqual({ ref: 8 });
+    for (const other of [null, "", "ref", "ref0", "refs1", "other"]) {
+      expect(goneAt(other), String(other)).toBeNull();
+    }
+  });
+});
+
+describe("copies of a job's pictures", () => {
+  it("are fetched from the pictures of the job, named as they were handed in, with the depot item they came from", () => {
+    const made = job({
+      id: "20261124-153012-2abc",
+      pictures: {
+        first: {
+          file: "first.png",
+          width: 1,
+          height: 1,
+          name: "始め.png",
+          depot: "threejs/office.png",
+        },
+        last: { file: "last.webp", width: 1, height: 1, name: "終わり.webp" },
+        base: null,
+        refs: [
+          // a picture of an earlier version, which kept no name
+          { file: "ref1.jpg", width: 1, height: 1 },
+          {
+            file: "ref2.png",
+            width: 1,
+            height: 1,
+            name: "猫.png",
+            depot: "video-desk/refs/猫-0123abcd.png",
+          },
+        ],
+      },
+    });
+    const at = "/api/jobs/20261124-153012-2abc/pictures";
+    expect(wanted(made)).toEqual({
+      first: {
+        url: `${at}/first.png`,
+        name: "始め.png",
+        depot: "threejs/office.png",
+      },
+      last: { url: `${at}/last.webp`, name: "終わり.webp", depot: null },
+      refs: [
+        { url: `${at}/ref1.jpg`, name: "ref1.jpg", depot: null },
+        {
+          url: `${at}/ref2.png`,
+          name: "猫.png",
+          depot: "video-desk/refs/猫-0123abcd.png",
+        },
+      ],
+    });
+    expect(wanted(job())).toEqual({ first: null, last: null, refs: [] });
+  });
+
+  it("of a still begin from the picture it changed", () => {
+    const at = "/api/jobs/20261124-153012-2abc/pictures";
+    expect(wanted(still())).toEqual({
+      first: { url: `${at}/base.png`, name: "base.png", depot: null },
+      last: null,
+      refs: [{ url: `${at}/ref1.jpg`, name: "ref1.jpg", depot: null }],
+    });
+  });
+
+  it("of a still that is used next are named as the desk names them", () => {
+    expect(stillName("20261124-153012-2abc", 1)).toBe(
+      "20261124-153012-2abc.png",
+    );
+    expect(stillName("20261124-153012-2abc", 2)).toBe(
+      "20261124-153012-2abc-2.png",
+    );
+    expect(stillName("20261124-153012-2abc", 12)).toBe(
+      "20261124-153012-2abc-12.png",
+    );
   });
 });
 
@@ -727,9 +854,10 @@ describe("sameness", () => {
       // the same file, chosen once more
       { first: { kind: "file", file, url: "blob:b" } },
       { first: null },
-      { last: { kind: "job", id: "j1", file: "last.png" } },
+      { first: { kind: "gone" } },
+      { last: { kind: "file", file, url: "blob:c" } },
       { refs: [] },
-      { refs: [{ kind: "still", id: "j1", take: 2 }] },
+      { refs: [{ kind: "depot", source: "threejs", path: "other.png" }] },
     ];
     for (const change of changes) {
       expect(
@@ -751,7 +879,7 @@ describe("sameness", () => {
     expect(sameness({ ...still, model: "本体 A" }, "default")).toBe(one);
     expect(
       sameness(
-        { ...still, last: { kind: "job", id: "j1", file: "last.png" } },
+        { ...still, last: { kind: "file", file, url: "blob:c" } },
         "default",
       ),
     ).toBe(one);
@@ -765,9 +893,6 @@ describe("sameness", () => {
 
 describe("pickThumb", () => {
   it("points at the small copy of each kind of picture", () => {
-    expect(pickThumb({ kind: "job", id: "j1", file: "first.png" })).toBe(
-      "/api/jobs/j1/pictures/first.thumb.jpg",
-    );
     expect(
       pickThumb({
         kind: "depot",
@@ -782,6 +907,8 @@ describe("pickThumb", () => {
 
 describe("orderForm", () => {
   const file = new File(["x"], "a.png", { type: "image/png" });
+  const other = new File(["y"], "end.png", { type: "image/png" });
+  const sheet = new File(["z"], "b.png", { type: "image/png" });
   const draft: Draft = {
     kind: "video",
     imageModel: "",
@@ -795,12 +922,27 @@ describe("orderForm", () => {
     seed: " 7 ",
     model: "本体 A",
     first: { kind: "file", file, url: "blob:1" },
-    last: { kind: "job", id: "j1", file: "last.png" },
+    last: {
+      kind: "file",
+      file: other,
+      url: "blob:2",
+      depot: "threejs/end.png",
+    },
     refs: [
       { kind: "depot", source: "comfyui", path: "a/b.png" },
-      { kind: "job", id: "j1", file: "ref1.png" },
+      {
+        kind: "file",
+        file: sheet,
+        url: "blob:3",
+        depot: "video-desk/refs/b.png",
+      },
     ],
   };
+  const fields = (form: FormData) =>
+    [...form.entries()].map(([name, value]) => [
+      name,
+      value instanceof File ? `file:${value.name}` : value,
+    ]);
 
   it("carries the words, the settings and each picture in its slot", () => {
     const form = orderForm(draft, "20261125-101500-2abc");
@@ -811,10 +953,41 @@ describe("orderForm", () => {
     expect(form.get("seed")).toBe("7");
     expect(form.get("model")).toBe("本体 A");
     expect((form.get("first") as File).name).toBe("a.png");
-    expect(form.get("last")).toBe("job:j1/last.png");
-    expect(form.getAll("ref")).toEqual([
-      "depot:comfyui/a/b.png",
-      "job:j1/ref1.png",
+    expect((form.get("last") as File).name).toBe("end.png");
+    expect(form.getAll("ref")).toHaveLength(2);
+  });
+
+  it("names the depot item a file came from right after the file, and for no other", () => {
+    const pictures = fields(orderForm(draft, "default")).filter(([name]) =>
+      /^(first|last|base|ref)/.test(name as string),
+    );
+    expect(pictures).toEqual([
+      ["first", "file:a.png"],
+      ["last", "file:end.png"],
+      ["last_depot", "threejs/end.png"],
+      ["ref", "depot:comfyui/a/b.png"],
+      ["ref", "file:b.png"],
+      ["ref_depot", "video-desk/refs/b.png"],
+    ]);
+    // the prompt is written from the same pictures
+    expect(
+      fields(promptForm(draft)).filter(([name]) =>
+        (name as string).endsWith("_depot"),
+      ),
+    ).toEqual([
+      ["last_depot", "threejs/end.png"],
+      ["ref_depot", "video-desk/refs/b.png"],
+    ]);
+    // a still sends the picture a video begins with as the one it changes
+    const changed = orderForm(
+      { ...draft, kind: "still", first: draft.last, imageModel: "画像 B" },
+      "default",
+    );
+    expect(
+      fields(changed).filter(([name]) => /^(base|last)/.test(name as string)),
+    ).toEqual([
+      ["base", "file:end.png"],
+      ["base_depot", "threejs/end.png"],
     ]);
   });
 
@@ -847,8 +1020,10 @@ describe("orderForm", () => {
       "first",
       "instruction",
       "last",
+      "last_depot",
       "ref",
       "ref",
+      "ref_depot",
       "seconds",
       "seed",
       "shape",
@@ -952,7 +1127,11 @@ describe("scrollToShow", () => {
 describe("stills", () => {
   const picture = new File(["x"], "frame.png", { type: "image/png" });
   const base: Pick = { kind: "file", file: picture, url: "blob:frame" };
-  const made: Pick = { kind: "still", id: "20261124-153012-2abc", take: 2 };
+  const made: Pick = {
+    kind: "file",
+    file: new File(["y"], "20261124-153012-2abc-2.png", { type: "image/png" }),
+    url: "blob:made",
+  };
   const fields = (form: FormData) =>
     [...form.entries()].map(([name, value]) => [
       name,
@@ -968,7 +1147,7 @@ describe("stills", () => {
   });
 
   it("are ordered with the picture to change and the image model, and without a length", () => {
-    const last: Pick = { kind: "job", id: "j1", file: "last.png" };
+    const last: Pick = { kind: "depot", source: "threejs", path: "end.png" };
     const draft: Draft = {
       ...emptyDraft(INFO),
       kind: "still",
@@ -985,7 +1164,7 @@ describe("stills", () => {
       ["instruction", "猫の毛を白くする"],
       ["seed", "7"],
       ["base", "file:frame.png"],
-      ["ref", "still:20261124-153012-2abc/2"],
+      ["ref", "file:20261124-153012-2abc-2.png"],
       ["label", "default"],
       ["model", "画像 B"],
     ]);
@@ -1007,7 +1186,7 @@ describe("stills", () => {
       ["instruction", "猫の毛を白くする"],
       ["seed", "7"],
       ["base", "file:frame.png"],
-      ["ref", "still:20261124-153012-2abc/2"],
+      ["ref", "file:20261124-153012-2abc-2.png"],
       ["model", "画像 B"],
     ]);
   });
@@ -1027,7 +1206,7 @@ describe("stills", () => {
   });
 
   it("change the picture a video begins with: the form holds one picture for the two", () => {
-    const last: Pick = { kind: "job", id: "j1", file: "last.png" };
+    const last: Pick = { kind: "depot", source: "threejs", path: "end.png" };
     const draft: Draft = {
       ...emptyDraft(INFO),
       instruction: "猫",
@@ -1036,7 +1215,7 @@ describe("stills", () => {
     };
     const video = fields(orderForm(draft, "default"));
     expect(video).toContainEqual(["first", "file:frame.png"]);
-    expect(video).toContainEqual(["last", "job:j1/last.png"]);
+    expect(video).toContainEqual(["last", "depot:threejs/end.png"]);
     expect(video.map(([name]) => name)).not.toContain("base");
     const still = fields(orderForm({ ...draft, kind: "still" }, "default"));
     expect(still).toContainEqual(["base", "file:frame.png"]);
@@ -1063,15 +1242,8 @@ describe("stills", () => {
     const draft = draftFrom(still(), "instruction", INFO, "本体 A", "画像 A");
     expect(draft.kind).toBe("still");
     expect(draft.instruction).toBe("猫の毛を白くする");
-    expect(draft.last).toBeNull();
-    expect(draft.first).toEqual({
-      kind: "job",
-      id: "20261124-153012-2abc",
-      file: "base.png",
-    });
-    expect(draft.refs).toEqual([
-      { kind: "job", id: "20261124-153012-2abc", file: "ref1.jpg" },
-    ]);
+    // its pictures come as copies (wanted): the picture it changed where a video begins
+    expect([draft.first, draft.last, draft.refs]).toEqual([null, null, []]);
     expect(draft.imageModel).toBe("画像 B");
     expect(draft.model, "the video model the form shows").toBe("本体 A");
     expect(draft.seconds, "a length that is on offer").toBe(5);
@@ -1132,12 +1304,6 @@ describe("stills", () => {
     // another model reads the same prompt: the desk rewrites its tags when it is ordered
     const wrote = writtenFrom({ ...draft, imageModel: "画像 Q" });
     expect(writtenFrom({ ...draft, imageModel: "画像 B" })).toBe(wrote);
-  });
-
-  it("are shown and handed on as pictures", () => {
-    expect(pickThumb(made)).toBe(
-      "/api/jobs/20261124-153012-2abc/takes/2/still",
-    );
   });
 
   it("take as many reference pictures as their model has room for", () => {

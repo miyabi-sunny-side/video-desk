@@ -119,6 +119,10 @@ first and the videos follow below it.
   A video takes up to nine 設定画: the empty 設定画 slot takes several at once (mark them in the
   depot and press "N 枚を入れる", or choose or drop several files). They are numbered in the
   order they go in.
+- The form keeps its own copy of a picture that a job sends to it: deleting the job, or the
+  take of a still you used next, leaves the form as it is. A picture the depot no longer has
+  shows 無くなりました in its slot, and nothing is sent until you choose another or take it
+  off.
 - The window of a 設定画 has three tabs. 同ラベル, which it opens on, lists the pictures under
   the depot's label that has the name of the open label, where the 設定画 of earlier orders
   under it are kept ([Reference pictures in the depot](#reference-pictures-in-the-depot)): a
@@ -1004,7 +1008,8 @@ picture a still changes are not.
   picture the depot has there already is not sent again, only given the label when it lacks
   it. A picture of an earlier job keeps the name and the depot item it came with; a still is
   named `<job>.png`, or `<job>-<n>.png` for take `n` from 2 on.
-- **A picture from the depot** is given the label where it is. Nothing is copied.
+- **A picture from the depot**, or a file that names the item it came from
+  (`ref_depot`), is given the label where it is. Nothing is copied.
 - **Under an R18 label** the depot is told to make its label of that name R18 before anything
   else, and the picture is sent to `r18/refs/…` with `zone=r18`, as an export is
   ([Joining a label's videos](#joining-a-labels-videos)). A picture from the depot is copied
@@ -1067,6 +1072,7 @@ Fields of `POST /api/jobs`:
 | `model` | The name of the video model; left out for the one `GET /api/info` names in `default_model`. For a still, the name of an image model, or left out for `default_image_model` |
 | `first`, `last`, `ref` (repeatable) | A file, or `job:<id>/<file>` for a picture of an earlier job, or `still:<id>` for the still of the take an earlier job uses, `still:<id>/<n>` for that of its take `n`, or `depot:<source>/<path>`. A still takes no `first` and no `last` |
 | `base` | For a still: the picture it changes, given as the other pictures are. Left out, the still is made from the words alone |
+| `first_depot`, `last_depot`, `base_depot`, `ref_depot` | Right after a file in that slot (`ref_depot` after a `ref`): the depot item the file came from, as `<source>/<path>`. The job's picture keeps it as its `depot`, and the item is given the label in place of a copy. Anywhere else, or not of that form, it is `invalid` |
 
 A browser sends the line breaks of a form as CR LF; `instruction` and `prompt` are read with LF.
 
@@ -1162,7 +1168,9 @@ in `failure.message`. An order that is not taken answers `400` with `{"error", "
 `"slot"` when a picture is the reason; a `model` that is not on offer is `no_such_model`, a
 still on a desk without image models `stills_not_offered`, and a picture in a slot that
 what is ordered does not have (`base` for a video, `first` or `last` for a still)
-`picture_misplaced`.
+`picture_misplaced`. A picture that is not there any more (the job, the take or the depot
+item it names is gone) is `picture_gone`, and one that is no picture `picture_unusable`; a
+depot that does not give its picture answers `502` with `depot_unavailable`.
 `wording` is `given` for a job that was ordered with a `prompt` beside its instruction, and
 `written` for every other one; a `given` job has its `prompt` from the start and no `gist`.
 A `written` job has its `prompt` once the LLM wrote it, and every take is made from it.

@@ -134,10 +134,12 @@ struct Borrowed {
 /// Where a picture comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
-    /// A file handed in with the order, and the name it was handed in as.
+    /// A file handed in with the order, the name it was handed in as, and the item of the
+    /// depot it came from (`<source>/<path>`) where the order names one.
     Upload {
         bytes: Vec<u8>,
         name: Option<String>,
+        depot: Option<String>,
     },
     /// A picture of an earlier job.
     Job { id: String, file: String },
@@ -185,6 +187,48 @@ impl Source {
 struct Origin {
     name: Option<String>,
     depot: Option<String>,
+}
+
+/// Why the picture of a source was not had.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Unread {
+    /// It is not there any more: the job, its picture or its still was deleted, or the depot
+    /// does not have it.
+    Gone(String),
+    /// The depot was not reached, or answered with another failure.
+    Unreached(String),
+    /// It is there, and could not be read as a picture.
+    Unusable(String),
+}
+
+impl Unread {
+    /// What the depot's answer `status` to the request for a file says of it.
+    fn of_depot(status: reqwest::StatusCode) -> Self {
+        let said = format!("the depot answered HTTP {status}");
+        if status == reqwest::StatusCode::NOT_FOUND {
+            Self::Gone(said)
+        } else {
+            Self::Unreached(said)
+        }
+    }
+
+    /// What a file of a job that could not be read says of its picture.
+    fn of_file(error: &std::io::Error) -> Self {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            Self::Gone(error.to_string())
+        } else {
+            Self::Unusable(error.to_string())
+        }
+    }
+
+    /// Why an order whose picture for `slot` was not had is refused.
+    fn refusal(self, slot: String) -> Refusal {
+        match self {
+            Self::Gone(message) => Refusal::PictureGone { slot, message },
+            Self::Unreached(message) => Refusal::DepotUnavailable { slot, message },
+            Self::Unusable(message) => Refusal::Picture { slot, message },
+        }
+    }
 }
 
 /// What the page asks for.
@@ -320,6 +364,17 @@ pub enum Refusal {
     TooManyRefs(usize),
     /// The picture for `slot` could not be used.
     Picture {
+        slot: String,
+        message: String,
+    },
+    /// The picture for `slot` is not there any more: the job, the still or the depot's item
+    /// it names is gone.
+    PictureGone {
+        slot: String,
+        message: String,
+    },
+    /// The depot did not give the picture for `slot`: it was not reached, or failed.
+    DepotUnavailable {
         slot: String,
         message: String,
     },
@@ -1181,9 +1236,10 @@ impl Desk {
 
     /// The picture a source gives, and where it came from: the name of its file, and the item
     /// of the depot it was chosen from. A picture of an earlier job came from where that one did.
-    async fn bytes(&self, source: Source) -> Result<(Vec<u8>, Origin), String> {
+    async fn bytes(&self, source: Source) -> Result<(Vec<u8>, Origin), Unread> {
+        let gone = |what: &str| Unread::Gone(format!("that {what} is gone"));
         match source {
-            Source::Upload { bytes, name } => Ok((bytes, Origin { name, depot: None })),
+            Source::Upload { bytes, name, depot } => Ok((bytes, Origin { name, depot })),
             Source::Job { id, file } => {
                 let known = self.job(&id).and_then(|job| {
                     let all = job.pictures.all();
@@ -1193,21 +1249,21 @@ impl Desk {
                         depot: picture.depot.clone(),
                     })
                 });
-                let origin = known.ok_or("that picture is gone")?;
-                let bytes = self.read(&id, &file).map_err(|e| e.to_string())?;
+                let origin = known.ok_or_else(|| gone("picture"))?;
+                let bytes = self.read(&id, &file).map_err(|e| Unread::of_file(&e))?;
                 Ok((bytes, origin))
             }
             Source::Still { id, take } => {
                 let made = self
                     .made(&id, take, Kind::Still)
-                    .ok_or("that still is gone")?;
+                    .ok_or_else(|| gone("still"))?;
                 // named as it is saved from the page
                 let n = take.or_else(|| Some(self.job(&id)?.using()?.n));
                 let name = match n {
                     Some(n) if n > 1 => format!("{id}-{n}.png"),
                     _ => format!("{id}.png"),
                 };
-                let bytes = std::fs::read(made).map_err(|e| e.to_string())?;
+                let bytes = std::fs::read(made).map_err(|e| Unread::of_file(&e))?;
                 Ok((
                     bytes,
                     Origin {
@@ -1221,10 +1277,15 @@ impl Desk {
                     name: path.rsplit('/').next().map(str::to_owned),
                     depot: Some(format!("{source}/{path}")),
                 };
-                let depot = self.config.depot.as_ref().ok_or("no depot is set")?;
-                let mut url = reqwest::Url::parse(depot).map_err(|e| e.to_string())?;
+                let unreached = |message: &str| Unread::Unreached(message.to_owned());
+                let depot = self
+                    .config
+                    .depot
+                    .as_ref()
+                    .ok_or_else(|| unreached("no depot is set"))?;
+                let mut url = reqwest::Url::parse(depot).map_err(|e| unreached(&e.to_string()))?;
                 url.path_segments_mut()
-                    .map_err(|()| "the depot URL cannot hold a path")?
+                    .map_err(|()| unreached("the depot URL cannot hold a path"))?
                     .push("files")
                     .push(&source)
                     .extend(path.split('/'));
@@ -1234,11 +1295,15 @@ impl Desk {
                     .timeout(Duration::from_mins(1))
                     .send()
                     .await
-                    .map_err(|e| format!("the depot did not answer: {e}"))?;
+                    .map_err(|e| unreached(&format!("the depot did not answer: {e}")))?;
                 if !response.status().is_success() {
-                    return Err(format!("the depot answered HTTP {}", response.status()));
+                    return Err(Unread::of_depot(response.status()));
                 }
-                let bytes = response.bytes().await.map_err(|e| e.to_string())?.to_vec();
+                let bytes = response
+                    .bytes()
+                    .await
+                    .map_err(|e| unreached(&format!("the depot did not answer: {e}")))?
+                    .to_vec();
                 Ok((bytes, origin))
             }
         }
@@ -1249,7 +1314,10 @@ impl Desk {
             slot: slot.name(),
             message,
         };
-        let (bytes, origin) = self.bytes(source).await.map_err(refuse)?;
+        let (bytes, origin) = self
+            .bytes(source)
+            .await
+            .map_err(|unread| unread.refusal(slot.name()))?;
         let dir = dir.to_owned();
         tokio::task::spawn_blocking(move || -> Result<Picture, String> {
             let kind = picture::inspect(&bytes)?;
@@ -1315,7 +1383,10 @@ impl Desk {
             slot: slot.name(),
             message,
         };
-        let (bytes, _) = self.bytes(source).await.map_err(refuse)?;
+        let (bytes, _) = self
+            .bytes(source)
+            .await
+            .map_err(|unread| unread.refusal(slot.name()))?;
         let small = tokio::task::spawn_blocking(move || {
             picture::inspect(&bytes)?;
             picture::jpeg(&bytes, picture::SIGHT_EDGE)
@@ -3322,6 +3393,60 @@ mod tests {
         );
         let gone = copy_over(&from, &to).expect_err("nothing to move");
         assert_eq!(gone.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn a_picture_that_is_not_had_is_gone_out_of_reach_or_no_picture() {
+        let slot = || "ref1".to_owned();
+        assert_eq!(
+            Unread::of_depot(reqwest::StatusCode::NOT_FOUND).refusal(slot()),
+            Refusal::PictureGone {
+                slot: slot(),
+                message: "the depot answered HTTP 404 Not Found".into()
+            },
+            "the depot no longer has it"
+        );
+        for status in [
+            reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+            reqwest::StatusCode::FORBIDDEN,
+            reqwest::StatusCode::BAD_GATEWAY,
+        ] {
+            assert!(
+                matches!(
+                    Unread::of_depot(status).refusal(slot()),
+                    Refusal::DepotUnavailable { slot, .. } if slot == "ref1"
+                ),
+                "{status}"
+            );
+        }
+        let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
+        assert_eq!(
+            Unread::of_file(&missing),
+            Unread::Gone(missing.to_string()),
+            "deleted since it was looked for"
+        );
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert!(
+            matches!(
+                Unread::of_file(&denied).refusal(slot()),
+                Refusal::Picture { .. }
+            ),
+            "there, and not read"
+        );
+        assert_eq!(
+            Unread::Unreached("the depot did not answer".into()).refusal("first".into()),
+            Refusal::DepotUnavailable {
+                slot: "first".into(),
+                message: "the depot did not answer".into()
+            }
+        );
+        assert_eq!(
+            Unread::Unusable("not a picture".into()).refusal("base".into()),
+            Refusal::Picture {
+                slot: "base".into(),
+                message: "not a picture".into()
+            }
+        );
     }
 
     #[test]

@@ -1675,8 +1675,87 @@ async fn a_picture_can_be_picked_from_the_depot() {
         .order(words("猫").text("last", "depot:comfyui/missing.png"))
         .await;
     assert_eq!(status, 400);
-    assert_eq!(refused["error"], "picture_unusable");
+    assert_eq!(refused["error"], "picture_gone");
     assert_eq!(refused["slot"], "last");
+}
+
+#[tokio::test]
+async fn a_picture_that_is_gone_or_that_the_depot_does_not_give_is_told_apart_with_its_slot() {
+    let rig = Rig::stills().await;
+    std::fs::create_dir_all(rig.path("depot/threejs")).unwrap();
+    std::fs::write(rig.path("depot/threejs/office.png"), png(48, 32)).unwrap();
+    let refused = |form: Form| async {
+        let (status, said) = rig.order(form).await;
+        (status, said["error"].clone(), said["slot"].clone())
+    };
+    let gone = |slot: &str| (400, json!("picture_gone"), json!(slot));
+
+    // an item the depot no longer has, and a depot that fails to give one
+    assert_eq!(
+        refused(words("猫").text("ref", "depot:threejs/missing.png")).await,
+        gone("ref1")
+    );
+    rig.set("depot_files_down", "");
+    assert_eq!(
+        refused(words("猫").text("ref", "depot:threejs/office.png")).await,
+        (502, json!("depot_unavailable"), json!("ref1"))
+    );
+    let (status, said) = rig
+        .drafted(words("猫").text("first", "depot:threejs/office.png"))
+        .await;
+    assert_eq!(
+        (status, &said["error"], &said["slot"]),
+        (502, &json!("depot_unavailable"), &json!("first")),
+        "the prompt is written from the same pictures: {said}"
+    );
+    rig.clear("depot_files_down");
+
+    // a picture of a job that was deleted
+    let job = rig
+        .ordered(words("猫").part("first", file(png(64, 36), "a.png")))
+        .await;
+    rig.reaches(&job, "done").await;
+    let (status, _) = rig
+        .send(
+            reqwest::Method::DELETE,
+            &format!("/api/jobs/{job}"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, 204);
+    assert_eq!(
+        refused(words("猫").text("first", format!("job:{job}/first.png"))).await,
+        gone("first")
+    );
+    let (status, said) = rig
+        .drafted(words("猫").text("ref", format!("job:{job}/first.png")))
+        .await;
+    assert_eq!(
+        (status, &said["error"]),
+        (400, &json!("picture_gone")),
+        "{said}"
+    );
+
+    // the still of a take that was deleted, while the job stays
+    rig.set("sample_still", "made.png");
+    std::fs::write(rig.path("made.png"), png(96, 54)).unwrap();
+    let made = rig.ordered(still("窓辺で眠る猫")).await;
+    rig.reaches(&made, "done").await;
+    let second = rig.added(&made).await;
+    rig.take_reaches(&made, second, "done").await;
+    assert_eq!(rig.delete_take(&made, &second.to_string()).await.0, 204);
+    assert_eq!(
+        refused(still("猫を白くする").text("base", format!("still:{made}/{second}"))).await,
+        gone("base")
+    );
+    // the take that stays is a picture as before
+    let next = rig
+        .ordered(still("猫を白くする").text("base", format!("still:{made}/1")))
+        .await;
+    assert_eq!(
+        rig.reaches(&next, "done").await["pictures"]["base"]["width"],
+        96
+    );
 }
 
 #[tokio::test]
@@ -4820,12 +4899,12 @@ async fn a_still_becomes_a_picture_of_the_next_job() {
         "MiniMaxH3ReferenceToVideo"
     );
 
-    // what is no finished still is no picture
+    // a video has no still to give
     let (status, refused) = rig
         .order(words("猫").text("first", format!("still:{video}")))
         .await;
     assert_eq!(status, 400, "{refused}");
-    assert_eq!(refused["error"], "picture_unusable");
+    assert_eq!(refused["error"], "picture_gone");
     assert_eq!(refused["slot"], "first");
 }
 
@@ -6684,6 +6763,57 @@ mod refs {
         assert_eq!(
             depot_items(&rig)["threejs/office.png"]["labels"],
             json!(["背景", "猫の部屋", "未分類"])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_file_that_names_the_depot_item_it_came_from_gives_that_item_the_label_and_no_copy() {
+        let rig = Rig::new().await;
+        let office = coloured([90, 90, 200]);
+        in_depot(&rig, &[("office.png", &["背景"], 2, &office)]);
+        let label = rig.label("猫の部屋", false).await;
+        // the picture as the page holds it: a copy, with the item it came from
+        let id = rig
+            .ordered(
+                words("猫が執務室にいる")
+                    .text("label", label)
+                    .part("ref", file(office.clone(), "office.png"))
+                    .text("ref_depot", "threejs/office.png")
+                    .part("ref", file(coloured([200, 120, 30]), "猫.png")),
+            )
+            .await;
+        let job = filed(&rig, &id).await;
+        assert_eq!(
+            job["pictures"]["refs"][0]["depot"], "threejs/office.png",
+            "{job}"
+        );
+        assert_eq!(job["pictures"]["refs"][0]["name"], "office.png");
+        assert_eq!(
+            job["pictures"]["refs"][1].get("depot"),
+            None,
+            "the file after it is one of its own: {job}"
+        );
+        let calls = asked(&rig);
+        assert!(
+            calls.contains(&"PATCH /api/items/threejs/office.png".to_owned()),
+            "{calls:?}"
+        );
+        let puts: Vec<&String> = calls
+            .iter()
+            .filter(|call| call.starts_with("PUT /api/files/"))
+            .collect();
+        assert_eq!(puts.len(), 1, "the other picture alone: {calls:?}");
+        assert!(puts[0].contains("猫-"), "{calls:?}");
+        assert_eq!(
+            depot_items(&rig)["threejs/office.png"]["labels"],
+            json!(["背景", "猫の部屋"])
+        );
+        assert!(
+            !depot_items(&rig)
+                .keys()
+                .any(|key| key.starts_with("video-desk/refs/office-")),
+            "no copy of it: {:?}",
+            depot_items(&rig)
         );
     }
 

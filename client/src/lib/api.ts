@@ -13,6 +13,10 @@ export interface Picture {
   file: string;
   width: number;
   height: number;
+  /** The name of the file it was handed in as. Not in the records of older versions. */
+  name?: string;
+  /** The item of the depot it was chosen from, as `<source>/<path>`. */
+  depot?: string;
 }
 
 /** A video model on offer, and how it is sampled. */
@@ -342,6 +346,23 @@ export async function fetchDepot(query = ""): Promise<DepotPicture[]> {
     await fetch(`/api/depot/pictures${query}`),
   );
   return list.pictures;
+}
+
+/** A copy of the picture at `url`, as a file named `name`. `null` when it is not to be had: gone, or not answered. */
+export async function fetchPicture(
+  url: string,
+  name: string,
+): Promise<File | null> {
+  try {
+    const response = noted(await fetch(url));
+    if (!response.ok) {
+      return null;
+    }
+    const blob = await response.blob();
+    return new File([blob], name, { type: blob.type });
+  } catch {
+    return null;
+  }
 }
 
 export async function postOrder(form: FormData): Promise<Job> {

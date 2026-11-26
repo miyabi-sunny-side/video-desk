@@ -1,11 +1,32 @@
-import type { Info, Job, Kind, Shape, Stage, Take } from "./api";
+import type { Info, Job, Kind, Picture, Shape, Stage, Take } from "./api";
 
-/** A picture chosen for a slot: a file from this computer, a picture of an earlier job, the still a take of an earlier job made, or one in the depot. */
+/**
+ * A picture chosen for a slot: a file the page holds, one in the depot, or one that is gone.
+ * A picture of an earlier job, or a still it made, is held as a file of its own: the form
+ * goes on with it when that job is deleted. Such a file names the depot item it came from
+ * (`<source>/<path>`), where there is one. A picture the depot no longer has is gone.
+ */
 export type Pick =
-  | { kind: "file"; file: File; url: string }
-  | { kind: "job"; id: string; file: string }
-  | { kind: "still"; id: string; take: number }
-  | { kind: "depot"; source: string; path: string };
+  | { kind: "file"; file: File; url: string; depot?: string }
+  | { kind: "depot"; source: string; path: string }
+  | { kind: "gone" };
+
+/** A picture that is there to be shown: one that is not gone. */
+export type Shown = Exclude<Pick, { kind: "gone" }>;
+
+/** What the slots of a form hold, or of a job: where the order begins, where a video ends, and the reference pictures. */
+export interface Pictures<T> {
+  first: T | null;
+  last: T | null;
+  refs: T[];
+}
+
+/** A picture of a job the form takes a copy of: where it is served, the name the copy has, and the depot item it came from. */
+export interface Wanted {
+  url: string;
+  name: string;
+  depot: string | null;
+}
 
 /** What the LLM said about the prompt it wrote for the form. */
 export interface Wrote {
@@ -218,10 +239,11 @@ function ownPrompt(job: Job): string | null {
 }
 
 /**
- * A new draft from a job: its words, pictures and settings. With `words` "prompt" the
- * prompt the job was made with comes along to be changed; a prompt the job was ordered
- * with comes along either way. `model` and `imageModel`: the ones the form shows, for a
- * job whose own is not on offer, or that is of the other kind.
+ * A new draft from a job: its words and settings. Its pictures come as copies the page
+ * fetches ({@link wanted}). With `words` "prompt" the prompt the job was made with comes
+ * along to be changed; a prompt the job was ordered with comes along either way. `model`
+ * and `imageModel`: the ones the form shows, for a job whose own is not on offer, or that
+ * is of the other kind.
  */
 export function draftFrom(
   job: Job,
@@ -230,8 +252,6 @@ export function draftFrom(
   model: string,
   imageModel: string = info.default_image_model ?? "",
 ): Draft {
-  const pick = (file: string): Pick => ({ kind: "job", id: job.id, file });
-  const begun = job.pictures.first ?? job.pictures.base;
   const prompt = ownPrompt(job) ?? (words === "prompt" ? job.prompt : null);
   return {
     kind: job.kind,
@@ -246,10 +266,29 @@ export function draftFrom(
     seed: "",
     model: modelFor(job, info, model),
     imageModel: imageModelFor(job, info, imageModel),
-    // a still began from the picture it changed
-    first: begun ? pick(begun.file) : null,
-    last: job.pictures.last ? pick(job.pictures.last.file) : null,
-    refs: job.pictures.refs.map((picture) => pick(picture.file)),
+    first: null,
+    last: null,
+    refs: [],
+  };
+}
+
+/**
+ * The pictures of a job the form takes copies of, in the slots they go in: a still began
+ * from the picture it changed. Each copy is named as its picture was handed in (a picture
+ * of an earlier version, which kept no name, by its file), and names the depot item it
+ * came from, so that the desk gives that item its label rather than a copy of it.
+ */
+export function wanted(job: Job): Pictures<Wanted> {
+  const want = (picture: Picture): Wanted => ({
+    url: `/api/jobs/${job.id}/pictures/${picture.file}`,
+    name: picture.name ?? picture.file,
+    depot: picture.depot ?? null,
+  });
+  const begun = job.pictures.first ?? job.pictures.base;
+  return {
+    first: begun ? want(begun) : null,
+    last: job.pictures.last ? want(job.pictures.last) : null,
+    refs: job.pictures.refs.map(want),
   };
 }
 
@@ -290,6 +329,11 @@ export function frameName(jobId: string, frame: number): string {
   return `${jobId}-${String(frame).padStart(3, "0")}.png`;
 }
 
+/** The file name of the still take `n` of a job made, as the desk names one that is used next. */
+export function stillName(jobId: string, n: number): string {
+  return n > 1 ? `${jobId}-${n}.png` : `${jobId}.png`;
+}
+
 /** The name of the small copy the server keeps for a job's picture. */
 export function thumbName(file: string): string {
   const dot = file.lastIndexOf(".");
@@ -301,29 +345,24 @@ function encodePath(path: string): string {
 }
 
 /** Where the small copy of a chosen picture is. */
-export function pickThumb(pick: Pick): string {
+export function pickThumb(pick: Shown): string {
   switch (pick.kind) {
     case "file":
       return pick.url;
-    case "job":
-      return `/api/jobs/${pick.id}/pictures/${thumbName(pick.file)}`;
-    case "still":
-      return `/api/jobs/${pick.id}/takes/${pick.take}/still`;
     case "depot":
       return `/api/depot/thumb/${encodeURIComponent(pick.source)}/${encodePath(pick.path)}`;
   }
 }
 
+/** What a picture is sent as. A picture that is gone is never sent ({@link lost}): it stands for itself. */
 function pickValue(pick: Pick): File | string {
   switch (pick.kind) {
     case "file":
       return pick.file;
-    case "job":
-      return `job:${pick.id}/${pick.file}`;
-    case "still":
-      return `still:${pick.id}/${pick.take}`;
     case "depot":
       return `depot:${pick.source}/${pick.path}`;
+    case "gone":
+      return "gone";
   }
 }
 
@@ -351,15 +390,22 @@ function told(
   if (draft.seed.trim() !== "") {
     fields.push(["seed", draft.seed.trim()]);
   }
+  // a file that came from the depot names its item right after it
+  const picture = (field: string, pick: Pick) => {
+    fields.push([field, value(pick)]);
+    if (pick.kind === "file" && pick.depot) {
+      fields.push([`${field}_depot`, pick.depot]);
+    }
+  };
   for (const place of ["first", "last"] as const) {
     const field = fieldOf(place, draft.kind);
     const pick = draft[place];
     if (field && pick) {
-      fields.push([field, value(pick)]);
+      picture(field, pick);
     }
   }
   for (const pick of draft.refs) {
-    fields.push(["ref", value(pick)]);
+    picture("ref", pick);
   }
   return fields;
 }
@@ -411,8 +457,42 @@ export function overwrites(draft: Draft): boolean {
   return draft.prompt.trim() !== "" && draft.prompt !== draft.filled;
 }
 
+/** The slot, as the server names it, of the first picture of the form that is gone and would be sent. `null` when none is. */
+function goneSlot(draft: Draft): string | null {
+  for (const place of ["first", "last"] as const) {
+    const field = fieldOf(place, draft.kind);
+    if (field && draft[place]?.kind === "gone") {
+      return field;
+    }
+  }
+  const n = draft.refs.findIndex((pick) => pick.kind === "gone");
+  return n < 0 ? null : `ref${n + 1}`;
+}
+
+/** Why nothing can be sent from the form, neither an order nor the asking for a prompt: a picture in it is gone. */
+export function lost(draft: Draft): string | null {
+  const slot = goneSlot(draft);
+  return slot === null ? null : goneText(slot);
+}
+
+/** The place of the form that holds the picture of `slot`, as the server names it: a still sends the picture a video begins with as the one it changes. `null` for a slot the form does not have. */
+export function goneAt(slot: string | null): Target | null {
+  if (slot === "first" || slot === "base") {
+    return "first";
+  }
+  if (slot === "last") {
+    return "last";
+  }
+  const number = Number(slot?.match(/^ref([1-9]\d*)$/)?.[1] ?? 0);
+  return number > 0 ? { ref: number - 1 } : null;
+}
+
 /** Why the form cannot be ordered as it is, where the page knows before the server is asked. */
 export function unready(draft: Draft, info: Info): string | null {
+  const gone = lost(draft);
+  if (gone !== null) {
+    return gone;
+  }
   if (draft.edit && draft.prompt.trim() === "") {
     return "prompt が空です。書くか、「prompt を書かせる」で書かせてください";
   }
@@ -607,6 +687,11 @@ function slotName(slot: string | null): string {
   return number ? `設定画 ${number} ` : "絵";
 }
 
+/** What is said of the picture of `slot` that is gone: the form keeps its place to choose another. */
+function goneText(slot: string | null): string {
+  return `${slotName(slot)}の絵が無くなっています。選び直すか、外してください`;
+}
+
 /** Why an order was refused, as something the user can act on. */
 export function refusalText(
   error: string,
@@ -631,6 +716,10 @@ export function refusalText(
       return "そのモデルは選べなくなりました。ページを読み込み直してください";
     case "picture_unusable":
       return `${slotName(slot)}を読めません（PNG・JPEG・WebP の絵を選んでください）`;
+    case "picture_gone":
+      return goneText(slot);
+    case "depot_unavailable":
+      return `depot から${slotName(slot)}を取れませんでした。少し待って、もう一度試してください`;
     default:
       return message;
   }

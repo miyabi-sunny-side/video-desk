@@ -12,6 +12,7 @@
     fetchExport,
     fetchInfo,
     fetchJobs,
+    fetchPicture,
     forgetExport,
     hearVersion,
     moveJob,
@@ -49,6 +50,7 @@
     forgetting,
     madeAs,
     replaced,
+    takeFile,
     type Last,
   } from "../lib/takes";
   import {
@@ -56,7 +58,9 @@
     draftFrom,
     emptyDraft,
     formKind,
+    goneAt,
     leftText,
+    lost,
     orderForm,
     outdated,
     overwrites,
@@ -67,14 +71,18 @@
     sameness,
     scrollToShow,
     slotId,
+    stillName,
     unfinished,
     unready,
     untouched,
+    wanted,
     writtenFrom,
     type Draft,
     type Pick,
+    type Pictures,
     type Place,
     type Target,
+    type Wanted,
   } from "../lib/view";
 
   /** How often the list is read while a video is in the making. */
@@ -402,26 +410,55 @@
     }
   }
 
-  function put(target: Target, pick: Pick | null) {
-    if (!draft) {
+  /** Puts `pick` in the slot of `target` of the form, or of `into`, a form the page may no longer show. */
+  function put(target: Target, pick: Pick | null, into: Draft | null = draft) {
+    if (!into) {
       return;
     }
     if (typeof target === "string") {
-      release(draft[target]);
-      draft[target] = pick;
+      release(into[target]);
+      into[target] = pick;
     } else if (pick === null) {
-      release(draft.refs[target.ref]);
-      draft.refs.splice(target.ref, 1);
-    } else if (target.ref < draft.refs.length) {
-      release(draft.refs[target.ref]);
-      draft.refs[target.ref] = pick;
+      release(into.refs[target.ref]);
+      into.refs.splice(target.ref, 1);
+    } else if (target.ref < into.refs.length) {
+      release(into.refs[target.ref]);
+      into.refs[target.ref] = pick;
     } else {
-      draft.refs.push(pick);
+      into.refs.push(pick);
     }
   }
 
   function fromFile(file: File): Pick {
     return { kind: "file", file, url: URL.createObjectURL(file) };
+  }
+
+  /** A copy of a picture of a job, with the depot item the picture came from; or a picture that could not be had. */
+  type Got = { file: File; depot: string | null } | "gone";
+
+  /** What the form holds of a picture it fetched a copy of: the copy, or a picture that is gone. */
+  function held(got: Got): Pick {
+    if (got === "gone") {
+      return { kind: "gone" };
+    }
+    const { file, depot } = got;
+    const url = URL.createObjectURL(file);
+    return depot
+      ? { kind: "file", file, url, depot }
+      : { kind: "file", file, url };
+  }
+
+  /** The server said the picture of `slot` is gone: the slot of `into` that held it says so, to choose another. */
+  function goneFrom(into: Draft, slot: string | null) {
+    const target = goneAt(slot);
+    // a picture that was taken off meanwhile is not put back as one that is gone
+    const holds =
+      typeof target === "string"
+        ? into[target] !== null
+        : target !== null && target.ref < into.refs.length;
+    if (target !== null && holds) {
+      put(target, { kind: "gone" }, into);
+    }
   }
 
   /** Puts reference pictures after the ones already there, as many as one video takes. */
@@ -621,9 +658,10 @@
     use(job, to, fromFile(file));
   }
 
-  /** The still take `n` of a job made becomes a picture of the next order. */
-  function useStill(job: Job, to: Place, n: number) {
-    use(job, to, { kind: "still", id: job.id, take: n });
+  /** The still take `n` of a job made becomes a picture of the next order: a copy of it, which the form holds once that take is deleted. */
+  async function useStill(job: Job, to: Place, n: number) {
+    const file = await fetchPicture(takeFile(job, n), stillName(job.id, n));
+    use(job, to, file ? fromFile(file) : { kind: "gone" });
   }
 
   /** Gives up what is under way about the prompt of the form: the form is another one now. */
@@ -670,6 +708,11 @@
     }
     // the form it is written for: by the time it arrives, another may be shown
     const target = draft;
+    const gone = lost(target);
+    if (gone !== null) {
+      writeProblem = { text: gone, reason: null };
+      return;
+    }
     const from = writtenFrom(target);
     const mine = new AbortController();
     writer = mine;
@@ -702,6 +745,9 @@
             reason: error.message,
           };
         } else {
+          if (error instanceof Refused && error.error === "picture_gone") {
+            goneFrom(target, error.slot);
+          }
           writeProblem = {
             text:
               error instanceof Refused
@@ -775,6 +821,9 @@
       press.draft.filled = press.prompt;
       void showJob(job, added);
     } catch (error) {
+      if (error instanceof Refused && error.error === "picture_gone") {
+        goneFrom(press.draft, error.slot);
+      }
       problem =
         error instanceof Refused
           ? refusalText(
@@ -839,21 +888,60 @@
     }
   }
 
-  /** Puts a job back into the form to be changed. Asks first when that would take the place of a prompt the user wrote. */
+  /** Counts the presses of the pencils: the copies of the last one pressed are the ones that go into the form. */
+  let editing = 0;
+
+  /** Copies of the pictures of a job, in the slots they go in. */
+  async function copiesOf(job: Job): Promise<Pictures<Got>> {
+    const copy = async (want: Wanted): Promise<Got> => {
+      const file = await fetchPicture(want.url, want.name);
+      return file ? { file, depot: want.depot } : "gone";
+    };
+    const wants = wanted(job);
+    const [first, last, refs] = await Promise.all([
+      wants.first && copy(wants.first),
+      wants.last && copy(wants.last),
+      Promise.all(wants.refs.map(copy)),
+    ]);
+    return { first, last, refs };
+  }
+
+  /** Puts a job back into the form to be changed, with copies of its pictures: the form holds them once the job is deleted. Asks first when that would take the place of a prompt the user wrote. */
   function edit(job: Job, from: "instruction" | "prompt") {
     if (!info || !draft) {
       return;
     }
+    const mine = ++editing;
+    // fetched at once, while the question is still to be answered
+    const copies = copiesOf(job);
     const next = draftFrom(job, from, info, draft.model, draft.imageModel);
+    // the words and the pictures go in together: an order without the pictures is never made
+    const fill = async () => {
+      const got = await copies;
+      if (mine !== editing) {
+        return;
+      }
+      const slot = (one: Got | null) => (one === null ? null : held(one));
+      putBack(
+        {
+          ...next,
+          first: slot(got.first),
+          last: slot(got.last),
+          refs: got.refs.map(held),
+        },
+        from,
+        job,
+      );
+    };
     if (overwrites(draft) && next.prompt !== draft.prompt) {
       ask({
         title: "prompt を置き換える",
         text: `今の prompt は、この${job.kind === "still" ? "静止画" : "動画"}の内容に置き換わります。`,
         yes: "置き換える",
-        run: () => putBack(next, from, job),
+        run: () => void fill(),
       });
     } else {
-      putBack(next, from, job);
+      void fill();
     }
   }
 

@@ -79,6 +79,7 @@ depot (DEPOT_PORT)
   depot_ask_hold       while present, GET /api/items/{source}/{path} is not answered: for every
                        path, or for those that hold what the flag holds
   depot_labels_hold    while present, GET /api/labels is not answered
+  depot_files_down     while present, GET /files/ answers 500
 
 Every request is appended to DIR/calls as one JSON object per line. "ready" is printed when
 all four ports are bound; a port that is taken ends the process instead.
@@ -673,6 +674,8 @@ class Depot(Base):
         if self.path.startswith("/view/"):
             return self.answer(b"<!doctype html><title>depot</title>", kind="text/html")
         match = re.match(r"/(files|thumbs)/(.+)", urllib.parse.unquote(self.path))
+        if match and match.group(1) == "files" and flag("depot_files_down"):
+            return self.answer({"error": "the store is not there"}, 500)
         for place in ("depot", "depot_store"):
             file = match and path(os.path.join(place, match.group(2)))
             if file and os.path.isfile(file):

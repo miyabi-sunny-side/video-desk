@@ -71,14 +71,24 @@
   {onpaste}
 >
   {#if pick}
+    <!-- a picture that is no longer there keeps its place: chosen again, or taken off -->
     <button
       class="choose filled"
       type="button"
       title={hint}
-      aria-label={`${label}を替える`}
+      aria-label={pick.kind === "gone"
+        ? `${label}を選び直す`
+        : `${label}を替える`}
       onclick={onchoose}
     >
-      <img src={pickThumb(pick)} alt="" />
+      {#if pick.kind === "gone"}
+        <span class="lost">
+          <Icon name="alert-triangle" />
+          <span>無くなりました</span>
+        </span>
+      {:else}
+        <img src={pickThumb(pick)} alt="" />
+      {/if}
       <span class="name">{label}</span>
     </button>
     <button
@@ -142,6 +152,21 @@
       width: 100%
       height: 100%
       object-fit: contain
+
+    .lost
+      display: flex
+      flex-direction: column
+      align-items: center
+      gap: var(--sp-1)
+      max-width: 100%
+      // clear of the name below it: the block is centred in what the name leaves
+      margin-bottom: 20px
+      padding: 0 var(--sp-2)
+      color: var(--c-danger)
+      font-size: var(--fs-sm)
+      line-height: 1.3
+      text-align: center
+      overflow-wrap: anywhere
 
     .name
       position: absolute

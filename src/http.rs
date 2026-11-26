@@ -522,6 +522,62 @@ struct Form {
     label: Option<String>,
     model: Option<String>,
     prompt: Option<String>,
+    /// The slot of the file that was the part read just before: the depot item it came from
+    /// may follow it.
+    just_filed: Option<&'static str>,
+}
+
+/// Places one file of the order form, handed in as `handed`.
+fn file_field(form: &mut Form, name: &str, bytes: Vec<u8>, handed: String) -> Result<(), String> {
+    let upload = Source::Upload {
+        bytes,
+        name: Some(handed),
+        depot: None,
+    };
+    let slot = match name {
+        "first" => {
+            form.first = Some(upload);
+            "first"
+        }
+        "last" => {
+            form.last = Some(upload);
+            "last"
+        }
+        "base" => {
+            form.base = Some(upload);
+            "base"
+        }
+        "ref" => {
+            form.refs.push(upload);
+            "ref"
+        }
+        _ => return Err(format!("unknown file field {name:?}")),
+    };
+    form.just_filed = Some(slot);
+    Ok(())
+}
+
+/// Gives the file of `slot` that was read just before (`filed`) the depot item `value` it
+/// came from (`<source>/<path>`); a `ref` the last reference picture.
+fn came_from(form: &mut Form, filed: Option<&str>, slot: &str, value: &str) -> Result<(), String> {
+    let name = format!("{slot}_depot");
+    let item = match Source::parse(&format!("depot:{value}")) {
+        Some(Source::Depot { source, path }) => format!("{source}/{path}"),
+        _ => return Err(format!("{name}: {value:?} is not understood")),
+    };
+    if filed != Some(slot) {
+        return Err(format!("{name}: no {slot} file just before it"));
+    }
+    let file = match slot {
+        "first" => form.first.as_mut(),
+        "last" => form.last.as_mut(),
+        "base" => form.base.as_mut(),
+        _ => form.refs.last_mut(),
+    };
+    if let Some(Source::Upload { depot, .. }) = file {
+        *depot = Some(item);
+    }
+    Ok(())
 }
 
 /// Places one text field of the order form.
@@ -529,6 +585,8 @@ fn field(form: &mut Form, name: &str, value: &str) -> Result<(), String> {
     let bad = || format!("{name}: {value:?} is not understood");
     // a browser sends the line breaks of a form as CR LF: the user typed LF
     let typed = || value.replace("\r\n", "\n");
+    // the file just before is followed by this field only
+    let filed = form.just_filed.take();
     match name {
         "kind" => form.kind = Kind::parse(value).ok_or_else(bad)?,
         "instruction" => form.instruction = typed(),
@@ -544,12 +602,17 @@ fn field(form: &mut Form, name: &str, value: &str) -> Result<(), String> {
         "label" => form.label = Some(value.to_owned()),
         "model" => form.model = Some(value.to_owned()),
         "prompt" => form.prompt = Some(typed()),
+        "first_depot" | "last_depot" | "base_depot" | "ref_depot" => {
+            let slot = name.trim_end_matches("_depot");
+            came_from(form, filed, slot, value)?;
+        }
         _ => return Err(format!("unknown field {name:?}")),
     }
     Ok(())
 }
 
 fn refusal(refusal: Refusal) -> Response {
+    let mut status = StatusCode::BAD_REQUEST;
     let (error, message, slot) = match refusal {
         Refusal::InstructionEmpty => (
             "instruction_empty",
@@ -567,6 +630,11 @@ fn refusal(refusal: Refusal) -> Response {
             None,
         ),
         Refusal::Picture { slot, message } => ("picture_unusable", message, Some(slot)),
+        Refusal::PictureGone { slot, message } => ("picture_gone", message, Some(slot)),
+        Refusal::DepotUnavailable { slot, message } => {
+            status = StatusCode::BAD_GATEWAY;
+            ("depot_unavailable", message, Some(slot))
+        }
         Refusal::NoSuchLabel => ("no_such_label", "no such label".to_owned(), None),
         Refusal::NoSuchModel => (
             "no_such_model",
@@ -588,7 +656,7 @@ fn refusal(refusal: Refusal) -> Response {
         }
     };
     (
-        StatusCode::BAD_REQUEST,
+        status,
         Json(json!({"error": error, "message": message, "slot": slot})),
     )
         .into_response()
@@ -605,19 +673,9 @@ async fn read_order(desk: &Desk, mut multipart: Multipart) -> Result<Order, Resp
     {
         let name = part.name().unwrap_or("").to_owned();
         if let Some(file) = part.file_name() {
-            let handed = Some(file.to_owned());
+            let handed = file.to_owned();
             let bytes = part.bytes().await.map_err(|e| invalid(e.to_string()))?;
-            let bytes = Source::Upload {
-                bytes: bytes.to_vec(),
-                name: handed,
-            };
-            match name.as_str() {
-                "first" => form.first = Some(bytes),
-                "last" => form.last = Some(bytes),
-                "base" => form.base = Some(bytes),
-                "ref" => form.refs.push(bytes),
-                _ => return Err(invalid(format!("unknown file field {name:?}"))),
-            }
+            file_field(&mut form, &name, bytes.to_vec(), handed).map_err(invalid)?;
             continue;
         }
         let value = part.text().await.map_err(|e| invalid(e.to_string()))?;
@@ -1048,6 +1106,125 @@ mod tests {
             let error = field(&mut form, name, value).expect_err(name);
             assert!(error.contains(name), "{error}");
         }
+    }
+
+    /// The depot item the picture of `source` names, where it is a file that was handed in.
+    fn came_from(source: Option<&Source>) -> Option<&str> {
+        match source {
+            Some(Source::Upload { depot, .. }) => depot.as_deref(),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_file_names_the_depot_item_it_came_from_right_after_it() {
+        let mut form = Form::default();
+        let png = || b"a picture".to_vec();
+        file_field(&mut form, "first", png(), "始め.png".into()).expect("first");
+        field(&mut form, "first_depot", "threejs/office.png").expect("first_depot");
+        file_field(&mut form, "last", png(), "終わり.png".into()).expect("last");
+        file_field(&mut form, "ref", png(), "a.png".into()).expect("ref");
+        file_field(&mut form, "ref", png(), "b.png".into()).expect("ref");
+        field(&mut form, "ref_depot", "video-desk/refs/b-0123abcd.png").expect("ref_depot");
+        file_field(&mut form, "ref", png(), "c.png".into()).expect("ref");
+        assert_eq!(came_from(form.first.as_ref()), Some("threejs/office.png"));
+        assert_eq!(came_from(form.last.as_ref()), None, "a file of its own");
+        let refs: Vec<Option<&str>> = form.refs.iter().map(|r| came_from(Some(r))).collect();
+        assert_eq!(
+            refs,
+            [None, Some("video-desk/refs/b-0123abcd.png"), None],
+            "the reference picture just before it"
+        );
+        assert!(
+            matches!(&form.first, Some(Source::Upload { name, .. }) if name.as_deref() == Some("始め.png")),
+            "the name it was handed in as"
+        );
+        let mut still = Form::default();
+        file_field(&mut still, "base", png(), "元.png".into()).expect("base");
+        field(&mut still, "base_depot", "comfyui/a.png").expect("base_depot");
+        assert_eq!(came_from(still.base.as_ref()), Some("comfyui/a.png"));
+    }
+
+    #[test]
+    fn a_depot_item_that_follows_no_file_of_its_slot_or_cannot_be_read_is_refused() {
+        let png = || b"a picture".to_vec();
+        let refused = |steps: &[(&str, &str)], name: &str, value: &str| {
+            let mut form = Form::default();
+            for (step, value) in steps {
+                if value.is_empty() {
+                    file_field(&mut form, step, png(), "a.png".into()).expect(step);
+                } else {
+                    field(&mut form, step, value).expect(step);
+                }
+            }
+            let error = field(&mut form, name, value).expect_err(name);
+            assert!(error.contains(name), "{error}");
+        };
+        let item = "threejs/office.png";
+        refused(&[], "first_depot", item);
+        refused(&[("first", "depot:threejs/a.png")], "first_depot", item);
+        refused(&[("first", ""), ("instruction", "猫")], "first_depot", item);
+        refused(&[("first", "")], "ref_depot", item);
+        refused(&[("ref", "")], "first_depot", item);
+        refused(&[("ref", ""), ("ref_depot", item)], "ref_depot", item);
+        for bad in [
+            "office.png",
+            "threejs/",
+            "/office.png",
+            "threejs/../x.png",
+            "a//b.png",
+        ] {
+            refused(&[("ref", "")], "ref_depot", bad);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_picture_that_is_gone_or_out_of_reach_is_told_with_its_slot() {
+        let answer = |refused: Refusal| async move {
+            let response = refusal(refused);
+            let status = response.status();
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("a body");
+            let said: Value = serde_json::from_slice(&body).expect("JSON");
+            (status, said["error"].clone(), said["slot"].clone())
+        };
+        assert_eq!(
+            answer(Refusal::PictureGone {
+                slot: "ref1".into(),
+                message: "that picture is gone".into()
+            })
+            .await,
+            (
+                StatusCode::BAD_REQUEST,
+                json!("picture_gone"),
+                json!("ref1")
+            )
+        );
+        assert_eq!(
+            answer(Refusal::DepotUnavailable {
+                slot: "first".into(),
+                message: "the depot did not answer".into()
+            })
+            .await,
+            (
+                StatusCode::BAD_GATEWAY,
+                json!("depot_unavailable"),
+                json!("first")
+            )
+        );
+        assert_eq!(
+            answer(Refusal::Picture {
+                slot: "base".into(),
+                message: "not a picture".into()
+            })
+            .await,
+            (
+                StatusCode::BAD_REQUEST,
+                json!("picture_unusable"),
+                json!("base")
+            )
+        );
     }
 
     #[test]
