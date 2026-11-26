@@ -37,6 +37,7 @@ import {
   takePill,
   tallied,
   unfold,
+  wheel,
 } from "../testing/page";
 
 let desk: Desk;
@@ -90,10 +91,8 @@ it("the takes of a card are turned through and played, adopted by a double click
   expect(pillName(card(), 2)).toBe("候補 2・ComfyUI で動画を作れませんでした");
   expect(pillName(card(), 3)).toBe("候補 3・出来た");
   expect(pillName(card(), 4)).toMatch(/^候補 4・生成中 \d:\d\d/);
-  expect(pickOf(card(), 1).getAttribute("title")).toBe(
-    "候補 1・出来た・採用（ダブルクリックで採用・右クリックでメニュー）",
-  );
-  expect(pickOf(card(), 1).querySelector(".adopted")?.textContent).toBe("採用");
+  // the adopted take: its number in bold, and nothing beside it
+  expect(pickOf(card(), 1).querySelector(".n.adopted")?.textContent).toBe("1");
   expect(card().querySelectorAll(".takes .adopted")).toHaveLength(1);
   // the video on show is the adopted take's (what it shows decoded is Playwright's)
   expect(video()!.getAttribute("src")).toBe(source(1));
@@ -134,7 +133,7 @@ it("the takes of a card are turned through and played, adopted by a double click
   expect(checked(card(), 3)).toBe(true);
   expect(video()!.getAttribute("src")).toBe(source(3));
 
-  // a double click adopts it: the star and the word go to take 3, and the video plays on
+  // a double click adopts it: the mark goes to take 3, and the video plays on
   expect(patches()).toHaveLength(0);
   await waitFor(() => expect(video()!.paused).toBe(false));
   media(video()!, { currentTime: 0.5 });
@@ -173,9 +172,7 @@ it("the takes of a card are turned through and played, adopted by a double click
     getComputedStyle(pickOf(card(), 5).querySelector(".pill")!).opacity,
   ).toBe("0.5");
   await menuOf(card(), 5);
-  expect(
-    within(takeMenu()!).getByRole("menuitem", { name: /止めています/ }),
-  ).toBe(takeItem("削除"));
+  expect(takeItem("削除").textContent).toContain("止めています");
   expect(takeItem("削除").getAttribute("aria-disabled")).toBe("true");
   await press("Escape");
   await waitFor(() => expect(document.activeElement).toBe(takePill(card(), 5)));
@@ -284,9 +281,11 @@ it("a card is worked with the keyboard alone: given takes, turned and played, ad
   await press("ArrowDown");
   expect(document.activeElement).toBe(takeItem("本採用"));
   await press("ArrowDown");
+  expect(document.activeElement).toBe(takeItem("作り直す"));
+  await press("ArrowDown");
   expect(document.activeElement).toBe(takeItem("削除"));
   await press("ArrowUp");
-  expect(document.activeElement).toBe(takeItem("本採用"));
+  expect(document.activeElement).toBe(takeItem("作り直す"));
   await press("Escape");
   await waitFor(() => expect(takeMenu()).toBeNull());
   await waitFor(() => expect(document.activeElement).toBe(takePill(card(), 2)));
@@ -350,4 +349,105 @@ it("a card is worked with the keyboard alone: given takes, turned and played, ad
       .map((one) => `${one.method} ${one.path}`),
   ).toEqual([`POST /api/jobs/${job.id}/takes/2/settle`]);
   expect(desk.jobs[0].takes.map((take) => take.n)).toEqual([2]);
+});
+
+it("a failed take is made again by a double click or Enter, once while it is made again, and one that was stopped from its menu; a middle click deletes a take at once", async () => {
+  // four takes: one made, one ComfyUI could not make, one made, one in the making
+  const job = desk.has("作り直す動画", "takes");
+  // one that failed, and one made
+  const other = desk.has("もう一つの動画", "failed-again");
+  // a still of six takes, the last two stopped
+  const still = desk.has("止めた静止画", "still-takes-stopped");
+  // a seed for each take of its own, as the desk gives them: the samples have one for all
+  for (const one of [job, other, still]) {
+    for (const take of one.takes) {
+      take.seed = 100 + take.n;
+    }
+  }
+  /** What the page asked to make again of job `id`, and what it gave takes with. */
+  const added = (id: string) =>
+    desk.asked
+      .filter(
+        (one) => one.method === "POST" && one.path === `/api/jobs/${id}/takes`,
+      )
+      .map((one) => one.body);
+  await ready(desk);
+  const card = () => cardOf("作り直す動画");
+  await waitFor(card);
+  await unfold(card());
+  // what the mouse does to a take, on hover
+  expect(pickOf(card(), 1).getAttribute("title")).toBe(
+    "候補 1・出来た・採用（ダブルクリックで採用・中クリックで削除・右クリックでメニュー）",
+  );
+  expect(pickOf(card(), 2).getAttribute("title")).toBe(
+    "候補 2・ComfyUI で動画を作れませんでした（ダブルクリックで作り直す・中クリックで削除・右クリックでメニュー）",
+  );
+  expect(pickOf(card(), 4).getAttribute("title")).toMatch(
+    /^候補 4・生成中 .*（中クリックで削除・右クリックでメニュー）$/,
+  );
+
+  // pressed twice, the failed take is made again with its seed, last; pressed twice more while
+  // that is sent, no other is
+  desk.hold("POST /api/jobs/{}/takes");
+  await doubleClick(card(), 2);
+  await doubleClick(card(), 2);
+  expect(added(job.id)).toEqual([{ retake: 2 }]);
+  desk.release("POST /api/jobs/{}/takes");
+  await waitFor(() => expect(pillName(card(), 5)).toBe("候補 5・順番待ち"));
+  // the take on show stays, with its failure
+  expect(checked(card(), 2)).toBe(true);
+  expect(card().textContent).toContain("CUDA out of memory");
+  // a take of its seed is under way: pressed twice, and Enter, nothing; its menu says why
+  await doubleClick(card(), 2);
+  await press("Enter");
+  await menuOf(card(), 2);
+  expect(takeItem("作り直す").getAttribute("aria-disabled")).toBe("true");
+  expect(takeItem("作り直す").textContent).toContain("作り直しています");
+  await press("Escape");
+  expect(added(job.id)).toHaveLength(1);
+  expect(patches()).toEqual([]);
+
+  // the middle button deletes a take at once, as 削除 does, and the page does not scroll by
+  // itself; the right one does nothing
+  expect(await wheel(pickOf(card(), 3), 2)).toBe(false);
+  expect(dropped()).toEqual([]);
+  desk.leads("DELETE /api/jobs/{}/takes/{}", "take-stopping");
+  expect(await wheel(pickOf(card(), 5))).toBe(true);
+  await waitFor(() => expect(pillName(card(), 5)).toBe("候補 5・止めています"));
+  expect(asking()).toBeNull();
+  // being stopped, it is not deleted twice
+  await wheel(pickOf(card(), 5));
+  await wheel(pickOf(card(), 3));
+  await waitFor(() =>
+    expect(
+      within(card()).queryByRole("radio", { name: /^候補 3・/ }),
+    ).toBeNull(),
+  );
+  expect(dropped()).toEqual([
+    `/api/jobs/${job.id}/takes/5`,
+    `/api/jobs/${job.id}/takes/3`,
+  ]);
+  await waitFor(focusKept);
+
+  // Enter makes a failed take again as well
+  const second = () => cardOf("もう一つの動画");
+  await unfold(second());
+  takePill(second(), 1).focus();
+  await press("Enter");
+  await waitFor(() => expect(added(other.id)).toEqual([{ retake: 1 }]));
+
+  // a stopped take: pressed twice, and Enter, nothing; made again from its menu
+  const third = () => cardOf("止めた静止画");
+  await unfold(third());
+  expect(pickOf(third(), 5).getAttribute("title")).toBe(
+    "候補 5・止めました（中クリックで削除・右クリックでメニュー）",
+  );
+  await doubleClick(third(), 5);
+  await press("Enter");
+  expect(added(still.id)).toEqual([]);
+  await menuOf(third(), 5);
+  await fireEvent.click(takeItem("作り直す"));
+  await waitFor(() => expect(added(still.id)).toEqual([{ retake: 5 }]));
+  expect(takeMenu()).toBeNull();
+  expect(patches()).toEqual([]);
 });

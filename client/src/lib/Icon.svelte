@@ -19,7 +19,6 @@
     "book",
     "search",
     "star",
-    "star-filled",
     "external-link",
     "alert-triangle",
     "plus",
@@ -120,10 +119,10 @@
   {:else if name === "search"}
     <circle cx="11" cy="11" r="8" />
     <line x1="21" y1="21" x2="16.65" y2="16.65" />
-  {:else if name === "star" || name === "star-filled"}
+  {:else if name === "star"}
     <polygon
       points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"
-      fill={name === "star-filled" ? "currentColor" : "none"}
+      fill="none"
     />
   {:else if name === "external-link"}
     <path d="M15 3h6v6" />

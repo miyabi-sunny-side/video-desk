@@ -655,10 +655,20 @@ export function fakeDesk(options: { info?: string } = {}) {
       become(one, kept("cancelled"));
       return answer(status("cancelled"), one);
     }),
-    "POST /api/jobs/{}/takes": withJob((one) => {
-      // the take the real desk added: the last of its answer
+    "POST /api/jobs/{}/takes": withJob((one, { body }) => {
+      // the take the real desk added: the last of its answer, with the seed it was asked for
+      // (that of the take it makes again)
       const added = kept("take-added").takes.at(-1)!;
-      const take = stamped({ ...added, n: one.last_take + 1 });
+      const asked = (body ?? {}) as { seed?: number; retake?: number };
+      const seed =
+        asked.retake === undefined
+          ? asked.seed
+          : one.takes.find((take) => take.n === asked.retake)?.seed;
+      const take = stamped({
+        ...added,
+        n: one.last_take + 1,
+        seed: seed ?? added.seed,
+      });
       one.takes.push(take);
       one.last_take = take.n;
       return answer(status("take-added"), one);

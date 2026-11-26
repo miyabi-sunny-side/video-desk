@@ -87,7 +87,7 @@ export function takeName(
 }
 
 /** What can be done to a take from its menu. */
-export type TakeAction = "adopt" | "settle" | "delete";
+export type TakeAction = "adopt" | "settle" | "retake" | "delete";
 
 /** An entry of the menu of a take: an item, which cannot be chosen when it has a `note` that says why, or a line between items. */
 export type TakeEntry =
@@ -96,8 +96,9 @@ export type TakeEntry =
 
 /**
  * The menu of a take: 採用, which makes it the job's video for now; 本採用, which makes it so for
- * good and deletes every other take; a line; and 削除. The line parts what cannot be undone
- * from its neighbour. An item that cannot be chosen stays, and says why.
+ * good and deletes every other take; 作り直す, which adds a take of its seed; a line; and 削除.
+ * The line parts what cannot be undone from its neighbours. An item that cannot be chosen
+ * stays, and says why.
  */
 export function takeMenu(job: Job, take: Take): TakeEntry[] {
   const unmade = made(take)
@@ -116,14 +117,61 @@ export function takeMenu(job: Job, take: Take): TakeEntry[] {
       unmade ?? (job.chosen === take.n ? "採用しています" : null),
     ),
     item("settle", "本採用", unmade),
+    item("retake", "作り直す", unretaken(job, take)),
     { separator: true },
-    item("delete", "削除", take.stopping ? "止めています" : null),
+    item("delete", "削除", forgets(take) ? null : "止めています"),
   ];
+}
+
+/** Why a take cannot be made again now; `null` when it can: it ended without a video (it failed, or was stopped), and no take of its seed is under way. */
+function unretaken(job: Job, take: Take): string | null {
+  if (take.stopping) {
+    return "止めています";
+  }
+  if (take.phase === "done") {
+    return "出来ています";
+  }
+  if (!finished(take.phase)) {
+    return "まだ出来ていません";
+  }
+  const again = job.takes.some(
+    (other) => other.seed === take.seed && !finished(other.phase),
+  );
+  return again ? "作り直しています" : null;
 }
 
 /** Whether adopting a take changes anything: it was made, and is not the chosen one already. */
 export function adopts(job: Job, take: Take): boolean {
   return made(take) && job.chosen !== take.n;
+}
+
+/** What a take pressed twice (a double click, or Enter) does: adopts one that was made, makes one that failed again, or nothing. */
+export function twice(job: Job, take: Take): "adopt" | "retake" | null {
+  if (adopts(job, take)) {
+    return "adopt";
+  }
+  return take.phase === "failed" && unretaken(job, take) === null
+    ? "retake"
+    : null;
+}
+
+/** Whether a take can be deleted now: not while it is being stopped to go. */
+export function forgets(take: Take): boolean {
+  return !take.stopping;
+}
+
+/** What the mouse does to a take, as its pill tells on hover: a double click adopts one that was made, and makes one that failed again. */
+export function takeHint(take: Take): string {
+  const rest = "中クリックで削除・右クリックでメニュー";
+  if (made(take)) {
+    return `ダブルクリックで採用・${rest}`;
+  }
+  return take.phase === "failed" ? `ダブルクリックで作り直す・${rest}` : rest;
+}
+
+/** Whether a middle click on the row of a job deletes it at once: a job of one take, which is not being stopped to go already. */
+export function dropsJob(job: Job): boolean {
+  return job.takes.length === 1 && forgets(job.takes[0]);
 }
 
 /** Whether the video begins to play when the card is turned to a take: one that was made, of a video. */

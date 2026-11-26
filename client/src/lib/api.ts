@@ -454,6 +454,11 @@ export async function addTake(id: string, seed?: string): Promise<Job> {
   );
 }
 
+/** Adds a take to a job with the seed of its take `n`: that take is made again, last. The desk reads the seed, every digit of it. Answers with the job. */
+export async function retake(id: string, n: number): Promise<Job> {
+  return send<Job>("POST", `/api/jobs/${id}/takes`, { retake: n });
+}
+
 /** Deletes a take of a job, and the job with its last take. Answers `null` once the take is gone, or the job while the take, under way, is stopped to go once it ends. */
 export async function deleteTake(id: string, n: number): Promise<Job | null> {
   return (

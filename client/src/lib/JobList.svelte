@@ -31,9 +31,11 @@
     onedit,
     oncancel,
     ondelete,
+    ondiscard,
     onforget,
     onsettle,
     onchoose,
+    onretake,
     onmove,
   }: {
     /** The jobs of the open tab, in the order of its label: the first is joined first. */
@@ -63,12 +65,16 @@
     oncancel: (job: Job) => void;
     /** A job is to be deleted, with every take of it: asked first. */
     ondelete: (job: Job) => void;
+    /** A job of one take is deleted at once, without a question. */
+    ondiscard: (job: Job) => void;
     /** Take `n` of a job is deleted at once. */
     onforget: (job: Job, n: number) => void;
     /** Take `n` of a job is to be settled on, and every other take deleted: asked first. */
     onsettle: (job: Job, n: number) => void;
     /** Take `n` is adopted: it becomes the job's video for now. */
     onchoose: (job: Job, n: number) => void;
+    /** Take `n` is made again: the job gets another take with its seed. */
+    onretake: (job: Job, n: number) => void;
     onmove: (job: Job) => void;
   } = $props();
 
@@ -314,9 +320,11 @@
         onedit={(words) => onedit(job, words)}
         oncancel={() => oncancel(job)}
         ondelete={() => ondelete(job)}
+        ondiscard={() => ondiscard(job)}
         onforget={(n) => onforget(job, n)}
         onsettle={(n) => onsettle(job, n)}
         onchoose={(n) => onchoose(job, n)}
+        onretake={(n) => onretake(job, n)}
         onmove={() => onmove(job)}
       />
     {/each}

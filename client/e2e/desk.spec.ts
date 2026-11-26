@@ -3091,8 +3091,8 @@ const pickOf = (card: Locator, n: number) =>
   });
 /** The menu of a take. */
 const takeMenu = (page: Page) => page.getByRole("menu", { name: /^候補 \d+$/ });
-/** An item of the menu of a take: 採用, 本採用 or 削除, with why it cannot be chosen after its words. */
-const takeItem = (page: Page, text: "採用" | "本採用" | "削除") =>
+/** An item of the menu of a take: 採用, 本採用, 作り直す or 削除, with why it cannot be chosen after its words. */
+const takeItem = (page: Page, text: "採用" | "本採用" | "作り直す" | "削除") =>
   takeMenu(page).getByRole("menuitem", { name: new RegExp(`^${text}`) });
 /** Opens the menu of take `n` of an open card with a right click. */
 async function menuOf(card: Locator, n: number) {
@@ -3416,8 +3416,8 @@ test("cards of 1, 3 and 12 takes fit, folded and open, with the menu of a take a
         await pictured(page);
         await shot(page, `takes-open-${theme}-${width}`);
 
-        // the menu of a take: under its pill, within the window, a line between 本採用
-        // and 削除, and none between 採用 and 本採用
+        // the menu of a take: under its pill, within the window, a line between 作り直す
+        // and 削除, and none between 採用, 本採用 and 作り直す
         await menuOf(twelve, 10);
         const menu = takeMenu(page);
         const pill = (await pickOf(twelve, 10).locator(".pill").boundingBox())!;
@@ -3431,16 +3431,19 @@ test("cards of 1, 3 and 12 takes fit, folded and open, with the menu of a take a
         expect(left || moved, `${box.x} ${pill.x}`).toBe(true);
         expect(box.x).toBeGreaterThanOrEqual(0);
         expect(box.x + box.width).toBeLessThanOrEqual(width);
-        const [adopt, settle, drop] = [
+        const [adopt, settle, remake, drop] = [
           takeItem(page, "採用"),
           takeItem(page, "本採用"),
+          takeItem(page, "作り直す"),
           takeItem(page, "削除"),
         ];
-        await expect(menu.getByRole("menuitem")).toHaveCount(3);
+        await expect(menu.getByRole("menuitem")).toHaveCount(4);
         const a = (await adopt.boundingBox())!;
-        const b = (await settle.boundingBox())!;
+        const r = (await settle.boundingBox())!;
+        const b = (await remake.boundingBox())!;
         const c = (await drop.boundingBox())!;
-        expect(Math.abs(b.y - (a.y + a.height))).toBeLessThanOrEqual(0.5);
+        expect(Math.abs(r.y - (a.y + a.height))).toBeLessThanOrEqual(0.5);
+        expect(Math.abs(b.y - (r.y + r.height))).toBeLessThanOrEqual(0.5);
         expect(c.y - (b.y + b.height)).toBeGreaterThanOrEqual(16);
         expect(c.y - (b.y + b.height)).toBeLessThanOrEqual(18);
         const line = menu.getByRole("separator");
@@ -3455,7 +3458,7 @@ test("cards of 1, 3 and 12 takes fit, folded and open, with the menu of a take a
         });
         await expect(line).toHaveCSS("border-top-color", border);
         await expect(line).toHaveCSS("border-top-width", "1px");
-        // a press between 本採用 and 削除 does nothing
+        // a press between 作り直す and 削除 does nothing
         await page.mouse.click(c.x + c.width / 2, (b.y + b.height + c.y) / 2);
         await expect(menu).toBeVisible();
         await expect(page.getByRole("dialog")).toHaveCount(0);

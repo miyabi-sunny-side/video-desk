@@ -13,9 +13,12 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { fakeDesk, type Desk } from "../testing/desk";
 import {
   addLabel,
+  asking,
+  cardOf,
   cards,
   drawn,
   fill,
+  focusOn,
   grip,
   made,
   open,
@@ -29,6 +32,7 @@ import {
   standing,
   tab,
   unfold,
+  wheel,
   words,
 } from "../testing/page";
 
@@ -255,4 +259,50 @@ it("a new order comes in as a folded row, says how it goes, and stays folded whe
   expect(video && drawn(video)).toBe(true);
   expect(card().querySelectorAll("video[controls]")).toHaveLength(0);
   expect(opened()).toEqual([false, false]);
+});
+
+it("a middle click on the row of a card of one take deletes it at once, folded or open, made or in the making; on a card of several it does nothing", async () => {
+  const one = desk.has("一本の動画");
+  desk.has("候補の多い動画", "three-takes");
+  const making = desk.has("作っている動画", "generating");
+  desk.has("最後の動画");
+  await ready(desk);
+  await waitFor(() => expect(cards()).toHaveLength(4));
+  const row = (text: string) => opener(cardOf(text));
+  const deleted = () =>
+    desk.asked
+      .filter((asked) => asked.method === "DELETE")
+      .map((asked) => asked.path);
+  // a row of one take tells it on hover, and to a screen reader; that of several does not
+  expect(row("一本の動画").getAttribute("title")).toBe("中クリックで削除");
+  expect(row("作っている動画").getAttribute("title")).toBe("中クリックで削除");
+  expect(row("候補の多い動画").hasAttribute("title")).toBe(false);
+  // of several takes: nothing, and the page does not scroll by itself either
+  expect(await wheel(row("候補の多い動画"))).toBe(true);
+  // the right button: nothing
+  await wheel(row("一本の動画"), 2);
+  expect(deleted()).toEqual([]);
+
+  // open, without a question; the focus that is elsewhere stays there
+  await unfold(cardOf("一本の動画"));
+  words().focus();
+  expect(await wheel(row("一本の動画"))).toBe(true);
+  await waitFor(() => expect(cards()).toHaveLength(3));
+  expect(asking()).toBeNull();
+  expect(document.activeElement).toBe(words());
+
+  // in the making: stopped first; the focus on its row goes on to the row in its place
+  desk.leads("DELETE /api/jobs/{}", "deleted.making");
+  row("作っている動画").focus();
+  await wheel(row("作っている動画"));
+  await focusOn(() => row("最後の動画"));
+  // while it is stopped, its row stays, and does not delete it twice
+  await waitFor(() =>
+    expect(row("作っている動画").hasAttribute("title")).toBe(false),
+  );
+  await wheel(row("作っている動画"));
+  expect(deleted()).toEqual([`/api/jobs/${one.id}`, `/api/jobs/${making.id}`]);
+  desk.jobs.splice(desk.jobs.indexOf(making), 1);
+  await poll();
+  await waitFor(() => expect(cards()).toHaveLength(2));
 });

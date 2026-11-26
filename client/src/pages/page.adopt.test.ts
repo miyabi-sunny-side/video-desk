@@ -243,7 +243,7 @@ it("a right click opens the menu of a take under its pill and turns nothing; 採
     within(takeMenu()!)
       .getAllByRole("menuitem")
       .map((item) => item.textContent?.trim()),
-  ).toEqual(["採用", "本採用", "削除"]);
+  ).toEqual(["採用", "本採用", "作り直す 出来ています", "削除"]);
   expect(
     takeMenu()!.querySelectorAll('[role="menuitem"]:not([aria-disabled])'),
   ).toHaveLength(3);
@@ -253,7 +253,7 @@ it("a right click opens the menu of a take under its pill and turns nothing; 採
   await focusOn(() => takePill(card(), 3));
   expect(checked(card(), 1)).toBe(true);
 
-  // 採用 from the menu: the star and the word go to take 3; the row shows it
+  // 採用 from the menu: the mark goes to take 3; the row shows it
   await menuOf(card(), 3);
   desk.leads("PATCH /api/jobs/{}", "chosen.four-third");
   await fireEvent.click(takeItem("採用"));

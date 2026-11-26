@@ -654,8 +654,8 @@ export const tallied = (card: HTMLElement) =>
 /** The menu of a take. */
 export const takeMenu = () =>
   screen.queryByRole("menu", { name: /^候補 \d+$/ });
-/** An item of the menu of a take: 採用, 本採用 or 削除, with why it cannot be chosen after its words. */
-export const takeItem = (text: "採用" | "本採用" | "削除") =>
+/** An item of the menu of a take: 採用, 本採用, 作り直す or 削除, with why it cannot be chosen after its words. */
+export const takeItem = (text: "採用" | "本採用" | "作り直す" | "削除") =>
   within(takeMenu()!).getByRole("menuitem", { name: new RegExp(`^${text}`) });
 /** Opens the menu of take `n` of an open card with a right click. */
 export async function menuOf(card: HTMLElement, n: number) {
@@ -685,6 +685,21 @@ export async function doubleClick(card: HTMLElement, n: number) {
   await pressPick(card, n);
   await pressPick(card, n);
   await fireEvent.dblClick(pickOf(card, n));
+}
+/**
+ * Presses the middle button of the mouse (the wheel) on `target`, or the button `button`: it
+ * comes down and goes up, and the browser tells of a click of a button other than the first.
+ * Answers whether the page kept the browser from what it does as the button comes down (the
+ * middle one scrolls the page by itself).
+ */
+export async function wheel(target: Element, button = 1): Promise<boolean> {
+  const went = await fireEvent.mouseDown(target, { button });
+  await fireEvent.mouseUp(target, { button });
+  await fireEvent(
+    target,
+    new MouseEvent("auxclick", { button, bubbles: true, cancelable: true }),
+  );
+  return !went;
 }
 /** What the radio of take `n` of an open card is called. */
 export const pillName = (card: HTMLElement, n: number) =>

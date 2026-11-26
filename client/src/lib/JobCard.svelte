@@ -6,18 +6,21 @@
   import Icon from "./Icon.svelte";
   import Menu, { type MenuEntry } from "./Menu.svelte";
   import { gripName } from "./order";
-  import { menuOpener } from "./press";
+  import { menuOpener, middleClick } from "./press";
   import {
-    adopts,
+    dropsJob,
+    forgets,
     made as hasMade,
     playsOnTurn,
     stoppable,
     takeFile,
+    takeHint,
     takeLine,
     takeMenu,
     takeName,
     tally,
     tookLine,
+    twice,
     viewed,
     type TakeAction,
   } from "./takes";
@@ -57,9 +60,11 @@
     onedit,
     oncancel,
     ondelete,
+    ondiscard,
     onforget,
     onsettle,
     onchoose,
+    onretake,
     onmove,
   }: {
     job: Job;
@@ -97,12 +102,16 @@
     oncancel: () => void;
     /** Delete the job, with every take of it: asked first. */
     ondelete: () => void;
+    /** Delete the job of one take at once, without a question: its row was middle-clicked. */
+    ondiscard: () => void;
     /** Delete take `n` at once: the job goes with its last take. */
     onforget: (n: number) => void;
     /** Settle on take `n`, which deletes every other take: asked first. */
     onsettle: (n: number) => void;
     /** Adopt take `n`: make it the job's video for now. */
     onchoose: (n: number) => void;
+    /** Make take `n` again: the job gets another take, last, with its seed. */
+    onretake: (n: number) => void;
     /** Put the job under another label. */
     onmove: () => void;
   } = $props();
@@ -196,10 +205,13 @@
     }
   }
 
-  /** Adopts a take that was made and is not the chosen one. What plays goes on playing. */
-  function adopt(take: Take) {
-    if (adopts(job, take)) {
+  /** What a take pressed twice does (a double click, or Enter): one that was made is adopted, and what plays goes on playing; one that failed is made again. */
+  function pressedTwice(take: Take) {
+    const does = twice(job, take);
+    if (does === "adopt") {
       onchoose(take.n);
+    } else if (does === "retake") {
+      onretake(take.n);
     }
   }
 
@@ -233,9 +245,11 @@
 
   function act(action: TakeAction, take: Take) {
     if (action === "adopt") {
-      adopt(take);
+      onchoose(take.n);
     } else if (action === "settle") {
       onsettle(take.n);
+    } else if (action === "retake") {
+      onretake(take.n);
     } else {
       onforget(take.n);
     }
@@ -367,7 +381,8 @@
 
   <!-- The row opens the job and folds it: all of it but the grip and the marks is this
        button, which lies under the words and the picture. It is called by what the job makes
-       and by what the row says. -->
+       and by what the row says. The middle button deletes a job of one take at once; the grip
+       and the buttons among the marks are not the row. -->
   <button
     class="toggle"
     type="button"
@@ -375,7 +390,13 @@
     aria-labelledby={count
       ? `kind-${job.id} line-${job.id} count-${job.id}`
       : `kind-${job.id} line-${job.id}`}
+    title={dropsJob(job) ? "中クリックで削除" : undefined}
     onclick={toggle}
+    use:middleClick={() => {
+      if (dropsJob(job)) {
+        ondiscard();
+      }
+    }}
   ></button>
   <span class="kind">
     {#if !shown}
@@ -668,8 +689,13 @@
             <label
               class="pick"
               class:stopping={take.stopping}
-              title={`${name}（ダブルクリックで採用・右クリックでメニュー）`}
-              ondblclick={() => adopt(take)}
+              title={`${name}（${takeHint(take)}）`}
+              ondblclick={() => pressedTwice(take)}
+              use:middleClick={() => {
+                if (forgets(take)) {
+                  onforget(take.n);
+                }
+              }}
               use:menuOpener={(pick) => openMenu(take.n, pick)}
             >
               <input
@@ -683,12 +709,14 @@
                 onkeydown={(event) => {
                   if (event.key === "Enter") {
                     event.preventDefault();
-                    adopt(take);
+                    pressedTwice(take);
                   }
                 }}
               />
               <span class="pill">
-                <span class="n">{take.n}</span>
+                <span class="n" class:adopted={take.n === job.using}
+                  >{take.n}</span
+                >
                 {#if take.phase === "waiting" || take.phase === "generating"}
                   <span class="spinner" aria-hidden="true"></span>
                 {:else if take.phase === "queued" || take.phase === "writing"}
@@ -699,11 +727,6 @@
                   >
                 {:else if take.phase === "cancelled"}
                   <span class="sign-of muted"><Icon name="ban" /></span>
-                {/if}
-                {#if take.n === job.using}
-                  <span class="adopted"
-                    ><Icon name="star-filled" /><span>採用</span></span
-                  >
                 {/if}
               </span>
             </label>
@@ -1131,13 +1154,10 @@
     &.danger
       color: var(--c-danger)
 
-  // the take that is adopted: a filled star and the word, by shape and words, not by colour
+  // the take that is adopted: its number in bold, by weight, not by colour; what it is called
+  // says so as well
   .adopted
-    display: flex
-    align-items: center
-    gap: 2px
-    color: var(--c-on-surface)
-    font-size: var(--fs-xs)
+    font-weight: 700
 
   .body
     display: flex

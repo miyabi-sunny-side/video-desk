@@ -1,5 +1,39 @@
 // What opens the menu of something on the page: a right click, a finger that rests on it, or
-// the key for menus. One place for the label tabs and the takes of a card.
+// the key for menus. One place for the label tabs and the takes of a card. And what the middle
+// button of a mouse does, for the takes and the rows of the cards.
+
+/** The middle button of a mouse (the wheel), as `MouseEvent.button` tells it. */
+const MIDDLE = 1;
+
+/**
+ * Has `act` called when `node` is clicked with the middle button of the mouse (the wheel).
+ * While that button is down on `node`, the page does not scroll by itself, as the browser
+ * would have it.
+ */
+export function middleClick(node: HTMLElement, act: () => void) {
+  let run = act;
+  const onmousedown = (event: MouseEvent) => {
+    if (event.button === MIDDLE) {
+      event.preventDefault();
+    }
+  };
+  const onauxclick = (event: MouseEvent) => {
+    if (event.button === MIDDLE) {
+      run();
+    }
+  };
+  node.addEventListener("mousedown", onmousedown);
+  node.addEventListener("auxclick", onauxclick);
+  return {
+    update(next: () => void) {
+      run = next;
+    },
+    destroy() {
+      node.removeEventListener("mousedown", onmousedown);
+      node.removeEventListener("auxclick", onauxclick);
+    },
+  };
+}
 
 /** How long a finger rests on something before its menu opens. */
 export const LONG_PRESS_MS = 500;

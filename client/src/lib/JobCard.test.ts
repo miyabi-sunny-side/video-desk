@@ -75,9 +75,11 @@ function card(one: Job) {
       onedit: () => {},
       oncancel: () => {},
       ondelete: () => {},
+      ondiscard: () => {},
       onforget: () => {},
       onsettle: () => {},
       onchoose: () => {},
+      onretake: () => {},
       onmove: () => {},
     },
   });
@@ -256,7 +258,7 @@ describe("the takes and the operations of an open card", () => {
     expect(container.querySelectorAll(".takes button")).toHaveLength(0);
   });
 
-  it("marks the adopted take with a star and its word, and no other", async () => {
+  it("marks the adopted take by its number in bold alone, and no other; its name says so", async () => {
     const one = job("video", "りんごが転がる", [
       take(1, "done"),
       take(2, "done"),
@@ -267,16 +269,21 @@ describe("the takes and the operations of an open card", () => {
       container.querySelectorAll<HTMLElement>(".takes .pill"),
     );
     expect(pills).toHaveLength(3);
-    const star = drawn("star-filled");
-    const marked = pills.map((pill) => {
-      const adopted = pill.querySelector(".adopted");
-      return (
-        adopted !== null &&
-        adopted.textContent?.trim() === "採用" &&
-        adopted.querySelector("svg")?.outerHTML === star
-      );
-    });
-    expect(marked).toEqual([false, true, false]);
+    const numbers = pills.map((pill) => pill.querySelector(".n")!);
+    expect(numbers.map((n) => n.classList.contains("adopted"))).toEqual([
+      false,
+      true,
+      false,
+    ]);
+    expect(
+      numbers.map((n) => getComputedStyle(n).fontWeight === "700"),
+    ).toEqual([false, true, false]);
+    // no star, and no word beside the number
+    expect(pills[1].textContent?.trim()).toBe("2");
+    expect(pills[1].querySelector("svg")).toBeNull();
+    expect(container.querySelector(".takes")?.textContent).not.toContain(
+      "採用",
+    );
     expect(
       screen.getByRole("radio", { name: "候補 2・出来た・採用" }),
     ).toBeTruthy();

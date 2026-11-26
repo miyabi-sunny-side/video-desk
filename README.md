@@ -170,13 +170,10 @@ first and the videos follow below it.
   whatever the job's takes are: one that cannot be used for the take on show is dimmed.
 - A job of several takes says in its row how many of them were made and how many there are
   (`2/3`). Open, it lists its takes by their numbers under the icons. Click a number, or move
-  with the left and the right arrow, to see that take; a video plays from its start. The star
-  and 採用 ("adopted") mark the take the videos are joined with: double-click a number, or
-  press Enter on it, to adopt that take, and the others stay. Right-click a number, hold a
-  finger on it, or press the menu key or Shift+F10, for its menu: 採用; 本採用 ("adopt for
-  good"), which deletes every other take after asking once; and, below a line, 削除, which
-  deletes that take without asking. A take that is being made when it is deleted is dimmed
-  until it has stopped, and goes then. Saving a still, cutting a frame and using a still next
+  with the left and the right arrow, to see that take; a video plays from its start. The
+  number in bold is the adopted take (採用), the one the videos are joined with. Double-click
+  a number, middle-click it, or open its menu, to adopt that take, make it again or delete it
+  ([Takes of a job](#takes-of-a-job)). Saving a still, cutting a frame and using a still next
   take the take on show.
 - The videos of a tab are listed first to last, and a new one goes last. Take a video by the
   grip at its left edge and drop it at another place, or put the focus on the grip and press
@@ -429,12 +426,26 @@ A job holds one set of words, pictures and prompt. Each time it is made is a **t
 same prompt, the same pictures and the same settings, with a seed of its own. A job is
 ordered with one take, and `POST /api/jobs/{id}/takes` adds another, to try the same video
 again and keep the best one. On the page, 作る on an unchanged form and the icon of a card add
-a take, and the card is where a take is adopted, adopted for good, or deleted.
+a take, and the card is where a take is adopted, adopted for good, made again, or deleted.
+
+- **On the page.** Double-click the number of a take, or press Enter on it: a take that was
+  made is adopted, and the others stay; a take that failed is made again, as a new take with
+  its seed at the end of the numbers. The failed one stays until you delete it, and the take
+  on show does not change. Pressed again while that take is under way, nothing more is
+  added. Right-click a number, hold a finger on it, or press the menu key or Shift+F10, for
+  its menu: 採用 ("adopt"); 本採用 ("adopt for good"), which deletes every other take after
+  asking once; 作り直す ("make again"), for a take that failed or was stopped; and, below a
+  line, 削除, which deletes that take without asking. Middle-click a number to delete that
+  take at once, as 削除 does. A job of one take has no numbers: middle-click its row, folded
+  or open, to delete the job at once, without the question its trash can asks. A take that
+  is being made when it is deleted is dimmed until it has stopped, and goes then; so does a
+  job of one take, which is stopped first.
 
 - **Numbers.** The takes of a job are numbered from 1. A number is given once: a take that
   is deleted leaves a gap.
-- **Seeds.** A take is added with the seed it is given, or a fresh one that no other take of
-  the job has.
+- **Seeds.** A take is added with the seed it is given (`{"seed": n}`), or with that of take
+  `n` of the job (`{"retake": n}`), whatever became of it, or a fresh one that no other take
+  of the job has. A take made again goes last, under a new number.
 - **The prompt.** A take added to a job whose prompt is written is made from it, and the LLM
   is not asked. A take added while the prompt is written waits for it with the others. When
   the LLM does not write it, every take that waited fails at `llm`; a take added after that
@@ -1191,7 +1202,7 @@ picture a still changes are not.
 | `PATCH /api/jobs/{id}` | Puts a job under another label, chooses the take it uses, or both. JSON `{"label": "<id>"}`, `{"chosen": <n>}`, or `{"chosen": null}` for none |
 | `POST /api/jobs/{id}/cancel` | Stops the takes of a job that wait or run |
 | `DELETE /api/jobs/{id}` | Deletes a job with its takes. `204` once it is gone; `202` with the job while a take of it, under way, is stopped: the job goes once that take ends |
-| `POST /api/jobs/{id}/takes` | Adds a take to a job. JSON `{"seed": <n>}`, or no body for a fresh seed. `201` with the job |
+| `POST /api/jobs/{id}/takes` | Adds a take to a job, last. JSON `{"seed": <n>}`, `{"retake": <n>}` for the seed of take `n` (`404` when there is no such take), or no body for a fresh seed; `seed` and `retake` together are `400`. `201` with the job |
 | `POST /api/jobs/{id}/takes/{n}/cancel` | Stops take `n`, when it waits or runs |
 | `DELETE /api/jobs/{id}/takes/{n}` | Deletes take `n`. The last one deletes the job. `204` once it is gone; `202` with the job while the take, under way, is stopped: it goes once it ends |
 | `POST /api/jobs/{id}/takes/{n}/settle` | Settles on take `n`, one that was made: it becomes the chosen one, and every other take is deleted as `DELETE` deletes it. `200` with the job |
@@ -1393,6 +1404,9 @@ around them.
   GPU. Who gets it next is up to gpu-switch.
 - The page shows a hold that a program puts when it next reads the list: every 1.5 seconds
   while a take is under way, every 6 seconds otherwise.
+
+- A take or a job deleted with the middle button cannot be brought back, as one deleted from
+  the menu of a take cannot: the middle click asks nothing.
 
 - A still that changes a frame of a video is not a clean copy of it at a larger size. The
   frame has 0.4 megapixels, and the steps along its edges stay visible at 2 or 4.

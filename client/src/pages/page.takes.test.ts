@@ -363,6 +363,7 @@ it("stills have takes as videos do: a press turns, a double click adopts; what i
   ).toEqual([
     expect.stringMatching(/^採用/),
     expect.stringMatching(/^本採用/),
+    expect.stringMatching(/^作り直す/),
     expect.stringMatching(/^削除/),
   ]);
   await press("Escape");

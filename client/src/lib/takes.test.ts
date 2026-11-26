@@ -5,6 +5,8 @@ import { emptyDraft, type Draft } from "./view";
 import {
   addsTo,
   adopts,
+  dropsJob,
+  forgets,
   forgetting,
   madeAs,
   made,
@@ -13,11 +15,13 @@ import {
   settling,
   stoppable,
   takeFile,
+  takeHint,
   takeLine,
   takeMenu,
   takeName,
   tally,
   tookLine,
+  twice,
   viewed,
 } from "./takes";
 
@@ -205,7 +209,7 @@ describe("takeMenu", () => {
     "cancelled",
   ];
 
-  it("holds 採用, 本採用, a line and 削除, and nothing else, on every card", () => {
+  it("holds 採用, 本採用, 作り直す, a line and 削除, and nothing else, on every card", () => {
     for (const kind of ["video", "still"] as const) {
       for (const phase of PHASES) {
         const one = take(2, phase);
@@ -213,7 +217,7 @@ describe("takeMenu", () => {
         expect(
           menu.map((entry) => ("separator" in entry ? "---" : entry.text)),
           `${kind} ${phase}`,
-        ).toEqual(["採用", "本採用", "---", "削除"]);
+        ).toEqual(["採用", "本採用", "作り直す", "---", "削除"]);
       }
     }
   });
@@ -223,16 +227,17 @@ describe("takeMenu", () => {
     expect(shown(takeMenu(job([take(1, "done"), one]), one))).toEqual([
       "採用",
       "本採用",
+      "作り直す（出来ています）",
       "---",
       "削除",
     ]);
     const actions = takeMenu(job([take(1, "done"), one]), one).flatMap(
       (entry) => ("separator" in entry ? [] : [entry.action]),
     );
-    expect(actions).toEqual(["adopt", "settle", "delete"]);
+    expect(actions).toEqual(["adopt", "settle", "retake", "delete"]);
   });
 
-  it("says why a take that was not made can be neither adopted nor settled on", () => {
+  it("says why a take that was not made can be neither adopted nor settled on, and makes one that ended without a video again", () => {
     for (const phase of [
       "queued",
       "writing",
@@ -243,6 +248,7 @@ describe("takeMenu", () => {
       expect(shown(takeMenu(job([take(1, "done"), one]), one)), phase).toEqual([
         "採用（まだ出来ていません）",
         "本採用（まだ出来ていません）",
+        "作り直す（まだ出来ていません）",
         "---",
         "削除",
       ]);
@@ -252,10 +258,36 @@ describe("takeMenu", () => {
       expect(shown(takeMenu(job([take(1, "done"), one]), one)), phase).toEqual([
         "採用（出来ていません）",
         "本採用（出来ていません）",
+        "作り直す",
         "---",
         "削除",
       ]);
     }
+  });
+
+  it("does not make a take again while a take of its seed is under way: pressed in a row, it adds one", () => {
+    const failed = take(2, "failed");
+    for (const phase of [
+      "queued",
+      "writing",
+      "waiting",
+      "generating",
+    ] as const) {
+      const again = take(3, phase, { seed: failed.seed });
+      const remade = job([take(1, "done"), failed, again]);
+      expect(shown(takeMenu(remade, failed))[2], phase).toBe(
+        "作り直す（作り直しています）",
+      );
+    }
+    // the take of its seed ended: it is made again once more
+    for (const phase of ["done", "failed", "cancelled"] as const) {
+      const again = take(3, phase, { seed: failed.seed });
+      const ended = job([take(1, "done"), failed, again]);
+      expect(shown(takeMenu(ended, failed))[2], phase).toBe("作り直す");
+    }
+    // a take of another seed under way holds nothing back
+    const other = job([take(1, "done"), failed, take(3, "generating")]);
+    expect(shown(takeMenu(other, failed))[2]).toBe("作り直す");
   });
 
   it("does not adopt the take that is adopted already, and settles on it", () => {
@@ -264,7 +296,13 @@ describe("takeMenu", () => {
       shown(
         takeMenu(job([take(1, "done"), one], { chosen: 2, using: 2 }), one),
       ),
-    ).toEqual(["採用（採用しています）", "本採用", "---", "削除"]);
+    ).toEqual([
+      "採用（採用しています）",
+      "本採用",
+      "作り直す（出来ています）",
+      "---",
+      "削除",
+    ]);
   });
 
   it("adopts the take in use before one was chosen: it is not chosen yet", () => {
@@ -276,7 +314,7 @@ describe("takeMenu", () => {
           first,
         ),
       ),
-    ).toEqual(["採用", "本採用", "---", "削除"]);
+    ).toEqual(["採用", "本採用", "作り直す（出来ています）", "---", "削除"]);
   });
 
   it("does not delete a take twice while it is being stopped", () => {
@@ -284,9 +322,101 @@ describe("takeMenu", () => {
     expect(shown(takeMenu(job([take(1, "done"), going]), going))).toEqual([
       "採用（まだ出来ていません）",
       "本採用（まだ出来ていません）",
+      "作り直す（止めています）",
       "---",
       "削除（止めています）",
     ]);
+  });
+});
+
+describe("twice", () => {
+  it("adopts a take that was made, makes a failed take again, and does nothing to any other", () => {
+    const takes = [
+      take(1, "done"),
+      take(2, "failed"),
+      take(3, "cancelled"),
+      take(4, "queued"),
+      take(5, "writing"),
+      take(6, "waiting"),
+      take(7, "generating"),
+      take(8, "generating", { stopping: true, discard: true }),
+    ];
+    const all = job(takes, { chosen: null, using: 1 });
+    expect(takes.map((one) => twice(all, one))).toEqual([
+      "adopt",
+      "retake",
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+    ]);
+    expect(twice({ ...all, chosen: 1 }, takes[0]), "adopted already").toBe(
+      null,
+    );
+  });
+
+  it("does not make a failed take again while a take of its seed is under way", () => {
+    const failed = take(2, "failed");
+    const remade = job([
+      take(1, "done"),
+      failed,
+      take(3, "queued", { seed: failed.seed }),
+    ]);
+    expect(twice(remade, failed)).toBeNull();
+  });
+});
+
+describe("forgets", () => {
+  it("is whether a take can be deleted now: not while it is being stopped", () => {
+    expect(forgets(take(1, "done"))).toBe(true);
+    expect(forgets(take(1, "generating"))).toBe(true);
+    expect(
+      forgets(take(1, "generating", { stopping: true, discard: true })),
+    ).toBe(false);
+  });
+});
+
+describe("takeHint", () => {
+  it("tells what the mouse does to a take: by what a double click does", () => {
+    expect(takeHint(take(1, "done"))).toBe(
+      "ダブルクリックで採用・中クリックで削除・右クリックでメニュー",
+    );
+    expect(takeHint(take(2, "failed"))).toBe(
+      "ダブルクリックで作り直す・中クリックで削除・右クリックでメニュー",
+    );
+    for (const phase of [
+      "queued",
+      "writing",
+      "waiting",
+      "generating",
+      "cancelled",
+    ] as const) {
+      expect(takeHint(take(3, phase)), phase).toBe(
+        "中クリックで削除・右クリックでメニュー",
+      );
+    }
+  });
+});
+
+describe("dropsJob", () => {
+  it("is true for a job of one take: a middle click on its row deletes it", () => {
+    for (const phase of [
+      "done",
+      "failed",
+      "cancelled",
+      "queued",
+      "generating",
+    ] as const) {
+      expect(dropsJob(job([take(1, phase)])), phase).toBe(true);
+    }
+  });
+
+  it("is false for a job of several takes, and while its one take is being stopped to go", () => {
+    expect(dropsJob(job([take(1, "done"), take(2, "done")]))).toBe(false);
+    const going = take(1, "generating", { stopping: true, discard: true });
+    expect(dropsJob(job([going]))).toBe(false);
   });
 });
 

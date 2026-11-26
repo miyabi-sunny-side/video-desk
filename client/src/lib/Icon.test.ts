@@ -85,18 +85,11 @@ const ADOPTED_SHAPES: Record<string, Shape[]> = {
     { tag: "circle", attrs: { cx: "11", cy: "11", r: "8" } },
     { tag: "line", attrs: { x1: "21", y1: "21", x2: "16.65", y2: "16.65" } },
   ],
-  // star and star-filled share one geometry; only the primitive fill
-  // differs. The root svg stays fill="none" for every entry.
+  // The root svg stays fill="none" for every entry.
   star: [
     {
       tag: "polygon",
       attrs: { points: STAR_POINTS, fill: "none" },
-    },
-  ],
-  "star-filled": [
-    {
-      tag: "polygon",
-      attrs: { points: STAR_POINTS, fill: "currentColor" },
     },
   ],
   // the kinds of what a job makes, told apart by their shapes: a strip of film, and a picture

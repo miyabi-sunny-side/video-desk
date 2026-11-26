@@ -18,6 +18,7 @@
     moveJob,
     postOrder,
     putOrder,
+    retake,
     settleOn,
     startExport,
     writePrompt,
@@ -883,6 +884,32 @@
       ?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }
 
+  /** The takes that are being made again, by their jobs and seeds, until the desk answers: a press meanwhile makes none more. */
+  const remaking = new Set<string>();
+
+  /** Gives a job another take with the seed of its take `n`, last: that take is made again. The take on show stays. */
+  async function makeAgain(job: Job, n: number) {
+    const seed = job.takes.find((take) => take.n === n)?.seed;
+    const key = `${job.id} ${seed}`;
+    if (remaking.has(key)) {
+      return;
+    }
+    remaking.add(key);
+    try {
+      const fresh = await retake(job.id, n);
+      if (fresh.label === shelf.current) {
+        outdate();
+        jobs = replaced(jobs ?? [], fresh);
+      }
+    } catch {
+      // the job or the take went meanwhile: the list says how it stands
+      outdate();
+      await load();
+    } finally {
+      remaking.delete(key);
+    }
+  }
+
   /** Gives a job another take, with a fresh seed. Each press is one take, sent at once. */
   async function again(job: Job) {
     try {
@@ -1072,15 +1099,26 @@
     return rows[Math.min(at, rows.length - 1)] ?? words ?? null;
   }
 
-  /** Deletes a job with every take of it. The focus goes on to the job that takes its place in the list, also while the job stays until its take in the making has stopped. */
-  async function remove(job: Job) {
+  /**
+   * Deletes a job with every take of it: once `asked`, or at once. The focus goes on to the job
+   * that takes its place in the list, also while the job stays until its take in the making has
+   * stopped: from what asked, and from the job; where it is on anything else, it stays there.
+   */
+  async function remove(job: Job, asked = true) {
     deleting = null;
     const at = (jobs ?? []).findIndex((one) => one.id === job.id);
+    const card = document.getElementById(`job-${job.id}`);
+    const from = asked || (card?.contains(document.activeElement) ?? false);
     await deleteJob(job.id).catch(() => undefined);
     outdate();
     await load();
     await tick();
-    besides(job.id, at)?.focus();
+    const next = besides(job.id, at);
+    if (from) {
+      next?.focus();
+    } else {
+      regain(next);
+    }
   }
 
   /** Deletes take `n` of a job at once, and the job with its last take. Where the focus went with the take, it goes on to the take on show, or the job's row, or the job that takes its place. */
@@ -1581,9 +1619,11 @@
             onedit={edit}
             oncancel={(job) => void cancel(job)}
             ondelete={askDelete}
+            ondiscard={(job) => void remove(job, false)}
             onforget={(job, n) => void forgetTake(job, n)}
             onsettle={askSettle}
             onchoose={useTake}
+            onretake={(job, n) => void makeAgain(job, n)}
             onmove={askWhere}
           />
         {/if}
