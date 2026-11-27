@@ -11,6 +11,7 @@ const label = (id: string, r18 = false): Label => ({
   jobs: 0,
   videos: 0,
   depot_mark: null,
+  depot_rename: null,
 });
 
 describe("otherLabels", () => {

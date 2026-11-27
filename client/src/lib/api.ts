@@ -168,6 +168,8 @@ export interface Label {
   videos: number;
   /** The depot's label the label, made R18, still owes it to make R18 too: its name, and why the depot did not the last time it was asked. `null` when it owes nothing. */
   depot_mark: { name: string; failure: string | null } | null;
+  /** A name the label had, whose label in the depot is still to get the label's name: the one that failed last, and why. `null` when it owes no rename. */
+  depot_rename: { name: string; failure: string | null } | null;
 }
 
 /** An instruction a label keeps for its stills, called up on a row of the form instead of being written again. */

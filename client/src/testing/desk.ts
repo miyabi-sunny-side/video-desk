@@ -628,8 +628,18 @@ export function fakeDesk(options: { info?: string } = {}) {
     },
     "PATCH /api/labels/{}": (call) => {
       const one = labels.find((each) => each.id === labelOf(call));
+      const before = one?.name;
       Object.assign(one ?? {}, call.body);
-      return answer(status("label-changed"), one && counted(one));
+      // a label renamed owes the depot the rename of its label of the old name, which the
+      // depot here has done by the time the labels are read again
+      const owing =
+        one && info.depot && before !== one.name && one.depot_rename === null
+          ? { name: before!, failure: null }
+          : one?.depot_rename;
+      return answer(
+        status("label-changed"),
+        one && { ...counted(one), depot_rename: owing },
+      );
     },
     "DELETE /api/labels/{}": (call) => {
       labels.splice(
@@ -1041,6 +1051,20 @@ export function fakeDesk(options: { info?: string } = {}) {
           )!.depot_mark!
         : null;
       one.depot_mark = owing && { ...owing, name: one.name };
+    },
+    /**
+     * Has the label `id` owe the depot the rename of its label of the name `from`, which the
+     * depot refused as it did in sample `labels.rename-refused`; `null` puts it out of debt.
+     */
+    renameOwed(id: string, from: string | null) {
+      const one = labels.find((each) => each.id === id);
+      if (!one) {
+        throw new Error(`there is no label ${id}`);
+      }
+      const failed = sample<{ labels: Label[] }>(
+        "labels.rename-refused",
+      ).body.labels.find((each) => each.depot_rename !== null)!.depot_rename!;
+      one.depot_rename = from === null ? null : { ...failed, name: from };
     },
     /** Holds the answers to `key` ("METHOD /path", a route, or "*" for all) until `release`. */
     hold(key: string) {

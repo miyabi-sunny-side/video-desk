@@ -1,6 +1,6 @@
 //! Labels: the tabs the jobs are sorted under. An R18 label is a zone: what is in it is
 //! answered only to a request that names the label.
-use crate::job;
+use crate::{depot, job};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -31,6 +31,20 @@ pub struct Label {
     /// is done also when the desk stops first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub depot_mark: Option<String>,
+    /// The names the label had, under which what it wrote to the depot may still lie: the
+    /// depot's labels of those names are to be given the name the label has now. Written down
+    /// with the name, in the same moment, so that it is done also when the desk stops first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depot_rename: Vec<String>,
+}
+
+impl Label {
+    /// Forgets the renames owed to a name that is the label's own in the depot.
+    fn settle_renames(&mut self) {
+        let own = depot::label_name(&self.name);
+        self.depot_rename
+            .retain(|from| depot::label_name(from) != own);
+    }
 }
 
 /// Why the labels were not changed.
@@ -88,6 +102,7 @@ impl Shelf {
             name: DEFAULT_NAME.into(),
             r18: false,
             depot_mark: None,
+            depot_rename: Vec::new(),
         }])
     }
 
@@ -107,6 +122,7 @@ impl Shelf {
             if !label.r18 {
                 label.depot_mark = None;
             }
+            label.settle_renames();
             shelf.0.push(label);
         }
         if shelf.get(DEFAULT).is_none() {
@@ -177,6 +193,7 @@ impl Shelf {
             name,
             r18,
             depot_mark: None,
+            depot_rename: Vec::new(),
         };
         self.0.push(label.clone());
         Ok(label)
@@ -184,7 +201,8 @@ impl Shelf {
 
     /// Gives a label another name, or makes it R18 or not. A label that becomes R18 owes it
     /// to the depot (`depot`: one is set) that the depot's label of the name the label had
-    /// until then is made R18 too; one that is made ordinary owes it nothing any more.
+    /// until then is made R18 too; one that is made ordinary owes it nothing any more. A label
+    /// that is given another name owes the depot that its label of the old name gets the new.
     pub fn change(
         &mut self,
         id: &str,
@@ -210,6 +228,10 @@ impl Shelf {
         if let Some(r18) = r18 {
             label.r18 = r18;
         }
+        if depot && label.name != before && !label.depot_rename.contains(&before) {
+            label.depot_rename.push(before.clone());
+        }
+        label.settle_renames();
         if !label.r18 {
             label.depot_mark = None;
         } else if !was && depot {
@@ -238,6 +260,46 @@ impl Shelf {
             Some(label) if label.depot_mark.as_deref() == Some(name) => {
                 label.depot_mark = None;
                 true
+            }
+            _ => false,
+        }
+    }
+
+    /// The renames the labels owe the depot: the id of each label, a name it had, the name it
+    /// has, and whether it is R18.
+    #[must_use]
+    pub fn renames(&self) -> Vec<(String, String, String, bool)> {
+        let owing = self.0.iter().flat_map(|label| {
+            label.depot_rename.iter().map(|from| {
+                let to = label.name.clone();
+                (label.id.clone(), from.clone(), to, label.r18)
+            })
+        });
+        owing.collect()
+    }
+
+    /// Notes that label `id` owes the depot no rename of its label `from` any more. Answers
+    /// whether it did.
+    pub fn relabeled(&mut self, id: &str, from: &str) -> bool {
+        let owing = self.0.iter_mut().find(|label| label.id == id);
+        let Some(label) = owing else {
+            return false;
+        };
+        let owed = label.depot_rename.len();
+        label.depot_rename.retain(|name| name != from);
+        label.depot_rename.len() != owed
+    }
+
+    /// Notes that something was left in the depot under label `id`'s name `name`: when the
+    /// label has another name there by now, that name owes a rename. Answers whether it does
+    /// now and did not before.
+    pub fn left_under(&mut self, id: &str, name: &str) -> bool {
+        let owing = self.0.iter_mut().find(|label| label.id == id);
+        match owing {
+            Some(label) if !label.depot_rename.iter().any(|owed| owed == name) => {
+                label.depot_rename.push(name.to_owned());
+                label.settle_renames();
+                label.depot_rename.iter().any(|owed| owed == name)
             }
             _ => false,
         }
@@ -287,6 +349,7 @@ impl Shelf {
                 name,
                 r18: true,
                 depot_mark: None,
+                depot_rename: Vec::new(),
             });
         }
         id
@@ -322,6 +385,7 @@ mod tests {
                 name: "未分類".into(),
                 r18: false,
                 depot_mark: None,
+                depot_rename: Vec::new(),
             }]
         );
         assert_eq!(default_id(), DEFAULT);
@@ -558,6 +622,113 @@ mod tests {
         )
         .expect("readable");
         assert!(read.owed().is_empty(), "{read:?}");
+    }
+
+    fn renames(shelf: &Shelf, id: &str) -> Vec<String> {
+        shelf
+            .get(id)
+            .map(|label| label.depot_rename.clone())
+            .unwrap()
+    }
+
+    #[test]
+    fn a_renamed_label_owes_the_depot_that_its_label_of_the_old_name_gets_the_new_one() {
+        let mut shelf = shelf();
+        shelf
+            .change("work", Some("講座"), None, true)
+            .expect("renamed");
+        assert_eq!(renames(&shelf, "work"), ["解説"]);
+        assert_eq!(
+            shelf.renames(),
+            [(
+                "work".to_owned(),
+                "解説".to_owned(),
+                "講座".to_owned(),
+                false
+            )]
+        );
+        // renamed again before the depot was told: the depot may hold either name by then
+        shelf
+            .change("work", Some("教室"), None, true)
+            .expect("renamed again");
+        assert_eq!(renames(&shelf, "work"), ["解説", "講座"]);
+        // and back: what lies under its own name stays there
+        shelf
+            .change("work", Some("解説"), None, true)
+            .expect("back");
+        assert_eq!(renames(&shelf, "work"), ["講座", "教室"]);
+        // the R18 of the label goes with it
+        shelf
+            .change("night", Some("深夜"), None, true)
+            .expect("renamed");
+        assert_eq!(
+            shelf.renames().last(),
+            Some(&("night".to_owned(), "夜".to_owned(), "深夜".to_owned(), true))
+        );
+    }
+
+    #[test]
+    fn a_label_owes_the_depot_no_rename_without_one_or_a_name_that_differs_there() {
+        let mut shelf = shelf();
+        shelf
+            .change("work", Some("講座"), None, false)
+            .expect("renamed");
+        assert!(shelf.renames().is_empty(), "no depot is set");
+        let mut shelf = Shelf::new();
+        shelf.add("a".into(), "a,b", false).expect("a label");
+        shelf
+            .change("a", Some("a，b"), None, true)
+            .expect("renamed");
+        assert!(shelf.renames().is_empty(), "the same name in the depot");
+        shelf.change("a", None, Some(true), true).expect("made R18");
+        shelf.change("a", Some("a，b"), None, true).expect("same");
+        assert!(shelf.renames().is_empty(), "not renamed");
+    }
+
+    #[test]
+    fn a_rename_is_done_for_the_name_it_was_owed_for() {
+        let mut shelf = shelf();
+        shelf
+            .change("work", Some("講座"), None, true)
+            .expect("renamed");
+        assert!(!shelf.relabeled("work", "講座"), "another name");
+        assert!(!shelf.relabeled("night", "解説"), "another label");
+        assert!(shelf.relabeled("work", "解説"));
+        assert!(shelf.renames().is_empty());
+        assert!(!shelf.relabeled("work", "解説"), "done once");
+    }
+
+    #[test]
+    fn a_name_the_depot_may_hold_besides_the_labels_own_is_owed_a_rename() {
+        let mut shelf = shelf();
+        // a picture was sent under 解説 while the label was renamed
+        shelf
+            .change("work", Some("講座"), None, true)
+            .expect("renamed");
+        shelf.relabeled("work", "解説");
+        assert!(shelf.left_under("work", "解説"));
+        assert_eq!(renames(&shelf, "work"), ["解説"]);
+        assert!(!shelf.left_under("work", "解説"), "owed already");
+        assert!(!shelf.left_under("work", "講座"), "its own name");
+        assert!(!shelf.left_under("nowhere", "解説"), "no such label");
+    }
+
+    #[test]
+    fn what_is_owed_for_a_rename_is_written_down_with_the_labels() {
+        let mut shelf = shelf();
+        shelf
+            .change("night", Some("深夜"), None, true)
+            .expect("renamed");
+        let json = shelf.json();
+        assert!(json.contains(r#""depot_rename":["夜"]"#), "{json}");
+        assert_eq!(Shelf::read(&json), Ok(shelf.clone()));
+        shelf.relabeled("night", "夜");
+        assert!(!shelf.json().contains("depot_rename"), "left out when none");
+        // a file that owes a rename to the name the label has: nothing is owed
+        let read =
+            Shelf::read(r#"{"labels": [{"id": "a", "name": "A", "depot_rename": ["B", "A"]}]}"#)
+                .expect("readable");
+        assert_eq!(renames(&read, "a"), ["B"]);
     }
 
     #[test]

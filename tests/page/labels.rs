@@ -43,6 +43,44 @@ async fn a_depot_that_does_not_make_the_label_r18_is_told(page: Arc<Page>, desk:
     }
 }
 
+async fn a_depot_that_does_not_rename_its_label_is_told(page: Arc<Page>, desk: Arc<Rig>) {
+    // what the tab and the row say, and asking again, is page.export.test.ts's (jsdom); here,
+    // that the row, with the reason open, stays in the window
+    page.open(&desk.url("/")).await;
+    click(
+        &page,
+        "desk.tab('講座 depot のラベル「旧講座」を付け替えられていません')",
+        Value::Null,
+    )
+    .await;
+    click(
+        &page,
+        &format!("desk.text('詳しく', {ZONING})"),
+        Value::Null,
+    )
+    .await;
+    page.until(
+        "the reason is told",
+        &format!("return {ZONING}?.textContent.includes('HTTP 500');"),
+        Value::Null,
+    )
+    .await;
+    for (theme, width) in [
+        ("light", 1280),
+        ("dark", 1280),
+        ("light", 400),
+        ("dark", 400),
+    ] {
+        let at = format!("{theme}, {width}px");
+        page.look(theme, width, 800).await;
+        nothing_spills(&page, &at).await;
+        let row = box_of(&page, ZONING, Value::Null).await;
+        within(row, 0.0, f64::from(width), &at);
+        page.shot(&format!("rename-failed-{theme}-{width}"), true)
+            .await;
+    }
+}
+
 async fn without_a_depot_or_ffmpeg_the_reason_is_beside_the_button(
     page: Arc<Page>,
     _desk: Arc<Rig>,
@@ -179,6 +217,28 @@ pub(super) const GROUPS: &[Group] = &[
         &[test!(
             "a depot that does not make the label R18 is told on the tab and under it, and is asked again",
             a_depot_that_does_not_make_the_label_r18_is_told
+        )],
+    ),
+    (
+        set_up!(|desk| {
+            let course = label(&desk, "旧講座", false).await;
+            desk.set(
+                "depot_catalog.json",
+                &json!({"labels": {"旧講座": false}, "items": []}).to_string(),
+            );
+            desk.set("depot_label_refused", "");
+            let path = format!("/api/labels/{course}");
+            sent(
+                &desk,
+                reqwest::Method::PATCH,
+                &path,
+                json!({"name": "講座"}),
+            )
+            .await;
+        }),
+        &[test!(
+            "a depot that does not rename its label of the old name is told on the tab and under it",
+            a_depot_that_does_not_rename_its_label_is_told
         )],
     ),
     (

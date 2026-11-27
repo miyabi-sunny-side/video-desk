@@ -157,6 +157,11 @@ const situations: Record<
     desk.owes(desk.label("講座", true).id, "zone-refused");
     return desk.fetch("/api/labels");
   },
+  // a label renamed, which the depot refuses to follow
+  "labels.rename-refused": (desk) => {
+    desk.renameOwed(desk.label("戸棚").id, "棚");
+    return desk.fetch("/api/labels");
+  },
   "refused.name-taken": (desk) => {
     // another label has the name
     desk.fails("PATCH /api/labels/{}", sample("refused.name-taken"));

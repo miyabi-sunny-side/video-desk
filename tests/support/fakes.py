@@ -100,11 +100,13 @@ depot (DEPOT_PORT)
   GET /api/items leaves out the items under an R18 label, GET /api/items?label={name} lists
   those under one label (404 for one it does not have), GET /api/items/{source}/{path} answers
   one item. Serves DIR/depot/ and DIR/depot_store/ as /files/ and /thumbs/. Takes labels
-  (PUT /api/labels/{name}), files (PUT /api/files/{source}/{path}) and labels put on an item
-  (PATCH /api/items/{source}/{path} with add_labels), refusing what the real one refuses; the
+  (PUT /api/labels/{name}), renames of labels (PATCH /api/labels/{name} with name and r18:
+  a name that is taken merges the two), files (PUT /api/files/{source}/{path}) and labels put
+  on an item (PATCH /api/items/{source}/{path} with add_labels), refusing what the real one
+  refuses; the
   files are kept under DIR/depot_store, what it knows of them and of the labels in
   DIR/depot_catalog.json (remove it to begin anew).
-  depot_label_refused  while present, PUT /api/labels answers 500
+  depot_label_refused  while present, PUT and PATCH /api/labels answer 500
   depot_label_plain    while present, PUT /api/labels leaves the label an ordinary one
   depot_hold           while present, an upload is not answered
   depot_full           while present, an upload answers 500
@@ -936,6 +938,8 @@ class Depot(Base):
             return
         url = urllib.parse.urlsplit(self.path)
         body = self.json()
+        if url.path.startswith("/api/labels/"):
+            return self.relabel(urllib.parse.unquote(url.path[len("/api/labels/"):]), body)
         if not url.path.startswith("/api/items/"):
             return self.answer({"error": "not found"}, 404)
         source, _, rel = urllib.parse.unquote(url.path[len("/api/items/"):]).partition("/")
@@ -960,6 +964,40 @@ class Depot(Base):
             known["items"] = [one for one in known["items"] if (one["source"], one["path"]) != (source, rel)] + [item]
             keep_catalog(known)
         return self.answer(item)
+
+    def relabel(self, name, body):
+        """PATCH /api/labels/{name}: renames the label on every item, merging it into one of the
+        new name, and makes it R18 or not, as depot-server v0.1.1 does."""
+        unknown = set(body) - {"name", "r18"}
+        if unknown:
+            return self.answer({"error": f"unknown field {sorted(unknown)[0]!r}"}, 400)
+        to, refused = depot_label(body.get("name", name))
+        if refused:
+            return self.answer({"error": refused}, 400)
+        if flag("depot_label_refused"):
+            return self.answer({"error": "the catalog could not be written"}, 500)
+        with lock:
+            known = catalog()
+            labels = known["labels"]
+            items = depot_list(known)
+            if name not in labels and not any(name in item.get("labels", []) for item in items):
+                return self.answer({"error": "no such label"}, 404)
+            was = labels.get(name, False)
+            merged = to != name and (to in labels or any(to in item.get("labels", []) for item in items))
+            if merged and "r18" not in body and was != labels.get(to, False):
+                return self.answer({"error": "one of the two labels is R18; say which the merged one is with r18"}, 409)
+            r18 = body["r18"] if "r18" in body else (was or labels.get(to, False))
+            for item in items:
+                if name in item.get("labels", []):
+                    one = dict(item)
+                    one["labels"] = [to if label == name else label for label in item["labels"]]
+                    one["labels"] = list(dict.fromkeys(one["labels"]))
+                    known["items"] = [other for other in known["items"] if (other["source"], other["path"]) != (one["source"], one["path"])] + [one]
+            labels.pop(name, None)
+            labels[to] = r18
+            keep_catalog(known)
+            count = sum(to in item.get("labels", []) for item in depot_list(known))
+        return self.answer({"name": to, "r18": r18, "items": count})
 
     def upload(self):
         """The body of a request, sent whole or in chunks."""

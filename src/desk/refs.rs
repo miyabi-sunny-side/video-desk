@@ -152,6 +152,8 @@ impl Desk {
                 Ok(()) => {
                     sent += 1;
                     self.filed(id, Some(file));
+                    // renamed while the picture was sent: the depot's label it went under follows
+                    self.left_under(&label, &name);
                 }
                 Err(e) => {
                     missed = Some(e);

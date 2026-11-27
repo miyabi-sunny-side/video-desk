@@ -231,6 +231,30 @@ pub fn zoned(labels: &serde_json::Value, name: &str) -> Option<bool> {
     Some(label["r18"].as_bool().unwrap_or(false))
 }
 
+/// What renaming the depot's label after a label was renamed from `from` to `to` comes to, as
+/// `GET /api/labels` answered (`labels`): the depot's name of the label to rename, and the body
+/// of the `PATCH`; `None` when the depot has no label of the old name, or the two names are
+/// one there. The renamed label is R18 when the label is (`r18`), or either label of the depot
+/// is: what was in the zone stays there.
+#[must_use]
+pub fn relabel(
+    labels: &serde_json::Value,
+    from: &str,
+    to: &str,
+    r18: bool,
+) -> Option<(String, serde_json::Value)> {
+    let (from, to) = (label_name(from), label_name(to));
+    if from == to {
+        return None;
+    }
+    let r18 = r18 || zoned(labels, &from)? || zoned(labels, &to) == Some(true);
+    let mut body = serde_json::json!({ "name": to });
+    if r18 {
+        body["r18"] = true.into();
+    }
+    Some((from, body))
+}
+
 /// An address of the depot as the browser that asked can open it. The depot answers with
 /// the host the desk reached it by; when that is this machine itself, the name the browser
 /// reached the desk by stands in for it.
@@ -606,5 +630,49 @@ mod tests {
         assert_eq!(reachable(here, Some("")), here);
         assert_eq!(reachable(here, Some("a b:1")), here, "no host name");
         assert_eq!(reachable("no address", Some("agent-hub")), "no address");
+    }
+
+    fn depot_with(labels: &[(&str, bool)]) -> serde_json::Value {
+        let labels: Vec<_> = labels
+            .iter()
+            .map(|(name, r18)| serde_json::json!({"name": name, "r18": r18, "items": 1}))
+            .collect();
+        serde_json::json!({ "labels": labels })
+    }
+
+    #[test]
+    fn the_depot_renames_the_label_of_the_old_name_to_the_new_one() {
+        let asked =
+            |labels: &[(&str, bool)], from, to, r18| relabel(&depot_with(labels), from, to, r18);
+        let plain = Some(("猫".to_owned(), serde_json::json!({"name": "犬"})));
+        let zoned = Some((
+            "猫".to_owned(),
+            serde_json::json!({"name": "犬", "r18": true}),
+        ));
+        assert_eq!(asked(&[("猫", false)], "猫", "犬", false), plain);
+        assert_eq!(asked(&[], "猫", "犬", false), None, "the depot has no 猫");
+        assert_eq!(asked(&[("犬", false)], "猫", "犬", false), None);
+        assert_eq!(
+            asked(&[("猫", false), ("犬", false)], "猫", "犬", false),
+            plain,
+            "two ordinary labels are merged"
+        );
+        // into the zone whenever one of the three is R18; never out of it
+        assert_eq!(asked(&[("猫", false)], "猫", "犬", true), zoned);
+        assert_eq!(asked(&[("猫", true)], "猫", "犬", false), zoned);
+        assert_eq!(
+            asked(&[("猫", false), ("犬", true)], "猫", "犬", false),
+            zoned
+        );
+        // under the names the depot takes
+        assert_eq!(
+            asked(&[("a，b", false)], "a,b", ".", false),
+            Some(("a，b".to_owned(), serde_json::json!({"name": "．"})))
+        );
+        assert_eq!(
+            asked(&[("a，b", false)], "a,b", "a，b", false),
+            None,
+            "the same name there"
+        );
     }
 }

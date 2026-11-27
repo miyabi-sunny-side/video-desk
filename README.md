@@ -605,8 +605,9 @@ Besides the jobs:
   starts again ([Reference pictures in the depot](#reference-pictures-in-the-depot)).
 - **The depot's labels.** A label that is made R18 notes in `labels.json`, in the same write
   that makes it R18, that the depot's label of its name is still to be made R18
-  (`depot_mark`). The note is taken off once the depot has done it, and a video-desk that
-  starts again with the note there asks the depot again
+  (`depot_mark`), and a label that is renamed, that the depot's label of the old name is still
+  to be renamed (`depot_rename`). The note is taken off once the depot has done it, and a
+  video-desk that starts again with the note there asks the depot again
   ([Labels and the R18 zone](#labels-and-the-r18-zone)).
 - **R18 labels.** A job of an R18 label notes on its record that what it left in ComfyUI is
   still to be taken back ([below](#labels-and-the-r18-zone)), until that is done. What was
@@ -1247,9 +1248,9 @@ picture a still changes are not.
 | Request | Meaning |
 | --- | --- |
 | `GET /api/info` | The lengths on offer, the number of reference pictures allowed, the frames per second of the videos, whether a depot is set (`depot`), whether `ffmpeg` was found (`ffmpeg`), the video models on offer (`models`: `name`, `unet`, `steps`, `sampler`, `scheduler`, `volume_db`) and the name of the one offered first, the first of the settings (`default_model`), the image models on offer for stills (`image_models`, as the settings name them; empty when there are none) with the name of the one offered first, the first of them (`default_image_model`, or `null`), how many pictures a still takes, in each of its steps (`max_still_pictures`), how many steps a still may be ordered in (`max_steps`), and the version of video-desk (`version`) |
-| `GET /api/labels` | Every label, in the order of the tabs: `id`, `name`, `r18`, `jobs`, the number of jobs under it, `videos`, the number of finished videos among them, and `depot_mark`: `null`, or for a label that was made R18 and whose depot label is still to be made R18, `{"name", "failure"}`, the name of that depot label and why the depot did not do it the last time it was asked (`null` until it failed) |
+| `GET /api/labels` | Every label, in the order of the tabs: `id`, `name`, `r18`, `jobs`, the number of jobs under it, `videos`, the number of finished videos among them, and `depot_mark`: `null`, or for a label that was made R18 and whose depot label is still to be made R18, `{"name", "failure"}`, the name of that depot label and why the depot did not do it the last time it was asked (`null` until it failed); and `depot_rename`: `null`, or for a label that was renamed and whose depot label of an old name is still to get the new one, `{"name", "failure"}` in the same way, with the old name |
 | `POST /api/labels` | Adds a label. JSON `{"name", "r18"}`; `r18` is `false` when left out. `201` with the label |
-| `PATCH /api/labels/{id}` | Renames a label or marks it R18 or not. JSON with `name`, `r18` or both. Answers with the label; one made R18 has the depot's label of its name made R18 after the answer |
+| `PATCH /api/labels/{id}` | Renames a label or marks it R18 or not. JSON with `name`, `r18` or both. Answers with the label; one made R18 has the depot's label of its name made R18 after the answer, and one renamed has the depot's label of its old name renamed |
 | `DELETE /api/labels/{id}` | Deletes a label no job is under. `409` while jobs are under it |
 | `POST /api/labels/{id}/export` | Begins to join the label's finished videos and to write them to the depot. `202` with `{"export": …}` |
 | `GET /api/labels/{id}/export` | Where the label's last export stands: `{"export": …}`, or `{"export": null}` when there was none |
@@ -1344,7 +1345,7 @@ Labels, and a job under one of them:
 ```sh
 curl -s localhost:5018/api/labels
 curl -s localhost:5018/api/labels -H 'Content-Type: application/json' -d '{"name": "study"}'
-# answers {"depot_mark":null,"id":"20261125-101500-2abc","jobs":0,"name":"study","r18":false,"videos":0}
+# answers {"depot_mark":null,"depot_rename":null,"id":"20261125-101500-2abc","jobs":0,"name":"study","r18":false,"videos":0}
 curl -s localhost:5018/api/jobs -F instruction='猫が振り向く' -F label=20261125-101500-2abc
 curl -s 'localhost:5018/api/jobs?label=20261125-101500-2abc'
 ```
@@ -1575,14 +1576,23 @@ around them.
   items that were put there earlier under an ordinary label of the same name, by video-desk
   or by another program. Such an item is listed under that label only from then on: take
   the label off it in the depot to have it in the other lists again.
+- **Renaming a label has the depot follow as well**: the depot's label of the old name is
+  given the new one (`PATCH /api/labels/{old name}` with `{"name": "<new name>"}`), so
+  同ラベル and the next export find what was left under the old name. A depot that has a label
+  of the new name already merges the two. The renamed label is R18 when the label is, or
+  either label of the depot was (`"r18": true`); renaming never takes a label of the depot
+  out of R18. Renamed and made R18 at once, the depot's label is made R18 first and renamed
+  then. A depot without a label of the old name, or a name the depot writes as the old one
+  (`,` and `.` become `，` and `．` there), is asked nothing.
+- Until the depot has renamed it, the label names the old name in `depot_rename`, and the
+  rename is kept with the label, so it is done also after video-desk stops. A depot that does
+  not answer or refuses is told and asked again as for `depot_mark`; the line and the tab
+  name the old name. Renamed again meanwhile, the depot's label gets the newest name.
 - The depot follows the change of a label to R18, not a label that is R18 already. A label
   that was made R18 before video-desk 0.1.23 has its depot label made R18 with its next
   export, or the next order that leaves a reference picture under it.
 - The depot leaves its files where they are when a label becomes R18 there: what was written
   under an ordinary label stays outside `r18/` in the depot's store.
-- What was sent to the depot stays under the name the label had when it was sent. Renaming
-  a label does not rename the depot's label, 同ラベル lists what is under the new name only,
-  and marking the label R18 makes R18 the depot's label of the name it has then.
 - Reference pictures that were left in the depot under an ordinary label stay there when the
   job is put under an R18 label afterwards: they are under the depot's label of the job's
   old label.

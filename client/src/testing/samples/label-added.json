@@ -2,6 +2,7 @@
   "asked": "POST /api/labels",
   "body": {
     "depot_mark": null,
+    "depot_rename": null,
     "id": "id-1",
     "jobs": 0,
     "name": "解説",

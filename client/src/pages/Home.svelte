@@ -138,6 +138,12 @@
   );
   /** Where making the depot's label R18 stands, for the open tab's label made R18. */
   const zoning = $derived(opened ? zoneLine(opened) : null);
+  /** Why the depot did not do what the open tab's label owes it, told under the line. */
+  const zoningReason = $derived(
+    opened?.depot_mark
+      ? opened.depot_mark.failure
+      : opened?.depot_rename?.failure,
+  );
   /** The new order of the list was not kept. */
   let orderProblem = $state<string | null>(null);
   /** The version of video-desk that answers, when it is another than the page was built for and the page was not read anew: it holds something of the user's. */
@@ -375,10 +381,11 @@
       if (document.hidden) {
         return;
       }
-      // the depot is being asked to make a label R18: what it answers is read soon
+      // the depot is being asked to make a label R18, or to rename one: what it answers is read soon
       const asking = shelf.labels?.some(
         (label) =>
-          label.depot_mark !== null && label.depot_mark.failure === null,
+          (label.depot_mark !== null && label.depot_mark.failure === null) ||
+          (label.depot_rename !== null && label.depot_rename.failure === null),
       );
       if (
         !jobs ||
@@ -1504,10 +1511,10 @@
               {/if}
               <span role="status">{zoning.text}</span>
             </p>
-            {#if opened?.depot_mark?.failure}
+            {#if zoningReason}
               <details>
                 <summary>詳しく</summary>
-                <p class="reason">{opened.depot_mark.failure}</p>
+                <p class="reason">{zoningReason}</p>
               </details>
             {/if}
           </div>

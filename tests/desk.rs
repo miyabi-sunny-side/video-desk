@@ -2169,7 +2169,7 @@ async fn labels_are_added_renamed_and_removed() {
     assert_eq!(
         rig.labels().await,
         [
-            json!({"id": "default", "name": "未分類", "r18": false, "jobs": 0, "videos": 0, "depot_mark": null})
+            json!({"id": "default", "name": "未分類", "r18": false, "jobs": 0, "videos": 0, "depot_mark": null, "depot_rename": null})
         ]
     );
     let lessons = rig.label(" 解説 ", false).await;
@@ -2179,7 +2179,7 @@ async fn labels_are_added_renamed_and_removed() {
     assert_eq!(rig.reaches(&id, "done").await["label"], lessons.as_str());
     assert_eq!(
         rig.labels().await[1],
-        json!({"id": lessons, "name": "解説", "r18": false, "jobs": 1, "videos": 1, "depot_mark": null})
+        json!({"id": lessons, "name": "解説", "r18": false, "jobs": 1, "videos": 1, "depot_mark": null, "depot_rename": null})
     );
 
     let patch = reqwest::Method::PATCH;
@@ -2213,10 +2213,12 @@ async fn labels_are_added_renamed_and_removed() {
         )
         .await;
     assert_eq!(status, 204, "an empty label goes");
+    // the depot has no label of the old name: nothing is owed it
+    renaming::settled(&rig, "default").await;
     assert_eq!(
         rig.labels().await,
         [
-            json!({"id": "default", "name": "ふだん", "r18": false, "jobs": 1, "videos": 1, "depot_mark": null})
+            json!({"id": "default", "name": "ふだん", "r18": false, "jobs": 1, "videos": 1, "depot_mark": null, "depot_rename": null})
         ]
     );
 }
@@ -2338,7 +2340,7 @@ async fn the_jobs_of_an_r18_label_are_listed_only_under_its_name_and_lie_apart()
     assert_eq!(rig.listed(Some("default")).await, [plain.as_str()]);
     assert_eq!(
         rig.labels().await[1],
-        json!({"id": zone, "name": "夜", "r18": true, "jobs": 1, "videos": 1, "depot_mark": null}),
+        json!({"id": zone, "name": "夜", "r18": true, "jobs": 1, "videos": 1, "depot_mark": null, "depot_rename": null}),
         "the label itself is named to everyone, so that it can be left alone"
     );
 
@@ -2552,7 +2554,7 @@ async fn a_job_file_from_before_the_labels_is_under_the_default_label() {
     assert_eq!(
         rig.labels().await,
         [
-            json!({"id": "default", "name": "未分類", "r18": false, "jobs": 1, "videos": 1, "depot_mark": null})
+            json!({"id": "default", "name": "未分類", "r18": false, "jobs": 1, "videos": 1, "depot_mark": null, "depot_rename": null})
         ]
     );
     for path in ["video", "pictures/first.png"] {
@@ -2590,7 +2592,7 @@ async fn a_job_in_the_r18_place_whose_label_is_gone_stays_in_an_r18_label() {
     );
     assert_eq!(
         rig.labels().await[1],
-        json!({"id": zone, "name": "R18", "r18": true, "jobs": 1, "videos": 1, "depot_mark": null})
+        json!({"id": zone, "name": "R18", "r18": true, "jobs": 1, "videos": 1, "depot_mark": null, "depot_rename": null})
     );
     assert_eq!(rig.listed(Some(&zone)).await, [id]);
 }
@@ -7873,6 +7875,288 @@ mod zoning {
     }
 }
 
+/// A label renamed: the depot's label of the old name gets the new one.
+mod renaming {
+    use super::refs::asked;
+    use super::zoning::{depot_list, sent_under};
+    use super::*;
+
+    /// Renames label `id`, and with `r18` makes it R18 or not as well; answers with the label.
+    pub(super) async fn rename(rig: &Rig, id: &str, name: &str, r18: Option<bool>) -> Value {
+        let mut change = json!({ "name": name });
+        if let Some(r18) = r18 {
+            change["r18"] = r18.into();
+        }
+        let path = format!("/api/labels/{id}");
+        let (status, label) = rig.send(reqwest::Method::PATCH, &path, change).await;
+        assert_eq!(status, 200, "{label}");
+        label
+    }
+
+    /// What label `id` still owes the depot for a rename, as the list of the labels says.
+    async fn owed(rig: &Rig, id: &str) -> Value {
+        let labels = rig.labels().await;
+        let label = labels.iter().find(|label| label["id"] == id).unwrap();
+        label["depot_rename"].clone()
+    }
+
+    /// Waits until label `id` owes the depot no rename.
+    pub(super) async fn settled(rig: &Rig, id: &str) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let owed = owed(rig, id).await;
+            if owed.is_null() {
+                return;
+            }
+            assert!(Instant::now() < deadline, "still owed: {owed}");
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    }
+
+    /// Waits until the depot failed the rename of label `id`, and answers with what it owes.
+    pub(super) async fn failed(rig: &Rig, id: &str) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let owed = owed(rig, id).await;
+            if owed["failure"].is_string() {
+                return owed;
+            }
+            assert!(Instant::now() < deadline, "no failure: {owed}");
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    }
+
+    /// The renames of labels the depot was asked for, with what was sent.
+    fn relabels(rig: &Rig) -> Vec<(String, Value)> {
+        let calls = rig.calls("depot");
+        let paths = asked(rig);
+        paths
+            .into_iter()
+            .zip(calls)
+            .filter(|(path, _)| path.starts_with("PATCH /api/labels/"))
+            .map(|(path, call)| (path, call["body"].clone()))
+            .collect()
+    }
+
+    /// Puts the depot's labels, with whether each is R18.
+    fn depot_has(rig: &Rig, labels: &Value) {
+        rig.set(
+            "depot_catalog.json",
+            &json!({"labels": labels, "items": []}).to_string(),
+        );
+    }
+
+    #[tokio::test]
+    async fn the_depot_renames_its_label_of_the_old_name_and_the_picker_finds_what_was_left_there()
+    {
+        let rig = Rig::new().await;
+        let (label, picture) = sent_under(&rig, "猫の部屋").await;
+        let before = asked(&rig).len();
+        let renamed = rename(&rig, &label, "犬の部屋", None).await;
+        assert_eq!(renamed["name"], "犬の部屋");
+        settled(&rig, &label).await;
+        assert_eq!(
+            asked(&rig)[before..],
+            ["GET /api/labels", "PATCH /api/labels/猫の部屋"]
+        );
+        assert_eq!(
+            relabels(&rig),
+            [(
+                "PATCH /api/labels/猫の部屋".to_owned(),
+                json!({"name": "犬の部屋"})
+            )]
+        );
+        assert_eq!(rig.depot_labels().await, json!({"犬の部屋": false}));
+        assert_eq!(
+            depot_list(&rig, Some("犬の部屋")).await,
+            std::slice::from_ref(&picture)
+        );
+        // the picker's list of the label's own pictures
+        let path = format!("/api/depot/pictures?label={label}&from={label}");
+        let (status, list) = rig.get(&path).await;
+        assert_eq!(status, 200, "{list}");
+        assert!(
+            list.to_string().contains(&picture["video-desk/".len()..]),
+            "{list}"
+        );
+        let kept = std::fs::read_to_string(rig.path("state/labels.json")).unwrap();
+        assert!(!kept.contains("depot_rename"), "{kept}");
+    }
+
+    #[tokio::test]
+    async fn the_depot_is_asked_no_rename_without_the_old_name_or_another_name_there() {
+        let rig = Rig::new().await;
+        // the depot has no label of the old name
+        let quiet = rig.label("静かな部屋", false).await;
+        let before = asked(&rig).len();
+        rename(&rig, &quiet, "静かな居間", None).await;
+        settled(&rig, &quiet).await;
+        assert_eq!(asked(&rig)[before..], ["GET /api/labels"]);
+        // R18 alone, or nothing, changed
+        rename(&rig, &quiet, "静かな居間", Some(true)).await;
+        let (status, _) = rig
+            .send(
+                reqwest::Method::PATCH,
+                &format!("/api/labels/{quiet}"),
+                json!({}),
+            )
+            .await;
+        assert_eq!(status, 200);
+        // a name the depot writes as it was
+        depot_has(&rig, &json!({"a，b": false}));
+        let comma = rig.label("a,b", false).await;
+        let changed = rename(&rig, &comma, "a，b", None).await;
+        assert_eq!(changed["depot_rename"], Value::Null);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(relabels(&rig), []);
+        // and one it writes otherwise: under the depot's names
+        rename(&rig, &comma, ".", None).await;
+        settled(&rig, &comma).await;
+        assert_eq!(
+            relabels(&rig),
+            [("PATCH /api/labels/a，b".to_owned(), json!({"name": "．"}))]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_label_of_the_new_name_is_merged_and_the_zone_keeps_what_it_holds() {
+        let rig = Rig::new().await;
+        depot_has(
+            &rig,
+            &json!({"朝": false, "昼": false, "夕": false, "夜": true}),
+        );
+        let morning = rig.label("朝", false).await;
+        rename(&rig, &morning, "昼", None).await;
+        settled(&rig, &morning).await;
+        // the new name is R18 in the depot
+        let evening = rig.label("夕", false).await;
+        rename(&rig, &evening, "夜", None).await;
+        settled(&rig, &evening).await;
+        assert_eq!(
+            relabels(&rig),
+            [
+                ("PATCH /api/labels/朝".to_owned(), json!({"name": "昼"})),
+                (
+                    "PATCH /api/labels/夕".to_owned(),
+                    json!({"name": "夜", "r18": true})
+                ),
+            ]
+        );
+        assert_eq!(
+            rig.depot_labels().await,
+            json!({"昼": false, "夜": true}),
+            "merged"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_r18_label_renamed_or_renamed_as_it_is_made_r18_is_renamed_into_the_zone() {
+        let rig = Rig::new().await;
+        depot_has(&rig, &json!({"棚": true, "箱": false}));
+        let shelf = rig.label("棚", true).await;
+        rename(&rig, &shelf, "戸棚", None).await;
+        settled(&rig, &shelf).await;
+        // renamed and made R18 at once: R18 first, then renamed as R18
+        let (label, picture) = sent_under(&rig, "猫の部屋").await;
+        let before = asked(&rig).len();
+        rename(&rig, &label, "犬の部屋", Some(true)).await;
+        settled(&rig, &label).await;
+        super::zoning::settled(&rig, &label).await;
+        let calls: Vec<String> = asked(&rig)[before..]
+            .iter()
+            .filter(|call| !call.starts_with("GET "))
+            .cloned()
+            .collect();
+        assert_eq!(
+            calls,
+            ["PUT /api/labels/猫の部屋", "PATCH /api/labels/猫の部屋"]
+        );
+        assert_eq!(
+            relabels(&rig),
+            [
+                (
+                    "PATCH /api/labels/棚".to_owned(),
+                    json!({"name": "戸棚", "r18": true})
+                ),
+                (
+                    "PATCH /api/labels/猫の部屋".to_owned(),
+                    json!({"name": "犬の部屋", "r18": true})
+                ),
+            ]
+        );
+        let labels = rig.depot_labels().await;
+        assert_eq!(labels["戸棚"], true);
+        assert_eq!(labels["犬の部屋"], true);
+        assert!(!depot_list(&rig, None).await.contains(&picture));
+    }
+
+    #[tokio::test]
+    async fn a_depot_that_refuses_is_asked_again_with_the_newest_name() {
+        let rig = Rig::new().await;
+        let (label, picture) = sent_under(&rig, "猫の部屋").await;
+        rig.set("depot_label_refused", "");
+        let renamed = rename(&rig, &label, "犬の部屋", None).await;
+        assert_eq!(renamed["name"], "犬の部屋", "the change is made");
+        let owed = failed(&rig, &label).await;
+        assert_eq!(owed["name"], "猫の部屋");
+        assert!(
+            owed["failure"].as_str().unwrap().contains("HTTP 500"),
+            "{owed}"
+        );
+        let said = rig.logged(&label);
+        assert!(
+            said.iter()
+                .any(|line| line.contains("WARN") && line.contains("not renamed")),
+            "{said:?}"
+        );
+        // renamed once more before the depot took it
+        rename(&rig, &label, "鳥の部屋", None).await;
+        rig.clear("depot_label_refused");
+        settled(&rig, &label).await;
+        assert_eq!(rig.depot_labels().await, json!({"鳥の部屋": false}));
+        assert_eq!(depot_list(&rig, Some("鳥の部屋")).await, [picture]);
+    }
+
+    #[tokio::test]
+    async fn a_rename_the_desk_was_killed_before_is_done_once_it_starts_again() {
+        let mut rig = Rig::new().await;
+        let (label, picture) = sent_under(&rig, "猫の部屋").await;
+        // the depot does not answer, then the desk is killed while it asks again
+        rig.set("depot_down", "");
+        rename(&rig, &label, "犬の部屋", None).await;
+        let owed = failed(&rig, &label).await;
+        assert!(
+            owed["failure"].as_str().unwrap().contains("did not answer"),
+            "{owed}"
+        );
+        let kept = std::fs::read_to_string(rig.path("state/labels.json")).unwrap();
+        assert!(kept.contains(r#""depot_rename":["猫の部屋"]"#), "{kept}");
+        rig.kill_server(KILL);
+        rig.clear("depot_down");
+        rig.start_server().await;
+        settled(&rig, &label).await;
+        assert_eq!(relabels(&rig).len(), 1, "{:?}", asked(&rig));
+        assert_eq!(depot_list(&rig, Some("犬の部屋")).await, [picture]);
+    }
+
+    #[tokio::test]
+    async fn without_a_depot_a_renamed_label_asks_nothing() {
+        let rig = Rig::set_up(Setup {
+            depot: false,
+            ..Setup::default()
+        })
+        .await;
+        let label = rig.label("猫の部屋", false).await;
+        let renamed = rename(&rig, &label, "犬の部屋", None).await;
+        assert_eq!(renamed["name"], "犬の部屋");
+        assert_eq!(renamed["depot_rename"], Value::Null);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(rig.calls("depot").is_empty());
+        let kept = std::fs::read_to_string(rig.path("state/labels.json")).unwrap();
+        assert!(!kept.contains("depot_rename"), "{kept}");
+    }
+}
+
 /// The pictures an order names where they lie, an earlier job, its still or the depot: those
 /// of the zone go into orders, and into the prompts written for them, under R18 labels alone.
 mod named {
@@ -12237,6 +12521,7 @@ mod samples {
         "label-changed",
         "label-removed",
         "labels",
+        "labels.rename-refused",
         "labels.zone-refused",
         "labels.zoning",
         "midway",
@@ -13387,6 +13672,19 @@ mod samples {
             .await;
         rig.clear("depot_label_refused");
         zoning::settled(&rig, &lessons).await;
+        // a label renamed, which the depot refuses to follow
+        let url = format!("http://127.0.0.1:{}/api/labels/%E6%A3%9A", rig.depot);
+        let made = rig.http.put(url).json(&json!({})).send().await.unwrap();
+        assert!(made.status().is_success());
+        let shelf = rig.label("棚", false).await;
+        rig.set("depot_label_refused", "");
+        renaming::rename(&rig, &shelf, "戸棚", None).await;
+        renaming::failed(&rig, &shelf).await;
+        samples
+            .ask(&rig, "labels.rename-refused", "GET", list, Sent::Nothing)
+            .await;
+        rig.clear("depot_label_refused");
+        renaming::settled(&rig, &shelf).await;
         // the name of another label
         let path = format!("/api/labels/{lessons}");
         let taken = Sent::Json(json!({"name": "未分類"}));
@@ -13679,16 +13977,18 @@ mod steps {
                 format!("still-{n}-step2.png")
             ])
         );
+        // the files leave the output when the take ends, its entry leaves the history after
+        let prompt = take["prompt_id"].as_str().unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
-        while !rig.saved().is_empty() {
-            assert!(Instant::now() < deadline, "{:?}", rig.saved());
+        while !rig.saved().is_empty() || rig.history(prompt).await != json!({}) {
+            assert!(
+                Instant::now() < deadline,
+                "{:?} {}",
+                rig.saved(),
+                rig.history(prompt).await
+            );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        assert_eq!(
-            rig.history(take["prompt_id"].as_str().unwrap()).await,
-            json!({}),
-            "no entry in the history"
-        );
         let (status, kind, _) = rig
             .fetched(&format!("/api/jobs/{id}/takes/{n}/midway/2"))
             .await;

@@ -197,11 +197,12 @@ fn no_such_label() -> Response {
 }
 
 /// A label as the API shows it, with the number of jobs under it and the number of
-/// finished videos among them, and the depot's label it still owes it to make R18.
+/// finished videos among them, and the depot's label it still owes it to make R18 or to rename.
 fn shown(desk: &Desk, label: &Label, jobs: usize, videos: usize) -> Value {
     json!({
         "id": label.id, "name": label.name, "r18": label.r18, "jobs": jobs, "videos": videos,
         "depot_mark": desk.depot_mark(label),
+        "depot_rename": desk.depot_rename(label),
     })
 }
 

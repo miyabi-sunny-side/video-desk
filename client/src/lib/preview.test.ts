@@ -28,6 +28,7 @@ const label = (videos: number): Label => ({
   jobs: videos + 1,
   videos,
   depot_mark: null,
+  depot_rename: null,
 });
 
 /** Three videos of 2, 3 and 1.5 seconds. */

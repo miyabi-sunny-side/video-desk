@@ -271,6 +271,36 @@ it("a depot that does not make the label R18 is told on the tab and under it, an
   expect(drawn(tab("講座 R18"))).toBe(true);
 });
 
+it("a depot that does not rename its label of the old name is told on the tab and under it, and is asked again", async () => {
+  await ready(desk);
+  await addLabel("講座", false);
+  const lessons = labelOf("講座");
+  await addLabel("別の棚", false);
+  await waitFor(() => expect(selected("別の棚")).toBe("true"));
+  // renamed from 旧講座: the depot refuses to follow
+  desk.renameOwed(lessons, "旧講座");
+  await vi.advanceTimersByTimeAsync(4 * 1500);
+  const warned = () =>
+    screen.getByRole("tab", {
+      name: "講座 depot のラベル「旧講座」を付け替えられていません",
+    });
+  await waitFor(() => expect(drawn(warned())).toBe(true));
+  expect(zoningRow()).toBeNull();
+  await click(warned());
+  await waitFor(() =>
+    expect(within(zoningRow()!).getByRole("status").textContent).toBe(
+      "depot のラベル「旧講座」を付け替えられていません。やり直しています",
+    ),
+  );
+  await fireEvent.click(within(zoningRow()!).getByText("詳しく"));
+  expect(zoningRow()!.textContent).toContain("HTTP 500");
+  // the depot answers again: the desk renames its label without a word from the user
+  desk.renameOwed(lessons, null);
+  await vi.advanceTimersByTimeAsync(4 * 1500);
+  await waitFor(() => expect(zoningRow()).toBeNull());
+  expect(drawn(tab("講座"))).toBe(true);
+});
+
 it("without a depot or without ffmpeg the player says why nothing can be written, beside its button", async () => {
   desk.has("猫が窓の外を見る");
   for (const [lacks, why] of [
