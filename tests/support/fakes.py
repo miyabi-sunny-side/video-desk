@@ -817,14 +817,17 @@ class Llm(Base):
                       "keeps": "Everything else stays."} if tags else {"parts": parts, "style": "A plain photograph."}
             reply = json.dumps(answer, ensure_ascii=False)
         else:
-            request = next(text for text in texts if text.startswith("The request:")).split("\n", 1)[1]
+            # the timeline, and the setting beside it when there is one
+            part = lambda head: next((text.split("\n", 1)[1] for text in texts if text.startswith(head + ":\n")), "")
+            request, setting = part("Timeline"), part("Setting")
             told = any(text.startswith("Your last answer left") for text in texts) and not flag("llm_deaf")
             # the user's words each step carries: all of them, or what stands around the forgotten part
             words = request.split(open(path("llm_forgets")).read(), 1) if flag("llm_forgets") and not told else [request]
             shows = {f"<Picture {n}>": f"the thing {n}" for n in range(1, 1 + sum(text.startswith("Reference image") for text in texts))}
             steps = [{"words": words[0], "does": "It begins.", "how": "Slowly.", "seconds": 2, "back": f"「{request}」の動画です。"},
                      {"words": words[-1] if len(words) > 1 else "", "does": "It happens.", "how": "", "seconds": 3, "back": ""}]
-            reply = json.dumps({"pictures": shows, "setting": [], "scene": f"A video of: {request}", "steps": steps,
+            scene = f"A video of: {request}" + (f" Set in: {setting}" if setting else "")
+            reply = json.dumps({"pictures": shows, "setting": [setting] if setting else [], "scene": scene, "steps": steps,
                                 "camera": "A static camera.", "keeps": "Everything else.", "sounds": "A soft thud. No speech."}, ensure_ascii=False)
         room = data.get("max_tokens") or len(reply)
         self.answer({"choices": [{"message": {"content": reply[:room]}, "finish_reason": "stop" if len(reply) <= room else "length"}]})

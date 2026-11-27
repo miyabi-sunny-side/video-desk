@@ -111,7 +111,10 @@ export interface Step {
 export interface Job {
   id: string;
   created_unix: number;
+  /** What the user wrote: of a video, its timeline. */
   instruction: string;
+  /** Of a video, what stays the whole video, written apart from its timeline: absent when none was, and for the jobs from before. */
+  setting?: string;
   raw: boolean;
   seconds: number;
   shape: Shape;

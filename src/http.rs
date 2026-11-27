@@ -930,6 +930,7 @@ async fn settle(State(desk): State<Arc<Desk>>, Path((id, n)): Path<(String, Stri
 struct Form {
     kind: Kind,
     instruction: String,
+    setting: String,
     raw: bool,
     seconds: Option<u32>,
     shape: Shape,
@@ -1028,6 +1029,7 @@ fn field(form: &mut Form, name: &str, value: &str) -> Result<(), String> {
     match name {
         "kind" => form.kind = Kind::parse(value).ok_or_else(bad)?,
         "instruction" => form.instruction = typed(),
+        "setting" => form.setting = typed(),
         "raw" => form.raw = matches!(value, "true" | "1" | "on"),
         "seconds" => form.seconds = Some(value.parse().map_err(|_| bad())?),
         "shape" => form.shape = Shape::parse(value).ok_or_else(bad)?,
@@ -1062,6 +1064,12 @@ fn refusal(refusal: Refusal) -> Response {
         Refusal::InstructionEmpty => (
             "instruction_empty",
             "say what the video should show".to_owned(),
+            None,
+        ),
+        Refusal::SettingNotTaken => (
+            "setting_not_taken",
+            "a setting goes with a video whose prompt the LLM writes, not with a still or a prompt"
+                .to_owned(),
             None,
         ),
         Refusal::SecondsNotOffered(seconds) => (
@@ -1197,6 +1205,7 @@ async fn read_order(desk: &Desk, mut multipart: Multipart) -> Result<Order, Resp
     Ok(Order {
         kind: form.kind,
         instruction: form.instruction,
+        setting: form.setting,
         raw: form.raw,
         seconds: form.seconds.unwrap_or(desk.config.video.default_seconds),
         shape: form.shape,
@@ -1679,6 +1688,8 @@ mod tests {
         // a form sent by a browser carries every line break as CR LF
         let mut form = Form::default();
         field(&mut form, "instruction", "猫が振り向く。\r\n一度だけ鳴く。").expect("instruction");
+        field(&mut form, "setting", "夕方の海辺。\r\nカメラは引き。").expect("setting");
+        assert_eq!(form.setting, "夕方の海辺。\nカメラは引き。");
         field(
             &mut form,
             "prompt",

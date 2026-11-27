@@ -481,11 +481,12 @@ it("a still's form has the picture it changes first, and rows without phrases; a
     ].map(
       (one) => one.getAttribute("aria-label") ?? one.getAttribute("name") ?? "",
     );
-  expect(order().slice(0, 4)).toEqual([
+  expect(order().slice(0, 5)).toEqual([
     "開始画",
     "終了画",
     "設定画",
-    "どんな動画にするか",
+    "設定",
+    "タイムライン",
   ]);
   expect(screen.queryAllByRole("button", { name: /設定画を足す$/ })).toEqual(
     [],

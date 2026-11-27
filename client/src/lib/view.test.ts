@@ -576,6 +576,7 @@ describe("drafts", () => {
     const picture: Pick = { kind: "depot", source: "comfyui", path: "a.png" };
     for (const touched of [
       { instruction: "猫" },
+      { setting: "海辺" },
       { seed: "42" },
       { first: picture },
       { last: picture },
@@ -590,6 +591,7 @@ describe("drafts", () => {
   it("start from the defaults the server offers", () => {
     expect(emptyDraft(INFO)).toEqual({
       kind: "video",
+      setting: "",
       instruction: "",
       seconds: 5,
       shape: "wide",
@@ -645,6 +647,7 @@ describe("drafts", () => {
     });
     expect(draftFrom(made, INFO, "本体 B")).toEqual({
       kind: "video",
+      setting: "",
       instruction: "猫が振り向く",
       seconds: 8,
       shape: "tall",
@@ -669,6 +672,20 @@ describe("drafts", () => {
     expect(draftFrom(raw, INFO, "本体 B")).toEqual({
       ...draftFrom(job(), INFO, "本体 B"),
       instruction: "A cat turns.",
+    });
+  });
+
+  it("take over the setting and the timeline of a video apart; one from before the setting has its words as its timeline", () => {
+    const set = job({ setting: "夕方の海辺。", instruction: "猫が振り向く" });
+    expect(draftFrom(set, INFO, "本体 B")).toMatchObject({
+      setting: "夕方の海辺。",
+      instruction: "猫が振り向く",
+    });
+    const earlier = job({ instruction: "夕方の海辺で猫が振り向く" });
+    delete earlier.setting;
+    expect(draftFrom(earlier, INFO, "本体 B")).toMatchObject({
+      setting: "",
+      instruction: "夕方の海辺で猫が振り向く",
     });
   });
 });
@@ -745,6 +762,7 @@ describe("a video that goes on from where a job's video ends", () => {
     });
     expect(followFrom(made, INFO, "本体 A", "画像 A")).toEqual({
       kind: "video",
+      setting: "",
       instruction: "",
       seconds: 8,
       shape: "tall",
@@ -765,6 +783,14 @@ describe("a video that goes on from where a job's video ends", () => {
     expect(followFrom(job({ model: gone }), INFO, "本体 A").model).toBe(
       "本体 A",
     );
+  });
+
+  it("keeps the setting of the job, with no timeline yet", () => {
+    const set = job({ setting: "夕方の海辺。", instruction: "猫が振り向く" });
+    expect(followFrom(set, INFO, "本体 A")).toMatchObject({
+      setting: "夕方の海辺。",
+      instruction: "",
+    });
   });
 });
 
@@ -894,6 +920,7 @@ describe("sameness", () => {
   it("is another once anything else the order carries is changed, or its label", () => {
     const changes: Partial<Draft>[] = [
       { instruction: "猫が振り向く。" },
+      { setting: "夕方の海辺。" },
       { kind: "still" },
       { seconds: 3 },
       { shape: "tall" },
@@ -1126,6 +1153,7 @@ describe("orderForm", () => {
   const draft: Draft = {
     kind: "video",
     imageModel: "",
+    setting: "",
     instruction: "猫が振り向く",
     seconds: 8,
     shape: "square",
@@ -1166,6 +1194,19 @@ describe("orderForm", () => {
     expect((form.get("first") as File).name).toBe("a.png");
     expect((form.get("last") as File).name).toBe("end.png");
     expect(form.getAll("ref")).toHaveLength(2);
+    expect(form.has("setting"), "none written").toBe(false);
+  });
+
+  it("carries the setting of a video beside its timeline, or alone, and none of a still", () => {
+    const set = { ...draft, setting: "夕方の海辺。" };
+    expect(orderForm(set, "default").get("setting")).toBe("夕方の海辺。");
+    const alone = orderForm({ ...set, instruction: "" }, "default");
+    expect([alone.get("setting"), alone.get("instruction")]).toEqual([
+      "夕方の海辺。",
+      "",
+    ]);
+    const still = { ...set, kind: "still" as const, imageModel: "画像 B" };
+    expect(orderForm(still, "default").has("setting")).toBe(false);
   });
 
   it("names the depot item a file came from right after the file, and for no other", () => {

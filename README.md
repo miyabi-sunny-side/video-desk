@@ -396,7 +396,13 @@ Once the records have their new names, `formerly` may be left out.
    ([Reference pictures in the depot](#reference-pictures-in-the-depot)).
 2. **Prompt.** The LLM gets your words, the length, the shape and the pictures (at most 1024 px
    on the longer side), each announced as the first frame, the last frame or reference picture
-   `<Picture N>`. The LLM does not write the prompt. It answers with the parts: what each
+   `<Picture N>`. The form has two boxes for the words of a video, and the LLM gets them apart,
+   under `Setting:` and `Timeline:`: the setting (the place, how things look, the camera: what
+   stays the whole video) goes into the scene, the camera, what stays and the sounds, and never
+   becomes a step; the timeline is cut into the steps. Either may be left empty: a video of a
+   setting alone is one step that holds the scene for its whole length. The words of the
+   setting have to be copied into the LLM's `setting` and those of the timeline into a step or
+   the `setting`, or they count as missing (below). The LLM does not write the prompt. It answers with the parts: what each
    reference picture shows ("the girl", "the office"), the first moment of the scene, the camera,
    the sounds, and your instruction cut into steps. With each step it copies the words of yours
    that the step carries, translates them, adds how the motion is carried out and how long it
@@ -1382,7 +1388,8 @@ Fields of `POST /api/jobs`:
 | Field | Meaning |
 | --- | --- |
 | `kind` | `video`, or `still` for a still; left out for a video |
-| `instruction` | What the video or the still should show. Required, unless `prompt` is given |
+| `instruction` | What the video or the still should show: of a video, its timeline, what happens in its order. Required, unless `prompt` or `setting` is given |
+| `setting` | Of a video, what stays the whole video, written apart from the timeline: the place, how things look, the camera. With it, `instruction` may be empty. Refused with `setting_not_taken` for a still, with `raw` and with `prompt`, which leave the LLM out. Kept on the job as `setting`, absent when none was given |
 | `prompt` | The prompt for the model, used as it is: the LLM is not asked, and nothing is added. `instruction` is then kept as your own words. Without an `instruction` the prompt is taken for it, and the job is a `raw` one |
 | `raw` | `true` to use `instruction` as the prompt as it is. Not looked at when `prompt` is given |
 | `seconds`, `shape` | One of the lengths on offer; `wide`, `tall` or `square`. A still has no length, and takes its shape from the picture it changes when it has one |

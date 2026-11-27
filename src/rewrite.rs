@@ -75,6 +75,10 @@ impl Role {
 /// What the user asked for, as the LLM is told it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ask<'a> {
+    /// What stays the whole video: the place, how things look, the camera. Empty when the
+    /// user wrote none.
+    pub setting: &'a str,
+    /// The timeline: what happens, in its order. Empty for a video of its setting alone.
     pub instruction: &'a str,
     pub seconds: u32,
     pub shape: Shape,
@@ -100,10 +104,12 @@ pub fn body(model: Option<&str>, ask: &Ask) -> Body {
         content.push(json!({"type": "text", "text": sight.role.announce()}));
         content.push(json!({"type": "image_url", "image_url": {"url": sight.data_url}}));
     }
-    content.push(json!({
-        "type": "text",
-        "text": format!("The request:\n{}", ask.instruction),
-    }));
+    // the two parts the user wrote apart, each under its own head: none that is empty
+    for (head, text) in [("Setting", ask.setting), ("Timeline", ask.instruction)] {
+        if !text.trim().is_empty() {
+            content.push(json!({"type": "text", "text": format!("{head}:\n{text}")}));
+        }
+    }
     if !ask.missed.is_empty() {
         content.push(json!({
             "type": "text",
@@ -185,7 +191,10 @@ pub struct Written {
     pub sounds: String,
     /// What the video takes from each reference picture, in their order: "the girl", "the office".
     pub shows: Vec<String>,
-    /// The user's words as the LLM copied them: those that are not steps, then those of each step.
+    /// The user's words the LLM copied into the setting: all of the setting, and what of the
+    /// timeline is not a step (a sentence about the camera).
+    pub setting: Vec<String>,
+    /// The user's words the LLM copied into the steps, those of each step.
     pub quoted: Vec<String>,
 }
 
@@ -241,10 +250,15 @@ impl Written {
         filled.join("\n\n")
     }
 
-    /// The parts of `request` this answer carries nowhere.
+    /// The parts of the user's `setting` and `timeline` this answer carries nowhere: of the
+    /// setting, what is not in its copy of the setting (a setting copied into a step became a
+    /// step); of the timeline, what is in no copy.
     #[must_use]
-    pub fn left_out(&self, request: &str) -> Vec<String> {
-        left_out(request, &self.quoted)
+    pub fn left_out(&self, setting: &str, timeline: &str) -> Vec<String> {
+        let all: Vec<String> = self.setting.iter().chain(&self.quoted).cloned().collect();
+        let mut missed = left_out(setting, &self.setting);
+        missed.extend(left_out(timeline, &all));
+        missed
     }
 
     /// Every step said back in the user's language, one sentence after the other: what the
@@ -413,6 +427,15 @@ pub(crate) fn english(text: Option<&str>) -> String {
     one_line(text).replace(['「', '」'], "\"")
 }
 
+/// The user's words an answer copied, trimmed, without the empty ones.
+fn copies<'a>(words: impl Iterator<Item = &'a str>) -> Vec<String> {
+    words
+        .map(str::trim)
+        .filter(|words| !words.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Reads a reply. A reply without a step is refused: it would make a video in which nothing
 /// the user asked for happens.
 pub fn read(reply: &Value) -> Result<Written, String> {
@@ -426,13 +449,8 @@ pub fn read(reply: &Value) -> Result<Written, String> {
         return Err(brief("no steps in", text));
     }
     let setting = data["setting"].as_array().into_iter().flatten();
-    let quoted = setting
-        .filter_map(Value::as_str)
-        .chain(told.iter().map(|(words, _)| words.as_str()))
-        .map(str::trim)
-        .filter(|words| !words.is_empty())
-        .map(str::to_owned)
-        .collect();
+    let setting = copies(setting.filter_map(Value::as_str));
+    let quoted = copies(told.iter().map(|(words, _)| words.as_str()));
     Ok(Written {
         scene: data["scene"].as_str().unwrap_or("").trim().to_owned(),
         steps: told.into_iter().map(|(_, step)| step).collect(),
@@ -440,6 +458,7 @@ pub fn read(reply: &Value) -> Result<Written, String> {
         keeps: english(data["keeps"].as_str()),
         sounds: english(data["sounds"].as_str()),
         shows: shows(&data["pictures"], Tags::Picture),
+        setting,
         quoted,
     })
 }
@@ -547,6 +566,7 @@ mod tests {
 
     fn ask(sights: &[Sight]) -> Ask<'_> {
         Ask {
+            setting: "",
             instruction: "猫が振り向く",
             seconds: 5,
             shape: Shape::Wide,
@@ -602,6 +622,7 @@ mod tests {
             keeps: String::new(),
             sounds: String::new(),
             shows: Vec::new(),
+            setting: Vec::new(),
             quoted: Vec::new(),
         }
     }
@@ -620,7 +641,7 @@ mod tests {
             content[0]["text"],
             "Length of the video: 5 seconds. Frame: 16:9, landscape."
         );
-        assert_eq!(content[1]["text"], "The request:\n猫が振り向く");
+        assert_eq!(content[1]["text"], "Timeline:\n猫が振り向く");
         assert_eq!(content.len(), 2, "no picture");
         assert_eq!(body["seed"], 11);
         assert_eq!(body["chat_template_kwargs"]["enable_thinking"], false);
@@ -697,13 +718,78 @@ mod tests {
             .iter()
             .filter_map(|part| part["text"].as_str())
             .collect();
-        assert_eq!(texts[1], "The request:\n猫が振り向く");
+        assert_eq!(texts[1], "Timeline:\n猫が振り向く");
         assert_eq!(
             texts[2],
             "Your last answer left these parts of the request out of \"setting\" and of every \
              step's \"words\": 「こちらを見ながら」「ゆっくり」. Hand them out too."
         );
         assert_eq!(texts.len(), 3);
+    }
+
+    #[test]
+    fn the_setting_and_the_timeline_are_sent_apart() {
+        let both = Ask {
+            setting: "夕方の海辺。カメラは引きで固定。",
+            ..ask(&[])
+        };
+        let content = sent(None, &both)["messages"][1]["content"].clone();
+        let texts: Vec<&str> = content
+            .as_array()
+            .expect("parts")
+            .iter()
+            .filter_map(|part| part["text"].as_str())
+            .collect();
+        assert_eq!(
+            texts[1..],
+            [
+                "Setting:\n夕方の海辺。カメラは引きで固定。",
+                "Timeline:\n猫が振り向く"
+            ]
+        );
+        let alone = Ask {
+            setting: "夕方の海辺。",
+            instruction: "",
+            ..ask(&[])
+        };
+        let content = sent(None, &alone)["messages"][1]["content"].clone();
+        let texts: Vec<&str> = content
+            .as_array()
+            .expect("parts")
+            .iter()
+            .filter_map(|part| part["text"].as_str())
+            .collect();
+        assert_eq!(texts[1..], ["Setting:\n夕方の海辺。"], "no timeline");
+    }
+
+    #[test]
+    fn what_either_the_setting_or_the_timeline_left_out_is_found() {
+        let mut written = written(vec![step("The cat turns.", "", 1.0)]);
+        written.setting = strings(&["夕方の海辺。"]);
+        written.quoted = strings(&["猫が振り向いて、"]);
+        assert_eq!(
+            written.left_out(
+                "夕方の海辺。カメラは引きで固定。",
+                "猫が振り向いて、一度だけ鳴く"
+            ),
+            ["カメラは引きで固定", "一度だけ鳴く"],
+            "each part is looked at"
+        );
+        // the setting is carried by "setting": copied into a step, it became a step
+        written.setting.clear();
+        written.quoted = strings(&["夕方の海辺。", "猫が振り向いて、"]);
+        assert_eq!(
+            written.left_out("夕方の海辺。", "猫が振り向いて、"),
+            ["夕方の海辺"]
+        );
+        // a sentence of the timeline about the camera is carried by "setting"
+        written.setting = strings(&["カメラが寄る。"]);
+        written.quoted = strings(&["猫が振り向く。"]);
+        assert!(
+            written
+                .left_out("", "猫が振り向く。カメラが寄る。")
+                .is_empty()
+        );
     }
 
     #[test]
@@ -741,7 +827,7 @@ mod tests {
         );
         assert_eq!(content[2]["image_url"]["url"], "data:a", "after its line");
         assert_eq!(content[8]["image_url"]["url"], "data:d");
-        assert_eq!(content[9]["text"], "The request:\n猫が振り向く", "last");
+        assert_eq!(content[9]["text"], "Timeline:\n猫が振り向く", "last");
         let pictures = &body["response_format"]["json_schema"]["schema"]["properties"]["pictures"];
         assert_eq!(
             pictures["required"],
@@ -815,9 +901,14 @@ mod tests {
         assert_eq!(written.keeps, "The sofa.");
         assert_eq!(written.sounds, "A soft purr. No speech.");
         assert_eq!(
+            written.setting,
+            ["ソファの上で"],
+            "the user's words the LLM copied into the setting"
+        );
+        assert_eq!(
             written.quoted,
-            ["ソファの上で", "猫が振り向き、", "「にゃあ」と鳴く"],
-            "the user's words the LLM handed out, as it copied them"
+            ["猫が振り向き、", "「にゃあ」と鳴く"],
+            "and into the steps, as it copied them"
         );
     }
 

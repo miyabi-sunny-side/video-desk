@@ -298,7 +298,10 @@ impl Unread {
 pub struct Order {
     /// What is made: a video, or a still.
     pub kind: Kind,
+    /// The words of the order: of a video, its timeline.
     pub instruction: String,
+    /// Of a video, what stays the whole video, written apart from the timeline.
+    pub setting: String,
     pub raw: bool,
     pub seconds: u32,
     pub shape: Shape,
@@ -379,8 +382,10 @@ pub fn take_number(text: &str) -> Option<u32> {
 /// What an order's words are, and which of them the video model is given.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Worded {
-    /// What the user wrote.
+    /// What the user wrote: for a video, its timeline.
     instruction: String,
+    /// What the user wrote of a video apart from its timeline, for the LLM.
+    setting: String,
     /// The instruction is the prompt as it is.
     raw: bool,
     /// The prompt the order came with, beside its instruction.
@@ -388,21 +393,40 @@ struct Worded {
 }
 
 impl Worded {
+    /// Reads the words of `order` ([`Self::of`]).
+    fn of_order(order: &Order) -> Result<Self, Refusal> {
+        let prompt = order.prompt.as_deref();
+        Self::of(&order.setting, &order.instruction, order.raw, prompt)
+    }
+
     /// Reads the words of an order. A prompt that comes with an instruction is used as it is
     /// and the instruction stays what the user wrote; one that comes alone is words used as
-    /// they are. `None` when there is nothing to make a video of.
-    fn of(instruction: &str, raw: bool, prompt: Option<&str>) -> Option<Self> {
+    /// they are. A setting is words for the LLM: it goes with a timeline or alone, and never
+    /// with a prompt used as it is, which would leave it out. Refused when there is nothing
+    /// to make a video of.
+    fn of(
+        setting: &str,
+        instruction: &str,
+        raw: bool,
+        prompt: Option<&str>,
+    ) -> Result<Self, Refusal> {
+        let setting = setting.trim();
         let words = instruction.trim();
         let prompt = prompt.map(str::trim).filter(|prompt| !prompt.is_empty());
-        match (words.is_empty(), prompt) {
-            (true, None) => None,
-            (true, Some(prompt)) => Some(Self {
+        if !setting.is_empty() && (raw || prompt.is_some()) {
+            return Err(Refusal::SettingNotTaken);
+        }
+        match (words.is_empty() && setting.is_empty(), prompt) {
+            (true, None) => Err(Refusal::InstructionEmpty),
+            (true, Some(prompt)) => Ok(Self {
                 instruction: prompt.to_owned(),
+                setting: String::new(),
                 raw: true,
                 prompt: None,
             }),
-            (false, prompt) => Some(Self {
+            (false, prompt) => Ok(Self {
                 instruction: words.to_owned(),
+                setting: setting.to_owned(),
                 raw: raw && prompt.is_none(),
                 prompt: prompt.map(str::to_owned),
             }),
@@ -424,6 +448,8 @@ fn role(slot: Slot) -> rewrite::Role {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
     InstructionEmpty,
+    /// A setting came with an order that does not take one: a still, or a prompt used as it is.
+    SettingNotTaken,
     SecondsNotOffered(u32),
     TooManyRefs(usize),
     /// The picture for `slot` could not be used.
@@ -1748,7 +1774,10 @@ impl Desk {
 
     /// Takes an order: keeps its pictures and puts the job at the end of the queue.
     pub async fn order(&self, order: Order) -> Result<Job, Refusal> {
-        if !order.templates.is_empty() {
+        // a still is ordered in its steps: a setting would be left out
+        if order.kind == Kind::Still && !order.setting.trim().is_empty() {
+            Err(Refusal::SettingNotTaken)
+        } else if !order.templates.is_empty() {
             self.order_templates(order).await
         } else if order.takes.is_some() {
             Err(Refusal::Templates(Templated::TakesAlone))
@@ -1759,8 +1788,7 @@ impl Desk {
 
     /// Takes an order of words: keeps its pictures and puts the job at the end of the queue.
     async fn order_words(&self, order: Order) -> Result<Job, Refusal> {
-        let worded = Worded::of(&order.instruction, order.raw, order.prompt.as_deref())
-            .ok_or(Refusal::InstructionEmpty)?;
+        let worded = Worded::of_order(&order)?;
         self.offers(&order)?;
         // a take for each model it names: the job is made with the first
         let mut names: Vec<Option<&str>> = order.models.iter().map(|n| Some(n.as_str())).collect();
@@ -1821,6 +1849,7 @@ impl Desk {
             created_unix: now(),
             created_micros: micros,
             instruction: worded.instruction,
+            setting: worded.setting,
             raw: worded.raw,
             seconds,
             shape,
@@ -3164,7 +3193,7 @@ impl Desk {
                 rewrite::body(model, &again)
             },
             rewrite::read,
-            |written| written.left_out(ask.instruction),
+            |written| written.left_out(ask.setting, ask.instruction),
         )
         .await
     }
@@ -3332,6 +3361,7 @@ impl Desk {
                 let pictures = pictures.into_iter().map(|(slot, kept)| (role(slot), kept));
                 let sights = self.sights(job, pictures.collect()).await?;
                 let ask = rewrite::Ask {
+                    setting: &job.setting,
                     instruction: &job.instruction,
                     seconds: job.seconds,
                     shape: job.shape,
@@ -4156,7 +4186,9 @@ mod tests {
     #[test]
     fn an_order_is_worded_by_its_prompt_when_it_brings_one() {
         let worded = |instruction: &str, raw: bool, prompt: Option<&str>| {
-            Worded::of(instruction, raw, prompt).map(|w| (w.instruction, w.raw, w.prompt))
+            Worded::of("", instruction, raw, prompt)
+                .ok()
+                .map(|w| (w.instruction, w.raw, w.prompt))
         };
         assert_eq!(
             worded(" 猫が振り向く\n", false, None),
@@ -4201,6 +4233,38 @@ mod tests {
             worded(" ", true, Some("\n")),
             None,
             "nothing to make a video of"
+        );
+    }
+
+    #[test]
+    fn a_setting_is_words_for_the_llm_beside_the_timeline_or_alone() {
+        let set = |setting: &str, instruction: &str, raw: bool, prompt: Option<&str>| {
+            Worded::of(setting, instruction, raw, prompt).map(|w| (w.setting, w.instruction))
+        };
+        assert_eq!(
+            set(" 夕方の海辺。\n", "猫が振り向く", false, None),
+            Ok(("夕方の海辺。".into(), "猫が振り向く".into()))
+        );
+        assert_eq!(
+            set("夕方の海辺。", " ", false, None),
+            Ok(("夕方の海辺。".into(), String::new())),
+            "a setting alone is a video of it"
+        );
+        assert_eq!(
+            set(" ", "", false, None),
+            Err(Refusal::InstructionEmpty),
+            "nothing to make a video of"
+        );
+        for (raw, prompt) in [(true, None), (false, Some("A cat."))] {
+            assert_eq!(
+                set("夕方の海辺。", "猫", raw, prompt),
+                Err(Refusal::SettingNotTaken),
+                "a prompt used as it is takes no setting: raw {raw}, prompt {prompt:?}"
+            );
+        }
+        assert_eq!(
+            set("夕方の海辺。", "", false, Some("A cat.")),
+            Err(Refusal::SettingNotTaken)
         );
     }
 

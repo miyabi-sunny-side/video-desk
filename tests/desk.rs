@@ -810,7 +810,7 @@ async fn words_become_a_video() {
         asked[0]["texts"],
         json!([
             "Length of the video: 5 seconds. Frame: 16:9, landscape.",
-            "The request:\n猫が振り向く"
+            "Timeline:\n猫が振り向く"
         ])
     );
     assert_eq!(
@@ -1033,7 +1033,7 @@ async fn pictures_reach_the_llm_and_comfyui() {
             "First frame:",
             "Last frame:",
             "Reference image <Picture 1>:",
-            "The request:\n彼女が振り向く"
+            "Timeline:\n彼女が振り向く"
         ])
     );
     assert_eq!(
@@ -1386,6 +1386,66 @@ async fn a_picture_that_is_gone_or_that_the_depot_does_not_give_is_told_apart_wi
         rig.reaches(&next, "done").await["pictures"]["base"]["width"],
         96
     );
+}
+
+#[tokio::test]
+async fn a_video_is_ordered_with_a_setting_beside_its_timeline_or_alone() {
+    let rig = Rig::new().await;
+    let setting = "夕方の海辺。カメラは引きで固定。";
+    let id = rig
+        .ordered(words("猫が振り向く").text("setting", setting))
+        .await;
+    let job = rig.reaches(&id, "done").await;
+    assert_eq!(job["setting"], setting);
+    assert_eq!(job["instruction"], "猫が振り向く");
+    let asked = rig.posts("llm", "/v1/chat/completions");
+    assert_eq!(
+        asked[0]["texts"],
+        json!([
+            "Length of the video: 5 seconds. Frame: 16:9, landscape.",
+            format!("Setting:\n{setting}"),
+            "Timeline:\n猫が振り向く"
+        ]),
+        "the two parts apart"
+    );
+
+    // a setting alone, and a timeline alone
+    let id = rig.ordered(Form::new().text("setting", setting)).await;
+    let job = rig.reaches(&id, "done").await;
+    assert_eq!(job["instruction"], "");
+    let asked = rig.posts("llm", "/v1/chat/completions");
+    assert_eq!(
+        asked[1]["texts"],
+        json!([
+            "Length of the video: 5 seconds. Frame: 16:9, landscape.",
+            format!("Setting:\n{setting}")
+        ])
+    );
+    let id = rig.ordered(words("猫が振り向く")).await;
+    let job = rig.reaches(&id, "done").await;
+    assert_eq!(job.get("setting"), None, "{job}");
+
+    for (form, error) in [
+        (words(" ").text("setting", "\n"), "instruction_empty"),
+        (
+            words("猫").text("kind", "still").text("setting", setting),
+            "setting_not_taken",
+        ),
+        (
+            words("A cat.").text("raw", "true").text("setting", setting),
+            "setting_not_taken",
+        ),
+        (
+            words("猫")
+                .text("prompt", "A cat.")
+                .text("setting", setting),
+            "setting_not_taken",
+        ),
+    ] {
+        let (status, refused) = rig.order(form).await;
+        assert_eq!(status, 400, "{refused}");
+        assert_eq!(refused["error"], error, "{refused}");
+    }
 }
 
 #[tokio::test]

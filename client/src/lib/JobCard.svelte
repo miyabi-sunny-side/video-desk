@@ -649,8 +649,20 @@
         <span>{standing.text}</span>
       </p>
     {/if}
-    {#if steps.length === 1}
-      <p class="words">{job.instruction}</p>
+    {#if steps.length === 1 && job.setting && shown}
+      <!-- a video written in two parts, open: both, each under its name -->
+      <p class="words"><span class="part">設定</span>{job.setting}</p>
+      {#if job.instruction}
+        <p class="words">
+          <span class="part">タイムライン</span>{job.instruction}
+        </p>
+      {/if}
+      {#if !finished && job.gist}
+        <p class="gist">{job.gist}</p>
+      {/if}
+    {:else if steps.length === 1}
+      <!-- folded, the timeline; the setting where there is none -->
+      <p class="words">{job.instruction || job.setting}</p>
       {#if shown && !finished && job.gist}
         <p class="gist">{job.gist}</p>
       {/if}
@@ -1730,6 +1742,12 @@
     overflow-wrap: anywhere
     font-size: var(--fs-md)
     line-height: 1.5
+
+  // the name of a part of a video's words, before them
+  .part
+    margin-right: var(--sp-2)
+    color: var(--c-muted)
+    font-size: var(--fs-sm)
 
   // the steps of a still, numbered
   .steps

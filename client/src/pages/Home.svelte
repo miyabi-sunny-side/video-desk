@@ -200,6 +200,8 @@
   );
   let fileInput = $state<HTMLInputElement | undefined>();
   let words = $state<HTMLTextAreaElement | undefined>();
+  /** The setting of a video, above its words: none while a still is ordered. */
+  let setting = $state<HTMLTextAreaElement | undefined>();
   let form = $state<HTMLFormElement | undefined>();
 
   async function load() {
@@ -677,11 +679,18 @@
     form.scrollTop = 0;
     const header = document.querySelector("header")?.getBoundingClientRect();
     const top = (header?.bottom ?? 0) + 16;
-    const by = scrollToShow(
-      words.getBoundingClientRect(),
-      top,
-      window.innerHeight,
-    );
+    // the words of a video are its setting and its timeline below it
+    const box = () => {
+      const timeline = words!.getBoundingClientRect();
+      const above = setting?.getBoundingClientRect() ?? timeline;
+      return { top: above.top, bottom: timeline.bottom };
+    };
+    // a form that scrolls in itself brings them into sight first, below the pictures
+    const within = scrollToShow(box(), top, window.innerHeight);
+    if (within !== 0 && form.scrollHeight > form.clientHeight) {
+      form.scrollTop += within;
+    }
+    const by = scrollToShow(box(), top, window.innerHeight);
     if (by !== 0) {
       window.scrollBy({ top: by, behavior: "smooth" });
     }
@@ -1388,12 +1397,21 @@
           {onkeydown}
         />
       {:else}
+        <!-- a video is ordered in two parts: what stays the whole video, then what happens in
+             its order, so that no word of the one becomes a moment of the other -->
+        <textarea
+          bind:this={setting}
+          bind:value={draft.setting}
+          rows="2"
+          aria-label="設定"
+          placeholder="設定：場所・見た目・カメラなど、動画の間ずっと変わらない事（なくても作れます）"
+          {onkeydown}></textarea>
         <textarea
           bind:this={words}
           bind:value={draft.instruction}
           rows="4"
-          aria-label="どんな動画にするか"
-          placeholder="どんな動画にしますか（日本語で書けます）"
+          aria-label="タイムライン"
+          placeholder="タイムライン：起きる事を順に（動き・セリフ。日本語で書けます）"
           {onkeydown}></textarea>
       {/if}
 

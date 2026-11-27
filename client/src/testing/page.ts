@@ -124,8 +124,11 @@ export function hide(hidden: boolean) {
   document.dispatchEvent(new Event("visibilitychange"));
 }
 
+/** The timeline of a video: the words of the form. */
 export const words = () =>
-  screen.getByRole("textbox", { name: "どんな動画にするか" });
+  screen.getByRole("textbox", { name: "タイムライン" });
+/** The setting of a video, above its timeline. */
+export const setting = () => screen.getByRole("textbox", { name: "設定" });
 export const make = () => screen.getByRole("button", { name: "作る" });
 /** Writes `text` in `box`, as typing it does. */
 export const fill = (box: HTMLElement, text: string) =>

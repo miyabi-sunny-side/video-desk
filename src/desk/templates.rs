@@ -479,6 +479,7 @@ impl Desk {
             created_unix: now(),
             created_micros: micros,
             instruction: first.name.clone(),
+            setting: String::new(),
             raw: false,
             seconds: 0,
             shape,

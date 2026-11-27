@@ -40,6 +40,7 @@ import {
   tab,
   takePill,
   unfold,
+  setting,
   words,
 } from "../testing/page";
 
@@ -401,6 +402,64 @@ it("続きを作成 makes the form a video that begins with the last frame of th
   );
 });
 
+it("a video is ordered with a setting above its timeline, both or either alone, which the form keeps across the kinds and the pencil puts back apart", async () => {
+  await ready(desk);
+  const value = (box: HTMLElement) => (box as HTMLTextAreaElement).value;
+  const scene = "夕方の海辺。カメラは引きで固定。";
+  await fill(setting(), scene);
+  await fill(words(), "猫が振り向く");
+  const both = await send(desk);
+  const sent = orders(desk);
+  expect([sent[0].get("setting"), sent[0].get("instruction")]).toEqual([
+    scene,
+    "猫が振り向く",
+  ]);
+  // the timeline alone, and the setting alone
+  await fill(setting(), "");
+  await send(desk);
+  expect(orders(desk)[1].has("setting")).toBe(false);
+  await fill(setting(), scene);
+  await fill(words(), "");
+  await send(desk);
+  expect([
+    orders(desk)[2].get("setting"),
+    orders(desk)[2].get("instruction"),
+  ]).toEqual([scene, ""]);
+
+  // a still neither shows the setting nor loses it
+  await fill(words(), "書きかけ");
+  await pickKind("静止画");
+  expect(screen.queryByRole("textbox", { name: "設定" })).toBeNull();
+  await pickKind("動画");
+  expect([value(setting()), value(words())]).toEqual([scene, "書きかけ"]);
+
+  // the card shows both; the pencil puts each back in its own box
+  await made(desk, both.id);
+  const card = () =>
+    cards().find((one) => one.textContent?.includes("猫が振り向く"))!;
+  await unfold(card());
+  expect(within(card()).getByText("設定").parentElement?.textContent).toBe(
+    `設定${scene}`,
+  );
+  expect(
+    within(card()).getByText("タイムライン").parentElement?.textContent,
+  ).toBe("タイムライン猫が振り向く");
+  await fill(setting(), "");
+  await fill(words(), "");
+  await click(pencil(card()));
+  await waitFor(() => expect(value(words())).toBe("猫が振り向く"));
+  expect(value(setting())).toBe(scene);
+
+  // a job from before the setting: all of its words go back to the timeline
+  desk.has("前の版の動画", "done");
+  await poll();
+  const earlier = cardOf("前の版の動画");
+  await unfold(earlier);
+  await click(pencil(earlier));
+  await waitFor(() => expect(value(words())).toBe("前の版の動画"));
+  expect(value(setting())).toBe("");
+});
+
 it("a job is put back into the form by its words, with its pictures", async () => {
   await ready(desk);
   // the words are all there is to write: no prompt beside them
@@ -639,10 +698,12 @@ it("a video is made once more with its own model, and put back into the form wit
 
 it("the form is worked with the keyboard alone", async () => {
   await ready(desk);
-  // from the pictures on to the words, and on to the length
+  // from the pictures on to the setting, the timeline, and on to the length
   within(slot("開始画")).getByRole("button").focus();
   await press("Tab");
   await press("Tab");
+  await press("Tab");
+  expect(document.activeElement).toBe(setting());
   await press("Tab");
   expect(document.activeElement).toBe(words());
   await fill(words(), "猫");

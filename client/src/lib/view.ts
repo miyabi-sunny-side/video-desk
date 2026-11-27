@@ -34,6 +34,9 @@ export interface Wanted {
 export interface Draft {
   /** What is ordered: a video, or a still. */
   kind: Kind;
+  /** Of a video, what stays the whole video: the place, how things look, the camera. A still neither shows nor sends it, and keeps it for the next video. */
+  setting: string;
+  /** Of a video, its timeline: what happens, in its order. Of a still, its first row. */
   instruction: string;
   seconds: number;
   shape: Shape;
@@ -113,6 +116,7 @@ export function destinations(kind: Kind): Place[] {
 export function emptyDraft(info: Info): Draft {
   return {
     kind: "video",
+    setting: "",
     instruction: "",
     seconds: info.default_seconds,
     shape: "wide",
@@ -128,7 +132,7 @@ export function emptyDraft(info: Info): Draft {
 
 /** Whether a draft holds nothing the user wrote or picked: no words, seed or picture, in no row. */
 export function untouched(draft: Draft): boolean {
-  const written = [draft.instruction, draft.seed].some(
+  const written = [draft.setting, draft.instruction, draft.seed].some(
     (text) => text.trim() !== "",
   );
   const picked = draft.first || draft.last || draft.refs.length > 0;
@@ -242,6 +246,8 @@ export function draftFrom(
 ): Draft {
   return {
     kind: job.kind,
+    // a video from before the setting has all of its words in its timeline
+    setting: job.setting ?? "",
     instruction: job.instruction,
     // a still has no length: the form keeps one that is on offer
     seconds: job.kind === "still" ? info.default_seconds : job.seconds,
@@ -262,8 +268,8 @@ export function draftFrom(
 
 /**
  * A new draft of a video that goes on from where a job's video ends: its length, its shape,
- * its model and its reference pictures, read as {@link draftFrom} reads them, with no words
- * and a fresh seed. The last frame goes where it begins, and the reference pictures come as
+ * its model, its setting and its reference pictures, read as {@link draftFrom} reads them,
+ * with no timeline and a fresh seed. The last frame goes where it begins, and the reference pictures come as
  * copies ({@link wanted}): the page puts them in.
  */
 export function followFrom(
@@ -411,6 +417,10 @@ function told(
   const fields: [string, File | string][] = [];
   if (still) {
     fields.push(["kind", "still"]);
+  }
+  // a video's setting where one is written: a still keeps it unsent
+  if (!still && draft.setting.trim() !== "") {
+    fields.push(["setting", draft.setting]);
   }
   fields.push(["instruction", first.instruction]);
   if (!still) {

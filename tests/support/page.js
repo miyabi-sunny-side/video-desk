@@ -269,7 +269,9 @@ window.desk = (() => {
       return colour;
     },
 
-    words: () => one("textbox", "どんな動画にするか"),
+    // the timeline of a video, and the setting above it
+    words: () => one("textbox", "タイムライン"),
+    setting: () => one("textbox", "設定"),
     make: () => one("button", "作る"),
     cards,
     /** What the cards say, in their order: the words each was ordered with. */

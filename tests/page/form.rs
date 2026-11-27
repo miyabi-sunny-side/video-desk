@@ -6,7 +6,7 @@ use std::sync::Arc;
 use super::{
     Group, Hand, LOOKS, MARK_SHOWS, MODEL_B, Page, Rig, box_of, cards_are, choose, click, fill,
     job, long_words, made, nothing_spills, number, photo_on_its_side, play, press, shows, unfold,
-    until_is, wholly_in_sight,
+    until_is, wholly_in_sight, within,
 };
 
 /// The cards of an empty desk become one: the words are ordered with the form.
@@ -174,12 +174,20 @@ async fn the_form_spills_nothing(page: &Page) {
     )
     .await;
     // the pictures of a video, the reference pictures among them, stand above its words, as
-    // the picture a still changes does
+    // the picture a still changes does; of its words the setting stands above the timeline
     for theme in ["dark", "light"] {
         for width in [1280, 360] {
             let at = format!("{theme}, {width}px, the pictures of a video");
             page.look(theme, width, 800).await;
+            let setting = box_of(page, "desk.setting()", Value::Null).await;
             let words = box_of(page, "desk.words()", Value::Null).await;
+            assert!(
+                setting[1] + setting[3] <= words[1],
+                "{at}: the setting {setting:?} above the timeline {words:?}"
+            );
+            for found in [setting, words] {
+                within(found, 0.0, f64::from(width), &at);
+            }
             let slots = page
                 .js(
                     "return [...document.querySelectorAll('form .slots > .slot')].map(desk.box);",
@@ -190,7 +198,10 @@ async fn the_form_spills_nothing(page: &Page) {
             assert_eq!(slots.len(), 5, "{at}: 開始画, 終了画 and three 設定画");
             for slot in slots {
                 let slot = [0, 1, 2, 3].map(|n| number(&slot[n]));
-                assert!(slot[1] + slot[3] <= words[1], "{at}: {slot:?} {words:?}");
+                assert!(
+                    slot[1] + slot[3] <= setting[1],
+                    "{at}: {slot:?} {setting:?}"
+                );
             }
             nothing_spills(page, &at).await;
         }
@@ -635,12 +646,20 @@ async fn on_a_low_window_the_words_come_into_sight(page: Arc<Page>, desk: Arc<Ri
         Value::Null,
     )
     .await;
+    // the list from its top: scrolled as the narrow window left it, the pencil of the first
+    // card may lie under the header, where scrolling it into sight does not move it
+    page.js("window.scrollTo(0, 0);", Value::Null).await;
     click(&page, edit, json!([0])).await;
     let (top, bottom) = words_at_rest(&page).await;
     assert!(top >= header[3], "the words {top} are not under the header");
     assert!(bottom <= 360.0, "the words end at {bottom}, in the window");
-    page.js("desk.make().scrollIntoViewIfNeeded();", Value::Null)
-        .await;
+    // (to the middle: the words in sight may leave the button at the very edge of the form,
+    // which scrolling it into sight only where needed takes for in sight)
+    page.js(
+        "desk.make().scrollIntoView({ block: 'center' });",
+        Value::Null,
+    )
+    .await;
     wholly_in_sight(&page, "desk.make()", Value::Null).await;
 }
 

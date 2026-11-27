@@ -235,6 +235,7 @@ const ORDERED = [
   "created_unix",
   "created_micros",
   "instruction",
+  "setting",
   "raw",
   "seconds",
   "shape",
@@ -899,6 +900,9 @@ export function fakeDesk(options: { info?: string } = {}) {
       const ordered = still ? "ordered.still" : raw ? "ordered.raw" : "ordered";
       const one = made(kept(ordered), raw ? prompt : instruction);
       one.label = String(form.get("label") ?? "default");
+      if (form.has("setting")) {
+        one.setting = String(form.get("setting"));
+      }
       if (form.has("seconds")) {
         one.seconds = Number(form.get("seconds"));
       }

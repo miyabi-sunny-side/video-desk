@@ -400,8 +400,13 @@ pub struct Job {
     /// When it was ordered, in microseconds: what tells the jobs of one second apart when
     /// they are read again. 0 in the records of older versions.
     pub created_micros: u64,
-    /// What the user wrote.
+    /// What the user wrote: for a video, its timeline, what happens in its order.
     pub instruction: String,
+    /// For a video, what the user wrote apart from the timeline: what stays the whole video
+    /// (the place, how things look, the camera). Empty for a still, and in the records from
+    /// before it was written apart: the instruction holds all their words.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub setting: String,
     /// The instruction is the prompt as it is; the LLM is not asked.
     pub raw: bool,
     pub seconds: u32,
@@ -472,6 +477,8 @@ struct Record {
     #[serde(default)]
     created_micros: u64,
     instruction: String,
+    #[serde(default)]
+    setting: String,
     raw: bool,
     seconds: u32,
     shape: Shape,
@@ -565,6 +572,7 @@ impl TryFrom<Record> for Job {
             created_unix: record.created_unix,
             created_micros: record.created_micros,
             instruction: record.instruction,
+            setting: record.setting,
             raw: record.raw,
             seconds: record.seconds,
             shape: record.shape,
@@ -1342,6 +1350,7 @@ pub(crate) fn sample(id: &str, phase: Phase) -> Job {
         created_unix: 100,
         created_micros: 0,
         instruction: "猫が振り向く".into(),
+        setting: String::new(),
         raw: false,
         seconds: 5,
         shape: Shape::Wide,
@@ -2243,6 +2252,20 @@ mod tests {
             let again = serde_json::to_value(&read).expect("a job is JSON");
             assert_eq!(again.get("pause"), None, "{again}");
         }
+    }
+
+    #[test]
+    fn a_record_without_a_setting_is_read_as_one_and_a_setting_is_kept() {
+        let read: Job = serde_json::from_value(earlier("done")).expect("readable");
+        assert_eq!(read.setting, "", "all of its words are its timeline");
+        let again = serde_json::to_value(&read).expect("a job is JSON");
+        assert_eq!(again.get("setting"), None, "written as it was: {again}");
+        let mut set = sample("a", Phase::Done);
+        set.setting = "夕方の海辺。".into();
+        let kept = serde_json::to_value(&set).expect("a job is JSON");
+        assert_eq!(kept["setting"], "夕方の海辺。");
+        let read: Job = serde_json::from_value(kept).expect("readable");
+        assert_eq!(read.setting, "夕方の海辺。");
     }
 
     #[test]
