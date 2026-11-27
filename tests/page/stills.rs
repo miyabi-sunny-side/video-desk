@@ -6,7 +6,7 @@ use std::sync::Arc;
 use super::{
     Group, IMAGE_B, IMAGE_Q, IMAGE_Q_FULL, LOOKS, LOOKS_AT_800, Page, Rig, aim, box_of, cards_are,
     choose, click, fill, gone, in_sight, made, nothing_spills, number, png, sent, shows, unfold,
-    wholly_in_sight, within,
+    within,
 };
 
 /// Chooses between a video and a still with the mouse: its name is what is pressed.
@@ -388,9 +388,9 @@ async fn rows_of_a_still_fit(page: Arc<Page>, desk: Arc<Rig>) {
         for found in boxes {
             let found = [0, 1, 2, 3].map(|n| number(&found[n]));
             within(found, 0.0, f64::from(width), &at);
-            // beside it the grip, the menu of phrases and the button that adds pictures
+            // beside it the grip and the button that adds pictures
             assert!(
-                found[2] >= form[2] - 3.0 * 36.0 - 3.0 * 8.0 - 1.0,
+                found[2] >= form[2] - 2.0 * 36.0 - 2.0 * 8.0 - 1.0,
                 "{at}: {found:?} {form:?}"
             );
             assert!(found[2] >= 200.0, "{at}: {found:?}");
@@ -444,26 +444,58 @@ async fn rows_of_a_still_fit(page: Arc<Page>, desk: Arc<Rig>) {
     .await;
 }
 
-/// The phrases of the default label: twenty, some with long names, some named by long words.
-pub(super) async fn twenty_phrases(desk: &Rig) {
+/// Twenty templates of the default label, kept from a made still that changed a picture with
+/// seven reference pictures: some with long names, every one with a long prompt.
+pub(super) async fn twenty_templates(desk: &Rig) {
+    let part = |name: String, width: u32| {
+        reqwest::multipart::Part::bytes(png(width, 36))
+            .file_name(name)
+            .mime_str("image/png")
+            .unwrap()
+    };
+    let mut form = reqwest::multipart::Form::new()
+        .text("kind", "still")
+        .text(
+            "instruction",
+            "窓辺の猫の毛を真っ白にして、背景の壁を淡い青に塗り直す",
+        )
+        .part("base", part("base.png".into(), 64));
+    for n in 1..=7 {
+        form = form.part("ref", part(format!("ref{n}.png"), 40 + n * 8));
+    }
+    let answer = desk
+        .http
+        .post(desk.url("/api/jobs"))
+        .multipart(form)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        answer.status(),
+        201,
+        "the still the templates are kept from"
+    );
+    let job: Value = answer.json().await.unwrap();
+    let id = job["id"].as_str().unwrap().to_owned();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while super::jobs(desk, "default").await[0]["phase"] != "done" {
+        assert!(std::time::Instant::now() < deadline, "the still is made");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
     for n in 1..=20 {
-        let (name, text) = match n % 4 {
-            0 => (
-                String::new(),
-                format!("{n} 番目: 窓の外の景色を、夕方の柔らかい光が差す静かな街並みに変える"),
-            ),
-            1 => (
-                "背景をすっきりと白一色にまとめる".to_owned() + &"長".repeat(8),
-                format!("背景を白にする {n}"),
-            ),
-            2 => (format!("線 {n}"), format!("輪郭の線を少し太くする {n}")),
-            _ => (format!("影 {n}"), format!("影を消す {n}")),
+        let name = match n % 3 {
+            0 => format!("背景をすっきりと白一色にまとめる長い名前 {n}"),
+            1 => format!("線 {n}"),
+            _ => format!("影を消して床の反射も抑える {n}"),
         };
+        let prompt = format!(
+            "{n}: Change the fur of the cat in <image1> to pure white, and repaint the wall behind it in a pale blue like the cloth in <image2>. Keep the window frame, the light from the left and everything else in the picture unchanged."
+        );
         sent(
             desk,
             reqwest::Method::POST,
-            "/api/labels/default/phrases",
-            json!({"name": name, "text": text}),
+            "/api/labels/default/templates",
+            json!({"job": id, "take": 1, "name": name, "prompt": prompt}),
         )
         .await;
     }
@@ -478,15 +510,14 @@ fn in_window(inner: [f64; 4], width: u32, height: u32, what: &str) {
     );
 }
 
-/// The menu of the phrases of a row and the window that tidies them, with twenty phrases:
+/// The window that tidies twenty templates (long names, long prompts, seven pictures each),
+/// the window that keeps a still as one, and the form of a still with its picture first:
 /// within the window and readable, broad and narrow, dark and light.
-async fn twenty_phrases_fit(page: Arc<Page>, desk: Arc<Rig>) {
-    // what they offer and do is page.phrases.test.ts's (jsdom): here, that they fit
+async fn templates_fit(page: Arc<Page>, desk: Arc<Rig>) {
+    // what they offer and do is page.templates.test.ts's (jsdom): here, that they fit
     page.open(&desk.url("/")).await;
-    pick_kind(&page, "静止画").await;
-    fill(&page, "desk.stillWords()", "窓辺の猫の毛を真っ白にする").await;
-    let menu = "desk.one('menu', '1 行目の頻出命令')";
-    let tidy = "desk.dialog('頻出命令を整理')";
+    let tidy = "desk.dialog('調整テンプレートを整理')";
+    let save = "desk.dialog('調整テンプレートとして保存')";
     for (theme, width) in [
         ("dark", 1280),
         ("light", 1280),
@@ -495,64 +526,77 @@ async fn twenty_phrases_fit(page: Arc<Page>, desk: Arc<Rig>) {
     ] {
         let at = format!("{theme}, {width}px");
         page.look(theme, width, 640).await;
-        click(&page, "desk.one('button', '1 行目の頻出命令')", Value::Null).await;
-        shows(&page, menu, Value::Null).await;
-        in_window(box_of(&page, menu, Value::Null).await, width, 640, &at);
-        // no item is cut short in its width; the menu scrolls in itself to its last
-        let cut = page
-            .js(
-                &format!("return desk.all('menuitem', undefined, {menu}).filter((item) => item.scrollWidth > item.clientWidth + 1).length;"),
-                Value::Null,
-            )
-            .await;
-        assert_eq!(cut, json!(0), "{at}");
-        page.shot(&format!("phrase-menu-{theme}-{width}"), false)
-            .await;
-        page.js(&format!("{menu}.scrollTop = 1e6;"), Value::Null)
-            .await;
-        wholly_in_sight(
-            &page,
-            &format!("desk.one('menuitem', '頻出命令を整理', {menu})"),
-            Value::Null,
-        )
-        .await;
-        click(
-            &page,
-            &format!("desk.one('menuitem', '頻出命令を整理', {menu})"),
-            Value::Null,
-        )
-        .await;
+        click(&page, "desk.one('button', 'メニュー')", Value::Null).await;
+        click(&page, "desk.one('button', '調整テンプレート')", Value::Null).await;
         shows(&page, tidy, Value::Null).await;
         let window = box_of(&page, tidy, Value::Null).await;
         in_window(window, width, 640, &at);
         nothing_spills(&page, &at).await;
-        // every field and button lies within the window, and the words are given most of it
+        // every field, button and picture lies within the window, and the prompt is given
+        // most of its width
         let parts = page
             .js(
-                &format!("return [...{tidy}.querySelectorAll('li input, li textarea, li button')].map(desk.box);"),
+                &format!("return [...{tidy}.querySelectorAll('li textarea, li select, li button, li img')].map(desk.box);"),
                 Value::Null,
             )
             .await;
         let parts = parts.as_array().unwrap();
-        assert_eq!(parts.len(), 20 * 5, "{at}");
+        assert_eq!(parts.len(), 20 * (2 + 1 + 3 + 7), "{at}");
         for found in parts {
             let found = [0, 1, 2, 3].map(|n| number(&found[n]));
             within(found, window[0], window[0] + window[2], &at);
         }
-        let words = box_of(
+        let prompt = box_of(
             &page,
-            &format!("desk.one('textbox', '1 番目の文', {tidy})"),
+            &format!("desk.one('textbox', '1 番目の prompt', {tidy})"),
             Value::Null,
         )
         .await;
         assert!(
-            words[2] >= window[2] - 2.0 * 16.0 - 2.0,
-            "{at}: {words:?} {window:?}"
+            prompt[2] >= window[2] - 2.0 * 16.0 - 2.0,
+            "{at}: {prompt:?} {window:?}"
         );
-        page.shot(&format!("phrase-tidy-{theme}-{width}"), false)
+        page.shot(&format!("template-tidy-{theme}-{width}"), false)
             .await;
         page.key("Escape").await;
         gone(&page, tidy, Value::Null).await;
+
+        // the window that keeps the still as a template
+        unfold(&page, 0).await;
+        click(
+            &page,
+            "desk.one('button', '調整テンプレートとして保存', desk.cards()[0])",
+            Value::Null,
+        )
+        .await;
+        shows(&page, save, Value::Null).await;
+        let window = box_of(&page, save, Value::Null).await;
+        in_window(window, width, 640, &at);
+        nothing_spills(&page, &at).await;
+        let parts = page
+            .js(
+                &format!("return [...{save}.querySelectorAll('input, select, textarea, button, img')].map(desk.box);"),
+                Value::Null,
+            )
+            .await;
+        for found in parts.as_array().unwrap() {
+            let found = [0, 1, 2, 3].map(|n| number(&found[n]));
+            within(found, window[0], window[0] + window[2], &at);
+        }
+        page.shot(&format!("template-save-{theme}-{width}"), false)
+            .await;
+        page.key("Escape").await;
+        gone(&page, save, Value::Null).await;
+
+        // the form of a still: the picture it changes above the rows
+        pick_kind(&page, "静止画").await;
+        let slot = box_of(&page, "desk.one('group', '元画像')", Value::Null).await;
+        let words = box_of(&page, "desk.stillWords()", Value::Null).await;
+        assert!(slot[1] + slot[3] <= words[1], "{at}: {slot:?} {words:?}");
+        nothing_spills(&page, &at).await;
+        page.shot(&format!("template-form-{theme}-{width}"), false)
+            .await;
+        pick_kind(&page, "動画").await;
     }
 }
 
@@ -579,11 +623,11 @@ pub(super) const GROUPS: &[Group] = &[
     ),
     (
         set_up!(|desk| {
-            twenty_phrases(&desk).await;
+            twenty_templates(&desk).await;
         }),
         &[test!(
-            "the menu of twenty phrases and the window that tidies them fit",
-            twenty_phrases_fit
+            "the window that tidies twenty templates, the one that keeps a still and the form of a still fit",
+            templates_fit
         )],
     ),
     (

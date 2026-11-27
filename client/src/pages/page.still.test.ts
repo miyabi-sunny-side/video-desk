@@ -571,6 +571,11 @@ it("a still is ordered and used next with the keyboard alone", async () => {
   expect(document.activeElement).toBe(kind("動画"));
   await press("ArrowRight");
   expect(kind("静止画").checked).toBe(true);
+  // the picture to change comes first, then the rows
+  await press("Tab");
+  expect(document.activeElement).toBe(
+    within(slot("元画像")).getByRole("button"),
+  );
   await press("Tab");
   expect(document.activeElement).toBe(stillWords());
   await fill(stillWords(), "窓辺で眠る猫");

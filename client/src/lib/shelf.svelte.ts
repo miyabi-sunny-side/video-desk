@@ -1,13 +1,13 @@
 import {
   fetchHold,
   fetchLabels,
-  fetchPhrases,
+  fetchTemplates,
   holdQueue,
   resumeQueue,
   type Holding,
   type Info,
   type Label,
-  type Phrase,
+  type Template,
 } from "./api";
 import { currentLabel, loadLabel, saveLabel } from "./labels";
 
@@ -22,8 +22,10 @@ interface Shelf {
   hold: Holding | null;
   /** An open card of a video shows the last frames of its takes side by side in the place of its player, where two or more were made. The page keeps it until it is read anew. */
   lastFrames: boolean;
-  /** The phrases of the label of the open tab, once they were read: those of no other label are kept. */
-  phrases: { label: string; list: Phrase[] } | null;
+  /** The templates of the label of the open tab, once they were read: those of no other label are kept. */
+  templates: { label: string; list: Template[] } | null;
+  /** The window that tidies the templates of the open tab's label is open. */
+  tidying: boolean;
 }
 
 /** What the page knows before it has read anything. */
@@ -35,7 +37,8 @@ function unread(): Shelf {
     preview: null,
     hold: null,
     lastFrames: false,
-    phrases: null,
+    templates: null,
+    tidying: false,
   };
 }
 
@@ -91,23 +94,28 @@ export async function toggleHold(): Promise<void> {
   }
 }
 
-/** The phrases of the open tab's label, as they were read last: none until they are. */
-export function phrasesHere(): Phrase[] {
-  return shelf.phrases?.label === shelf.current ? shelf.phrases.list : [];
+/** The templates of the open tab's label, as they were read last: none until they are. */
+export function templatesHere(): Template[] {
+  return shelf.templates?.label === shelf.current ? shelf.templates.list : [];
 }
 
-/** Keeps the phrases a request answered for `label`, while its tab is open. */
-export function keepPhrases(label: string, list: Phrase[]): void {
+/** Keeps the templates a request answered for `label`, while its tab is open. */
+export function keepTemplates(label: string, list: Template[]): void {
   if (label === shelf.current) {
-    shelf.phrases = { label, list };
+    shelf.templates = { label, list };
   }
 }
 
-/** Reads the phrases of the open tab's label; those of the tab before go at once. */
-export async function refreshPhrases(): Promise<void> {
+/** Reads the templates of the open tab's label; those of the tab before go at once. */
+export async function refreshTemplates(): Promise<void> {
   const label = shelf.current;
-  if (shelf.phrases?.label !== label) {
-    shelf.phrases = null;
+  if (shelf.templates?.label !== label) {
+    shelf.templates = null;
   }
-  keepPhrases(label, await fetchPhrases(label));
+  keepTemplates(label, await fetchTemplates(label));
+}
+
+/** Opens the window that tidies the templates of the open tab's label. */
+export function openTemplates(): void {
+  shelf.tidying = true;
 }

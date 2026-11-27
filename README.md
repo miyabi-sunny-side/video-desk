@@ -172,8 +172,8 @@ first and the videos follow below it.
   see that take; a video plays from its start. The
   number in bold and in the accent colour is the adopted take (採用), the one the videos are joined with. Double-click
   a number, middle-click it, or open its menu, to adopt that take, make it again or delete it
-  ([Takes of a job](#takes-of-a-job)). Saving a still, cutting a frame, 最後のコマを加工,
-  続きを作成 and using a still next take the take on show.
+  ([Takes of a job](#takes-of-a-job)). Saving a still, keeping it as a template, cutting a
+  frame, 続きを作成 and using a still next take the take on show.
 - On a video, the grid at the right end of the numbers, 最後のコマを並べる ("lay the last
   frames side by side"), works once two or more takes were made, and shows the last frame of each take
   that was made in the place of the video, whole, with its number on it (and its model, among
@@ -188,14 +188,6 @@ first and the videos follow below it.
   frame of the take on show into 開始画 and makes the form a video of the job's length, shape,
   model and reference pictures, with no words, 終了画 or seed yet: write what happens next
   and press 作る for a new job. It takes the place of what the form held, as the pencil does.
-- 最後のコマを加工 ("change the last frame"), the wand left of 続きを作成, opens a panel under
-  the video, where the desk makes stills. It lists the phrases of the video's label
-  ([Phrases](#making-a-still)), and has nowhere to write: press phrases in the order they
-  are to be made, take one off or move it up or down, and press 作る. The last frame of the
-  take on show becomes 元画像 of a still ordered with those phrases as its steps, under the
-  video's label and with the image model the form shows; the form keeps what it held. The
-  still is a new job, last in the list, and can be used next like any other. A label without
-  phrases says so in the panel.
 - The scissors of an open video cut a frame out of it. Stop the video where you want, step
   frame by frame with the two arrows, and press the slot the frame goes into: 開始画, 終了画
   or 設定画 while the form orders a video, 元画像 or 設定画 while it orders a still. The
@@ -798,16 +790,26 @@ one before it decoded, at the size it has, with the seed of the take, and saves 
 as `video/desk/<job>_step<k>_00001_.png` beside the still; under an R18 label these go into
 the zone with the still, and they go with their take.
 
-**Phrases.** Things you ask for again and again can be kept as phrases (頻出命令) of the
-label, and called up instead of being written anew. The bookmark button of a row opens its
-menu: it lists the phrases of the label of the open tab, by their names, or by the head of
-their words for one without a name. A phrase chosen goes into the row while the row says
-nothing (its pictures stay), and into a new row just below it when the row says something,
-so nothing you wrote is lost; then it is words as any other. Under a row that says
-something, 頻出命令に登録 keeps its words under the label of the open tab, with a short name
-if you give one, and 頻出命令を整理 opens a window to rename, reword, delete and reorder
-the label's phrases. Each label keeps its own: another tab's menu lists its phrases, and an
-R18 label's are listed under its tab alone.
+**Templates.** A still that came out well can be kept as a template (調整テンプレート) of its
+label, to make the same change again from another picture. On the card of a still of one
+step that changes a picture, 調整テンプレートとして保存 (the bookmark right of 保存する) opens
+a window once the take on show is made: it keeps a name (the head of your words at first),
+the image model of the take on show, the prompt that model was sent, as it was sent, and the
+job's reference pictures, numbered as the prompt calls them (元画像 is 1). The name, the
+model and the prompt can be changed there before 保存. A template's prompt is what the image
+model is sent as it is: no LLM writes it again. 調整テンプレート in the menu of the header
+opens the window that tidies the templates of the open tab's label: rename one, give it
+another model or prompt, move it up or down, or delete it (asked to make sure: its prompt
+and pictures cannot be made again). A template whose model the settings no longer offer is
+kept, and says so. Each label keeps its own, and an R18 label's are listed under its tab
+alone.
+
+On the first start of this version, nothing is moved or rewritten: the phrases (頻出命令)
+an earlier version kept are read where they lie, as templates, each with its words as its
+prompt, no pictures, and no model of its own, which makes it with the image model offered
+first until one is chosen; a phrase without a name is named by the head of its words. An
+earlier version reads the templates as phrases of their names and prompts, and writing them
+there leaves out their models and pictures.
 
 **The prompt.** As for a video, the LLM does not write the prompt but answers with its
 parts, each with the words of yours it carries, and words it copied nowhere are named to it
@@ -1016,9 +1018,10 @@ A label marked R18 is a zone, for videos that must not turn up among the others:
   their tab and under no other.
 - `GET /api/labels` does list the R18 labels, with their names and `"r18": true`, so that a
   program can tell which labels to leave alone without looking inside.
-- Their phrases lie in the zone, in `r18/phrases/<label>.json`; those of the other labels
-  are in `phrases/<label>.json`. They move with the label when it is made R18 or ordinary,
-  as its jobs do, and go when it is deleted. A label that is renamed keeps them.
+- Their templates lie in the zone, in `r18/phrases/<label>.json`, with their pictures in
+  `r18/phrases/<label>/<template>/`; those of the other labels are in `phrases/`. They move
+  with the label when it is made R18 or ordinary, as its jobs do, and go when it is deleted.
+  A label that is renamed keeps them.
 - Their files lie apart, under `r18/` in the state directory: `r18/jobs/<job>/` holds the
   job's record, its pictures and what its takes made (`video.mp4`, `video-2.mp4`, …, or
   `still.png`, `still-2.png`, … for a still). The
@@ -1091,7 +1094,8 @@ coming across those videos by accident; it does not stop anyone who asks for the
   Read `GET /api/labels` first and leave every label with `"r18": true` alone.
   `GET /api/jobs` without a label is the list that is yours to read.
 - Do not read, write or list files under `r18/` in the state directory.
-- Do not read the phrases of an R18 label (`GET /api/labels/{id}/phrases` with its id).
+- Do not read the templates of an R18 label (`GET /api/labels/{id}/templates` with its id),
+  nor their pictures.
 - To check a running video-desk, look at values that tell nothing of the content:
   `/api/health`, `--version`, the `jobs` counts of `GET /api/labels`.
 
@@ -1277,11 +1281,12 @@ picture a still changes are not.
 | `DELETE /api/labels/{id}/export` | Puts the result of the last export away. `409` while it is under way |
 | `GET /api/labels/{id}/order` | The order of the label: `{"jobs": […], "videos": […]}`, the ids of its jobs first to last and of the videos an export joins, in the order it joins them |
 | `PUT /api/labels/{id}/order` | Puts the label's jobs in an order. JSON `{"jobs": ["<id>", …]}`. Answers as `GET` does |
-| `GET /api/labels/{id}/phrases` | The label's phrases, in the order of its menu: `{"phrases": [{"id", "name", "text"}, …]}`; `name` is `""` for one without a name |
-| `POST /api/labels/{id}/phrases` | Adds a phrase after the others. JSON `{"name", "text"}`; `name` may be left out. `201` with `{"phrase": …, "phrases": […]}`. Refused with `phrase_taken` (`409`) when another phrase of the label has the same words, `phrases_full` (`409`) beyond 50, `text_empty`, `text_too_long` (beyond 500 characters) or `name_too_long` (beyond 24) |
-| `PATCH /api/labels/{id}/phrases/{phrase}` | Gives a phrase another name, other words, or both. JSON with `name`, `text` or both. Answers with `{"phrases": […]}`; refused as `POST` is, and with `404` and `no_such_phrase` |
-| `DELETE /api/labels/{id}/phrases/{phrase}` | Deletes a phrase. Answers with `{"phrases": […]}` |
-| `PUT /api/labels/{id}/phrases/order` | Puts the phrases in an order. JSON `{"phrases": ["<id>", …]}`: an id that is not one of them is passed over, and those it leaves out follow in the order they had. Answers with `{"phrases": […]}` |
+| `GET /api/labels/{id}/templates` | The label's templates, in their order: `{"templates": [{"id", "name", "prompt", "model", "offered", "refs"}, …]}`. `model` names the image model it is made with (`null` while none is offered); `offered` is `false` for one the settings no longer offer; `refs` are its reference pictures (`file`, `width`, `height`) |
+| `POST /api/labels/{id}/templates` | Keeps a take of a still of the label as a template, after the others. JSON `{"job", "take", "name"}`, and `prompt` or `model` (the name of an image model on offer) to keep in the place of the take's. `201` with `{"template": "<id>", "templates": […]}`. Refused with `not_one_step` (`409`) for a job that is not a still of one step with 元画像, `not_made` (`409`) for a take that has not made its still, `no_such_job` (`400`) for a job not under the label, `no_such_model` (`400`), `template_taken` (`409`) when another template of the label has the name, `templates_full` (`409`) beyond 50, `name_empty`, `name_too_long` (beyond 24 characters), `prompt_empty` or `prompt_too_long` (beyond 4000) |
+| `PATCH /api/labels/{id}/templates/{template}` | Gives a template another `name`, `prompt` or `model`. Answers with `{"templates": […]}`; refused as `POST` is, and with `404` and `no_such_template` |
+| `DELETE /api/labels/{id}/templates/{template}` | Deletes a template and its pictures. Answers with `{"templates": […]}` |
+| `PUT /api/labels/{id}/templates/order` | Puts the templates in an order. JSON `{"templates": ["<id>", …]}`: an id that is not one of them is passed over, and those it leaves out follow in the order they had. Answers with `{"templates": […]}` |
+| `GET /api/labels/{id}/templates/{template}/pictures/{file}` | One of a template's reference pictures, or its small copy (`ref1.thumb.jpg`) |
 | `GET /api/jobs` | The jobs outside the R18 labels, newest first |
 | `GET /api/jobs?label={id}` | The jobs under one label, R18 or not, in the order of the label, with `videos` as above. `404` for a label that does not exist |
 | `POST /api/jobs` | Orders a video, or a still (multipart form, below). `201` with the job |
@@ -1379,7 +1384,8 @@ are still to be left in the depot, and is left out once there are none.
 A job holds what is made: `instruction`, `pictures`, `prompt`, `model` and so on, and
 `takes`, each with its number `n`, `seed`, `phase`, `phase_since_unix`, `waiting_for`,
 `failure`, `video`, `took`, `prompt_id`, `sends`, and `model` and `image_model`, the models
-it is made with: those it was added with, or else the job's. `chosen` is the number of the take you
+it is made with: those it was added with, or else the job's. A take of a still has `prompt`
+as well, once it is written: that of its first step, as its image model is sent it. `chosen` is the number of the take you
 chose, or `null`; `using` that of the take in use (`null` while none was made); and
 `last_take` the number the newest take was given. Beside its own fields, a job has the fields
 of one of its takes, the one `take` names: the take in use, or while none was made, the one
@@ -1491,11 +1497,11 @@ around them.
   how a thing looks comes from your words alone.
 - The size of a still is that of its model in the settings (`megapixels`); it cannot be
   chosen for one order.
-- A label keeps 50 phrases at most, each with words of up to 500 characters and a name of up
-  to 24. Two phrases of one label never have the same words. The menu of a row lists the
-  phrases of the open tab's label only, and a phrase brings words, not reference pictures.
-  The page reads the phrases when a tab is opened: one added from another page shows after
-  the tab is opened again.
+- A label keeps 50 templates at most, each with a name of up to 24 characters and a prompt
+  of up to 4000. Two templates of one label never have the same name. A template is kept
+  only from a still of one step that changes a picture, and its pictures are not changed in
+  the window that tidies it. The page reads the templates when a tab is opened: one added
+  from another page shows after the tab is opened again.
 - The reference pictures stay in the form when it is switched between a video and a still.
   When more are there than the order takes, the page says how many to take out, and sends
   nothing.

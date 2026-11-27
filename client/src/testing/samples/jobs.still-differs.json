@@ -75,6 +75,7 @@
             "n": 1,
             "phase": "done",
             "phase_since_unix": 1800000000,
+            "prompt": "<Picture 1> shows the thing 1. <Picture 2> shows the thing 2. Make it: 猫が振り向く. It looks new. Keep the light. Everything else stays.",
             "prompt_id": "00000000-0000-0000-0000-000000000000",
             "seed": 7,
             "sends": 1,

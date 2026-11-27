@@ -1,9 +1,0 @@
-{
-  "asked": "POST /api/labels/id-1/phrases",
-  "body": {
-    "error": "phrase_taken",
-    "message": "another phrase of the label has those words"
-  },
-  "status": 409,
-  "type": "application/json"
-}

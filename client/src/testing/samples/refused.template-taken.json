@@ -1,0 +1,9 @@
+{
+  "asked": "POST /api/labels/id-1/templates",
+  "body": {
+    "error": "template_taken",
+    "message": "another template of the label has that name"
+  },
+  "status": 409,
+  "type": "application/json"
+}

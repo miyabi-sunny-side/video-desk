@@ -92,6 +92,20 @@ describe("the skeleton of an answer", () => {
   });
 });
 
+/** A reference picture, as the samples of the real desk have it. */
+const PICTURE = { file: "ref1.png", width: 80, height: 40, name: "white.png" };
+
+/** A made still of one step that changes a picture with a reference picture, under the default label. */
+function madeStill(desk: ReturnType<typeof fakeDesk>): Job {
+  const one = desk.has("猫を白くする", "still");
+  one.pictures = {
+    ...one.pictures,
+    base: { file: "base.png", width: 64, height: 36, name: "frame.png" },
+    refs: [{ ...PICTURE }],
+  };
+  return one;
+}
+
 /** Puts the stand-in where the real desk was when it gave each sample, and asks what was asked of it then. */
 const situations: Record<
   string,
@@ -182,50 +196,78 @@ const situations: Record<
     }),
   "label-removed": (desk) =>
     desk.fetch(`/api/labels/${desk.label("解説").id}`, { method: "DELETE" }),
-  phrases: (desk) => {
-    desk.keeps("default", ["線", "線を細くする"], ["", "背景を白にする"]);
-    return desk.fetch("/api/labels/default/phrases");
+  templates: (desk) => {
+    desk.keeps(
+      "default",
+      { name: "線を細く", refs: [{ ...PICTURE }] },
+      { name: "白い猫", refs: [{ ...PICTURE }] },
+    );
+    return desk.fetch("/api/labels/default/templates");
   },
-  "phrase-added": (desk) =>
-    desk.fetch("/api/labels/default/phrases", {
+  "template-added": (desk) => {
+    const one = madeStill(desk);
+    return desk.fetch("/api/labels/default/templates", {
       method: "POST",
-      body: JSON.stringify({ name: "白", text: "背景を白にする" }),
-    }),
-  "phrase-added.unnamed": (desk) =>
-    desk.fetch("/api/labels/default/phrases", {
-      method: "POST",
-      body: JSON.stringify({ text: "線を太くする" }),
-    }),
-  "refused.phrase-taken": (desk) => {
-    // another phrase of the label has the words
-    desk.keeps("default", ["", "背景を白にする"]);
-    return desk.fetch("/api/labels/default/phrases", {
-      method: "POST",
-      body: JSON.stringify({ text: "背景を白にする" }),
+      body: JSON.stringify({ job: one.id, take: 1, name: "白い猫" }),
     });
   },
-  "phrase-changed": (desk) => {
-    desk.keeps("default", ["白", "背景を白にする"], ["", "線を太くする"]);
+  "template-added.changed": (desk) => {
+    const one = madeStill(desk);
+    desk.keeps("default", { name: "白い猫", refs: [{ ...PICTURE }] });
+    return desk.fetch("/api/labels/default/templates", {
+      method: "POST",
+      body: JSON.stringify({
+        job: one.id,
+        take: 1,
+        name: "線",
+        prompt: "Thicken the lines.",
+        model: "画像 Q",
+      }),
+    });
+  },
+  "refused.template-taken": (desk) => {
+    // another template of the label has the name
+    const one = madeStill(desk);
+    desk.keeps("default", { name: "白い猫" });
+    return desk.fetch("/api/labels/default/templates", {
+      method: "POST",
+      body: JSON.stringify({ job: one.id, take: 1, name: "白い猫" }),
+    });
+  },
+  "template-changed": (desk) => {
+    desk.keeps(
+      "default",
+      { name: "白い猫", refs: [{ ...PICTURE }] },
+      { name: "線", refs: [{ ...PICTURE }] },
+    );
     return desk.fetch(
-      `/api/labels/default/phrases/${desk.phrases.get("default")![1].id}`,
+      `/api/labels/default/templates/${desk.templates.get("default")![1].id}`,
       {
         method: "PATCH",
-        body: JSON.stringify({ name: "線", text: "線を細くする" }),
+        body: JSON.stringify({ name: "線を細く", model: "画像 B" }),
       },
     );
   },
-  "phrases-arranged": (desk) => {
-    desk.keeps("default", ["白", "背景を白にする"], ["線", "線を細くする"]);
-    const [white, lines] = desk.phrases.get("default")!;
-    return desk.fetch("/api/labels/default/phrases/order", {
+  "templates-arranged": (desk) => {
+    desk.keeps(
+      "default",
+      { name: "白い猫", refs: [{ ...PICTURE }] },
+      { name: "線を細く", refs: [{ ...PICTURE }] },
+    );
+    const [white, lines] = desk.templates.get("default")!;
+    return desk.fetch("/api/labels/default/templates/order", {
       method: "PUT",
-      body: JSON.stringify({ phrases: [lines.id, white.id] }),
+      body: JSON.stringify({ templates: [lines.id, white.id] }),
     });
   },
-  "phrase-removed": (desk) => {
-    desk.keeps("default", ["線", "線を細くする"], ["白", "背景を白にする"]);
+  "template-removed": (desk) => {
+    desk.keeps(
+      "default",
+      { name: "線を細く", refs: [{ ...PICTURE }] },
+      { name: "白い猫", refs: [{ ...PICTURE }] },
+    );
     return desk.fetch(
-      `/api/labels/default/phrases/${desk.phrases.get("default")![0].id}`,
+      `/api/labels/default/templates/${desk.templates.get("default")![0].id}`,
       { method: "DELETE" },
     );
   },

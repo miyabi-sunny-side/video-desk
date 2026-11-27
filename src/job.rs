@@ -742,6 +742,18 @@ impl Job {
         }
     }
 
+    /// The prompt of its first step `take` of a still is sent: one of [`Self::prompts_for`],
+    /// its tags in the form of its image model. `None` for a video, and before it is written.
+    #[must_use]
+    pub fn sent(&self, take: &Take) -> Option<String> {
+        if self.kind != Kind::Still {
+            return None;
+        }
+        let first = *self.prompts_for(take).first()?;
+        let tags = self.made_with(take).1?.family.tags();
+        Some(tags.rewritten(first))
+    }
+
     /// What the LLM is to write for the job next: its own prompts first, then those of the
     /// form of the take that waits for them and was asked for first. `None` while no take
     /// waits for any.
@@ -1044,7 +1056,7 @@ pub fn to_word(jobs: &[Job]) -> Option<&Job> {
 }
 
 /// A job as the API shows it: the job, its takes, each with the models it is made with
-/// ([`Job::made_with`]), the take in use (`using`), and, beside the job's own fields, those of
+/// ([`Job::made_with`]) and for a still the prompt it is sent ([`Job::sent`]), the take in use (`using`), and, beside the job's own fields, those of
 /// the take it shows ([`Job::shown`]), under `take` its number, its models among them. A page
 /// that knows one making to a job reads those as before.
 #[must_use]
@@ -1070,6 +1082,9 @@ pub fn card(job: &Job) -> serde_json::Value {
         for (shown, take) in takes.iter_mut().zip(&job.takes) {
             if let Some(shown) = shown.as_object_mut() {
                 shown.extend(models(take).map(|(key, value)| (key.to_owned(), value)));
+                if let Some(sent) = job.sent(take) {
+                    shown.insert("prompt".into(), sent.into());
+                }
             }
         }
     }
@@ -2409,6 +2424,32 @@ mod tests {
     }
 
     #[test]
+    fn a_take_of_a_still_is_sent_the_prompt_of_its_first_step_in_the_tags_of_its_model() {
+        let mut job = a_still_of_two_forms();
+        let take = |job: &Job, n| job.take(n).expect("a take").clone();
+        assert_eq!(
+            job.sent(&take(&job, 1)).as_deref(),
+            Some("Make the cat in <Picture 1> white.")
+        );
+        assert_eq!(job.sent(&take(&job, 2)), None, "not written for it yet");
+        job.others.push(told_in_image());
+        assert_eq!(
+            job.sent(&take(&job, 2)).as_deref(),
+            Some("Make the cat white. Keep the rest unchanged."),
+            "written in its form"
+        );
+        // a prompt that came with the order is sent to every take, its tags in their form
+        job.others.clear();
+        job.wording = Wording::Given;
+        assert_eq!(
+            job.sent(&take(&job, 2)).as_deref(),
+            Some("Make the cat in <image1> white.")
+        );
+        job.kind = Kind::Video;
+        assert_eq!(job.sent(&take(&job, 1)), None, "a video");
+    }
+
+    #[test]
     fn the_job_writes_its_own_prompts_before_those_of_another_form() {
         let mut job = a_still_of_two_forms();
         job.prompt = None;
@@ -2475,6 +2516,15 @@ mod tests {
             "Make the cat white. Keep the rest unchanged."
         );
         assert_eq!(shown["gist"], "猫を白くします（Q）。");
+        // every take of a still says the prompt it is sent, in the tags of its model
+        assert_eq!(
+            shown["takes"][0]["prompt"],
+            "Make the cat in <Picture 1> white."
+        );
+        assert_eq!(
+            shown["takes"][1]["prompt"],
+            "Make the cat white. Keep the rest unchanged."
+        );
     }
 
     #[test]

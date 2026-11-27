@@ -12534,107 +12534,176 @@ mod leases {
     }
 }
 
-/// The phrases a label keeps for its stills: asked for, changed and kept by the label's id,
-/// and lying with the label's zone.
-mod phrases {
+/// The templates a label keeps of its stills: taken from a take that came out well, changed
+/// and kept by the label's id, and lying with the label's zone, their pictures with them.
+mod templates {
     use super::*;
     use reqwest::Method;
 
-    const WHITE: &str = "背景を白にする";
-    const LINES: &str = "線を太くする";
-    const SHADOW: &str = "影を消す";
+    const WHITE: &str = "Make the cat in <Picture 1> white like <Picture 2>.";
 
-    /// The words of the phrases of `label`, in their order, as the desk answers them.
-    async fn texts(rig: &Rig, label: &str) -> Vec<String> {
-        let (status, listed) = rig.get(&format!("/api/labels/{label}/phrases")).await;
-        assert_eq!(status, 200, "{listed}");
-        of(&listed)
+    /// A still of 画像 A, of the tags `<Picture N>`, that brought its prompt, under `label`,
+    /// with a picture to change and a reference picture: take 1 of 画像 A and take 2 of 画像 Q,
+    /// of the tags `<imageN>`, made. Its id.
+    async fn a_still(rig: &Rig, label: &str) -> String {
+        let form = with_model("猫を白くする", "画像 A")
+            .text("kind", "still")
+            .text("prompt", WHITE)
+            .text("label", label.to_owned())
+            .part("base", file(png(64, 36), "frame.png"))
+            .part("ref", file(png(80, 40), "white.png"));
+        let id = rig.ordered(form).await;
+        rig.reaches(&id, "done").await;
+        let path = format!("/api/jobs/{id}/takes");
+        let (status, job) = rig
+            .send(Method::POST, &path, json!({"model": "画像 Q"}))
+            .await;
+        assert_eq!(status, 201, "{job}");
+        rig.take_reaches(&id, 2, "done").await;
+        id
     }
 
-    fn of(listed: &Value) -> Vec<String> {
-        let phrases = listed["phrases"].as_array().unwrap().iter();
-        phrases
-            .map(|one| one["text"].as_str().unwrap().to_owned())
+    fn names(listed: &Value) -> Vec<String> {
+        let templates = listed["templates"].as_array().unwrap().iter();
+        templates
+            .map(|one| one["name"].as_str().unwrap().to_owned())
             .collect()
     }
 
-    /// Adds a phrase to `label`, and answers with its id.
-    async fn add(rig: &Rig, label: &str, name: &str, text: &str) -> String {
-        let path = format!("/api/labels/{label}/phrases");
-        let (status, added) = rig
-            .send(Method::POST, &path, json!({"name": name, "text": text}))
-            .await;
+    async fn listed(rig: &Rig, label: &str) -> Value {
+        let (status, listed) = rig.get(&format!("/api/labels/{label}/templates")).await;
+        assert_eq!(status, 200, "{listed}");
+        listed
+    }
+
+    /// Takes a template named `name` from take `take` of job `job`, under `label`: its id.
+    async fn add(rig: &Rig, label: &str, job: &str, take: u32, name: &str) -> String {
+        let path = format!("/api/labels/{label}/templates");
+        let body = json!({"job": job, "take": take, "name": name});
+        let (status, added) = rig.send(Method::POST, &path, body).await;
         assert_eq!(status, 201, "{added}");
-        added["phrase"]["id"].as_str().unwrap().to_owned()
+        added["template"].as_str().unwrap().to_owned()
     }
 
     #[tokio::test]
-    async fn the_phrases_of_a_label_are_added_changed_removed_and_put_in_order() {
-        let rig = Rig::new().await;
+    async fn a_template_takes_what_a_take_was_sent_and_keeps_its_pictures_when_the_job_goes() {
+        let rig = Rig::qwen().await;
         let label = rig.label("解説", false).await;
-        let path = format!("/api/labels/{label}/phrases");
-        assert!(texts(&rig, &label).await.is_empty(), "none at first");
-        // the file of the labels is as a desk without phrases wrote it, and stays so
-        let labels = std::fs::read_to_string(rig.path("state/labels.json")).unwrap();
+        let path = format!("/api/labels/{label}/templates");
+        assert_eq!(names(&listed(&rig, &label).await), Vec::<String>::new());
+        let job = a_still(&rig, &label).await;
 
         let (status, added) = rig
-            .send(Method::POST, &path, json!({"name": " 白 ", "text": WHITE}))
+            .send(
+                Method::POST,
+                &path,
+                json!({"job": job, "take": 2, "name": " 白い猫 "}),
+            )
             .await;
         assert_eq!(status, 201, "{added}");
-        let white = added["phrase"]["id"].as_str().unwrap().to_owned();
+        let white = added["template"].as_str().unwrap().to_owned();
+        let one = &added["templates"][0];
+        assert_eq!(one["id"], white.as_str());
+        assert_eq!(one["name"], "白い猫");
         assert_eq!(
-            added,
-            json!({
-                "phrase": {"id": white, "name": "白", "text": WHITE},
-                "phrases": [{"id": white, "name": "白", "text": WHITE}],
-            })
+            one["prompt"], "Make the cat in <image1> white like <image2>.",
+            "the prompt take 2 was sent, in the tags of its model"
         );
-        let lines = add(&rig, &label, "", LINES).await;
-        let shadow = add(&rig, &label, "影", SHADOW).await;
-        assert_eq!(texts(&rig, &label).await, [WHITE, LINES, SHADOW]);
-        assert!(
-            texts(&rig, "default").await.is_empty(),
-            "another label keeps its own"
+        assert_eq!(
+            (&one["model"], &one["offered"]),
+            (&json!("画像 Q"), &json!(true))
+        );
+        assert_eq!(one["refs"][0]["file"], "ref1.png");
+        assert_eq!(one["refs"][0]["width"], 80);
+        // its own copy of the reference picture: it stays when the job goes
+        let picture = format!("{path}/{white}/pictures/ref1.png");
+        let (status, _, bytes) = rig.fetched(&picture).await;
+        assert_eq!((status, bytes), (200, png(80, 40)));
+        let (status, _) = rig
+            .send(Method::DELETE, &format!("/api/jobs/{job}"), Value::Null)
+            .await;
+        assert_eq!(status, 204);
+        let (status, _, bytes) = rig.fetched(&picture).await;
+        assert_eq!((status, bytes), (200, png(80, 40)), "the job is gone");
+        let (status, _, _) = rig
+            .fetched(&format!("{path}/{white}/pictures/ref1.thumb.jpg"))
+            .await;
+        assert_eq!(status, 200, "its small copy");
+        let (status, _, _) = rig
+            .fetched(&format!("{path}/{white}/pictures/job.json"))
+            .await;
+        assert_eq!(status, 404, "nothing but its pictures");
+    }
+
+    #[tokio::test]
+    async fn templates_are_changed_removed_and_put_in_order_and_go_with_their_label() {
+        let rig = Rig::qwen().await;
+        let label = rig.label("解説", false).await;
+        let path = format!("/api/labels/{label}/templates");
+        let job = a_still(&rig, &label).await;
+        let white = add(&rig, &label, &job, 2, "白い猫").await;
+        let labels = std::fs::read_to_string(rig.path("state/labels.json")).unwrap();
+        // taken from take 1, given another prompt and model at once
+        let body = json!({"job": job, "take": 1, "name": "猫", "prompt": " Make it grey. ", "model": "画像 B"});
+        let (status, added) = rig.send(Method::POST, &path, body).await;
+        assert_eq!(status, 201, "{added}");
+        let grey = added["template"].as_str().unwrap().to_owned();
+        assert_eq!(added["templates"][1]["prompt"], "Make it grey.");
+        assert_eq!(added["templates"][1]["model"], "画像 B");
+        let lines = add(&rig, &label, &job, 1, "線").await;
+        assert_eq!(
+            listed(&rig, &label).await["templates"][2]["prompt"],
+            WHITE,
+            "take 1 was sent the prompt as it came"
         );
 
-        // changed: the name, the words, or both
+        // changed: the name, the prompt, the model
         let (status, changed) = rig
             .send(
                 Method::PATCH,
                 &format!("{path}/{lines}"),
-                json!({"name": "線", "text": "線を細くする"}),
+                json!({"name": "線を太く", "prompt": "Thicken the lines.", "model": "画像 Q"}),
             )
             .await;
         assert_eq!(status, 200, "{changed}");
+        let one = &changed["templates"][2];
         assert_eq!(
-            changed["phrases"][1],
-            json!({"id": lines, "name": "線", "text": "線を細くする"})
+            (&one["name"], &one["prompt"], &one["model"]),
+            (
+                &json!("線を太く"),
+                &json!("Thicken the lines."),
+                &json!("画像 Q")
+            )
         );
-        // put in order, by a list that may be older than the phrases
+        // put in order, by a list that may be older than the templates
         let (status, arranged) = rig
             .send(
                 Method::PUT,
                 &format!("{path}/order"),
-                json!({"phrases": [shadow, "gone", white]}),
+                json!({"templates": [lines, "gone", white]}),
             )
             .await;
         assert_eq!(status, 200, "{arranged}");
-        assert_eq!(of(&arranged), [SHADOW, WHITE, "線を細くする"]);
+        assert_eq!(names(&arranged), ["線を太く", "白い猫", "猫"]);
 
         let (status, left) = rig
-            .send(Method::DELETE, &format!("{path}/{white}"), Value::Null)
+            .send(Method::DELETE, &format!("{path}/{grey}"), Value::Null)
             .await;
         assert_eq!(
-            (status, of(&left)),
-            (200, vec![SHADOW.to_owned(), "線を細くする".to_owned()])
+            (status, names(&left)),
+            (200, vec!["線を太く".to_owned(), "白い猫".to_owned()])
+        );
+        assert!(
+            !rig.path(&format!("state/phrases/{label}/{grey}")).exists(),
+            "its pictures went"
         );
         assert_eq!(
             std::fs::read_to_string(rig.path("state/labels.json")).unwrap(),
             labels,
-            "the phrases are kept apart from the labels"
+            "the templates are kept apart from the labels"
         );
 
-        // the label takes another name: its phrases stay
+        // the label takes another name: its templates stay
         let (status, _) = rig
             .send(
                 Method::PATCH,
@@ -12643,9 +12712,12 @@ mod phrases {
             )
             .await;
         assert_eq!(status, 200);
-        assert_eq!(texts(&rig, &label).await, [SHADOW, "線を細くする"]);
-
-        // the label goes: its phrases with it
+        assert_eq!(names(&listed(&rig, &label).await), ["線を太く", "白い猫"]);
+        // the label goes, once its jobs have: its templates with it, and their pictures
+        let (status, _) = rig
+            .send(Method::DELETE, &format!("/api/jobs/{job}"), Value::Null)
+            .await;
+        assert_eq!(status, 204);
         let (status, _) = rig
             .send(Method::DELETE, &format!("/api/labels/{label}"), Value::Null)
             .await;
@@ -12656,56 +12728,130 @@ mod phrases {
             rig.files("state/phrases")
         );
         let (status, _) = rig.get(&path).await;
-        assert_eq!(status, 404, "no label, no phrases");
+        assert_eq!(status, 404, "no label, no templates");
     }
 
     #[tokio::test]
-    async fn changes_to_the_phrases_that_cannot_be_made_are_refused_with_the_reason() {
-        let rig = Rig::new().await;
+    async fn templates_that_cannot_be_taken_are_refused_with_the_reason() {
+        let rig = Rig::qwen().await;
         let label = rig.label("解説", false).await;
-        let path = format!("/api/labels/{label}/phrases");
-        add(&rig, &label, "白", WHITE).await;
-        let lines = add(&rig, &label, "", LINES).await;
+        let path = format!("/api/labels/{label}/templates");
+        let job = a_still(&rig, &label).await;
+        add(&rig, &label, &job, 1, "線").await;
+        add(&rig, &label, &job, 1, "白").await;
+        // a still from words, one of two steps, a video, a take not made, another label's
+        let from_words = rig
+            .ordered(still("猫を描く").text("label", label.clone()))
+            .await;
+        let steps = rig
+            .ordered(
+                still("猫を白くする")
+                    .text("label", label.clone())
+                    .part("base", file(png(64, 36), "frame.png"))
+                    .text("step", "影を消す"),
+            )
+            .await;
+        let video = rig
+            .ordered(words("猫が歩く").text("label", label.clone()))
+            .await;
+        let other = a_still(&rig, "default").await;
+        for id in [&from_words, &steps, &video] {
+            rig.reaches(id, "done").await;
+        }
+        rig.set("hold", "");
+        let path_takes = format!("/api/jobs/{job}/takes");
+        let (status, _) = rig.send(Method::POST, &path_takes, json!({})).await;
+        assert_eq!(status, 201);
+        rig.take_reaches(&job, 3, "generating").await;
+        let taking =
+            |job: &str, take: u32, name: &str| json!({"job": job, "take": take, "name": name});
         for (body, status, error) in [
-            (json!({"text": format!(" {WHITE} ")}), 409, "phrase_taken"),
-            (json!({"name": "空", "text": " "}), 400, "text_empty"),
+            (taking(&job, 1, " "), 400, "name_empty"),
+            (taking(&job, 1, &"あ".repeat(25)), 400, "name_too_long"),
+            (taking(&job, 1, " 白"), 409, "template_taken"),
+            (taking(&from_words, 1, "a"), 409, "not_one_step"),
+            (taking(&steps, 1, "a"), 409, "not_one_step"),
+            (taking(&video, 1, "a"), 409, "not_one_step"),
+            (taking(&job, 3, "a"), 409, "not_made"),
+            (taking(&job, 9, "a"), 409, "not_made"),
+            (taking(&other, 1, "a"), 400, "no_such_job"),
+            (taking("nothing", 1, "a"), 400, "no_such_job"),
             (
-                json!({"name": "あ".repeat(25), "text": "x"}),
+                json!({"job": job, "take": 1, "name": "a", "model": "なし"}),
                 400,
-                "name_too_long",
+                "no_such_model",
             ),
-            (json!({"text": "あ".repeat(501)}), 400, "text_too_long"),
+            (
+                json!({"job": job, "take": 1, "name": "a", "prompt": " "}),
+                400,
+                "prompt_empty",
+            ),
+            (
+                json!({"job": job, "take": 1, "name": "a", "prompt": "a".repeat(4001)}),
+                400,
+                "prompt_too_long",
+            ),
         ] {
-            let (got, refused) = rig.send(Method::POST, &path, body).await;
+            let (got, refused) = rig.send(Method::POST, &path, body.clone()).await;
+            assert_eq!(
+                (got, refused["error"].as_str()),
+                (status, Some(error)),
+                "{body}"
+            );
+        }
+        rig.clear("hold");
+        assert_eq!(
+            names(&listed(&rig, &label).await),
+            ["線", "白"],
+            "nothing taken"
+        );
+        assert_eq!(
+            rig.files(&format!("state/phrases/{label}")).len(),
+            2,
+            "two have pictures"
+        );
+    }
+
+    #[tokio::test]
+    async fn changes_to_a_template_that_cannot_be_made_are_refused_with_the_reason() {
+        let rig = Rig::qwen().await;
+        let label = rig.label("解説", false).await;
+        let path = format!("/api/labels/{label}/templates");
+        let job = a_still(&rig, &label).await;
+        let lines = add(&rig, &label, &job, 1, "線").await;
+        add(&rig, &label, &job, 1, "白").await;
+        let taking = json!({"job": job, "take": 1, "name": "a"});
+        let (status, refused) = rig
+            .send(Method::POST, "/api/labels/nowhere/templates", taking)
+            .await;
+        assert_eq!((status, &refused["error"]), (404, &json!("no_such_label")));
+        for (change, status, error) in [
+            (json!({"name": "白"}), 409, "template_taken"),
+            (json!({"model": "なし"}), 400, "no_such_model"),
+            (json!({"prompt": ""}), 400, "prompt_empty"),
+        ] {
+            let (got, refused) = rig
+                .send(Method::PATCH, &format!("{path}/{lines}"), change)
+                .await;
             assert_eq!((got, refused["error"].as_str()), (status, Some(error)));
         }
         let (status, refused) = rig
-            .send(
-                Method::POST,
-                "/api/labels/nowhere/phrases",
-                json!({"text": "x"}),
-            )
+            .send(Method::DELETE, &format!("{path}/nothing"), Value::Null)
             .await;
-        assert_eq!((status, &refused["error"]), (404, &json!("no_such_label")));
-
-        let (status, refused) = rig
-            .send(
-                Method::PATCH,
-                &format!("{path}/{lines}"),
-                json!({"text": WHITE}),
-            )
-            .await;
-        assert_eq!((status, &refused["error"]), (409, &json!("phrase_taken")));
-        let (status, refused) = rig
-            .send(
-                Method::PATCH,
-                &format!("{path}/nothing"),
-                json!({"name": "x"}),
-            )
-            .await;
-        assert_eq!((status, &refused["error"]), (404, &json!("no_such_phrase")));
-
-        assert_eq!(texts(&rig, &label).await, [WHITE, LINES], "nothing changed");
+        assert_eq!(
+            (status, &refused["error"]),
+            (404, &json!("no_such_template"))
+        );
+        assert_eq!(
+            names(&listed(&rig, &label).await),
+            ["線", "白"],
+            "nothing changed"
+        );
+        assert_eq!(
+            rig.files(&format!("state/phrases/{label}")).len(),
+            2,
+            "two have pictures"
+        );
     }
 
     /// Whether a file under the state of the rig holds `text`.
@@ -12714,90 +12860,170 @@ mod phrases {
     }
 
     #[tokio::test]
-    async fn the_phrases_of_a_label_made_r18_go_into_the_zone_and_are_told_only_to_its_name() {
-        let rig = Rig::new().await;
+    async fn the_templates_of_a_label_made_r18_go_into_the_zone_with_their_pictures() {
+        let mut rig = Rig::qwen().await;
         let label = rig.label("夜", false).await;
         let other = rig.label("昼", false).await;
-        add(&rig, &label, "白い背景", WHITE).await;
-        add(&rig, &other, "", LINES).await;
-        let outside = format!("state/phrases/{label}.json");
-        let inside = format!("state/r18/phrases/{label}.json");
-        assert!(holds(&rig, &outside, WHITE));
+        let job = a_still(&rig, &label).await;
+        let white = add(&rig, &label, &job, 1, "白い背景").await;
+        let elsewhere = a_still(&rig, &other).await;
+        add(&rig, &other, &elsewhere, 1, "線").await;
+        let (outside, inside) = (
+            format!("state/phrases/{label}"),
+            format!("state/r18/phrases/{label}"),
+        );
+        assert!(holds(&rig, &format!("{outside}.json"), "白い背景"));
+        assert!(rig.path(&format!("{outside}/{white}/ref1.png")).is_file());
 
         let path = format!("/api/labels/{label}");
         let (status, _) = rig.send(Method::PATCH, &path, json!({"r18": true})).await;
         assert_eq!(status, 200);
-        assert!(holds(&rig, &inside, WHITE), "in the zone");
-        assert!(!rig.path(&outside).exists(), "nothing left outside it");
-        assert_eq!(rig.files("state/phrases"), [format!("{other}.json")]);
-        assert_eq!(texts(&rig, &label).await, [WHITE], "told to its name");
+        assert!(
+            holds(&rig, &format!("{inside}.json"), "白い背景"),
+            "in the zone"
+        );
+        assert!(rig.path(&format!("{inside}/{white}/ref1.png")).is_file());
+        assert!(
+            rig.path(&format!("{inside}/{white}/ref1.thumb.jpg"))
+                .is_file()
+        );
+        let mut outside_files = rig.files("state/phrases");
+        outside_files.sort();
+        assert_eq!(
+            outside_files,
+            [other.clone(), format!("{other}.json")],
+            "nothing of it left outside"
+        );
+        let (status, _, _) = rig
+            .fetched(&format!(
+                "/api/labels/{label}/templates/{white}/pictures/ref1.png"
+            ))
+            .await;
+        assert_eq!(status, 200, "told to its name");
         // asked for anything else, the desk tells nothing of them
         for path in [
             "/api/labels".to_owned(),
             "/api/jobs".to_owned(),
             "/api/jobs?label=default".to_owned(),
-            format!("/api/labels/{other}/phrases"),
-            "/api/labels/default/phrases".to_owned(),
+            format!("/api/labels/{other}/templates"),
+            "/api/labels/default/templates".to_owned(),
         ] {
             let (_, answer) = rig.get(&path).await;
-            let text = answer.to_string();
-            assert!(
-                !text.contains(WHITE) && !text.contains("白い背景"),
-                "{path}: {text}"
-            );
+            assert!(!answer.to_string().contains("白い背景"), "{path}: {answer}");
         }
-        // a phrase added and changed in the zone stays in it
-        let shadow = add(&rig, &label, "", SHADOW).await;
-        let changed = format!("/api/labels/{label}/phrases/{shadow}");
-        let (status, _) = rig
-            .send(Method::PATCH, &changed, json!({"name": "影"}))
+        let (status, _, _) = rig
+            .fetched(&format!(
+                "/api/labels/{other}/templates/{white}/pictures/ref1.png"
+            ))
             .await;
-        assert_eq!(status, 200);
-        assert!(holds(&rig, &inside, SHADOW) && !rig.path(&outside).exists());
+        assert_eq!(status, 404, "not under another label");
+        // one added in the zone stays in it
+        let shadow = add(&rig, &label, &job, 2, "影").await;
+        assert!(rig.path(&format!("{inside}/{shadow}/ref1.png")).is_file());
+        assert!(!rig.path(&format!("{outside}.json")).exists() && !rig.path(&outside).exists());
 
         let (status, _) = rig.send(Method::PATCH, &path, json!({"r18": false})).await;
         assert_eq!(status, 200);
-        assert!(holds(&rig, &outside, SHADOW), "out of the zone again");
-        assert!(!rig.path(&inside).exists());
-        assert_eq!(texts(&rig, &label).await, [WHITE, SHADOW]);
-
-        for logged in [WHITE, "白い背景", SHADOW, LINES] {
+        assert!(
+            holds(&rig, &format!("{outside}.json"), "影"),
+            "out of the zone again"
+        );
+        assert!(rig.path(&format!("{outside}/{shadow}/ref1.png")).is_file());
+        assert!(!rig.path(&format!("{inside}.json")).exists() && !rig.path(&inside).exists());
+        assert_eq!(names(&listed(&rig, &label).await), ["白い背景", "影"]);
+        for logged in ["白い背景", "影", "線", WHITE] {
             assert!(rig.logged(logged).is_empty(), "{:?}", rig.logged(logged));
         }
+
+        // The label was written R18 and the desk stopped before its templates followed (into
+        // the zone), or after they had left it (out of the zone): the same files either way.
+        let (status, _) = rig.send(Method::PATCH, &path, json!({"r18": true})).await;
+        assert_eq!(status, 200);
+        rig.stop_server();
+        std::fs::rename(
+            rig.path(&format!("{inside}.json")),
+            rig.path(&format!("{outside}.json")),
+        )
+        .unwrap();
+        std::fs::rename(rig.path(&inside), rig.path(&outside)).unwrap();
+        rig.start_server().await;
+        assert!(!rig.path(&format!("{outside}.json")).exists() && !rig.path(&outside).exists());
+        assert!(rig.path(&format!("{inside}/{white}/ref1.png")).is_file());
+        assert_eq!(names(&listed(&rig, &label).await), ["白い背景", "影"]);
     }
 
     #[tokio::test]
-    async fn phrases_a_stopped_desk_left_outside_the_zone_of_an_r18_label_are_found_in_it() {
-        let mut rig = Rig::new().await;
-        let label = rig.label("夜", false).await;
-        add(&rig, &label, "", WHITE).await;
-        let outside = format!("state/phrases/{label}.json");
-        let kept = std::fs::read_to_string(rig.path(&outside)).unwrap();
-        let (status, _) = rig
-            .send(
-                Method::PATCH,
-                &format!("/api/labels/{label}"),
-                json!({"r18": true}),
-            )
-            .await;
-        assert_eq!(status, 200);
+    async fn the_model_of_a_template_follows_a_new_name_and_one_no_longer_offered_is_told_so() {
+        let mut rig = Rig::qwen().await;
+        let settings = std::fs::read_to_string(rig.path("desk.yaml")).unwrap();
+        let job = a_still(&rig, "default").await;
+        add(&rig, "default", &job, 1, "白").await;
+        add(&rig, "default", &job, 2, "灰").await;
         rig.stop_server();
-        // The label was written R18 and the desk stopped before its phrases followed (into
-        // the zone), or after they had left it (out of the zone): the same files either way.
-        std::fs::remove_file(rig.path(&format!("state/r18/phrases/{label}.json"))).unwrap();
-        std::fs::write(rig.path(&outside), kept).unwrap();
-        rig.start_server().await;
-
-        assert!(
-            !rig.path(&outside).exists(),
-            "nothing left outside the zone"
+        let renamed = settings.replace(
+            "    - name: 画像 A\n",
+            "    - name: 画像 A2\n      formerly: [画像 A]\n",
         );
-        assert!(holds(
-            &rig,
-            &format!("state/r18/phrases/{label}.json"),
-            WHITE
-        ));
-        assert_eq!(texts(&rig, &label).await, [WHITE]);
+        std::fs::write(rig.path("desk.yaml"), &renamed).unwrap();
+        rig.start_server().await;
+        let models = |listed: &Value| -> Vec<(Value, Value)> {
+            let templates = listed["templates"].as_array().unwrap().iter();
+            templates
+                .map(|one| (one["model"].clone(), one["offered"].clone()))
+                .collect()
+        };
+        assert_eq!(
+            models(&listed(&rig, "default").await),
+            [
+                (json!("画像 A2"), json!(true)),
+                (json!("画像 Q"), json!(true))
+            ]
+        );
+        assert!(
+            holds(&rig, "state/phrases/default.json", "画像 A2"),
+            "written down"
+        );
+
+        // 画像 Q is no longer offered: its template stays, and says so
+        rig.stop_server();
+        let qwen = renamed.find("    - name: 画像 Q").unwrap();
+        std::fs::write(rig.path("desk.yaml"), &renamed[..qwen]).unwrap();
+        rig.start_server().await;
+        assert_eq!(
+            models(&listed(&rig, "default").await),
+            [
+                (json!("画像 A2"), json!(true)),
+                (json!("画像 Q"), json!(false))
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_phrases_a_version_before_kept_are_templates_of_the_model_offered_first() {
+        let mut rig = Rig::stills().await;
+        let label = rig.label("夜", false).await;
+        rig.stop_server();
+        let before = r#"{"phrases": [{"id": "20261127-101500-2abc", "name": "白", "text": "背景を白にする"}, {"id": "20261127-101501-2abd", "name": "", "text": "影を消す"}]}"#;
+        std::fs::create_dir_all(rig.path("state/phrases")).unwrap();
+        std::fs::write(rig.path(&format!("state/phrases/{label}.json")), before).unwrap();
+        rig.start_server().await;
+        let listed = listed(&rig, &label).await;
+        assert_eq!(names(&listed), ["白", "影を消す"]);
+        let one = &listed["templates"][1];
+        assert_eq!(
+            (&one["prompt"], &one["model"], &one["offered"], &one["refs"]),
+            (
+                &json!("影を消す"),
+                &json!("画像 A"),
+                &json!(true),
+                &json!([])
+            )
+        );
+        assert_eq!(
+            std::fs::read_to_string(rig.path(&format!("state/phrases/{label}.json"))).unwrap(),
+            before,
+            "the file as it was: a version before reads it again"
+        );
     }
 }
 
@@ -12891,19 +13117,13 @@ mod samples {
         "ordered",
         "ordered.raw",
         "ordered.still",
-        "phrase-added",
-        "phrase-added.unnamed",
-        "phrase-changed",
-        "phrase-removed",
-        "phrases",
-        "phrases-arranged",
         "picture",
         "refused",
         "refused.export-running",
         "refused.gone",
         "refused.gone-first",
         "refused.name-taken",
-        "refused.phrase-taken",
+        "refused.template-taken",
         "retaken",
         "settled",
         "settled.second",
@@ -12914,6 +13134,12 @@ mod samples {
         "take-added.models",
         "take-deleted",
         "take-stopping",
+        "template-added",
+        "template-added.changed",
+        "template-changed",
+        "template-removed",
+        "templates",
+        "templates-arranged",
     ];
 
     /// The words every job of the samples is ordered with: the page's stand-in puts its own
@@ -13236,38 +13462,61 @@ mod samples {
         samples
             .ask(&rig, "label-changed", "PATCH", &path, renamed)
             .await;
-        // the phrases of the label
-        let phrases = format!("{path}/phrases");
-        let first = Sent::Json(json!({"name": "白", "text": "背景を白にする"}));
+        // the templates of the label, taken from a still made under it
+        let id = label["id"].as_str().unwrap().to_owned();
+        let form = with_model("猫を白くする", "画像 A")
+            .text("kind", "still")
+            .text(
+                "prompt",
+                "Make the cat in <Picture 1> white like <Picture 2>.",
+            )
+            .text("label", id.clone())
+            .part("base", file(png(64, 36), "frame.png"))
+            .part("ref", file(png(80, 40), "white.png"));
+        let job = rig.ordered(form).await;
+        rig.reaches(&job, "done").await;
+        let templates = format!("{path}/templates");
+        let first = Sent::Json(json!({"job": job, "take": 1, "name": "白い猫"}));
         let added = samples
-            .ask(&rig, "phrase-added", "POST", &phrases, first)
+            .ask(&rig, "template-added", "POST", &templates, first)
             .await;
-        let white = added["phrase"]["id"].as_str().unwrap().to_owned();
-        let again = Sent::Json(json!({"text": "背景を白にする"}));
+        let white = added["template"].as_str().unwrap().to_owned();
+        let again = Sent::Json(json!({"job": job, "take": 1, "name": "白い猫"}));
         samples
-            .ask(&rig, "refused.phrase-taken", "POST", &phrases, again)
+            .ask(&rig, "refused.template-taken", "POST", &templates, again)
             .await;
-        let second = Sent::Json(json!({"text": "線を太くする"}));
+        let second = Sent::Json(
+            json!({"job": job, "take": 1, "name": "線", "prompt": "Thicken the lines.", "model": "画像 Q"}),
+        );
         let added = samples
-            .ask(&rig, "phrase-added.unnamed", "POST", &phrases, second)
+            .ask(&rig, "template-added.changed", "POST", &templates, second)
             .await;
-        let lines = added["phrase"]["id"].as_str().unwrap().to_owned();
+        let lines = added["template"].as_str().unwrap().to_owned();
         samples
-            .ask(&rig, "phrases", "GET", &phrases, Sent::Nothing)
+            .ask(&rig, "templates", "GET", &templates, Sent::Nothing)
             .await;
-        let one = format!("{phrases}/{lines}");
-        let changed = Sent::Json(json!({"name": "線", "text": "線を細くする"}));
+        let one = format!("{templates}/{lines}");
+        let changed =
+            Sent::Json(json!({"name": "線を細く", "prompt": "Thin the lines.", "model": "画像 B"}));
         samples
-            .ask(&rig, "phrase-changed", "PATCH", &one, changed)
+            .ask(&rig, "template-changed", "PATCH", &one, changed)
             .await;
-        let order = Sent::Json(json!({"phrases": [lines, white]}));
-        let arranged = format!("{phrases}/order");
+        let order = Sent::Json(json!({"templates": [lines, white]}));
+        let arranged = format!("{templates}/order");
         samples
-            .ask(&rig, "phrases-arranged", "PUT", &arranged, order)
+            .ask(&rig, "templates-arranged", "PUT", &arranged, order)
             .await;
         samples
-            .ask(&rig, "phrase-removed", "DELETE", &one, Sent::Nothing)
+            .ask(&rig, "template-removed", "DELETE", &one, Sent::Nothing)
             .await;
+        let (status, _) = rig
+            .send(
+                reqwest::Method::DELETE,
+                &format!("/api/jobs/{job}"),
+                Value::Null,
+            )
+            .await;
+        assert_eq!(status, 204);
         samples
             .ask(&rig, "label-removed", "DELETE", &path, Sent::Nothing)
             .await;

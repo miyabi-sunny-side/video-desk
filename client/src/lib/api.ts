@@ -92,6 +92,8 @@ export interface Take {
   image_model: ImageModel | null;
   /** For a still of steps, what each step before the last made on its way, in their order: served at `/api/jobs/{id}/takes/{n}/midway/{k}`, from 1. Absent for one step. */
   midway?: string[];
+  /** For a still, the prompt of its first step it is sent, in the tags of its image model; absent before it is written. */
+  prompt?: string;
 }
 
 /** A step of a still after its first: it changes the picture the step before it made. */
@@ -172,12 +174,18 @@ export interface Label {
   depot_rename: { name: string; failure: string | null } | null;
 }
 
-/** An instruction a label keeps for its stills, called up on a row of the form instead of being written again. */
-export interface Phrase {
+/** What a label keeps of a still that came out well, to make it again from another picture: the prompt its image model was sent, the model, and the reference pictures. */
+export interface Template {
   id: string;
-  /** What it is called in a menu; empty for one that goes by the head of its words. */
   name: string;
-  text: string;
+  /** What the image model is sent, as it is: no LLM writes it again. */
+  prompt: string;
+  /** The name of the image model it is made with; `null` while the desk offers none. */
+  model: string | null;
+  /** Its model is on offer now. */
+  offered: boolean;
+  /** Its reference pictures, served at `/api/labels/{label}/templates/{id}/pictures/{file}`. */
+  refs: Picture[];
 }
 
 /** Where the writing of a label's videos to the depot stands. */
@@ -371,63 +379,69 @@ export async function removeLabel(id: string): Promise<void> {
   await send<void>("DELETE", `/api/labels/${id}`);
 }
 
-/** The phrases of a label, in their order. They are always asked for by the label's name. */
-export async function fetchPhrases(label: string): Promise<Phrase[]> {
-  const answer = await json<{ phrases: Phrase[] }>(
-    await fetch(`/api/labels/${label}/phrases`),
+/** The templates of a label, in their order. They are always asked for by the label's name. */
+export async function fetchTemplates(label: string): Promise<Template[]> {
+  const answer = await json<{ templates: Template[] }>(
+    await fetch(`/api/labels/${label}/templates`),
   );
-  return answer.phrases;
+  return answer.templates;
 }
 
-/** Adds a phrase after the others of a label. Answers with all of them. */
-export async function addPhrase(
+/** Keeps take `take` of still `job` as a template of its label, by the name `name`: with the prompt it was sent and its model, or with those given. Answers with all the templates of the label. */
+export async function addTemplate(
   label: string,
-  phrase: { name: string; text: string },
-): Promise<Phrase[]> {
-  const answer = await send<{ phrases: Phrase[] }>(
+  taken: {
+    job: string;
+    take: number;
+    name: string;
+    prompt?: string;
+    model?: string;
+  },
+): Promise<Template[]> {
+  const answer = await send<{ templates: Template[] }>(
     "POST",
-    `/api/labels/${label}/phrases`,
-    phrase,
+    `/api/labels/${label}/templates`,
+    taken,
   );
-  return answer.phrases;
+  return answer.templates;
 }
 
-/** Gives a phrase another name, or other words. Answers with all the phrases of its label. */
-export async function changePhrase(
+/** Gives a template another name, prompt or model. Answers with all the templates of its label. */
+export async function changeTemplate(
   label: string,
   id: string,
-  change: { name?: string; text?: string },
-): Promise<Phrase[]> {
-  const answer = await send<{ phrases: Phrase[] }>(
+  change: { name?: string; prompt?: string; model?: string },
+): Promise<Template[]> {
+  const answer = await send<{ templates: Template[] }>(
     "PATCH",
-    `/api/labels/${label}/phrases/${id}`,
+    `/api/labels/${label}/templates/${id}`,
     change,
   );
-  return answer.phrases;
+  return answer.templates;
 }
 
-export async function removePhrase(
+export async function removeTemplate(
   label: string,
   id: string,
-): Promise<Phrase[]> {
-  const answer = await send<{ phrases: Phrase[] }>(
+): Promise<Template[]> {
+  const answer = await send<{ templates: Template[] }>(
     "DELETE",
-    `/api/labels/${label}/phrases/${id}`,
+    `/api/labels/${label}/templates/${id}`,
   );
-  return answer.phrases;
+  return answer.templates;
 }
 
-/** Puts the phrases of a label in the order of `phrases`, their ids. */
-export async function arrangePhrases(
+/** Puts the templates of a label in the order of `templates`, their ids. */
+export async function arrangeTemplates(
   label: string,
-  phrases: string[],
-): Promise<Phrase[]> {
-  const answer = await send<{ phrases: Phrase[] }>(
+  templates: string[],
+): Promise<Template[]> {
+  const answer = await send<{ templates: Template[] }>(
     "PUT",
-    `/api/labels/${label}/phrases/order`,
-    { phrases },
+    `/api/labels/${label}/templates/order`,
+    { templates },
   );
-  return answer.phrases;
+  return answer.templates;
 }
 
 /** The last export of a label, if there was one. */

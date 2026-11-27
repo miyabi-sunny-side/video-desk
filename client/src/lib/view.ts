@@ -536,30 +536,6 @@ export function orderForm(draft: Draft, label: string): FormData {
   return formOf(ordered(draft, label));
 }
 
-/** The body of `POST /api/jobs` for a still that changes `frame`, the last frame of a video, with `texts` (phrases) one after the other, each a step: under `label`, made with the image model `imageModel`. */
-export function frameOrder(
-  frame: File,
-  texts: string[],
-  label: string,
-  imageModel: string,
-): FormData {
-  const [first = "", ...rest] = texts;
-  const draft: Draft = {
-    kind: "still",
-    instruction: first,
-    seconds: 0,
-    shape: "wide",
-    seed: "",
-    model: "",
-    imageModel,
-    first: { kind: "file", file: frame, url: "" },
-    last: null,
-    refs: [],
-    steps: rest.map((instruction) => ({ instruction, refs: [] })),
-  };
-  return orderForm(draft, label);
-}
-
 /**
  * What an order of `draft` under `label` makes: two drafts that order the same make the
  * same job, which another order of it gives another take. The seed and the model are the

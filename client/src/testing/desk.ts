@@ -15,10 +15,10 @@ import {
   type Job,
   type Label,
   type Model,
-  type Phrase,
   type Picture,
   type Shape,
   type Take,
+  type Template,
 } from "../lib/api";
 
 /** An answer of the real desk: what was asked, and what came back (its body when it is JSON). */
@@ -199,11 +199,11 @@ const ROUTES = [
   "POST /api/labels/{}/export",
   "DELETE /api/labels/{}/export",
   "PUT /api/labels/{}/order",
-  "GET /api/labels/{}/phrases",
-  "POST /api/labels/{}/phrases",
-  "PUT /api/labels/{}/phrases/order",
-  "PATCH /api/labels/{}/phrases/{}",
-  "DELETE /api/labels/{}/phrases/{}",
+  "GET /api/labels/{}/templates",
+  "POST /api/labels/{}/templates",
+  "PUT /api/labels/{}/templates/order",
+  "PATCH /api/labels/{}/templates/{}",
+  "DELETE /api/labels/{}/templates/{}",
   "GET /api/jobs",
   "POST /api/jobs",
   "PATCH /api/jobs/{}",
@@ -341,9 +341,9 @@ export function fakeDesk(options: { info?: string } = {}) {
   const stocked = new Map<string, DepotPicture[]>();
   const asked: Asked[] = [];
   const strays: string[] = [];
-  /** The phrases of each label, by its id. */
-  const phrases = new Map<string, Phrase[]>();
-  let phrasesMade = 0;
+  /** The templates of each label, by its id. */
+  const templates = new Map<string, Template[]>();
+  let templatesMade = 0;
   /** Those who hold the queue, in the order they began to. */
   const holds: Hold[] = [];
   const held = new Map<string, (() => void)[]>();
@@ -598,23 +598,26 @@ export function fakeDesk(options: { info?: string } = {}) {
       return then(one, call);
     };
   const labelOf = (call: Call) => decodeURIComponent(call.parts[3]);
-  /** The phrases of the label the path names. */
-  const phrasesOf = (call: Call) => {
+  /** The templates of the label the path names. */
+  const templatesOf = (call: Call) => {
     const id = labelOf(call);
-    if (!phrases.has(id)) {
-      phrases.set(id, []);
+    if (!templates.has(id)) {
+      templates.set(id, []);
     }
-    return phrases.get(id)!;
+    return templates.get(id)!;
   };
-  /** The phrases of a label as the desk answers them after sample `name`. */
-  const phrasesAnswer = (name: string, list: Phrase[]) =>
-    answer(status(name), { phrases: structuredClone(list) });
-  /** Whether a phrase other than `id` among `list` has the words `text`, as the desk compares them. */
-  const takenBy = (list: Phrase[], text: string | undefined, id = "") =>
-    text !== undefined &&
-    list.some((one) => one.text === text.trim() && one.id !== id);
-  const phraseTaken = () =>
-    answer(status("refused.phrase-taken"), sample("refused.phrase-taken").body);
+  /** The templates of a label as the desk answers them after sample `name`. */
+  const templatesAnswer = (name: string, list: Template[]) =>
+    answer(status(name), { templates: structuredClone(list) });
+  /** Whether a template other than `id` among `list` has the name `name`, as the desk compares them. */
+  const takenBy = (list: Template[], name: string | undefined, id = "") =>
+    name !== undefined &&
+    list.some((one) => one.name === name.trim() && one.id !== id);
+  const templateTaken = () =>
+    answer(
+      status("refused.template-taken"),
+      sample("refused.template-taken").body,
+    );
 
   const handlers: Record<(typeof ROUTES)[number], Handler> = {
     "GET /api/info": () => answer(status("info"), info),
@@ -684,56 +687,76 @@ export function fakeDesk(options: { info?: string } = {}) {
         videos: listed(order),
       });
     },
-    "GET /api/labels/{}/phrases": (call) =>
-      phrasesAnswer("phrases", phrasesOf(call)),
-    "POST /api/labels/{}/phrases": (call) => {
-      const list = phrasesOf(call);
-      const { name = "", text } = call.body as { name?: string; text: string };
-      if (takenBy(list, text)) {
-        return phraseTaken();
+    "GET /api/labels/{}/templates": (call) =>
+      templatesAnswer("templates", templatesOf(call)),
+    "POST /api/labels/{}/templates": (call) => {
+      const list = templatesOf(call);
+      const asked = call.body as {
+        job: string;
+        take: number;
+        name: string;
+        prompt?: string;
+        model?: string;
+      };
+      if (takenBy(list, asked.name)) {
+        return templateTaken();
       }
-      phrasesMade += 1;
-      const one = {
-        id: `phrase-${phrasesMade}`,
-        name: name.trim(),
-        text: text.trim(),
+      const from = job(asked.job);
+      const take = from?.takes.find((one) => one.n === asked.take);
+      templatesMade += 1;
+      const one: Template = {
+        id: `template-${templatesMade}`,
+        name: asked.name.trim(),
+        prompt: (asked.prompt ?? take?.prompt ?? "").trim(),
+        model: asked.model ?? take?.image_model?.name ?? null,
+        offered: true,
+        refs: structuredClone(from?.pictures.refs ?? []),
       };
       list.push(one);
-      return answer(status("phrase-added"), {
-        phrase: { ...one },
-        phrases: structuredClone(list),
+      return answer(status("template-added"), {
+        template: one.id,
+        templates: structuredClone(list),
       });
     },
-    "PUT /api/labels/{}/phrases/order": (call) => {
-      const list = phrasesOf(call);
-      const { phrases: ids } = call.body as { phrases: string[] };
+    "PUT /api/labels/{}/templates/order": (call) => {
+      const list = templatesOf(call);
+      const { templates: ids } = call.body as { templates: string[] };
       const named = ids
         .map((id) => list.find((one) => one.id === id))
         .filter((one) => one !== undefined);
       const order = [...named, ...list.filter((one) => !named.includes(one))];
       list.splice(0, list.length, ...order);
-      return phrasesAnswer("phrases-arranged", list);
+      return templatesAnswer("templates-arranged", list);
     },
-    "PATCH /api/labels/{}/phrases/{}": (call) => {
-      const list = phrasesOf(call);
+    "PATCH /api/labels/{}/templates/{}": (call) => {
+      const list = templatesOf(call);
       const one = list.find((each) => each.id === call.parts[5]);
-      const change = call.body as { name?: string; text?: string };
-      if (takenBy(list, change.text, one?.id)) {
-        return phraseTaken();
+      const change = call.body as {
+        name?: string;
+        prompt?: string;
+        model?: string;
+      };
+      if (takenBy(list, change.name, one?.id)) {
+        return templateTaken();
       }
       Object.assign(one ?? {}, {
         ...(change.name === undefined ? {} : { name: change.name.trim() }),
-        ...(change.text === undefined ? {} : { text: change.text.trim() }),
+        ...(change.prompt === undefined
+          ? {}
+          : { prompt: change.prompt.trim() }),
+        ...(change.model === undefined
+          ? {}
+          : { model: change.model, offered: true }),
       });
-      return phrasesAnswer("phrase-changed", list);
+      return templatesAnswer("template-changed", list);
     },
-    "DELETE /api/labels/{}/phrases/{}": (call) => {
-      const list = phrasesOf(call);
+    "DELETE /api/labels/{}/templates/{}": (call) => {
+      const list = templatesOf(call);
       list.splice(
         list.findIndex((each) => each.id === call.parts[5]),
         1,
       );
-      return phrasesAnswer("phrase-removed", list);
+      return templatesAnswer("template-removed", list);
     },
     "GET /api/jobs": ({ query }) => {
       const under = jobs.filter(
@@ -1039,16 +1062,23 @@ export function fakeDesk(options: { info?: string } = {}) {
       become(one, kept(`jobs.${state}`));
     },
     label,
-    /** The phrases of each label, by its id: as a test puts them, and as the page changed them. */
-    phrases,
-    /** Has label `id` keep phrases of `texts`, each `[name, text]` (an empty name for none), after those it keeps. */
-    keeps(id: string, ...texts: [string, string][]) {
-      const list = phrases.get(id) ?? [];
-      for (const [name, text] of texts) {
-        phrasesMade += 1;
-        list.push({ id: `phrase-${phrasesMade}`, name, text });
+    /** The templates of each label, by its id: as a test puts them, and as the page changed them. */
+    templates,
+    /** Has label `id` keep templates, each of a name and what else a test gives it, after those it keeps. */
+    keeps(id: string, ...kept: (Partial<Template> & { name: string })[]) {
+      const list = templates.get(id) ?? [];
+      for (const one of kept) {
+        templatesMade += 1;
+        list.push({
+          id: `template-${templatesMade}`,
+          prompt: `Make <image1> look like ${one.name}.`,
+          model: info.image_models[0]?.name ?? null,
+          offered: true,
+          refs: [],
+          ...one,
+        });
       }
-      phrases.set(id, list);
+      templates.set(id, list);
     },
     /** Holds the queue for `by`, as an agent does with the desk's API: for `minutes`, or with `null` until it is lifted. */
     holdBy(by: string, reason: string, minutes: number | null = 30): Hold {

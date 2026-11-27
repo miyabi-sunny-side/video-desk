@@ -355,6 +355,7 @@ describe("the takes and the operations of an open card", () => {
       "ラベルを移す",
       "次に使う",
       "保存する",
+      "調整テンプレートとして保存",
       "同じ内容でもう一度作る",
       "直して作る",
       "消す",

@@ -81,6 +81,7 @@
             "n": 1,
             "phase": "failed",
             "phase_since_unix": 1800000000,
+            "prompt": "Make it: 猫が振り向く. Keep the light. A plain photograph.",
             "prompt_id": null,
             "seed": 7,
             "sends": 1,

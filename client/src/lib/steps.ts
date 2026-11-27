@@ -62,28 +62,3 @@ export function sent(form: Rows): Row[] {
   const rows = rowsOf(form).filter((row) => !blank(row));
   return rows.length > 0 ? rows : rowsOf(form).slice(0, 1);
 }
-
-/** What the form holds once words are called up on row `row` (the empty one at the end, which the form only shows, among them), and the row they went into: that row while it says nothing, keeping its pictures, else a new row just below it, so that nothing written is lost. `null` when there is no room for one: the form holds as many rows as a still takes (`most`). */
-export function called(
-  form: Rows,
-  row: number,
-  words: string,
-  most: number,
-): { rows: Rows; at: number } | null {
-  const rows = rowsOf(form).map((one) => ({ ...one }));
-  if (row >= rows.length) {
-    rows.push({ instruction: words, refs: [] });
-  } else if (rows[row].instruction.trim() === "") {
-    rows[row].instruction = words;
-  } else if (rows.length >= most) {
-    return null;
-  } else {
-    rows.splice(row + 1, 0, { instruction: words, refs: [] });
-    row += 1;
-  }
-  const [first, ...steps] = rows;
-  return {
-    rows: { instruction: first.instruction, refs: first.refs, steps },
-    at: Math.min(row, rows.length - 1),
-  };
-}

@@ -6,13 +6,14 @@
 mod export;
 mod holding;
 mod leasing;
-mod phrases;
 mod refs;
+mod templates;
 mod zoning;
 
 pub use export::{At, Export, Step, Stopped, Unstarted};
 pub use holding::Unheld;
 pub use refs::Unlisted;
+pub use templates::{Taking, Told};
 pub use zoning::DepotMark;
 
 use leasing::Asking;
@@ -521,7 +522,9 @@ struct Gone {
 pub enum Unchanged {
     NoSuchJob,
     Label(label::Refusal),
-    Phrase(crate::phrase::Refusal),
+    Template(crate::template::Refusal),
+    /// The settings offer no image model by that name.
+    NoSuchModel,
     Storage(String),
 }
 
@@ -922,7 +925,7 @@ impl Desk {
         if *shelf != known {
             self.keep_shelf(shelf)?;
         }
-        self.tidy_phrases(shelf);
+        self.tidy_templates(shelf);
         Ok(())
     }
 
@@ -1119,7 +1122,7 @@ impl Desk {
     }
 
     /// Gives a label another name, or makes it R18 or not. The files of its jobs, and its
-    /// phrases, follow.
+    /// templates, follow.
     pub fn change_label(
         &self,
         id: &str,
@@ -1139,7 +1142,7 @@ impl Desk {
             jobs.iter_mut()
                 .filter(|job| job.label == id)
                 .try_for_each(|job| self.lodge(job, r18))
-                .and_then(|()| self.lodge_phrases(id, r18))
+                .and_then(|()| self.lodge_templates(id, r18))
         };
         // Whatever stops the server in between, a start finds the jobs in the zone: into the
         // zone the label goes first and the files follow, out of it the files go first.
@@ -1198,7 +1201,7 @@ impl Desk {
             return Err(Unchanged::Storage(e.to_string()));
         }
         self.drop_exports(id);
-        self.drop_phrases(id);
+        self.drop_templates(id);
         Ok(())
     }
 

@@ -1,3 +1,8 @@
+<script lang="ts" module>
+  /** The windows that are open, the last opened last: only that one hears the keys. A window opened from another (to make sure of a deletion) is in front of it. */
+  const open: object[] = [];
+</script>
+
 <script lang="ts">
   import { onDestroy, type Snippet } from "svelte";
 
@@ -33,7 +38,11 @@
   // After the page has followed (what opened the window may have been put in another's
   // place meanwhile), and only where the focus went with the window: what put it elsewhere
   // meant it to be there.
+  const me = {};
+  open.push(me);
+
   onDestroy(() => {
+    open.splice(open.indexOf(me), 1);
     const other = instead;
     queueMicrotask(() => regain(opener, other?.()));
   });
@@ -52,8 +61,9 @@
   });
 
   function onkeydown(event: KeyboardEvent) {
-    // a key that ends or gives up a conversion of the input method is not for the window
-    if (event.isComposing) {
+    // a key that ends or gives up a conversion of the input method is not for the window, nor
+    // one for a window in front of it
+    if (event.isComposing || open.at(-1) !== me) {
       return;
     }
     if (event.key === "Escape") {

@@ -23,6 +23,7 @@
     settleOn,
     startExport,
     type Export,
+    type Info,
     type Job,
     type Kind,
     type Shape,
@@ -47,9 +48,10 @@
   import {
     refreshHold,
     refreshLabels,
-    refreshPhrases,
+    refreshTemplates,
     shelf,
   } from "../lib/shelf.svelte";
+  import TemplateWindow from "../lib/TemplateWindow.svelte";
   import Slot from "../lib/Slot.svelte";
   import { heard } from "../lib/stale";
   import { refRow } from "../lib/steps";
@@ -69,7 +71,6 @@
     draftModel,
     emptyDraft,
     followFrom,
-    frameOrder,
     formKind,
     goneAt,
     leftText,
@@ -278,12 +279,12 @@
     });
   });
 
-  // Another tab, on a desk that makes stills: the phrases its label keeps for them are read,
-  // and those of the tab before go at once.
+  // Another tab, on a desk that makes stills: the templates its label keeps are read, and
+  // those of the tab before go at once.
   $effect(() => {
     void shelf.current;
     if (stills) {
-      untrack(() => void refreshPhrases().catch(() => undefined));
+      untrack(() => void refreshTemplates().catch(() => undefined));
     }
   });
 
@@ -874,24 +875,6 @@
     }
   }
 
-  /** Orders a still that changes the last frame of a job's video with phrases, one step each: under the job's label, made with the image model the form shows. The form stays as it is. Answers why it was not taken, or `null`. */
-  async function process(
-    job: Job,
-    frame: File,
-    texts: string[],
-  ): Promise<string | null> {
-    const model = draft?.imageModel || info?.default_image_model || "";
-    try {
-      const made = await postOrder(frameOrder(frame, texts, job.label, model));
-      void showJob(made, false);
-      return null;
-    } catch (error) {
-      return error instanceof Refused
-        ? refusalText(error.error, error.slot, error.message, "still")
-        : "送れませんでした。もう一度試してください";
-    }
-  }
-
   /** Orders what the form holds. */
   function submit() {
     if (draft) {
@@ -1307,6 +1290,61 @@
     {/if}
 
     <form class="order" hidden={previewing} bind:this={form} {onsubmit}>
+      <!-- one place for the two kinds: what a video begins with is what a still changes. A
+           still is above all the picture it changes: its place is first, before the rows -->
+      {#snippet slotsOf(draft: Draft, info: Info)}
+        <div class="slots">
+          <!-- one place for the two kinds: what a video begins with is what a still changes -->
+          <Slot
+            id={slotId("first", draft.refs.length)}
+            label={placeName("first", ordering)}
+            hint={still
+              ? "この絵を直します。無ければ、言葉だけから絵を作ります"
+              : "動画の最初のコマになります"}
+            pick={draft.first}
+            onchoose={() => choose("first")}
+            onfiles={(files) => void putFile("first", files)}
+            onclear={() => void clear("first")}
+          />
+          {#if !still}
+            <Slot
+              id={slotId("last", draft.refs.length)}
+              label={placeName("last", ordering)}
+              hint="動画の最後のコマになります"
+              pick={draft.last}
+              onchoose={() => choose("last")}
+              onfiles={(files) => void putFile("last", files)}
+              onclear={() => void clear("last")}
+            />
+          {/if}
+          {#each still ? [] : draft.refs as pick, n (n)}
+            <Slot
+              id={slotId({ ref: n }, draft.refs.length)}
+              label={draft.refs.length > 1 ? `設定画 ${n + 1}` : "設定画"}
+              hint={refHint}
+              {pick}
+              onchoose={() => choose({ ref: n })}
+              onfiles={(files) => void putFile({ ref: n }, files)}
+              onclear={() => void clear({ ref: n })}
+            />
+          {/each}
+          {#if !still && draft.refs.length < refsRoom(draft, info)}
+            <Slot
+              id={slotId({ ref: draft.refs.length }, draft.refs.length)}
+              label="設定画"
+              hint={refHint}
+              pick={null}
+              onchoose={() => choose({ ref: draft?.refs.length ?? 0 })}
+              onfiles={(files) =>
+                void change({ ref: draft?.refs.length ?? 0 }, () =>
+                  addMany(files.map(fromFile)),
+                )}
+              onclear={() => undefined}
+              many
+            />
+          {/if}
+        </div>
+      {/snippet}
       {#if stills}
         <fieldset class="kind">
           <legend>作る物</legend>
@@ -1325,6 +1363,7 @@
         </fieldset>
       {/if}
       {#if still}
+        {@render slotsOf(draft, info)}
         <!-- a still is ordered row by row: one thing to do in each, with its pictures -->
         <Steps
           bind:draft
@@ -1346,59 +1385,8 @@
           aria-label="どんな動画にするか"
           placeholder="どんな動画にしますか（日本語で書けます）"
           {onkeydown}></textarea>
+        {@render slotsOf(draft, info)}
       {/if}
-
-      <div class="slots">
-        <!-- one place for the two kinds: what a video begins with is what a still changes -->
-        <Slot
-          id={slotId("first", draft.refs.length)}
-          label={placeName("first", ordering)}
-          hint={still
-            ? "この絵を直します。無ければ、言葉だけから絵を作ります"
-            : "動画の最初のコマになります"}
-          pick={draft.first}
-          onchoose={() => choose("first")}
-          onfiles={(files) => void putFile("first", files)}
-          onclear={() => void clear("first")}
-        />
-        {#if !still}
-          <Slot
-            id={slotId("last", draft.refs.length)}
-            label={placeName("last", ordering)}
-            hint="動画の最後のコマになります"
-            pick={draft.last}
-            onchoose={() => choose("last")}
-            onfiles={(files) => void putFile("last", files)}
-            onclear={() => void clear("last")}
-          />
-        {/if}
-        {#each still ? [] : draft.refs as pick, n (n)}
-          <Slot
-            id={slotId({ ref: n }, draft.refs.length)}
-            label={draft.refs.length > 1 ? `設定画 ${n + 1}` : "設定画"}
-            hint={refHint}
-            {pick}
-            onchoose={() => choose({ ref: n })}
-            onfiles={(files) => void putFile({ ref: n }, files)}
-            onclear={() => void clear({ ref: n })}
-          />
-        {/each}
-        {#if !still && draft.refs.length < refsRoom(draft, info)}
-          <Slot
-            id={slotId({ ref: draft.refs.length }, draft.refs.length)}
-            label="設定画"
-            hint={refHint}
-            pick={null}
-            onchoose={() => choose({ ref: draft?.refs.length ?? 0 })}
-            onfiles={(files) =>
-              void change({ ref: draft?.refs.length ?? 0 }, () =>
-                addMany(files.map(fromFile)),
-              )}
-            onclear={() => undefined}
-            many
-          />
-        {/if}
-      </div>
 
       <div class="options">
         {#if !still}
@@ -1600,7 +1588,6 @@
             onretake={(job, n) => void makeAgain(job, n)}
             onmove={askWhere}
             onfollow={(job, file) => void follow(job, file)}
-            onprocess={stills ? process : undefined}
           />
         {/if}
       {/if}
@@ -1623,6 +1610,14 @@
       pickerOpen = false;
       choosing = null;
     }}
+  />
+{/if}
+
+{#if shelf.tidying}
+  <TemplateWindow
+    label={shelf.current}
+    asked={{ kind: "tidy" }}
+    onclose={() => (shelf.tidying = false)}
   />
 {/if}
 

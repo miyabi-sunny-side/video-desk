@@ -2,14 +2,14 @@
 use crate::{
     depot,
     desk::{
-        self, Desk, Export, Missing, NewSeed, NewTakes, Order, OrderStep, Refusal, Source,
-        Unchanged, Unheld, Unlisted, Unstarted,
+        self, Desk, Export, Missing, NewSeed, NewTakes, Order, OrderStep, Refusal, Source, Taking,
+        Told, Unchanged, Unheld, Unlisted, Unstarted,
     },
     hold,
     job::{self, Job, Kind},
     label::{self, Label},
-    phrase::{self, Phrase},
     shot::Shape,
+    template,
 };
 use axum::{
     Json, Router,
@@ -47,11 +47,15 @@ pub fn app(desk: Arc<Desk>) -> Router {
             get(exported).post(export).delete(forget_export),
         )
         .route("/labels/{id}/order", get(arranged).put(rearrange))
-        .route("/labels/{id}/phrases", get(phrases).post(add_phrase))
-        .route("/labels/{id}/phrases/order", put(arrange_phrases))
+        .route("/labels/{id}/templates", get(templates).post(add_template))
+        .route("/labels/{id}/templates/order", put(arrange_templates))
         .route(
-            "/labels/{id}/phrases/{phrase}",
-            patch(change_phrase).delete(remove_phrase),
+            "/labels/{id}/templates/{template}",
+            patch(change_template).delete(remove_template),
+        )
+        .route(
+            "/labels/{id}/templates/{template}/pictures/{file}",
+            get(template_picture),
         )
         .route("/jobs", get(jobs).post(order))
         .route("/jobs/{id}", patch(change_job).delete(delete))
@@ -217,7 +221,14 @@ fn unchanged(unchanged: Unchanged, named: bool) -> Response {
     use label::Refusal as R;
     let (status, error, message) = match unchanged {
         Unchanged::NoSuchJob => return not_found(),
-        Unchanged::Phrase(refusal) => return unphrased(refusal),
+        Unchanged::Template(refusal) => return untemplated(refusal),
+        Unchanged::NoSuchModel => {
+            return problem(
+                StatusCode::BAD_REQUEST,
+                "no_such_model",
+                "no image model of that name is on offer",
+            );
+        }
         Unchanged::Storage(message) => {
             return problem(StatusCode::INTERNAL_SERVER_ERROR, "storage", message);
         }
@@ -254,68 +265,114 @@ fn unchanged(unchanged: Unchanged, named: bool) -> Response {
     problem(status, error, message)
 }
 
-/// The answer to a change to a label's phrases that was not made.
-fn unphrased(refusal: phrase::Refusal) -> Response {
-    use phrase::Refusal as R;
-    match refusal {
-        R::TextEmpty => problem(
+/// The answer to a change to a label's templates that was not made.
+fn untemplated(refusal: template::Refusal) -> Response {
+    use template::Refusal as R;
+    let (status, error, message) = match refusal {
+        R::NameEmpty => (
             StatusCode::BAD_REQUEST,
-            "text_empty",
-            "give the phrase its words",
+            "name_empty",
+            "give the template a name".to_owned(),
         ),
-        R::TextTooLong => problem(
-            StatusCode::BAD_REQUEST,
-            "text_too_long",
-            format!("the words are at most {} characters", phrase::TEXT_MAX),
-        ),
-        R::NameTooLong => problem(
+        R::NameTooLong => (
             StatusCode::BAD_REQUEST,
             "name_too_long",
-            format!("the name is at most {} characters", phrase::NAME_MAX),
+            format!("the name is at most {} characters", template::NAME_MAX),
         ),
-        R::Taken => problem(
+        R::NameTaken => (
             StatusCode::CONFLICT,
-            "phrase_taken",
-            "another phrase of the label has those words",
+            "template_taken",
+            "another template of the label has that name".to_owned(),
         ),
-        R::Full => problem(
+        R::PromptEmpty => (
+            StatusCode::BAD_REQUEST,
+            "prompt_empty",
+            "give the template its prompt".to_owned(),
+        ),
+        R::PromptTooLong => (
+            StatusCode::BAD_REQUEST,
+            "prompt_too_long",
+            format!("the prompt is at most {} characters", template::PROMPT_MAX),
+        ),
+        R::Full => (
             StatusCode::CONFLICT,
-            "phrases_full",
-            format!("a label keeps at most {} phrases", phrase::MOST),
+            "templates_full",
+            format!("a label keeps at most {} templates", template::MOST),
         ),
-        R::NoSuchPhrase => problem(StatusCode::NOT_FOUND, "no_such_phrase", "no such phrase"),
-    }
+        R::NoSuchTemplate => (
+            StatusCode::NOT_FOUND,
+            "no_such_template",
+            "no such template".to_owned(),
+        ),
+        R::NoSuchJob => (
+            StatusCode::BAD_REQUEST,
+            "no_such_job",
+            "no job of that id is under the label".to_owned(),
+        ),
+        R::NotOneStep => (
+            StatusCode::CONFLICT,
+            "not_one_step",
+            "a template is taken from a still of one step with a picture to change".to_owned(),
+        ),
+        R::NotMade => (
+            StatusCode::CONFLICT,
+            "not_made",
+            "a template is taken from a take that made its still".to_owned(),
+        ),
+    };
+    problem(status, error, message)
 }
 
-/// The phrases of a label as the API shows them, in their order.
-fn shown_phrases(phrases: &[Phrase]) -> Value {
-    json!({"phrases": phrases})
+/// The templates of a label as the API shows them, in their order: each with the name of the
+/// image model it is made with, and whether that is on offer now.
+fn shown_templates(templates: &[Told]) -> Value {
+    let shown: Vec<Value> = templates
+        .iter()
+        .map(|told| {
+            let one = &told.template;
+            json!({
+                "id": one.id, "name": one.name, "prompt": one.text,
+                "model": told.model, "offered": told.offered, "refs": one.refs,
+            })
+        })
+        .collect();
+    json!({"templates": shown})
 }
 
-async fn phrases(State(desk): State<Arc<Desk>>, Path(id): Path<String>) -> Response {
-    match desk.phrases(&id) {
-        Ok(phrases) => Json(shown_phrases(&phrases)).into_response(),
+async fn templates(State(desk): State<Arc<Desk>>, Path(id): Path<String>) -> Response {
+    match desk.templates(&id) {
+        Ok(templates) => Json(shown_templates(&templates)).into_response(),
         Err(refused) => unchanged(refused, true),
     }
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct NewPhrase {
-    #[serde(default)]
+struct NewTemplate {
+    /// The job and its take it is taken from.
+    job: String,
+    take: u32,
     name: String,
-    text: String,
+    prompt: Option<String>,
+    model: Option<String>,
 }
 
-async fn add_phrase(
+async fn add_template(
     State(desk): State<Arc<Desk>>,
     Path(id): Path<String>,
-    Json(new): Json<NewPhrase>,
+    Json(new): Json<NewTemplate>,
 ) -> Response {
-    match desk.add_phrase(&id, &new.name, &new.text) {
-        Ok((phrase, phrases)) => {
-            let mut shown = shown_phrases(&phrases);
-            shown["phrase"] = json!(phrase);
+    let taking = Taking {
+        job: &new.job,
+        take: new.take,
+        name: &new.name,
+        prompt: new.prompt.as_deref(),
+        model: new.model.as_deref(),
+    };
+    match desk.add_template(&id, &taking) {
+        Ok((added, templates)) => {
+            let mut shown = shown_templates(&templates);
+            shown["template"] = added.into();
             (StatusCode::CREATED, Json(shown)).into_response()
         }
         Err(refused) => unchanged(refused, true),
@@ -324,47 +381,65 @@ async fn add_phrase(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PhraseChange {
+struct TemplateChange {
     name: Option<String>,
-    text: Option<String>,
+    prompt: Option<String>,
+    model: Option<String>,
 }
 
-async fn change_phrase(
+async fn change_template(
     State(desk): State<Arc<Desk>>,
-    Path((id, phrase)): Path<(String, String)>,
-    Json(change): Json<PhraseChange>,
+    Path((id, one)): Path<(String, String)>,
+    Json(change): Json<TemplateChange>,
 ) -> Response {
-    let changed = desk.change_phrase(&id, &phrase, change.name.as_deref(), change.text.as_deref());
+    let changed = desk.change_template(
+        &id,
+        &one,
+        change.name.as_deref(),
+        change.prompt.as_deref(),
+        change.model.as_deref(),
+    );
     match changed {
-        Ok(phrases) => Json(shown_phrases(&phrases)).into_response(),
+        Ok(templates) => Json(shown_templates(&templates)).into_response(),
         Err(refused) => unchanged(refused, true),
     }
 }
 
-async fn remove_phrase(
+async fn remove_template(
     State(desk): State<Arc<Desk>>,
-    Path((id, phrase)): Path<(String, String)>,
+    Path((id, one)): Path<(String, String)>,
 ) -> Response {
-    match desk.remove_phrase(&id, &phrase) {
-        Ok(phrases) => Json(shown_phrases(&phrases)).into_response(),
+    match desk.remove_template(&id, &one) {
+        Ok(templates) => Json(shown_templates(&templates)).into_response(),
         Err(refused) => unchanged(refused, true),
     }
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PhraseOrder {
-    phrases: Vec<String>,
+struct TemplateOrder {
+    templates: Vec<String>,
 }
 
-async fn arrange_phrases(
+async fn arrange_templates(
     State(desk): State<Arc<Desk>>,
     Path(id): Path<String>,
-    Json(new): Json<PhraseOrder>,
+    Json(new): Json<TemplateOrder>,
 ) -> Response {
-    match desk.arrange_phrases(&id, &new.phrases) {
-        Ok(phrases) => Json(shown_phrases(&phrases)).into_response(),
+    match desk.arrange_templates(&id, &new.templates) {
+        Ok(templates) => Json(shown_templates(&templates)).into_response(),
         Err(refused) => unchanged(refused, true),
+    }
+}
+
+async fn template_picture(
+    State(desk): State<Arc<Desk>>,
+    Path((id, one, file)): Path<(String, String, String)>,
+    request: Request,
+) -> Response {
+    match desk.template_picture(&id, &one, &file) {
+        Some(path) => serve(path, request).await,
+        None => not_found(),
     }
 }
 

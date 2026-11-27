@@ -123,108 +123,6 @@ async fn the_last_frames_are_their_videos_last_pictures(page: Arc<Page>, desk: A
     page.shot("last-frames-next", true).await;
 }
 
-/// The panel of the first card that changes its last frame with phrases.
-const PROCESS: &str = "desk.one('group', '最後のコマを加工', desk.cards()[0])";
-
-async fn the_last_frame_is_changed_with_phrases(page: Arc<Page>, desk: Arc<Rig>) {
-    // what the panel offers and sends is page.process.test.ts's (jsdom); here, that twenty
-    // phrases fit in it in every look, and that the picture the still changes is the last
-    // picture of the video as the browser decodes it
-    page.open(&desk.url("/")).await;
-    cards_are(&page, 1, true).await;
-    unfold(&page, 0).await;
-    click(
-        &page,
-        &format!("desk.one('button', '最後のコマを加工', {FIRST})"),
-        Value::Null,
-    )
-    .await;
-    shows(&page, PROCESS, Value::Null).await;
-    // three chosen: the list of steps shows under the phrases
-    for name in ["線 2", "影 3", "線 6"] {
-        click(
-            &page,
-            &format!("desk.one('button', arguments[0], {PROCESS})"),
-            json!([name]),
-        )
-        .await;
-    }
-    for (theme, width) in [
-        ("dark", 1280),
-        ("light", 1280),
-        ("dark", 360),
-        ("light", 360),
-    ] {
-        let at = format!("{theme}, {width}px");
-        page.look(theme, width, 800).await;
-        nothing_spills(&page, &at).await;
-        let card = box_of(&page, FIRST, Value::Null).await;
-        let parts = page
-            .js(
-                &format!("return desk.all('button', undefined, {PROCESS}).map(desk.box);"),
-                Value::Null,
-            )
-            .await;
-        let parts = parts.as_array().unwrap();
-        assert_eq!(parts.len(), 20 + 3 * 3 + 1, "{at}");
-        for part in parts {
-            let part = [0, 1, 2, 3].map(|n| super::number(&part[n]));
-            within(part, card[0], card[0] + card[2], &at);
-        }
-        page.shot(&format!("process-{theme}-{width}"), true).await;
-    }
-    page.look("light", 1280, 800).await;
-    click(
-        &page,
-        &format!("desk.one('button', '作る', {PROCESS})"),
-        Value::Null,
-    )
-    .await;
-    gone(&page, PROCESS, Value::Null).await;
-    // the still is ordered with the last picture of the video: the 24th, which alone is cyan
-    let deadline = Instant::now() + std::time::Duration::from_secs(10);
-    let still = loop {
-        let listed = super::jobs(&desk, "default").await;
-        if let Some(still) = listed.into_iter().find(|one| one["kind"] == "still") {
-            break still;
-        }
-        assert!(Instant::now() < deadline, "no still was ordered");
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    };
-    let video = job(&desk, "加工する動画").await;
-    let base = &still["pictures"]["base"];
-    assert_eq!(
-        base["name"],
-        json!(format!("{}-024.png", video["id"].as_str().unwrap())),
-        "{still}"
-    );
-    let bytes = desk
-        .http
-        .get(desk.url(&format!(
-            "/api/jobs/{}/pictures/{}",
-            still["id"].as_str().unwrap(),
-            base["file"].as_str().unwrap()
-        )))
-        .send()
-        .await
-        .unwrap()
-        .bytes()
-        .await
-        .unwrap();
-    let picture = image::load_from_memory(&bytes).unwrap().to_rgb8();
-    assert_eq!(picture.dimensions(), (160, 96), "the size of the video");
-    let [r, g, b] = picture.get_pixel(120, 70).0;
-    assert!(r < 60 && g > 190 && b > 190, "cyan, not {:?}", [r, g, b]);
-    assert_eq!(
-        (
-            still["instruction"].clone(),
-            still["steps"].as_array().map(Vec::len)
-        ),
-        (json!("輪郭の線を少し太くする 2"), Some(2)),
-        "{still}"
-    );
-}
-
 /// The three video models of the desk.
 const THREE_MODELS: [&str; 3] = ["本体 A", super::MODEL_B, super::MODEL_C];
 
@@ -958,8 +856,8 @@ async fn the_operations_of_the_foot_stay_where_they_are(page: Arc<Page>, desk: A
         pictures_read(&page, LAST).await;
         let first = page.js(PLACES, Value::Null).await;
         // the desk offers several models of each kind: 別のモデルで作る is there as well; a
-        // video has 最後のコマを加工 and 続きを作成 where a still has 次に使う and 保存する
-        let operations = if kind == "video" { 9 } else { 8 };
+        // video has 続きを作成 where a still has 次に使う, 保存する and 調整テンプレートとして保存
+        let operations = if kind == "video" { 8 } else { 9 };
         assert_eq!(
             first.as_array().unwrap().len(),
             operations,
@@ -1309,17 +1207,6 @@ pub(super) const GROUPS: &[Group] = &[
         &[test!(
             "the last frames laid side by side are the last pictures of their videos; 続きを作成 begins the next video with the one on show",
             the_last_frames_are_their_videos_last_pictures
-        )],
-    ),
-    (
-        set_up!(|desk| {
-            numbered(&desk, "last-24.mp4", "lime", "cyan", 24);
-            taken(&desk, "加工する動画", "last-24.mp4", &[]).await;
-            super::stills::twenty_phrases(&desk).await;
-        }),
-        &[test!(
-            "the last frame is changed with phrases: twenty fit, and the still changes the last picture of the video",
-            the_last_frame_is_changed_with_phrases
         )],
     ),
     (

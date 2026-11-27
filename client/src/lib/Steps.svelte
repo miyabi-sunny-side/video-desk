@@ -3,12 +3,8 @@
 
   import type { Info } from "./api";
   import Icon from "./Icon.svelte";
-  import Menu, { type MenuEntry } from "./Menu.svelte";
   import { gapAt, landing, stepped } from "./order";
-  import PhraseWindow, { type PhraseAsk } from "./PhraseWindow.svelte";
-  import { phraseName, registered } from "./phrases";
-  import { phrasesHere, shelf } from "./shelf.svelte";
-  import { called, reordered, shownRows, tidied } from "./steps";
+  import { reordered, shownRows, tidied } from "./steps";
   import { images, pickThumb, refsRoom, type Draft } from "./view";
 
   let {
@@ -178,75 +174,6 @@
     }
   }
 
-  /** The row whose menu of phrases is open, and where the menu is. */
-  let menu = $state<{ row: number; x: number; y: number } | null>(null);
-  /** The window of phrases that is open, and the label it was opened under. */
-  let asked = $state<{ ask: PhraseAsk; label: string } | null>(null);
-
-  const phrasesButton = (row: number) =>
-    document.getElementById(`row-${row}-phrases`);
-
-  function openPhrases(row: number, event: MouseEvent) {
-    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
-    menu = { row, x: rect.left, y: rect.bottom };
-  }
-
-  /** Closes the menu; the focus goes back to the button that opened it. */
-  function closePhrases() {
-    const row = menu?.row;
-    menu = null;
-    if (row !== undefined) {
-      phrasesButton(row)?.focus();
-    }
-  }
-
-  /** Calls the words of a phrase up on row `row`; the focus goes to the row they went into. */
-  async function callUp(row: number, words: string) {
-    const next = called(draft, row, words, info.max_steps);
-    if (!next) {
-      return;
-    }
-    draft.instruction = next.rows.instruction;
-    draft.refs = next.rows.refs;
-    draft.steps = next.rows.steps;
-    await tick();
-    box?.querySelectorAll("textarea")[next.at]?.focus();
-  }
-
-  /** What the menu of phrases of row `row` offers: the phrases of the open tab's label, to register the row's words, and to tidy the phrases. */
-  function phraseItems(row: number): MenuEntry[] {
-    const kept = phrasesHere();
-    const words = rows[row]?.instruction.trim() ?? "";
-    const entries: MenuEntry[] = kept.map((phrase) => {
-      const room = called(draft, row, phrase.text, info.max_steps) !== null;
-      return {
-        text: phraseName(phrase),
-        title: phrase.text,
-        disabled: !room,
-        note: room ? undefined : "行がいっぱいです",
-        onselect: () => void callUp(row, phrase.text),
-      };
-    });
-    if (entries.length > 0) {
-      entries.push({ separator: true });
-    }
-    if (words !== "") {
-      const known = registered(kept, words);
-      entries.push({
-        text: "頻出命令に登録",
-        disabled: known,
-        note: known ? "登録してあります" : undefined,
-        onselect: () =>
-          (asked = { ask: { kind: "add", text: words }, label: shelf.current }),
-      });
-    }
-    entries.push({
-      text: "頻出命令を整理",
-      onselect: () => (asked = { ask: { kind: "tidy" }, label: shelf.current }),
-    });
-    return entries;
-  }
-
   /** Takes picture `n` of row `row` off; the focus goes to the picture that took its place, or to the row's button. */
   async function clear(row: number, n: number) {
     onclear(row, n);
@@ -316,18 +243,6 @@
           {onkeydown}></textarea>
       {/if}
       <button
-        class="icon-btn phrases"
-        type="button"
-        id={`row-${r}-phrases`}
-        aria-label={`${named(r)}の頻出命令`}
-        aria-haspopup="menu"
-        aria-expanded={menu?.row === r}
-        title="頻出命令"
-        onclick={(event) => openPhrases(r, event)}
-      >
-        <Icon name="bookmark" />
-      </button>
-      <button
         class="icon-btn add"
         type="button"
         id={`row-${r}-add`}
@@ -370,24 +285,6 @@
   {/each}
 </ol>
 
-{#if menu}
-  <Menu
-    label={`${named(menu.row)}の頻出命令`}
-    x={menu.x}
-    y={menu.y}
-    items={phraseItems(menu.row)}
-    onclose={closePhrases}
-  />
-{/if}
-
-{#if asked}
-  <PhraseWindow
-    label={asked.label}
-    asked={asked.ask}
-    onclose={() => (asked = null)}
-  />
-{/if}
-
 <style lang="sass">
   .rows
     display: flex
@@ -401,7 +298,7 @@
   .row
     position: relative
     display: grid
-    grid-template-columns: 36px minmax(0, 1fr) 36px 36px
+    grid-template-columns: 36px minmax(0, 1fr) 36px
     align-items: start
     gap: var(--sp-1) var(--sp-2)
     border-radius: var(--radius-md)
@@ -438,7 +335,7 @@
     // a finger that takes the grip moves the row, not the page
     touch-action: none
 
-  .add, .phrases
+  .add
     margin-top: 4px
 
   .add:disabled
@@ -464,7 +361,7 @@
       color: var(--c-muted)
 
   .refs
-    grid-column: 2 / 5
+    grid-column: 2 / 4
     display: flex
     flex-wrap: wrap
     gap: var(--sp-1)
