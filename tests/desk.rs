@@ -5376,29 +5376,48 @@ mod takes {
             take["prompt_id"].as_str().unwrap().to_owned()
         }
 
-        /// Waits until take `n` of a job is gone, or the job.
+        /// Waits until take `n` of a job is gone, or the job, and what it made with it: the
+        /// desk lets go of its record first, and of its files after.
         pub(super) async fn take_goes(&self, id: &str, n: u64) {
             let deadline = Instant::now() + Duration::from_secs(30);
             loop {
                 let take = self.take(id, n).await;
                 if take.is_null() {
-                    return;
+                    break;
                 }
                 assert!(Instant::now() < deadline, "take {n} stays: {take}");
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
+            self.files_go(&[format!("state/left/{id}-t{n}.json")], deadline)
+                .await;
         }
 
-        /// Waits until a job is gone.
+        /// Waits until a job is gone, and its files with it: the desk lets go of its record
+        /// first, and of its files after.
         pub(super) async fn job_goes(&self, id: &str) {
             let deadline = Instant::now() + Duration::from_secs(30);
             loop {
                 let job = self.job(id).await;
                 if job.is_null() {
-                    return;
+                    break;
                 }
                 assert!(Instant::now() < deadline, "the job stays: {job}");
                 tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            let files = [
+                format!("state/jobs/{id}"),
+                format!("state/r18/jobs/{id}"),
+                format!("state/left/{id}.json"),
+            ];
+            self.files_go(&files, deadline).await;
+        }
+
+        /// Waits until none of `names` is under the rig's directory. The note of what ComfyUI
+        /// saved for takes that went (`left/`) goes last, once what it names went.
+        async fn files_go(&self, names: &[String], deadline: Instant) {
+            while let Some(stays) = names.iter().find(|name| self.path(name).exists()) {
+                assert!(Instant::now() < deadline, "{stays} stays");
+                tokio::time::sleep(Duration::from_millis(20)).await;
             }
         }
 
