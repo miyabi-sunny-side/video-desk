@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use super::{
     Group, IMAGE_B, IMAGE_Q, IMAGE_Q_FULL, LOOKS, LOOKS_AT_800, Page, Rig, box_of, cards_are,
-    click, in_sight, made, nothing_spills, number, png, shows, unfold, until_is, within,
+    choose, click, fill, in_sight, made, nothing_spills, number, png, shows, unfold, until_is,
+    within,
 };
 
 /// Chooses between a video and a still with the mouse: its name is what is pressed.
@@ -119,11 +120,7 @@ async fn where_the_prompt_of_a_still_differs_it_wraps(page: Arc<Page>, desk: Arc
     // wraps where the window is narrow, in either theme
     page.open(&desk.url("/")).await;
     pick_kind(&page, "静止画").await;
-    page.js(
-        "desk.fill(desk.stillWords(), '背景を浜辺にする');",
-        Value::Null,
-    )
-    .await;
+    fill(&page, "desk.stillWords()", "背景を浜辺にする").await;
     picture_into(&page, "元画像", "元画像を選ぶ").await;
     desk.set("llm_check", &format!("{LIGHT_KEPT}\n{LIGHT_KEPT}\n"));
     write_prompt(&page).await;
@@ -168,15 +165,10 @@ async fn stills_fit(page: Arc<Page>, desk: Arc<Rig>) {
     let long = "窓辺に座っている猫の毛を真っ白にして、首に赤くて大きいリボンを結び、窓の外を夜の雨の街に変えて、鉢植えの隣に小さな木の札を立てる";
     page.open(&desk.url("/")).await;
     pick_kind(&page, "静止画").await;
-    page.js("desk.fill(desk.stillWords(), arguments[0]);", json!([long]))
-        .await;
+    fill(&page, "desk.stillWords()", long).await;
     picture_into(&page, "元画像", "元画像を選ぶ").await;
     picture_into(&page, "設定画", "設定画を選ぶ").await;
-    page.js(
-        "desk.choose(desk.one('combobox', 'モデル'), arguments[0]);",
-        json!([IMAGE_B]),
-    )
-    .await;
+    choose(&page, "desk.one('combobox', 'モデル')", IMAGE_B).await;
     // the model and the main button stand in one row, within the page
     for (theme, width) in LOOKS_AT_800 {
         let at = format!("{theme}, {width}px, the form");
@@ -190,17 +182,12 @@ async fn stills_fit(page: Arc<Page>, desk: Arc<Rig>) {
     click(&page, "desk.make()", Value::Null).await;
     newest_is(&page, None).await;
     desk.set("comfy_error", "");
-    page.js(
-        "desk.fill(desk.stillWords(), '失敗する静止画');",
-        Value::Null,
-    )
-    .await;
+    fill(&page, "desk.stillWords()", "失敗する静止画").await;
     click(&page, "desk.make()", Value::Null).await;
     newest_is(&page, Some("ComfyUI で静止画を作れませんでした")).await;
     desk.clear("comfy_error");
     pick_kind(&page, "動画").await;
-    page.js("desk.fill(desk.words(), '一本目');", Value::Null)
-        .await;
+    fill(&page, "desk.words()", "一本目").await;
     click(&page, "desk.make()", Value::Null).await;
     newest_is(&page, None).await;
     for (theme, width) in LOOKS_AT_800 {
@@ -271,18 +258,15 @@ async fn stills_of_the_third_family_fit(page: Arc<Page>, desk: Arc<Rig>) {
     // (jsdom): here, that each stage fits in every look
     page.open(&desk.url("/")).await;
     pick_kind(&page, "静止画").await;
-    page.js(
-        "desk.fill(desk.stillWords(), '窓辺に座っている猫の毛を真っ白にして、首に赤くて大きいリボンを結ぶ');",
-        Value::Null,
+    fill(
+        &page,
+        "desk.stillWords()",
+        "窓辺に座っている猫の毛を真っ白にして、首に赤くて大きいリボンを結ぶ",
     )
     .await;
     picture_into(&page, "元画像", "元画像を選ぶ").await;
     picture_into(&page, "設定画", "設定画を選ぶ").await;
-    page.js(
-        "desk.choose(desk.one('combobox', 'モデル'), arguments[0]);",
-        json!([IMAGE_Q_FULL]),
-    )
-    .await;
+    choose(&page, "desk.one('combobox', 'モデル')", IMAGE_Q_FULL).await;
     for (theme, width) in LOOKS {
         page.look(theme, width, 800).await;
         in_one_row(&page, width, &format!("{theme}, {width}px")).await;
@@ -308,14 +292,11 @@ async fn stills_of_the_third_family_fit(page: Arc<Page>, desk: Arc<Rig>) {
     // a still the pixel head could not make, with what ComfyUI said
     page.look("light", 1280, 800).await;
     desk.set("comfy_lacks", "QwenImage21Pixel");
-    page.js(
-        "desk.choose(desk.one('combobox', 'モデル'), arguments[0]);",
-        json!([IMAGE_Q]),
-    )
-    .await;
-    page.js(
-        "desk.fill(desk.stillWords(), '窓辺に座っている猫の毛を真っ白にして、首に青くて小さいリボンを結ぶ');",
-        Value::Null,
+    choose(&page, "desk.one('combobox', 'モデル')", IMAGE_Q).await;
+    fill(
+        &page,
+        "desk.stillWords()",
+        "窓辺に座っている猫の毛を真っ白にして、首に青くて小さいリボンを結ぶ",
     )
     .await;
     click(&page, "desk.make()", Value::Null).await;

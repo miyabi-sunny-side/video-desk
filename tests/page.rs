@@ -466,21 +466,43 @@ async fn click_at(page: &Page, x: f64, y: f64) {
     page.mouse("released", x, y, "left").await;
 }
 
-/// Waits until what `script` returns is `expected`, and fails saying `what` it waited for.
-async fn until_is(page: &Page, what: &str, script: &str, args: Value, expected: Value) {
+/// Writes `text` in the field `target` (a script's expression) finds, as typing it does, once
+/// it is there.
+async fn fill(page: &Page, target: &str, text: &str) {
     page.until(
-        what,
-        &format!("return JSON.stringify((() => {{ {script} }})(...arguments)) === arguments[arguments.length - 1];"),
-        match args {
-            Value::Array(mut all) => {
-                all.push(json!(expected.to_string()));
-                Value::Array(all)
-            }
-            Value::Null => json!([expected.to_string()]),
-            one => json!([one, expected.to_string()]),
-        },
+        &format!("{target} can be written in"),
+        &format!("const element = {target}; if (!element) return false; desk.fill(element, arguments[0]); return true;"),
+        json!([text]),
     )
     .await;
+}
+
+/// Chooses the option called `label` of the select `target` (a script's expression) finds,
+/// once it is there.
+async fn choose(page: &Page, target: &str, label: &str) {
+    page.until(
+        &format!("{target} can be chosen from"),
+        &format!("const element = {target}; if (!element) return false; desk.choose(element, arguments[0]); return true;"),
+        json!([label]),
+    )
+    .await;
+}
+
+/// Waits until what `script` returns is `expected`, and fails saying `what` it waited for and
+/// what it returned last.
+async fn until_is(page: &Page, what: &str, script: &str, args: Value, expected: Value) {
+    let deadline = Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let got = page.js(script, args.clone()).await;
+        if got == expected {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{what}: {got} after 5s, not {expected}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
 }
 
 /// Opens the page anew, of no state: what the form held and the folded cards are forgotten.

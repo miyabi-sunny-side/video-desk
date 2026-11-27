@@ -247,7 +247,19 @@ impl Page {
     /// for true, and answers with that. After 5 seconds the test fails, saying `what` was
     /// waited for and what came back last.
     pub async fn until(&self, what: &str, script: &str, args: Value) -> Value {
-        let deadline = Instant::now() + PATIENCE;
+        self.until_within(what, script, args, PATIENCE).await
+    }
+
+    /// As [`Page::until`], for what may take `patience`: work of the desk's, such as joining
+    /// videos with ffmpeg, that the machine it runs on can slow down.
+    pub async fn until_within(
+        &self,
+        what: &str,
+        script: &str,
+        args: Value,
+        patience: Duration,
+    ) -> Value {
+        let deadline = Instant::now() + patience;
         loop {
             let value = self.js(script, args.clone()).await;
             if truthy(&value) {
@@ -255,7 +267,7 @@ impl Page {
             }
             assert!(
                 Instant::now() < deadline,
-                "{what}: not so after {PATIENCE:?} (last: {value})"
+                "{what}: not so after {patience:?} (last: {value})"
             );
             tokio::time::sleep(AGAIN).await;
         }

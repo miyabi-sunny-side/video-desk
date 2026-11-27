@@ -3,8 +3,8 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 use super::{
-    Group, LOOKS_AT_800, Page, Rig, add_take, box_of, cards_are, click, in_sight, label, made,
-    nothing_spills, png, press, reopen, shows, unfold, until_is, within,
+    Group, LOOKS_AT_800, Page, Rig, add_take, box_of, cards_are, choose, click, fill, in_sight,
+    label, made, nothing_spills, png, press, reopen, shows, unfold, until_is, within,
 };
 
 /// The window that translates a passage of the prompt anew.
@@ -104,8 +104,7 @@ async fn the_window_that_translates_anew_opens_in_front_of_the_videos(
     for n in 0..3 {
         unfold(&page, n).await;
     }
-    page.js("desk.fill(desk.words(), '猫が振り向く');", Value::Null)
-        .await;
+    fill(&page, "desk.words()", "猫が振り向く").await;
     click(&page, "desk.text('prompt を直してから作る')", Value::Null).await;
     click(
         &page,
@@ -207,8 +206,7 @@ async fn the_window_that_translates_anew_opens_in_front_of_the_videos_at_a_width
         for n in 0..4 {
             unfold(&page, n).await;
         }
-        page.js("desk.fill(desk.words(), '猫が振り向く');", Value::Null)
-            .await;
+        fill(&page, "desk.words()", "猫が振り向く").await;
         click(&page, "desk.text('prompt を直してから作る')", Value::Null).await;
         click(
             &page,
@@ -409,8 +407,7 @@ async fn another_labels_pictures_are_chosen_by_its_name(page: Arc<Page>, desk: A
     .await;
     let which = format!("desk.one('combobox', 'ラベル', {REFS})");
     shows(&page, &which, Value::Null).await;
-    page.js(&format!("desk.choose({which}, 'りんご');"), Value::Null)
-        .await;
+    choose(&page, &which, "りんご").await;
     shows(
         &page,
         &format!("desk.one('button', 'りんごの絵', {REFS})"),
@@ -491,8 +488,7 @@ async fn a_picture_the_depot_no_longer_has_is_said_in_its_slot(page: Arc<Page>, 
     // what the slot says, and that nothing is sent while it is there, is page.copies.test.ts's
     // (jsdom); here, where it lies
     page.open(&desk.url("/")).await;
-    page.js("desk.fill(desk.words(), '執務室の猫');", Value::Null)
-        .await;
+    fill(&page, "desk.words()", "執務室の猫").await;
     open_refs(&page).await;
     click(
         &page,

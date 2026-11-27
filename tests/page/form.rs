@@ -4,8 +4,9 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 use super::{
-    Group, Hand, LOOKS, MARK_SHOWS, MODEL_B, Page, Rig, box_of, cards_are, click, job, long_words,
-    made, nothing_spills, number, play, press, shows, unfold, until_is, wholly_in_sight, within,
+    Group, Hand, LOOKS, MARK_SHOWS, MODEL_B, Page, Rig, box_of, cards_are, choose, click, fill,
+    job, long_words, made, nothing_spills, number, play, press, shows, unfold, until_is,
+    wholly_in_sight, within,
 };
 
 /// The cards of an empty desk become one: the words are ordered with the form.
@@ -25,8 +26,7 @@ async fn words_become_a_video(page: Arc<Page>, desk: Arc<Rig>) {
         "an empty desk has no cards"
     );
     page.shot("empty-dark", true).await;
-    page.js("desk.fill(desk.words(), arguments[0]);", json!([words]))
-        .await;
+    fill(&page, "desk.words()", words).await;
     click(&page, "desk.make()", Value::Null).await;
 
     let card = "desk.cards().at(-1)";
@@ -123,11 +123,7 @@ async fn nothing_spills_sideways(page: Arc<Page>, desk: Arc<Rig>) {
 /// and the model with the long name.
 async fn the_form_spills_nothing(page: &Page) {
     page.look("dark", 1280, 800).await;
-    page.js(
-        "desk.fill(desk.words(), arguments[0]);",
-        json!([long_words()]),
-    )
-    .await;
+    fill(page, "desk.words()", &long_words()).await;
     click(
         page,
         "desk.one('button', undefined, desk.slot('開始画'))",
@@ -180,11 +176,7 @@ async fn the_form_spills_nothing(page: &Page) {
     // the shortest length, so that its card is among those measured, and the model with the
     // long name, in the form and on the card
     click(page, "desk.text('1 秒')", Value::Null).await;
-    page.js(
-        "desk.choose(desk.one('combobox', 'モデル'), arguments[0]);",
-        json!([MODEL_B]),
-    )
-    .await;
+    choose(page, "desk.one('combobox', 'モデル')", MODEL_B).await;
     for (theme, width) in LOOKS {
         page.look(theme, width, 800).await;
         let select = box_of(page, "desk.one('combobox', 'モデル')", Value::Null).await;
@@ -249,11 +241,7 @@ async fn the_cards_spill_nothing(page: &Page, desk: &Rig) {
     }
     // another job: the same words once more would be another take of the first
     desk.set("comfy_error", "");
-    page.js(
-        "desk.fill(desk.words(), arguments[0]);",
-        json!([format!("{}。", long_words())]),
-    )
-    .await;
+    fill(page, "desk.words()", &format!("{}。", long_words())).await;
     click(page, "desk.make()", Value::Null).await;
     until_is(
         page,
@@ -433,8 +421,7 @@ async fn a_frame_becomes_a_picture_of_the_next_video(page: Arc<Page>, desk: Arc<
     // them; what the frames do otherwise is page.form.test.ts's (jsdom)
     page.look("light", 1280, 900).await;
     page.open(&desk.url("/")).await;
-    page.js("desk.fill(desk.words(), '一本目');", Value::Null)
-        .await;
+    fill(&page, "desk.words()", "一本目").await;
     click(&page, "desk.text('縦')", Value::Null).await;
     click(&page, "desk.make()", Value::Null).await;
     cards_are(&page, 1, true).await;
@@ -495,8 +482,7 @@ async fn a_frame_becomes_a_picture_of_the_next_video(page: Arc<Page>, desk: Arc<
         Value::Null,
     )
     .await;
-    page.js("desk.fill(desk.words(), '二本目');", Value::Null)
-        .await;
+    fill(&page, "desk.words()", "二本目").await;
     click(&page, "desk.make()", Value::Null).await;
     cards_are(&page, 2, true).await;
 
@@ -520,8 +506,7 @@ async fn a_frame_becomes_a_picture_of_the_next_video(page: Arc<Page>, desk: Arc<
 
 /// Writes the prompt of the words `words` with the switch on: the LLM writes it.
 async fn prompt_written(page: &Page, words: &str) {
-    page.js("desk.fill(desk.words(), arguments[0]);", json!([words]))
-        .await;
+    fill(page, "desk.words()", words).await;
     click(page, "desk.text('prompt を直してから作る')", Value::Null).await;
     click(page, "desk.one('button', 'prompt を書かせる')", Value::Null).await;
     page.until(
@@ -560,11 +545,10 @@ async fn a_replaced_passage_is_undone_and_done_again(page: Arc<Page>, desk: Arc<
         Value::Null,
     )
     .await;
-    page.js(
-        &format!(
-            "desk.fill(desk.one('textbox', '日本語の訳', {RETRANSLATE}), '猫がゆっくり振り向く。');"
-        ),
-        Value::Null,
+    fill(
+        &page,
+        &format!("desk.one('textbox', '日本語の訳', {RETRANSLATE})"),
+        "猫がゆっくり振り向く。",
     )
     .await;
     click(&page, TO_ENGLISH, Value::Null).await;
@@ -694,11 +678,7 @@ async fn the_prompt_and_its_window_fit(page: Arc<Page>, desk: Arc<Rig>) {
     // (jsdom); here, that each stage fits in every look
     let long = "キーボードを打っていた彼女が、足先で床を軽く蹴って椅子ごと20cmほど下がり、もう一度蹴って椅子を回してこちらへ向き直り、控えめに微笑んで「お疲れ様です」と言う";
     page.open(&desk.url("/")).await;
-    page.js(
-        "desk.choose(desk.one('combobox', 'モデル'), arguments[0]);",
-        json!([MODEL_B]),
-    )
-    .await;
+    choose(&page, "desk.one('combobox', 'モデル')", MODEL_B).await;
     let mut before = Vec::new();
     for (theme, width) in LOOKS {
         page.look(theme, width, 800).await;
@@ -761,11 +741,7 @@ async fn the_window_over_the_prompt_fits(page: &Page, long: &str) {
         Value::Null,
     )
     .await;
-    page.js(
-        &format!("desk.fill({japanese}, arguments[0]);"),
-        json!([long]),
-    )
-    .await;
+    fill(page, &japanese, long).await;
     click(page, TO_ENGLISH, Value::Null).await;
     page.until(
         "the new English is there",

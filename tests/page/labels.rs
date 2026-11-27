@@ -127,10 +127,12 @@ async fn what_the_export_says_is_in_sight_once_the_player_is_gone(page: Arc<Page
         Value::Null,
     )
     .await;
-    page.until(
+    // ffmpeg joins the videos, and the depot is sent the file
+    page.until_within(
         "the export is done",
         "return desk.exportRow()?.textContent.includes('書き出しました');",
         Value::Null,
+        std::time::Duration::from_secs(30),
     )
     .await;
     in_sight(&page, "desk.exportRow()", Value::Null).await;

@@ -210,9 +210,13 @@ window.desk = (() => {
       element.getBoundingClientRect().width > 0,
     /** How far the page reaches beyond the right side of the window. */
     spill: () => document.documentElement.scrollWidth - window.innerWidth,
-    /** How much of `element` lies in the window, from 0 to 1, as the browser sees it. */
+    /** How much of `element` lies in the window, from 0 to 1, as the browser sees it: 0 while there is none. */
     inView: (element) =>
       new Promise((done) => {
+        if (!element) {
+          done(0);
+          return;
+        }
         const watch = new IntersectionObserver(([seen]) => {
           watch.disconnect();
           done(seen.intersectionRatio);
