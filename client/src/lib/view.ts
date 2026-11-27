@@ -676,14 +676,21 @@ export interface Standing {
   waiting_for: string[];
   failure: Take["failure"];
   took: Take["took"];
+  /** How often its graph was queued in ComfyUI: more than once, it was sent again. */
+  sends?: number;
   kind: Kind;
 }
 
 /** What a take waits for, among the tenants it names, while gpu-switch does not answer. */
 const GPU_SWITCH = "gpu-switch";
+/** What a take waits for while ComfyUI, stuck with it, is started anew. */
+const RESTART = "ComfyUI restart";
 
-/** What a waiting take says that it waits for: those that are busy, or gpu-switch's answer. */
+/** What a waiting take says that it waits for: those that are busy, gpu-switch's answer, or ComfyUI started anew. */
 function waitingFor(names: string[]): string {
+  if (names.includes(RESTART)) {
+    return "ComfyUI を起こし直しています";
+  }
   return names.includes(GPU_SWITCH)
     ? `${GPU_SWITCH} の応答を待っています`
     : `${names.join("・")} の仕事が終わるのを待っています`;
@@ -721,7 +728,8 @@ export function status(
           : usualSeconds === null
             ? ""
             : `（およそ ${clock(usualSeconds)}）`;
-      return { text: `生成中 ${elapsed}${usually}`, tone: "busy" };
+      const again = (job.sends ?? 0) > 1 ? "送り直して" : "";
+      return { text: `${again}生成中 ${elapsed}${usually}`, tone: "busy" };
     }
     case "done":
       return { text: "", tone: "done" };

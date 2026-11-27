@@ -132,6 +132,19 @@ pub fn done(status: u16, body: &Value) -> Result<Done, String> {
     }
 }
 
+/// When gpu-switch took the GPU back from `tenant` because the service it runs gave no
+/// answer, as `GET /api/status` tells (`taken_back` with `reason` `hung`), in Unix seconds:
+/// it stopped ComfyUI then. `None` when the last take-back it tells is not such a one.
+#[must_use]
+pub fn hung(status: &Value, tenant: &str) -> Option<u64> {
+    let back = &status["taken_back"];
+    if back["tenant"] == tenant && back["reason"] == "hung" {
+        back["at_unix"].as_u64()
+    } else {
+        None
+    }
+}
+
 /// What the desk knows of the lease the take under way holds on the GPU.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Leasing {
@@ -255,6 +268,36 @@ impl Switch {
         } else {
             Err(format!("gpu-switch: HTTP {}", response.status()))
         }
+    }
+
+    /// Takes the GPU back from the tenant by force, lease and all: gpu-switch ends its jobs and
+    /// stops what it runs, ComfyUI among them. The tenant's next request starts ComfyUI anew.
+    pub async fn force_release(&self) -> Result<(), String> {
+        let response = self
+            .http
+            .post(format!("{}/api/release", self.gpu.switch))
+            .json(&json!({"tenant": self.gpu.tenant, "force": true}))
+            .timeout(SWITCHING)
+            .send()
+            .await
+            .map_err(|e| format!("gpu-switch did not answer: {e}"))?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(());
+        }
+        let body: Value = response.json().await.unwrap_or(Value::Null);
+        Err(format!(
+            "gpu-switch: {}",
+            body["message"]
+                .as_str()
+                .map_or_else(|| format!("HTTP {status}"), str::to_owned)
+        ))
+    }
+
+    /// When gpu-switch last took the GPU back from the tenant because ComfyUI gave no answer
+    /// ([`hung`]); `None` for another take-back, or when it does not tell.
+    pub async fn hung_at(&self) -> Option<u64> {
+        hung(&self.status().await.ok()?, &self.gpu.tenant)
     }
 
     /// Says that the job the tenant holds a lease for is done: what it made is kept.
@@ -469,6 +512,22 @@ mod tests {
         assert!(!leasing.anew);
         leasing.answered(&granted(true, None));
         assert!(leasing.anew, "also without a lease");
+    }
+
+    #[test]
+    fn a_take_back_from_a_hung_tenant_says_when_it_was() {
+        // as gpu-switch 0.1.8 tells it
+        let hung_video = json!({"owner": null, "taken_back": {"tenant": "video", "reason": "hung",
+            "at_unix": 1_795_800_000_u64, "after_seconds": 300}});
+        assert_eq!(hung(&hung_video, "video"), Some(1_795_800_000));
+        assert_eq!(hung(&hung_video, "image"), None, "another tenant's");
+        for reason in ["idle", "expired", "forced"] {
+            let back = json!({"taken_back": {"tenant": "video", "reason": reason,
+                "at_unix": 1_795_800_000_u64, "after_seconds": 180}});
+            assert_eq!(hung(&back, "video"), None, "{reason}");
+        }
+        assert_eq!(hung(&json!({"taken_back": null}), "video"), None);
+        assert_eq!(hung(&json!({"owner": "video"}), "video"), None, "older");
     }
 
     #[test]

@@ -22,7 +22,7 @@ use crate::{
     comfy::{Comfy, Progress, Unsent, Work},
     config::{Choice, Config, ImageChoice, STILL_PICTURES, STILL_STEPS},
     depict, depot,
-    follow::{self, Next},
+    follow::{self, Moving, Next, Shown, Stall},
     gpu::{Leasing, Switch},
     job::{
         self, Failure, Job, Kind, Phase, Picture, Pictures, Place, Slot, Stage, Step as Stepped,
@@ -3367,7 +3367,14 @@ impl Desk {
     /// asks for the GPU whenever ComfyUI does not answer: it waits in line while gpu-switch
     /// has ComfyUI stopped for another tenant. Each time the GPU is asked for, the take waits
     /// while gpu-switch does not answer.
+    ///
+    /// A take that holds a lease is not given up while ComfyUI does not answer. Instead, once
+    /// ComfyUI has not moved on with it for the stall of the settings ([`follow::Moving`]),
+    /// ComfyUI is taken for stuck: it is started anew through gpu-switch and the take is sent
+    /// again. So is a take that gpu-switch took the GPU back from because ComfyUI gave no
+    /// answer. The second time ComfyUI gets stuck with the take, the take fails.
     #[allow(clippy::too_many_arguments)] // the take, and where it stands
+    #[allow(clippy::too_many_lines)] // one loop over what ComfyUI says
     async fn followed(
         &self,
         job: &Job,
@@ -3390,8 +3397,20 @@ impl Desk {
         // a take a stopped server left asking for the GPU again, or one that waited for its
         // lease, is generating once ComfyUI answers
         let mut shown = self.generating(&job.id, n);
+        let stall = self.stall();
+        let mut moving = Moving::new(Instant::now());
+        // whether the GPU had come back from another tenant at the last look
+        let mut was_anew = self.leasing().anew;
+        // how often ComfyUI got stuck with the take, whether it was started anew for it, and
+        // when the take was sent last
+        let mut stops = 0;
+        let mut restarted = false;
+        let mut sent_unix = self
+            .job(&job.id)
+            .and_then(|job| job.take(n).map(|take| take.phase_since_unix))
+            .unwrap_or_else(now);
         loop {
-            match self.comfy.look(&id).await {
+            let seen = match self.comfy.look(&id).await {
                 Err(e) => {
                     misses += 1;
                     if let Some(switch) = self.switch.as_ref().filter(|_| !woken) {
@@ -3408,17 +3427,20 @@ impl Desk {
                     } else {
                         // while gpu-switch has ComfyUI stopped for another tenant: the GPU is
                         // waited for, and ComfyUI is started when it comes back; ComfyUI is
-                        // not counted as gone while gpu-switch does not answer
-                        if let Some(switch) = self.switch.as_ref().filter(|_| self.leasing().taken)
+                        // not counted as gone while gpu-switch does not answer. A take that
+                        // holds a lease waits for it as long as it does not move on.
+                        let leased = self.switch.as_ref().filter(|_| self.leasing().taken);
+                        if let Some(switch) = leased
                             && self.regain(job, take, switch, &mut unanswered).await
                         {
                             misses = 0;
                         }
                         shown = self.generating(&job.id, n);
-                        if misses >= MISSES {
+                        if leased.is_none() && misses >= MISSES {
                             return Err(comfyui(format!("ComfyUI stopped answering: {e}")));
                         }
                     }
+                    Shown::Nothing
                 }
                 Ok(told) => {
                     misses = 0;
@@ -3427,6 +3449,17 @@ impl Desk {
                         self.update_take(&job.id, n, |take| take.enter(Phase::Generating, now()));
                         shown = true;
                     }
+                    // while ComfyUI makes the take, its log tells whether it moves on
+                    let seen =
+                        if told == Progress::Working && !stall.is_zero() && self.leasing().taken {
+                            match self.comfy.log().await {
+                                Ok(Some(line)) => Shown::Log(line),
+                                Ok(None) => Shown::NoLog,
+                                Err(_) => Shown::Nothing,
+                            }
+                        } else {
+                            Shown::NoLog
+                        };
                     // what the steps of a still saved on the way is kept apart from the still
                     let (told, midway) = apart(told, &stem);
                     let lost = told == Progress::Unknown;
@@ -3455,30 +3488,115 @@ impl Desk {
                     match follow::next(&told, unknown, saved.as_deref(), resent) {
                         Next::Take(file) => return Ok(Made { file, midway }),
                         Next::Fail(message) => return Err(comfyui(message)),
-                        Next::Wait => {}
+                        Next::Wait => seen,
                         Next::Resend => {
+                            // gpu-switch started ComfyUI anew because it gave no answer
+                            if anew
+                                && let Some(switch) = &self.switch
+                                && switch.hung_at().await.is_some_and(|at| at >= sent_unix)
+                            {
+                                stops += 1;
+                                let what = "gpu-switch took the GPU back, ComfyUI giving no answer on the take";
+                                if stops > 1 {
+                                    return Err(comfyui(again(what, restarted)));
+                                }
+                                restarted = true;
+                                warn!(job = %job.id, take = n, "{what}");
+                            }
                             warn!(job = %job.id, take = n, "ComfyUI has lost the take: it is queued again");
                             if let Some(switch) = &self.switch {
                                 self.take_gpu(job, take, switch, Asking::ToMake)
                                     .await
                                     .map_err(failure(Stage::Gpu))?;
                             }
-                            self.make_room(job, take, with.unet())
-                                .await
-                                .map_err(&comfyui)?;
-                            // what ComfyUI was writing when it stopped: the take saves anew
-                            self.sweep(std::slice::from_ref(&stem));
-                            self.update_take(&job.id, n, |take| {
-                                take.enter(Phase::Generating, now());
-                            });
-                            id = self.queue(job, take, with, prompts, &id, ran).await?;
+                            id = self.send_again(job, take, with, prompts, &id, ran).await?;
                             unknown = 0;
+                            sent_unix = now();
+                            moving.begin(Instant::now());
+                            Shown::NoLog
                         }
                     }
                 }
+            };
+            // ComfyUI was started anew, by gpu-switch: it is counted from then
+            let anew = self.leasing().anew;
+            if anew && !was_anew {
+                moving.begin(Instant::now());
+            }
+            was_anew = anew;
+            if let Some(switch) = self.switch.as_ref().filter(|_| self.leasing().taken)
+                && let Some(why) = moving.look(seen, Instant::now(), stall)
+            {
+                stops += 1;
+                let seconds = stall.as_secs();
+                let what = match why {
+                    Stall::Silent => format!("ComfyUI gave no answer for {seconds} s"),
+                    Stall::Unmoved => {
+                        format!("ComfyUI did not move on with the take for {seconds} s")
+                    }
+                };
+                if stops > 1 {
+                    return Err(comfyui(again(&what, restarted)));
+                }
+                warn!(job = %job.id, take = n, "{what}: it is started anew, and the take is sent again");
+                if self
+                    .restart(job, take, switch)
+                    .await
+                    .map_err(failure(Stage::Gpu))?
+                {
+                    restarted = true;
+                    id = self.send_again(job, take, with, prompts, &id, ran).await?;
+                    unknown = 0;
+                    misses = 0;
+                    sent_unix = now();
+                }
+                shown = self.generating(&job.id, n);
+                moving.begin(Instant::now());
+                was_anew = self.leasing().anew;
             }
             crate::pace::wait(POLL).await;
         }
+    }
+
+    /// Sends a take's graph to ComfyUI once more under prompt `id`, once the GPU is the
+    /// tenant's: room is made for its model, what ComfyUI was saving of it when it stopped is
+    /// swept away, and the take is generating anew. Answers with the id to follow.
+    async fn send_again(
+        &self,
+        job: &Job,
+        take: &Take,
+        with: &With,
+        prompts: &[String],
+        id: &str,
+        ran: &Mutex<Ran>,
+    ) -> Result<String, Failure> {
+        self.make_room(job, take, with.unet())
+            .await
+            .map_err(failure(Stage::Comfyui))?;
+        self.sweep(&[job::stem(&job.id, take.n)]);
+        self.update_take(&job.id, take.n, |take| {
+            take.enter(Phase::Generating, now());
+        });
+        self.queue(job, take, with, prompts, id, ran).await
+    }
+
+    /// How long ComfyUI may not move on with a take before it is taken for stuck: zero
+    /// without gpu-switch, which starts it anew.
+    fn stall(&self) -> Duration {
+        self.config
+            .gpu
+            .as_ref()
+            .map_or(Duration::ZERO, |gpu| Duration::from_secs(gpu.stall_seconds))
+    }
+}
+
+/// Why a take fails that ComfyUI got stuck with a second time: `what` happened, after
+/// ComfyUI was started anew for the first time, or could not be (`restarted`).
+fn again(what: &str, restarted: bool) -> String {
+    if restarted {
+        format!("{what}, also after it was started anew")
+    } else {
+        format!("{what}, and gpu-switch did not start it anew")
     }
 }
 

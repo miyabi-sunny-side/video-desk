@@ -232,6 +232,8 @@ output_dir: ~/ComfyUI/output         # where ComfyUI saves; ~/ is the home direc
 gpu:                                 # optional: ask gpu-switch for the GPU before a job
   switch: http://127.0.0.1:5017
   tenant: video                      # the tenant ComfyUI's video work runs as
+  stall_seconds: 900                 # optional: how long ComfyUI may not move on with a take
+                                     # before it is started anew; 0 never does so
 
 llm:
   url: http://127.0.0.1:8000/v1      # the root of the OpenAI-compatible API
@@ -448,6 +450,22 @@ Once the records have their new names, `formerly` may be left out.
    first, and the GPU is given back when nothing is left to make again. While the queue is
    held, the GPU is given back as soon as the take under way is made
    ([Holding the queue](#holding-the-queue)).
+
+**When ComfyUI gets stuck.** With `gpu` set, a take that holds a lease is watched while
+ComfyUI makes it. ComfyUI moves on when the newest line of its log changes
+(`GET /internal/logs/raw`): every line it writes and every step of a progress bar does. When
+nothing moves for `stall_seconds` (15 minutes by default), counting the time ComfyUI gives no
+answer, ComfyUI is taken for stuck: gpu-switch takes the GPU back by force
+(`POST /api/release` with `"force": true`), which ends ComfyUI's jobs and stops it; the take
+asks for the GPU again, which starts ComfyUI anew, and is sent once more, after what ComfyUI
+was saving of it is swept away. The page says ComfyUI を起こし直しています meanwhile, and
+送り直して生成中 once the take is sent again. gpu-switch may take the GPU back first, when
+ComfyUI gives no answer for its own `hung_seconds` (300 by default): the take is sent again in
+the same way. The second time ComfyUI gets stuck with the same take, either way, the take fails
+at `comfyui`, and the card's 詳しく says why. While ComfyUI does not answer, a take that holds
+a lease is not given up before that; one without a lease, as with a gpu-switch older than
+leases, fails after 20 seconds without an answer. A video that takes long but goes on is never
+stopped for its length.
 
 Stopping a job takes its prompt out of ComfyUI's queue and interrupts it when it is running.
 Deleting a job removes its pictures and its video.
@@ -1340,7 +1358,8 @@ that is furthest on its way. A program that knows one making to a job reads thos
 
 A take has a `phase`: `queued`, `writing` (the LLM writes the job's prompt), `waiting` (for the GPU, with
 `waiting_for` naming who is busy, for prompts of others in ComfyUI's queue, with `waiting_for`
-`["ComfyUI"]`, for gpu-switch to answer, with `waiting_for` `["gpu-switch"]`, and for ComfyUI
+`["ComfyUI"]`, for gpu-switch to answer, with `waiting_for` `["gpu-switch"]`, for ComfyUI
+to be started anew when it got stuck, with `waiting_for` `["ComfyUI restart"]`, and for ComfyUI
 to let go of another model), `generating`,
 and the ends `done`, `failed` and `cancelled`. A failed take
 says where it stopped in `failure.at` (`llm`, `gpu` or `comfyui`, and `interrupted` in the
@@ -1582,6 +1601,13 @@ around them.
   meanwhile is taken anew when it answers again, unless another tenant was handed the GPU.
 - A take waits for gpu-switch for as long as gpu-switch does not answer: video-desk does not
   give up by itself. Stop the take to end it sooner.
+- Whether ComfyUI moves on with a take is read from its log, which tells nothing of the
+  prompt: while another program's prompt runs before the take and moves on, the take is not
+  taken for stuck. A ComfyUI that shows no log is never taken for stuck while it answers. A
+  ComfyUI that writes nothing for longer than `stall_seconds` while it works, as one loading
+  a model from a slow disk, is started anew: raise the value if that happens.
+- How often ComfyUI got stuck with a take is not kept across a restart of video-desk: a take
+  that was started anew once before the restart may be started anew once more after it.
 - When a lease goes to another tenant while ComfyUI still makes the take, as one that ran out
   with a tenant in line, whom gpu-switch holds off until ComfyUI is done, the take is followed
   to its end without it. The GPU is asked for again once ComfyUI does not answer.

@@ -33,6 +33,16 @@ pub struct Gpu {
     pub switch: String,
     /// The tenant that ComfyUI's video work runs as.
     pub tenant: String,
+    /// How long ComfyUI may go without moving on with a take, its log standing still or no
+    /// answer coming, before it is taken for stuck and started anew; 0 never takes it so.
+    #[serde(default = "stall_seconds")]
+    pub stall_seconds: u64,
+}
+
+/// Twice the longest that ComfyUI's log stood still while it made a video, measured on the
+/// machine it runs on.
+const fn stall_seconds() -> u64 {
+    900
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -782,9 +792,14 @@ mod tests {
             config.gpu,
             Some(Gpu {
                 switch: "http://127.0.0.1:5017".into(),
-                tenant: "video".into()
-            })
+                tenant: "video".into(),
+                stall_seconds: 900,
+            }),
+            "a take ComfyUI does not move on with for 15 minutes is taken for stuck"
         );
+        let never = SAMPLE.replace("  tenant: video\n", "  tenant: video\n  stall_seconds: 0\n");
+        let never = parse(&never, Some("/home/u")).expect("valid");
+        assert_eq!(never.gpu.map(|gpu| gpu.stall_seconds), Some(0));
         assert_eq!(config.video, Video::default());
         assert_eq!(config.model.text_encoder, "te.safetensors");
         assert_eq!(

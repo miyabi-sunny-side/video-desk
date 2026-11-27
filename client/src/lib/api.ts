@@ -77,6 +77,8 @@ export interface Take {
   phase_since_unix: number;
   waiting_for: string[];
   failure: { at: Stage; message: string } | null;
+  /** How often its graph was queued in ComfyUI: more than once when ComfyUI lost it or got stuck with it. */
+  sends?: number;
   /** What it made, once it is done. */
   video: string | null;
   took: Took;
@@ -123,6 +125,8 @@ export interface Job {
   phase_since_unix: number;
   waiting_for: string[];
   failure: { at: Stage; message: string } | null;
+  /** How often the graph of the take it shows was queued in ComfyUI. */
+  sends?: number;
   /** The prompt every take is made from, once it is written. */
   prompt: string | null;
   /** How it comes by its prompt: `given` when the prompt came with the order, beside the instruction. */

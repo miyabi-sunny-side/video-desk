@@ -390,6 +390,30 @@ describe("status", () => {
         null,
       ),
     ).toEqual({ text: "gpu-switch の応答を待っています", tone: "busy" });
+    expect(
+      status(
+        job({ phase: "waiting", waiting_for: ["ComfyUI restart"] }),
+        1010,
+        null,
+      ),
+    ).toEqual({ text: "ComfyUI を起こし直しています", tone: "busy" });
+  });
+
+  it("says that a take was sent to ComfyUI again", () => {
+    const again = job({
+      phase: "generating",
+      phase_since_unix: 1000,
+      sends: 2,
+    });
+    expect(status(again, 1083, null)).toEqual({
+      text: "送り直して生成中 1:23",
+      tone: "busy",
+    });
+    expect(status(again, 1083, 160).text).toBe(
+      "送り直して生成中 1:23（およそ 2:40）",
+    );
+    const once = job({ phase: "generating", phase_since_unix: 1000, sends: 1 });
+    expect(status(once, 1083, null).text).toBe("生成中 1:23");
   });
 
   it("counts the time a video has been in the making, next to the usual time", () => {

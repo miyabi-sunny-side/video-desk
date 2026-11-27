@@ -15,6 +15,11 @@ that did not have it, and stops it when the GPU is given back.
   sample        the file under DIR that is saved in place of sample.mp4
   sample_still  the file under DIR that is saved as the picture of a still
   hold          while present, queued prompts stay unfinished (the ones that ended before stay ended)
+  comfy_stuck   while present, ComfyUI is stuck with the prompts it was given: they stay unfinished,
+                and its log does not move. The switch below removes it when it starts ComfyUI anew,
+                unless it holds "always"
+  GET /internal/logs/raw answers the newest line of its log, which moves at every look, unless
+                ComfyUI is stuck
   comfy_reject  while present, POST /prompt answers 400 with a node error
   comfy_error   while present, a prompt ends with an execution error
   comfy_down    while present, every request answers 503
@@ -63,6 +68,12 @@ gpu-switch (SWITCH_PORT), as gpu-switch 0.1.4 answers, with leases: a request wi
   switch_down   while present, every request is closed without an answer
   switch_error  while present, POST /api/switch answers with the error of the status the flag
                 holds: 500 (failed: ComfyUI did not start) or 404 (unknown_tenant)
+  hung          at the next request of the holder of the lease, the lease is found taken back
+                because ComfyUI gave no answer (taken_back with reason "hung"): ComfyUI was
+                stopped, and the request starts it anew (the flag is removed)
+  release_hold  while present, POST /api/release is not answered
+  POST /api/release with "force" takes the GPU and the lease from the tenant and stops ComfyUI,
+  as the real one's evict and the stop of its units do
   A holder of a lease that gives the GPU back leaves stopped_before_done: ComfyUI would be
   stopped under a take that has not said it is done. POST /api/done is noted with whether the
   tenant held a lease then ("held"), the files ComfyUI's output holds for the desk ("output")
@@ -141,6 +152,7 @@ asking = [0, 0]  # the requests the LLM has at the moment, and the most it had a
 GIB = 1 << 30
 lease = [None]  # the lease gpu-switch holds for a tenant: tenant, since, renewed
 taken_back = [None]  # the last lease gpu-switch took back
+newest_line = [None]  # the newest line of ComfyUI's log
 
 
 REF_NAMES = {f"ref_images.ref_image_{n}" for n in range(9)}
@@ -303,8 +315,13 @@ def end():
         for pid in entries:
             if pid in ended or pid not in prompts:
                 continue
-            if pid in stopped and now >= stopped[pid] or pid not in stopped and not flag("hold"):
+            if pid in stopped and now >= stopped[pid] or pid not in stopped and not held_back():
                 ended.append(pid)
+
+
+def held_back():
+    """Whether the prompts that are given stay unfinished: held, or ComfyUI is stuck."""
+    return flag("hold") or flag("comfy_stuck")
 
 
 def history(count):
@@ -338,6 +355,12 @@ class Comfy(Base):
         end()
         if self.path == "/system_stats":
             return self.answer(free_memory())
+        if self.path == "/internal/logs/raw":
+            with lock:
+                if not flag("comfy_stuck") or newest_line[0] is None:
+                    newest_line[0] = {"t": "%.6f" % time.time(), "m": "\r 50%|#####     | 4/8"}
+                line = newest_line[0]
+            return self.answer({"entries": [line], "size": {"cols": 80, "rows": 24}})
         url = urllib.parse.urlsplit(self.path)
         if url.path == "/history":
             note(self.service, "GET", self.path)
@@ -365,7 +388,7 @@ class Comfy(Base):
                     return self.answer({})
                 messages = [["execution_start", {}], ["execution_interrupted", {}]]
                 return self.answer({pid: {"status": {"status_str": "error", "completed": False, "messages": messages}, "outputs": {}}})
-            if flag("hold") and not over:
+            if held_back() and not over:
                 return self.answer({})
             if flag("comfy_error"):
                 messages = [["execution_start", {}], ["execution_error", {"node_type": "SamplerCustomAdvanced", "exception_message": "CUDA out of memory\n"}]]
@@ -397,7 +420,7 @@ class Comfy(Base):
         if self.path == "/queue":
             # what has not ended: everything while held, and a stopped prompt until it has left
             now = time.time()
-            holding = flag("hold")
+            holding = held_back()
             with lock:
                 running = [[n, pid, graphs.get(pid, {}), {}, []] for n, pid in enumerate(entries)
                            if pid in prompts and pid not in ended
@@ -612,6 +635,16 @@ class Switch(Base):
             if flag("switch_old") and "lease" in data:
                 return self.answer(b"Failed to deserialize the JSON body into the target type: unknown field `lease`\n",
                                    422, "text/plain; charset=utf-8")
+            if flag("hung"):
+                with lock:
+                    held = lease[0]
+                    if held and held["tenant"] == to:
+                        os.remove(path("hung"))
+                        lease[0] = None
+                        taken_back[0] = {"tenant": to, "reason": "hung", "at_unix": int(time.time()), "after_seconds": 300}
+                        if flag("owner"):
+                            os.remove(path("owner"))
+                        mark("comfy_off")
             if flag("take_back"):
                 with lock:
                     held = lease[0]
@@ -637,6 +670,8 @@ class Switch(Base):
                 if flag("comfy_off"):
                     forget()
                     os.remove(path("comfy_off"))
+                    if flag("comfy_stuck") and open(path("comfy_stuck")).read().strip() != "always":
+                        os.remove(path("comfy_stuck"))
                 empty()
             with open(path("owner"), "w") as f:
                 f.write(to)
@@ -670,8 +705,22 @@ class Switch(Base):
                 hand_away(following)
             return self.answer({"tenant": tenant, "ended": True, "owner": self.owner(), "next": following})
         if self.path == "/api/release":
+            while flag("release_hold"):
+                time.sleep(0.05)
             if flag("release_busy"):
                 return self.answer({"error": "busy", "message": "in the middle of a job: video", "busy": ["video"]}, 409)
+            if data.get("force"):
+                before = self.owner()
+                with lock:
+                    held = lease[0]
+                    if held and held["tenant"] == data.get("tenant"):
+                        lease[0] = None
+                        taken_back[0] = {"tenant": held["tenant"], "reason": "forced", "at_unix": int(time.time()), "after_seconds": 0}
+                if flag("owner"):
+                    os.remove(path("owner"))
+                mark("comfy_off")
+                empty()
+                return self.answer({"from": before, "to": None, "owner": None, "changed": before is not None, "forced": True, "freed": True})
             before = self.owner()
             changed = before == data.get("tenant")
             with lock:

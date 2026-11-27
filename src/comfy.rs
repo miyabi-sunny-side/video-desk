@@ -120,6 +120,17 @@ pub fn queued_as(status: u16, body: &str, id: &str) -> Result<String, Unsent> {
     }
 }
 
+/// The newest line of ComfyUI's log, from `GET /internal/logs/raw`: when it was written, which
+/// changes with every line and with every step a progress bar shows. Empty for a log without
+/// a line yet; `None` for an answer that holds no log.
+#[must_use]
+pub fn newest_line(log: &Value) -> Option<String> {
+    let lines = log["entries"].as_array()?;
+    Some(lines.last().map_or_else(String::new, |line| {
+        line["t"].as_str().unwrap_or_default().to_owned()
+    }))
+}
+
 /// Whether `GET /queue` shows prompt `id` as the one running.
 #[must_use]
 pub fn running(queue: &Value, id: &str) -> bool {
@@ -367,6 +378,23 @@ impl Comfy {
         }
     }
 
+    /// The newest line of ComfyUI's log ([`newest_line`]): `None` when it answers without one,
+    /// as a ComfyUI from before it showed its log does. `Err` means it did not answer.
+    pub async fn log(&self) -> Result<Option<String>, String> {
+        let response = self
+            .http
+            .get(format!("{}/internal/logs/raw", self.base))
+            .timeout(QUICK)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        if !response.status().is_success() {
+            return Ok(None);
+        }
+        let log: Option<Value> = response.json().await.ok();
+        Ok(log.and_then(|log| newest_line(&log)))
+    }
+
     /// What ComfyUI shows of its work ([`Work`]): the prompts of `GET /queue`, and the newest
     /// entry of its history, from `GET /history?max_items=1`. Only their ids are read. The
     /// queue is read first: a prompt leaves it for the history, so one that ends in between
@@ -611,6 +639,23 @@ mod tests {
         assert!(queued(&queue, "p2"), "p2 waits");
         assert!(!queued(&queue, "p3"), "p3 has ended");
         assert!(!queued(&json!({}), "p1"), "an empty answer");
+    }
+
+    #[test]
+    fn the_log_is_told_by_when_its_newest_line_was_written() {
+        // as ComfyUI answers: a step of a progress bar replaces the line before it
+        let log = json!({"entries": [
+            {"t": "2026-11-27T00:27:04.101", "m": "got prompt\n"},
+            {"t": "2026-11-27T00:34:31.552", "m": "\r 12%|█▎        | 1/8 [00:27<03:09, 27.0s/it]"}
+        ], "size": {"cols": 80, "rows": 24}});
+        assert_eq!(newest_line(&log), Some("2026-11-27T00:34:31.552".into()));
+        assert_eq!(
+            newest_line(&json!({"entries": [], "size": {}})),
+            Some(String::new()),
+            "no line yet"
+        );
+        assert_eq!(newest_line(&json!({})), None, "no log");
+        assert_eq!(newest_line(&Value::Null), None);
     }
 
     #[test]

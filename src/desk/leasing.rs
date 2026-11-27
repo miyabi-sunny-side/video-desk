@@ -27,6 +27,8 @@ const ASK_AGAIN: Duration = Duration::from_secs(3);
 const LINE_WAIT: Duration = Duration::from_secs(10);
 /// What a take waits for, in `waiting_for`, while gpu-switch does not answer.
 const GPU_SWITCH: &str = "gpu-switch";
+/// What a take waits for, in `waiting_for`, while ComfyUI, stuck with it, is started anew.
+const RESTART: &str = "ComfyUI restart";
 
 /// What a take asks gpu-switch for the GPU for, which decides how it asks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -199,6 +201,36 @@ impl Desk {
                 false
             }
         }
+    }
+
+    /// Has ComfyUI, stuck with a take, started anew: gpu-switch takes the GPU back from the
+    /// tenant by force, which ends ComfyUI's jobs and stops it, and the take asks for the GPU
+    /// again as for a new one ([`Desk::take_gpu`]), which starts ComfyUI. Meanwhile the take
+    /// says so. The lease ends with the force: it is not renewed until the take holds a new one.
+    /// `Ok(false)` when gpu-switch did not take the GPU back, and ComfyUI was not started anew.
+    pub(super) async fn restart(
+        &self,
+        job: &Job,
+        take: &Take,
+        switch: &Switch,
+    ) -> Result<bool, String> {
+        self.update_take(&job.id, take.n, |take| {
+            if take.phase != Phase::Waiting {
+                take.enter(Phase::Waiting, now());
+            }
+            take.waiting_for = vec![RESTART.to_owned()];
+        });
+        {
+            let _line = self.lease_line.lock().await;
+            if let Err(e) = switch.force_release().await {
+                warn!(job = %job.id, take = take.n, "{e}: ComfyUI was not started anew");
+                self.update_take(&job.id, take.n, |take| take.waiting_for.clear());
+                return Ok(false);
+            }
+            *self.leasing() = Leasing::default();
+        }
+        self.take_gpu(job, take, switch, Asking::ToMake).await?;
+        Ok(true)
     }
 
     /// The worker that renews the lease while a take holds one, as often as gpu-switch says.

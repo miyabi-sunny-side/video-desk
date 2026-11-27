@@ -1,7 +1,74 @@
 //! Following a prompt the desk queued in ComfyUI: what to do about it, by what ComfyUI says
 //! of it and what lies in its output directory. The same for a job the desk has just queued
 //! and for one it finds queued when it starts: ComfyUI goes on while the desk is stopped.
+//! And whether ComfyUI still moves on with it ([`Moving`]).
 use crate::{comfy::Progress, job};
+use std::time::{Duration, Instant};
+
+/// What ComfyUI showed at one look while it makes a take.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Shown {
+    /// The newest line of its log: it changes with every line it writes, and with every step
+    /// of a progress bar.
+    Log(String),
+    /// It answered, but showed no log to go by.
+    NoLog,
+    /// It gave no answer.
+    Nothing,
+}
+
+/// Why a take is taken for stuck in ComfyUI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stall {
+    /// ComfyUI gave no answer.
+    Silent,
+    /// ComfyUI answered, but its log did not move.
+    Unmoved,
+}
+
+/// Since when ComfyUI has not moved on while it makes a take: what its log showed last, and
+/// when that changed.
+#[derive(Debug, Clone)]
+pub struct Moving {
+    mark: Option<String>,
+    since: Instant,
+}
+
+impl Moving {
+    /// A take that was sent at `now`.
+    #[must_use]
+    pub fn new(now: Instant) -> Self {
+        Self {
+            mark: None,
+            since: now,
+        }
+    }
+
+    /// Counts anew from `now`: the take was sent again, or ComfyUI was started anew.
+    pub fn begin(&mut self, now: Instant) {
+        *self = Self::new(now);
+    }
+
+    /// Puts down what ComfyUI showed at `now`, and answers why the take is stuck once nothing
+    /// moved for `stall` (zero: it is never taken for stuck). A log that changed is a move; no
+    /// answer is none. An answer without a log tells nothing, and is not held against the take.
+    pub fn look(&mut self, shown: Shown, now: Instant, stall: Duration) -> Option<Stall> {
+        let why = match shown {
+            Shown::Log(mark) if self.mark.as_ref() != Some(&mark) => {
+                self.mark = Some(mark);
+                self.since = now;
+                return None;
+            }
+            Shown::Log(_) => Stall::Unmoved,
+            Shown::NoLog => {
+                self.since = now;
+                return None;
+            }
+            Shown::Nothing => Stall::Silent,
+        };
+        (!stall.is_zero() && now.saturating_duration_since(self.since) >= stall).then_some(why)
+    }
+}
 
 /// What the desk does about a prompt it queued.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -224,6 +291,99 @@ mod tests {
         picture.extend(end);
         assert!(whole("j1_00001_.png", &picture));
         assert!(!whole("j1_00001_.png", &end), "no picture before it");
+    }
+
+    const STALL: Duration = Duration::from_mins(15);
+
+    fn log(line: &str) -> Shown {
+        Shown::Log(line.to_owned())
+    }
+
+    #[test]
+    fn a_take_whose_log_keeps_moving_is_never_stuck_however_long_it_takes() {
+        let sent = Instant::now();
+        let mut moving = Moving::new(sent);
+        for minute in 1..=60_u64 {
+            let at = sent + Duration::from_secs(60 * minute);
+            assert_eq!(
+                moving.look(log(&format!("step {minute}")), at, STALL),
+                None,
+                "minute {minute}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_take_whose_log_stands_still_is_stuck_once_the_stall_is_over() {
+        let sent = Instant::now();
+        let mut moving = Moving::new(sent);
+        assert_eq!(moving.look(log("loading"), sent, STALL), None);
+        let almost = sent + Duration::from_secs(899);
+        assert_eq!(moving.look(log("loading"), almost, STALL), None);
+        assert_eq!(
+            moving.look(log("loading"), sent + STALL, STALL),
+            Some(Stall::Unmoved)
+        );
+        // a line it writes at last starts the count anew
+        let later = sent + STALL + Duration::from_secs(5);
+        assert_eq!(moving.look(log("sampling"), later, STALL), None);
+        assert_eq!(moving.look(log("sampling"), later + STALL / 2, STALL), None);
+    }
+
+    #[test]
+    fn no_answer_is_no_move() {
+        let sent = Instant::now();
+        let mut moving = Moving::new(sent);
+        assert_eq!(moving.look(log("step 3"), sent, STALL), None);
+        let half = sent + STALL / 2;
+        assert_eq!(moving.look(Shown::Nothing, half, STALL), None);
+        assert_eq!(
+            moving.look(Shown::Nothing, sent + STALL, STALL),
+            Some(Stall::Silent)
+        );
+        // the same line once it answers again: it did not move meanwhile
+        assert_eq!(
+            moving.look(log("step 3"), sent + STALL, STALL),
+            Some(Stall::Unmoved)
+        );
+    }
+
+    #[test]
+    fn a_comfyui_that_shows_no_log_is_never_taken_for_stuck() {
+        let sent = Instant::now();
+        let mut moving = Moving::new(sent);
+        for hour in 1..=5_u64 {
+            let at = sent + Duration::from_hours(hour);
+            assert_eq!(moving.look(Shown::NoLog, at, STALL), None, "hour {hour}");
+        }
+        // it counts from the last answer it gave without a log
+        let at = sent + Duration::from_hours(5) + STALL;
+        assert_eq!(moving.look(Shown::Nothing, at, STALL), Some(Stall::Silent));
+    }
+
+    #[test]
+    fn no_stall_never_takes_a_take_for_stuck() {
+        let sent = Instant::now();
+        let mut moving = Moving::new(sent);
+        let day = sent + Duration::from_hours(24);
+        assert_eq!(moving.look(log("x"), sent, Duration::ZERO), None);
+        assert_eq!(moving.look(log("x"), day, Duration::ZERO), None);
+        assert_eq!(moving.look(Shown::Nothing, day, Duration::ZERO), None);
+    }
+
+    #[test]
+    fn a_take_sent_again_is_counted_from_then() {
+        let sent = Instant::now();
+        let mut moving = Moving::new(sent);
+        assert_eq!(moving.look(log("x"), sent, STALL), None);
+        let again = sent + STALL;
+        moving.begin(again);
+        assert_eq!(moving.look(log("x"), again, STALL), None, "its first look");
+        assert_eq!(moving.look(log("x"), again + STALL / 2, STALL), None);
+        assert_eq!(
+            moving.look(log("x"), again + STALL, STALL),
+            Some(Stall::Unmoved)
+        );
     }
 
     #[test]

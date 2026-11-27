@@ -41,6 +41,9 @@ struct Setup {
     depot: bool,
     ffmpeg: Ffmpeg,
     offer: Offer,
+    /// How long ComfyUI may not move on with a take before it is started anew; the default of
+    /// the settings when `None`.
+    stall: Option<u32>,
 }
 
 /// The models the desk under test offers.
@@ -70,6 +73,7 @@ impl Default for Setup {
             depot: true,
             ffmpeg: Ffmpeg::Real,
             offer: Offer::One,
+            stall: None,
         }
     }
 }
@@ -211,8 +215,12 @@ impl Rig {
     async fn set_up(setup: Setup) -> Self {
         let mut rig = Rig::stand_ins();
         let gpu = if setup.switch {
+            let stall = setup
+                .stall
+                .map(|seconds| format!("  stall_seconds: {seconds}\n"))
+                .unwrap_or_default();
             format!(
-                "gpu:\n  switch: http://127.0.0.1:{}\n  tenant: video\n",
+                "gpu:\n  switch: http://127.0.0.1:{}\n  tenant: video\n{stall}",
                 rig.switch
             )
         } else {
@@ -11521,6 +11529,127 @@ mod leases {
             "each take tries a lease, and asks as before"
         );
         assert!(rig.posts("gpu-switch", "/api/done").is_empty());
+    }
+
+    /// The requests that took the GPU back from the tenant by force.
+    fn forced(rig: &Rig) -> Vec<Value> {
+        rig.posts("gpu-switch", "/api/release")
+            .into_iter()
+            .filter(|body| body["force"] == true)
+            .collect()
+    }
+
+    /// A desk that takes ComfyUI for stuck once it has not moved on with a take for `seconds`.
+    async fn stalling(seconds: u32) -> Rig {
+        Rig::set_up(Setup {
+            stall: Some(seconds),
+            ..Setup::default()
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_take_comfyui_is_stuck_with_has_comfyui_started_anew_and_is_sent_once_more() {
+        let rig = stalling(1).await;
+        rig.set("comfy_stuck", "");
+        rig.set("release_hold", "");
+        let id = rig.ordered(words("猫が振り向く")).await;
+        rig.reaches(&id, "generating").await;
+        // what the take says while gpu-switch takes the GPU back
+        waits_for(&rig, &id, 1, "ComfyUI restart").await;
+        rig.clear("release_hold");
+        let job = rig.reaches(&id, "done").await;
+        assert_eq!(job["failure"], Value::Null, "{job}");
+        assert_eq!(job["sends"], 2, "sent once more: {job}");
+        assert_eq!(forced(&rig), [json!({"tenant": "video", "force": true})]);
+        let dones = said_done(&rig, 1).await;
+        assert_eq!(dones[0]["held"], true, "under a new lease: {dones:?}");
+        let prompt = format!("prompt {id}");
+        assert_eq!(
+            steps(&rig)[..6],
+            ["lease", &prompt, "release", "lease", &prompt, "done"],
+            "the GPU taken back, asked for again, and the take sent again"
+        );
+        assert_eq!(rig.saved(), [video(&id)], "made once, and kept");
+    }
+
+    #[tokio::test]
+    async fn a_take_comfyui_is_stuck_with_again_after_it_was_started_anew_fails_and_says_why() {
+        let rig = stalling(1).await;
+        rig.set("comfy_stuck", "always");
+        let id = rig.ordered(words("猫が振り向く")).await;
+        let job = rig.reaches(&id, "failed").await;
+        assert_eq!(job["failure"]["at"], "comfyui", "{job}");
+        assert_eq!(
+            job["failure"]["message"],
+            "ComfyUI did not move on with the take for 1 s, also after it was started anew"
+        );
+        assert_eq!(job["sends"], 2, "{job}");
+        assert_eq!(forced(&rig).len(), 1, "started anew once");
+        said_done(&rig, 1).await;
+    }
+
+    #[tokio::test]
+    async fn a_take_whose_comfyui_gives_no_answer_is_made_once_it_is_started_anew_and_so_is_the_next()
+     {
+        let rig = stalling(4).await;
+        rig.set("hold", "");
+        let id = rig.ordered(words("猫が振り向く")).await;
+        rig.reaches(&id, "generating").await;
+        rig.posted("comfyui", "/prompt").await;
+        let two = rig.added(&id).await;
+        // ComfyUI stops answering, while the GPU stays the tenant's
+        rig.set("comfy_off", "");
+        // longer than twenty looks at the tempo of the tests
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let take = rig.take(&id, 1).await;
+        assert_eq!(take["phase"], "generating", "not failed: {take}");
+        assert!(forced(&rig).is_empty(), "not taken for stuck yet");
+        rig.clear("hold");
+        let made = rig.take_reaches(&id, 1, "done").await;
+        assert_eq!(made["failure"], Value::Null, "{made}");
+        assert_eq!(made["sends"], 2, "{made}");
+        assert_eq!(forced(&rig).len(), 1, "started anew once");
+        let next = rig.take_reaches(&id, two, "done").await;
+        assert_eq!(next["failure"], Value::Null, "{next}");
+        assert_eq!(sent(&rig, &stem(&id, two)), 1, "the next take made once");
+        said_done(&rig, 2).await;
+    }
+
+    #[tokio::test]
+    async fn a_take_gpu_switch_took_the_gpu_back_from_twice_for_a_comfyui_without_answer_fails() {
+        let rig = Rig::new().await;
+        rig.set("hold", "");
+        let id = rig.ordered(words("猫が振り向く")).await;
+        rig.reaches(&id, "generating").await;
+        rig.posted("comfyui", "/prompt").await;
+        // ComfyUI gives no answer, and gpu-switch takes the GPU back for it and starts it anew
+        rig.set("comfy_off", "");
+        rig.set("hung", "");
+        sent_times(&rig, &id, 2).await;
+        // the same once more
+        rig.set("comfy_off", "");
+        rig.set("hung", "");
+        let job = rig.reaches(&id, "failed").await;
+        assert_eq!(
+            job["failure"]["message"],
+            "gpu-switch took the GPU back, ComfyUI giving no answer on the take, also after it was started anew"
+        );
+        assert_eq!(sent(&rig, &id), 2, "not sent a third time");
+        assert!(forced(&rig).is_empty(), "gpu-switch took it back by itself");
+    }
+
+    #[tokio::test]
+    async fn a_take_comfyui_keeps_moving_on_with_is_not_taken_for_stuck_however_long_it_takes() {
+        let rig = stalling(1).await;
+        rig.set("hold", "");
+        let id = rig.ordered(words("猫が振り向く")).await;
+        rig.reaches(&id, "generating").await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        rig.clear("hold");
+        let job = rig.reaches(&id, "done").await;
+        assert_eq!(job["sends"], 1, "{job}");
+        assert!(forced(&rig).is_empty(), "never taken for stuck");
     }
 }
 
