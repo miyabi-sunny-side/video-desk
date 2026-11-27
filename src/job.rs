@@ -77,6 +77,9 @@ pub enum Slot {
     Base,
     /// From 1, the number the prompt calls the picture by.
     Reference(usize),
+    /// Reference picture `n` (from 1) of step `step` (from 2) of a still: the prompt of that
+    /// step calls it by the number after the picture it changes.
+    StepReference(usize, usize),
 }
 
 impl Slot {
@@ -88,6 +91,7 @@ impl Slot {
             Self::Last => format!("last.{ext}"),
             Self::Base => format!("base.{ext}"),
             Self::Reference(n) => format!("ref{n}.{ext}"),
+            Self::StepReference(step, n) => format!("step{step}-ref{n}.{ext}"),
         }
     }
 
@@ -99,6 +103,7 @@ impl Slot {
             Self::Last => "last".into(),
             Self::Base => "base".into(),
             Self::Reference(n) => format!("ref{n}"),
+            Self::StepReference(step, n) => format!("step{step}-ref{n}"),
         }
     }
 }
@@ -141,6 +146,23 @@ impl Pictures {
             .iter()
             .any(|(_, picture)| picture.file == file || thumb(&picture.file) == file)
     }
+}
+
+/// A step of a still after its first: what it asks of the picture the step before it made,
+/// with reference pictures of its own. The first step is the job's own words, reference
+/// pictures and prompt, so a still of one step is written down as before there were steps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Step {
+    /// What the user wrote for the step.
+    pub instruction: String,
+    #[serde(default)]
+    pub refs: Vec<Picture>,
+    /// What the model is given for the step, written with the prompt of the job.
+    #[serde(default)]
+    pub prompt: Option<String>,
+    /// The LLM's account of the step, in the user's language.
+    #[serde(default)]
+    pub gist: Option<String>,
 }
 
 /// Where a job stopped.
@@ -241,6 +263,10 @@ pub struct Take {
     /// The image model a still's take is made with, in the same way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_model: Option<ImageChoice>,
+    /// What the steps of a still before its last made, in their order, where they lie as
+    /// [`Self::video`] does: in ComfyUI's output directory, or with the job ([`kept_midway`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub midway: Vec<String>,
 }
 
 /// The models a take is made with, as [`Job::made_with`] answers: a video model, and for a
@@ -347,6 +373,10 @@ pub struct Job {
     pub kind: Kind,
     /// The image model a still is made with, as the settings had it when it was ordered.
     pub image_model: Option<ImageChoice>,
+    /// The steps of a still after its first, in their order: each is made from the picture
+    /// the one before it made. None for a video, and for a still of one step.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<Step>,
     /// Its makings, by their numbers. Never empty: a job goes with its last take.
     pub takes: Vec<Take>,
     /// The take the user chose to be the job's video: what an export joins. `None` until one
@@ -398,6 +428,8 @@ struct Record {
     kind: Kind,
     #[serde(default)]
     image_model: Option<ImageChoice>,
+    #[serde(default)]
+    steps: Vec<Step>,
     #[serde(default)]
     takes: Option<Vec<Take>>,
     #[serde(default)]
@@ -455,6 +487,7 @@ impl TryFrom<Record> for Job {
                 owed: record.owed,
                 model: None,
                 image_model: None,
+                midway: Vec::new(),
             }],
         };
         let numbered = takes.iter().map(|take| take.n).max().unwrap_or(0);
@@ -475,6 +508,7 @@ impl TryFrom<Record> for Job {
             model: record.model,
             kind: record.kind,
             image_model: record.image_model,
+            steps: record.steps,
             chosen: record.chosen,
             last_take: record.last_take.max(numbered),
             // what a job owed then was its pictures as well
@@ -499,11 +533,56 @@ fn asked(created_unix: u64, created_micros: u64) -> u64 {
 impl Job {
     /// The prompt the takes are made from, once there is one: the one the job came with or
     /// the LLM wrote, or for a `raw` job its own words.
+    /// For a still of steps, once each of them has its prompt as well: they are written
+    /// together.
     #[must_use]
     pub fn ready(&self) -> Option<&str> {
-        self.prompt
+        let first = self
+            .prompt
             .as_deref()
-            .or_else(|| self.raw.then_some(self.instruction.as_str()))
+            .or_else(|| self.raw.then_some(self.instruction.as_str()))?;
+        self.steps
+            .iter()
+            .all(|step| step.prompt.is_some())
+            .then_some(first)
+    }
+
+    /// The prompts of every step, in their order, once the job is [`Self::ready`]: none
+    /// before.
+    #[must_use]
+    pub fn prompts(&self) -> Vec<&str> {
+        let Some(first) = self.ready() else {
+            return Vec::new();
+        };
+        let after = self.steps.iter().filter_map(|step| step.prompt.as_deref());
+        std::iter::once(first).chain(after).collect()
+    }
+
+    /// Every picture of the job with its slot: those of [`Pictures::all`], then the reference
+    /// pictures of its steps, step by step.
+    #[must_use]
+    pub fn every_picture(&self) -> Vec<(Slot, &Picture)> {
+        let mut all = self.pictures.all();
+        for (k, step) in self.steps.iter().enumerate() {
+            for (n, picture) in step.refs.iter().enumerate() {
+                all.push((Slot::StepReference(k + 2, n + 1), picture));
+            }
+        }
+        all
+    }
+
+    /// Whether `file` is one of the job's pictures or one of their small copies.
+    #[must_use]
+    pub fn has(&self, file: &str) -> bool {
+        self.every_picture()
+            .iter()
+            .any(|(_, picture)| picture.file == file || thumb(&picture.file) == file)
+    }
+
+    /// Every reference picture of the job: its own, then those of its steps.
+    pub fn refs(&self) -> impl Iterator<Item = &Picture> {
+        let after = self.steps.iter().flat_map(|step| step.refs.iter());
+        self.pictures.refs.iter().chain(after)
     }
 
     /// The name of the file what take `n` made has once it lies with the job.
@@ -579,6 +658,7 @@ impl Job {
             owed: Owed::default(),
             model: None,
             image_model: None,
+            midway: Vec::new(),
         });
         self.last_take
     }
@@ -896,7 +976,7 @@ fn is_kept(name: &str) -> bool {
 /// Where the video a take names lies. `None` for a name this desk never gives.
 #[must_use]
 pub fn place(video: &str) -> Option<Place> {
-    if is_kept(video) {
+    if is_kept(video) || is_kept_midway(video) {
         Some(Place::Kept)
     } else {
         owns(video).then_some(Place::Output)
@@ -912,6 +992,60 @@ pub fn saved_for(stem: &str, file: &str) -> bool {
         && file
             .strip_prefix(stem)
             .is_some_and(|rest| rest.starts_with('_'))
+}
+
+/// Whether `file`, as [`saved_for`] tells, is what the take made itself, and not a picture one
+/// of its steps made on the way ([`midway_prefix`]).
+#[must_use]
+pub fn made_for(stem: &str, file: &str) -> bool {
+    saved_for(stem, file) && !file[stem.len()..].starts_with(MIDWAY)
+}
+
+/// What ComfyUI's files of the picture step `k` (from 1) of a still's take makes on the way
+/// begin with: they lie beside the take's still, and are saved for the take ([`saved_for`]).
+#[must_use]
+pub fn midway_prefix(stem: &str, k: usize) -> String {
+    prefix(&format!("{stem}{MIDWAY}{k}"))
+}
+
+/// The step (from 1) that made `file`, relative to ComfyUI's output directory, on the way to
+/// the still of the take whose [`stem`] is `stem`. `None` for any other file.
+#[must_use]
+pub fn midway_step(stem: &str, file: &str) -> Option<usize> {
+    let name = file.strip_prefix(&prefix(""))?;
+    let rest = name.strip_prefix(stem)?.strip_prefix(MIDWAY)?;
+    let (k, _) = rest.split_once('_')?;
+    let number = k.parse::<usize>().ok()?;
+    (number > 0 && number.to_string() == k && is_id(stem)).then_some(number)
+}
+
+/// What the name of a picture made on the way has after the take's stem, before its step.
+const MIDWAY: &str = "_step";
+
+/// The name of the file the picture step `k` (from 1) made on the way to the still of take
+/// `n` has once it lies with the job.
+#[must_use]
+pub fn kept_midway(n: u32, k: usize) -> String {
+    if n == 1 {
+        format!("still-step{k}.png")
+    } else {
+        format!("still-{n}-step{k}.png")
+    }
+}
+
+/// Whether `name` is one [`kept_midway`] gives.
+fn is_kept_midway(name: &str) -> bool {
+    let plain = |text: &str, least: u64| {
+        text.parse::<u64>()
+            .is_ok_and(|v| v >= least && v.to_string() == text)
+    };
+    let Some((still, k)) = name
+        .strip_suffix(".png")
+        .and_then(|stem| stem.rsplit_once("-step"))
+    else {
+        return false;
+    };
+    plain(k, 1) && (still == "still" || still.strip_prefix("still-").is_some_and(|n| plain(n, 2)))
 }
 
 #[cfg(test)]
@@ -948,7 +1082,9 @@ pub(crate) fn sample(id: &str, phase: Phase) -> Job {
             owed: Owed::default(),
             model: None,
             image_model: None,
+            midway: Vec::new(),
         }],
+        steps: Vec::new(),
         chosen: None,
         last_take: 1,
         pictures_left: false,
@@ -2237,5 +2373,150 @@ mod tests {
         assert_eq!(shown["image_model"]["name"], "画像 B");
         assert_eq!(shown["takes"][1]["image_model"]["name"], "画像 B");
         assert_eq!(shown["takes"][1]["model"], serde_json::Value::Null);
+    }
+
+    /// A still of three steps as this version writes it: the first step is the job's own
+    /// words, picture and prompt, the steps after it lie under `steps`, and each take keeps
+    /// the pictures its steps before the last made.
+    fn of_three_steps() -> serde_json::Value {
+        let mut still = a_still_of_v0_1_47();
+        still["steps"] = serde_json::json!([
+            {"instruction": "帽子をかぶせる",
+             "refs": [{"file": "step2-ref1.png", "width": 80, "height": 40, "name": "帽子.png"}],
+             "prompt": "Put the hat of <Picture 2> on the cat in <Picture 1>.", "gist": "帽子をかぶせます。"},
+            {"instruction": "背景を海にする", "refs": [], "prompt": null, "gist": null}
+        ]);
+        still["takes"][0]["midway"] = serde_json::json!([
+            "video/desk/20261127-091500-1aaa_step1_00001_.png",
+            "video/desk/20261127-091500-1aaa_step2_00001_.png"
+        ]);
+        still
+    }
+
+    /// A job.json of a still as v0.1.47 wrote it: one step, takes with models of their own.
+    fn a_still_of_v0_1_47() -> serde_json::Value {
+        let mut still = before_takes_had_models();
+        still["kind"] = "still".into();
+        still["model"] = serde_json::Value::Null;
+        still["seconds"] = 0.into();
+        still["pictures"] = serde_json::json!({
+            "first": null, "last": null,
+            "base": {"file": "base.png", "width": 864, "height": 480, "name": "猫.png"},
+            "refs": [{"file": "ref1.png", "width": 80, "height": 40, "depot": "comfyui/a.png"}]
+        });
+        still["image_model"] = serde_json::to_value(image_choice()).expect("JSON");
+        still["takes"][0]["video"] = "video/desk/20261127-091500-1aaa_00001_.png".into();
+        still["takes"][1]["image_model"] = serde_json::to_value(image_choice()).expect("JSON");
+        still
+    }
+
+    #[test]
+    fn a_still_of_one_step_of_the_last_version_is_read_and_written_as_it_was() {
+        let kept = a_still_of_v0_1_47();
+        let job: Job = serde_json::from_value(kept.clone()).expect("readable");
+        assert!(job.steps.is_empty());
+        assert!(job.takes.iter().all(|take| take.midway.is_empty()));
+        assert_eq!(
+            serde_json::to_value(&job).expect("a job is JSON"),
+            kept,
+            "written as it was: no step and no picture on the way are written for one step"
+        );
+    }
+
+    #[test]
+    fn a_still_of_steps_is_written_down_with_them_and_read_back_as_it_was() {
+        let kept = of_three_steps();
+        let job: Job = serde_json::from_value(kept.clone()).expect("readable");
+        assert_eq!(job.steps.len(), 2);
+        assert_eq!(job.steps[0].instruction, "帽子をかぶせる");
+        assert_eq!(job.steps[0].refs[0].file, "step2-ref1.png");
+        assert_eq!(job.steps[1].prompt, None, "not written yet");
+        assert_eq!(job.takes[0].midway.len(), 2);
+        assert!(job.takes[1].midway.is_empty());
+        assert_eq!(serde_json::to_value(&job).expect("a job is JSON"), kept);
+    }
+
+    #[test]
+    fn a_still_of_steps_is_ready_once_every_step_has_its_prompt() {
+        let mut job: Job = serde_json::from_value(of_three_steps()).expect("readable");
+        job.takes[1].phase = Phase::Queued;
+        assert_eq!(job.ready(), None, "the third step has no prompt yet");
+        assert!(job.unworded());
+        job.steps[1].prompt = Some("Make the background the sea.".into());
+        assert_eq!(job.ready(), Some("A cat turns around."));
+        assert_eq!(
+            job.prompts(),
+            [
+                "A cat turns around.",
+                "Put the hat of <Picture 2> on the cat in <Picture 1>.",
+                "Make the background the sea.",
+            ]
+        );
+        assert!(!job.unworded());
+        let one = sample("a", Phase::Queued);
+        assert!(one.prompts().is_empty(), "no prompt yet");
+    }
+
+    #[test]
+    fn the_pictures_of_the_steps_follow_those_of_the_job_and_are_served_with_them() {
+        let job: Job = serde_json::from_value(of_three_steps()).expect("readable");
+        let slots: Vec<Slot> = job.every_picture().iter().map(|(slot, _)| *slot).collect();
+        assert_eq!(
+            slots,
+            [Slot::Base, Slot::Reference(1), Slot::StepReference(2, 1)]
+        );
+        assert_eq!(Slot::StepReference(2, 1).file("png"), "step2-ref1.png");
+        assert_eq!(Slot::StepReference(3, 4).name(), "step3-ref4");
+        for file in [
+            "base.png",
+            "ref1.png",
+            "step2-ref1.png",
+            "step2-ref1.thumb.jpg",
+        ] {
+            assert!(job.has(file), "{file}");
+        }
+        assert!(!job.has("step3-ref1.png"));
+        let refs: Vec<&str> = job.refs().map(|kept| kept.file.as_str()).collect();
+        assert_eq!(
+            refs,
+            ["ref1.png", "step2-ref1.png"],
+            "every reference picture"
+        );
+    }
+
+    #[test]
+    fn the_pictures_on_the_way_are_saved_and_kept_apart_from_the_still_of_a_take() {
+        assert_eq!(midway_prefix("j1", 2), "video/desk/j1_step2");
+        assert_eq!(midway_prefix("j1-t3", 1), "video/desk/j1-t3_step1");
+        assert_eq!(midway_step("j1", "video/desk/j1_step2_00001_.png"), Some(2));
+        for file in [
+            "video/desk/j1_00001_.png",
+            "video/desk/j1-t2_step1_00001_.png",
+            "video/desk/j10_step1_00001_.png",
+            "video/desk/j1_step0_00001_.png",
+            "video/desk/j1_stepx_00001_.png",
+            "j1_step1_00001_.png",
+        ] {
+            assert_eq!(midway_step("j1", file), None, "{file}");
+        }
+        // they go with the take, and are no still of it
+        assert!(saved_for("j1", "j1_step1_00001_.png"));
+        assert!(made_for("j1", "j1_00001_.png"));
+        assert!(!made_for("j1", "j1_step1_00001_.png"));
+        assert!(!made_for("j1", "j10_00001_.png"));
+        // taken in with the job, numbered as the still is
+        assert_eq!(kept_midway(1, 1), "still-step1.png");
+        assert_eq!(kept_midway(3, 2), "still-3-step2.png");
+        for name in ["still-step1.png", "still-3-step2.png"] {
+            assert_eq!(place(name), Some(Place::Kept), "{name}");
+        }
+        for name in [
+            "still-1-step1.png",
+            "still-step0.png",
+            "still-2-step.png",
+            "video-step1.mp4",
+        ] {
+            assert_eq!(place(name), None, "{name}");
+        }
     }
 }

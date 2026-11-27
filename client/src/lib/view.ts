@@ -553,14 +553,24 @@ function sameModel(a: Models, b: Models): boolean {
   );
 }
 
-/** How long a take of `like` made with the models of `made` (the take the job shows, unless another is named) usually took to generate: the median of the takes that were made with them, of the jobs of its kind and length. */
+/** How many steps a job is made in: a still of steps has one more than those after its first. */
+function stepsOf(job: Job): number {
+  return 1 + (job.steps?.length ?? 0);
+}
+
+/** How long a take of `like` made with the models of `made` (the take the job shows, unless another is named) usually took to generate: the median of the takes that were made with them, of the jobs of its kind and length, and for a still made in as many steps. */
 export function usual(
   jobs: Job[],
   like: Job,
   made: Models = like,
 ): number | null {
   const times = jobs
-    .filter((job) => job.kind === like.kind && job.seconds === like.seconds)
+    .filter(
+      (job) =>
+        job.kind === like.kind &&
+        job.seconds === like.seconds &&
+        stepsOf(job) === stepsOf(like),
+    )
     .flatMap((job) => job.takes)
     .filter((take) => take.phase === "done" && sameModel(take, made))
     .map((take) => take.took.generating)

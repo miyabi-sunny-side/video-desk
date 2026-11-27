@@ -65,6 +65,23 @@ pub struct Ask<'a> {
     /// What a reader found the last answer's prompt not to say of the request
     /// ([`crate::check::told`]).
     pub told: Option<&'a str>,
+    /// There is a picture to change, and it is not among `sights`: it is what the steps of a
+    /// still before this one made, which is not there yet when the prompts are written.
+    pub unseen: bool,
+}
+
+impl Ask<'_> {
+    /// Whether there is a picture to change: shown, or [`Self::unseen`].
+    #[must_use]
+    pub fn based(&self) -> bool {
+        self.unseen || self.sights.iter().any(|sight| sight.role == Role::Base)
+    }
+
+    /// How many pictures the prompt counts.
+    #[must_use]
+    pub fn pictures(&self) -> usize {
+        self.sights.len() + usize::from(self.unseen)
+    }
 }
 
 /// What the LLM is told about its job: how a still with `pictures` pictures is asked for. Each
@@ -115,12 +132,23 @@ pub fn body(model: Option<&str>, ask: &Ask) -> Body {
     if let Some(shape) = ask.shape {
         content.push(json!({"type": "text", "text": format!("Frame: {}.", shape.words())}));
     }
-    let based = ask.sights.iter().any(|sight| sight.role == Role::Base);
+    let based = ask.based();
     let refs = ask
         .sights
         .iter()
         .filter(|sight| matches!(sight.role, Role::Reference(_)))
         .count();
+    if ask.unseen {
+        let line = Role::Base.announce_in(ask.tags);
+        let line = line.trim_end_matches(':');
+        content.push(json!({
+            "type": "text",
+            "text": format!(
+                "{line} (the user calls it 前の段の絵): it is not shown here. It is the picture \
+                 the steps before this one made."
+            ),
+        }));
+    }
     for sight in ask.sights {
         let line = announced(sight.role, ask.tags, based, refs);
         content.push(json!({"type": "text", "text": line}));
@@ -143,7 +171,7 @@ pub fn body(model: Option<&str>, ask: &Ask) -> Body {
     if let Some(told) = ask.told {
         content.push(json!({"type": "text", "text": told}));
     }
-    let pictures = ask.sights.len();
+    let pictures = ask.pictures();
     let messages = json!([
         {"role": "system", "content": system(pictures, ask.tags)},
         {"role": "user", "content": content},
@@ -494,6 +522,7 @@ mod tests {
             missed: &[],
             tags: Tags::Picture,
             told: None,
+            unseen: false,
         }
     }
 
@@ -1308,5 +1337,54 @@ mod tests {
              Keep the boy's face, his expression, his clothes and the drawing style of <image1> \
              unchanged."
         );
+    }
+
+    #[test]
+    fn a_step_after_the_first_changes_a_picture_that_is_not_shown_when_there_is_no_picture_to_show()
+    {
+        let sights = [sight(Role::Reference(2), "data:b")];
+        let unseen = Ask {
+            unseen: true,
+            ..ask(None, &sights)
+        };
+        let (body, schema) = sent(None, &unseen);
+        assert_eq!(body["messages"][0]["content"], CHANGE, "a change");
+        assert_eq!(
+            texts(&body),
+            [
+                "The picture to change, <Picture 1> (the user calls it 前の段の絵): it is not shown \
+                 here. It is the picture the steps before this one made.",
+                "Reference image <Picture 2> (the user calls it 設定画 or 設定画1):",
+                "The request:\n猫の毛を白くする"
+            ]
+        );
+        let images = body["messages"][1]["content"].as_array().expect("parts");
+        assert_eq!(
+            images.iter().filter(|p| p["type"] == "image_url").count(),
+            1,
+            "the reference picture alone"
+        );
+        assert!(
+            schema.contains(r#""pictures":{"type":"object","properties":{"<Picture 1>""#)
+                && schema.contains(r#""keeps""#)
+                && schema.contains(r#""looks""#),
+            "{schema}"
+        );
+        // with no reference picture as well
+        let alone = Ask {
+            unseen: true,
+            ..ask(None, &[])
+        };
+        let (body, _) = sent(None, &alone);
+        assert_eq!(body["messages"][0]["content"], CHANGE);
+        assert_eq!(texts(&body).len(), 2, "{body}");
+        let (body, _) = sent(
+            None,
+            &Ask {
+                tags: Tags::Image,
+                ..alone
+            },
+        );
+        assert_eq!(body["messages"][0]["content"], CHANGE_QWEN);
     }
 }

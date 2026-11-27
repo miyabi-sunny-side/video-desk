@@ -200,6 +200,7 @@ const INFO = {
   image_models: [IMAGE_A, IMAGE_B],
   default_image_model: "画像 B",
   max_still_pictures: 8,
+  max_steps: 8,
   version: "0.1.20",
 };
 /** A desk whose settings name no image model. */
@@ -269,6 +270,33 @@ describe("usual", () => {
     expect(
       usual(jobs, job({ model: { ...MODEL_A, unet: "model-c.safetensors" } })),
     ).toBeNull();
+  });
+
+  it("counts only the stills made in as many steps", () => {
+    const took = (generating: number) => ({
+      writing: 1,
+      waiting: 1,
+      swapping: null,
+      generating,
+    });
+    const step = {
+      instruction: "帽子をかぶせる",
+      refs: [],
+      prompt: null,
+      gist: null,
+    };
+    const still = (generating: number, steps: number) =>
+      job({
+        kind: "still",
+        seconds: 0,
+        took: took(generating),
+        ...(steps > 0 ? { steps: Array(steps).fill(step) } : {}),
+      });
+    const jobs = [still(30, 0), still(90, 2), still(100, 2), still(60, 1)];
+    expect(usual(jobs, still(0, 0))).toBe(30);
+    expect(usual(jobs, still(0, 2))).toBe(95);
+    expect(usual(jobs, still(0, 1))).toBe(60);
+    expect(usual(jobs, still(0, 3))).toBeNull();
   });
 
   it("is unknown before a video of that length was made", () => {

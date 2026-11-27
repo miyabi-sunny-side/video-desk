@@ -6,6 +6,10 @@
 //! change is the first, the reference pictures follow. With a picture to change the still
 //! has its shape, at the size of the model; without one it is made from the words alone, in
 //! the shape that was asked for.
+//!
+//! A still of steps is one graph: the models are loaded once, and each step after the first
+//! changes the picture the step before it made, at the size it has, with the seed of the take.
+//! Every step saves its picture; the last one's is the still.
 use crate::{
     config::{self, Family, ImageChoice},
     shot::Shape,
@@ -23,8 +27,31 @@ pub struct Still<'a> {
     pub base: Option<&'a str>,
     /// Reference pictures, counted on from the picture to change.
     pub refs: &'a [String],
-    /// Where ComfyUI saves, without the counter and the extension.
+    /// Where ComfyUI saves, without the counter and the extension: the still, or for a still
+    /// of steps the picture of the first.
     pub prefix: &'a str,
+    /// The steps after the first, in their order.
+    pub then: &'a [Then<'a>],
+}
+
+/// A step of a still after its first: it changes the picture the step before it made.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Then<'a> {
+    pub prompt: &'a str,
+    /// Its reference pictures, counted on from the picture it changes.
+    pub refs: &'a [String],
+    /// Where ComfyUI saves its picture: the still, for the last step.
+    pub prefix: &'a str,
+}
+
+/// The id of node `id` of step `k` (from 1): the first step's nodes have the ids of a still of
+/// one step.
+fn of_step(id: &str, k: usize) -> String {
+    if k == 1 {
+        id.to_owned()
+    } else {
+        format!("{id}.{k}")
+    }
 }
 
 const UNET: &str = "136";
@@ -149,79 +176,136 @@ fn pictures(g: &mut Map<String, Value>, choice: &ImageChoice, still: &Still) -> 
     taken
 }
 
-/// The prompt and the pictures as the model of the family takes them (`take`), and the
-/// sampler that makes the still of them.
-fn sampler(g: &mut Map<String, Value>, choice: &ImageChoice, still: &Still, take: Value) {
+/// Loads the reference pictures of step `k` after the first and answers with what the model
+/// takes of each, as [`pictures`] does for the first step's.
+fn step_refs(
+    g: &mut Map<String, Value>,
+    choice: &ImageChoice,
+    refs: &[String],
+    k: usize,
+) -> Vec<Value> {
+    let mut taken = Vec::new();
+    for (n, image) in refs.iter().enumerate() {
+        let load = of_step(&format!("load_{}", n + 2), k);
+        node(g, &load, "LoadImage", json!({"image": image}));
+        let mut picture = link(&load, 0);
+        if choice.family == Family::MinimaxH3Image {
+            let fit = of_step(&format!("fit_{}", n + 2), k);
+            node(
+                g,
+                &fit,
+                "ResizeImageMaskNode",
+                json!({
+                    "input": picture,
+                    "resize_type": "scale to multiple",
+                    "resize_type.multiple": GRID,
+                    "scale_method": "area",
+                }),
+            );
+            picture = link(&fit, 0);
+        }
+        taken.push(picture);
+    }
+    taken
+}
+
+/// The prompt and the pictures of step `k` as the model of the family takes them (`take`),
+/// and the sampler that makes its picture, with the take's `seed`. The steps after the first
+/// share what does not change from one to the next: the sigmas, the sampler and the noise.
+fn sampler(g: &mut Map<String, Value>, choice: &ImageChoice, seed: u64, take: Value, k: usize) {
+    let (taken, sampled) = (of_step(TAKE, k), of_step(SAMPLED, k));
     match choice.family {
         // has a graph of its own: [`qwen`]
         Family::QwenImage21 => {}
         Family::MinimaxH3Image => {
-            node(g, TAKE, "MiniMaxH3ImageConditioning", take);
+            let zero = of_step("zero", k);
+            node(g, &taken, "MiniMaxH3ImageConditioning", take);
             node(
                 g,
-                "zero",
+                &zero,
                 "ConditioningZeroOut",
-                json!({"conditioning": link(TAKE, 0)}),
+                json!({"conditioning": link(&taken, 0)}),
             );
             node(
                 g,
-                SAMPLED,
+                &sampled,
                 "KSampler",
                 json!({
                     "model": link(UNET, 0),
-                    "seed": still.seed,
+                    "seed": seed,
                     "steps": choice.steps.unwrap_or(1),
                     "cfg": 1.0,
                     "sampler_name": choice.sampler,
                     "scheduler": choice.scheduler.as_deref().unwrap_or("simple"),
-                    "positive": link(TAKE, 0),
-                    "negative": link("zero", 0),
-                    "latent_image": link(TAKE, 1),
+                    "positive": link(&taken, 0),
+                    "negative": link(&zero, 0),
+                    "latent_image": link(&taken, 1),
                     "denoise": 1.0,
                 }),
             );
         }
         Family::PH3Image => {
-            node(g, TAKE, "PH3ImageConditioning", take);
+            let guider = of_step("130", k);
+            node(g, &taken, "PH3ImageConditioning", take);
+            if k == 1 {
+                node(
+                    g,
+                    "shift",
+                    "MiniMaxH3SigmaShift",
+                    json!({"model": link(UNET, 0), "shift_video": 1.0, "shift_audio": 1.0}),
+                );
+                node(
+                    g,
+                    "128",
+                    "ManualSigmas",
+                    json!({"sigmas": written(choice.sigmas.as_deref().unwrap_or_default())}),
+                );
+                node(
+                    g,
+                    "127",
+                    "KSamplerSelect",
+                    json!({"sampler_name": choice.sampler}),
+                );
+                node(g, "131", "RandomNoise", json!({"noise_seed": seed}));
+            }
             node(
                 g,
-                "shift",
-                "MiniMaxH3SigmaShift",
-                json!({"model": link(UNET, 0), "shift_video": 1.0, "shift_audio": 1.0}),
-            );
-            node(
-                g,
-                "130",
+                &guider,
                 "BasicGuider",
-                json!({"model": link("shift", 0), "conditioning": link(TAKE, 0)}),
+                json!({"model": link("shift", 0), "conditioning": link(&taken, 0)}),
             );
             node(
                 g,
-                "128",
-                "ManualSigmas",
-                json!({"sigmas": written(choice.sigmas.as_deref().unwrap_or_default())}),
-            );
-            node(
-                g,
-                "127",
-                "KSamplerSelect",
-                json!({"sampler_name": choice.sampler}),
-            );
-            node(g, "131", "RandomNoise", json!({"noise_seed": still.seed}));
-            node(
-                g,
-                SAMPLED,
+                &sampled,
                 "SamplerCustomAdvanced",
                 json!({
                     "noise": link("131", 0),
-                    "guider": link("130", 0),
+                    "guider": link(&guider, 0),
                     "sampler": link("127", 0),
                     "sigmas": link("128", 0),
-                    "latent_image": link(TAKE, 1),
+                    "latent_image": link(&taken, 1),
                 }),
             );
         }
     }
+}
+
+/// Decodes what step `k` sampled and saves it under `prefix`. Answers with the picture.
+fn decoded(g: &mut Map<String, Value>, k: usize, prefix: &str) -> Value {
+    let decode = of_step("126", k);
+    node(
+        g,
+        &decode,
+        "VAEDecode",
+        json!({"samples": link(&of_step(SAMPLED, k), 0), "vae": link(VAE, 0)}),
+    );
+    node(
+        g,
+        &of_step("9", k),
+        "SaveImage",
+        json!({"images": link(&decode, 0), "filename_prefix": prefix}),
+    );
+    link(&decode, 0)
 }
 
 /// The graph for `POST /prompt`: `still`, made with the image model `choice`.
@@ -242,29 +326,42 @@ pub fn graph(choice: &ImageChoice, still: &Still) -> Value {
         node(&mut g, SIZE, "GetImageSize", json!({"image": taken[0]}));
     }
     let (width, height) = (link(SIZE, 0), link(SIZE, 1));
-    let mut take = json!({
-        "clip": link(TEXT_ENCODER, 0),
-        "vae": link(VAE, 0),
-        "prompt": still.prompt,
-        "width": width,
-        "height": height,
-    });
-    for (n, picture) in taken.into_iter().enumerate() {
-        take[format!("images.image_{}", n + 1)] = picture;
+    let conditioning = |prompt: &str, pictures: Vec<Value>| {
+        let mut take = json!({
+            "clip": link(TEXT_ENCODER, 0),
+            "vae": link(VAE, 0),
+            "prompt": prompt,
+            "width": width.clone(),
+            "height": height.clone(),
+        });
+        for (n, picture) in pictures.into_iter().enumerate() {
+            take[format!("images.image_{}", n + 1)] = picture;
+        }
+        take
+    };
+    sampler(
+        &mut g,
+        choice,
+        still.seed,
+        conditioning(still.prompt, taken),
+        1,
+    );
+    let mut picture = decoded(&mut g, 1, still.prefix);
+    // each step after the first changes the picture of the one before, at the size it has
+    for (k, then) in still.then.iter().enumerate() {
+        let k = k + 2;
+        let pictures = std::iter::once(picture)
+            .chain(step_refs(&mut g, choice, then.refs, k))
+            .collect();
+        sampler(
+            &mut g,
+            choice,
+            still.seed,
+            conditioning(then.prompt, pictures),
+            k,
+        );
+        picture = decoded(&mut g, k, then.prefix);
     }
-    sampler(&mut g, choice, still, take);
-    node(
-        &mut g,
-        "126",
-        "VAEDecode",
-        json!({"samples": link(SAMPLED, 0), "vae": link(VAE, 0)}),
-    );
-    node(
-        &mut g,
-        "9",
-        "SaveImage",
-        json!({"images": link("126", 0), "filename_prefix": still.prefix}),
-    );
     Value::Object(g)
 }
 
@@ -344,8 +441,9 @@ fn qwen_take(g: &mut Map<String, Value>, choice: &ImageChoice, still: &Still, cf
         .into_iter()
         .chain(still.refs.iter().map(String::as_str))
         .collect();
-    // the VAE reads the pictures, and makes the still where no pixel head does
-    if !pictures.is_empty() || choice.pixel_head.is_none() {
+    // the VAE reads the pictures, the steps after the first among them, and makes the still
+    // where no pixel head does
+    if !pictures.is_empty() || !still.then.is_empty() || choice.pixel_head.is_none() {
         node(g, VAE, "VAELoader", json!({"vae_name": choice.vae}));
     }
     let side = config::resolution(choice.megapixels);
@@ -386,24 +484,14 @@ fn qwen_take(g: &mut Map<String, Value>, choice: &ImageChoice, still: &Still, cf
 /// The model is sampled along the sigmas that are written down, or in steps by a
 /// scheduler. The picture is made of what was sampled by a pixel head, which reads it off
 /// the last layer of the model, or by the VAE.
+///
+/// Each step after the first changes the picture the one before made: the node brings it to
+/// the size it is told, which is the size it has.
 fn qwen(g: &mut Map<String, Value>, choice: &ImageChoice, still: &Still) {
-    const GUIDER: &str = "130";
     const SIGMAS: &str = "128";
-    const DECODED: &str = "126";
     let cfg = choice.cfg.unwrap_or(1.0);
     let (cached, model) = qwen_model(g, choice);
     let latent = qwen_take(g, choice, still, cfg);
-    node(
-        g,
-        GUIDER,
-        "CFGGuider",
-        json!({
-            "model": model,
-            "positive": link(TAKE, 0),
-            "negative": link(TAKE, 1),
-            "cfg": cfg,
-        }),
-    );
     match &choice.sigmas {
         Some(sigmas) => node(
             g,
@@ -430,61 +518,110 @@ fn qwen(g: &mut Map<String, Value>, choice: &ImageChoice, still: &Still) {
         json!({"sampler_name": choice.sampler}),
     );
     node(g, "131", "RandomNoise", json!({"noise_seed": still.seed}));
-    node(
-        g,
-        SAMPLED,
-        "SamplerCustomAdvanced",
-        json!({
-            "noise": link("131", 0),
-            "guider": link(GUIDER, 0),
-            "sampler": link("127", 0),
-            "sigmas": link(SIGMAS, 0),
-            "latent_image": latent,
-        }),
-    );
-
-    // the picture, without its alpha: the model makes one, and a still is not see-through
-    let picture = if let Some(head) = &choice.pixel_head {
+    if let Some(head) = &choice.pixel_head {
         node(
             g,
             "head",
             "QwenImage21PixelHeadLoader",
             json!({"head_name": head, "precision": "bf16_trunk_fp32_out"}),
         );
+    }
+    let mut picture = qwen_step(g, choice, &model, cfg, &latent, 1, still.prefix);
+    for (k, then) in still.then.iter().enumerate() {
+        let k = k + 2;
+        let taken = of_step(TAKE, k);
+        let mut take = json!({
+            "clip": link(TEXT_ENCODER, 0),
+            "prompt": then.prompt,
+            "negative_prompt": g[TAKE]["inputs"]["negative_prompt"].clone(),
+            "resolution": g[TAKE]["inputs"]["resolution"].clone(),
+            "vae": link(VAE, 0),
+            "images.image_1": picture,
+        });
+        for (n, image) in then.refs.iter().enumerate() {
+            let load = of_step(&format!("load_{}", n + 2), k);
+            node(g, &load, "LoadImage", json!({"image": image}));
+            take[format!("images.image_{}", n + 2)] = link(&load, 0);
+        }
+        node(g, &taken, "TextEncodeQwenImage21", take);
+        picture = qwen_step(g, choice, &model, cfg, &link(&taken, 2), k, then.prefix);
+    }
+}
+
+/// Samples step `k` of a `qwen-image-2.1` still from what its conditioning (`TAKE` of the step)
+/// says, in `latent`, decodes it and saves it under `prefix`. Answers with the picture, without
+/// its alpha: the model makes one, and a still is not see-through.
+fn qwen_step(
+    g: &mut Map<String, Value>,
+    choice: &ImageChoice,
+    model: &Value,
+    cfg: f64,
+    latent: &Value,
+    k: usize,
+    prefix: &str,
+) -> Value {
+    let (taken, guider, sampled) = (of_step(TAKE, k), of_step("130", k), of_step(SAMPLED, k));
+    let decoded = of_step("126", k);
+    node(
+        g,
+        &guider,
+        "CFGGuider",
+        json!({
+            "model": model,
+            "positive": link(&taken, 0),
+            "negative": link(&taken, 1),
+            "cfg": cfg,
+        }),
+    );
+    node(
+        g,
+        &sampled,
+        "SamplerCustomAdvanced",
+        json!({
+            "noise": link("131", 0),
+            "guider": link(&guider, 0),
+            "sampler": link("127", 0),
+            "sigmas": link("128", 0),
+            "latent_image": latent.clone(),
+        }),
+    );
+    let picture = if choice.pixel_head.is_some() {
         node(
             g,
-            DECODED,
+            &decoded,
             "QwenImage21PixelDecode",
             json!({
-                "samples": link(SAMPLED, 0),
+                "samples": link(&sampled, 0),
                 "pixel_head": link("head", 0),
                 "pixel_tap": link("tap", 1),
                 "output_scale": "auto",
                 "tile_mode": "auto",
             }),
         );
-        link(DECODED, 0)
+        link(&decoded, 0)
     } else {
+        let opaque = of_step("opaque", k);
         node(
             g,
-            DECODED,
+            &decoded,
             "VAEDecode",
-            json!({"samples": link(SAMPLED, 0), "vae": link(VAE, 0)}),
+            json!({"samples": link(&sampled, 0), "vae": link(VAE, 0)}),
         );
         node(
             g,
-            "opaque",
+            &opaque,
             "SplitImageWithAlpha",
-            json!({"image": link(DECODED, 0)}),
+            json!({"image": link(&decoded, 0)}),
         );
-        link("opaque", 0)
+        link(&opaque, 0)
     };
     node(
         g,
-        "9",
+        &of_step("9", k),
         "SaveImage",
-        json!({"images": picture, "filename_prefix": still.prefix}),
+        json!({"images": picture.clone(), "filename_prefix": prefix}),
     );
+    picture
 }
 
 #[cfg(test)]
@@ -535,6 +672,7 @@ mod tests {
             base,
             refs,
             prefix: "video/desk/j1",
+            then: &[],
         }
     }
 
@@ -1010,6 +1148,159 @@ mod tests {
                     }
                     assert_eq!(of_class(&g, "SaveImage").len(), 1);
                     assert_eq!(of_class(&g, "UNETLoader").len(), 1);
+                }
+            }
+        }
+    }
+
+    /// The node a link leads to.
+    fn to(link: &Value) -> &str {
+        link[0].as_str().expect("a link names a node")
+    }
+
+    /// Whether node `from` takes, directly or through other nodes, anything of node `wanted`.
+    fn reaches(graph: &Value, from: &str, wanted: &str) -> bool {
+        let mut seen = Vec::new();
+        let mut open = vec![from.to_owned()];
+        while let Some(id) = open.pop() {
+            if id == wanted {
+                return true;
+            }
+            if seen.contains(&id) {
+                continue;
+            }
+            for value in graph[&id]["inputs"].as_object().expect("inputs").values() {
+                if let Some([node, _]) = value.as_array().map(Vec::as_slice) {
+                    open.push(node.as_str().expect("id").to_owned());
+                }
+            }
+            seen.push(id);
+        }
+        false
+    }
+
+    /// The file of the picture a link leads to through the nodes that size it.
+    fn loaded(graph: &Value, link: &Value) -> String {
+        let mut id = to(link).to_owned();
+        loop {
+            let node = &graph[&id];
+            if node["class_type"] == "LoadImage" {
+                return node["inputs"]["image"].as_str().expect("a file").to_owned();
+            }
+            let inputs = &node["inputs"];
+            let next = inputs.get("input").or_else(|| inputs.get("image"));
+            id = to(next.unwrap_or_else(|| panic!("{id} loads nothing: {node}"))).to_owned();
+        }
+    }
+
+    const THEN: [Then; 2] = [
+        Then {
+            prompt: "Step two.",
+            refs: &[],
+            prefix: "video/desk/j1_step2",
+        },
+        Then {
+            prompt: "Step three.",
+            refs: &[],
+            prefix: "video/desk/j1",
+        },
+    ];
+
+    /// The node of the class `conditioning` of a graph that carries `prompt`, and the save
+    /// that saves under `prefix`: one each.
+    fn step_of<'a>(
+        g: &'a Value,
+        conditioning: &str,
+        prompt: &str,
+        prefix: &str,
+    ) -> (&'a str, &'a str) {
+        let conditioned = of_class(g, conditioning);
+        let conditioned: Vec<&str> = conditioned
+            .into_iter()
+            .filter(|id| g[*id]["inputs"]["prompt"] == prompt)
+            .collect();
+        assert_eq!(conditioned.len(), 1, "{prompt}");
+        let kept = of_class(g, "SaveImage");
+        let kept: Vec<&str> = kept
+            .into_iter()
+            .filter(|id| g[*id]["inputs"]["filename_prefix"] == prefix)
+            .collect();
+        assert_eq!(kept.len(), 1, "{prefix}");
+        (conditioned[0], kept[0])
+    }
+
+    #[test]
+    fn steps_are_sampled_one_after_the_other_each_from_the_picture_the_one_before_made() {
+        let sea = ["sea.png".to_owned()];
+        let then = [
+            Then {
+                refs: &sea,
+                ..THEN[0].clone()
+            },
+            THEN[1].clone(),
+        ];
+        let hat = ["hat.png".to_owned()];
+        let nodes_of = |family: Family| match family {
+            Family::MinimaxH3Image => ("MiniMaxH3ImageConditioning", "KSampler"),
+            Family::PH3Image => ("PH3ImageConditioning", "SamplerCustomAdvanced"),
+            Family::QwenImage21 => ("TextEncodeQwenImage21", "SamplerCustomAdvanced"),
+        };
+        for choice in [stepped(), along_sigmas(), turbo(), full()] {
+            for base in [Some("frame.png"), None] {
+                let first = Still {
+                    prompt: "Step one.",
+                    prefix: "video/desk/j1_step1",
+                    then: &then,
+                    ..still(base, &hat)
+                };
+                let g = graph(&choice, &first);
+                let said = format!("{} {base:?}", choice.name);
+                let (conditioning, sampler) = nodes_of(choice.family);
+                assert_eq!(of_class(&g, sampler).len(), 3, "{said}");
+                assert_eq!(of_class(&g, "SaveImage").len(), 3, "{said}");
+                for loader in ["UNETLoader", "CLIPLoader", "VAELoader"] {
+                    assert_eq!(of_class(&g, loader).len(), 1, "{said}: one {loader}");
+                }
+                let seeded = of_class(&g, "KSampler").into_iter();
+                for seeded in seeded.chain(of_class(&g, "RandomNoise")) {
+                    let inputs = &g[seeded]["inputs"];
+                    let seed = inputs.get("seed").or_else(|| inputs.get("noise_seed"));
+                    assert_eq!(seed, Some(&json!(7)), "{said}: the take's seed");
+                }
+                // one conditioning and one save for each step, in their order
+                let steps = [
+                    step_of(&g, conditioning, "Step one.", "video/desk/j1_step1"),
+                    step_of(&g, conditioning, "Step two.", "video/desk/j1_step2"),
+                    step_of(&g, conditioning, "Step three.", "video/desk/j1"),
+                ];
+                for (k, (made, kept)) in steps.iter().enumerate() {
+                    assert!(reaches(&g, kept, made), "{said}: step {} saves", k + 1);
+                    if let Some((later, _)) = steps.get(k + 1) {
+                        assert!(!reaches(&g, kept, later), "{said}: step {} first", k + 1);
+                        // the next step changes what this one made, at the size it has
+                        assert_eq!(
+                            g[*later]["inputs"]["images.image_1"],
+                            g[*kept]["inputs"]["images"],
+                            "{said}: step {} changes the picture of step {}",
+                            k + 2,
+                            k + 1
+                        );
+                    }
+                }
+                // each step with its own reference pictures
+                let first = &g[steps[0].0]["inputs"];
+                let hat_at = format!("images.image_{}", 1 + usize::from(base.is_some()));
+                assert_eq!(loaded(&g, &first[hat_at]), "hat.png", "{said}");
+                if base.is_some() {
+                    assert_eq!(loaded(&g, &first["images.image_1"]), "frame.png", "{said}");
+                }
+                let second = &g[steps[1].0]["inputs"];
+                assert_eq!(loaded(&g, &second["images.image_2"]), "sea.png", "{said}");
+                assert!(second.get("images.image_3").is_none(), "{said}: {second}");
+                let third = &g[steps[2].0]["inputs"];
+                assert!(third.get("images.image_2").is_none(), "{said}: {third}");
+                for (from, input, to) in links(&g) {
+                    assert!(g.get(&to).is_some(), "{said}: {from}.{input} leads to {to}");
                 }
             }
         }

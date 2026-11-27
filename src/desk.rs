@@ -19,20 +19,20 @@ use leasing::Asking;
 use crate::{
     check,
     comfy::{Comfy, Progress, Unsent, Work},
-    config::{Choice, Config, ImageChoice, STILL_PICTURES},
+    config::{Choice, Config, ImageChoice, STILL_PICTURES, STILL_STEPS},
     depict, depot,
     follow::{self, Next},
     gpu::{Leasing, Switch},
     job::{
-        self, Failure, Job, Kind, Phase, Picture, Pictures, Place, Slot, Stage, Take, Which,
-        Wording,
+        self, Failure, Job, Kind, Phase, Picture, Pictures, Place, Slot, Stage, Step as Stepped,
+        Take, Which, Wording,
     },
     join,
     label::{self, Label, Shelf},
     model::{self, Before, Held, Mark, Since},
     order, picture, rewrite,
     shot::{self, Shape, Shot},
-    still::{self, Still},
+    still::{self, Still, Then},
     tags::Tags,
 };
 use serde::{Deserialize, Serialize};
@@ -114,11 +114,11 @@ impl Owing {
     }
 }
 
-/// The names `pictures` are uploaded to ComfyUI under, read from the job's directory `dir`.
-fn upload_names(dir: &Path, pictures: &Pictures) -> Vec<String> {
+/// The names the pictures of `job` are uploaded to ComfyUI under, read from the job's
+/// directory `dir`.
+fn upload_names(dir: &Path, job: &Job) -> Vec<String> {
     let read = |file: &str| std::fs::read(dir.join(file)).ok();
-    pictures
-        .all()
+    job.every_picture()
         .into_iter()
         .filter_map(|(_, kept)| {
             Some(picture::upload_name(
@@ -127,6 +127,12 @@ fn upload_names(dir: &Path, pictures: &Pictures) -> Vec<String> {
             ))
         })
         .collect()
+}
+
+/// The files a take made: its video or still, and the pictures its steps made on the way.
+fn made_files(take: &Take) -> impl Iterator<Item = &str> {
+    let midway = take.midway.iter().map(String::as_str);
+    take.video.as_deref().into_iter().chain(midway)
 }
 
 /// What is kept of a GPU the desk borrowed, until it is given back.
@@ -293,6 +299,50 @@ pub struct Order {
     pub models: Vec<String>,
     /// The prompt for the model, to be used as it is; the LLM writes one when none comes.
     pub prompt: Option<String>,
+    /// For a still, the steps after the first, in their order: the first is the order's own
+    /// words and reference pictures.
+    pub steps: Vec<OrderStep>,
+}
+
+/// A step of a still after the first, as it is ordered.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct OrderStep {
+    pub instruction: String,
+    pub refs: Vec<Source>,
+}
+
+/// Whether the steps of an order of `kind` can be made: as many as a still may have, each of
+/// them saying something or bringing a picture, with no more reference pictures than fit
+/// beside the picture each changes, from words worded by the LLM. An order of one step is
+/// not looked at.
+fn steps_offered(order: &Order) -> Result<(), Refusal> {
+    if order.steps.is_empty() {
+        return Ok(());
+    }
+    if order.kind != Kind::Still {
+        return Err(Refusal::StepsNotOffered);
+    }
+    if order.raw || order.prompt.is_some() {
+        return Err(Refusal::StepsWorded);
+    }
+    if 1 + order.steps.len() > STILL_STEPS {
+        return Err(Refusal::TooManySteps(STILL_STEPS));
+    }
+    for (k, step) in order.steps.iter().enumerate() {
+        let step_no = k + 2;
+        if step.instruction.trim().is_empty() && step.refs.is_empty() {
+            return Err(Refusal::StepEmpty(step_no));
+        }
+        // each changes the picture the one before made
+        let most = STILL_PICTURES - 1;
+        if step.refs.len() > most {
+            return Err(Refusal::StepTooFull {
+                step: step_no,
+                most,
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Reads the number of a take as a path names it: a whole number from 1, written plainly.
@@ -343,7 +393,7 @@ fn role(slot: Slot) -> rewrite::Role {
         Slot::First => rewrite::Role::First,
         Slot::Last => rewrite::Role::Last,
         Slot::Base => rewrite::Role::Base,
-        Slot::Reference(n) => rewrite::Role::Reference(n),
+        Slot::Reference(n) | Slot::StepReference(_, n) => rewrite::Role::Reference(n),
     }
 }
 
@@ -380,6 +430,19 @@ pub enum Refusal {
     StillsNotOffered,
     /// A picture was handed in for a slot that what is ordered does not have.
     Misplaced(&'static str),
+    /// Steps were ordered for a video: a video is ordered in one.
+    StepsNotOffered,
+    /// Steps were ordered with a prompt, or with words used as they are.
+    StepsWorded,
+    /// More steps were ordered than a still may have: this many at most.
+    TooManySteps(usize),
+    /// Step `n` (from 2) says nothing and brings no picture.
+    StepEmpty(usize),
+    /// A step brings more reference pictures than fit beside the picture it changes.
+    StepTooFull {
+        step: usize,
+        most: usize,
+    },
     Storage(String),
 }
 
@@ -1156,38 +1219,51 @@ impl Desk {
             let dir = self.dir(job);
             let kind = job.kind;
             let mut moved = false;
-            for take in &mut job.takes {
-                let saved = take
-                    .video
-                    .clone()
-                    .filter(|video| job::place(video) == Some(Place::Output));
-                if let Some(video) = saved {
-                    let from = self.config.output_dir.join(video);
-                    let name = job::kept(kind, take.n);
-                    let kept = dir.join(&name);
-                    match carry(&from, &kept) {
-                        Ok(()) => {
-                            take.video = Some(name);
-                            moved = true;
-                        }
-                        // it was taken in before, and the server stopped before the job said so
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound && kept.is_file() => {
-                            take.video = Some(name);
-                            moved = true;
-                        }
-                        // nothing to take in: someone removed the video
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                        Err(e) => {
-                            if moved {
-                                self.save(job);
-                            }
-                            return Err(e);
-                        }
+            // what ComfyUI saved is taken in under the name it has with the job
+            let take_in = |made: &mut String, name: String, moved: &mut bool| {
+                if job::place(made) != Some(Place::Output) {
+                    return Ok(());
+                }
+                let from = self.config.output_dir.join(&*made);
+                let kept = dir.join(&name);
+                match carry(&from, &kept) {
+                    Ok(()) => {
+                        *made = name;
+                        *moved = true;
+                        Ok(())
+                    }
+                    // it was taken in before, and the server stopped before the job said so
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound && kept.is_file() => {
+                        *made = name;
+                        *moved = true;
+                        Ok(())
+                    }
+                    // nothing to take in: someone removed it
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    Err(e) => Err(e),
+                }
+            };
+            let mut failed = None;
+            'takes: for take in &mut job.takes {
+                let n = take.n;
+                if let Some(video) = &mut take.video
+                    && let Err(e) = take_in(video, job::kept(kind, n), &mut moved)
+                {
+                    failed = Some(e);
+                    break;
+                }
+                for (k, made) in take.midway.iter_mut().enumerate() {
+                    if let Err(e) = take_in(made, job::kept_midway(n, k + 1), &mut moved) {
+                        failed = Some(e);
+                        break 'takes;
                     }
                 }
             }
             if moved {
                 self.save(job);
+            }
+            if let Some(e) = failed {
+                return Err(e);
             }
             // what ComfyUI saves for a take under way is the video the take is about to take in
             let ended: Vec<String> = job
@@ -1262,7 +1338,7 @@ impl Desk {
     #[must_use]
     pub fn picture(&self, id: &str, file: &str) -> Option<PathBuf> {
         let job = self.job(id)?;
-        job.pictures.has(file).then(|| self.dir(&job).join(file))
+        job.has(file).then(|| self.dir(&job).join(file))
     }
 
     /// The file a job made, when the job is one of `kind`: the video, or the still, of its
@@ -1279,11 +1355,26 @@ impl Desk {
 
     /// Where what a take made lies, a video or a still.
     fn video_of(&self, job: &Job, take: &Take) -> Option<PathBuf> {
-        let video = take.video.as_deref()?;
-        Some(match job::place(video)? {
-            Place::Output => self.config.output_dir.join(video),
-            Place::Kept => self.dir(job).join(video),
+        self.lies(job, take.video.as_deref()?)
+    }
+
+    /// Where a file a take made lies: one it names, as [`Take::video`] or among
+    /// [`Take::midway`].
+    fn lies(&self, job: &Job, made: &str) -> Option<PathBuf> {
+        Some(match job::place(made)? {
+            Place::Output => self.config.output_dir.join(made),
+            Place::Kept => self.dir(job).join(made),
         })
+    }
+
+    /// The picture step `k` (from 1) of a still of steps made on the way to the still of its
+    /// take `n`, once the take is made.
+    #[must_use]
+    pub fn midway(&self, id: &str, n: u32, k: usize) -> Option<PathBuf> {
+        let job = self.job(id)?;
+        let take = job.take(n).filter(|take| take.phase == Phase::Done)?;
+        let made = take.midway.get(k.checked_sub(1)?)?;
+        self.lies(&job, made)
     }
 
     /// The picture a source gives to an order under a label that is R18 (`r18`), or is not,
@@ -1293,7 +1384,7 @@ impl Desk {
     async fn bytes(&self, source: Source, r18: bool) -> Result<(Vec<u8>, Origin), Unread> {
         let came_from = |id: &str, file: &str| {
             let job = self.job(id)?;
-            let all = job.pictures.all();
+            let all = job.every_picture();
             let (_, picture) = all.iter().find(|(_, p)| p.file == file)?;
             picture.depot.clone()
         };
@@ -1305,7 +1396,7 @@ impl Desk {
             Source::Upload { bytes, name, depot } => Ok((bytes, Origin { name, depot })),
             Source::Job { id, file } => {
                 let known = self.job(&id).and_then(|job| {
-                    let all = job.pictures.all();
+                    let all = job.every_picture();
                     let (_, picture) = all.iter().find(|(_, p)| p.file == file)?;
                     Some(Origin {
                         name: picture.name.clone(),
@@ -1409,6 +1500,31 @@ impl Desk {
         .map_err(refuse)
     }
 
+    /// Keeps the reference pictures of the steps of a new still after its first in `dir`, as
+    /// [`Self::keep`] keeps the order's own, and answers with the steps.
+    async fn keep_steps(
+        &self,
+        dir: &Path,
+        ordered: Vec<OrderStep>,
+        zoned: bool,
+    ) -> Result<Vec<Stepped>, Refusal> {
+        let mut steps = Vec::with_capacity(ordered.len());
+        for (k, step) in ordered.into_iter().enumerate() {
+            let mut refs = Vec::with_capacity(step.refs.len());
+            for (n, source) in step.refs.into_iter().enumerate() {
+                let slot = Slot::StepReference(k + 2, n + 1);
+                refs.push(self.keep(dir, slot, source, zoned).await?);
+            }
+            steps.push(Stepped {
+                instruction: step.instruction.trim().to_owned(),
+                refs,
+                prompt: None,
+                gist: None,
+            });
+        }
+        Ok(steps)
+    }
+
     /// Whether what is ordered is on offer: a video of the order's length, with as many
     /// reference pictures, or a still with as many pictures. Each takes the pictures of its
     /// own slots only.
@@ -1440,7 +1556,7 @@ impl Desk {
                 }
             }
         }
-        Ok(())
+        steps_offered(order)
     }
 
     /// The model an order is made with: a video model, or for a still an image model. The
@@ -1471,15 +1587,10 @@ impl Desk {
             .ok_or(Refusal::InstructionEmpty)?;
         self.offers(&order)?;
         // a take for each model it names: the job is made with the first
-        let names: Vec<Option<&str>> = if order.models.is_empty() {
-            vec![None]
-        } else {
-            order
-                .models
-                .iter()
-                .map(|name| Some(name.as_str()))
-                .collect()
-        };
+        let mut names: Vec<Option<&str>> = order.models.iter().map(|n| Some(n.as_str())).collect();
+        if names.is_empty() {
+            names.push(None);
+        }
         let mut chosen = names
             .into_iter()
             .map(|name| self.chosen(order.kind, name))
@@ -1511,11 +1622,12 @@ impl Desk {
                     .refs
                     .push(self.keep(&dir, slot, source, zoned).await?);
             }
-            Ok::<_, Refusal>(pictures)
+            let steps = self.keep_steps(&dir, order.steps, zoned).await?;
+            Ok::<_, Refusal>((pictures, steps))
         }
         .await;
-        let pictures = match kept {
-            Ok(pictures) => pictures,
+        let (pictures, steps) = match kept {
+            Ok(kept) => kept,
             Err(refusal) => {
                 let _ = std::fs::remove_dir_all(&dir);
                 return Err(refusal);
@@ -1526,12 +1638,6 @@ impl Desk {
             (Kind::Video, _) => (order.seconds, order.shape),
             (Kind::Still, None) => (0, order.shape),
             (Kind::Still, Some(base)) => (0, Shape::of(base.width, base.height)),
-        };
-        // the reference pictures are left in the depot once for the job: its takes have the
-        // same pictures
-        let filing = match self.config.depot {
-            Some(_) => pictures.refs.iter().map(|kept| kept.file.clone()).collect(),
-            None => Vec::new(),
         };
         let micros = now_micros();
         let mut job = Job {
@@ -1555,13 +1661,18 @@ impl Desk {
             model,
             kind: order.kind,
             image_model,
+            steps,
             takes: Vec::new(),
             chosen: None,
             last_take: 0,
             pictures_left: false,
-            filing,
+            filing: Vec::new(),
             zoned,
         };
+        // its reference pictures go to the depot once: its takes have the same pictures
+        if self.config.depot.is_some() {
+            job.filing = job.refs().map(|kept| kept.file.clone()).collect();
+        }
         // the first take is made with the job's models, the others with their own
         let takes = std::iter::once((None, None)).chain(chosen).collect();
         job.add_takes(takes, order.seed, fresh_seed, micros, now());
@@ -1849,7 +1960,7 @@ impl Desk {
             // the job keeps what it owes for its pictures while it stays
             let uploads = || {
                 if whole {
-                    upload_names(&dir, &job.pictures)
+                    upload_names(&dir, job)
                 } else {
                     Vec::new()
                 }
@@ -1897,9 +2008,10 @@ impl Desk {
         if gone.whole {
             let _ = std::fs::remove_dir_all(&dir);
         } else {
-            let kept = gone.takes.iter().filter_map(|take| take.video.as_deref());
-            for video in kept.filter(|video| job::place(video) == Some(Place::Kept)) {
-                let _ = std::fs::remove_file(dir.join(video));
+            for made in gone.takes.iter().flat_map(made_files) {
+                if job::place(made) == Some(Place::Kept) {
+                    let _ = std::fs::remove_file(dir.join(made));
+                }
             }
         }
         for take in &gone.takes {
@@ -1910,10 +2022,10 @@ impl Desk {
     /// Removes what a take made from ComfyUI's output directory. Under an R18 label, every file
     /// ComfyUI saved for it goes as well.
     fn remove_made(&self, job: &Job, take: &Take) {
-        if let Some(video) = &take.video
-            && job::place(video) == Some(Place::Output)
-        {
-            let _ = std::fs::remove_file(self.config.output_dir.join(video));
+        for made in made_files(take) {
+            if job::place(made) == Some(Place::Output) {
+                let _ = std::fs::remove_file(self.config.output_dir.join(made));
+            }
         }
         if job.zoned {
             self.sweep(&[job::stem(&job.id, take.n)]);
@@ -2055,7 +2167,7 @@ impl Desk {
     /// The names a job's pictures are uploaded to ComfyUI under: they come from what is in them.
     fn uploads_of(&self, job: &Job) -> Vec<String> {
         let mut names = Vec::new();
-        for (_, kept) in job.pictures.all() {
+        for (_, kept) in job.every_picture() {
             if let Ok(bytes) = self.read(&job.id, &kept.file) {
                 names.push(picture::upload_name(&bytes, picture::ext(&kept.file)));
             }
@@ -2120,9 +2232,9 @@ impl Desk {
                 .into_inner()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             match outcome {
-                Some(Ok(video)) => {
-                    info!(job = %job.id, take = n, made = video, "done");
-                    self.finish(&job.id, n, video, ran.began);
+                Some(Ok(made)) => {
+                    info!(job = %job.id, take = n, made = made.file, "done");
+                    self.finish(&job.id, n, made, ran.began);
                 }
                 Some(Err(failure)) => {
                     if self.in_zone(&job.id) {
@@ -2211,17 +2323,24 @@ impl Desk {
     fn worded_out(
         &self,
         id: &str,
-        written: Option<Result<(String, String), String>>,
+        written: Option<Result<Vec<(String, String)>, String>>,
         seconds: f64,
     ) {
         let mut book = self.lock();
         let Book { jobs, shelf } = &mut *book;
         if let Some(job) = jobs.iter_mut().find(|job| job.id == id) {
             match written {
-                Some(Ok((prompt, gist))) => {
+                Some(Ok(worded)) => {
                     info!(job = %id, seconds, "the prompt is written");
+                    let mut worded = worded.into_iter();
+                    let (prompt, gist) = worded.next().unwrap_or_default();
                     job.prompt = Some(prompt);
                     job.gist = Some(gist).filter(|gist| !gist.is_empty());
+                    // the prompts of the steps after the first, in the same breath
+                    for (step, (prompt, gist)) in job.steps.iter_mut().zip(worded) {
+                        step.prompt = Some(prompt);
+                        step.gist = Some(gist).filter(|gist| !gist.is_empty());
+                    }
                     for take in job.takes.iter_mut().filter(|take| take.waits()) {
                         take.took.writing = Some(seconds);
                         take.enter(Phase::Queued, now());
@@ -2333,9 +2452,10 @@ impl Desk {
 
     /// The take is made. Under an R18 label what it made is taken out of ComfyUI's output
     /// directory at once.
-    fn finish(&self, id: &str, n: u32, video: String, began: bool) {
+    fn finish(&self, id: &str, n: u32, made: Made, began: bool) {
         self.end(id, n, began, |take| {
-            take.video = Some(video);
+            take.video = Some(made.file);
+            take.midway = made.midway;
             take.enter(Phase::Done, now());
         });
         let mut book = self.lock();
@@ -2662,15 +2782,15 @@ impl Desk {
         response.json().await.map_err(|e| e.to_string())
     }
 
-    /// The pictures of a job, as the LLM looks at them.
-    async fn sights(&self, job: &Job) -> Result<Vec<rewrite::Sight>, String> {
-        // a still counts its pictures from the one it changes
-        let roles: Vec<rewrite::Role> = match job.kind {
-            Kind::Video => Vec::new(),
-            Kind::Still => depict::roles(job.pictures.base.is_some(), job.pictures.refs.len()),
-        };
+    /// The pictures of a job, as the LLM looks at them: `pictures` of `job`, with what each is
+    /// to the LLM.
+    async fn sights(
+        &self,
+        job: &Job,
+        pictures: Vec<(rewrite::Role, &Picture)>,
+    ) -> Result<Vec<rewrite::Sight>, String> {
         let mut sights = Vec::new();
-        for (n, (slot, kept)) in job.pictures.all().into_iter().enumerate() {
+        for (role, kept) in pictures {
             let bytes = self
                 .read(&job.id, &kept.file)
                 .map_err(|e| format!("{}: {e}", kept.file))?;
@@ -2679,7 +2799,7 @@ impl Desk {
                     .await
                     .map_err(|e| e.to_string())??;
             sights.push(rewrite::Sight {
-                role: roles.get(n).copied().unwrap_or_else(|| role(slot)),
+                role,
                 data_url: picture::data_url(&small),
             });
         }
@@ -2712,10 +2832,7 @@ impl Desk {
     /// video.
     async fn depict(&self, ask: &depict::Ask<'_>) -> Result<depict::Written, String> {
         let model = self.config.llm.model.as_deref();
-        let based = ask
-            .sights
-            .iter()
-            .any(|sight| sight.role == rewrite::Role::Base);
+        let based = ask.based();
         self.carried(
             |attempt, missed| {
                 let again = depict::Ask {
@@ -2743,7 +2860,7 @@ impl Desk {
         job: Option<&str>,
     ) -> Result<(depict::Written, Vec<String>), String> {
         let written = self.depict(ask).await?;
-        if ask.sights.is_empty() {
+        if ask.pictures() == 0 {
             return Ok((written, Vec::new()));
         }
         let started = Instant::now();
@@ -2863,13 +2980,15 @@ impl Desk {
     }
 
     /// Has the LLM write the prompt of a job, and answers with it and with what the user
-    /// reads to check it. `seed` is the seed of the take that asked for it.
-    async fn worded(&self, job: &Job, seed: u64) -> Result<(String, String), String> {
-        let sights = self.sights(job).await?;
+    /// reads to check it: for a still of steps, those of each step, in their order. `seed` is
+    /// the seed of the take that asked for it.
+    async fn worded(&self, job: &Job, seed: u64) -> Result<Vec<(String, String)>, String> {
         let seed = seed % 0xffff_ffff;
-        let pictures = job.pictures.all().len();
         match job.kind {
             Kind::Video => {
+                let pictures = job.pictures.all();
+                let pictures = pictures.into_iter().map(|(slot, kept)| (role(slot), kept));
+                let sights = self.sights(job, pictures.collect()).await?;
                 let ask = rewrite::Ask {
                     instruction: &job.instruction,
                     seconds: job.seconds,
@@ -2881,25 +3000,74 @@ impl Desk {
                 let written = self.write(&ask).await?;
                 let refs = job.pictures.refs.len();
                 let prompt = rewrite::with_tags(&written.prompt(job.seconds), refs, &written.shows);
-                Ok((prompt, written.gist(&job.instruction)))
+                Ok(vec![(prompt, written.gist(&job.instruction))])
             }
             Kind::Still => {
-                // written once for all the takes: in the tags of the model of the job
-                let tags = self.tags(job.kind, job.image_model.as_ref());
-                let ask = depict::Ask {
-                    instruction: &job.instruction,
-                    shape: job.pictures.base.is_none().then_some(job.shape),
-                    sights: &sights,
-                    seed,
-                    missed: &[],
-                    tags,
-                    told: None,
-                };
-                let (written, differs) = self.depicted(&ask, Some(&job.id)).await?;
-                let prompt = depict::with_tags(&written.prompt(), pictures, &written.shows, tags);
-                Ok((prompt, written.gist(&job.instruction, &differs)))
+                let count = 1 + job.steps.len();
+                let first = (job.instruction.as_str(), &job.pictures.refs);
+                let after = job
+                    .steps
+                    .iter()
+                    .map(|step| (step.instruction.as_str(), &step.refs));
+                let mut worded = Vec::with_capacity(count);
+                for (k, (instruction, refs)) in std::iter::once(first).chain(after).enumerate() {
+                    let written = self.depicted_step(job, k, instruction, refs, seed).await;
+                    // which step did not come out, where there are several
+                    worded.push(written.map_err(|e| {
+                        if count > 1 {
+                            format!("step {} of {count}: {e}", k + 1)
+                        } else {
+                            e
+                        }
+                    })?);
+                }
+                Ok(worded)
             }
         }
+    }
+
+    /// Has the LLM write the prompt of step `k` (from 0) of a still, from its `instruction` and
+    /// reference pictures `refs`, and answers with it and with what the user reads to check
+    /// it. Written once for all the takes, in the tags of the model of the job.
+    ///
+    /// A step after the first changes the picture the one before it made, which is not there
+    /// yet: the LLM is told there is a picture to change and is shown the step's reference
+    /// pictures alone. Shown the job's picture to change in its place, it wrote what stays as
+    /// that picture has it, and undid the steps before ("the red ball" after the ball was made
+    /// blue, or a cat).
+    async fn depicted_step(
+        &self,
+        job: &Job,
+        k: usize,
+        instruction: &str,
+        refs: &[Picture],
+        seed: u64,
+    ) -> Result<(String, String), String> {
+        let base = job.pictures.base.as_ref().filter(|_| k == 0);
+        let unseen = k > 0;
+        // the reference pictures are counted from the picture to change, shown or not
+        let mut roles = depict::roles(base.is_some() || unseen, refs.len());
+        if unseen {
+            roles.remove(0);
+        }
+        let pictures = base.into_iter().chain(refs);
+        let sights = self
+            .sights(job, roles.into_iter().zip(pictures).collect())
+            .await?;
+        let tags = self.tags(job.kind, job.image_model.as_ref());
+        let ask = depict::Ask {
+            instruction,
+            shape: (k == 0 && job.pictures.base.is_none()).then_some(job.shape),
+            sights: &sights,
+            seed,
+            missed: &[],
+            tags,
+            told: None,
+            unseen,
+        };
+        let (written, differs) = self.depicted(&ask, Some(&job.id)).await?;
+        let prompt = depict::with_tags(&written.prompt(), ask.pictures(), &written.shows, tags);
+        Ok((prompt, written.gist(instruction, &differs)))
     }
 
     /// The image model a still is made with: `chosen`, the one of its take or its job; a
@@ -2928,7 +3096,7 @@ impl Desk {
         };
         ran().began = true;
         let mut names = Vec::new();
-        for (_, kept) in job.pictures.all() {
+        for (_, kept) in job.every_picture() {
             let bytes = self
                 .read(&job.id, &kept.file)
                 .map_err(|e| format!("{}: {e}", kept.file))?;
@@ -2944,26 +3112,39 @@ impl Desk {
     /// Makes one take, a video or a still, and answers with its file, relative to ComfyUI's
     /// output directory. A take a stopped server left under way goes on from where its record
     /// says it was: one that was queued is followed.
-    async fn make(&self, job: &Job, take: &Take, ran: &Mutex<Ran>) -> Result<String, Failure> {
-        let prompt = job
-            .ready()
-            .ok_or_else(|| failure(Stage::Llm)("the job has no prompt".into()))?
-            .to_owned();
+    async fn make(&self, job: &Job, take: &Take, ran: &Mutex<Ran>) -> Result<Made, Failure> {
+        let prompts = job.prompts();
+        if prompts.is_empty() {
+            return Err(failure(Stage::Llm)("the job has no prompt".into()));
+        }
         // made with the models it was added with, or with those its job was ordered with; a
         // record without one is never made again
         let (video, image) = job.made_with(take);
         // An image model sees a picture only under a tag of its own form: a prompt that was
         // written for a model of the other form says the same once its tags are. The job keeps
-        // its prompt in the form of its own model, and each take is sent it in the form of its.
-        let (kept, prompt) = match job.kind {
-            Kind::Video => (prompt.clone(), prompt),
-            Kind::Still => (
-                self.tags(job.kind, job.image_model.as_ref())
-                    .rewritten(&prompt),
-                self.tags(job.kind, image).rewritten(&prompt),
-            ),
+        // its prompts in the form of its own model, and each take is sent them in the form of
+        // its.
+        let (kept, prompts): (Vec<String>, Vec<String>) = match job.kind {
+            Kind::Video => prompts
+                .iter()
+                .map(|p| ((*p).to_owned(), (*p).to_owned()))
+                .unzip(),
+            Kind::Still => {
+                let own = self.tags(job.kind, job.image_model.as_ref());
+                let its = self.tags(job.kind, image);
+                prompts
+                    .iter()
+                    .map(|p| (own.rewritten(p), its.rewritten(p)))
+                    .unzip()
+            }
         };
-        self.update(&job.id, |job| job.prompt = Some(kept));
+        self.update(&job.id, |job| {
+            let mut kept = kept.into_iter();
+            job.prompt = kept.next();
+            for (step, prompt) in job.steps.iter_mut().zip(kept) {
+                step.prompt = Some(prompt);
+            }
+        });
 
         let comfyui = failure(Stage::Comfyui);
         let with = match job.kind {
@@ -3004,11 +3185,11 @@ impl Desk {
             let started = Instant::now();
             self.update_take(&job.id, take.n, |take| take.enter(Phase::Generating, now()));
             let id = job::prompt_id(&job::stem(&job.id, take.n), now_nanos());
-            let id = self.queue(job, take, &with, &prompt, &id, ran).await?;
+            let id = self.queue(job, take, &with, &prompts, &id, ran).await?;
             (id, started, false)
         };
         let made = self
-            .followed(job, take, &with, &prompt, &id, ran, unasked)
+            .followed(job, take, &with, &prompts, &id, ran, unasked)
             .await?;
         self.update_take(&job.id, take.n, |take| {
             take.took.generating = Some(started.elapsed().as_secs_f64());
@@ -3026,13 +3207,13 @@ impl Desk {
         job: &Job,
         take: &Take,
         with: &With,
-        prompt: &str,
+        prompts: &[String],
         id: &str,
         ran: &Mutex<Ran>,
     ) -> Result<String, Failure> {
         let comfyui = failure(Stage::Comfyui);
         let names = self.hand_over(job, ran).await.map_err(&comfyui)?;
-        let graph = self.graph(job, take, with, prompt, names);
+        let graph = self.graph(job, take, with, prompts, names);
         // from here on ComfyUI holds this model, or is about to, and the prompt is the desk's
         self.holds(Held::Unet(with.unet().to_owned()));
         self.note_queued(id);
@@ -3079,22 +3260,50 @@ impl Desk {
     }
 
     /// The graph ComfyUI is asked for a job with: that of a video, or that of a still of
-    /// the family of its image model. `names` are the job's pictures as ComfyUI knows
-    /// them, in the order of [`Pictures::all`].
+    /// the family of its image model, in each of its steps. `prompts` are those of the steps,
+    /// and `names` the job's pictures as ComfyUI knows them, in the order of
+    /// [`Job::every_picture`].
     fn graph(
         &self,
         job: &Job,
         take: &Take,
         with: &With,
-        prompt: &str,
+        prompts: &[String],
         names: Vec<String>,
     ) -> Value {
         let mut names = names.into_iter();
         let first = job.pictures.first.as_ref().and_then(|_| names.next());
         let last = job.pictures.last.as_ref().and_then(|_| names.next());
         let base = job.pictures.base.as_ref().and_then(|_| names.next());
-        let refs: Vec<String> = names.collect();
-        let prefix = job::prefix(&job::stem(&job.id, take.n));
+        let refs: Vec<String> = names.by_ref().take(job.pictures.refs.len()).collect();
+        let steps: Vec<Vec<String>> = job
+            .steps
+            .iter()
+            .map(|step| names.by_ref().take(step.refs.len()).collect())
+            .collect();
+        let stem = job::stem(&job.id, take.n);
+        let prompt = prompts.first().map_or("", String::as_str);
+        // every step saves its picture; the last one's is the take's
+        let count = 1 + steps.len();
+        let prefixes: Vec<String> = (1..=count)
+            .map(|k| {
+                if k == count {
+                    job::prefix(&stem)
+                } else {
+                    job::midway_prefix(&stem, k)
+                }
+            })
+            .collect();
+        let prefix = &prefixes[0];
+        let then: Vec<Then> = steps
+            .iter()
+            .enumerate()
+            .map(|(k, refs)| Then {
+                prompt: prompts.get(k + 1).map_or("", String::as_str),
+                refs,
+                prefix: &prefixes[k + 1],
+            })
+            .collect();
         match with {
             With::Video(choice) => shot::graph(
                 &self.config.model,
@@ -3108,7 +3317,7 @@ impl Desk {
                     first: first.as_deref(),
                     last: last.as_deref(),
                     refs: &refs,
-                    prefix: &prefix,
+                    prefix,
                 },
             ),
             With::Still(choice) => still::graph(
@@ -3119,7 +3328,8 @@ impl Desk {
                     shape: job.shape,
                     base: base.as_deref(),
                     refs: &refs,
-                    prefix: &prefix,
+                    prefix,
+                    then: &then,
                 },
             ),
         }
@@ -3143,11 +3353,11 @@ impl Desk {
         job: &Job,
         take: &Take,
         with: &With,
-        prompt: &str,
+        prompts: &[String],
         id: &str,
         ran: &Mutex<Ran>,
         unasked: bool,
-    ) -> Result<String, Failure> {
+    ) -> Result<Made, Failure> {
         let comfyui = failure(Stage::Comfyui);
         let mut id = id.to_owned();
         let mut misses = 0;
@@ -3197,6 +3407,8 @@ impl Desk {
                         self.update_take(&job.id, n, |take| take.enter(Phase::Generating, now()));
                         shown = true;
                     }
+                    // what the steps of a still saved on the way is kept apart from the still
+                    let (told, midway) = apart(told, &stem);
                     let lost = told == Progress::Unknown;
                     unknown = if lost { unknown + 1 } else { 0 };
                     let saved = if lost {
@@ -3209,6 +3421,10 @@ impl Desk {
                     } else {
                         None
                     };
+                    let (saved, midway) = match saved {
+                        Some(made) => (Some(made.file), made.midway),
+                        None => (None, midway),
+                    };
                     // a prompt lost to a ComfyUI that gpu-switch started anew was sent once
                     let anew = self.leasing().anew;
                     let resent = !anew
@@ -3217,7 +3433,7 @@ impl Desk {
                             .and_then(|job| job.take(n).map(|take| take.sends > 1))
                             .unwrap_or(false);
                     match follow::next(&told, unknown, saved.as_deref(), resent) {
-                        Next::Take(file) => return Ok(file),
+                        Next::Take(file) => return Ok(Made { file, midway }),
                         Next::Fail(message) => return Err(comfyui(message)),
                         Next::Wait => {}
                         Next::Resend => {
@@ -3235,7 +3451,7 @@ impl Desk {
                             self.update_take(&job.id, n, |take| {
                                 take.enter(Phase::Generating, now());
                             });
-                            id = self.queue(job, take, with, prompt, &id, ran).await?;
+                            id = self.queue(job, take, with, prompts, &id, ran).await?;
                             unknown = 0;
                         }
                     }
@@ -3246,9 +3462,30 @@ impl Desk {
     }
 }
 
-/// A finished file ComfyUI saved for the take whose [`job::stem`] is `id` in its output
-/// directory `output`, relative to that directory.
-fn saved(output: &Path, id: &str) -> Option<String> {
+/// What a take made: the file of its video or still, relative to ComfyUI's output directory
+/// as ComfyUI names it, and the pictures the steps of a still made on the way, in their order.
+struct Made {
+    file: String,
+    midway: Vec<String>,
+}
+
+/// What ComfyUI says of the prompt of the take whose [`job::stem`] is `stem`, without the
+/// pictures the steps of a still saved on the way to it, and those pictures, in their order.
+fn apart(told: Progress, stem: &str) -> (Progress, Vec<String>) {
+    let Progress::Done(files) = told else {
+        return (told, Vec::new());
+    };
+    let (mut midway, rest): (Vec<String>, Vec<String>) = files
+        .into_iter()
+        .partition(|file| job::midway_step(stem, file).is_some());
+    midway.sort_by_key(|file| job::midway_step(stem, file));
+    (Progress::Done(rest), midway)
+}
+
+/// What ComfyUI saved and finished for the take whose [`job::stem`] is `id` in its output
+/// directory `output`, relative to that directory: the still or the video, and the pictures
+/// the steps of a still made on the way.
+fn saved(output: &Path, id: &str) -> Option<Made> {
     let prefix = job::prefix("");
     let dir = output.join(&prefix);
     let mut names: Vec<String> = std::fs::read_dir(&dir)
@@ -3262,10 +3499,19 @@ fn saved(output: &Path, id: &str) -> Option<String> {
     let whole = |name: &String| {
         std::fs::read(dir.join(name)).is_ok_and(|bytes| follow::whole(name, &bytes))
     };
-    names
-        .into_iter()
-        .find(whole)
+    let file = names
+        .iter()
+        .filter(|name| job::made_for(id, name))
+        .find(|name| whole(name))
+        .map(|name| format!("{prefix}{name}"))?;
+    let mut midway: Vec<String> = names
+        .iter()
+        .filter(|name| whole(name))
         .map(|name| format!("{prefix}{name}"))
+        .filter(|file| job::midway_step(id, file).is_some())
+        .collect();
+    midway.sort_by_key(|file| job::midway_step(id, file));
+    Some(Made { file, midway })
 }
 
 /// The model a job is made with.

@@ -107,7 +107,7 @@ impl Desk {
         let mut marked: Option<String> = None;
         let mut zoned = false;
         for file in &job.filing {
-            let Some(picture) = job.pictures.refs.iter().find(|kept| kept.file == *file) else {
+            let Some(picture) = job.refs().find(|kept| kept.file == *file) else {
                 continue;
             };
             let Some((label, name, r18)) = self.label_now(id) else {

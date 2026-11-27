@@ -39,7 +39,7 @@ impl Pictures {
     pub fn of(ask: &depict::Ask) -> Self {
         let has = |wanted: fn(&Role) -> bool| ask.sights.iter().filter(|s| wanted(&s.role)).count();
         Self {
-            based: has(|role| *role == Role::Base) > 0,
+            based: ask.based(),
             refs: has(|role| matches!(role, Role::Reference(_))),
             tags: ask.tags,
         }

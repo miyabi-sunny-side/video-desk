@@ -1591,7 +1591,7 @@ async fn the_page_is_told_what_can_be_ordered() {
             "models": [{"name": "unet", "unet": "unet.safetensors", "steps": 8, "sampler": "euler", "scheduler": "simple", "volume_db": 0}],
             "default_model": "unet",
             "image_models": [], "default_image_model": null, "max_still_pictures": 8,
-            "version": version,
+            "max_steps": 8, "version": version,
         }),
         "a desk whose settings name no image model offers no stills"
     );
@@ -12496,5 +12496,359 @@ mod samples {
             .ask(&rig, "refused.name-taken", "PATCH", &path, taken)
             .await;
         samples.compare();
+    }
+}
+
+/// A still of steps: each step after the first changes the picture the one before made, in one
+/// graph for each take.
+mod steps {
+    use super::*;
+
+    /// A still that changes a picture in three steps: its own words and reference picture, then
+    /// two more steps, the first of them with a reference picture of its own.
+    pub(super) fn three(base: bool) -> Form {
+        let first = still("猫の毛を白くする")
+            .text("seed", "42")
+            .part("ref", file(png(80, 40), "帽子.png"));
+        let first = if base {
+            first.part("base", file(png(64, 36), "frame.png"))
+        } else {
+            first
+        };
+        first
+            .text("step", "帽子をかぶせる")
+            .part("ref", file(png(40, 40), "海.png"))
+            .text("step", "背景を夜にする")
+    }
+
+    /// The prefixes the graph ComfyUI was sent last saves under, in their order.
+    fn saved_as(graph: &Value) -> Vec<String> {
+        let nodes = graph.as_object().unwrap().values();
+        let mut saves: Vec<String> = nodes
+            .filter(|node| node["class_type"] == "SaveImage")
+            .map(|node| {
+                node["inputs"]["filename_prefix"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        saves.sort();
+        saves
+    }
+
+    /// The prefixes a graph of three steps saves take `stem` under, in their order.
+    fn three_saves(stem: &str) -> [String; 3] {
+        ["", "_step1", "_step2"].map(|after| format!("video/desk/{stem}{after}"))
+    }
+
+    /// The prompts the conditionings of the graph ComfyUI was sent last carry.
+    fn prompts(graph: &Value) -> Vec<String> {
+        let nodes = graph.as_object().unwrap().values();
+        let mut said: Vec<String> = nodes
+            .filter(|node| node["class_type"] == "MiniMaxH3ImageConditioning")
+            .map(|node| node["inputs"]["prompt"].as_str().unwrap().to_owned())
+            .collect();
+        said.sort();
+        said
+    }
+
+    #[tokio::test]
+    async fn a_still_of_three_steps_has_each_written_and_is_made_in_one_graph_with_its_pictures_on_the_way()
+     {
+        let rig = Rig::stills().await;
+        let id = rig.ordered(three(true)).await;
+        let job = rig.reaches(&id, "done").await;
+        assert_eq!(job["instruction"], "猫の毛を白くする");
+        assert_eq!(job["pictures"]["refs"][0]["file"], "ref1.png");
+        let steps = job["steps"].as_array().unwrap();
+        assert_eq!(steps.len(), 2, "{job}");
+        assert_eq!(steps[0]["instruction"], "帽子をかぶせる");
+        assert_eq!(
+            steps[0]["refs"],
+            json!([{"file": "step2-ref1.png", "width": 40, "height": 40, "name": "海.png"}])
+        );
+        assert_eq!(steps[1]["instruction"], "背景を夜にする");
+        assert_eq!(steps[1]["refs"], json!([]));
+
+        // the LLM writes each step apart, told of the picture the step before makes, which it
+        // is not shown, and shown the step's own reference pictures
+        let asked = rig.posts("llm", "/v1/chat/completions");
+        let kinds: Vec<&Value> = asked.iter().map(|asked| &asked["asked"]).collect();
+        assert_eq!(kinds, ["still_prompt", "prompt_check"].repeat(3));
+        assert_eq!(
+            asked[2]["texts"],
+            json!([
+                "The picture to change, <Picture 1> (the user calls it 前の段の絵): it is not shown \
+                 here. It is the picture the steps before this one made.",
+                "Reference image <Picture 2> (the user calls it 設定画 or 設定画1):",
+                "The request:\n帽子をかぶせる"
+            ])
+        );
+        assert_eq!(
+            asked[2]["images"].as_array().unwrap().len(),
+            1,
+            "not 元画像"
+        );
+        assert_eq!(asked[4]["texts"].as_array().unwrap().len(), 2);
+        assert_eq!(asked[4]["images"], json!([]));
+        assert_eq!(
+            steps[0]["prompt"],
+            "<Picture 1> shows the thing 1. <Picture 2> shows the thing 2. Make it: 帽子をかぶせる. \
+             It looks new. Keep the light. Everything else stays."
+        );
+        assert_eq!(steps[0]["gist"], "「帽子をかぶせる」の絵です。");
+        assert_eq!(steps[1]["gist"], "「背景を夜にする」の絵です。");
+
+        // one graph: a conditioning for each step, a picture saved for each
+        let graph = rig.graph();
+        let mut written = vec![
+            job["prompt"].as_str().unwrap().to_owned(),
+            steps[0]["prompt"].as_str().unwrap().to_owned(),
+            steps[1]["prompt"].as_str().unwrap().to_owned(),
+        ];
+        written.sort();
+        assert_eq!(prompts(&graph), written);
+        assert_eq!(saved_as(&graph), three_saves(&id));
+        assert_eq!(
+            rig.uploaded().len(),
+            3,
+            "the picture, the reference pictures"
+        );
+
+        // the take's still is the last step's picture; those on the way are kept and served
+        assert_eq!(job["video"], format!("video/desk/{id}_00001_.png"));
+        let take = &job["takes"][0];
+        assert_eq!(
+            take["midway"],
+            json!([
+                format!("video/desk/{id}_step1_00001_.png"),
+                format!("video/desk/{id}_step2_00001_.png"),
+            ])
+        );
+        for (k, served) in [("1", 200), ("2", 200), ("3", 404), ("0", 404), ("x", 404)] {
+            let path = format!("/api/jobs/{id}/takes/1/midway/{k}");
+            let (status, kind, _) = rig.fetched(&path).await;
+            assert_eq!(status, served, "{k}");
+            assert!(served == 404 || kind == "image/png", "{k}: {kind}");
+        }
+
+        // a take added is made in all the steps, from the prompts written once
+        let n = rig.added(&id).await;
+        let take = rig.take_reaches(&id, n, "done").await;
+        assert_eq!(
+            rig.posts("llm", "/v1/chat/completions").len(),
+            6,
+            "the LLM is not asked"
+        );
+        assert_eq!(take["midway"].as_array().unwrap().len(), 2, "{take}");
+        assert_eq!(prompts(&rig.graph()), written);
+        assert_eq!(saved_as(&rig.graph()), three_saves(&takes::stem(&id, n)));
+    }
+
+    #[tokio::test]
+    async fn steps_after_a_still_from_words_change_a_picture_the_llm_is_not_shown() {
+        let rig = Rig::stills().await;
+        let id = rig.ordered(three(false).text("shape", "tall")).await;
+        let job = rig.reaches(&id, "done").await;
+        let asked = rig.posts("llm", "/v1/chat/completions");
+        let written: Vec<&Value> = asked
+            .iter()
+            .filter(|asked| asked["asked"] == "still_prompt")
+            .collect();
+        assert_eq!(written.len(), 3, "{asked:?}");
+        assert_eq!(
+            written[0]["texts"][0], "Frame: 9:16, portrait.",
+            "the first step is made from words"
+        );
+        assert_eq!(
+            written[1]["texts"],
+            json!([
+                "The picture to change, <Picture 1> (the user calls it 前の段の絵): it is not shown \
+                 here. It is the picture the steps before this one made.",
+                "Reference image <Picture 2> (the user calls it 設定画 or 設定画1):",
+                "The request:\n帽子をかぶせる"
+            ])
+        );
+        assert_eq!(written[1]["images"].as_array().unwrap().len(), 1);
+        assert_eq!(written[2]["images"], json!([]));
+        assert_eq!(job["shape"], "tall");
+        assert_eq!(job["takes"][0]["midway"].as_array().unwrap().len(), 2);
+        assert_eq!(rig.graph()["115"]["class_type"], "ResolutionSelector");
+    }
+
+    #[tokio::test]
+    async fn a_still_of_one_step_is_asked_for_and_written_down_as_before() {
+        let rig = Rig::stills().await;
+        let form = still("猫の毛を白くする")
+            .part("base", file(png(64, 36), "frame.png"))
+            .part("ref", file(png(80, 40), "hat.png"));
+        let id = rig.ordered(form).await;
+        rig.reaches(&id, "done").await;
+        let record = restart::record(&rig, &id);
+        assert!(record.get("steps").is_none(), "{record}");
+        assert!(record["takes"][0].get("midway").is_none(), "{record}");
+        assert_eq!(saved_as(&rig.graph()), [format!("video/desk/{id}")]);
+        assert_eq!(rig.saved(), [format!("{id}_00001_.png")]);
+    }
+
+    #[tokio::test]
+    async fn a_still_of_steps_goes_on_from_where_it_was_after_a_restart() {
+        let mut rig = Rig::stills().await;
+        rig.set("hold", "");
+        let id = rig.ordered(three(true)).await;
+        rig.reaches(&id, "generating").await;
+        rig.posted("comfyui", "/prompt").await;
+        rig.kill_server(KILL);
+        rig.start_server().await;
+        rig.clear("hold");
+        let job = rig.reaches(&id, "done").await;
+        assert_eq!(rig.posts("comfyui", "/prompt").len(), 1, "queued once");
+        assert_eq!(
+            job["takes"][0]["midway"].as_array().unwrap().len(),
+            2,
+            "{job}"
+        );
+        assert_eq!(rig.posts("llm", "/v1/chat/completions").len(), 6);
+    }
+
+    #[tokio::test]
+    async fn the_pictures_on_the_way_go_where_the_still_goes() {
+        let rig = Rig::stills().await;
+        // outside the zone: in ComfyUI's output, gone with their take, with the takes that are
+        // let go when one is settled on, and with their job
+        let id = rig.ordered(three(true)).await;
+        rig.reaches(&id, "done").await;
+        let second = rig.added(&id).await;
+        rig.take_reaches(&id, second, "done").await;
+        let third = rig.added(&id).await;
+        rig.take_reaches(&id, third, "done").await;
+        let of = |n: u64| {
+            let stem = takes::stem(&id, n);
+            let mut files = vec![
+                format!("{stem}_00001_.png"),
+                format!("{stem}_step1_00001_.png"),
+                format!("{stem}_step2_00001_.png"),
+            ];
+            files.sort();
+            files
+        };
+        let saved = || {
+            let mut saved = rig.saved();
+            saved.sort();
+            saved
+        };
+        let all: Vec<String> = [of(1), of(second), of(third)].concat();
+        let mut all = all;
+        all.sort();
+        assert_eq!(saved(), all);
+        let (status, _) = rig.delete_take(&id, &third.to_string()).await;
+        assert_eq!(status, 204);
+        let mut left = [of(1), of(second)].concat();
+        left.sort();
+        assert_eq!(saved(), left);
+        let (status, _) = rig.settle(&id, &second.to_string()).await;
+        assert_eq!(status, 200);
+        assert_eq!(saved(), of(second));
+        let (status, _) = rig.delete_job(&id).await;
+        assert_eq!(status, 204);
+        assert!(saved().is_empty(), "{:?}", saved());
+
+        // in the zone: taken in with the job, and nothing left in ComfyUI
+        let zone = rig.label("zone", true).await;
+        let id = rig.ordered(three(true).text("label", zone.clone())).await;
+        let job = rig.reaches(&id, "done").await;
+        assert_eq!(job["video"], "still.png");
+        assert_eq!(
+            job["takes"][0]["midway"],
+            json!(["still-step1.png", "still-step2.png"])
+        );
+        let dir = rig.path("state").join("r18/jobs").join(&id);
+        for name in [
+            "still.png",
+            "still-step1.png",
+            "still-step2.png",
+            "step2-ref1.png",
+        ] {
+            assert!(dir.join(name).is_file(), "{name} lies in the zone");
+        }
+        let n = rig.added(&id).await;
+        let take = rig.take_reaches(&id, n, "done").await;
+        assert_eq!(
+            take["midway"],
+            json!([
+                format!("still-{n}-step1.png"),
+                format!("still-{n}-step2.png")
+            ])
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !rig.saved().is_empty() {
+            assert!(Instant::now() < deadline, "{:?}", rig.saved());
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(
+            rig.history(take["prompt_id"].as_str().unwrap()).await,
+            json!({}),
+            "no entry in the history"
+        );
+        let (status, kind, _) = rig
+            .fetched(&format!("/api/jobs/{id}/takes/{n}/midway/2"))
+            .await;
+        assert_eq!((status, kind.as_str()), (200, "image/png"));
+        let (status, _) = rig.delete_take(&id, &n.to_string()).await;
+        assert_eq!(status, 204);
+        for name in [format!("still-{n}.png"), format!("still-{n}-step1.png")] {
+            assert!(!dir.join(&name).exists(), "{name} went with its take");
+        }
+        assert!(dir.join("still-step1.png").is_file());
+
+        // a still made outside the zone and put under the R18 label takes them along
+        let id = rig.ordered(three(true)).await;
+        rig.reaches(&id, "done").await;
+        let (status, moved) = rig.relabel(&id, &zone).await;
+        assert_eq!(status, 200, "{moved}");
+        assert_eq!(
+            moved["takes"][0]["midway"],
+            json!(["still-step1.png", "still-step2.png"])
+        );
+        assert!(rig.saved().is_empty(), "{:?}", rig.saved());
+    }
+
+    #[tokio::test]
+    async fn orders_of_steps_that_cannot_be_made_are_refused_with_the_reason() {
+        let rig = Rig::stills().await;
+        let refused = |form: Form| async {
+            let (status, answer) = rig.order(form).await;
+            assert_eq!(status, 400, "{answer}");
+            answer
+        };
+        let mut nine = still("一段目");
+        for n in 2..=9 {
+            nine = nine.text("step", format!("{n}段目"));
+        }
+        let answer = refused(nine).await;
+        assert_eq!(answer["error"], "too_many_steps", "{answer}");
+        let answer = refused(still("一段目").text("step", " ").text("step", "三段目")).await;
+        assert_eq!(answer["error"], "step_empty", "{answer}");
+        assert_eq!(answer["message"], "step 2 says nothing and has no picture");
+        let mut full = still("一段目").text("step", "二段目");
+        for n in 0..8 {
+            full = full.part("ref", file(png(8, 8), &format!("{n}.png")));
+        }
+        let answer = refused(full).await;
+        assert_eq!(answer["error"], "too_many_refs", "{answer}");
+        assert_eq!(answer["message"], "step 2: at most 7 reference pictures");
+        let answer = refused(words("一段目").text("step", "二段目")).await;
+        assert_eq!(answer["error"], "steps_not_offered", "{answer}");
+        let answer = refused(still("一段目").text("raw", "true").text("step", "二段目")).await;
+        assert_eq!(answer["error"], "steps_worded", "{answer}");
+        // a step of pictures alone is taken
+        let form = still("一段目")
+            .text("step", "")
+            .part("ref", file(png(8, 8), "a.png"));
+        let id = rig.ordered(form).await;
+        rig.reaches(&id, "done").await;
+        let (_, info) = rig.get("/api/info").await;
+        assert_eq!(info["max_steps"], 8);
     }
 }

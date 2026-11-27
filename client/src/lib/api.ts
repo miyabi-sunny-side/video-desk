@@ -88,6 +88,17 @@ export interface Take {
   model: Model | null;
   /** The image model a still's take is made with, in the same way. */
   image_model: ImageModel | null;
+  /** For a still of steps, what each step before the last made on its way, in their order: served at `/api/jobs/{id}/takes/{n}/midway/{k}`, from 1. Absent for one step. */
+  midway?: string[];
+}
+
+/** A step of a still after its first: it changes the picture the step before it made. */
+export interface Step {
+  instruction: string;
+  refs: Picture[];
+  /** What the image model is given for it, once it is written. */
+  prompt: string | null;
+  gist: string | null;
 }
 
 /** A job: what is made, once over, and its takes. Beside its own fields it has those of the take it shows (`take`), as a page that shows one making of a job reads them. */
@@ -128,6 +139,8 @@ export interface Job {
   kind: Kind;
   /** The image model of the take a still shows. */
   image_model: ImageModel | null;
+  /** For a still of steps, those after the first, which is the job's own words, pictures and prompt. Absent for one step. */
+  steps?: Step[];
   /** Its takes, by their numbers. */
   takes: Take[];
   /** The take the user chose to be its video; `null` until one is chosen. */
@@ -186,8 +199,10 @@ export interface Info {
   image_models: ImageModel[];
   /** The name of the one offered first for a still: the first of the settings. */
   default_image_model: string | null;
-  /** How many pictures one still takes, the one to change among them. */
+  /** How many pictures one still takes, the one to change among them: in each step of it. */
   max_still_pictures: number;
+  /** How many steps one still may be ordered in. */
+  max_steps: number;
   /** The version of video-desk that answers. */
   version: string;
 }

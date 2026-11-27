@@ -169,6 +169,11 @@ def one(graph, key, cls=None):
             return node["inputs"][key]
 
 
+def saves_of(graph):
+    """The id and the prefix of every SaveImage of a graph."""
+    return [(number, node["inputs"]["filename_prefix"]) for number, node in graph.items() if node["class_type"] == "SaveImage"]
+
+
 def path(name):
     return os.path.join(d, name)
 
@@ -352,6 +357,7 @@ class Comfy(Base):
                 over = pid in ended
                 odd = unknown.get(pid)
                 still = pid in stills
+                graph = graphs.get(pid, {})
             if prefix is None:
                 return self.answer({})
             if leaves is not None:
@@ -371,13 +377,18 @@ class Comfy(Base):
             folder, name = os.path.split(prefix)
             os.makedirs(path(os.path.join("output", folder)), exist_ok=True)
             if still:
-                saved = path(os.path.join("output", folder, name + "_00001_.png"))
-                if flag("sample_still"):
-                    shutil.copyfile(path(open(path("sample_still")).read().strip()), saved)
-                else:
-                    with open(saved, "wb") as f:
-                        f.write(png(64, 36, (200, 120, 30)))
-                outputs = {"9": {"images": [{"filename": name + "_00001_.png", "subfolder": folder, "type": "output"}]}}
+                # every SaveImage of the graph saves its picture: one for each step of a still
+                outputs = {}
+                for number, prefix in saves_of(graph):
+                    folder, name = os.path.split(prefix)
+                    os.makedirs(path(os.path.join("output", folder)), exist_ok=True)
+                    saved = path(os.path.join("output", folder, name + "_00001_.png"))
+                    if flag("sample_still"):
+                        shutil.copyfile(path(open(path("sample_still")).read().strip()), saved)
+                    else:
+                        with open(saved, "wb") as f:
+                            f.write(png(64, 36, (200, 120, 30)))
+                    outputs[number] = {"images": [{"filename": name + "_00001_.png", "subfolder": folder, "type": "output"}]}
                 return self.answer({pid: {"status": {"status_str": "success", "completed": True, "messages": []}, "outputs": outputs}})
             sample = path(open(path("sample")).read().strip()) if flag("sample") else SAMPLE
             shutil.copyfile(sample, path(os.path.join("output", folder, name + "_00001_.mp4")))

@@ -702,6 +702,27 @@ finished still again there are two ways:
 - Send the still to 元画像 with the bent arrow and write only the next change: the model
   draws that still once more, and each such round loses some of its detail.
 
+**In steps.** An image model often does only some of several changes asked for at once. A
+still can then be ordered in steps, up to eight: each step is one thing to do, with
+reference pictures of its own, and is made from the picture the step before it made. The
+first step works on 元画像, or makes the still from words when there is none; the last
+step's picture is the still. It is one order and one job: every take goes through all the
+steps, in one graph, and keeps the picture each step before the last made, which the job
+shows with the take.
+
+The LLM writes the prompt of every step when the order comes, before any picture is made.
+A step after the first is written from its own words and reference pictures: the LLM is
+told there is a picture to change, the one the steps before make, and is not shown it.
+Shown 元画像 in its place, it wrote what is to stay as 元画像 has it, and so undid the steps
+before ("keep the red ball" after the ball was made blue). A step counts its pictures as an
+order of one step does: the picture it changes is the first, its own reference pictures
+follow, and each step takes eight pictures at most.
+
+In the graph the models are loaded once. Each step after the first takes the picture the
+one before it decoded, at the size it has, with the seed of the take, and saves its picture
+as `video/desk/<job>_step<k>_00001_.png` beside the still; under an R18 label these go into
+the zone with the still, and they go with their take.
+
 **The prompt.** As for a video, the LLM does not write the prompt but answers with its
 parts, each with the words of yours it carries, and words it copied nowhere are named to it
 and told on the job. A still has no timeline and no line about music; its prompt is one
@@ -1150,7 +1171,7 @@ picture a still changes are not.
 
 | Request | Meaning |
 | --- | --- |
-| `GET /api/info` | The lengths on offer, the number of reference pictures allowed, the frames per second of the videos, whether a depot is set (`depot`), whether `ffmpeg` was found (`ffmpeg`), the video models on offer (`models`: `name`, `unet`, `steps`, `sampler`, `scheduler`, `volume_db`) and the name of the one offered first, the first of the settings (`default_model`), the image models on offer for stills (`image_models`, as the settings name them; empty when there are none) with the name of the one offered first, the first of them (`default_image_model`, or `null`), how many pictures a still takes (`max_still_pictures`), and the version of video-desk (`version`) |
+| `GET /api/info` | The lengths on offer, the number of reference pictures allowed, the frames per second of the videos, whether a depot is set (`depot`), whether `ffmpeg` was found (`ffmpeg`), the video models on offer (`models`: `name`, `unet`, `steps`, `sampler`, `scheduler`, `volume_db`) and the name of the one offered first, the first of the settings (`default_model`), the image models on offer for stills (`image_models`, as the settings name them; empty when there are none) with the name of the one offered first, the first of them (`default_image_model`, or `null`), how many pictures a still takes, in each of its steps (`max_still_pictures`), how many steps a still may be ordered in (`max_steps`), and the version of video-desk (`version`) |
 | `GET /api/labels` | Every label, in the order of the tabs: `id`, `name`, `r18`, `jobs`, the number of jobs under it, `videos`, the number of finished videos among them, and `depot_mark`: `null`, or for a label that was made R18 and whose depot label is still to be made R18, `{"name", "failure"}`, the name of that depot label and why the depot did not do it the last time it was asked (`null` until it failed) |
 | `POST /api/labels` | Adds a label. JSON `{"name", "r18"}`; `r18` is `false` when left out. `201` with the label |
 | `PATCH /api/labels/{id}` | Renames a label or marks it R18 or not. JSON with `name`, `r18` or both. Answers with the label; one made R18 has the depot's label of its name made R18 after the answer |
@@ -1173,6 +1194,7 @@ picture a still changes are not.
 | `GET /api/jobs/{id}/video` | The video of the take in use, with range requests. `404` for a still, and while no take was made |
 | `GET /api/jobs/{id}/still` | The still of the take in use, a PNG; with `?download` it is sent to be saved as `<id>.png`. `404` for a video |
 | `GET /api/jobs/{id}/takes/{n}/video`, `GET /api/jobs/{id}/takes/{n}/still` | The video, or the still, of take `n` once it is done; a still is saved as `<id>-<n>.png` |
+| `GET /api/jobs/{id}/takes/{n}/midway/{k}` | For a still of steps: the picture step `k` (from 1) made on the way to the still of take `n`, once the take is done, a PNG. The take names these files in `midway`, in their order |
 | `GET /api/jobs/{id}/pictures/{file}` | A picture of the job (`first.png`), or its small copy (`first.thumb.jpg`) |
 | `GET /api/depot/pictures` | The pictures of the depot for the picker, newest first, up to 300. With `label={id}`, those under the depot's label that has the name of that label: none when the depot has no such label, or when it is R18 there and the label is not. `from={id}` names the label the page is under: an R18 `label` from an ordinary one answers `400` with `label_zoned`. `404` for a label that does not exist |
 | `GET /api/depot/thumb/{source}/{path}` | The small copy of a picture of the depot |
@@ -1198,8 +1220,12 @@ Fields of `POST /api/jobs`:
 | `first`, `last`, `ref` (repeatable) | A file, or `job:<id>/<file>` for a picture of an earlier job, or `still:<id>` for the still of the take an earlier job uses, `still:<id>/<n>` for that of its take `n`, or `depot:<source>/<path>`. A still takes no `first` and no `last`. Under an ordinary label, a picture of a job of an R18 label or of video-desk's zone in the depot, named here or in a `_depot` field, is refused with `label_zoned` ([Labels and the R18 zone](#labels-and-the-r18-zone)) |
 | `base` | For a still: the picture it changes, given as the other pictures are. Left out, the still is made from the words alone |
 | `first_depot`, `last_depot`, `base_depot`, `ref_depot` | Right after a file in that slot (`ref_depot` after a `ref`): the depot item the file came from, as `<source>/<path>`. The job's picture keeps it as its `depot`, and the item is given the label in place of a copy. Anywhere else, or not of that form, it is `invalid` |
+| `step` (repeatable) | For a still: begins its next step, with what that step should do. The `instruction` and the `ref`s before the first `step` are the first step; each `ref` after a `step` is a reference picture of that step. A step without words is taken when it brings a picture (`step_empty` otherwise). The order is refused with `too_many_steps` beyond `max_steps`, with `too_many_refs` when a step brings more than `max_still_pictures` less one, with `steps_not_offered` for a video, and with `steps_worded` together with `prompt` or `raw` |
 
-A browser sends the line breaks of a form as CR LF; `instruction` and `prompt` are read with LF.
+A browser sends the line breaks of a form as CR LF; `instruction`, `prompt` and `step` are read with LF.
+
+A job of a still of steps has `steps`, those after the first, each with its `instruction`,
+`refs`, `prompt` and `gist` (the first step is the job's own); a job of one step has none.
 
 ```sh
 curl -s localhost:5018/api/jobs -F instruction='猫が窓の外を見て、こちらへ振り向く' -F first=@cat.png
@@ -1215,6 +1241,13 @@ curl -s -X PATCH localhost:5018/api/jobs/20261125-153012-2abc \
 curl -s -X DELETE localhost:5018/api/jobs/20261125-153012-2abc/takes/1
 # or, to keep take 2 alone:
 curl -s -X POST localhost:5018/api/jobs/20261125-153012-2abc/takes/2/settle
+```
+
+A still in three steps, the second with a reference picture of its own:
+
+```sh
+curl -s localhost:5018/api/jobs -F kind=still -F base=@cat.png -F instruction='猫の毛を白くする' \
+  -F step='帽子をかぶせる' -F ref=@hat.png -F step='背景を夜にする'
 ```
 
 A still, changed from a picture, and a video that begins with that still:
@@ -1342,6 +1375,13 @@ around them.
 - What a still is to keep is told to the image model, not enforced: colours and small
   things beside the change can shift, and a reflection in a window may follow the change
   or not.
+- Each step of a still of steps draws the picture once more, and loses some of its detail:
+  the more steps, the more is lost. Each step is sampled in its turn, so a take takes longer
+  with every step.
+- The prompts of the steps are written before any picture is made: the LLM does not see the
+  picture a step after the first changes. A step that names what an earlier step added
+  ("その帽子を赤くする") is written about a thing the LLM has not seen, and what it says of
+  how a thing looks comes from your words alone.
 - The size of a still is that of its model in the settings (`megapixels`); it cannot be
   chosen for one order.
 - The reference pictures stay in the form when it is switched between a video and a still.

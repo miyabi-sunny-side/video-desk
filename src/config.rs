@@ -262,6 +262,10 @@ impl Family {
 /// together: what the makers of `p-h3-image` give as its most.
 pub const STILL_PICTURES: usize = 8;
 
+/// How many steps one still may be ordered in: each is sampled in turn, and the picture loses a
+/// little at each.
+pub const STILL_STEPS: usize = 8;
+
 /// One image model on offer, and how it is sampled.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub struct ImageChoice {

@@ -2,8 +2,8 @@
 use crate::{
     depot,
     desk::{
-        self, Desk, Export, Missing, NewSeed, NewTakes, Order, Refusal, Source, Unchanged, Unheld,
-        Unlisted, Unstarted,
+        self, Desk, Export, Missing, NewSeed, NewTakes, Order, OrderStep, Refusal, Source,
+        Unchanged, Unheld, Unlisted, Unstarted,
     },
     hold,
     job::{self, Job, Kind},
@@ -57,6 +57,7 @@ pub fn app(desk: Arc<Desk>) -> Router {
         .route("/jobs/{id}/takes/{n}/settle", post(settle))
         .route("/jobs/{id}/takes/{n}/video", get(take_video))
         .route("/jobs/{id}/takes/{n}/still", get(take_still))
+        .route("/jobs/{id}/takes/{n}/midway/{k}", get(take_midway))
         .route("/jobs/{id}/pictures/{file}", get(picture))
         .route("/depot/pictures", get(depot_pictures))
         .route("/depot/thumb/{source}/{*path}", get(depot_thumb))
@@ -173,6 +174,7 @@ async fn info(State(desk): State<Arc<Desk>>) -> Json<Value> {
         "image_models": stills.map_or(&[][..], |(models, _)| models),
         "default_image_model": stills.map(|(_, first)| &first.name),
         "max_still_pictures": crate::config::STILL_PICTURES,
+        "max_steps": crate::config::STILL_STEPS,
         "seconds": video.seconds,
         "default_seconds": video.default_seconds,
         "max_refs": video.max_refs,
@@ -596,9 +598,22 @@ struct Form {
     /// The models of the takes it is ordered with, one for each: `models` is repeated.
     models: Option<Vec<String>>,
     prompt: Option<String>,
+    /// The steps of a still after the first: each `step` begins one with its words, and the
+    /// reference pictures after it are its own.
+    steps: Vec<OrderStep>,
     /// The slot of the file that was the part read just before: the depot item it came from
     /// may follow it.
     just_filed: Option<&'static str>,
+}
+
+impl Form {
+    /// The reference pictures of the step read last: those of the order before any `step`.
+    fn refs(&mut self) -> &mut Vec<Source> {
+        match self.steps.last_mut() {
+            Some(step) => &mut step.refs,
+            None => &mut self.refs,
+        }
+    }
 }
 
 /// Places one file of the order form, handed in as `handed`.
@@ -622,7 +637,7 @@ fn file_field(form: &mut Form, name: &str, bytes: Vec<u8>, handed: String) -> Re
             "base"
         }
         "ref" => {
-            form.refs.push(upload);
+            form.refs().push(upload);
             "ref"
         }
         _ => return Err(format!("unknown file field {name:?}")),
@@ -646,7 +661,7 @@ fn came_from(form: &mut Form, filed: Option<&str>, slot: &str, value: &str) -> R
         "first" => form.first.as_mut(),
         "last" => form.last.as_mut(),
         "base" => form.base.as_mut(),
-        _ => form.refs.last_mut(),
+        _ => form.refs().last_mut(),
     };
     if let Some(Source::Upload { depot, .. }) = file {
         *depot = Some(item);
@@ -672,7 +687,11 @@ fn field(form: &mut Form, name: &str, value: &str) -> Result<(), String> {
         "first" => form.first = Some(Source::parse(value).ok_or_else(bad)?),
         "last" => form.last = Some(Source::parse(value).ok_or_else(bad)?),
         "base" => form.base = Some(Source::parse(value).ok_or_else(bad)?),
-        "ref" => form.refs.push(Source::parse(value).ok_or_else(bad)?),
+        "ref" => form.refs().push(Source::parse(value).ok_or_else(bad)?),
+        "step" => form.steps.push(OrderStep {
+            instruction: typed(),
+            refs: Vec::new(),
+        }),
         "label" => form.label = Some(value.to_owned()),
         "model" => form.model = Some(value.to_owned()),
         "models" => form.models.get_or_insert_default().push(value.to_owned()),
@@ -731,6 +750,28 @@ fn refusal(refusal: Refusal) -> Response {
             format!("what is ordered takes no picture as {slot:?}"),
             Some(slot.to_owned()),
         ),
+        Refusal::StepsNotOffered => (
+            "steps_not_offered",
+            "a video is ordered in one step".to_owned(),
+            None,
+        ),
+        Refusal::StepsWorded => (
+            "steps_worded",
+            "an order of steps has every step worded: it brings no prompt, nor words used as they are"
+                .to_owned(),
+            None,
+        ),
+        Refusal::TooManySteps(most) => ("too_many_steps", format!("at most {most} steps"), None),
+        Refusal::StepEmpty(step) => (
+            "step_empty",
+            format!("step {step} says nothing and has no picture"),
+            None,
+        ),
+        Refusal::StepTooFull { step, most } => (
+            "too_many_refs",
+            format!("step {step}: at most {most} reference pictures"),
+            None,
+        ),
         Refusal::Storage(message) => {
             return problem(StatusCode::INTERNAL_SERVER_ERROR, "storage", message);
         }
@@ -776,6 +817,7 @@ async fn read_order(desk: &Desk, mut multipart: Multipart) -> Result<Order, Resp
         label: form.label,
         models,
         prompt: form.prompt,
+        steps: form.steps,
     })
 }
 
@@ -863,6 +905,19 @@ async fn take_still(
         return not_found();
     };
     saved_as(serve(path, request).await, &wanted, &format!("{id}-{n}"))
+}
+
+/// The picture step `k` (from 1) of a still of steps made on the way to the still of one take.
+async fn take_midway(
+    State(desk): State<Arc<Desk>>,
+    Path((id, n, k)): Path<(String, String, String)>,
+    request: Request,
+) -> Response {
+    let k = take_in(&k).and_then(|k| usize::try_from(k).ok());
+    match take_in(&n).zip(k).and_then(|(n, k)| desk.midway(&id, n, k)) {
+        Some(path) => serve(path, request).await,
+        None => not_found(),
+    }
 }
 
 /// Has the browser save a still as `<name>.png` when the query asks for a download.
@@ -1183,6 +1238,39 @@ mod tests {
             form.prompt.as_deref(),
             Some("A cat.\n\nTimeline:\n- It turns.\n")
         );
+    }
+
+    #[test]
+    fn the_steps_of_a_still_are_placed_each_with_the_reference_pictures_after_it() {
+        let mut form = Form::default();
+        let png = || b"a picture".to_vec();
+        for (name, value) in [
+            ("kind", "still"),
+            ("instruction", "猫を白くする"),
+            ("ref", "job:20261124-153012-2abc/ref1.png"),
+            ("step", "帽子を\r\nかぶせる"),
+            ("ref", "depot:comfyui/hat.png"),
+        ] {
+            field(&mut form, name, value).expect(name);
+        }
+        file_field(&mut form, "ref", png(), "b.png".into()).expect("ref");
+        field(&mut form, "ref_depot", "video-desk/refs/b-0123abcd.png").expect("ref_depot");
+        field(&mut form, "step", "背景を夜にする").expect("step");
+        assert_eq!(form.instruction, "猫を白くする");
+        assert_eq!(form.refs.len(), 1, "the first step's");
+        assert_eq!(form.steps.len(), 2);
+        assert_eq!(
+            form.steps[0].instruction, "帽子を\nかぶせる",
+            "as the user typed it"
+        );
+        assert_eq!(form.steps[0].refs.len(), 2);
+        assert_eq!(
+            came_from(form.steps[0].refs.last()),
+            Some("video-desk/refs/b-0123abcd.png"),
+            "the reference picture just before it, of its step"
+        );
+        assert_eq!(form.steps[1].instruction, "背景を夜にする");
+        assert!(form.steps[1].refs.is_empty());
     }
 
     #[test]
