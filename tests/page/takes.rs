@@ -192,6 +192,19 @@ async fn a_long_name_of_a_model_is_read_whole_where_there_is_room(page: Arc<Page
     }
 }
 
+/// How each video of the last frames on the first card stands: its take, `readyState`,
+/// `networkState`, the code of its error, whether it seeks, where it stands and how long it is.
+const FRAMES_STAND: &str = "[...desk.cards()[0].querySelectorAll('.frames video')].map((video) => \
+    [video.src.split('/').at(-2), video.readyState, video.networkState, video.error?.code ?? null, \
+    video.seeking, video.currentTime, video.duration])";
+
+/// The requests for the files of the takes that the page has seen end: the take, when it began
+/// and ended (ms), and how many bytes came. One that is under way is not among them.
+const FRAME_REQUESTS: &str = "performance.getEntriesByType('resource') \
+    .filter((entry) => entry.name.includes('/takes/')) \
+    .map((entry) => [entry.name.split('/').at(-2), Math.round(entry.startTime), \
+    Math.round(entry.responseEnd), entry.encodedBodySize])";
+
 async fn the_last_frames_of_twelve_takes_fit(page: Arc<Page>, desk: Arc<Rig>) {
     // the frames, with their numbers and the names of their models, in every look
     page.open(&desk.url("/")).await;
@@ -217,11 +230,12 @@ async fn the_last_frames_of_twelve_takes_fit(page: Arc<Page>, desk: Arc<Rig>) {
     for (theme, width) in LOOKS {
         let at = format!("{theme}, {width}px");
         page.look(theme, width, 800).await;
-        page.until(
+        page.until_telling(
             "every frame is drawn",
             &format!(
                 "return [...{FIRST}.querySelectorAll('.frames video')].every((video) => video.readyState >= 2);"
             ),
+            &format!("return {{videos: {FRAMES_STAND}, requests: {FRAME_REQUESTS}}};"),
             Value::Null,
         )
         .await;

@@ -259,16 +259,36 @@ impl Page {
         args: Value,
         patience: Duration,
     ) -> Value {
+        self.waits(what, script, None, args, patience).await
+    }
+
+    /// As [`Page::until`], and when the wait runs out, says what `tell` (a script as
+    /// `script` is) answers then: how the page stood, for a wait that fails seldom.
+    pub async fn until_telling(&self, what: &str, script: &str, tell: &str, args: Value) -> Value {
+        self.waits(what, script, Some(tell), args, PATIENCE).await
+    }
+
+    async fn waits(
+        &self,
+        what: &str,
+        script: &str,
+        tell: Option<&str>,
+        args: Value,
+        patience: Duration,
+    ) -> Value {
         let deadline = Instant::now() + patience;
         loop {
             let value = self.js(script, args.clone()).await;
             if truthy(&value) {
                 return value;
             }
-            assert!(
-                Instant::now() < deadline,
-                "{what}: not so after {patience:?} (last: {value})"
-            );
+            if Instant::now() >= deadline {
+                let told = match tell {
+                    Some(tell) => format!("; {}", self.js(tell, args.clone()).await),
+                    None => String::new(),
+                };
+                panic!("{what}: not so after {patience:?} (last: {value}{told})");
+            }
             tokio::time::sleep(AGAIN).await;
         }
     }
