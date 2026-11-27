@@ -1271,8 +1271,8 @@ picture a still changes are not.
 | `POST /api/jobs/{id}/takes/{n}/cancel` | Stops take `n`, when it waits or runs |
 | `DELETE /api/jobs/{id}/takes/{n}` | Deletes take `n`. The last one deletes the job. `204` once it is gone; `202` with the job while the take, under way, is stopped: it goes once it ends |
 | `POST /api/jobs/{id}/takes/{n}/settle` | Settles on take `n`, one that was made: it becomes the chosen one, and every other take is deleted as `DELETE` deletes it. `200` with the job |
-| `GET /api/jobs/{id}/video` | The video of the take in use, with range requests. `404` for a still, and while no take was made |
-| `GET /api/jobs/{id}/still` | The still of the take in use, a PNG; with `?download` it is sent to be saved as `<id>.png`. `404` for a video |
+| `GET /api/jobs/{id}/video` | The video of the take in use, with range requests. Another take chosen puts another file here, so it is sent with `Cache-Control: no-store`, without `Last-Modified`, and whatever the request says it had. `404` for a still, and while no take was made |
+| `GET /api/jobs/{id}/still` | The still of the take in use, a PNG, sent as `/video` is; with `?download` it is sent to be saved as `<id>.png`. `404` for a video |
 | `GET /api/jobs/{id}/takes/{n}/video`, `GET /api/jobs/{id}/takes/{n}/still` | The video, or the still, of take `n` once it is done; a still is saved as `<id>-<n>.png` |
 | `GET /api/jobs/{id}/takes/{n}/midway/{k}` | For a still of steps: the picture step `k` (from 1) made on the way to the still of take `n`, once the take is done, a PNG. The take names these files in `midway`, in their order |
 | `GET /api/jobs/{id}/pictures/{file}` | A picture of the job (`first.png`), or its small copy (`first.thumb.jpg`) |

@@ -6334,6 +6334,57 @@ mod takes {
     }
 
     #[tokio::test]
+    async fn the_video_of_a_job_is_the_take_it_uses_now_however_it_is_asked_for() {
+        let rig = Rig::new().await;
+        for (name, colour) in [("red.mp4", "red"), ("green.mp4", "green")] {
+            coloured(&rig, name, colour);
+        }
+        rig.set("sample", "red.mp4");
+        let id = rig.made("default").await;
+        rig.set("sample", "green.mp4");
+        let second = rig.added(&id).await;
+        rig.take_reaches(&id, second, "done").await;
+        let file = |name: &str| std::fs::read(rig.path(name)).unwrap();
+        let path = format!("/api/jobs/{id}/video");
+        // asked for again as a browser does, with what it was told the time before: the
+        // older take after the newer one, and the newer after the older
+        let mut told: Option<String> = None;
+        for (chosen, expected) in [(1, "red.mp4"), (second, "green.mp4"), (1, "red.mp4")] {
+            let (status, job) = rig.choose(&id, json!(chosen)).await;
+            assert_eq!(status, 200, "{job}");
+            let mut request = rig.http.get(rig.url(&path));
+            if let Some(time) = &told {
+                request = request.header("if-modified-since", time);
+            }
+            let response = request.send().await.unwrap();
+            assert_eq!(response.status(), 200, "take {chosen}");
+            assert_eq!(
+                response.headers()["cache-control"],
+                "no-store",
+                "kept by no browser"
+            );
+            told = Some(
+                response
+                    .headers()
+                    .get("last-modified")
+                    .map_or("Thu, 01 Jan 2026 00:00:00 GMT", |time| {
+                        time.to_str().unwrap()
+                    })
+                    .to_owned(),
+            );
+            let bytes = response.bytes().await.unwrap();
+            assert_eq!(bytes.to_vec(), file(expected), "take {chosen}");
+        }
+        // the file of one take is the same file for as long as it is there
+        let take = rig
+            .http
+            .get(rig.url(&format!("/api/jobs/{id}/takes/1/video")));
+        let response = take.send().await.unwrap();
+        assert!(response.headers().get("cache-control").is_none());
+        assert!(response.headers().get("last-modified").is_some());
+    }
+
+    #[tokio::test]
     async fn settling_on_a_take_chooses_it_and_deletes_every_other() {
         let rig = Rig::new().await;
         for (name, colour) in [("red.mp4", "red"), ("green.mp4", "green")] {

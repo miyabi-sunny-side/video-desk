@@ -975,6 +975,35 @@ async fn serve(path: std::path::PathBuf, request: Request) -> Response {
     }
 }
 
+/// Serves the file of the take a job uses now. Another take chosen, or this one deleted, puts
+/// another file under the same address: no browser keeps it, and what a client was told of
+/// the file it had before is no ground for answering that nothing changed.
+async fn serve_current(path: std::path::PathBuf, mut request: Request) -> Response {
+    unconditional(request.headers_mut());
+    let mut response = serve(path, request).await;
+    let headers = response.headers_mut();
+    headers.remove(header::LAST_MODIFIED);
+    headers.remove(header::ETAG);
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+/// Takes from a request what a client was told of the file it had: whether it changed since,
+/// and the part of it that is asked for when that part was of the file it had.
+fn unconditional(headers: &mut HeaderMap) {
+    if headers.remove(header::IF_RANGE).is_some() {
+        headers.remove(header::RANGE);
+    }
+    for name in [
+        header::IF_MODIFIED_SINCE,
+        header::IF_NONE_MATCH,
+        header::IF_UNMODIFIED_SINCE,
+        header::IF_MATCH,
+    ] {
+        headers.remove(name);
+    }
+}
+
 /// The video of the take a job uses.
 async fn video(
     State(desk): State<Arc<Desk>>,
@@ -982,7 +1011,7 @@ async fn video(
     request: Request,
 ) -> Response {
     match desk.made(&id, None, Kind::Video) {
-        Some(path) => serve(path, request).await,
+        Some(path) => serve_current(path, request).await,
         None => not_found(),
     }
 }
@@ -1010,7 +1039,7 @@ async fn still(
     let Some(path) = desk.made(&id, None, Kind::Still) else {
         return not_found();
     };
-    saved_as(serve(path, request).await, &wanted, &id)
+    saved_as(serve_current(path, request).await, &wanted, &id)
 }
 
 /// The still of one take of a job, as [`still`] serves the one it uses; it is saved as
@@ -1309,6 +1338,36 @@ async fn depot_thumb(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_job_uses_now_is_asked_for_without_what_was_told_of_an_earlier_one() {
+        let mut asked = HeaderMap::new();
+        for (name, value) in [
+            ("if-modified-since", "Thu, 26 Nov 2026 10:00:00 GMT"),
+            ("if-none-match", "\"a\""),
+            ("if-unmodified-since", "Thu, 26 Nov 2026 10:00:00 GMT"),
+            ("range", "bytes=100-"),
+            ("accept", "*/*"),
+        ] {
+            asked.insert(name, HeaderValue::from_static(value));
+        }
+        let mut plain = asked.clone();
+        unconditional(&mut plain);
+        let mut left: Vec<&str> = plain.keys().map(header::HeaderName::as_str).collect();
+        left.sort_unstable();
+        assert_eq!(left, ["accept", "range"], "a part of the file it is now");
+        asked.insert(
+            "if-range",
+            HeaderValue::from_static("Thu, 26 Nov 2026 10:00:00 GMT"),
+        );
+        unconditional(&mut asked);
+        let left: Vec<&str> = asked.keys().map(header::HeaderName::as_str).collect();
+        assert_eq!(
+            left,
+            ["accept"],
+            "a part of the file it was is the whole file now"
+        );
+    }
 
     #[test]
     fn the_text_fields_of_an_order_are_placed() {
