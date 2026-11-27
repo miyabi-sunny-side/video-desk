@@ -1676,11 +1676,15 @@ bin/verify quick   # while you work: every stage but those of the real binary an
 bin/verify         # for the last commit of a change, and for a release: every stage
 ```
 
-A stage remembers its command and the files it read when it passed (under `target/verify/`).
-When they are the same, it is not run again and says `same`: after a change to `README.md`
-alone, `bin/verify` ends in about a second. The version of video-desk (the `version` line of
-`Cargo.toml` and its entry in `Cargo.lock`) counts only for `build`, which writes it into the
-page, so after a version bump only `build` and `compile` run. Stages that do not wait for one
+A stage remembers its command and the files it read when it passed. When they are the same,
+it is not run again and says `same`: after a change to `README.md` alone, `bin/verify` ends in
+about a second. Every worktree of the repository shares what was remembered (under
+`verify/` of the git directory they share, the last 32 passes of each stage), so a tree that
+passed in one worktree is not verified again in another, after a merge for one. `deps` and
+`build`, which make something in the checkout (`client/node_modules`, `client/dist/`), remember
+their last pass in that checkout alone (`target/verify/`). The version of video-desk (the
+`version` line of `Cargo.toml` and its entry in `Cargo.lock`) counts only for `build`, which
+writes it into the page, so after a version bump only `build` and `compile` run. Stages that do not wait for one
 another run side by side. At the end it prints each stage's result and seconds, and the end of the log of a stage
 that failed; the whole log is `target/verify/<stage>.log`. `bin/verify --force` runs every stage
 again, except `deps`, which depends on `client/package.json` and its lock file alone, and

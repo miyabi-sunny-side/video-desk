@@ -3,6 +3,7 @@
 when the files it read count as the same."""
 import importlib.machinery
 import importlib.util
+import os
 import subprocess
 import tempfile
 import unittest
@@ -234,6 +235,61 @@ class Read(unittest.TestCase):
         (self.root / "Cargo.lock").write_text(lock(own="0.1.29"))
         self.assertNotEqual(verify.read(["Cargo.toml", "Cargo.lock"], True, self.root), before[0])
         self.assertEqual(verify.read(["Cargo.toml", "Cargo.lock"], False, self.root), before[1])
+
+
+class Remembered(unittest.TestCase):
+    """Where a pass is remembered: two checkouts (worktrees) of one repository."""
+
+    def setUp(self):
+        top = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.first, self.second = top / "first", top / "second"
+        files = {"Cargo.toml": toml(), "src/job.rs": "fn job() {}\n", "client/src/lib/view.ts": "", "client/package-lock.json": ""}
+        for path, text in files.items():
+            (self.first / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.first / path).write_text(text)
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(["git", "init", "-q"], cwd=self.first, check=True)
+        subprocess.run(["git", "add", "."], cwd=self.first, check=True)
+        subprocess.run(git + ["commit", "-q", "-m", "files"], cwd=self.first, check=True)
+        subprocess.run(["git", "worktree", "add", "-q", "--detach", str(self.second)], cwd=self.first, check=True)
+
+    def now(self, name, root):
+        return verify.digest(verify.asked(name, {}), verify.read(verify.STAGES[name][2], name in verify.VERSIONED, root))
+
+    def test_a_pass_in_one_checkout_counts_in_another_on_the_same_files(self):
+        verify.remember("fmt", self.now("fmt", self.first), self.first)
+        self.assertTrue(verify.remembered("fmt", self.now("fmt", self.second), self.second))
+
+    def test_it_does_not_count_where_a_file_differs_by_one_byte(self):
+        verify.remember("fmt", self.now("fmt", self.first), self.first)
+        (self.second / "src/job.rs").write_text("fn job() {}\n\n")
+        self.assertFalse(verify.remembered("fmt", self.now("fmt", self.second), self.second))
+
+    def test_a_stage_that_makes_something_in_the_checkout_counts_only_where_it_passed(self):
+        for name, made in verify.MAKES.items():
+            with self.subTest(name=name):
+                for root in (self.first, self.second):
+                    (root / made).parent.mkdir(parents=True, exist_ok=True)
+                    (root / made).write_text("")
+                verify.remember(name, self.now(name, self.first), self.first)
+                self.assertTrue(verify.remembered(name, self.now(name, self.first), self.first))
+                self.assertFalse(verify.remembered(name, self.now(name, self.second), self.second))
+                # and only while what it made is there
+                (self.first / made).unlink()
+                self.assertFalse(verify.remembered(name, self.now(name, self.first), self.first))
+
+    def test_a_pass_forgotten_in_one_checkout_no_longer_counts_in_the_other(self):
+        verify.remember("fmt", self.now("fmt", self.first), self.first)
+        verify.forget("fmt", self.now("fmt", self.second), self.second)
+        self.assertFalse(verify.remembered("fmt", self.now("fmt", self.first), self.first))
+
+    def test_the_oldest_passes_beyond_those_kept_are_let_go(self):
+        passes = [f"{n:064x}" for n in range(verify.KEEP + 1)]
+        for n, now in enumerate(passes):
+            verify.remember("fmt", now, self.first)
+            os.utime(verify.shared(self.first) / "fmt" / now, (n, n))
+        self.assertFalse(verify.remembered("fmt", passes[0], self.second))
+        self.assertTrue(all(verify.remembered("fmt", now, self.second) for now in passes[1:]))
 
 
 if __name__ == "__main__":

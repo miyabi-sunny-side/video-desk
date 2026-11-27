@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Verifies the working tree. `bin/verify` runs every stage; `bin/verify quick` runs those
 that need neither the real binary nor a browser. Stages that do not wait for each other run
-side by side. A stage that passed on the same files is not run again; `--force` runs it."""
+side by side. A stage that passed on the same files, in this checkout or in another worktree of
+the repository, is not run again; `--force` runs it."""
 import argparse
 import concurrent.futures
+import functools
 import hashlib
 import os
 import re
@@ -13,7 +15,10 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+# the logs of the stages, and the passes of those that make something in the checkout
 MEMO = ROOT / "target" / "verify"
+# How many passes of a stage every checkout shares: the oldest beyond them are let go.
+KEEP = 32
 
 # What a stage reads, as git pathspecs from the repository root.
 LOCK = ["client/package.json", "client/package-lock.json"]
@@ -114,21 +119,70 @@ def read(specs, versioned=True, root=ROOT):
     return files
 
 
+@functools.cache
+def shared(root=ROOT):
+    """Where the checkouts (worktrees) of the repository of `root` remember passes together:
+    under the git directory they share."""
+    common = subprocess.run(
+        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        cwd=root, check=True, capture_output=True,
+    ).stdout
+    return Path(common.decode().strip()) / "verify"
+
+
+def record(name, now, root=ROOT):
+    """The file that says the stage `name` passed on what hashes to `now`. A stage that makes
+    something in the checkout keeps its last pass there, as what it made is of that pass alone;
+    any other stage, where every checkout finds it."""
+    if name in MAKES:
+        return root / "target" / "verify" / f"{name}.ok"
+    return shared(root) / name / now
+
+
+def remembered(name, now, root=ROOT):
+    """Whether the stage `name` passed on what hashes to `now`, and what it made is there."""
+    file = record(name, now, root)
+    if name in MAKES:
+        return file.is_file() and file.read_text() == now and (root / MAKES[name]).exists()
+    return file.is_file()
+
+
+def remember(name, now, root=ROOT):
+    """Remembers that the stage `name` passed on what hashes to `now`."""
+    file = record(name, now, root)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(now)
+    if name not in MAKES:
+        for old in sorted(file.parent.iterdir(), key=written, reverse=True)[KEEP:]:
+            old.unlink(missing_ok=True)
+
+
+def written(file):
+    """When `file` was last written; another run may have let it go meanwhile."""
+    try:
+        return file.stat().st_mtime
+    except FileNotFoundError:
+        return 0
+
+
+def forget(name, now, root=ROOT):
+    """Forgets a pass of the stage `name` on what hashes to `now`."""
+    record(name, now, root).unlink(missing_ok=True)
+
+
 def run(name, force):
     """Runs a stage, unless it passed on the same files. Returns (name, result, seconds)."""
     command, _, specs, _ = STAGES[name]
     began = time.monotonic()
-    memo = MEMO / f"{name}.ok"
-    made = MAKES.get(name)
     now = digest(asked(name, os.environ), read(specs, name in VERSIONED)) if specs is not None else None
-    same = now is not None and memo.is_file() and memo.read_text() == now
-    if same and not force and (made is None or (ROOT / made).exists()):
+    if now is not None and not force and remembered(name, now):
         return name, "same", time.monotonic() - began
-    memo.unlink(missing_ok=True)
+    if now is not None:
+        forget(name, now)
     with open(MEMO / f"{name}.log", "wb") as log:
         code = subprocess.run(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=False).returncode
     if code == 0 and now is not None:
-        memo.write_text(now)
+        remember(name, now)
     return name, "ok" if code == 0 else "FAILED", time.monotonic() - began
 
 
