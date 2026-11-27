@@ -513,8 +513,10 @@ deleted.
   `retake` is `400`. An order names several models with `models` (below).
 - **One prompt.** The takes of a job share its prompt, whatever their models, so they show
   the same thing made by each. The LLM writes it once, for the model the job was ordered
-  with, in that model's tags; a still's take of a model of the other family is sent the
-  prompt with its tags rewritten ([Making a still](#making-a-still)).
+  with, in that model's tags. A still the LLM is shown pictures for is written once more
+  for the first take of a model whose tags are of the other form, by the rules of that form,
+  and the takes of that form are made from it; any other take is sent the job's prompt with
+  its tags rewritten ([Making a still](#making-a-still)).
 - **The prompt.** A take added to a job whose prompt is written is made from it, and the LLM
   is not asked. A take added while the prompt is written waits for it with the others. When
   the LLM does not write it, every take that waited fails at `llm`; a take added after that
@@ -727,7 +729,8 @@ change yourself may use either form: when a still is sent to ComfyUI, tags of th
 form are rewritten into the form its model reads, so a prompt that was written for one
 model can be made with another. The job shows the prompt in the form of the model it was
 ordered with, as that model was sent it; a take of another model is sent it in the form of
-that model. The prompt of a video is not touched: a video counts its pictures in another
+that model. Where the LLM writes the prompt from pictures, a take of a model of the other
+form is sent one written for that form, and the job shows the prompt of the take on show. The prompt of a video is not touched: a video counts its pictures in another
 way.
 
 **From a video.** With the form on 静止画, the scissors under a finished video put a frame
@@ -1637,10 +1640,12 @@ around them.
   models, three loads. A 22 GB video model took about three seconds to let go of, and its
   loading is part of generating (["Choosing the video model"](#choosing-the-video-model)).
 - The takes of a job share one prompt, written for the model the job was ordered with. A
-  still's take of another family is sent it with its tags rewritten, but not written anew:
-  a `qwen-image-2.1` model is written for in words of its own (such as no tag for a single
-  picture, and no description of what a reference picture shows), and the other families
-  in theirs, so one family's take follows a prompt written for the other's.
+  still's take of a model whose tags are of the other form has the LLM write once more for
+  that form, but a prompt that came with the order, or words that are the prompt, are sent
+  to it with their tags rewritten: a `qwen-image-2.1` model is written for in words of its
+  own (such as no tag for a single picture, and no description of what a reference picture
+  shows), and the other families in theirs, so such a take follows a prompt written for the
+  other's.
 - The video model is loaded with `UNETLoader`. GGUF files, which need a different loader node,
   are not supported.
 - A prompt that comes with an order is used as it is. Background music is ruled out only

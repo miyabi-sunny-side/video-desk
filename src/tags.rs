@@ -5,8 +5,11 @@
 //! prompt written for a model of the one form says the same to a model of the other once
 //! its tags are rewritten ([`Tags::rewritten`]).
 
+use serde::{Deserialize, Serialize};
+
 /// The form of the tags a model reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Tags {
     /// `<Picture 1>`: the video models, and the image models made after them.
     Picture,

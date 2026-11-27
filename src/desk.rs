@@ -26,7 +26,7 @@ use crate::{
     gpu::{Leasing, Switch},
     job::{
         self, Failure, Job, Kind, Phase, Picture, Pictures, Place, Slot, Stage, Step as Stepped,
-        Take, Which, Wording,
+        Take, Which, Wording, Words,
     },
     join,
     label::{self, Label, Shelf},
@@ -854,13 +854,17 @@ impl Desk {
                 job.label = label::default_id();
                 changed = true;
             }
-            // A take a stopped server left showing that the LLM wrote for it, after the
-            // prompt was written down, waits for its turn: shown so, not written down.
-            if job.ready().is_some() {
-                for take in &mut job.takes {
-                    if take.phase == Phase::Writing {
-                        take.phase = Phase::Queued;
-                    }
+            // A take a stopped server left showing that the LLM wrote for it, after its
+            // prompts were written down, waits for its turn: shown so, not written down.
+            let ready: Vec<u32> = job
+                .takes
+                .iter()
+                .filter(|take| take.phase == Phase::Writing && job.ready_for(take))
+                .map(|take| take.n)
+                .collect();
+            for take in &mut job.takes {
+                if ready.contains(&take.n) {
+                    take.phase = Phase::Queued;
                 }
             }
             let r18 = shelf.r18(&job.label);
@@ -1687,6 +1691,7 @@ impl Desk {
             last_take: 0,
             pictures_left: false,
             filing: Vec::new(),
+            others: Vec::new(),
             zoned,
         };
         // its reference pictures go to the depot once: its takes have the same pictures
@@ -1736,9 +1741,14 @@ impl Desk {
         };
         let before = job.clone();
         let added = job.add_takes(models, seed, fresh_seed, now_micros(), now());
-        // the LLM is writing the job's prompt: the takes wait for it with the others
-        if job.ready().is_none() && self.writes(id) {
-            for n in added {
+        // the LLM is writing for the job: the takes that wait for its prompts wait with the
+        // others
+        if self.writes(id) {
+            let unready: Vec<u32> = added
+                .into_iter()
+                .filter(|&n| job.take(n).is_some_and(|take| !job.ready_for(take)))
+                .collect();
+            for n in unready {
                 if let Some(take) = job.take_mut(n) {
                     take.enter(Phase::Writing, now());
                 }
@@ -2294,34 +2304,51 @@ impl Desk {
     /// that are made meanwhile, and they do not wait for it.
     async fn word(self: Arc<Self>) {
         loop {
-            let Some((job, seed, stop, resumed)) = self.claim_words() else {
+            let Some((job, words, seed, stop, resumed)) = self.claim_words() else {
                 self.words.notified().await;
                 continue;
             };
             if resumed {
                 info!(job = %job.id, phase = ?Phase::Writing, "goes on from where it was");
             } else {
-                info!(job = %job.id, "the prompt is being written");
+                info!(job = %job.id, ?words, "the prompt is being written");
             }
             let started = Instant::now();
             let written = tokio::select! {
-                written = self.worded(&job, seed) => Some(written),
+                written = self.worded(&job, words, seed) => Some(written),
                 () = stop.notified() => None,
             };
-            self.worded_out(&job.id, written, started.elapsed().as_secs_f64());
+            self.worded_out(&job.id, words, written, started.elapsed().as_secs_f64());
         }
     }
 
-    /// Takes the next job whose prompt the LLM is to write: its takes that wait show that it
-    /// is being written. Answers with the job, the seed of the take that asked first, what
-    /// breaks the writing off, and whether a stopped server was writing it.
-    fn claim_words(&self) -> Option<(Job, u64, Arc<Notify>, bool)> {
+    /// Takes the next job whose prompt the LLM is to write, and what of it ([`Job::wanted`]):
+    /// its takes that wait for that show that it is being written. Answers with the job, what
+    /// is written, the seed of the take that asked first, what breaks the writing off, and
+    /// whether a stopped server was writing it.
+    fn claim_words(&self) -> Option<(Job, Words, u64, Arc<Notify>, bool)> {
         let mut book = self.lock();
         let id = job::to_word(&book.jobs)?.id.clone();
         let job = book.jobs.iter_mut().find(|job| job.id == id)?;
-        let resumed = job.takes.iter().any(|take| take.phase == Phase::Writing);
+        let words = job.wanted()?;
+        // the takes that wait for what is written now: all of them for the job's own prompts
+        let waiting: Vec<u32> = job
+            .takes
+            .iter()
+            .filter(|take| take.waits() && !job.ready_for(take))
+            .filter(|take| words == Words::Own || job.told_in(take).map(Words::In) == Some(words))
+            .map(|take| take.n)
+            .collect();
+        let resumed = job
+            .takes
+            .iter()
+            .any(|take| take.phase == Phase::Writing && waiting.contains(&take.n));
         let mut seed = None;
-        for take in job.takes.iter_mut().filter(|take| take.waits()) {
+        for take in job
+            .takes
+            .iter_mut()
+            .filter(|take| waiting.contains(&take.n))
+        {
             seed.get_or_insert(take.seed);
             take.enter(Phase::Writing, now());
         }
@@ -2334,7 +2361,7 @@ impl Desk {
             id,
             stop: stop.clone(),
         });
-        Some((job.clone(), seed.unwrap_or_default(), stop, resumed))
+        Some((job.clone(), words, seed.unwrap_or_default(), stop, resumed))
     }
 
     /// Puts down what came of writing a job's prompt: the prompt, which the takes that waited
@@ -2343,26 +2370,60 @@ impl Desk {
     fn worded_out(
         &self,
         id: &str,
+        words: Words,
         written: Option<Result<Vec<(String, String)>, String>>,
         seconds: f64,
     ) {
         let mut book = self.lock();
         let Book { jobs, shelf } = &mut *book;
         if let Some(job) = jobs.iter_mut().find(|job| job.id == id) {
+            // the takes that waited for what was written: all of them for the job's own prompts
+            let waited: Vec<u32> = job
+                .takes
+                .iter()
+                .filter(|take| take.waits() && !job.ready_for(take))
+                .filter(|take| {
+                    words == Words::Own || job.told_in(take).map(Words::In) == Some(words)
+                })
+                .map(|take| take.n)
+                .collect();
             match written {
                 Some(Ok(worded)) => {
-                    info!(job = %id, seconds, "the prompt is written");
-                    let mut worded = worded.into_iter();
-                    let (prompt, gist) = worded.next().unwrap_or_default();
-                    job.prompt = Some(prompt);
-                    job.gist = Some(gist).filter(|gist| !gist.is_empty());
-                    // the prompts of the steps after the first, in the same breath
-                    for (step, (prompt, gist)) in job.steps.iter_mut().zip(worded) {
-                        step.prompt = Some(prompt);
-                        step.gist = Some(gist).filter(|gist| !gist.is_empty());
+                    info!(job = %id, seconds, ?words, "the prompt is written");
+                    let said = |gist: String| Some(gist).filter(|gist| !gist.is_empty());
+                    if let Words::In(tags) = words {
+                        let (prompts, gists) = worded
+                            .into_iter()
+                            .map(|(prompt, gist)| (prompt, said(gist)))
+                            .unzip();
+                        job.others.retain(|other| other.tags != tags);
+                        job.others.push(job::Worded {
+                            tags,
+                            prompts,
+                            gists,
+                        });
+                    } else {
+                        let mut worded = worded.into_iter();
+                        let (prompt, gist) = worded.next().unwrap_or_default();
+                        job.prompt = Some(prompt);
+                        job.gist = said(gist);
+                        // the prompts of the steps after the first, in the same breath
+                        for (step, (prompt, gist)) in job.steps.iter_mut().zip(worded) {
+                            step.prompt = Some(prompt);
+                            step.gist = said(gist);
+                        }
                     }
+                    // the takes it was written for; those of another form wait for their own
+                    let ready: Vec<u32> = job
+                        .takes
+                        .iter()
+                        .filter(|take| waited.contains(&take.n) && job.ready_for(take))
+                        .map(|take| take.n)
+                        .collect();
                     for take in job.takes.iter_mut().filter(|take| take.waits()) {
-                        take.took.writing = Some(seconds);
+                        if ready.contains(&take.n) {
+                            take.took.writing = Some(seconds);
+                        }
                         take.enter(Phase::Queued, now());
                     }
                 }
@@ -2373,7 +2434,7 @@ impl Desk {
                     } else {
                         warn!(job = %id, at = ?Stage::Llm, "failed: {message}");
                     }
-                    for take in job.takes.iter_mut().filter(|take| take.waits()) {
+                    for take in job.takes.iter_mut().filter(|take| waited.contains(&take.n)) {
                         take.fail(Stage::Llm, message.clone(), now());
                     }
                 }
@@ -3002,7 +3063,12 @@ impl Desk {
     /// Has the LLM write the prompt of a job, and answers with it and with what the user
     /// reads to check it: for a still of steps, those of each step, in their order. `seed` is
     /// the seed of the take that asked for it.
-    async fn worded(&self, job: &Job, seed: u64) -> Result<Vec<(String, String)>, String> {
+    async fn worded(
+        &self,
+        job: &Job,
+        words: Words,
+        seed: u64,
+    ) -> Result<Vec<(String, String)>, String> {
         let seed = seed % 0xffff_ffff;
         match job.kind {
             Kind::Video => {
@@ -3029,9 +3095,15 @@ impl Desk {
                     .steps
                     .iter()
                     .map(|step| (step.instruction.as_str(), &step.refs));
+                let tags = match words {
+                    Words::Own => self.tags(job.kind, job.image_model.as_ref()),
+                    Words::In(tags) => tags,
+                };
                 let mut worded = Vec::with_capacity(count);
                 for (k, (instruction, refs)) in std::iter::once(first).chain(after).enumerate() {
-                    let written = self.depicted_step(job, k, instruction, refs, seed).await;
+                    let written = self
+                        .depicted_step(job, k, instruction, refs, seed, tags)
+                        .await;
                     // which step did not come out, where there are several
                     worded.push(written.map_err(|e| {
                         if count > 1 {
@@ -3048,7 +3120,8 @@ impl Desk {
 
     /// Has the LLM write the prompt of step `k` (from 0) of a still, from its `instruction` and
     /// reference pictures `refs`, and answers with it and with what the user reads to check
-    /// it. Written once for all the takes, in the tags of the model of the job.
+    /// it. Written once for all the takes of models whose tags are of the form `tags`, by the
+    /// rules of that form.
     ///
     /// A step after the first changes the picture the one before it made, which is not there
     /// yet: the LLM is told there is a picture to change and is shown the step's reference
@@ -3062,6 +3135,7 @@ impl Desk {
         instruction: &str,
         refs: &[Picture],
         seed: u64,
+        tags: Tags,
     ) -> Result<(String, String), String> {
         let base = job.pictures.base.as_ref().filter(|_| k == 0);
         let unseen = k > 0;
@@ -3074,7 +3148,6 @@ impl Desk {
         let sights = self
             .sights(job, roles.into_iter().zip(pictures).collect())
             .await?;
-        let tags = self.tags(job.kind, job.image_model.as_ref());
         let ask = depict::Ask {
             instruction,
             shape: (k == 0 && job.pictures.base.is_none()).then_some(job.shape),
@@ -3133,29 +3206,29 @@ impl Desk {
     /// output directory. A take a stopped server left under way goes on from where its record
     /// says it was: one that was queued is followed.
     async fn make(&self, job: &Job, take: &Take, ran: &Mutex<Ran>) -> Result<Made, Failure> {
-        let prompts = job.prompts();
+        let prompts = job.prompts_for(take);
         if prompts.is_empty() {
             return Err(failure(Stage::Llm)("the job has no prompt".into()));
         }
         // made with the models it was added with, or with those its job was ordered with; a
         // record without one is never made again
         let (video, image) = job.made_with(take);
-        // An image model sees a picture only under a tag of its own form: a prompt that was
-        // written for a model of the other form says the same once its tags are. The job keeps
-        // its prompts in the form of its own model, and each take is sent them in the form of
-        // its.
+        // An image model sees a picture only under a tag of its own form. A take is sent the
+        // prompts written in its form, or the job's in the form of its: those say the same once
+        // their tags are where the LLM was told the same in either form. The job keeps its
+        // prompts in the form of its own model.
         let (kept, prompts): (Vec<String>, Vec<String>) = match job.kind {
-            Kind::Video => prompts
-                .iter()
-                .map(|p| ((*p).to_owned(), (*p).to_owned()))
-                .unzip(),
+            Kind::Video => (
+                prompts.iter().map(|p| (*p).to_owned()).collect(),
+                prompts.iter().map(|p| (*p).to_owned()).collect(),
+            ),
             Kind::Still => {
                 let own = self.tags(job.kind, job.image_model.as_ref());
                 let its = self.tags(job.kind, image);
-                prompts
-                    .iter()
-                    .map(|p| (own.rewritten(p), its.rewritten(p)))
-                    .unzip()
+                (
+                    job.prompts().iter().map(|p| own.rewritten(p)).collect(),
+                    prompts.iter().map(|p| its.rewritten(p)).collect(),
+                )
             }
         };
         self.update(&job.id, |job| {

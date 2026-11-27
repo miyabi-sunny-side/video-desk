@@ -5833,6 +5833,114 @@ mod takes {
         assert_eq!(rig.most_held(), "1");
     }
 
+    /// The prompt take `n` of job `id` was sent.
+    fn sent_prompt(rig: &Rig, id: &str, n: u64) -> String {
+        let graphs = rig.graphs(id, n);
+        assert_eq!(graphs.len(), 1, "take {n} is queued once");
+        graphs[0]["133"]["inputs"]["prompt"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    /// The first sentence of the rules the LLM was told by, each time it wrote a still.
+    fn rules_written_by(rig: &Rig) -> Vec<String> {
+        (rig.posts("llm", "/v1/chat/completions").iter())
+            .filter(|asked| asked["asked"] == "still_prompt")
+            .map(|asked| asked["system"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_take_of_a_model_of_another_form_of_tags_is_made_from_prompts_written_by_its_rules_once_through_a_kill()
+     {
+        let mut rig = Rig::qwen().await;
+        let form = |model: &str| {
+            still("猫の毛を白くする")
+                .text("seed", "42")
+                .text("model", model.to_owned())
+                .part("base", file(png(64, 36), "frame.png"))
+        };
+        let id = rig.ordered(form("画像 A")).await;
+        rig.reaches(&id, "done").await;
+        let own = rules_written_by(&rig);
+        assert_eq!(own.len(), 1);
+        let job = rig.job(&id).await;
+        let picture = job["prompt"].as_str().unwrap().to_owned();
+        assert!(picture.starts_with("<Picture 1> shows"), "{picture}");
+
+        // a take of a model that reads <imageN>: the LLM writes again, by the rules of that
+        // form, and is killed while it does
+        rig.set("llm_hold", "");
+        let path = format!("/api/jobs/{id}/takes");
+        let (status, _) = rig
+            .send(reqwest::Method::POST, &path, json!({"model": "画像 Q"}))
+            .await;
+        assert_eq!(status, 201);
+        assert_eq!(
+            rig.take_reaches(&id, 2, "writing").await["phase"],
+            "writing"
+        );
+        rig.posted("llm", "/v1/chat/completions").await;
+        rig.kill_server(KILL);
+        rig.start_server().await;
+        rig.clear("llm_hold");
+        rig.take_reaches(&id, 2, "done").await;
+        let rules = rules_written_by(&rig);
+        assert!(rules.len() >= 2, "{rules:?}");
+        assert!(
+            rules[1..].iter().all(|rule| *rule != own[0]),
+            "by the rules of the other form: {rules:?}"
+        );
+        // its one picture is named by no tag, as the makers of the model write it
+        let image = sent_prompt(&rig, &id, 2);
+        assert!(
+            !image.contains("<image") && !image.contains("<Picture"),
+            "{image}"
+        );
+        assert_eq!(sent_prompt(&rig, &id, 1), picture);
+        let kept = restart::record(&rig, &id);
+        assert_eq!(kept["prompt"], picture.as_str(), "the job keeps its own");
+        assert_eq!(kept["others"].as_array().unwrap().len(), 1, "{kept}");
+        assert_eq!(kept["others"][0]["tags"], "image");
+        assert_eq!(kept["others"][0]["prompts"], json!([image]));
+
+        // another take of that form, and one of the job's form: neither asks the LLM
+        let asked = rig.written_for();
+        let (status, _) = rig
+            .send(
+                reqwest::Method::POST,
+                &path,
+                json!({"models": ["画像 Q 8", "画像 B"]}),
+            )
+            .await;
+        assert_eq!(status, 201);
+        rig.take_reaches(&id, 4, "done").await;
+        assert_eq!(rig.written_for(), asked, "written already");
+        assert_eq!(sent_prompt(&rig, &id, 3), image);
+        assert_eq!(sent_prompt(&rig, &id, 4), picture);
+        // the job shows the prompt of the take on show
+        let (status, chosen) = rig.choose(&id, json!(2)).await;
+        assert_eq!(status, 200, "{chosen}");
+        assert_eq!(chosen["prompt"], image.as_str());
+        let (status, chosen) = rig.choose(&id, json!(4)).await;
+        assert_eq!(status, 200, "{chosen}");
+        assert_eq!(chosen["prompt"], picture.as_str());
+
+        // the other way: a job of that form, and a take of the first ones, whose one picture
+        // is named by its tag
+        let other = rig.ordered(form("画像 Q")).await;
+        rig.reaches(&other, "done").await;
+        let path = format!("/api/jobs/{other}/takes");
+        let (status, _) = rig
+            .send(reqwest::Method::POST, &path, json!({"model": "画像 B"}))
+            .await;
+        assert_eq!(status, 201);
+        rig.take_reaches(&other, 2, "done").await;
+        assert_eq!(sent_prompt(&rig, &other, 2), picture);
+        assert!(!sent_prompt(&rig, &other, 1).contains('<'));
+    }
+
     #[tokio::test]
     async fn a_take_added_while_the_prompt_is_written_waits_for_it() {
         let rig = Rig::new().await;

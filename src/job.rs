@@ -4,6 +4,7 @@ use crate::{
     label,
     model::{self, Offer},
     shot::Shape,
+    tags::Tags,
 };
 use serde::{Deserialize, Serialize};
 
@@ -193,6 +194,25 @@ pub struct Took {
     /// job loads its own model, which `generating` includes.
     pub swapping: Option<f64>,
     pub generating: Option<f64>,
+}
+
+/// The prompts of a still the LLM wrote for image models of one form of tags.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Worded {
+    pub tags: Tags,
+    /// The prompt of each step, in their order.
+    pub prompts: Vec<String>,
+    /// The LLM's account of each step, in the user's language.
+    pub gists: Vec<Option<String>>,
+}
+
+/// What the LLM is to write for a job next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Words {
+    /// The job's own prompts, in the form of the tags of its model.
+    Own,
+    /// Its prompts again, for the takes of models whose tags are of this form.
+    In(Tags),
 }
 
 /// How a job comes by its prompt.
@@ -419,6 +439,12 @@ pub struct Job {
     /// they are sent, or all at once when the depot did not take one.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub filing: Vec<String>,
+    /// The prompts of a still written again for the takes whose image model reads its
+    /// pictures under tags of another form than the job's model ([`Job::told_in`]): one for
+    /// each such form, written once the first take of it asks. Empty in the records from
+    /// before, and for the jobs no take of another form was added to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub others: Vec<Worded>,
     /// The job's files are in the R18 place. Not written down: it is where the job was found.
     #[serde(skip)]
     pub zoned: bool,
@@ -458,6 +484,8 @@ struct Record {
     steps: Vec<Step>,
     #[serde(default)]
     takes: Option<Vec<Take>>,
+    #[serde(default)]
+    others: Vec<Worded>,
     #[serde(default)]
     chosen: Option<u32>,
     #[serde(default)]
@@ -540,6 +568,7 @@ impl TryFrom<Record> for Job {
             // what a job owed then was its pictures as well
             pictures_left: record.pictures_left || (earlier && record.owed.leftovers),
             filing: record.filing,
+            others: record.others,
             takes,
             zoned: false,
         })
@@ -662,7 +691,68 @@ impl Job {
     /// Whether the LLM is to write the job's prompt: it has none, and a take waits for it.
     #[must_use]
     pub fn unworded(&self) -> bool {
-        self.ready().is_none() && self.takes.iter().any(Take::waits)
+        self.takes
+            .iter()
+            .any(|take| take.waits() && !self.ready_for(take))
+    }
+
+    /// The form of the tags `take` is sent prompts written for, where they are not the job's
+    /// own: that of its image model, where the job's model reads another and the LLM is
+    /// shown pictures of the still (the rules it writes by differ with the form then). `None`
+    /// for the takes sent the job's prompts, their tags rewritten: a video, a still from
+    /// words alone, and a job whose prompt came with the order or is its words.
+    #[must_use]
+    pub fn told_in(&self, take: &Take) -> Option<Tags> {
+        let shows = self.pictures.base.is_some()
+            || !self.pictures.refs.is_empty()
+            // a step after the first is told of the picture the one before it made
+            || !self.steps.is_empty();
+        let written = self.kind == Kind::Still && !self.raw && self.wording == Wording::Written;
+        let own = self.image_model.as_ref()?.family.tags();
+        let its = take.image_model.as_ref()?.family.tags();
+        (written && shows && its != own).then_some(its)
+    }
+
+    /// Whether `take` has the prompts it is made from ([`Self::prompts_for`]).
+    #[must_use]
+    pub fn ready_for(&self, take: &Take) -> bool {
+        self.ready().is_some()
+            && self
+                .told_in(take)
+                .is_none_or(|tags| self.others.iter().any(|other| other.tags == tags))
+    }
+
+    /// The prompts `take` is made from, those of every step in their order: the job's
+    /// ([`Self::prompts`]), or those written in the form of its tags ([`Self::told_in`]).
+    /// None before they are written.
+    #[must_use]
+    pub fn prompts_for(&self, take: &Take) -> Vec<&str> {
+        match self.told_in(take) {
+            None => self.prompts(),
+            Some(tags) if self.ready().is_some() => self
+                .others
+                .iter()
+                .find(|other| other.tags == tags)
+                .map(|other| other.prompts.iter().map(String::as_str).collect())
+                .unwrap_or_default(),
+            Some(_) => Vec::new(),
+        }
+    }
+
+    /// What the LLM is to write for the job next: its own prompts first, then those of the
+    /// form of the take that waits for them and was asked for first. `None` while no take
+    /// waits for any.
+    #[must_use]
+    pub fn wanted(&self) -> Option<Words> {
+        if self.ready().is_none() {
+            return self.takes.iter().any(Take::waits).then_some(Words::Own);
+        }
+        self.takes
+            .iter()
+            .filter(|take| take.waits() && !self.ready_for(take))
+            .min_by_key(|take| (take.asked_micros, take.n))
+            .and_then(|take| self.told_in(take))
+            .map(Words::In)
     }
 
     /// Adds a take, waiting in the queue, made with the job's models, and answers with its
@@ -906,7 +996,7 @@ pub fn next(jobs: &[Job], held: bool) -> Option<(&Job, &Take)> {
     let under_way = takes().find(|(_, _, take)| take.under_way());
     let turn = || {
         takes()
-            .filter(|(_, job, take)| take.waits() && job.ready().is_some())
+            .filter(|(_, job, take)| take.waits() && job.ready_for(take))
             .min_by_key(|(at, _, take)| (take.asked_micros, *at, take.n))
     };
     let turn = || if held { None } else { turn() };
@@ -974,6 +1064,26 @@ pub fn card(job: &Job) -> serde_json::Value {
             }
         }
         fields.extend(models(shown).map(|(key, value)| (key.to_owned(), value)));
+        // the prompts it is made from, where they were written for it
+        let other = job
+            .told_in(shown)
+            .and_then(|tags| job.others.iter().find(|other| other.tags == tags));
+        if let Some(other) = other {
+            let mut said = other.prompts.iter().zip(&other.gists);
+            if let Some((prompt, gist)) = said.next() {
+                fields.insert("prompt".into(), prompt.clone().into());
+                fields.insert("gist".into(), gist.clone().into());
+            }
+            if let Some(steps) = fields
+                .get_mut("steps")
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                for (step, (prompt, gist)) in steps.iter_mut().zip(said) {
+                    step["prompt"] = prompt.clone().into();
+                    step["gist"] = gist.clone().into();
+                }
+            }
+        }
     }
     card
 }
@@ -1144,6 +1254,7 @@ pub(crate) fn sample(id: &str, phase: Phase) -> Job {
         last_take: 1,
         pictures_left: false,
         filing: Vec::new(),
+        others: Vec::new(),
         zoned: false,
     }
 }
@@ -2109,6 +2220,168 @@ mod tests {
             pixel_head: None,
             loras: Vec::new(),
         }
+    }
+
+    fn qwen_choice() -> ImageChoice {
+        ImageChoice {
+            name: "画像 Q".into(),
+            family: crate::config::Family::QwenImage21,
+            ..image_choice()
+        }
+    }
+
+    /// A still with a picture to change, ordered with image model B (of the tags
+    /// `<Picture N>`), its prompt written: take 1 made, take 2 waits, added with model Q (of
+    /// the tags `<imageN>`).
+    fn a_still_of_two_forms() -> Job {
+        let mut job = with_takes("a", 100, &[Phase::Done, Phase::Queued]);
+        job.kind = Kind::Still;
+        job.image_model = Some(image_choice());
+        job.pictures.base = Some(Picture {
+            file: "base.png".into(),
+            width: 864,
+            height: 480,
+            name: None,
+            depot: None,
+        });
+        job.prompt = Some("Make the cat in <Picture 1> white.".into());
+        job.gist = Some("猫を白くします。".into());
+        job.take_mut(2).expect("a take").image_model = Some(qwen_choice());
+        job
+    }
+
+    fn told_in_image() -> Worded {
+        Worded {
+            tags: Tags::Image,
+            prompts: vec!["Make the cat white. Keep the rest unchanged.".into()],
+            gists: vec![Some("猫を白くします（Q）。".into())],
+        }
+    }
+
+    #[test]
+    fn a_take_of_a_model_of_the_other_form_of_tags_waits_for_prompts_written_in_its_form() {
+        let mut job = a_still_of_two_forms();
+        let told = |job: &Job, n| job.told_in(job.take(n).expect("a take"));
+        let ready = |job: &Job, n| job.ready_for(job.take(n).expect("a take"));
+        assert_eq!(told(&job, 1), None, "the job's own prompts");
+        assert_eq!(told(&job, 2), Some(Tags::Image), "those of its own form");
+        assert!(ready(&job, 1));
+        assert!(!ready(&job, 2), "not written yet");
+        assert!(job.unworded());
+        assert_eq!(job.wanted(), Some(Words::In(Tags::Image)));
+        assert!(
+            next(std::slice::from_ref(&job), false).is_none(),
+            "it waits for its prompts"
+        );
+
+        job.others.push(told_in_image());
+        assert!(ready(&job, 2));
+        assert!(!job.unworded());
+        assert_eq!(job.wanted(), None);
+        assert_eq!(
+            job.prompts_for(job.take(2).expect("a take")),
+            ["Make the cat white. Keep the rest unchanged."]
+        );
+        assert_eq!(
+            job.prompts_for(job.take(1).expect("a take")),
+            ["Make the cat in <Picture 1> white."]
+        );
+        let (_, take) = next(std::slice::from_ref(&job), false).expect("a take to make");
+        assert_eq!(take.n, 2);
+
+        // another take of that form finds them written
+        let n = job.add_takes(vec![(None, Some(qwen_choice()))], None, || 9, 300, 3)[0];
+        assert!(ready(&job, n));
+        assert!(!job.unworded());
+    }
+
+    #[test]
+    fn the_job_writes_its_own_prompts_before_those_of_another_form() {
+        let mut job = a_still_of_two_forms();
+        job.prompt = None;
+        job.gist = None;
+        job.take_mut(1).expect("a take").phase = Phase::Queued;
+        assert_eq!(job.wanted(), Some(Words::Own));
+        assert!(!job.ready_for(job.take(1).expect("a take")));
+    }
+
+    #[test]
+    fn a_take_of_the_same_form_or_a_job_with_nothing_to_tell_apart_shares_the_jobs_prompts() {
+        let told = |job: &Job| job.told_in(job.take(2).expect("a take"));
+        // another family of the same form of tags
+        let mut same = a_still_of_two_forms();
+        same.take_mut(2).expect("a take").image_model = Some(ImageChoice {
+            family: crate::config::Family::MinimaxH3Image,
+            ..image_choice()
+        });
+        assert_eq!(told(&same), None);
+        // a prompt that came with the order, and words that are the prompt: sent as they are
+        let given = Job {
+            wording: Wording::Given,
+            ..a_still_of_two_forms()
+        };
+        assert_eq!(told(&given), None);
+        let raw = Job {
+            raw: true,
+            ..a_still_of_two_forms()
+        };
+        assert_eq!(told(&raw), None);
+        // a still from words alone: the LLM is told the same in either form
+        let mut words = a_still_of_two_forms();
+        words.pictures.base = None;
+        assert_eq!(told(&words), None);
+        // a still of steps shows the steps after the first a picture to change
+        words.steps.push(Step {
+            instruction: "帽子をかぶせる".into(),
+            refs: Vec::new(),
+            prompt: Some("Put a hat on it.".into()),
+            gist: None,
+        });
+        assert_eq!(told(&words), Some(Tags::Image));
+        assert!(
+            !words.ready_for(words.take(2).expect("a take")),
+            "a prompt for every step"
+        );
+    }
+
+    #[test]
+    fn the_card_shows_the_prompts_of_the_take_on_show() {
+        let mut job = a_still_of_two_forms();
+        job.others.push(told_in_image());
+        job.chosen = None;
+        let shown = card(&job);
+        assert_eq!(shown["take"], 1, "the one made");
+        assert_eq!(shown["prompt"], "Make the cat in <Picture 1> white.");
+        job.take_mut(1).expect("a take").phase = Phase::Failed;
+        job.take_mut(2).expect("a take").phase = Phase::Done;
+        job.chosen = Some(2);
+        let shown = card(&job);
+        assert_eq!(shown["take"], 2);
+        assert_eq!(
+            shown["prompt"],
+            "Make the cat white. Keep the rest unchanged."
+        );
+        assert_eq!(shown["gist"], "猫を白くします（Q）。");
+    }
+
+    #[test]
+    fn prompts_written_in_another_form_are_written_down_and_read_back_as_they_were() {
+        let mut job = a_still_of_two_forms();
+        job.others.push(told_in_image());
+        let kept = serde_json::to_value(&job).expect("a job is JSON");
+        assert_eq!(
+            kept["others"],
+            serde_json::json!([{
+                "tags": "image",
+                "prompts": ["Make the cat white. Keep the rest unchanged."],
+                "gists": ["猫を白くします（Q）。"],
+            }])
+        );
+        let read: Job = serde_json::from_value(kept.clone()).expect("readable");
+        assert_eq!(read.others, job.others);
+        assert_eq!(serde_json::to_value(&read).expect("a job is JSON"), kept);
+        let none = serde_json::to_value(a_still_of_two_forms()).expect("a job is JSON");
+        assert!(none.get("others").is_none(), "nothing written without them");
     }
 
     #[test]
