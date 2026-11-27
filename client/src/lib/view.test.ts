@@ -19,6 +19,8 @@ import {
   frameCount,
   frameName,
   frameTime,
+  followFrom,
+  lastFrameTime,
   leftText,
   madeWith,
   modelFor,
@@ -671,6 +673,44 @@ describe("goneAt", () => {
   });
 });
 
+describe("a video that goes on from where a job's video ends", () => {
+  it("is ordered as the job was, but for its words, its pictures and its seed", () => {
+    const made = job({
+      seconds: 8,
+      shape: "tall",
+      seed: 7,
+      model: MODEL_B,
+      pictures: {
+        first: { file: "first.png", width: 1, height: 1 },
+        last: { file: "last.png", width: 1, height: 1 },
+        base: null,
+        refs: [{ file: "ref1.jpg", width: 1, height: 1 }],
+      },
+    });
+    expect(followFrom(made, INFO, "本体 A", "画像 A")).toEqual({
+      kind: "video",
+      instruction: "",
+      seconds: 8,
+      shape: "tall",
+      seed: "",
+      model: "本体 B",
+      imageModel: "画像 A",
+      // the last frame goes where it begins, and the reference pictures come as copies
+      // (wanted), as the pencil brings them
+      first: null,
+      last: null,
+      refs: [],
+    });
+  });
+
+  it("is made with the model the form shows where the job's is not on offer", () => {
+    const gone = { ...MODEL_A, name: "本体 C", unet: "model-c.safetensors" };
+    expect(followFrom(job({ model: gone }), INFO, "本体 A").model).toBe(
+      "本体 A",
+    );
+  });
+});
+
 describe("copies of a job's pictures", () => {
   it("are fetched from the pictures of the job, named as they were handed in, with the depot item they came from", () => {
     const made = job({
@@ -1011,6 +1051,17 @@ describe("frames", () => {
     expect(frameTime(1, 24)).toBeCloseTo(0.5 / 24);
     for (let frame = 1; frame <= 124; frame += 1) {
       expect(frameAt(frameTime(frame, 24), 24, 124)).toBe(frame);
+    }
+  });
+
+  it("end on the middle of the last one, once the length of the video is known", () => {
+    expect(lastFrameTime(124 / 24, 24)).toBeCloseTo(123.5 / 24);
+    expect(frameAt(lastFrameTime(5.166667, 24)!, 24, 124)).toBe(124);
+    // a video of a second made in 22 frames
+    expect(lastFrameTime(22 / 24, 24)).toBeCloseTo(21.5 / 24);
+    // not known yet: nothing to go to
+    for (const unknown of [0, Number.NaN, Number.POSITIVE_INFINITY, -1]) {
+      expect(lastFrameTime(unknown, 24), String(unknown)).toBeNull();
     }
   });
 

@@ -3,9 +3,9 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 use super::{
-    CARD_COLOUR, Group, Instant, LOOKS_AT_800, Page, Rig, add_take, aim, another_take, box_of,
-    cards_are, click, click_at, film, gone, job, made, nothing_spills, ordered, pictured, png,
-    press, sent, shows, takes_over, unfold, until_is, within,
+    CARD_COLOUR, Group, Instant, LOOKS, LOOKS_AT_800, Page, Rig, add_take, aim, another_take,
+    box_of, cards_are, click, click_at, film, gone, job, made, nothing_spills, ordered, pictured,
+    png, press, sent, shows, takes_over, unfold, until_is, within,
 };
 
 /// The first card.
@@ -41,6 +41,160 @@ async fn taken(desk: &Rig, words: &str, first: &str, more: &[&str]) {
         add_take(desk, words, Some(sample)).await;
     }
     desk.clear("sample");
+}
+
+/// Makes a test video of `pictures` pictures (24 a second) in the desk's directory: `early`
+/// up to its last picture, which alone is `last`, with the number of each picture (from 1)
+/// burnt into its top left corner, for the eye.
+fn numbered(desk: &Rig, name: &str, early: &str, last: &str, pictures: u32) {
+    let colour =
+        |c: &str, n: u32| format!("color=c={c}:s=160x96:r=24:d={:.6}", f64::from(n) / 24.0);
+    let made = std::process::Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-y"])
+        .args(["-f", "lavfi", "-i", &colour(early, pictures - 1)])
+        .args(["-f", "lavfi", "-i", &colour(last, 1)])
+        .args([
+            "-filter_complex",
+            "[0:v][1:v]concat=n=2:v=1:a=0,drawtext=font='DejaVu Sans':text='%{frame_num}':\
+             start_number=1:fontsize=32:fontcolor=white:box=1:boxcolor=black:x=4:y=4[v]",
+            "-map",
+            "[v]",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+        ])
+        .arg(desk.path(name))
+        .status()
+        .unwrap();
+    assert!(made.success(), "the test video {name}");
+}
+
+/// The colours the last frames of the first card show, as the browser decodes them: null for
+/// a frame not decoded yet.
+const LAST_FRAMES: &str = "return [...desk.cards()[0].querySelectorAll('.frames video')]\
+    .map((video) => video.readyState >= 2 ? desk.nearest(desk.drawn(video)) : null);";
+
+async fn the_last_frames_are_their_videos_last_pictures(page: Arc<Page>, desk: Arc<Rig>) {
+    // what is laid side by side, and how it is pressed, is page.choose.test.ts's (jsdom); here,
+    // that each shows the last picture of its video as the browser decodes it, and that the
+    // video that goes on from one begins with that picture
+    page.open(&desk.url("/")).await;
+    cards_are(&page, 1, true).await;
+    unfold(&page, 0).await;
+    click(
+        &page,
+        &format!("desk.one('button', '最後のコマを並べる', {FIRST})"),
+        Value::Null,
+    )
+    .await;
+    // videos of 22, 24 and 30 pictures, whose last pictures alone are yellow, cyan and magenta
+    until_is(
+        &page,
+        "each shows the last picture of its video",
+        LAST_FRAMES,
+        Value::Null,
+        json!(["yellow", "cyan", "magenta"]),
+    )
+    .await;
+    page.shot("last-frames", true).await;
+    click(
+        &page,
+        &format!("desk.one('radio', /^最後のコマ・候補 2・/, {FIRST}).closest('label')"),
+        Value::Null,
+    )
+    .await;
+    click(
+        &page,
+        &format!("desk.one('button', '続きを作成', {FIRST})"),
+        Value::Null,
+    )
+    .await;
+    until_is(
+        &page,
+        "the video that goes on begins with the last picture of the second take, whole",
+        "const img = desk.all('group', '開始画')[0]?.querySelector('img[src^=\"blob:\"]'); \
+         return img && img.complete && img.naturalWidth > 0 \
+           ? [desk.nearest(desk.drawn(img)), img.naturalWidth, img.naturalHeight] : null;",
+        Value::Null,
+        json!(["cyan", 160, 96]),
+    )
+    .await;
+    page.shot("last-frames-next", true).await;
+}
+
+/// The three video models of the desk.
+const THREE_MODELS: [&str; 3] = ["本体 A", super::MODEL_B, "本体 C"];
+
+/// A job of twelve takes, four of each video model.
+async fn twelve_of_three_models(desk: &Rig) {
+    let mut fields = vec![("instruction", "三つのモデルの動画")];
+    fields.extend(THREE_MODELS.map(|model| ("models", model)));
+    made(desk, &fields).await;
+    let id = job(desk, "三つのモデルの動画").await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for _ in 0..3 {
+        sent(
+            desk,
+            reqwest::Method::POST,
+            &format!("/api/jobs/{id}/takes"),
+            json!({"models": THREE_MODELS}),
+        )
+        .await;
+    }
+    takes_over(desk, "三つのモデルの動画", 12).await;
+}
+
+async fn the_last_frames_of_twelve_takes_fit(page: Arc<Page>, desk: Arc<Rig>) {
+    // the frames, with their numbers and the names of their models, in every look
+    page.open(&desk.url("/")).await;
+    cards_are(&page, 1, true).await;
+    unfold(&page, 0).await;
+    click(
+        &page,
+        &format!("desk.one('button', '最後のコマを並べる', {FIRST})"),
+        Value::Null,
+    )
+    .await;
+    until_is(
+        &page,
+        "twelve frames, of three models",
+        &format!(
+            "const tags = [...{FIRST}.querySelectorAll('.frames .tag')]; \
+             return [tags.length, new Set(tags.map((tag) => tag.querySelector('.model')?.textContent)).size];"
+        ),
+        Value::Null,
+        json!([12, 3]),
+    )
+    .await;
+    for (theme, width) in LOOKS {
+        let at = format!("{theme}, {width}px");
+        page.look(theme, width, 800).await;
+        page.until(
+            "every frame is drawn",
+            &format!(
+                "return [...{FIRST}.querySelectorAll('.frames video')].every((video) => video.readyState >= 2);"
+            ),
+            Value::Null,
+        )
+        .await;
+        nothing_spills(&page, &at).await;
+        let card = box_of(&page, FIRST, Value::Null).await;
+        let parts = page
+            .js(
+                &format!("return [...{FIRST}.querySelectorAll('.frames .tile, .frames .tag')].map(desk.box);"),
+                Value::Null,
+            )
+            .await;
+        for part in parts.as_array().unwrap() {
+            let part = [0, 1, 2, 3].map(|n| super::number(&part[n]));
+            within(part, card[0], card[0] + card[2], &at);
+        }
+        page.shot(&format!("last-frames-{theme}-{width}"), true)
+            .await;
+    }
 }
 
 async fn a_card_shows_the_take_it_uses(page: Arc<Page>, desk: Arc<Rig>) {
@@ -559,9 +713,9 @@ async fn the_operations_of_the_foot_stay_where_they_are(page: Arc<Page>, desk: A
         unfold(&page, usize::try_from(last.as_u64().unwrap()).unwrap()).await;
         pictures_read(&page, LAST).await;
         let first = page.js(PLACES, Value::Null).await;
-        // the desk offers several models of each kind: 別のモデルで作る is there as well
-        let count = if kind == "video" { 7 } else { 8 };
-        assert_eq!(first.as_array().unwrap().len(), count, "{words}: {first}");
+        // the desk offers several models of each kind: 別のモデルで作る is there as well; a
+        // video has 続きを作成 where a still has 次に使う and 保存する
+        assert_eq!(first.as_array().unwrap().len(), 8, "{words}: {first}");
         let stopper = format!("{LAST}.querySelector('.actions [aria-label=\"止める\"]')");
         gone(&page, &stopper, Value::Null).await;
         desk.set("hold", "");
@@ -787,6 +941,37 @@ pub(super) const GROUPS: &[Group] = &[
         &[test!(
             "the operations of the foot stay where they are, whatever the takes are; a press on 同じ内容でもう一度作る again and again adds a take each time",
             the_operations_of_the_foot_stay_where_they_are
+        )],
+    ),
+    (
+        set_up!(|desk| {
+            for (name, early, last, pictures) in [
+                ("last-22.mp4", "red", "yellow", 22),
+                ("last-24.mp4", "lime", "cyan", 24),
+                ("last-30.mp4", "blue", "magenta", 30),
+            ] {
+                numbered(&desk, name, early, last, pictures);
+            }
+            taken(
+                &desk,
+                "最後のコマの動画",
+                "last-22.mp4",
+                &["last-24.mp4", "last-30.mp4"],
+            )
+            .await;
+        }),
+        &[test!(
+            "the last frames laid side by side are the last pictures of their videos; 続きを作成 begins the next video with the one on show",
+            the_last_frames_are_their_videos_last_pictures
+        )],
+    ),
+    (
+        set_up!(|desk| {
+            twelve_of_three_models(&desk).await;
+        }),
+        &[test!(
+            "the last frames of twelve takes of three models fit, with their numbers and models",
+            the_last_frames_of_twelve_takes_fit
         )],
     ),
 ];

@@ -7,11 +7,13 @@
   import Menu, { type MenuEntry } from "./Menu.svelte";
   import { gripName } from "./order";
   import { menuOpener, middleClick } from "./press";
+  import { shelf } from "./shelf.svelte";
   import {
     byModel,
     choices,
     dropsJob,
     forgets,
+    lastFrames,
     made as hasMade,
     onOffer,
     playsOnTurn,
@@ -36,6 +38,7 @@
     frameName,
     frameTime,
     kindName,
+    lastFrameTime,
     madeWith,
     pictureName,
     placeName,
@@ -73,6 +76,7 @@
     onchoose,
     onretake,
     onmove,
+    onfollow,
   }: {
     job: Job;
     /** What the desk offers: the models a take can be added with. */
@@ -125,6 +129,8 @@
     onretake: (n: number) => void;
     /** Put the job under another label. */
     onmove: () => void;
+    /** The last frame of the take on show was cut out, to begin a video that goes on from it. */
+    onfollow: (file: File) => void;
   } = $props();
 
   /** The job was opened with its row. Every job begins folded, and is not opened by itself. */
@@ -371,9 +377,11 @@
     }
   }
 
-  function toggleCut() {
+  async function toggleCut() {
     cutting = !cutting;
     if (cutting) {
+      // where the last frames were laid side by side, the player comes back first
+      await tick();
       show(frame);
     }
   }
@@ -396,6 +404,23 @@
     });
   }
 
+  /** Draws the picture `element` stands on as a PNG called `name`, at the size the video was made in, and hands it to `done`. */
+  function drawn(
+    element: HTMLVideoElement,
+    name: string,
+    done: (file: File) => void,
+  ) {
+    const canvas = document.createElement("canvas");
+    canvas.width = element.videoWidth;
+    canvas.height = element.videoHeight;
+    canvas.getContext("2d")?.drawImage(element, 0, 0);
+    canvas.toBlob((blob) => {
+      if (blob) {
+        done(new File([blob], name, { type: "image/png" }));
+      }
+    }, "image/png");
+  }
+
   /** Cuts the frame on screen out as a PNG, at the size the video was made in. */
   async function cut(to: Place) {
     if (!video) {
@@ -403,16 +428,60 @@
     }
     video.pause();
     await settled(video);
-    const canvas = document.createElement("canvas");
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
-    canvas.getContext("2d")?.drawImage(video, 0, 0);
-    const name = frameName(job.id, frame);
-    canvas.toBlob((blob) => {
-      if (blob) {
-        onframe(to, new File([blob], name, { type: "image/png" }));
-      }
-    }, "image/png");
+    drawn(video, frameName(job.id, frame), (file) => onframe(to, file));
+  }
+
+  /** The takes whose last frames can be laid side by side: those of a video that were made. */
+  const frames = $derived(lastFrames(job));
+  /** Two takes or more were made: their last frames can be compared. */
+  const comparable = $derived(frames.length > 1);
+  /** The last frames are laid side by side in the place of the player, unless a frame is being cut out of the take on show. */
+  const grid = $derived(shown && comparable && shelf.lastFrames && !cutting);
+  /** The videos of the last frames, by the numbers of their takes. */
+  const tiles = $state<Record<number, HTMLVideoElement | null>>({});
+
+  /** Sends `element` to its last frame, once its length is known; it stays there, stopped. */
+  function toEnd(element: HTMLVideoElement) {
+    const end = lastFrameTime(element.duration, fps);
+    if (end !== null && element.currentTime !== end) {
+      element.pause();
+      element.currentTime = end;
+    }
+  }
+
+  /** Resolves once the length of `element` is known. */
+  function measured(element: HTMLVideoElement): Promise<void> {
+    if (lastFrameTime(element.duration, fps) !== null) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      const events = ["loadedmetadata", "durationchange"];
+      const check = () => {
+        if (lastFrameTime(element.duration, fps) !== null) {
+          events.forEach((name) => element.removeEventListener(name, check));
+          resolve();
+        }
+      };
+      events.forEach((name) => element.addEventListener(name, check));
+    });
+  }
+
+  /** Cuts the last frame of the take on show out, for a video that goes on from it: from its last frame among the others, or from the player. */
+  async function follow() {
+    const source = grid ? tiles[at.n] : video;
+    if (!source) {
+      return;
+    }
+    await measured(source);
+    toEnd(source);
+    await settled(source);
+    const last = frameCount(source.duration, fps);
+    drawn(source, frameName(job.id, last), onfollow);
+  }
+
+  /** Lays the last frames side by side in the place of the player of every card, or gives the player its place back. */
+  function toggleFrames() {
+    shelf.lastFrames = !shelf.lastFrames;
   }
 </script>
 
@@ -517,7 +586,53 @@
     </span>
   </div>
 
-  {#if atMade && still}
+  {#if grid}
+    <!-- the last frames of the takes that were made, in the place of the player: each whole,
+         with its number on it. They are pressed as the pills are, and show the same take. -->
+    <div class="frames" role="group" aria-label="最後のコマ">
+      {#each frames as take (take.n)}
+        {@const name = nameOf(take)}
+        {@const model = modelName(take)}
+        <label
+          class="tile"
+          title={`${name}（${takeHint(take, offered(take))}）`}
+          ondblclick={() => pressedTwice(take)}
+          use:menuOpener={(pick) => openMenu(take.n, pick)}
+        >
+          <input
+            type="radio"
+            name={`frame-${job.id}`}
+            value={take.n}
+            checked={take.n === at.n}
+            aria-label={`最後のコマ・${name}`}
+            onchange={() => void turn(take.n)}
+            onkeydown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                pressedTwice(take);
+              }
+            }}
+          />
+          <video
+            class={job.shape}
+            src={takeFile(job, take.n)}
+            preload="metadata"
+            muted
+            playsinline
+            bind:this={tiles[take.n]}
+            onloadedmetadata={(event) => toEnd(event.currentTarget)}
+            ondurationchange={(event) => toEnd(event.currentTarget)}
+          ></video>
+          <span class="tag" aria-hidden="true">
+            <span class="n" class:adopted={take.n === job.using}>{take.n}</span>
+            {#if model}
+              <span class="model">{model}</span>
+            {/if}
+          </span>
+        </label>
+      {/each}
+    </div>
+  {:else if atMade && still}
     {#if shown}
       <a class="still" href={made} target="_blank" rel="noreferrer">
         <img
@@ -708,9 +823,24 @@
                 : "コマを切り出す（出来た候補で使えます）"}
               aria-expanded={cutting}
               disabled={!atMade}
-              onclick={toggleCut}
+              onclick={() => void toggleCut()}
             >
               <Icon name="scissors" />
+            </button>
+          {/if}
+          <!-- a video that goes on from the last frame of the take on show -->
+          {#if !still}
+            <button
+              class="icon-btn"
+              type="button"
+              aria-label="続きを作成"
+              title={atMade
+                ? "続きを作成"
+                : "続きを作成（出来た候補で使えます）"}
+              disabled={!atMade}
+              onclick={() => void follow()}
+            >
+              <Icon name="skip-forward" />
             </button>
           {/if}
           <!-- with the model of the take on show; one the desk no longer offers keeps the
@@ -812,32 +942,47 @@
              is added moves none of them. Takes of several models go by model: each model
              is named before its first take, which it never wraps away from, and its takes
              go on a line of their own while they fit. What the name says each take's name
-             says as well. -->
-        <div
-          class="takes"
-          class:grouped={groups}
-          role="group"
-          aria-label="候補"
-        >
-          {#if groups}
-            {#each groups as group (group.key)}
-              {@const [first, ...rest] = group.takes}
-              <span class="group">
-                <span class="lead">
-                  <span class="model" title={group.name} aria-hidden="true"
-                    >{group.name}</span
-                  >
-                  {@render pick(first)}
+             says as well. At the right end of their row, where two or more were made, what
+             lays their last frames side by side. -->
+        <div class="takes-row">
+          <div
+            class="takes"
+            class:grouped={groups}
+            role="group"
+            aria-label="候補"
+          >
+            {#if groups}
+              {#each groups as group (group.key)}
+                {@const [first, ...rest] = group.takes}
+                <span class="group">
+                  <span class="lead">
+                    <span class="model" title={group.name} aria-hidden="true"
+                      >{group.name}</span
+                    >
+                    {@render pick(first)}
+                  </span>
+                  {#each rest as take (take.n)}
+                    {@render pick(take)}
+                  {/each}
                 </span>
-                {#each rest as take (take.n)}
-                  {@render pick(take)}
-                {/each}
-              </span>
-            {/each}
-          {:else}
-            {#each job.takes as take (take.n)}
-              {@render pick(take)}
-            {/each}
+              {/each}
+            {:else}
+              {#each job.takes as take (take.n)}
+                {@render pick(take)}
+              {/each}
+            {/if}
+          </div>
+          {#if comparable}
+            <button
+              class="icon-btn frames-on"
+              type="button"
+              aria-label="最後のコマを並べる"
+              title="最後のコマを並べる"
+              aria-pressed={shelf.lastFrames}
+              onclick={toggleFrames}
+            >
+              <Icon name="layout-grid" />
+            </button>
           {/if}
         </div>
       {/if}
@@ -1116,7 +1261,7 @@
     .thumb
       display: none
 
-  video:not(.thumb), .still, .aside
+  video:not(.thumb), .still, .aside, .frames
     grid-area: 2 / 2 / 3 / -1
 
   video
@@ -1197,6 +1342,88 @@
 
     &.square
       aspect-ratio: 1
+
+  // The last frames of the takes that were made, side by side in the place of the player:
+  // as many in a row as fit, three or so in a wide card and two in a narrow one. Each is
+  // whole, with its number (and the name of its model) on it; the take on show has the accent
+  // around it, as its pill has.
+  .frames
+    display: grid
+    grid-template-columns: repeat(auto-fill, minmax(max(104px, 30%), 1fr))
+    gap: var(--sp-2)
+    padding: var(--sp-2) var(--sp-3)
+
+  .tile
+    position: relative
+    min-width: 0
+    border: 2px solid transparent
+    border-radius: var(--radius-sm)
+    cursor: pointer
+    // a double click adopts the take, and selects no words
+    user-select: none
+
+    input
+      position: absolute
+      opacity: 0
+      pointer-events: none
+
+    &:hover
+      background: var(--c-hover-1)
+
+    &:has(input:checked)
+      border-color: var(--c-accent)
+      background: var(--c-accent-subtle)
+
+    &:has(input:focus-visible)
+      outline: 2px solid var(--c-accent)
+      outline-offset: 2px
+
+    video
+      width: 100%
+      max-height: none
+      object-fit: contain
+
+  // what a last frame is, over the bottom left corner of its picture as the name of a slot
+  // is: on the scrim, in white
+  .tag
+    position: absolute
+    z-index: 1
+    bottom: var(--sp-1)
+    left: var(--sp-1)
+    display: flex
+    align-items: center
+    gap: var(--sp-1)
+    max-width: calc(100% - 8px)
+    padding: 0 var(--sp-2)
+    border-radius: var(--radius-sm)
+    background: var(--c-scrim)
+    color: #fff
+    font-size: var(--fs-xs)
+    font-variant-numeric: tabular-nums
+    line-height: 1.6
+
+    .model
+      color: inherit
+
+  // the takes, and at the right end of their row what lays their last frames side by side
+  .takes-row
+    display: flex
+    align-items: flex-start
+    gap: var(--sp-2)
+
+    .takes
+      flex: 1
+      min-width: 0
+
+  // in the middle of the first row of pills (32px), on or off
+  .frames-on
+    flex-shrink: 0
+    margin-top: -2px
+    color: var(--c-muted)
+
+    &[aria-pressed="true"]
+      background: var(--c-accent-subtle)
+      color: var(--c-accent)
 
   // The takes of a job of several, under the operations: a pill for each, which shows the
   // take, with its number, where it stands and whether it is adopted.

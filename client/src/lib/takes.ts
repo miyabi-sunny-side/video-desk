@@ -102,6 +102,15 @@ export function made(take: Take): boolean {
   return take.phase === "done" && take.video !== null;
 }
 
+/** The takes whose last frames are laid side by side: those of a video that were made, in the order of their pills (by model, where they are of several). None of a still. */
+export function lastFrames(job: Job): Take[] {
+  if (job.kind !== "video") {
+    return [];
+  }
+  const pills = byModel(job)?.flatMap((group) => group.takes) ?? job.takes;
+  return pills.filter(made);
+}
+
 /** What the row of a job of several takes says of them: how many there are, and how many were made. `null` for a job of one take. */
 export function tally(job: Job): { text: string; name: string } | null {
   const all = job.takes.length;

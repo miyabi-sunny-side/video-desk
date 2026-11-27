@@ -84,7 +84,7 @@ fn tempo_js() -> String {
     )
 }
 
-/// The models the desk of the page tests offers: two video models and four image models of
+/// The models the desk of the page tests offers: three video models and four image models of
 /// three families, some of them with long names.
 const MODELS: &str = "  choices:
     - name: 本体 A
@@ -97,6 +97,11 @@ const MODELS: &str = "  choices:
       steps: 20
       sampler: lcm
       scheduler: beta
+    - name: 本体 C
+      unet: model-c.safetensors
+      steps: 8
+      sampler: euler
+      scheduler: simple
 video:
   max_refs: 3
 image:

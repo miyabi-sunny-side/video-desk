@@ -9,6 +9,7 @@ import {
   dropsJob,
   forgets,
   forgetting,
+  lastFrames,
   madeAs,
   made,
   onOffer,
@@ -720,6 +721,39 @@ describe("onOffer", () => {
     // made as its job is
     const old = take(1, "done");
     expect(onOffer(job([old]), old, INFO)).toBe(true);
+  });
+});
+
+describe("lastFrames", () => {
+  it("are of the takes of a video that were made, in the order of their pills", () => {
+    const made = (one: Job) => lastFrames(one).map((t) => t.n);
+    expect(
+      made(
+        job([
+          take(1, "done"),
+          take(2, "failed"),
+          take(3, "done"),
+          take(4, "generating"),
+          take(5, "cancelled"),
+          take(6, "queued"),
+          take(7, "done"),
+        ]),
+      ),
+    ).toEqual([1, 3, 7]);
+    // by model where the takes are of several: as the pills stand
+    const a = (n: number) => take(n, "done", { model: MODEL_A });
+    const b = (n: number) => take(n, "done", { model: MODEL_B });
+    expect(made(job([a(1), b(2), a(3), b(4)]))).toEqual([1, 3, 2, 4]);
+    // a take that was made but holds no video has nothing to show
+    expect(
+      made(job([take(1, "done"), take(2, "done", { video: null })])),
+    ).toEqual([1]);
+  });
+
+  it("are none of a still", () => {
+    expect(
+      lastFrames(job([take(1, "done"), take(2, "done")], { kind: "still" })),
+    ).toEqual([]);
   });
 });
 

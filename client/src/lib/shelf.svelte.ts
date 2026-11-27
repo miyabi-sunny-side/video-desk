@@ -18,6 +18,8 @@ interface Shelf {
   preview: string | null;
   /** Where the queue stands, once it was read: whether anyone holds it. */
   hold: Holding | null;
+  /** An open card of a video shows the last frames of its takes side by side in the place of its player, where two or more were made. The page keeps it until it is read anew. */
+  lastFrames: boolean;
 }
 
 /** What the page knows before it has read anything. */
@@ -28,6 +30,7 @@ function unread(): Shelf {
     info: null,
     preview: null,
     hold: null,
+    lastFrames: false,
   };
 }
 

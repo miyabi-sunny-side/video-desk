@@ -18,8 +18,10 @@ import {
   asking,
   binsOf,
   cardOf,
+  cards,
   checked,
   doubleClick,
+  fire,
   dropTake,
   media,
   menuOf,
@@ -38,6 +40,10 @@ import {
   tallied,
   unfold,
   wheel,
+  fill,
+  make,
+  orders,
+  words,
 } from "../testing/page";
 
 let desk: Desk;
@@ -450,4 +456,110 @@ it("a failed take is made again by a double click or Enter, once while it is mad
   await waitFor(() => expect(added(still.id)).toEqual([{ retake: 5 }]));
   expect(takeMenu()).toBeNull();
   expect(patches()).toEqual([]);
+});
+
+it("the last frames of the takes that were made are laid side by side in the place of the player, and are pressed as the pills are", async () => {
+  // one take made of two; three made of four; three made of two models
+  desk.has("一本だけ出来た動画", "failed-again");
+  const job = desk.has("最後のコマを比べる動画", "takes-made");
+  desk.has("二つのモデルの動画", "takes-models");
+  await ready(desk);
+  const card = () => cardOf("最後のコマを比べる動画");
+  const lays = (one: HTMLElement) =>
+    within(one).queryByRole("button", { name: "最後のコマを並べる" });
+  const frames = (one = card()) =>
+    within(one).queryByRole("group", { name: "最後のコマ" });
+  const tiles = (one = card()) => within(frames(one)!).getAllByRole("radio");
+  const tile = (n: number) =>
+    within(frames()!).getByRole("radio", {
+      name: new RegExp(`^最後のコマ・候補 ${n}・`),
+    });
+  const player = () => card().querySelector("video[controls]");
+  await waitFor(() => expect(cards()).toHaveLength(3));
+
+  // nothing to compare where one take was made
+  await unfold(cardOf("一本だけ出来た動画"));
+  expect(lays(cardOf("一本だけ出来た動画"))).toBeNull();
+  await unfold(card());
+  expect(lays(card())!.getAttribute("aria-pressed")).toBe("false");
+  expect(frames()).toBeNull();
+
+  // laid side by side: the takes that were made, in the order of the pills, in the place of
+  // the player; the take on show has its frame marked as its pill
+  await fireEvent.click(lays(card())!);
+  await waitFor(() => expect(frames()).not.toBeNull());
+  expect(lays(card())!.getAttribute("aria-pressed")).toBe("true");
+  expect(player()).toBeNull();
+  const videos = () => [...frames()!.querySelectorAll("video")];
+  expect(videos().map((one) => one.getAttribute("src"))).toEqual(
+    [1, 3, 4].map((n) => `/api/jobs/${job.id}/takes/${n}/video`),
+  );
+  expect(videos().map((one) => [one.muted, one.preload, one.controls])).toEqual(
+    Array(3).fill([true, "metadata", false]),
+  );
+  expect(tiles().map((one) => one.getAttribute("aria-label"))).toEqual([
+    "最後のコマ・候補 1・出来た・採用",
+    "最後のコマ・候補 3・出来た",
+    "最後のコマ・候補 4・出来た",
+  ]);
+  expect((tile(1) as HTMLInputElement).checked).toBe(true);
+  expect(frames()!.querySelector(".n.adopted")?.textContent).toBe("1");
+
+  // each stands on its last frame once its length is known, and not before
+  const [first] = videos();
+  fire(first, "loadedmetadata");
+  expect(first.currentTime).toBe(0);
+  media(first, { duration: 1 });
+  fire(first, "durationchange");
+  expect(first.currentTime).toBeCloseTo(23.5 / 24);
+
+  // a press shows that take, as its pill does; the arrows go on; a double click and Enter adopt
+  await fireEvent.click(tile(3));
+  await waitFor(() => expect(checked(card(), 3)).toBe(true));
+  expect((tile(3) as HTMLInputElement).checked).toBe(true);
+  expect(frames()).not.toBeNull();
+  tile(3).focus();
+  await press("ArrowRight");
+  await waitFor(() => expect(checked(card(), 4)).toBe(true));
+  await fireEvent.dblClick(tile(4).closest("label")!);
+  await waitFor(() => expect(patches()).toEqual([{ chosen: 4 }]));
+  // its menu is the pill's
+  await fireEvent.contextMenu(tile(3).closest("label")!);
+  await waitFor(() =>
+    expect(takeMenu()?.getAttribute("aria-label")).toBe("候補 3"),
+  );
+  await press("Escape");
+  await waitFor(() => expect(takeMenu()).toBeNull());
+
+  // the video that goes on from the take on show begins with its last frame, cut from its tile
+  const fourth = videos()[2];
+  media(fourth, {
+    duration: 2,
+    readyState: 4,
+    seeking: false,
+    videoWidth: 160,
+    videoHeight: 96,
+  });
+  await fireEvent.click(
+    within(card()).getByRole("button", { name: "続きを作成" }),
+  );
+  await waitFor(() => expect(document.activeElement).toBe(words()));
+  await fill(words(), "四本目の続き");
+  await fireEvent.click(make());
+  await waitFor(() => expect(orders(desk)).toHaveLength(1));
+  expect((orders(desk)[0].get("first") as File).name).toBe(`${job.id}-048.png`);
+
+  // the other cards lay theirs side by side as well: with the names of their models
+  const models = cardOf("二つのモデルの動画");
+  await unfold(models);
+  await waitFor(() => expect(frames(models)).not.toBeNull());
+  expect(
+    [...frames(models)!.querySelectorAll(".tag")].map((one) => one.textContent),
+  ).toEqual(["1 本体 A", "3 本体 A", "2 本体 B"]);
+
+  // pressed again, the players come back
+  await fireEvent.click(lays(card())!);
+  await waitFor(() => expect(frames()).toBeNull());
+  expect(frames(models)).toBeNull();
+  expect(player()).not.toBeNull();
 });

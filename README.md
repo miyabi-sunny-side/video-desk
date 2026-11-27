@@ -169,12 +169,22 @@ first and the videos follow below it.
   see that take; a video plays from its start. The
   number in bold is the adopted take (採用), the one the videos are joined with. Double-click
   a number, middle-click it, or open its menu, to adopt that take, make it again or delete it
-  ([Takes of a job](#takes-of-a-job)). Saving a still, cutting a frame and using a still next
-  take the take on show.
+  ([Takes of a job](#takes-of-a-job)). Saving a still, cutting a frame, 続きを作成 and using a
+  still next take the take on show.
+- Where two or more takes of a video were made, the grid at the right end of the numbers,
+  最後のコマを並べる ("lay the last frames side by side"), shows the last frame of each take
+  that was made in the place of the video, whole, with its number on it (and its model, among
+  takes of several models). Press a frame to see that take, double-click it or press Enter to
+  adopt it, and right-click it for its menu, as on its number. Every open card shows its last
+  frames until the grid is pressed again or the page is read anew.
 - The videos of a tab are listed first to last, and a new one goes last. Take a video by the
   grip at its left edge and drop it at another place, or put the focus on the grip and press
   the up or the down arrow, to change the order
   (["The order of a label's videos"](#the-order-of-a-labels-videos)).
+- 続きを作成 ("make what comes next"), left of the icon that adds a take, puts the last
+  frame of the take on show into 開始画 and makes the form a video of the job's length, shape,
+  model and reference pictures, with no words, 終了画 or seed yet: write what happens next
+  and press 作る for a new job. It takes the place of what the form held, as the pencil does.
 - The scissors of an open video cut a frame out of it. Stop the video where you want, step
   frame by frame with the two arrows, and press the slot the frame goes into: 開始画, 終了画
   or 設定画 while the form orders a video, 元画像 or 設定画 while it orders a still. The

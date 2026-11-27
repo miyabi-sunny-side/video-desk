@@ -250,6 +250,25 @@ export function draftFrom(
 }
 
 /**
+ * A new draft of a video that goes on from where a job's video ends: its length, its shape,
+ * its model and its reference pictures, read as {@link draftFrom} reads them, with no words
+ * and a fresh seed. The last frame goes where it begins, and the reference pictures come as
+ * copies ({@link wanted}): the page puts them in.
+ */
+export function followFrom(
+  job: Job,
+  info: Info,
+  model: string,
+  imageModel?: string,
+): Draft {
+  return {
+    ...draftFrom(job, info, model, imageModel),
+    kind: "video",
+    instruction: "",
+  };
+}
+
+/**
  * The pictures of a job the form takes copies of, in the slots they go in: a still began
  * from the picture it changed. Each copy is named as its picture was handed in (a picture
  * of an earlier version, which kept no name, by its file), and names the depot item it
@@ -310,6 +329,14 @@ export function frameAt(time: number, fps: number, total: number): number {
 /** The time in the middle of `frame` (from 1): a seek there shows that frame, whatever the rounding. */
 export function frameTime(frame: number, fps: number): number {
   return (frame - 0.5) / fps;
+}
+
+/** The time a video of `duration` seconds is sent to, to show its last frame: the middle of that frame. `null` while its length is not known. */
+export function lastFrameTime(duration: number, fps: number): number | null {
+  if (!Number.isFinite(duration) || duration <= 0) {
+    return null;
+  }
+  return frameTime(frameCount(duration, fps), fps);
 }
 
 /** The file name of a frame cut out of a job's video. */

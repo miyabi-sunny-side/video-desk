@@ -27,6 +27,7 @@ import {
   order,
   orders,
   pencil,
+  pickKind,
   png,
   poll,
   press,
@@ -34,6 +35,7 @@ import {
   send,
   slot,
   standing,
+  stillWords,
   stockTab,
   tab,
   takePill,
@@ -319,6 +321,84 @@ it("a frame of a finished video becomes the first or the last picture of the nex
   expect(
     [sent.get("first"), sent.get("last")].map((one) => (one as File).name),
   ).toEqual([`${first.id}-003.png`, `${first.id}-024.png`]);
+});
+
+it("続きを作成 makes the form a video that begins with the last frame of the take on show, of the job's length, shape and reference pictures, and no words", async () => {
+  // a job with a first and a reference picture; one whose second take failed
+  const job = desk.has("絵のある動画", "pictures");
+  desk.has("候補のある動画", "takes-made");
+  await ready(desk);
+  await waitFor(() => expect(cards()).toHaveLength(2));
+  // what the form held: a still, with words, a seed and the other shape
+  await pickKind("静止画");
+  await fill(stillWords(), "書きかけの言葉");
+  await fireEvent.click(screen.getByText("縦", { exact: true }));
+  await fireEvent.click(screen.getByText("詳しい設定"));
+  await fill(screen.getByRole("textbox", { name: "seed" }), "77");
+
+  const card = () => cardOf("絵のある動画");
+  await unfold(card());
+  // the player knows its length: a second of 24 frames
+  const video = card().querySelector<HTMLVideoElement>("video[controls]")!;
+  media(video, {
+    duration: 1,
+    currentTime: 0,
+    readyState: 4,
+    seeking: false,
+    videoWidth: 160,
+    videoHeight: 96,
+  });
+  fire(video, "durationchange");
+  await click(within(card()).getByRole("button", { name: "続きを作成" }));
+  await waitFor(() =>
+    expect(
+      within(slot("開始画")).getByRole("button", { name: "開始画を替える" }),
+    ).toBeTruthy(),
+  );
+  // cut from the last frame, where the player now stands
+  expect(video.currentTime).toBeCloseTo(23.5 / 24);
+  expect(radio("動画").checked).toBe(true);
+  expect((words() as HTMLTextAreaElement).value).toBe("");
+  await waitFor(() => expect(document.activeElement).toBe(words()));
+  expect(
+    within(slot("終了画")).queryByRole("button", { name: "終了画を替える" }),
+  ).toBeNull();
+  await waitFor(() =>
+    expect(
+      screen
+        .getAllByRole("group", { name: "設定画" })[0]
+        .querySelector("img")
+        ?.getAttribute("src"),
+    ).toMatch(/^blob:/),
+  );
+  expect(radio(`${job.seconds} 秒`).checked).toBe(true);
+  expect(radio("横").checked).toBe(true);
+  expect(
+    (screen.getByRole("textbox", { name: "seed" }) as HTMLInputElement).value,
+  ).toBe("");
+
+  // with words, it is a new job: the frame where it begins, and a copy of the reference picture
+  await fill(words(), "続きの動画");
+  await fireEvent.click(make());
+  await waitFor(() => expect(orders(desk)).toHaveLength(1));
+  const sent = orders(desk)[0];
+  expect((sent.get("first") as File).name).toBe(`${job.id}-024.png`);
+  expect((sent.get("ref") as File).name).toBe("ref.png");
+  expect(sent.has("last")).toBe(false);
+  expect(sent.has("prompt")).toBe(false);
+  expect(desk.asked.filter((one) => one.path.endsWith("/takes"))).toEqual([]);
+
+  // a take on show that made nothing has no last frame
+  const other = cardOf("候補のある動画");
+  await unfold(other);
+  await click(takePill(other, 2));
+  await waitFor(() =>
+    expect(
+      within(other).getByRole<HTMLButtonElement>("button", {
+        name: "続きを作成",
+      }).disabled,
+    ).toBe(true),
+  );
 });
 
 it("a job is put back into the form by its words, with its pictures", async () => {

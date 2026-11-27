@@ -113,6 +113,7 @@ function card(one: Job, info: Info = INFO) {
       onchoose: () => {},
       onretake: () => {},
       onmove: () => {},
+      onfollow: () => {},
     },
   });
 }
@@ -336,6 +337,7 @@ describe("the takes and the operations of an open card", () => {
       "止める",
       "ラベルを移す",
       "コマを切り出す",
+      "続きを作成",
       "同じ内容でもう一度作る",
       "直して作る",
       "消す",
@@ -359,7 +361,7 @@ describe("the takes and the operations of an open card", () => {
     expect(await names(job("still", "a", [take(1, "done")]))).toEqual(still);
     expect(await names(job("still", "a", [take(1, "failed")]))).toEqual(still);
     // a desk of two video models: another model, right of the same once more, on every card
-    const two = [...video.slice(0, 4), "別のモデルで作る", ...video.slice(4)];
+    const two = [...video.slice(0, 5), "別のモデルで作る", ...video.slice(5)];
     expect(await names(job("video", "a", [take(1, "done")]), TWO)).toEqual(two);
     expect(
       await names(job("video", "a", [take(1, "done"), take(2, "queued")]), TWO),

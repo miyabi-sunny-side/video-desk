@@ -39,6 +39,8 @@
     "film",
     "image",
     "layers",
+    "layout-grid",
+    "skip-forward",
   ] as const;
 </script>
 
@@ -204,6 +206,14 @@
     />
     <path d="m2 12 9.17 4.17a2 2 0 0 0 1.66 0L22 12" />
     <path d="m2 17 9.17 4.17a2 2 0 0 0 1.66 0L22 17" />
+  {:else if name === "layout-grid"}
+    <rect x="3" y="3" width="7" height="7" rx="1" />
+    <rect x="14" y="3" width="7" height="7" rx="1" />
+    <rect x="14" y="14" width="7" height="7" rx="1" />
+    <rect x="3" y="14" width="7" height="7" rx="1" />
+  {:else if name === "skip-forward"}
+    <polygon points="5 4 15 12 5 20 5 4" />
+    <line x1="19" y1="5" x2="19" y2="19" />
   {/if}
 </svg>
 

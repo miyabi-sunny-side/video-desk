@@ -61,6 +61,7 @@
     draftFrom,
     draftModel,
     emptyDraft,
+    followFrom,
     formKind,
     goneAt,
     leftText,
@@ -829,19 +830,48 @@
   /** Counts the presses of the pencils: the copies of the last one pressed are the ones that go into the form. */
   let editing = 0;
 
+  /** A copy of a picture of a job, or a picture that could not be had. */
+  async function copyOf(want: Wanted): Promise<Got> {
+    const file = await fetchPicture(want.url, want.name);
+    return file ? { file, depot: want.depot } : "gone";
+  }
+
   /** Copies of the pictures of a job, in the slots they go in. */
   async function copiesOf(job: Job): Promise<Pictures<Got>> {
-    const copy = async (want: Wanted): Promise<Got> => {
-      const file = await fetchPicture(want.url, want.name);
-      return file ? { file, depot: want.depot } : "gone";
-    };
     const wants = wanted(job);
     const [first, last, refs] = await Promise.all([
-      wants.first && copy(wants.first),
-      wants.last && copy(wants.last),
-      Promise.all(wants.refs.map(copy)),
+      wants.first && copyOf(wants.first),
+      wants.last && copyOf(wants.last),
+      Promise.all(wants.refs.map(copyOf)),
     ]);
     return { first, last, refs };
+  }
+
+  /**
+   * Makes `next` the form, with its pictures there: `again` is the job the form then orders
+   * again as it is. Where the form of the other side of the zone came meanwhile (`side` is
+   * the side it was asked under), `next` goes into the form of its own side, which comes back
+   * with its tabs. Where another job was put in since (press `mine`), nothing.
+   */
+  function fillIn(
+    next: Draft,
+    mine: number,
+    side: boolean | undefined,
+    again: Job | null,
+  ) {
+    if (mine !== editing) {
+      [next.first, next.last, ...next.refs].forEach(release);
+      return;
+    }
+    if (formOf?.r18 === side) {
+      putBack(next, again);
+      return;
+    }
+    if (shelved) {
+      [shelved.first, shelved.last, ...shelved.refs].forEach(release);
+    }
+    next.kind = info ? formKind(next.kind, info) : next.kind;
+    shelved = next;
   }
 
   /** Puts a job's words back into the form to be changed, with copies of its pictures: the form holds them once the job is deleted. */
@@ -854,40 +884,49 @@
     const next = draftFrom(job, info, draft.model, draft.imageModel);
     // the words and the pictures go in together: an order without the pictures is never made
     const got = await copiesOf(job);
-    if (mine !== editing) {
-      return;
-    }
     const slot = (one: Got | null) => (one === null ? null : held(one));
-    const filled = {
-      ...next,
-      first: slot(got.first),
-      last: slot(got.last),
-      refs: got.refs.map(held),
-    };
-    if (formOf?.r18 === side) {
-      putBack(filled, job);
-      return;
-    }
-    // the form of the other side of the zone came meanwhile: the job goes into the form of
-    // its own side, which comes back with its tabs
-    if (shelved) {
-      [shelved.first, shelved.last, ...shelved.refs].forEach(release);
-    }
-    filled.kind = info ? formKind(filled.kind, info) : filled.kind;
-    shelved = filled;
+    fillIn(
+      {
+        ...next,
+        first: slot(got.first),
+        last: slot(got.last),
+        refs: got.refs.map(held),
+      },
+      mine,
+      side,
+      job,
+    );
   }
 
-  /** Makes `next` the form, and brings its words into sight. As it is, the form orders `job` again: 作る gives it another take. */
-  function putBack(next: Draft, job: Job) {
+  /** Has the form order a video that goes on from the last frame of a job's video, `frame`: of the job's length, shape and model, with copies of its reference pictures, and no words yet. It takes the place of what the form held, as the pencil does. */
+  async function follow(job: Job, frame: File) {
+    if (!info || !draft) {
+      return;
+    }
+    const mine = ++editing;
+    const side = formOf?.r18;
+    const next = followFrom(job, info, draft.model, draft.imageModel);
+    const refs = await Promise.all(wanted(job).refs.map(copyOf));
+    fillIn(
+      { ...next, first: fromFile(frame), refs: refs.map(held) },
+      mine,
+      side,
+      null,
+    );
+  }
+
+  /** Makes `next` the form, and brings its words into sight. As it is, the form orders `again` once more, if it names a job: 作る gives it another take. */
+  function putBack(next: Draft, again: Job | null) {
     if (draft) {
       [draft.first, draft.last, ...draft.refs].forEach(release);
     }
     // a still that is put back on a desk that offers none any more is worded as a video
     next.kind = info ? formKind(next.kind, info) : next.kind;
     draft = next;
-    last = madeAs(job, next)
-      ? { id: job.id, order: sameness(next, shelf.current) }
-      : null;
+    last =
+      again && madeAs(again, next)
+        ? { id: again.id, order: sameness(next, shelf.current) }
+        : null;
     problem = null;
     void showForm().then(() => words?.focus({ preventScroll: true }));
   }
@@ -1454,6 +1493,7 @@
             onchoose={useTake}
             onretake={(job, n) => void makeAgain(job, n)}
             onmove={askWhere}
+            onfollow={(job, file) => void follow(job, file)}
           />
         {/if}
       {/if}

@@ -38,6 +38,7 @@
     onchoose,
     onretake,
     onmove,
+    onfollow,
   }: {
     /** The jobs of the open tab, in the order of its label: the first is joined first. */
     jobs: Job[];
@@ -80,6 +81,8 @@
     /** Take `n` is made again: the job gets another take with its seed. */
     onretake: (job: Job, n: number) => void;
     onmove: (job: Job) => void;
+    /** The last frame of a job's video was cut out, to begin a video that goes on from it. */
+    onfollow: (job: Job, file: File) => void;
   } = $props();
 
   /** How far the pointer goes before a press on a grip is a drag. */
@@ -332,6 +335,7 @@
         onchoose={(n) => onchoose(job, n)}
         onretake={(n) => onretake(job, n)}
         onmove={() => onmove(job)}
+        onfollow={(file) => onfollow(job, file)}
       />
     {/each}
   </ul>
