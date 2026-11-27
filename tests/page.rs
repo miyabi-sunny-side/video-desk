@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use std::{future::Future, pin::Pin, sync::Arc, time::Instant};
 
 use browser::Page;
-use rig::{Rig, png};
+use rig::{Rig, photo_on_its_side, png};
 
 #[path = "support/browser.rs"]
 mod browser;

@@ -62,9 +62,17 @@ pub fn fit_within(width: u32, height: u32, edge: u32) -> (u32, u32) {
     (scale(width), scale(height))
 }
 
-/// A JPEG copy of the picture that fits within `edge`.
+/// A JPEG copy of the picture that fits within `edge`, turned the way its EXIF data says, as
+/// ComfyUI turns it: the copy is upright, and says nothing of how it was turned.
 pub fn jpeg(bytes: &[u8], edge: u32) -> Result<Vec<u8>, String> {
-    let picture = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
+    let mut decoder = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?
+        .into_decoder()
+        .map_err(|e| e.to_string())?;
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let mut picture = image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
+    picture.apply_orientation(orientation);
     let (width, height) = fit_within(picture.width(), picture.height(), edge);
     let small = if (width, height) == (picture.width(), picture.height()) {
         picture
@@ -176,7 +184,12 @@ mod tests {
 
     /// A JPEG that says, in its EXIF data, how it is to be turned to be seen upright.
     fn turned(width: u32, height: u32, orientation: u8) -> Vec<u8> {
-        let plain = jpeg(&png(width, height), width.max(height)).expect("jpeg");
+        exif(&png(width, height), orientation)
+    }
+
+    /// `picture` as a JPEG that says, in its EXIF data, how it is to be turned.
+    fn exif(picture: &[u8], orientation: u8) -> Vec<u8> {
+        let plain = jpeg(picture, 4096).expect("jpeg");
         // an APP1 segment with one tag, Orientation, right after the start of the image
         let mut exif = b"Exif\0\0II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
         exif.extend([orientation, 0, 0, 0, 0, 0, 0, 0]);
@@ -207,6 +220,57 @@ mod tests {
                 "orientation {upright}"
             );
         }
+    }
+
+    /// A PNG whose left half is red and right half blue.
+    fn halves(width: u32, height: u32) -> Vec<u8> {
+        let picture = image::RgbImage::from_fn(width, height, |x, _| {
+            if x < width / 2 {
+                image::Rgb([255, 0, 0])
+            } else {
+                image::Rgb([0, 0, 255])
+            }
+        });
+        let mut out = Vec::new();
+        picture
+            .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
+            .expect("encode");
+        out
+    }
+
+    #[test]
+    fn the_copies_of_a_turned_picture_are_upright() {
+        // a camera held upright writes the picture lying on its side, and says so: the copies
+        // the page and the LLM see are turned the way it says, as ComfyUI turns it
+        for (orientation, top) in [(6, "red"), (8, "blue")] {
+            let copy = jpeg(&exif(&halves(40, 20), orientation), 100).expect("jpeg");
+            assert_eq!(
+                inspect(&copy).map(|kind| (kind.width, kind.height)),
+                Ok((20, 40)),
+                "orientation {orientation}"
+            );
+            let seen = image::load_from_memory(&copy).expect("a picture").to_rgb8();
+            let [r, _, b] = seen.get_pixel(10, 5).0;
+            let shown = if r > b { "red" } else { "blue" };
+            assert_eq!(shown, top, "the top of orientation {orientation}");
+        }
+        let upright = jpeg(&exif(&halves(40, 20), 1), 100).expect("jpeg");
+        assert_eq!(
+            inspect(&upright).map(|kind| (kind.width, kind.height)),
+            Ok((40, 20)),
+            "a JPEG that is upright already"
+        );
+        let mut webp = Vec::new();
+        image::load_from_memory(&halves(40, 20))
+            .expect("a picture")
+            .write_to(&mut Cursor::new(&mut webp), ImageFormat::WebP)
+            .expect("encode");
+        let copy = jpeg(&webp, 100).expect("jpeg");
+        assert_eq!(
+            inspect(&copy).map(|kind| (kind.width, kind.height)),
+            Ok((40, 20)),
+            "a WebP"
+        );
     }
 
     #[test]

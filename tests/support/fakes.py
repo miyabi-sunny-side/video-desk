@@ -758,14 +758,15 @@ class Llm(Base):
             # a request that is one text, with no picture
             content = [{"type": "text", "text": content}]
         texts = [part["text"] for part in content if part["type"] == "text"]
-        images = [part["image_url"]["url"][:23] for part in content if part["type"] == "image_url"]
+        urls = [part["image_url"]["url"] for part in content if part["type"] == "image_url"]
+        images = [url[:23] for url in urls]
         asked = (data.get("response_format") or {}).get("json_schema", {}).get("name")
         # the real one writes the keys of its answer in the order the schema names them
         schema = (data.get("response_format") or {}).get("json_schema", {}).get("schema") or {}
         # the keys of the answer, then those of one of its parts (a still) or steps (a video)
         properties = schema.get("properties", {})
         order = list(properties) + [key for many in ("parts", "steps") for key in properties.get(many, {}).get("items", {}).get("properties", {})]
-        noted = {"texts": texts, "images": images, "seed": data.get("seed"), "model": data.get("model"), "asked": asked, "order": order,
+        noted = {"texts": texts, "images": images, "pictures": urls, "seed": data.get("seed"), "model": data.get("model"), "asked": asked, "order": order,
                  "system": data["messages"][0]["content"].split(".")[0]}
         note(self.service, "POST", self.path, noted)
         while flag("llm_hold"):

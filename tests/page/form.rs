@@ -1,11 +1,12 @@
 //! The form: the words and the pictures, and the page as a whole.
+use base64::Engine;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
 use super::{
     Group, Hand, LOOKS, MARK_SHOWS, MODEL_B, Page, Rig, box_of, cards_are, choose, click, fill,
-    job, long_words, made, nothing_spills, number, play, press, shows, unfold, until_is,
-    wholly_in_sight,
+    job, long_words, made, nothing_spills, number, photo_on_its_side, play, press, shows, unfold,
+    until_is, wholly_in_sight,
 };
 
 /// The cards of an empty desk become one: the words are ordered with the form.
@@ -503,6 +504,59 @@ async fn a_frame_becomes_a_picture_of_the_next_video(page: Arc<Page>, desk: Arc<
     assert_ne!(pictures[0], pictures[1], "the frames differ");
 }
 
+/// The size of `img` as the browser decodes it, and the colour at the top of its middle.
+const UPRIGHT: &str = "if (!img || !img.complete || img.naturalWidth === 0) { return null; } \
+    const canvas = document.createElement('canvas'); \
+    canvas.width = img.naturalWidth; canvas.height = img.naturalHeight; \
+    const context = canvas.getContext('2d'); context.drawImage(img, 0, 0); \
+    const [r, g, b] = context.getImageData(Math.floor(img.naturalWidth / 2), 2, 1, 1).data; \
+    return [img.naturalWidth, img.naturalHeight, desk.nearest([r, g, b])];";
+
+async fn a_photo_turned_by_its_exif_data_is_upright_in_the_slot_and_on_the_card(
+    page: Arc<Page>,
+    desk: Arc<Rig>,
+) {
+    // which pictures the card shows is page.cards.test.ts's (jsdom); here, the pictures the
+    // browser decodes
+    page.open(&desk.url("/")).await;
+    fill(&page, "desk.words()", "猫が振り向く").await;
+    click(
+        &page,
+        "desk.all('button', undefined, desk.slot('開始画'))[0]",
+        Value::Null,
+    )
+    .await;
+    click(
+        &page,
+        "desk.one('button', 'ファイルから', desk.dialog('開始画を選ぶ'))",
+        Value::Null,
+    )
+    .await;
+    let data = base64::engine::general_purpose::STANDARD.encode(photo_on_its_side());
+    page.js("desk.handFile(arguments[0], 'photo.jpg');", json!([data]))
+        .await;
+    // the slot shows the file itself, which the browser turns
+    until_is(
+        &page,
+        "the slot shows the photo upright",
+        &format!("const img = desk.slot('開始画').querySelector('img'); {UPRIGHT}"),
+        Value::Null,
+        json!([20, 40, "red"]),
+    )
+    .await;
+    click(&page, "desk.make()", Value::Null).await;
+    cards_are(&page, 1, true).await;
+    unfold(&page, 0).await;
+    until_is(
+        &page,
+        "the card shows the photo upright",
+        &format!("const img = desk.cards()[0].querySelector('img.used'); {UPRIGHT}"),
+        Value::Null,
+        json!([20, 40, "red"]),
+    )
+    .await;
+}
+
 /// Where the words of the form begin and end once the page has come to rest: top and bottom.
 async fn words_at_rest(page: &Page) -> (f64, f64) {
     let found = page
@@ -629,6 +683,13 @@ pub(super) const GROUPS: &[Group] = &[
         &[test!(
             "the model and the main button of the form stand in one row",
             the_form_fits
+        )],
+    ),
+    (
+        set_up!(|_desk| {}),
+        &[test!(
+            "a photo turned by its EXIF data is upright in the slot and on the card",
+            a_photo_turned_by_its_exif_data_is_upright_in_the_slot_and_on_the_card
         )],
     ),
     (

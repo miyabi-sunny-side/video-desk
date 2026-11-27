@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rig::{Rig, SUPPORT, TERM, TRIES, free_port, png, tempo};
+use rig::{Rig, SUPPORT, TERM, TRIES, free_port, photo_on_its_side, png, tempo};
 use video::{MOVED, QUARTER, apart};
 
 #[path = "support/rig.rs"]
@@ -965,6 +965,36 @@ async fn without_a_switch_comfyui_is_used_directly() {
     let id = rig.ordered(words("猫")).await;
     rig.reaches(&id, "done").await;
     assert!(rig.calls("gpu-switch").is_empty(), "never asked");
+}
+
+#[tokio::test]
+async fn a_photo_turned_by_its_exif_data_reaches_the_llm_upright_and_comfyui_as_it_is() {
+    let rig = Rig::new().await;
+    let photo = photo_on_its_side();
+    let form = words("猫が振り向く").part("first", file(photo.clone(), "photo.jpg"));
+    let id = rig.ordered(form).await;
+    let job = rig.reaches(&id, "done").await;
+    let first = &job["pictures"]["first"];
+    assert_eq!(
+        (&first["width"], &first["height"]),
+        (&json!(20), &json!(40))
+    );
+
+    // the LLM is shown the photo as it is seen: 20 wide, 40 high, red at the top
+    let asked = &rig.posts("llm", "/v1/chat/completions")[0];
+    let url = asked["pictures"][0].as_str().unwrap();
+    let bytes = base64::Engine::decode(
+        &base64::engine::general_purpose::STANDARD,
+        url.strip_prefix("data:image/jpeg;base64,").unwrap(),
+    )
+    .unwrap();
+    let seen = image::load_from_memory(&bytes).unwrap().to_rgb8();
+    assert_eq!(seen.dimensions(), (20, 40));
+    let [r, _, b] = seen.get_pixel(10, 2).0;
+    assert!(r > 200 && b < 60, "red at the top: {r} {b}");
+    // ComfyUI is given the file as it came, and turns it itself
+    let kept = std::fs::read(rig.path(&format!("state/jobs/{id}/first.jpg"))).unwrap();
+    assert_eq!(kept, photo);
 }
 
 #[tokio::test]

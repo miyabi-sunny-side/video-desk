@@ -385,7 +385,9 @@ Once the records have their new names, `formerly` may be left out.
 ## What a job does
 
 1. **Pictures.** Each picture is checked (PNG, JPEG or WebP) and kept with the job under the
-   state directory, together with a small copy for the page. With a depot in the settings,
+   state directory, together with a small copy for the page. A photograph that its EXIF data
+   turns is kept as it came, as ComfyUI turns it when it loads it; its size, its small copy
+   and the copy the LLM looks at are as it is seen. With a depot in the settings,
    the reference pictures are left there as well
    ([Reference pictures in the depot](#reference-pictures-in-the-depot)).
 2. **Prompt.** The LLM gets your words, the length, the shape and the pictures (at most 1024 px
@@ -1475,9 +1477,6 @@ around them.
 - The reference pictures stay in the form when it is switched between a video and a still.
   When more are there than the order takes, the page says how many to take out, and sends
   nothing.
-- A picture is recorded at the size it is seen at (a photograph that its EXIF data turns by
-  a quarter has its sides the other way round in its file). Its small copy on the page and
-  the copy the LLM looks at are not turned.
 - Reference pictures without a picture to change are counted from the first tag
   (`<Picture 1>` or `<image1>`). A `p-h3-image` model takes the first of them for the
   picture to change: that is how its node reads its pictures.

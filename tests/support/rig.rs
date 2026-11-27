@@ -37,6 +37,27 @@ pub fn png(width: u32, height: u32) -> Vec<u8> {
     out
 }
 
+/// A photo 40 by 20 in its file, its left half red, that says in its EXIF data it is to be
+/// turned by a quarter, clockwise: it is seen 20 wide and 40 high, red at the top.
+pub fn photo_on_its_side() -> Vec<u8> {
+    let picture = image::RgbImage::from_fn(40, 20, |x, _| {
+        image::Rgb(if x < 20 { [255, 0, 0] } else { [0, 0, 255] })
+    });
+    let mut plain = Vec::new();
+    picture
+        .write_to(&mut Cursor::new(&mut plain), image::ImageFormat::Jpeg)
+        .unwrap();
+    // an APP1 segment with one tag, Orientation (6), right after the start of the image
+    let mut exif = b"Exif\0\0II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
+    exif.extend([6, 0, 0, 0, 0, 0, 0, 0]);
+    let mut out = plain[..2].to_vec();
+    out.extend([0xff, 0xe1]);
+    out.extend(u16::try_from(exif.len() + 2).unwrap().to_be_bytes());
+    out.extend(exif);
+    out.extend(&plain[2..]);
+    out
+}
+
 /// How often a process that ended at once is started again, on other ports.
 pub const TRIES: usize = 5;
 /// How systemd stops a service.
