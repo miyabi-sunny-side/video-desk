@@ -1168,12 +1168,14 @@ pressed, and says beside it which is missing.
    model and one shape have), their streams are copied one after the other, which takes a
    moment and changes nothing in them. When they differ, every video is fitted into the
    frame of the first one: scaled down to fit, with black to fill the rest, at the first
-   one's frame rate. Then everything is encoded anew (`libx264`, CRF 18, and AAC). The sound
+   one's frame rate. A video of another rate keeps its last picture, and so may last up to a
+   picture longer than it did. Then everything is encoded anew (`libx264`, CRF 18, and AAC). The sound
    is carried over; a video without sound gets silence of its own length, and when no video
    has sound the joined one has none. For a moment between two videos, put a short video
    between them, such as one of 1 秒.
 3. **Writing.** The file goes to the source `video-desk` of the depot, as
-   `<label>-<date>-<time>.mp4`, under the depot label that has the label's name.
+   `<label>-<date>-<time>.mp4`, under the depot label that has the label's name. A label
+   written out again within the same second gets a number after the time (`-2`, `-3`).
 4. The tab shows where this stands (joining, sending), then a link to the page of the item in
    the depot, or where it stopped and why. One label is written once at a time, and the
    videos of one label are joined at a time: another label waits its turn.
@@ -1537,9 +1539,8 @@ around them.
   restart. An export cannot be stopped.
 - An export joins the videos in the order the label had when it began. Changing the order
   while it is under way does not reach it.
-- A video whose frame rate differs from the first one's is brought to that rate, which can
-  leave its very last picture out. Sound that goes on after a video's last picture is
-  played to its end before the next video begins, and the last picture stands meanwhile.
+- Sound that goes on after a video's last picture is played to its end before the next
+  video begins, and the last picture stands meanwhile.
 - The order is written into the record of every job that changes its place, one file after
   the other. If video-desk is stopped in the middle of that, the order it finds when it
   starts again is partly the new one.

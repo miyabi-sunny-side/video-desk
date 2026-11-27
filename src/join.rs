@@ -260,6 +260,10 @@ pub fn copy_args(list: &Path, out: &Path) -> Vec<OsString> {
 /// The filter graph that fits every clip into `frame` and puts them one after the other.
 /// The picture is scaled to fit and the rest of the frame is filled with black; the sound is
 /// brought to one form, and a clip without sound gets silence of its own length.
+///
+/// A clip of another frame rate is brought to the frame's with each picture in the frame it
+/// begins in, and the last one kept to the end: the frame of a later picture takes the place
+/// of an earlier one's, so the clip ends on its own last picture whatever the two rates.
 #[must_use]
 pub fn graph(clips: &[Facts], frame: &Frame) -> String {
     let Frame {
@@ -272,7 +276,7 @@ pub fn graph(clips: &[Facts], frame: &Frame) -> String {
     let mut joined = Vec::new();
     for (n, facts) in clips.iter().enumerate() {
         chains.push(format!(
-            "[{n}:v:0]scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={rate},format=yuv420p[v{n}]"
+            "[{n}:v:0]scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={rate}:round=down:eof_action=pass,format=yuv420p[v{n}]"
         ));
         joined.push(format!("[v{n}]"));
         let Some((sample_rate, layout)) = sound else {

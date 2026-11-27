@@ -189,6 +189,8 @@ pub(super) struct Ledger {
     /// Where the last export of each label stands. Not kept across a restart.
     last: HashMap<String, Export>,
     running: HashMap<String, Arc<Run>>,
+    /// The moment the last file of each label was named after, by the label's name.
+    stamps: HashMap<String, String>,
 }
 
 /// Whether `ffmpeg` and `ffprobe` answer on this machine.
@@ -372,13 +374,14 @@ impl Desk {
         if parts.is_empty() {
             return Err(Unstarted::NoVideos);
         }
+        let last = self.exports().stamps.get(&kept.name).cloned();
         let order = Order {
             label: kept.id.clone(),
             name: kept.name.clone(),
             r18: kept.r18,
             parts,
             depot,
-            stamp: stamp(),
+            stamp: depot::stamp_after(&stamp(), last.as_deref()),
             started_unix: now(),
         };
         let export = self.begin(self.run_of(order), true);
@@ -424,6 +427,10 @@ impl Desk {
             }
             exports.running.insert(label.clone(), run.clone());
             exports.last.insert(label.clone(), export.clone());
+            let order = &run.order;
+            exports
+                .stamps
+                .insert(order.name.clone(), order.stamp.clone());
         }
         info!(%label, videos = export.videos, "export started");
         let desk = self.clone();

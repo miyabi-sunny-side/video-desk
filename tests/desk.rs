@@ -2796,6 +2796,42 @@ async fn the_finished_videos_of_a_label_are_joined_and_written_to_the_depot() {
 }
 
 #[tokio::test]
+async fn a_label_written_out_twice_in_one_second_is_two_files_in_the_depot() {
+    let rig = Rig::new().await;
+    let study = rig.label("study", false).await;
+    rig.made(&study).await;
+    // one video alone is copied in a moment: written out again until two begin in one second
+    let mut begun: Vec<Value> = Vec::new();
+    while begun.len() < 2 || begun[begun.len() - 1] != begun[begun.len() - 2] {
+        assert!(begun.len() < 30, "no two exports began in one second");
+        let (status, started) = rig.export(&study).await;
+        assert_eq!(status, 202, "{started}");
+        begun.push(started["export"]["started_unix"].clone());
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while rig.puts().len() < begun.len() {
+            assert!(Instant::now() < deadline, "the file was not sent");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        rig.exported(&study, "done").await;
+    }
+    let names: Vec<String> = rig
+        .sent()
+        .iter()
+        .map(|file| file.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        names.len(),
+        begun.len(),
+        "one file for each export: {names:?}"
+    );
+    let numbered = names.iter().find(|name| name.ends_with("-2.mp4"));
+    let numbered = numbered.expect("the second of one second is numbered");
+    let first = numbered.replace("-2.mp4", ".mp4");
+    assert!(named_after(&first, "study"), "{first}");
+    assert!(names.contains(&first), "beside the first: {names:?}");
+}
+
+#[tokio::test]
 async fn an_r18_label_is_marked_in_the_depot_before_its_videos_are_sent_into_the_zone() {
     let rig = Rig::new().await;
     let late = rig.label("late", true).await;
@@ -12181,8 +12217,8 @@ mod samples {
     const UUID: &[u8] = b"hhhhhhhh-hhhh-hhhh-hhhh-hhhhhhhhhhhh";
 
     /// `text` with the ids of the desk put as `id-1`, `id-2`… in the order `ids` met them, the
-    /// times in the names of files as one, UUIDs as nothing but zeros, and the ports of the
-    /// stand-ins as 0.
+    /// times in the names of files as one (with the number a second file of the same second
+    /// has), UUIDs as nothing but zeros, and the ports of the stand-ins as 0.
     fn plain(text: &str, ids: &mut Vec<String>) -> String {
         const HOST: &str = "127.0.0.1:";
         let bytes = text.as_bytes();
@@ -12204,6 +12240,18 @@ mod samples {
             } else if shaped(bytes, at, STAMP) {
                 out.push_str("20300101-000000");
                 at += STAMP.len();
+                // the number of another file named in the same second: `-2.mp4`
+                let digits = bytes[at..]
+                    .iter()
+                    .skip(1)
+                    .take_while(|b| b.is_ascii_digit());
+                let digits = digits.count();
+                if bytes.get(at) == Some(&b'-')
+                    && digits > 0
+                    && bytes.get(at + 1 + digits) == Some(&b'.')
+                {
+                    at += 1 + digits;
+                }
             } else if text[at..].starts_with(HOST) {
                 out.push_str(HOST);
                 out.push('0');
@@ -12296,6 +12344,11 @@ mod samples {
             plain("/api/jobs/20261126-224513-00f0/takes", &mut ids),
             "/api/jobs/id-2/takes",
             "a path names the ids the answers named"
+        );
+        assert_eq!(
+            plain("/view/video-desk/a-20261126-225250-2.mp4", &mut ids),
+            "/view/video-desk/a-20300101-000000.mp4",
+            "the number of another file named in the same second goes with the time"
         );
     }
 

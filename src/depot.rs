@@ -42,6 +42,25 @@ pub fn file_name(label: &str, stamp: &str) -> String {
     format!("{name}-{stamp}.mp4")
 }
 
+/// The moment a label's file is named after, `now` to the second: when the label's last file
+/// was named after the same second (`last`), with the next number (`-2`, `-3`, …), so that
+/// the second file does not take the place of the first in the depot.
+#[must_use]
+pub fn stamp_after(now: &str, last: Option<&str>) -> String {
+    let Some(last) = last else {
+        return now.to_owned();
+    };
+    let number = match last.strip_prefix(now) {
+        Some("") => 1,
+        Some(rest) => match rest.strip_prefix('-').map(str::parse::<u32>) {
+            Some(Ok(n)) => n,
+            _ => return now.to_owned(),
+        },
+        None => return now.to_owned(),
+    };
+    format!("{now}-{}", number + 1)
+}
+
 /// Whether the depot's item `source`/`path` is one the desk put into its zone: a file under
 /// [`ZONE`] of [`SOURCE`].
 #[must_use]
@@ -276,6 +295,27 @@ mod tests {
             file_name("p/q", "20261125-101500"),
             file_name("p_q", "20261125-101500"),
             "two labels do not write over each other's file"
+        );
+    }
+
+    #[test]
+    fn a_file_named_in_the_same_second_as_the_last_one_is_numbered() {
+        let now = "20261125-101500";
+        assert_eq!(stamp_after(now, None), now, "the first");
+        assert_eq!(
+            stamp_after(now, Some("20261125-101459")),
+            now,
+            "a second later"
+        );
+        assert_eq!(stamp_after(now, Some(now)), "20261125-101500-2");
+        assert_eq!(
+            stamp_after(now, Some("20261125-101500-2")),
+            "20261125-101500-3"
+        );
+        assert_eq!(
+            stamp_after(now, Some("20261125-101459-2")),
+            now,
+            "the number goes with its second"
         );
     }
 

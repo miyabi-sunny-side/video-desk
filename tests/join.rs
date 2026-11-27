@@ -240,6 +240,84 @@ fn videos_without_any_sound_are_joined_without_a_sound_track() {
     assert_eq!(joined.sound, None);
 }
 
+/// Makes a blue video of `frames` pictures at `rate` a second whose very last picture is
+/// `last`.
+fn ending(dir: &Path, name: &str, rate: &str, frames: u32, last: &str) -> PathBuf {
+    let file = dir.join(name);
+    let end = frames - 1;
+    let picture = format!(
+        "color=c=blue:size=160x96:rate={rate},trim=end_frame={frames},drawbox=c={last}:t=fill:enable=eq(n\\,{end})"
+    );
+    let args = [
+        "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", &picture,
+    ]
+    .into_iter()
+    .chain(["-pix_fmt", "yuv420p", "-c:v", "libx264"])
+    .map(std::ffi::OsString::from)
+    .chain([file.clone().into_os_string()])
+    .collect::<Vec<_>>();
+    ffmpeg(&args);
+    file
+}
+
+/// The colour a picture shows in its middle, as the nearest of the colours the tests use.
+fn named(picture: &[u8], width: usize, height: usize) -> &'static str {
+    let at = (height / 2 * width + width / 2) * 3;
+    let shown = &picture[at..at + 3];
+    let colours = [
+        ("blue", [0, 0, 255]),
+        ("red", [255, 0, 0]),
+        ("lime", [0, 255, 0]),
+        ("yellow", [255, 255, 0]),
+        ("magenta", [255, 0, 255]),
+    ];
+    let far = |rgb: [u8; 3]| -> u32 {
+        (shown.iter().zip(rgb))
+            .map(|(a, b)| u32::from(a.abs_diff(b)).pow(2))
+            .sum()
+    };
+    colours.iter().min_by_key(|(_, rgb)| far(*rgb)).unwrap().0
+}
+
+#[test]
+fn the_last_picture_of_every_video_is_kept_when_it_is_brought_to_another_frame_rate() {
+    let dir = tempfile::tempdir().unwrap();
+    // the rates and lengths that left the last picture out when they were brought to 24
+    let files = [
+        ending(dir.path(), "first.mp4", "24", 24, "red"),
+        ending(dir.path(), "thirty.mp4", "30", 33, "lime"),
+        ending(dir.path(), "forty-eight.mp4", "48", 50, "yellow"),
+        ending(dir.path(), "sixty.mp4", "60", 61, "magenta"),
+    ];
+    let clips = clips(&files);
+    let Plan::Fit(frame) = join::plan(&parts(&clips)) else {
+        panic!("other frame rates are fitted");
+    };
+    let out = dir.path().join("out.mp4");
+    ffmpeg(&join::fit_args(&clips, &frame, &out));
+
+    let shown = pictures(&out);
+    let mut seen: Vec<&str> = shown.iter().map(|p| named(p, 160, 96)).collect();
+    seen.dedup();
+    assert_eq!(
+        seen,
+        [
+            "blue", "red", "blue", "lime", "blue", "yellow", "blue", "magenta"
+        ],
+        "each video to its last picture, and the next one after it"
+    );
+    // a video brought to 24 a second lasts a whole number of pictures: not shorter than it
+    // was, and less than a picture longer
+    let sum: f64 = clips.iter().map(|(_, facts)| facts.seconds).sum();
+    let joined = probed(&out).seconds;
+    #[allow(clippy::cast_precision_loss)]
+    let most = sum + files.len() as f64 / 24.0;
+    assert!(
+        joined > sum - 1e-3 && joined < most,
+        "{joined} of {sum} seconds"
+    );
+}
+
 /// Makes a video that moves, of test pictures: `sound` is the layout of its sound track.
 fn moving(dir: &Path, name: &str, picture: &str, seconds: f64, sound: Option<&str>) -> PathBuf {
     let file = dir.join(name);
