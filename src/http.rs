@@ -561,23 +561,26 @@ async fn change_job(
     let Some(job) = desk.job(&id) else {
         return not_found();
     };
-    // a take that cannot be chosen is refused before the job is moved
-    if let Chosen::Take(chosen) = change.chosen
-        && let Err(refused) = job.clone().choose(chosen)
-    {
-        return missing(refused.into(), false);
-    }
+    // The take is chosen first, where it is looked for and written down in one go: one that
+    // cannot be chosen, also one deleted a moment ago, is refused before the job is moved,
+    // and a move that is refused takes the choice back.
+    let before = job.chosen;
     let mut changed = job;
-    if let Some(label) = &change.label {
-        match desk.relabel(&id, label) {
-            Ok(job) => changed = job,
-            Err(refused) => return unchanged(refused, false),
-        }
-    }
     if let Chosen::Take(chosen) = change.chosen {
         match desk.choose(&id, chosen) {
             Ok(job) => changed = job,
             Err(refused) => return missing(refused, false),
+        }
+    }
+    if let Some(label) = &change.label {
+        match desk.relabel(&id, label) {
+            Ok(job) => changed = job,
+            Err(refused) => {
+                if matches!(change.chosen, Chosen::Take(_)) {
+                    let _ = desk.choose(&id, before);
+                }
+                return unchanged(refused, false);
+            }
         }
     }
     card(&changed).into_response()

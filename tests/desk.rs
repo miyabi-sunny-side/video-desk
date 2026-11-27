@@ -6953,6 +6953,52 @@ mod takes {
         assert!(!rig.path(&format!("state/r18/jobs/{id}")).exists());
         assert!(rig.logged("夜").is_empty(), "{:?}", rig.logged("夜"));
     }
+
+    #[tokio::test]
+    async fn a_job_moved_with_a_take_chosen_is_changed_whole_or_not_at_all() {
+        let rig = Rig::new().await;
+        let shelf = rig.label("棚", false).await;
+        let id = rig.ordered(words("猫が振り向く")).await;
+        rig.reaches(&id, "done").await;
+        let second = rig.added(&id).await;
+        rig.take_reaches(&id, second, "done").await;
+        let path = format!("/api/jobs/{id}");
+        let method = reqwest::Method::PATCH;
+        // a take that is not there, as one deleted a moment ago: the job is not moved
+        let (status, refused) = rig
+            .send(method.clone(), &path, json!({"label": shelf, "chosen": 9}))
+            .await;
+        assert_eq!((status, &refused["error"]), (400, &json!("no_such_take")));
+        let job = rig.job(&id).await;
+        assert_eq!(
+            (&job["label"], &job["chosen"]),
+            (&json!("default"), &Value::Null)
+        );
+        // a label that is not there: the take is not chosen
+        let (status, refused) = rig
+            .send(
+                method.clone(),
+                &path,
+                json!({"label": "nowhere", "chosen": second}),
+            )
+            .await;
+        assert!(status >= 400, "{status} {refused}");
+        let job = rig.job(&id).await;
+        assert_eq!(
+            (&job["label"], &job["chosen"]),
+            (&json!("default"), &Value::Null)
+        );
+        // both
+        let (status, job) = rig
+            .send(method, &path, json!({"label": shelf, "chosen": second}))
+            .await;
+        assert_eq!(status, 200, "{job}");
+        let job = rig.job(&id).await;
+        assert_eq!(
+            (&job["label"], &job["chosen"]),
+            (&json!(shelf), &json!(second))
+        );
+    }
 }
 
 /// The reference pictures an order leaves in the depot, and the depot's pictures of a label.
@@ -8495,6 +8541,92 @@ mod named {
 }
 mod restart {
     use super::*;
+
+    /// The files ComfyUI saved for take `n` of job `id`, and what they hold.
+    fn saved_for(rig: &Rig, id: &str, n: u64) -> Vec<(String, Vec<u8>)> {
+        let stem = super::takes::stem(id, n);
+        let mut files: Vec<(String, Vec<u8>)> = rig
+            .saved()
+            .into_iter()
+            .filter(|name| name.starts_with(&format!("{stem}_")))
+            .map(|name| {
+                let bytes = std::fs::read(rig.path(&format!("output/video/desk/{name}"))).unwrap();
+                (name, bytes)
+            })
+            .collect();
+        files.sort();
+        files
+    }
+
+    /// Puts files back into ComfyUI's output, and writes down under `name` that the takes
+    /// `went` went: as a server leaves them that stopped after it wrote the job down, before
+    /// it removed what was saved for them.
+    fn stopped_before_the_files_went(
+        rig: &Rig,
+        files: &[(String, Vec<u8>)],
+        name: &str,
+        went: &Value,
+    ) {
+        for (file, bytes) in files {
+            std::fs::write(rig.path(&format!("output/video/desk/{file}")), bytes).unwrap();
+        }
+        std::fs::create_dir_all(rig.path("state/left")).unwrap();
+        std::fs::write(
+            rig.path(&format!("state/left/{name}.json")),
+            went.to_string(),
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn what_was_saved_for_a_deleted_take_or_job_goes_once_the_desk_starts_again() {
+        let mut rig = Rig::new().await;
+        let id = rig.ordered(words("猫が振り向く")).await;
+        rig.reaches(&id, "done").await;
+        let second = rig.added(&id).await;
+        rig.take_reaches(&id, second, "done").await;
+        let other = rig.ordered(words("犬が走る")).await;
+        rig.reaches(&other, "done").await;
+        let (first, two, others) = (
+            saved_for(&rig, &id, 1),
+            saved_for(&rig, &id, second),
+            saved_for(&rig, &other, 1),
+        );
+        assert!(!first.is_empty() && !two.is_empty() && !others.is_empty());
+        let (status, _) = rig.delete_take(&id, &second.to_string()).await;
+        assert_eq!(status, 204);
+        let (status, _) = rig.delete_job(&other).await;
+        assert_eq!(status, 204);
+        assert!(
+            rig.files("state/left").is_empty(),
+            "nothing is left written down once the files are gone"
+        );
+        rig.kill_server(KILL);
+        // the take and the job were written down as gone, their files were not removed yet
+        stopped_before_the_files_went(
+            &rig,
+            &two,
+            &format!("{id}-t{second}"),
+            &json!([[id, second]]),
+        );
+        stopped_before_the_files_went(&rig, &others, &other, &json!([[other, 1]]));
+        // and a deletion that stopped before the job was written down without its take
+        stopped_before_the_files_went(&rig, &[], &format!("{id}-t1"), &json!([[id, 1]]));
+        rig.start_server().await;
+        assert_eq!(saved_for(&rig, &id, second), [], "the take's files went");
+        assert_eq!(saved_for(&rig, &other, 1), [], "the job's files went");
+        assert_eq!(
+            saved_for(&rig, &id, 1),
+            first,
+            "the take that stays keeps its own"
+        );
+        assert_eq!(rig.job(&id).await["takes"].as_array().unwrap().len(), 1);
+        assert!(
+            rig.files("state/left").is_empty(),
+            "{:?}",
+            rig.files("state/left")
+        );
+    }
 
     /// How often ComfyUI was asked to queue the graph of job `id`.
     fn queued(rig: &Rig, id: &str) -> usize {

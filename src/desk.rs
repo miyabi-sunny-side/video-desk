@@ -68,6 +68,9 @@ const LABELS: &str = "labels.json";
 const BORROWED: &str = "gpu.json";
 /// The directory, under [`ZONE`], that holds what deleted jobs of R18 labels still owe ComfyUI.
 const OWED: &str = "owed";
+/// The directory, under the state directory, that holds the takes of other labels that went
+/// while what ComfyUI saved for them is still to be removed from its output directory.
+const LEFT: &str = "left";
 /// How long a worker waits before it asks again what failed once, and the most it waits.
 const FIRST_RETRY: Duration = Duration::from_secs(2);
 const LAST_RETRY: Duration = Duration::from_mins(1);
@@ -509,6 +512,8 @@ struct Gone {
     job: Job,
     takes: Vec<Take>,
     whole: bool,
+    /// Where they are written down until their files are gone ([`LEFT`]).
+    left: PathBuf,
 }
 
 /// Why a label was not changed, or a job not put under another one.
@@ -591,6 +596,9 @@ pub struct Desk {
     /// Where what deleted jobs of R18 labels owe ComfyUI is kept, and the files the worker
     /// is to see to between two takes.
     owed_dir: PathBuf,
+    /// Where the takes of other labels that went are written down until their files are gone
+    /// from ComfyUI's output directory ([`LEFT`]).
+    left_dir: PathBuf,
     owing: Mutex<Vec<PathBuf>>,
     /// Wakes the worker that makes the takes.
     wake: Notify,
@@ -688,6 +696,14 @@ fn copy_over(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::copy(from, &unfinished)?;
     std::fs::rename(&unfinished, to)?;
     std::fs::remove_file(from)
+}
+
+/// The stems ([`job::stem`]) of the takes of `left` (a job's id and a take's number) that a
+/// deletion took out of their job, as `has` tells by the job's id and the take's number: a
+/// deletion that stopped before the record was written down left the take, and its files.
+fn left_behind(left: &[(String, u32)], has: impl Fn(&str, u32) -> bool) -> Vec<String> {
+    let went = left.iter().filter(|(id, n)| !has(id, *n));
+    went.map(|(id, n)| job::stem(id, *n)).collect()
 }
 
 /// Writes `bytes` to `file` whole or not at all: into a file beside it, which is flushed to
@@ -789,6 +805,7 @@ impl Desk {
             traces: Mutex::new(Vec::new()),
             owing: Mutex::new(owed(&state.join(ZONE).join(OWED))),
             owed_dir: state.join(ZONE).join(OWED),
+            left_dir: state.join(LEFT),
             wake: Notify::new(),
             running: Mutex::new(None),
             words: Notify::new(),
@@ -815,6 +832,7 @@ impl Desk {
         };
         desk.tidy()?;
         desk.let_go_of_ended();
+        desk.sweep_left();
         Ok(Arc::new(desk))
     }
 
@@ -2046,7 +2064,21 @@ impl Desk {
             Some(first) if !whole => format!("{id}-t{}", first.n),
             _ => id.clone(),
         };
-        if shelf.r18(&job.label) {
+        let zoned = shelf.r18(&job.label);
+        // what ComfyUI saved for them goes after the record: written down first, so that a
+        // start finds it when the server stops in between
+        let left = self.left_dir.join(format!("{owed}.json"));
+        if !zoned {
+            let went: Vec<(&str, u32)> = takes.iter().map(|take| (id.as_str(), take.n)).collect();
+            let kept = std::fs::create_dir_all(&self.left_dir)
+                .and_then(|()| serde_json::to_vec(&went).map_err(std::io::Error::from))
+                .and_then(|bytes| keep_file(&left, &bytes));
+            if let Err(e) = kept {
+                *job = before;
+                return Err(Missing::Storage(e.to_string()));
+            }
+        }
+        if zoned {
             let went: Vec<&Take> = takes.iter().collect();
             let dir = self.dir(job);
             // the job keeps what it owes for its pictures while it stays
@@ -2067,6 +2099,7 @@ impl Desk {
             *job = before;
             // the takes are there again: nothing of them is to be taken back
             self.drop_owing(&owed);
+            let _ = std::fs::remove_file(&left);
             Missing::Storage(e.to_string())
         };
         if whole {
@@ -2077,7 +2110,12 @@ impl Desk {
             }
             self.stop_exports(|order| order.joins(&id).is_some());
             let job = jobs.remove(at);
-            return Ok(Gone { job, takes, whole });
+            return Ok(Gone {
+                job,
+                takes,
+                whole,
+                left,
+            });
         }
         // written down before their files go: a stop in between leaves a file, not a take
         // without one
@@ -2090,6 +2128,7 @@ impl Desk {
             job: job.clone(),
             takes,
             whole,
+            left,
         })
     }
 
@@ -2108,6 +2147,40 @@ impl Desk {
         }
         for take in &gone.takes {
             self.remove_made(&gone.job, take);
+        }
+        let _ = std::fs::remove_file(&gone.left);
+    }
+
+    /// Removes from ComfyUI's output directory what was saved for the takes of other labels
+    /// that a stopped server had let go of, and had not removed yet ([`LEFT`]).
+    fn sweep_left(&self) {
+        for entry in std::fs::read_dir(&self.left_dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let file = entry.path();
+            let left: Vec<(String, u32)> = std::fs::read(&file)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .unwrap_or_default();
+            let stems = {
+                let book = self.lock();
+                let has = |id: &str, n: u32| {
+                    book.jobs
+                        .iter()
+                        .any(|job| job.id == id && job.take(n).is_some())
+                };
+                left_behind(&left, has)
+            };
+            if !stems.is_empty() {
+                self.sweep(&stems);
+                info!(
+                    takes = stems.len(),
+                    "what deleted takes left in ComfyUI's output was removed"
+                );
+            }
+            let _ = std::fs::remove_file(&file);
         }
     }
 
@@ -3806,6 +3879,25 @@ impl With {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_stopped_deletion_left_in_the_output_is_that_of_the_takes_that_went() {
+        let left = [
+            ("20261127-101500-2abc".to_owned(), 2),
+            ("20261127-101500-2abc".to_owned(), 3),
+            ("20261127-101600-3def".to_owned(), 1),
+        ];
+        // take 3 was not written down without it: the stop came first
+        let has = |id: &str, n: u32| id == "20261127-101500-2abc" && n != 2;
+        assert_eq!(
+            left_behind(&left, has),
+            [
+                job::stem("20261127-101500-2abc", 2),
+                job::stem("20261127-101600-3def", 1)
+            ]
+        );
+        assert!(left_behind(&[], has).is_empty());
+    }
 
     #[test]
     fn what_failed_is_asked_again_later_and_later_up_to_a_minute() {

@@ -614,6 +614,12 @@ Besides the jobs:
   left half-done, or did not reach ComfyUI, is finished when video-desk starts again, once
   the job it goes on with has ended: until then ComfyUI may still load a picture the two
   jobs share.
+- **Deleted takes and jobs.** Before a job is written down without the takes that were
+  deleted, or is removed, the takes are noted under `left/` in the state directory, and the
+  note goes once what ComfyUI saved for them is removed from its output directory. A start
+  that finds a note removes those files for the takes that are no longer there, so a stop in
+  between leaves no file that depot-server would go on listing. (Under an R18 label,
+  `r18/owed/` does this, [below](#labels-and-the-r18-zone).)
 
 ## Holding the queue
 
