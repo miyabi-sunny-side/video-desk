@@ -6,6 +6,7 @@
 mod export;
 mod holding;
 mod leasing;
+mod phrases;
 mod refs;
 mod zoning;
 
@@ -503,6 +504,7 @@ struct Gone {
 pub enum Unchanged {
     NoSuchJob,
     Label(label::Refusal),
+    Phrase(crate::phrase::Refusal),
     Storage(String),
 }
 
@@ -564,6 +566,8 @@ struct Book {
 
 pub struct Desk {
     pub config: Config,
+    /// Where the desk keeps what it keeps.
+    state_dir: PathBuf,
     jobs_dir: PathBuf,
     /// Where the jobs of the R18 labels lie.
     zone_dir: PathBuf,
@@ -765,6 +769,7 @@ impl Desk {
             comfy: Comfy::new(http.clone(), &config.comfyui),
             switch: config.gpu.clone().map(|gpu| Switch::new(http.clone(), gpu)),
             config,
+            state_dir: state.to_owned(),
             jobs_dir,
             zone_dir,
             labels_file,
@@ -872,6 +877,7 @@ impl Desk {
         if *shelf != known {
             self.keep_shelf(shelf)?;
         }
+        self.tidy_phrases(shelf);
         Ok(())
     }
 
@@ -1067,7 +1073,8 @@ impl Desk {
         Ok(label)
     }
 
-    /// Gives a label another name, or makes it R18 or not. The files of its jobs follow.
+    /// Gives a label another name, or makes it R18 or not. The files of its jobs, and its
+    /// phrases, follow.
     pub fn change_label(
         &self,
         id: &str,
@@ -1087,6 +1094,7 @@ impl Desk {
             jobs.iter_mut()
                 .filter(|job| job.label == id)
                 .try_for_each(|job| self.lodge(job, r18))
+                .and_then(|()| self.lodge_phrases(id, r18))
         };
         // Whatever stops the server in between, a start finds the jobs in the zone: into the
         // zone the label goes first and the files follow, out of it the files go first.
@@ -1145,6 +1153,7 @@ impl Desk {
             return Err(Unchanged::Storage(e.to_string()));
         }
         self.drop_exports(id);
+        self.drop_phrases(id);
         Ok(())
     }
 

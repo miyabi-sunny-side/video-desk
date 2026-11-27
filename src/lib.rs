@@ -18,6 +18,7 @@ pub mod mcp;
 pub mod model;
 pub mod order;
 pub mod pace;
+pub mod phrase;
 pub mod picture;
 pub mod rewrite;
 pub mod shot;

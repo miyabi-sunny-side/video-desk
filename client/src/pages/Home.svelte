@@ -44,7 +44,12 @@
   import Picker from "../lib/Picker.svelte";
   import { closesStage, sequence, sources, taken } from "../lib/preview";
   import Preview from "../lib/Preview.svelte";
-  import { refreshHold, refreshLabels, shelf } from "../lib/shelf.svelte";
+  import {
+    refreshHold,
+    refreshLabels,
+    refreshPhrases,
+    shelf,
+  } from "../lib/shelf.svelte";
   import Slot from "../lib/Slot.svelte";
   import { heard } from "../lib/stale";
   import { refRow } from "../lib/steps";
@@ -264,6 +269,15 @@
       failed = false;
       void load();
     });
+  });
+
+  // Another tab, on a desk that makes stills: the phrases its label keeps for them are read,
+  // and those of the tab before go at once.
+  $effect(() => {
+    void shelf.current;
+    if (stills) {
+      untrack(() => void refreshPhrases().catch(() => undefined));
+    }
   });
 
   // The videos begin to play one after the other: the ones in the list fall silent, and

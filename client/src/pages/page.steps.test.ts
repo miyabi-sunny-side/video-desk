@@ -218,6 +218,10 @@ it("rows are written, moved, given pictures and ordered with the keyboard alone"
   rowWords(1).focus();
   await fill(rowWords(1), "帽子をかぶせる");
   await press("Tab");
+  expect(document.activeElement).toBe(
+    screen.getByRole("button", { name: "1 行目の頻出命令" }),
+  );
+  await press("Tab");
   expect(document.activeElement).toBe(addRef(1));
   await press("Tab");
   expect(document.activeElement, "the next row's words").toBe(rowWords(2));
@@ -229,7 +233,7 @@ it("rows are written, moved, given pictures and ordered with the keyboard alone"
     "猫の毛を白くする",
     "帽子をかぶせる",
   ]);
-  for (let stop = 0; stop < 5; stop += 1) {
+  for (let stop = 0; stop < 7; stop += 1) {
     await press("Tab");
   }
   expect(document.activeElement).toBe(addRef(2));

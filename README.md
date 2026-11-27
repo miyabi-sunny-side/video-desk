@@ -732,6 +732,17 @@ one before it decoded, at the size it has, with the seed of the take, and saves 
 as `video/desk/<job>_step<k>_00001_.png` beside the still; under an R18 label these go into
 the zone with the still, and they go with their take.
 
+**Phrases.** Things you ask for again and again can be kept as phrases (頻出命令) of the
+label, and called up instead of being written anew. The bookmark button of a row opens its
+menu: it lists the phrases of the label of the open tab, by their names, or by the head of
+their words for one without a name. A phrase chosen goes into the row while the row says
+nothing (its pictures stay), and into a new row just below it when the row says something,
+so nothing you wrote is lost; then it is words as any other. Under a row that says
+something, 頻出命令に登録 keeps its words under the label of the open tab, with a short name
+if you give one, and 頻出命令を整理 opens a window to rename, reword, delete and reorder
+the label's phrases. Each label keeps its own: another tab's menu lists its phrases, and an
+R18 label's are listed under its tab alone.
+
 **The prompt.** As for a video, the LLM does not write the prompt but answers with its
 parts, each with the words of yours it carries, and words it copied nowhere are named to it
 and told on the job. A still has no timeline and no line about music; its prompt is one
@@ -939,6 +950,9 @@ A label marked R18 is a zone, for videos that must not turn up among the others:
   their tab and under no other.
 - `GET /api/labels` does list the R18 labels, with their names and `"r18": true`, so that a
   program can tell which labels to leave alone without looking inside.
+- Their phrases lie in the zone, in `r18/phrases/<label>.json`; those of the other labels
+  are in `phrases/<label>.json`. They move with the label when it is made R18 or ordinary,
+  as its jobs do, and go when it is deleted. A label that is renamed keeps them.
 - Their files lie apart, under `r18/` in the state directory: `r18/jobs/<job>/` holds the
   job's record, its pictures and what its takes made (`video.mp4`, `video-2.mp4`, …, or
   `still.png`, `still-2.png`, … for a still). The
@@ -1007,6 +1021,7 @@ coming across those videos by accident; it does not stop anyone who asks for the
   Read `GET /api/labels` first and leave every label with `"r18": true` alone.
   `GET /api/jobs` without a label is the list that is yours to read.
 - Do not read, write or list files under `r18/` in the state directory.
+- Do not read the phrases of an R18 label (`GET /api/labels/{id}/phrases` with its id).
 - To check a running video-desk, look at values that tell nothing of the content:
   `/api/health`, `--version`, the `jobs` counts of `GET /api/labels`.
 
@@ -1190,6 +1205,11 @@ picture a still changes are not.
 | `DELETE /api/labels/{id}/export` | Puts the result of the last export away. `409` while it is under way |
 | `GET /api/labels/{id}/order` | The order of the label: `{"jobs": […], "videos": […]}`, the ids of its jobs first to last and of the videos an export joins, in the order it joins them |
 | `PUT /api/labels/{id}/order` | Puts the label's jobs in an order. JSON `{"jobs": ["<id>", …]}`. Answers as `GET` does |
+| `GET /api/labels/{id}/phrases` | The label's phrases, in the order of its menu: `{"phrases": [{"id", "name", "text"}, …]}`; `name` is `""` for one without a name |
+| `POST /api/labels/{id}/phrases` | Adds a phrase after the others. JSON `{"name", "text"}`; `name` may be left out. `201` with `{"phrase": …, "phrases": […]}`. Refused with `phrase_taken` (`409`) when another phrase of the label has the same words, `phrases_full` (`409`) beyond 50, `text_empty`, `text_too_long` (beyond 500 characters) or `name_too_long` (beyond 24) |
+| `PATCH /api/labels/{id}/phrases/{phrase}` | Gives a phrase another name, other words, or both. JSON with `name`, `text` or both. Answers with `{"phrases": […]}`; refused as `POST` is, and with `404` and `no_such_phrase` |
+| `DELETE /api/labels/{id}/phrases/{phrase}` | Deletes a phrase. Answers with `{"phrases": […]}` |
+| `PUT /api/labels/{id}/phrases/order` | Puts the phrases in an order. JSON `{"phrases": ["<id>", …]}`: an id that is not one of them is passed over, and those it leaves out follow in the order they had. Answers with `{"phrases": […]}` |
 | `GET /api/jobs` | The jobs outside the R18 labels, newest first |
 | `GET /api/jobs?label={id}` | The jobs under one label, R18 or not, in the order of the label, with `videos` as above. `404` for a label that does not exist |
 | `POST /api/jobs` | Orders a video, or a still (multipart form, below). `201` with the job |
@@ -1397,6 +1417,11 @@ around them.
   how a thing looks comes from your words alone.
 - The size of a still is that of its model in the settings (`megapixels`); it cannot be
   chosen for one order.
+- A label keeps 50 phrases at most, each with words of up to 500 characters and a name of up
+  to 24. Two phrases of one label never have the same words. The menu of a row lists the
+  phrases of the open tab's label only, and a phrase brings words, not reference pictures.
+  The page reads the phrases when a tab is opened: one added from another page shows after
+  the tab is opened again.
 - The reference pictures stay in the form when it is switched between a video and a still.
   When more are there than the order takes, the page says how many to take out, and sends
   nothing.

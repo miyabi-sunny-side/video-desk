@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 
-import { blank, refRow, reordered, sent, shownRows, tidied } from "./steps";
+import {
+  blank,
+  called,
+  refRow,
+  reordered,
+  sent,
+  shownRows,
+  tidied,
+} from "./steps";
 import type { Pick } from "./view";
 
 const hat: Pick = { kind: "depot", source: "comfyui", path: "hat.png" };
@@ -92,5 +100,48 @@ describe("the rows of a still", () => {
     expect(refRow(form("1", row("2"), row("")))).toBe(1);
     expect(refRow(form("1", row(""), row("3", [hat])))).toBe(2);
     expect(refRow(form("", row("", [hat])))).toBe(0);
+  });
+});
+
+describe("the words of a phrase called up on a row", () => {
+  it("go into the row while it says nothing, and keep its pictures", () => {
+    const into = called(form("白くする", row("", [hat])), 1, "影を消す", 8);
+    expect(into?.at).toBe(1);
+    expect(words(into!.rows.steps)).toEqual(["影を消す"]);
+    expect(into!.rows.steps[0].refs).toEqual([hat]);
+    expect(called(form(""), 0, "影を消す", 8)?.rows.instruction).toBe(
+      "影を消す",
+    );
+    // the empty row at the end, which the form only shows, becomes one of its steps
+    const last = called(form("白くする"), 1, "影を消す", 8);
+    expect(last?.at).toBe(1);
+    expect(words(last!.rows.steps)).toEqual(["影を消す"]);
+  });
+
+  it("go into a new row just below one that says something, which keeps what it said", () => {
+    const below = called(
+      form("白くする", row("帽子をかぶせる", [hat]), row("背景を夜にする")),
+      1,
+      "影を消す",
+      8,
+    );
+    expect(below?.at).toBe(2);
+    expect(below?.rows.instruction).toBe("白くする");
+    expect(words(below!.rows.steps)).toEqual([
+      "帽子をかぶせる",
+      "影を消す",
+      "背景を夜にする",
+    ]);
+    expect(below!.rows.steps.map((one) => one.refs)).toEqual([[hat], [], []]);
+    expect(called(form("白くする"), 0, "影を消す", 8)?.at).toBe(1);
+  });
+
+  it("find no room below a row once as many rows as a still takes are there", () => {
+    const full = form("一", row("二"), row("三"));
+    expect(called(full, 1, "影を消す", 3)).toBeNull();
+    // a row that says nothing still takes them
+    expect(called(form("一", row(""), row("三")), 1, "影を消す", 3)?.at).toBe(
+      1,
+    );
   });
 });

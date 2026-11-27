@@ -1,0 +1,19 @@
+{
+  "asked": "PATCH /api/labels/id-1/phrases/id-3",
+  "body": {
+    "phrases": [
+      {
+        "id": "id-2",
+        "name": "白",
+        "text": "背景を白にする"
+      },
+      {
+        "id": "id-3",
+        "name": "線",
+        "text": "線を細くする"
+      }
+    ]
+  },
+  "status": 200,
+  "type": "application/json"
+}

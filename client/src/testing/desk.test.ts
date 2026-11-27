@@ -176,6 +176,53 @@ const situations: Record<
     }),
   "label-removed": (desk) =>
     desk.fetch(`/api/labels/${desk.label("解説").id}`, { method: "DELETE" }),
+  phrases: (desk) => {
+    desk.keeps("default", ["線", "線を細くする"], ["", "背景を白にする"]);
+    return desk.fetch("/api/labels/default/phrases");
+  },
+  "phrase-added": (desk) =>
+    desk.fetch("/api/labels/default/phrases", {
+      method: "POST",
+      body: JSON.stringify({ name: "白", text: "背景を白にする" }),
+    }),
+  "phrase-added.unnamed": (desk) =>
+    desk.fetch("/api/labels/default/phrases", {
+      method: "POST",
+      body: JSON.stringify({ text: "線を太くする" }),
+    }),
+  "refused.phrase-taken": (desk) => {
+    // another phrase of the label has the words
+    desk.keeps("default", ["", "背景を白にする"]);
+    return desk.fetch("/api/labels/default/phrases", {
+      method: "POST",
+      body: JSON.stringify({ text: "背景を白にする" }),
+    });
+  },
+  "phrase-changed": (desk) => {
+    desk.keeps("default", ["白", "背景を白にする"], ["", "線を太くする"]);
+    return desk.fetch(
+      `/api/labels/default/phrases/${desk.phrases.get("default")![1].id}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ name: "線", text: "線を細くする" }),
+      },
+    );
+  },
+  "phrases-arranged": (desk) => {
+    desk.keeps("default", ["白", "背景を白にする"], ["線", "線を細くする"]);
+    const [white, lines] = desk.phrases.get("default")!;
+    return desk.fetch("/api/labels/default/phrases/order", {
+      method: "PUT",
+      body: JSON.stringify({ phrases: [lines.id, white.id] }),
+    });
+  },
+  "phrase-removed": (desk) => {
+    desk.keeps("default", ["線", "線を細くする"], ["白", "背景を白にする"]);
+    return desk.fetch(
+      `/api/labels/default/phrases/${desk.phrases.get("default")![0].id}`,
+      { method: "DELETE" },
+    );
+  },
   refused: (desk) => {
     desk.fails("POST /api/jobs", sample("refused"));
     return desk.fetch("/api/jobs", { method: "POST", body: new FormData() });

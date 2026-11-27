@@ -15,6 +15,7 @@ import {
   type Job,
   type Label,
   type Model,
+  type Phrase,
   type Picture,
   type Shape,
   type Take,
@@ -198,6 +199,11 @@ const ROUTES = [
   "POST /api/labels/{}/export",
   "DELETE /api/labels/{}/export",
   "PUT /api/labels/{}/order",
+  "GET /api/labels/{}/phrases",
+  "POST /api/labels/{}/phrases",
+  "PUT /api/labels/{}/phrases/order",
+  "PATCH /api/labels/{}/phrases/{}",
+  "DELETE /api/labels/{}/phrases/{}",
   "GET /api/jobs",
   "POST /api/jobs",
   "PATCH /api/jobs/{}",
@@ -334,6 +340,9 @@ export function fakeDesk(options: { info?: string } = {}) {
   const stocked = new Map<string, DepotPicture[]>();
   const asked: Asked[] = [];
   const strays: string[] = [];
+  /** The phrases of each label, by its id. */
+  const phrases = new Map<string, Phrase[]>();
+  let phrasesMade = 0;
   /** Those who hold the queue, in the order they began to. */
   const holds: Hold[] = [];
   const held = new Map<string, (() => void)[]>();
@@ -588,6 +597,23 @@ export function fakeDesk(options: { info?: string } = {}) {
       return then(one, call);
     };
   const labelOf = (call: Call) => decodeURIComponent(call.parts[3]);
+  /** The phrases of the label the path names. */
+  const phrasesOf = (call: Call) => {
+    const id = labelOf(call);
+    if (!phrases.has(id)) {
+      phrases.set(id, []);
+    }
+    return phrases.get(id)!;
+  };
+  /** The phrases of a label as the desk answers them after sample `name`. */
+  const phrasesAnswer = (name: string, list: Phrase[]) =>
+    answer(status(name), { phrases: structuredClone(list) });
+  /** Whether a phrase other than `id` among `list` has the words `text`, as the desk compares them. */
+  const takenBy = (list: Phrase[], text: string | undefined, id = "") =>
+    text !== undefined &&
+    list.some((one) => one.text === text.trim() && one.id !== id);
+  const phraseTaken = () =>
+    answer(status("refused.phrase-taken"), sample("refused.phrase-taken").body);
 
   const handlers: Record<(typeof ROUTES)[number], Handler> = {
     "GET /api/info": () => answer(status("info"), info),
@@ -646,6 +672,57 @@ export function fakeDesk(options: { info?: string } = {}) {
         jobs: order.map((one) => one.id),
         videos: listed(order),
       });
+    },
+    "GET /api/labels/{}/phrases": (call) =>
+      phrasesAnswer("phrases", phrasesOf(call)),
+    "POST /api/labels/{}/phrases": (call) => {
+      const list = phrasesOf(call);
+      const { name = "", text } = call.body as { name?: string; text: string };
+      if (takenBy(list, text)) {
+        return phraseTaken();
+      }
+      phrasesMade += 1;
+      const one = {
+        id: `phrase-${phrasesMade}`,
+        name: name.trim(),
+        text: text.trim(),
+      };
+      list.push(one);
+      return answer(status("phrase-added"), {
+        phrase: { ...one },
+        phrases: structuredClone(list),
+      });
+    },
+    "PUT /api/labels/{}/phrases/order": (call) => {
+      const list = phrasesOf(call);
+      const { phrases: ids } = call.body as { phrases: string[] };
+      const named = ids
+        .map((id) => list.find((one) => one.id === id))
+        .filter((one) => one !== undefined);
+      const order = [...named, ...list.filter((one) => !named.includes(one))];
+      list.splice(0, list.length, ...order);
+      return phrasesAnswer("phrases-arranged", list);
+    },
+    "PATCH /api/labels/{}/phrases/{}": (call) => {
+      const list = phrasesOf(call);
+      const one = list.find((each) => each.id === call.parts[5]);
+      const change = call.body as { name?: string; text?: string };
+      if (takenBy(list, change.text, one?.id)) {
+        return phraseTaken();
+      }
+      Object.assign(one ?? {}, {
+        ...(change.name === undefined ? {} : { name: change.name.trim() }),
+        ...(change.text === undefined ? {} : { text: change.text.trim() }),
+      });
+      return phrasesAnswer("phrase-changed", list);
+    },
+    "DELETE /api/labels/{}/phrases/{}": (call) => {
+      const list = phrasesOf(call);
+      list.splice(
+        list.findIndex((each) => each.id === call.parts[5]),
+        1,
+      );
+      return phrasesAnswer("phrase-removed", list);
     },
     "GET /api/jobs": ({ query }) => {
       const under = jobs.filter(
@@ -927,6 +1004,17 @@ export function fakeDesk(options: { info?: string } = {}) {
       become(one, kept(`jobs.${state}`));
     },
     label,
+    /** The phrases of each label, by its id: as a test puts them, and as the page changed them. */
+    phrases,
+    /** Has label `id` keep phrases of `texts`, each `[name, text]` (an empty name for none), after those it keeps. */
+    keeps(id: string, ...texts: [string, string][]) {
+      const list = phrases.get(id) ?? [];
+      for (const [name, text] of texts) {
+        phrasesMade += 1;
+        list.push({ id: `phrase-${phrasesMade}`, name, text });
+      }
+      phrases.set(id, list);
+    },
     /** Holds the queue for `by`, as an agent does with the desk's API: for `minutes`, or with `null` until it is lifted. */
     holdBy(by: string, reason: string, minutes: number | null = 30): Hold {
       return put("hold.agent", by, reason, minutes);

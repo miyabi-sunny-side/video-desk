@@ -1,11 +1,13 @@
 import {
   fetchHold,
   fetchLabels,
+  fetchPhrases,
   holdQueue,
   resumeQueue,
   type Holding,
   type Info,
   type Label,
+  type Phrase,
 } from "./api";
 import { currentLabel, loadLabel, saveLabel } from "./labels";
 
@@ -20,6 +22,8 @@ interface Shelf {
   hold: Holding | null;
   /** An open card of a video shows the last frames of its takes side by side in the place of its player, where two or more were made. The page keeps it until it is read anew. */
   lastFrames: boolean;
+  /** The phrases of the label of the open tab, once they were read: those of no other label are kept. */
+  phrases: { label: string; list: Phrase[] } | null;
 }
 
 /** What the page knows before it has read anything. */
@@ -31,6 +35,7 @@ function unread(): Shelf {
     preview: null,
     hold: null,
     lastFrames: false,
+    phrases: null,
   };
 }
 
@@ -84,4 +89,25 @@ export async function toggleHold(): Promise<void> {
   } finally {
     holdChanges += 1;
   }
+}
+
+/** The phrases of the open tab's label, as they were read last: none until they are. */
+export function phrasesHere(): Phrase[] {
+  return shelf.phrases?.label === shelf.current ? shelf.phrases.list : [];
+}
+
+/** Keeps the phrases a request answered for `label`, while its tab is open. */
+export function keepPhrases(label: string, list: Phrase[]): void {
+  if (label === shelf.current) {
+    shelf.phrases = { label, list };
+  }
+}
+
+/** Reads the phrases of the open tab's label; those of the tab before go at once. */
+export async function refreshPhrases(): Promise<void> {
+  const label = shelf.current;
+  if (shelf.phrases?.label !== label) {
+    shelf.phrases = null;
+  }
+  keepPhrases(label, await fetchPhrases(label));
 }

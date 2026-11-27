@@ -166,6 +166,14 @@ export interface Label {
   depot_mark: { name: string; failure: string | null } | null;
 }
 
+/** An instruction a label keeps for its stills, called up on a row of the form instead of being written again. */
+export interface Phrase {
+  id: string;
+  /** What it is called in a menu; empty for one that goes by the head of its words. */
+  name: string;
+  text: string;
+}
+
 /** Where the writing of a label's videos to the depot stands. */
 export type ExportPhase = "joining" | "sending" | "done" | "failed";
 /** Where it stopped. */
@@ -355,6 +363,65 @@ export async function changeLabel(
 
 export async function removeLabel(id: string): Promise<void> {
   await send<void>("DELETE", `/api/labels/${id}`);
+}
+
+/** The phrases of a label, in their order. They are always asked for by the label's name. */
+export async function fetchPhrases(label: string): Promise<Phrase[]> {
+  const answer = await json<{ phrases: Phrase[] }>(
+    await fetch(`/api/labels/${label}/phrases`),
+  );
+  return answer.phrases;
+}
+
+/** Adds a phrase after the others of a label. Answers with all of them. */
+export async function addPhrase(
+  label: string,
+  phrase: { name: string; text: string },
+): Promise<Phrase[]> {
+  const answer = await send<{ phrases: Phrase[] }>(
+    "POST",
+    `/api/labels/${label}/phrases`,
+    phrase,
+  );
+  return answer.phrases;
+}
+
+/** Gives a phrase another name, or other words. Answers with all the phrases of its label. */
+export async function changePhrase(
+  label: string,
+  id: string,
+  change: { name?: string; text?: string },
+): Promise<Phrase[]> {
+  const answer = await send<{ phrases: Phrase[] }>(
+    "PATCH",
+    `/api/labels/${label}/phrases/${id}`,
+    change,
+  );
+  return answer.phrases;
+}
+
+export async function removePhrase(
+  label: string,
+  id: string,
+): Promise<Phrase[]> {
+  const answer = await send<{ phrases: Phrase[] }>(
+    "DELETE",
+    `/api/labels/${label}/phrases/${id}`,
+  );
+  return answer.phrases;
+}
+
+/** Puts the phrases of a label in the order of `phrases`, their ids. */
+export async function arrangePhrases(
+  label: string,
+  phrases: string[],
+): Promise<Phrase[]> {
+  const answer = await send<{ phrases: Phrase[] }>(
+    "PUT",
+    `/api/labels/${label}/phrases/order`,
+    { phrases },
+  );
+  return answer.phrases;
 }
 
 /** The last export of a label, if there was one. */

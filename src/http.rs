@@ -8,6 +8,7 @@ use crate::{
     hold,
     job::{self, Job, Kind},
     label::{self, Label},
+    phrase::{self, Phrase},
     shot::Shape,
 };
 use axum::{
@@ -15,7 +16,7 @@ use axum::{
     extract::{DefaultBodyLimit, Multipart, Path, Query, Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
     response::{IntoResponse, Response},
-    routing::{get, patch, post},
+    routing::{get, patch, post, put},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -46,6 +47,12 @@ pub fn app(desk: Arc<Desk>) -> Router {
             get(exported).post(export).delete(forget_export),
         )
         .route("/labels/{id}/order", get(arranged).put(rearrange))
+        .route("/labels/{id}/phrases", get(phrases).post(add_phrase))
+        .route("/labels/{id}/phrases/order", put(arrange_phrases))
+        .route(
+            "/labels/{id}/phrases/{phrase}",
+            patch(change_phrase).delete(remove_phrase),
+        )
         .route("/jobs", get(jobs).post(order))
         .route("/jobs/{id}", patch(change_job).delete(delete))
         .route("/jobs/{id}/cancel", post(cancel))
@@ -203,6 +210,7 @@ fn unchanged(unchanged: Unchanged, named: bool) -> Response {
     use label::Refusal as R;
     let (status, error, message) = match unchanged {
         Unchanged::NoSuchJob => return not_found(),
+        Unchanged::Phrase(refusal) => return unphrased(refusal),
         Unchanged::Storage(message) => {
             return problem(StatusCode::INTERNAL_SERVER_ERROR, "storage", message);
         }
@@ -237,6 +245,120 @@ fn unchanged(unchanged: Unchanged, named: bool) -> Response {
         ),
     };
     problem(status, error, message)
+}
+
+/// The answer to a change to a label's phrases that was not made.
+fn unphrased(refusal: phrase::Refusal) -> Response {
+    use phrase::Refusal as R;
+    match refusal {
+        R::TextEmpty => problem(
+            StatusCode::BAD_REQUEST,
+            "text_empty",
+            "give the phrase its words",
+        ),
+        R::TextTooLong => problem(
+            StatusCode::BAD_REQUEST,
+            "text_too_long",
+            format!("the words are at most {} characters", phrase::TEXT_MAX),
+        ),
+        R::NameTooLong => problem(
+            StatusCode::BAD_REQUEST,
+            "name_too_long",
+            format!("the name is at most {} characters", phrase::NAME_MAX),
+        ),
+        R::Taken => problem(
+            StatusCode::CONFLICT,
+            "phrase_taken",
+            "another phrase of the label has those words",
+        ),
+        R::Full => problem(
+            StatusCode::CONFLICT,
+            "phrases_full",
+            format!("a label keeps at most {} phrases", phrase::MOST),
+        ),
+        R::NoSuchPhrase => problem(StatusCode::NOT_FOUND, "no_such_phrase", "no such phrase"),
+    }
+}
+
+/// The phrases of a label as the API shows them, in their order.
+fn shown_phrases(phrases: &[Phrase]) -> Value {
+    json!({"phrases": phrases})
+}
+
+async fn phrases(State(desk): State<Arc<Desk>>, Path(id): Path<String>) -> Response {
+    match desk.phrases(&id) {
+        Ok(phrases) => Json(shown_phrases(&phrases)).into_response(),
+        Err(refused) => unchanged(refused, true),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewPhrase {
+    #[serde(default)]
+    name: String,
+    text: String,
+}
+
+async fn add_phrase(
+    State(desk): State<Arc<Desk>>,
+    Path(id): Path<String>,
+    Json(new): Json<NewPhrase>,
+) -> Response {
+    match desk.add_phrase(&id, &new.name, &new.text) {
+        Ok((phrase, phrases)) => {
+            let mut shown = shown_phrases(&phrases);
+            shown["phrase"] = json!(phrase);
+            (StatusCode::CREATED, Json(shown)).into_response()
+        }
+        Err(refused) => unchanged(refused, true),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PhraseChange {
+    name: Option<String>,
+    text: Option<String>,
+}
+
+async fn change_phrase(
+    State(desk): State<Arc<Desk>>,
+    Path((id, phrase)): Path<(String, String)>,
+    Json(change): Json<PhraseChange>,
+) -> Response {
+    let changed = desk.change_phrase(&id, &phrase, change.name.as_deref(), change.text.as_deref());
+    match changed {
+        Ok(phrases) => Json(shown_phrases(&phrases)).into_response(),
+        Err(refused) => unchanged(refused, true),
+    }
+}
+
+async fn remove_phrase(
+    State(desk): State<Arc<Desk>>,
+    Path((id, phrase)): Path<(String, String)>,
+) -> Response {
+    match desk.remove_phrase(&id, &phrase) {
+        Ok(phrases) => Json(shown_phrases(&phrases)).into_response(),
+        Err(refused) => unchanged(refused, true),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PhraseOrder {
+    phrases: Vec<String>,
+}
+
+async fn arrange_phrases(
+    State(desk): State<Arc<Desk>>,
+    Path(id): Path<String>,
+    Json(new): Json<PhraseOrder>,
+) -> Response {
+    match desk.arrange_phrases(&id, &new.phrases) {
+        Ok(phrases) => Json(shown_phrases(&phrases)).into_response(),
+        Err(refused) => unchanged(refused, true),
+    }
 }
 
 async fn labels(State(desk): State<Arc<Desk>>) -> Json<Value> {

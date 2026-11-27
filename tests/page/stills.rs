@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use super::{
     Group, IMAGE_B, IMAGE_Q, IMAGE_Q_FULL, LOOKS, LOOKS_AT_800, Page, Rig, aim, box_of, cards_are,
-    choose, click, fill, in_sight, made, nothing_spills, number, png, shows, unfold, within,
+    choose, click, fill, gone, in_sight, made, nothing_spills, number, png, sent, shows, unfold,
+    wholly_in_sight, within,
 };
 
 /// Chooses between a video and a still with the mouse: its name is what is pressed.
@@ -317,8 +318,9 @@ async fn rows_of_a_still_fit(page: Arc<Page>, desk: Arc<Rig>) {
         for found in boxes {
             let found = [0, 1, 2, 3].map(|n| number(&found[n]));
             within(found, 0.0, f64::from(width), &at);
+            // beside it the grip, the menu of phrases and the button that adds pictures
             assert!(
-                found[2] >= form[2] - 2.0 * 36.0 - 2.0 * 8.0 - 1.0,
+                found[2] >= form[2] - 3.0 * 36.0 - 3.0 * 8.0 - 1.0,
                 "{at}: {found:?} {form:?}"
             );
             assert!(found[2] >= 200.0, "{at}: {found:?}");
@@ -372,6 +374,118 @@ async fn rows_of_a_still_fit(page: Arc<Page>, desk: Arc<Rig>) {
     .await;
 }
 
+/// The phrases of the default label: twenty, some with long names, some named by long words.
+async fn twenty_phrases(desk: &Rig) {
+    for n in 1..=20 {
+        let (name, text) = match n % 4 {
+            0 => (
+                String::new(),
+                format!("{n} 番目: 窓の外の景色を、夕方の柔らかい光が差す静かな街並みに変える"),
+            ),
+            1 => (
+                "背景をすっきりと白一色にまとめる".to_owned() + &"長".repeat(8),
+                format!("背景を白にする {n}"),
+            ),
+            2 => (format!("線 {n}"), format!("輪郭の線を少し太くする {n}")),
+            _ => (format!("影 {n}"), format!("影を消す {n}")),
+        };
+        sent(
+            desk,
+            reqwest::Method::POST,
+            "/api/labels/default/phrases",
+            json!({"name": name, "text": text}),
+        )
+        .await;
+    }
+}
+
+/// The box `inner` lies within the window `width` wide and `height` high.
+fn in_window(inner: [f64; 4], width: u32, height: u32, what: &str) {
+    within(inner, 0.0, f64::from(width), what);
+    assert!(
+        inner[1] >= -0.5 && inner[1] + inner[3] <= f64::from(height) + 0.5,
+        "{what}: {inner:?} lies beyond the height {height}"
+    );
+}
+
+/// The menu of the phrases of a row and the window that tidies them, with twenty phrases:
+/// within the window and readable, broad and narrow, dark and light.
+async fn twenty_phrases_fit(page: Arc<Page>, desk: Arc<Rig>) {
+    // what they offer and do is page.phrases.test.ts's (jsdom): here, that they fit
+    page.open(&desk.url("/")).await;
+    pick_kind(&page, "静止画").await;
+    fill(&page, "desk.stillWords()", "窓辺の猫の毛を真っ白にする").await;
+    let menu = "desk.one('menu', '1 行目の頻出命令')";
+    let tidy = "desk.dialog('頻出命令を整理')";
+    for (theme, width) in [
+        ("dark", 1280),
+        ("light", 1280),
+        ("dark", 360),
+        ("light", 360),
+    ] {
+        let at = format!("{theme}, {width}px");
+        page.look(theme, width, 640).await;
+        click(&page, "desk.one('button', '1 行目の頻出命令')", Value::Null).await;
+        shows(&page, menu, Value::Null).await;
+        in_window(box_of(&page, menu, Value::Null).await, width, 640, &at);
+        // no item is cut short in its width; the menu scrolls in itself to its last
+        let cut = page
+            .js(
+                &format!("return desk.all('menuitem', undefined, {menu}).filter((item) => item.scrollWidth > item.clientWidth + 1).length;"),
+                Value::Null,
+            )
+            .await;
+        assert_eq!(cut, json!(0), "{at}");
+        page.shot(&format!("phrase-menu-{theme}-{width}"), false)
+            .await;
+        page.js(&format!("{menu}.scrollTop = 1e6;"), Value::Null)
+            .await;
+        wholly_in_sight(
+            &page,
+            &format!("desk.one('menuitem', '頻出命令を整理', {menu})"),
+            Value::Null,
+        )
+        .await;
+        click(
+            &page,
+            &format!("desk.one('menuitem', '頻出命令を整理', {menu})"),
+            Value::Null,
+        )
+        .await;
+        shows(&page, tidy, Value::Null).await;
+        let window = box_of(&page, tidy, Value::Null).await;
+        in_window(window, width, 640, &at);
+        nothing_spills(&page, &at).await;
+        // every field and button lies within the window, and the words are given most of it
+        let parts = page
+            .js(
+                &format!("return [...{tidy}.querySelectorAll('li input, li textarea, li button')].map(desk.box);"),
+                Value::Null,
+            )
+            .await;
+        let parts = parts.as_array().unwrap();
+        assert_eq!(parts.len(), 20 * 5, "{at}");
+        for found in parts {
+            let found = [0, 1, 2, 3].map(|n| number(&found[n]));
+            within(found, window[0], window[0] + window[2], &at);
+        }
+        let words = box_of(
+            &page,
+            &format!("desk.one('textbox', '1 番目の文', {tidy})"),
+            Value::Null,
+        )
+        .await;
+        assert!(
+            words[2] >= window[2] - 2.0 * 16.0 - 2.0,
+            "{at}: {words:?} {window:?}"
+        );
+        page.shot(&format!("phrase-tidy-{theme}-{width}"), false)
+            .await;
+        page.key("Escape").await;
+        gone(&page, tidy, Value::Null).await;
+    }
+}
+
 pub(super) const GROUPS: &[Group] = &[
     (
         set_up!(|desk| {
@@ -391,6 +505,15 @@ pub(super) const GROUPS: &[Group] = &[
         &[test!(
             "five rows of a still with pictures fit, and a tall form scrolls in itself",
             rows_of_a_still_fit
+        )],
+    ),
+    (
+        set_up!(|desk| {
+            twenty_phrases(&desk).await;
+        }),
+        &[test!(
+            "the menu of twenty phrases and the window that tidies them fit",
+            twenty_phrases_fit
         )],
     ),
     (

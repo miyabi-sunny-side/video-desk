@@ -1,6 +1,8 @@
 <script lang="ts" module>
   export interface MenuItem {
     text: string;
+    /** What a pointer that rests on the item is told: what is cut short of it. */
+    title?: string;
     /** Why the item cannot be chosen. */
     note?: string;
     disabled?: boolean;
@@ -30,6 +32,7 @@
     onclose: () => void;
   } = $props();
 
+  let layer = $state<HTMLElement | undefined>();
   let menu = $state<HTMLElement | undefined>();
   let place = $state<{ left: number; top: number } | null>(null);
 
@@ -42,6 +45,12 @@
   $effect(() => {
     if (!menu) {
       return;
+    }
+    // in the top layer, as a modal is: a menu opened in a sticky form is not drawn under the
+    // header. Where there are no popovers (jsdom), it stays where it is.
+    if (layer && typeof layer.showPopover === "function") {
+      layer.popover = "manual";
+      layer.showPopover();
     }
     const rect = menu.getBoundingClientRect();
     place = menuPlace(
@@ -81,53 +90,79 @@
   }
 </script>
 
-<button
-  class="menu-overlay"
-  type="button"
-  tabindex="-1"
-  aria-label="メニューを閉じる"
-  onclick={onclose}
-  oncontextmenu={(event) => {
-    event.preventDefault();
-    onclose();
-  }}
-></button>
-<div
-  class="menu"
-  role="menu"
-  aria-label={label}
-  tabindex="-1"
-  style:left={`${place?.left ?? x}px`}
-  style:top={`${place?.top ?? y}px`}
-  bind:this={menu}
-  {onkeydown}
->
-  {#each items as item, at ("separator" in item ? `line-${at}` : item.text)}
-    {#if "separator" in item}
-      <div class="line" role="separator"></div>
-    {:else}
-      <button
-        class="menu-item"
-        type="button"
-        role="menuitem"
-        aria-disabled={item.disabled ? "true" : undefined}
-        onclick={() => choose(item)}
-      >
-        {item.text}
-        {#if item.note}
-          <span class="note">{item.note}</span>
-        {/if}
-      </button>
-    {/if}
-  {/each}
+<div class="layer" bind:this={layer}>
+  <button
+    class="menu-overlay"
+    type="button"
+    tabindex="-1"
+    aria-label="メニューを閉じる"
+    onclick={onclose}
+    oncontextmenu={(event) => {
+      event.preventDefault();
+      onclose();
+    }}
+  ></button>
+  <div
+    class="menu"
+    role="menu"
+    aria-label={label}
+    tabindex="-1"
+    style:left={`${place?.left ?? x}px`}
+    style:top={`${place?.top ?? y}px`}
+    bind:this={menu}
+    {onkeydown}
+  >
+    <!-- by place: two items may have one text (phrases of one name) -->
+    {#each items as item, at (at)}
+      {#if "separator" in item}
+        <div class="line" role="separator"></div>
+      {:else}
+        <button
+          class="menu-item"
+          type="button"
+          role="menuitem"
+          aria-disabled={item.disabled ? "true" : undefined}
+          title={item.title}
+          onclick={() => choose(item)}
+        >
+          {item.text}
+          {#if item.note}
+            <span class="note">{item.note}</span>
+          {/if}
+        </button>
+      {/if}
+    {/each}
+  </div>
 </div>
 
 <style lang="sass">
-  // as wide as its longest item, so that it is moved into the window before its items wrap
+  // Holds the overlay and the menu in the top layer, and shows nothing of its own (Modal.svelte)
+  .layer
+    display: contents
+    inset: 0
+    width: auto
+    height: auto
+    margin: 0
+    padding: 0
+    overflow: visible
+    border: none
+    background: none
+    color: inherit
+
+    &:popover-open
+      display: block
+
+  // as wide as its longest item, so that it is moved into the window before its items wrap;
+  // one taller than the window scrolls in itself
   .menu
     position: fixed
     width: max-content
     max-width: calc(100vw - 16px)
+    max-height: calc(100dvh - 16px)
+    overflow-y: auto
+
+  .menu-item
+    flex-shrink: 0
 
   // a line across the menu, with room above and below it that presses nothing
   .line
