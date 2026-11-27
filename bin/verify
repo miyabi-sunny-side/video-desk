@@ -25,6 +25,8 @@ CLIENT = ["client", ":!client/e2e", ":!client/playwright.config.ts", "Cargo.toml
 TOOLED = ["client", ":!client/e2e", "Cargo.toml"]
 RUST = ["src", "tests", "build.rs", "Cargo.toml", "Cargo.lock", "clippy.toml", "rust-toolchain.toml"]
 WHOLE = ["client"] + RUST
+# What fetches the browser the page tests (tests/page.rs) drive, and pins its version.
+BROWSER = ["bin/browser"]
 
 NPM = ["npm", "--prefix", "client"]
 CLIPPY = ["cargo", "clippy", "--all-targets", "--all-features", "--", "-D", "warnings"]
@@ -37,13 +39,15 @@ STAGES = {
     "design": (NPM + ["run", "lint:design"], ["deps"], LOCK + ["DESIGN.md"], True),
     "build": (NPM + ["run", "build"], ["deps"], CLIENT, True),
     "fmt": (["cargo", "fmt", "--check"], [], RUST, True),
-    "self": (["python3", "-B", "bin/test_verify.py"], [], ["bin"], True),
+    "self": (["python3", "-B", "-m", "unittest", "discover", "-s", "bin", "-p", "test_*.py"], [], ["bin"], True),
     "compile": (["cargo", "test", "--locked", "--no-run"], ["build"], None, True),
     "clippy": (CLIPPY, ["compile"], RUST, True),
     "unit-rust": (["cargo", "test", "--locked", "--lib", "--bins"], ["compile"], RUST, True),
+    # the browser of the page tests, fetched into the cache once
+    "chrome": (["python3", "-B", "bin/browser"], [], BROWSER, False),
     # every Rust test (`--test` would leave out a file it does not name, and the doc tests), on
-    # past a failing one
-    "integration": (["cargo", "test", "--locked", "--no-fail-fast"], ["compile"], CLIENT + RUST, False),
+    # past a failing one; the page tests among them, one after another in one browser
+    "integration": (["cargo", "test", "--locked", "--no-fail-fast"], ["compile", "chrome"], CLIENT + RUST + BROWSER, False),
     "browser": (["npx", "--prefix", "client", "playwright", "install", "chromium"], ["deps"], LOCK, False),
     "e2e": (NPM + ["run", "test:e2e"], ["compile", "browser", "integration"], WHOLE, False),
 }
@@ -55,8 +59,9 @@ MAKES = {"deps": "client/node_modules", "build": "client/dist/index.html"}
 # The stages whose result depends on the version of video-desk itself: the page is built with it.
 VERSIONED = {"build"}
 MANIFESTS = {"Cargo.toml", "Cargo.lock"}
-# What `--force` does not run again: what these install changes with the lock file alone.
-KEPT = {"deps", "browser"}
+# What `--force` does not run again: what these install changes with the lock file, or with
+# the version bin/browser pins, alone.
+KEPT = {"deps", "browser", "chrome"}
 
 
 def chosen(stages, quick):

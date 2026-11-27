@@ -1,0 +1,303 @@
+// What the page tests (tests/page.rs) find on the page and measure there, as `desk.…` in the
+// scripts they run. Every document of the page runs this first. Things are found by their role
+// and their name, as a reader of the screen is told them; the names of the finders are those
+// of client/src/testing/page.ts. The roles and the names are worked out here as the browser
+// does for what this page has (the browser's own, `computedRole`, takes a millisecond an
+// element).
+window.desk = (() => {
+  /** The elements that have a role without saying so. */
+  const IMPLICIT = {
+    button:
+      "button, input[type=button], input[type=submit], input[type=reset], input[type=image]",
+    link: "a[href], area[href]",
+    textbox:
+      "textarea, input:not([type]), input[type=text], input[type=email], input[type=tel], input[type=url]",
+    searchbox: "input[type=search]",
+    checkbox: "input[type=checkbox]",
+    radio: "input[type=radio]",
+    slider: "input[type=range]",
+    spinbutton: "input[type=number]",
+    combobox: "select:not([multiple]):not([size])",
+    listbox: "select[multiple], select[size]",
+    option: "option",
+    list: "ul, ol",
+    listitem: "ul > li, ol > li",
+    dialog: "dialog",
+    group: "fieldset, details, optgroup",
+    img: "img:not([alt=''])",
+    heading: "h1, h2, h3, h4, h5, h6",
+    navigation: "nav",
+    main: "main",
+    form: "form[aria-label], form[aria-labelledby]",
+  };
+  /** The role of `element`: the one it says, or the one it has without saying so. */
+  function role(element) {
+    const said = element.getAttribute("role")?.trim().split(/\s+/)[0];
+    if (said) {
+      return said;
+    }
+    return (
+      Object.keys(IMPLICIT).find((one) => element.matches(IMPLICIT[one])) ?? ""
+    );
+  }
+  /** Whether `element` is out of what a reader of the screen is told. */
+  const hidden = (element) =>
+    !element.checkVisibility({ visibilityProperty: true }) ||
+    element.closest("[aria-hidden=true]") !== null;
+  const flat = (text) => text.replace(/\s+/g, " ").trim();
+  /** The roles whose name is what they hold. */
+  const FROM_CONTENT = new Set([
+    "button",
+    "link",
+    "tab",
+    "menuitem",
+    "menuitemradio",
+    "menuitemcheckbox",
+    "option",
+    "radio",
+    "checkbox",
+    "switch",
+    "heading",
+    "cell",
+    "columnheader",
+    "rowheader",
+    "tooltip",
+    "treeitem",
+  ]);
+  /** The text `node` gives the name of what holds it. */
+  function held(node) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      return node.textContent;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE || hidden(node)) {
+      return "";
+    }
+    const label = node.getAttribute("aria-label")?.trim();
+    if (label) {
+      return label;
+    }
+    if (node.matches("img")) {
+      return node.getAttribute("alt") ?? "";
+    }
+    const inline = getComputedStyle(node).display.startsWith("inline");
+    const inner = [...node.childNodes].map(held).join("");
+    return inline ? inner : ` ${inner} `;
+  }
+  /** The name of `element`, as a reader of the screen is told it. */
+  function name(element) {
+    const by = element.getAttribute("aria-labelledby");
+    if (by) {
+      return flat(
+        by
+          .split(/\s+/)
+          .map((id) => document.getElementById(id))
+          .filter(Boolean)
+          .map((one) => one.getAttribute("aria-label") ?? held(one))
+          .join(" "),
+      );
+    }
+    const label = element.getAttribute("aria-label")?.trim();
+    if (label) {
+      return flat(label);
+    }
+    if (element.labels?.length) {
+      return flat([...element.labels].map(held).join(" "));
+    }
+    if (element.matches("fieldset")) {
+      const legend = element.querySelector(":scope > legend");
+      if (legend) {
+        return flat(held(legend));
+      }
+    }
+    if (element.matches("img")) {
+      return flat(element.getAttribute("alt") ?? "");
+    }
+    if (FROM_CONTENT.has(role(element))) {
+      const inner = flat([...element.childNodes].map(held).join(""));
+      if (inner) {
+        return inner;
+      }
+    }
+    return flat(element.getAttribute("title") ?? "");
+  }
+  const named = (element, wanted) =>
+    wanted === undefined ||
+    (wanted instanceof RegExp
+      ? wanted.test(name(element))
+      : name(element) === wanted);
+  /** Every element with `role` and `name` (a string, whole, or a RegExp) in `within`, that a reader of the screen is told of. */
+  function all(role_, wanted, within = document.body) {
+    if (!within) {
+      return [];
+    }
+    const may = `[role~="${role_}"]${IMPLICIT[role_] ? `, ${IMPLICIT[role_]}` : ""}`;
+    return [within, ...within.querySelectorAll(may)].filter(
+      (element) =>
+        element.matches(may) &&
+        role(element) === role_ &&
+        !hidden(element) &&
+        named(element, wanted),
+    );
+  }
+  /** The one element with `role` and `name` in `within`: null while there is none. */
+  function one(role_, wanted, within) {
+    const found = all(role_, wanted, within);
+    if (found.length > 1) {
+      throw new Error(`${found.length} elements are ${role_} ${wanted}`);
+    }
+    return found[0] ?? null;
+  }
+  const words = (element) => element.textContent.replace(/\s+/g, " ").trim();
+  /** The innermost element in `within` whose text is `text`, whole: null while there is none. */
+  function text(text, within = document.body) {
+    const found = [...within.querySelectorAll("*")].filter(
+      (element) =>
+        words(element) === text &&
+        ![...element.children].some((child) => words(child) === text),
+    );
+    return found.find((element) => element.checkVisibility()) ?? null;
+  }
+
+  const cards = () => all("listitem", undefined, one("list", "作った動画"));
+  const player = () => one("group", "つないだ動画の再生");
+
+  /** The box of `element` in the window, as [x, y, width, height]. */
+  function box(element) {
+    const { x, y, width, height } = element.getBoundingClientRect();
+    return [x, y, width, height];
+  }
+
+  return {
+    role,
+    name,
+    all,
+    one,
+    text,
+    box,
+    /** Whether `element` is there and shows: it has a box, and is not hidden. */
+    shows: (element) =>
+      element !== null &&
+      element.checkVisibility({ visibilityProperty: true }) &&
+      element.getBoundingClientRect().width > 0,
+    /** How far the page reaches beyond the right side of the window. */
+    spill: () => document.documentElement.scrollWidth - window.innerWidth,
+    /** How much of `element` lies in the window, from 0 to 1, as the browser sees it. */
+    inView: (element) =>
+      new Promise((done) => {
+        const watch = new IntersectionObserver(([seen]) => {
+          watch.disconnect();
+          done(seen.intersectionRatio);
+        });
+        watch.observe(element);
+      }),
+    /**
+     * Where the mouse presses `element`, once it is brought into the window: its middle, once
+     * it is where it was a frame before and nothing else lies over it there; null while it
+     * moves or something does.
+     */
+    async aim(element) {
+      element.scrollIntoViewIfNeeded(true);
+      const before = box(element).join();
+      await new Promise((done) => requestAnimationFrame(done));
+      const [x, y, width, height] = box(element);
+      const at = [x + width / 2, y + height / 2];
+      return before === [x, y, width, height].join() &&
+        element.contains(document.elementFromPoint(...at))
+        ? at
+        : null;
+    },
+    /** Writes `text` in the field `element`, as typing it does. */
+    fill(element, text) {
+      element.focus();
+      element.value = text;
+      element.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    },
+    /** Puts the slider `element` at `value`. */
+    slide(element, value) {
+      element.focus();
+      element.value = value;
+      element.dispatchEvent(new Event("input", { bubbles: true }));
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    },
+    /** Chooses the option called `label` of the select `element`. */
+    choose(element, label) {
+      const option = [...element.options].find((one) => one.label === label);
+      element.value = option.value;
+      element.dispatchEvent(new Event("input", { bubbles: true }));
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    },
+    /** The colour a variable of the theme stands for, as a computed style says it. */
+    resolved(variable) {
+      const probe = document.createElement("i");
+      probe.style.color = `var(${variable})`;
+      document.body.append(probe);
+      const colour = getComputedStyle(probe).color;
+      probe.remove();
+      return colour;
+    },
+
+    words: () => one("textbox", "どんな動画にするか"),
+    make: () => one("button", "作る"),
+    cards,
+    /** What the cards say, in their order: the words each was ordered with. */
+    listed: () =>
+      cards().map((card) => card.querySelector(".words")?.textContent ?? ""),
+    /** The card of the job ordered with `text`. */
+    cardOf: (text) =>
+      cards().find(
+        (card) => card.querySelector(".words")?.textContent === text,
+      ) ?? null,
+    /** The row of a card: pressed, it opens the card or folds it. */
+    opener: (card) => card?.querySelector(":scope > .toggle") ?? null,
+    /** The grip of the `n`th card (from 0): what its job is taken by to be put at another place. */
+    grip: (n) => one("button", /順番を入れ替える$/, cards()[n]),
+    slot: (name) => one("group", name),
+    /** A tab by its whole name: an R18 label's ends in "R18". */
+    tab: (name) => one("tab", name),
+    dialog: (name) => one("dialog", name),
+    menu: () => one("menu"),
+    /** Where the videos of the open tab are played one after the other. */
+    player,
+    /** Where the whole stands, and what moves it. */
+    position: () => one("slider", "再生位置", player()),
+    /** The mark on the `n`th card (from 0) that plays from its video on. */
+    fromMark: (n) => one("button", "この動画から再生する", cards()[n]),
+    /** What the page says about the export of the open tab's label. */
+    exportRow: () => one("group", "depot への書き出し"),
+    /**
+     * The colour of the test videos (or black) the middle of the stage shows: what is drawn
+     * there on its canvas, where nothing lies over the canvas. Null while something does.
+     */
+    onStage() {
+      const canvas = player()?.querySelector(".stage canvas");
+      if (!canvas) {
+        return null;
+      }
+      const [x, y, width, height] = box(canvas);
+      if (document.elementFromPoint(x + width / 2, y + height / 2) !== canvas) {
+        return null;
+      }
+      const [r, g, b] = canvas
+        .getContext("2d")
+        .getImageData(
+          Math.floor(canvas.width / 2),
+          Math.floor(canvas.height / 2),
+          1,
+          1,
+        ).data;
+      const colours = {
+        red: [255, 0, 0],
+        yellow: [255, 255, 0],
+        lime: [0, 255, 0],
+        cyan: [0, 255, 255],
+        blue: [0, 0, 255],
+        magenta: [255, 0, 255],
+        black: [0, 0, 0],
+      };
+      const far = ([a, b2, c]) => Math.hypot(r - a, g - b2, b - c);
+      return Object.keys(colours).reduce((best, name) =>
+        far(colours[name]) < far(colours[best]) ? name : best,
+      );
+    },
+  };
+})();

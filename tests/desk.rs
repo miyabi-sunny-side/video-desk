@@ -4,60 +4,21 @@ use reqwest::multipart::{Form, Part};
 use serde_json::{Value, json};
 use std::{
     io::Cursor,
-    net::TcpListener,
     path::PathBuf,
-    process::{Child, Command, Stdio},
+    process::{Child, Command},
     time::{Duration, Instant},
 };
 
+use rig::{Rig, SUPPORT, TERM, TRIES, free_port, png, tempo};
 use video::{MOVED, QUARTER, apart};
 
+#[path = "support/rig.rs"]
+mod rig;
 #[path = "support/video.rs"]
 mod video;
 
-const SUPPORT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support");
-
-/// How many times as often the desk and the stand-ins look again at what they wait for: 10,
-/// unless `DESK_TEMPO` names another (1 runs them as the desk runs at home).
-fn tempo() -> u32 {
-    std::env::var("DESK_TEMPO")
-        .ok()
-        .and_then(|tempo| tempo.parse().ok())
-        .unwrap_or(10)
-}
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
-fn png(width: u32, height: u32) -> Vec<u8> {
-    let mut out = Vec::new();
-    image::RgbImage::from_pixel(width, height, image::Rgb([30, 120, 200]))
-        .write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
-        .unwrap();
-    out
-}
-
-/// How often a process that ended at once is started again, on other ports.
-const TRIES: usize = 5;
-/// How systemd stops a service, and how a process is ended that cannot do anything about it.
-const TERM: &str = "TERM";
+/// How a process is ended that cannot do anything about it.
 const KILL: &str = "KILL";
-
-/// Waits until the stand-ins say that their ports are theirs. `false` when the process ended
-/// instead: a port it wanted was taken. That a port answers is no sign, for another test may
-/// have got the same one.
-fn stood_in(fakes: &mut Child) -> bool {
-    use std::io::BufRead;
-    let mut said = String::new();
-    let out = fakes.stdout.take().unwrap();
-    std::io::BufReader::new(out).read_line(&mut said).unwrap();
-    said.trim() == "ready"
-}
 
 /// Which `ffmpeg` the desk under test finds.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -206,28 +167,6 @@ fn on_path(program: &str) -> PathBuf {
         .unwrap_or_else(|| panic!("{program} is not on PATH"))
 }
 
-struct Rig {
-    dir: tempfile::TempDir,
-    fakes: Child,
-    server: Option<Child>,
-    port: u16,
-    /// The port of the stand-in for ComfyUI.
-    comfy: u16,
-    /// The port of the stand-in for the depot.
-    depot: u16,
-    /// The `PATH` the desk is started with, when it is not the one of the tests.
-    tools: Option<std::ffi::OsString>,
-    http: reqwest::Client,
-}
-
-impl Drop for Rig {
-    fn drop(&mut self) {
-        self.stop_server();
-        let _ = self.fakes.kill();
-        let _ = self.fakes.wait();
-    }
-}
-
 impl Rig {
     async fn new() -> Self {
         Self::set_up(Setup::default()).await
@@ -270,36 +209,17 @@ impl Rig {
     }
 
     async fn set_up(setup: Setup) -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let http = reqwest::Client::new();
-        // a port that was free may be taken by the time it is bound: then others are tried
-        let mut tries = 0..TRIES;
-        let (ports, fakes) = loop {
-            assert!(tries.next().is_some(), "the stand-ins did not start");
-            let ports: Vec<u16> = (0..4).map(|_| free_port()).collect();
-            let mut fakes = Command::new("python3")
-                .arg(format!("{SUPPORT}/fakes.py"))
-                .arg(dir.path())
-                .args(ports.iter().map(u16::to_string))
-                .env("DESK_TEMPO", tempo().to_string())
-                .stdout(Stdio::piped())
-                .spawn()
-                .unwrap();
-            if stood_in(&mut fakes) {
-                break (ports, fakes);
-            }
-            let _ = fakes.wait();
-        };
+        let mut rig = Rig::stand_ins();
         let gpu = if setup.switch {
             format!(
                 "gpu:\n  switch: http://127.0.0.1:{}\n  tenant: video\n",
-                ports[1]
+                rig.switch
             )
         } else {
             String::new()
         };
         let depot = if setup.depot {
-            format!("depot: http://127.0.0.1:{}\n", ports[3])
+            format!("depot: http://127.0.0.1:{}\n", rig.depot)
         } else {
             String::new()
         };
@@ -315,14 +235,13 @@ impl Rig {
                 Offer::Qwen | Offer::All => format!("{STILLS}{QWEN}"),
                 Offer::One | Offer::Two => String::new(),
             },
-            comfy = ports[0],
-            output = dir.path().join("output").display(),
-            llm = ports[2],
+            comfy = rig.comfy,
+            output = rig.path("output").display(),
+            llm = rig.llm,
         );
-        std::fs::write(dir.path().join("desk.yaml"), yaml).unwrap();
-        let tools = dir.path().join("tools");
+        let tools = rig.path("tools");
         std::fs::create_dir(&tools).unwrap();
-        let tools = match setup.ffmpeg {
+        rig.tools = match setup.ffmpeg {
             Ffmpeg::Real => None,
             Ffmpeg::Missing => Some(tools.into_os_string()),
             Ffmpeg::Held => {
@@ -330,10 +249,10 @@ impl Rig {
                 let script = format!(
                     "#!/bin/sh\n: > '{began}'\nwhile [ -e '{wait}' ]; do sleep 0.05; done\n'{real}' \"$@\"\nended=$?\n: > '{ran}'\nwhile [ -e '{hold}' ]; do sleep 0.05; done\nexit $ended\n",
                     real = on_path("ffmpeg").display(),
-                    began = dir.path().join("ffmpeg_began").display(),
-                    wait = dir.path().join("ffmpeg_wait").display(),
-                    ran = dir.path().join("ffmpeg_ran").display(),
-                    hold = dir.path().join("ffmpeg_hold").display(),
+                    began = rig.path("ffmpeg_began").display(),
+                    wait = rig.path("ffmpeg_wait").display(),
+                    ran = rig.path("ffmpeg_ran").display(),
+                    hold = rig.path("ffmpeg_hold").display(),
                 );
                 std::fs::write(tools.join("ffmpeg"), script).unwrap();
                 let run = std::fs::Permissions::from_mode(0o755);
@@ -343,99 +262,8 @@ impl Rig {
                 Some(std::env::join_paths(path).unwrap())
             }
         };
-        let mut rig = Self {
-            dir,
-            fakes,
-            server: None,
-            port: free_port(),
-            comfy: ports[0],
-            depot: ports[3],
-            tools,
-            http,
-        };
-        rig.start_server().await;
+        rig.start(&yaml).await;
         rig
-    }
-
-    fn path(&self, name: &str) -> PathBuf {
-        self.dir.path().join(name)
-    }
-
-    fn set(&self, flag: &str, content: &str) {
-        std::fs::write(self.path(flag), content).unwrap();
-    }
-
-    fn clear(&self, flag: &str) {
-        std::fs::remove_file(self.path(flag)).unwrap();
-    }
-
-    /// How often the desk has said in its log that it listens.
-    fn listened(&self) -> usize {
-        std::fs::read_to_string(self.path("server.log"))
-            .unwrap_or_default()
-            .matches("server listening")
-            .count()
-    }
-
-    async fn start_server(&mut self) {
-        for _ in 0..TRIES {
-            let mut command = Command::new(env!("CARGO_BIN_EXE_video-desk"));
-            command
-                .arg(self.path("desk.yaml"))
-                .arg("--state")
-                .arg(self.path("state"))
-                .env("PORT", self.port.to_string())
-                .env("LOG_LEVEL", "info")
-                .env("DESK_TEMPO", tempo().to_string());
-            if let Some(tools) = &self.tools {
-                command.env("PATH", tools);
-            }
-            let log = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(self.path("server.log"))
-                .unwrap();
-            let before = self.listened();
-            let mut server = command.stdout(log).spawn().unwrap();
-            // the desk says so once the port is its own; that the port answers is no sign,
-            // for another test may have got the same one
-            let deadline = Instant::now() + Duration::from_secs(20);
-            let ended = loop {
-                if self.listened() > before {
-                    break false;
-                }
-                if server.try_wait().unwrap().is_some() {
-                    break true;
-                }
-                assert!(Instant::now() < deadline, "the server did not come up");
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            };
-            if !ended {
-                self.server = Some(server);
-                return;
-            }
-            self.port = free_port();
-        }
-        panic!("the server did not start");
-    }
-
-    fn stop_server(&mut self) {
-        self.kill_server(TERM);
-    }
-
-    /// Ends the server with `signal`, as `kill` names it, and waits until it is gone.
-    fn kill_server(&mut self, signal: &str) {
-        if let Some(mut server) = self.server.take() {
-            let _ = Command::new("kill")
-                .arg(format!("-{signal}"))
-                .arg(server.id().to_string())
-                .status();
-            let _ = server.wait();
-        }
-    }
-
-    fn url(&self, path: &str) -> String {
-        format!("http://127.0.0.1:{}{path}", self.port)
     }
 
     /// Every request the stand-ins got, for one service.

@@ -49,7 +49,7 @@ def lock(own="0.1.28", dep="0.8.9"):
 class Chosen(unittest.TestCase):
     def test_quick_leaves_out_what_needs_the_binary_or_a_browser(self):
         left_out = set(verify.STAGES) - set(verify.chosen(verify.STAGES, quick=True))
-        self.assertEqual(left_out, {"integration", "browser", "e2e"})
+        self.assertEqual(left_out, {"chrome", "integration", "browser", "e2e"})
 
     def test_the_whole_run_takes_every_stage_in_the_order_listed(self):
         self.assertEqual(verify.chosen(verify.STAGES, quick=False), list(verify.STAGES))
@@ -77,6 +77,13 @@ class Ready(unittest.TestCase):
 
     def test_a_stage_the_run_does_not_take_is_not_waited_for(self):
         self.assertEqual(verify.ready(self.STAGES, ["second", "last"], set(), set()), ["second"])
+
+    def test_the_rust_tests_wait_for_the_browser_the_page_tests_drive(self):
+        names = verify.chosen(verify.STAGES, quick=False)
+        compiled = {"deps", "build", "compile"}
+        self.assertNotIn("integration", verify.ready(verify.STAGES, names, compiled, compiled))
+        fetched = compiled | {"chrome"}
+        self.assertIn("integration", verify.ready(verify.STAGES, names, fetched, fetched))
 
 
 class Asked(unittest.TestCase):
@@ -199,9 +206,12 @@ class Read(unittest.TestCase):
         "clippy.toml": "",
         "rust-toolchain.toml": "",
         "bin/verify": "",
+        "bin/browser": "",
+        "bin/test_browser.py": "",
         "src/job.rs": "",
         "tests/desk.rs": "",
         "tests/support/fakes.py": "",
+        "tests/support/page.js": "",
         "client/package.json": "",
         "client/package-lock.json": "",
         "client/tsconfig.json": "",
@@ -238,6 +248,9 @@ class Read(unittest.TestCase):
             "README.md": set(),
             "DESIGN.md": {"design"},
             "bin/verify": {"self"},
+            # the version of the browser the page tests (integration) drive
+            "bin/browser": {"self", "chrome", "integration"},
+            "bin/test_browser.py": {"self"},
             "client/src/lib/view.ts": client,
             # the page's tests and the stand-in for the desk they run on
             "client/src/pages/page.order.test.ts": client,
@@ -253,6 +266,7 @@ class Read(unittest.TestCase):
             "src/job.rs": rust,
             "tests/desk.rs": rust,
             "tests/support/fakes.py": rust,
+            "tests/support/page.js": rust,
             "build.rs": rust,
             "Cargo.lock": rust,
             "Cargo.toml": client | rust,

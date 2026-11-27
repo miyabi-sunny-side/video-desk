@@ -1678,7 +1678,7 @@ page, so after a version bump only `build` and `compile` run. Stages that do not
 another run side by side. At the end it prints each stage's result and seconds, and the end of the log of a stage
 that failed; the whole log is `target/verify/<stage>.log`. `bin/verify --force` runs every stage
 again, except `deps` and `browser`, which depend on `client/package.json` and its lock file
-alone.
+alone, and `chrome`, which depends on the version `bin/browser` pins.
 
 | Stage | What it checks | In `quick` |
 |---|---|---|
@@ -1693,7 +1693,8 @@ alone.
 | `compile` | `cargo test --no-run` builds the binary and the tests; Cargo itself tells what is out of date, so it always runs | yes |
 | `clippy` | Clippy, with warnings as errors | yes |
 | `unit-rust` | the Rust unit tests | yes |
-| `integration` | `cargo test`: every Rust test, among them those that run the real binary | no |
+| `chrome` | `bin/browser` fetches the browser the page tests drive, chrome-headless-shell and chromedriver of the version it pins, into `~/.cache/video-desk/browser/` once | no |
+| `integration` | `cargo test`: every Rust test, among them those that run the real binary, and the page tests of `tests/page.rs` in that browser, one after another | no |
 | `browser` | installs Chromium for Playwright | no |
 | `e2e` | Playwright drives the page of the real binary in Chromium | no |
 
@@ -1735,6 +1736,8 @@ To run some tests alone:
 DESK_TEMPO=1 cargo test --test desk           # at the pace of a desk in use
 cargo test --test desk restart::               # the tests that end the server in the middle of its work
 cargo test --test desk -- --skip restart::     # the others
+cargo test --test page -- "title"              # the page tests whose title has these words
+SHOTS=/tmp/shots cargo test --test page        # and pictures of the page for a person to look at
 npm --prefix client test -- page.order         # the page's tests in jsdom of one file
 npm --prefix client run test:e2e -- -g "title" # the end-to-end tests whose title has these words
 E2E_WORKERS=4 npm --prefix client run test:e2e # every end-to-end test, in four browsers
