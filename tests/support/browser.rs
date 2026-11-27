@@ -316,30 +316,88 @@ impl Page {
         .await;
     }
 
-    /// A key pressed and let go, as a person presses it: `Escape`, `Home`, `ArrowLeft`,
-    /// `ArrowUp`, `ArrowRight`, `ArrowDown`, `Shift`, or one of these after `Shift+`.
+    /// A key pressed and let go, as a person presses it: `Escape`, `Tab`, `Home`, `End`,
+    /// `ArrowLeft`, `ArrowUp`, `ArrowRight`, `ArrowDown`, `Shift`, a letter from `a` to `z`,
+    /// or one of these after `Control+`, `Shift+` or both. The browser does what the key does
+    /// there: it moves the focus or the caret, and undoes an edit.
     pub async fn key(&self, key: &str) {
-        let (shift, name) = key
-            .strip_prefix("Shift+")
-            .map_or((false, key), |name| (true, name));
-        let code = match name {
-            "Escape" => 27,
-            "Home" => 36,
-            "ArrowLeft" => 37,
-            "ArrowUp" => 38,
-            "ArrowRight" => 39,
-            "ArrowDown" => 40,
-            "Shift" => 16,
+        let mut modifiers = 0;
+        let mut name = key;
+        for (prefix, bit) in [("Control+", 2), ("Shift+", 8)] {
+            if let Some(rest) = name.strip_prefix(prefix) {
+                modifiers |= bit;
+                name = rest;
+            }
+        }
+        let (code, place) = match name {
+            "Escape" => (27, name.to_owned()),
+            "Tab" => (9, name.to_owned()),
+            "Home" => (36, name.to_owned()),
+            "End" => (35, name.to_owned()),
+            "ArrowLeft" => (37, name.to_owned()),
+            "ArrowUp" => (38, name.to_owned()),
+            "ArrowRight" => (39, name.to_owned()),
+            "ArrowDown" => (40, name.to_owned()),
+            "Shift" => (16, "ShiftLeft".to_owned()),
+            letter if letter.len() == 1 && letter.as_bytes()[0].is_ascii_lowercase() => (
+                u32::from(letter.as_bytes()[0].to_ascii_uppercase()),
+                format!("Key{}", letter.to_ascii_uppercase()),
+            ),
             other => panic!("the key {other} is not known here"),
         };
-        let modifiers = if shift { 8 } else { 0 };
         for kind in ["rawKeyDown", "keyUp"] {
             self.cdp(
                 "Input.dispatchKeyEvent",
-                json!({"type": kind, "key": name, "code": name, "windowsVirtualKeyCode": code, "modifiers": modifiers}),
+                json!({"type": kind, "key": name, "code": place, "windowsVirtualKeyCode": code, "modifiers": modifiers}),
             )
             .await;
         }
+    }
+
+    /// The left button pressed twice at `x`, `y` of the window, as a double click.
+    pub async fn double(&self, x: f64, y: f64) {
+        self.mouse("moved", x, y, "none").await;
+        for clicks in [1, 2] {
+            for (kind, held) in [("mousePressed", 1), ("mouseReleased", 0)] {
+                self.cdp(
+                    "Input.dispatchMouseEvent",
+                    json!({"type": kind, "x": x, "y": y, "button": "left", "buttons": held, "clickCount": clicks}),
+                )
+                .await;
+            }
+        }
+    }
+
+    /// Has the page take touches, as a phone's does (`true`), or not.
+    pub async fn touches(&self, on: bool) {
+        self.cdp(
+            "Emulation.setTouchEmulationEnabled",
+            json!({"enabled": on, "maxTouchPoints": 1}),
+        )
+        .await;
+    }
+
+    /// A finger: `kind` is "touchStart", "touchMove" or "touchEnd", at `x`, `y` of the
+    /// window.
+    pub async fn touch(&self, kind: &str, x: f64, y: f64) {
+        let points = if kind == "touchEnd" {
+            json!([])
+        } else {
+            json!([{"x": x, "y": y}])
+        };
+        self.cdp(
+            "Input.dispatchTouchEvent",
+            json!({"type": kind, "touchPoints": points}),
+        )
+        .await;
+    }
+
+    /// Has the browser fail every request whose URL matches one of `patterns` (`*` stands for
+    /// anything), as a network that drops them does; none, when `patterns` is empty.
+    pub async fn block(&self, patterns: &[&str]) {
+        self.cdp("Network.enable", json!({})).await;
+        self.cdp("Network.setBlockedURLs", json!({"urls": patterns}))
+            .await;
     }
 
     /// Saves a picture for a person to look at as `<name>.png` in the directory SHOTS names,

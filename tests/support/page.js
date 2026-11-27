@@ -28,6 +28,7 @@ window.desk = (() => {
     heading: "h1, h2, h3, h4, h5, h6",
     navigation: "nav",
     main: "main",
+    status: "output",
     form: "form[aria-label], form[aria-labelledby]",
   };
   /** The role of `element`: the one it says, or the one it has without saying so. */
@@ -150,6 +151,9 @@ window.desk = (() => {
   const words = (element) => element.textContent.replace(/\s+/g, " ").trim();
   /** The innermost element in `within` whose text is `text`, whole: null while there is none. */
   function text(text, within = document.body) {
+    if (!within) {
+      return null;
+    }
     const found = [...within.querySelectorAll("*")].filter(
       (element) =>
         words(element) === text &&
@@ -167,6 +171,31 @@ window.desk = (() => {
     return [x, y, width, height];
   }
 
+  /** The colours the test videos are made of, and black. */
+  const COLOURS = {
+    red: [255, 0, 0],
+    yellow: [255, 255, 0],
+    lime: [0, 255, 0],
+    cyan: [0, 255, 255],
+    blue: [0, 0, 255],
+    magenta: [255, 0, 255],
+    black: [0, 0, 0],
+  };
+  /** The colour of the test videos, or black, that the colour [r, g, b] is nearest to. */
+  function nearest([r, g, b]) {
+    const far = ([a, b2, c]) => Math.hypot(r - a, g - b2, b - c);
+    return Object.keys(COLOURS).reduce((best, name) =>
+      far(COLOURS[name]) < far(COLOURS[best]) ? name : best,
+    );
+  }
+  /** The colour [r, g, b] in the middle of a canvas. */
+  function middle(canvas) {
+    const [r, g, b] = canvas
+      .getContext("2d")
+      .getImageData(Math.floor(canvas.width / 2), Math.floor(canvas.height / 2), 1, 1).data;
+    return [r, g, b];
+  }
+
   return {
     role,
     name,
@@ -174,9 +203,9 @@ window.desk = (() => {
     one,
     text,
     box,
-    /** Whether `element` is there and shows: it has a box, and is not hidden. */
+    /** Whether `element` is there (not null or undefined) and shows: it has a box, and is not hidden. */
     shows: (element) =>
-      element !== null &&
+      element != null &&
       element.checkVisibility({ visibilityProperty: true }) &&
       element.getBoundingClientRect().width > 0,
     /** How far the page reaches beyond the right side of the window. */
@@ -277,27 +306,85 @@ window.desk = (() => {
       if (document.elementFromPoint(x + width / 2, y + height / 2) !== canvas) {
         return null;
       }
-      const [r, g, b] = canvas
-        .getContext("2d")
-        .getImageData(
-          Math.floor(canvas.width / 2),
-          Math.floor(canvas.height / 2),
-          1,
-          1,
-        ).data;
-      const colours = {
-        red: [255, 0, 0],
-        yellow: [255, 255, 0],
-        lime: [0, 255, 0],
-        cyan: [0, 255, 255],
-        blue: [0, 0, 255],
-        magenta: [255, 0, 255],
-        black: [0, 0, 0],
-      };
-      const far = ([a, b2, c]) => Math.hypot(r - a, g - b2, b - c);
-      return Object.keys(colours).reduce((best, name) =>
-        far(colours[name]) < far(colours[best]) ? name : best,
+      return nearest(middle(canvas));
+    },
+    nearest,
+    /** The colour [r, g, b] of the middle of the picture a video stands on, or of a picture, as the browser decodes it. */
+    drawn(source) {
+      const canvas = document.createElement("canvas");
+      canvas.width = source.videoWidth ?? source.naturalWidth;
+      canvas.height = source.videoHeight ?? source.naturalHeight;
+      canvas.getContext("2d").drawImage(source, 0, 0);
+      return middle(canvas);
+    },
+    prompt: () => one("textbox", "動画の prompt"),
+    stillWords: () => one("textbox", "どんな絵にするか"),
+    stillPrompt: () => one("textbox", "静止画の prompt"),
+    /** The pill of take `n` of an open card: what turns the card to it. */
+    pill: (card, n) => one("radio", new RegExp(`^候補 ${n}・`), card),
+    /** The pill of take `n` as it is pressed: the radio within it lets presses through. */
+    pick: (card, n) =>
+      one("radio", new RegExp(`^候補 ${n}・`), card)?.closest(".pick") ?? null,
+    /** The menu of a take. */
+    takeMenu: () => one("menu", /^候補 \d+$/),
+    /** The mark of what a card's job makes, a video or a still: its folded row shows it. */
+    kindMark: (card) => card?.querySelector(":scope > .kind svg") ?? null,
+    /**
+     * Where the parts of each card's row lie, in their order: the grip, the small picture and
+     * the mark of the kind (null where they are not shown), the row, the end of the row and
+     * the words.
+     */
+    rows: () =>
+      cards().map((card) => {
+        const part = (selector) => {
+          const found = card.querySelector(`:scope > ${selector}`);
+          if (!found || !found.checkVisibility()) {
+            return null;
+          }
+          const { x, y, width, height } = found.getBoundingClientRect();
+          return { x, y, width, height, right: x + width, middle: y + height / 2 };
+        };
+        const words = card.querySelector(".words").getBoundingClientRect();
+        return {
+          text: card.querySelector(".words").textContent,
+          height: card.getBoundingClientRect().height,
+          rail: part(".rail"),
+          thumb: part(".thumb"),
+          mark: part(".kind svg"),
+          row: part(".toggle"),
+          marks: part(".marks"),
+          words: { x: words.x, width: words.width },
+        };
+      }),
+    /** Where the list and the form (or the stage) lie: the left and the right column, or one above the other. */
+    columns() {
+      const whole = document.querySelector(".desk");
+      const style = getComputedStyle(whole);
+      const right = document.querySelector(
+        ".desk > .screen, .desk > .order:not([hidden])",
       );
+      const place = (element) => {
+        const { x, y, width, height } = element.getBoundingClientRect();
+        return { x, y, width, height };
+      };
+      return {
+        tracks: style.gridTemplateColumns.split(" ").map((track) => parseFloat(track)),
+        gap: parseFloat(style.columnGap),
+        padding: [parseFloat(style.paddingLeft), parseFloat(style.paddingRight)],
+        desk: place(whole),
+        shelf: place(document.querySelector(".desk > .shelf")),
+        right: place(right),
+        window: innerWidth,
+      };
+    },
+    /** Hands the page's input of files a PNG (given in base64) as if it was chosen in the dialog of files. */
+    handFile(data, name) {
+      const input = document.querySelector('input[type="file"]');
+      const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+      const files = new DataTransfer();
+      files.items.add(new File([bytes], name, { type: "image/png" }));
+      input.files = files.files;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
     },
   };
 })();

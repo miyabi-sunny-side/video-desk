@@ -1,13 +1,16 @@
 //! The page of the real binary in a real browser, for what only a browser's engine shows:
 //! where things lie and how big they are, what is over what, the colours the theme resolves
-//! to, decoded videos, scrolling, and the mouse dragged over the page. The rest of the page is
-//! tested in jsdom (client/src/pages/*.test.ts).
+//! to, decoded videos and pictures, the time they play for, scrolling, and the mouse and the
+//! finger dragged over the page. The rest of the page is tested in jsdom
+//! (client/src/pages/*.test.ts).
 //!
 //! One browser and one desk at a time: the tests run one after another, in the order they
 //! are written, in groups. A group starts a desk with stand-ins (tests/support/rig.rs), lays
 //! out what its tests begin with through the desk's API, and runs its tests; after a test that
-//! failed, the next one gets a desk of its own. `cargo test --test page -- <words>` runs the
-//! tests whose titles hold any of the words; `--skip <words>` leaves those out.
+//! failed, the next one gets a desk of its own. The tests of each part of the page lie in
+//! tests/page/<part>.rs, with the groups they run in (`GROUPS`). `cargo test --test page --
+//! <words>` runs the tests whose titles hold any of the words; `--skip <words>` leaves those
+//! out; SHOTS=<directory> saves the pictures the tests take for a person to look at.
 #![allow(clippy::unwrap_used)] // helpers outside #[test] fns
 use serde_json::{Value, json};
 use std::{future::Future, pin::Pin, sync::Arc, time::Instant};
@@ -19,6 +22,56 @@ use rig::{Rig, png};
 mod browser;
 #[path = "support/rig.rs"]
 mod rig;
+
+type Run = Pin<Box<dyn Future<Output = ()> + Send>>;
+/// A test: its title, and what it does on the page and the desk of its group.
+type Test = (&'static str, fn(Arc<Page>, Arc<Rig>) -> Run);
+/// What the desk of a group begins with, laid out through its API.
+type SetUp = fn(Arc<Rig>) -> Run;
+/// A group: what its desk begins with, and its tests.
+type Group = (SetUp, &'static [Test]);
+
+macro_rules! test {
+    ($title:literal, $test:ident) => {
+        ($title, |page, desk| Box::pin($test(page, desk)))
+    };
+}
+
+/// A group's set-up: what it does with the desk, through its API.
+macro_rules! set_up {
+    (|$desk:ident| $body:block) => {
+        |$desk| Box::pin(async move { $body })
+    };
+}
+
+#[path = "page/cards.rs"]
+mod cards;
+#[path = "page/form.rs"]
+mod form;
+#[path = "page/labels.rs"]
+mod labels;
+#[path = "page/order.rs"]
+mod order;
+#[path = "page/player.rs"]
+mod player;
+#[path = "page/stills.rs"]
+mod stills;
+#[path = "page/takes.rs"]
+mod takes;
+#[path = "page/windows.rs"]
+mod windows;
+
+/// The parts of the page, in the order their tests run.
+const PARTS: [&[Group]; 8] = [
+    form::GROUPS,
+    stills::GROUPS,
+    windows::GROUPS,
+    cards::GROUPS,
+    takes::GROUPS,
+    order::GROUPS,
+    player::GROUPS,
+    labels::GROUPS,
+];
 
 /// What every document of the page runs first: the finders and measures of the tests, and
 /// the intervals the page sets shortened as many times as the desk's (`DESK_TEMPO`).
@@ -88,17 +141,33 @@ image:
 ";
 /// The second of the two video models: its name is a long one.
 const MODEL_B: &str = "本体 B（丁寧に作る・名前の長いもの）";
+/// The second of the image models: its name is a long one.
+const IMAGE_B: &str = "画像 B（名前の長い、もう 1 つの系統のもの）";
+/// The models of the third family: the one reads its pictures under `<image1>`, as does the
+/// other, whose name is a long one.
+const IMAGE_Q: &str = "画像 Q";
+const IMAGE_Q_FULL: &str = "画像 Q 35（多い step で丁寧に作る、名前の長いもの）";
 
-/// Starts a desk for the page tests, with a depot of two pictures.
+/// Starts a desk for the page tests, with a depot of two pictures and ffmpeg.
 async fn start_desk() -> Rig {
+    open_desk(true, true).await
+}
+
+/// Starts a desk for the page tests: with a depot of two pictures or none, and with ffmpeg on
+/// its path or none.
+async fn open_desk(depot: bool, ffmpeg: bool) -> Rig {
     let mut desk = Rig::stand_ins();
+    let place = if depot {
+        format!("depot: http://127.0.0.1:{}\n", desk.depot)
+    } else {
+        String::new()
+    };
     let settings = format!(
-        "comfyui: http://127.0.0.1:{comfy}\noutput_dir: {output}\ngpu:\n  switch: http://127.0.0.1:{switch}\n  tenant: video\nllm:\n  url: http://127.0.0.1:{llm}/v1\ndepot: http://127.0.0.1:{depot}\nmodel:\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n{MODELS}",
+        "comfyui: http://127.0.0.1:{comfy}\noutput_dir: {output}\ngpu:\n  switch: http://127.0.0.1:{switch}\n  tenant: video\nllm:\n  url: http://127.0.0.1:{llm}/v1\n{place}model:\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n{MODELS}",
         comfy = desk.comfy,
         output = desk.path("output").display(),
         switch = desk.switch,
         llm = desk.llm,
-        depot = desk.depot,
     );
     std::fs::create_dir_all(desk.path("depot/threejs")).unwrap();
     for name in ["office.png", "other.png"] {
@@ -113,32 +182,29 @@ async fn start_desk() -> Rig {
         picture("other.png", 1, Value::Null, json!([])),
     ]});
     desk.set("depot.json", &catalog.to_string());
+    if !ffmpeg {
+        let tools = desk.path("tools");
+        std::fs::create_dir(&tools).unwrap();
+        desk.tools = Some(tools.into_os_string());
+    }
     desk.start(&settings).await;
     desk
 }
 
 // ---- the desk's API: what a group begins with ----
 
-/// Orders a video under the default label with these fields, and waits until it is made, or
-/// has failed. Answers with the job's id.
+/// Orders a video (or with `("kind", "still")`, a still) with these fields, under the label
+/// they name or the default one, and waits until it is made, or has failed. Answers with the
+/// job's id.
 async fn made(desk: &Rig, fields: &[(&str, &str)]) -> String {
-    let mut form = reqwest::multipart::Form::new();
-    for (name, value) in fields {
-        form = form.text((*name).to_owned(), (*value).to_owned());
-    }
-    let answer = desk
-        .http
-        .post(desk.url("/api/jobs"))
-        .multipart(form)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(answer.status(), 201, "the order of {fields:?}");
-    let job: Value = answer.json().await.unwrap();
-    let id = job["id"].as_str().unwrap().to_owned();
+    let id = ordered(desk, fields).await;
+    let label = fields
+        .iter()
+        .find(|(name, _)| *name == "label")
+        .map_or("default", |(_, value)| value);
     let deadline = Instant::now() + std::time::Duration::from_secs(30);
     loop {
-        let phase = jobs(desk, "default")
+        let phase = jobs(desk, label)
             .await
             .into_iter()
             .find(|job| job["id"] == id.as_str())
@@ -154,6 +220,24 @@ async fn made(desk: &Rig, fields: &[(&str, &str)]) -> String {
     }
 }
 
+/// Orders with these fields, as another page would, and answers with the job's id at once.
+async fn ordered(desk: &Rig, fields: &[(&str, &str)]) -> String {
+    let mut form = reqwest::multipart::Form::new();
+    for (name, value) in fields {
+        form = form.text((*name).to_owned(), (*value).to_owned());
+    }
+    let answer = desk
+        .http
+        .post(desk.url("/api/jobs"))
+        .multipart(form)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status(), 201, "the order of {fields:?}");
+    let job: Value = answer.json().await.unwrap();
+    job["id"].as_str().unwrap().to_owned()
+}
+
 /// The jobs of a label, in the order the desk keeps.
 async fn jobs(desk: &Rig, label: &str) -> Vec<Value> {
     let list: Value = desk
@@ -166,6 +250,15 @@ async fn jobs(desk: &Rig, label: &str) -> Vec<Value> {
         .await
         .unwrap();
     list["jobs"].as_array().unwrap().clone()
+}
+
+/// The job of the default label ordered with `words`, as the desk keeps it.
+async fn job(desk: &Rig, words: &str) -> Value {
+    jobs(desk, "default")
+        .await
+        .into_iter()
+        .find(|job| job["instruction"] == words)
+        .unwrap_or_else(|| panic!("no job of {words}"))
 }
 
 /// The words of the jobs of the default label, in the order the desk keeps.
@@ -187,29 +280,113 @@ async fn arrange(desk: &Rig, ids: &[String]) {
     assert_eq!(answer.status(), 200, "the order {ids:?}");
 }
 
+/// Adds a label, and answers with its id.
+async fn label(desk: &Rig, name: &str, r18: bool) -> String {
+    let answer = desk
+        .http
+        .post(desk.url("/api/labels"))
+        .json(&json!({"name": name, "r18": r18}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status(), 201, "the label {name}");
+    let label: Value = answer.json().await.unwrap();
+    label["id"].as_str().unwrap().to_owned()
+}
+
+/// Sends `method` to `path` of the desk with `body`, and fails unless it is done.
+async fn sent(desk: &Rig, method: reqwest::Method, path: &str, body: Value) {
+    let mut request = desk.http.request(method.clone(), desk.url(path));
+    if !body.is_null() {
+        request = request.json(&body);
+    }
+    let answer = request.send().await.unwrap();
+    assert!(
+        answer.status().is_success(),
+        "{method} {path}: {}",
+        answer.status()
+    );
+}
+
+/// Waits until the job of the default label ordered with `words` has `n` takes, every one of
+/// them over.
+async fn takes_over(desk: &Rig, words: &str, n: usize) {
+    let deadline = Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let takes = job(desk, words).await["takes"].as_array().unwrap().clone();
+        let over = takes.iter().filter(|take| {
+            matches!(
+                take["phase"].as_str(),
+                Some("done" | "failed" | "cancelled")
+            )
+        });
+        if takes.len() == n && over.count() == n {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{words}: {takes:?}");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// Gives the job ordered with `words` another take, and answers with how many it has then.
+async fn another_take(desk: &Rig, words: &str) -> usize {
+    let job = job(desk, words).await;
+    let id = job["id"].as_str().unwrap();
+    sent(
+        desk,
+        reqwest::Method::POST,
+        &format!("/api/jobs/{id}/takes"),
+        Value::Null,
+    )
+    .await;
+    job["takes"].as_array().unwrap().len() + 1
+}
+
+/// Gives the job ordered with `words` another take, made from the stand-in's `sample` (a file
+/// of the desk's directory) when one is named, and waits until it is over.
+async fn add_take(desk: &Rig, words: &str, sample: Option<&str>) {
+    if let Some(sample) = sample {
+        desk.set("sample", sample);
+    }
+    let n = another_take(desk, words).await;
+    takes_over(desk, words, n).await;
+}
+
 /// Makes a test video in the desk's directory: its pictures are `early` up to its last
 /// quarter of a second and `late` from then on, so that its last picture is told from its
-/// first and from every other video. It is one second long and has sound.
-fn film(desk: &Rig, name: &str, early: &str, late: &str, size: &str) {
+/// first and from every other video. It is one second long and has sound, unless `pictures`
+/// says how many pictures it has (24 a second): then it has none, and is exactly that long.
+fn film(desk: &Rig, name: &str, early: &str, late: &str, size: &str, pictures: Option<u32>) {
     let colour =
         |c: &str, n: u32| format!("color=c={c}:s={size}:r=24:d={:.6}", f64::from(n) / 24.0);
-    let made = std::process::Command::new("ffmpeg")
+    let mut command = std::process::Command::new("ffmpeg");
+    command
         .args(["-nostdin", "-v", "error", "-y"])
-        .args(["-f", "lavfi", "-i", &colour(early, 18)])
-        .args(["-f", "lavfi", "-i", &colour(late, 6)])
         .args([
             "-f",
             "lavfi",
             "-i",
+            &colour(early, pictures.unwrap_or(24) - 6),
+        ])
+        .args(["-f", "lavfi", "-i", &colour(late, 6)]);
+    if pictures.is_none() {
+        command.args([
+            "-f",
+            "lavfi",
+            "-i",
             "sine=frequency=440:sample_rate=44100:duration=1",
-        ])
-        .args([
-            "-filter_complex",
-            "[0:v][1:v]concat=n=2:v=1:a=0[v]",
-            "-map",
-            "[v]",
-        ])
-        .args(["-map", "2:a", "-c:a", "aac", "-shortest"])
+        ]);
+    }
+    command.args([
+        "-filter_complex",
+        "[0:v][1:v]concat=n=2:v=1:a=0[v]",
+        "-map",
+        "[v]",
+    ]);
+    if pictures.is_none() {
+        command.args(["-map", "2:a", "-c:a", "aac", "-shortest"]);
+    }
+    let made = command
         .args(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
         .arg(desk.path(name))
         .status()
@@ -226,7 +403,7 @@ async fn three(desk: &Rig) -> Vec<String> {
         ("lime.mp4", "lime", "cyan", "160x96", "二本目の動画"),
         ("blue.mp4", "blue", "magenta", "96x160", "三本目の動画"),
     ] {
-        film(desk, name, early, late, size);
+        film(desk, name, early, late, size, None);
         desk.set("sample", name);
         ids.push(made(desk, &[("instruction", words)]).await);
     }
@@ -254,9 +431,9 @@ async fn box_of(page: &Page, target: &str, args: Value) -> [f64; 4] {
     [0, 1, 2, 3].map(|n| number(&found[n]))
 }
 
-/// Presses what `target` (a script's expression, given `args`) finds with `button` of the
-/// mouse, once it shows and nothing lies over its middle: there, as a person would.
-async fn press(page: &Page, target: &str, args: Value, button: &str) {
+/// Where the mouse presses what `target` (a script's expression, given `args`) finds, once it
+/// shows and nothing lies over its middle: there, as a person would.
+async fn aim(page: &Page, target: &str, args: Value) -> (f64, f64) {
     let at = page
         .until(
             &format!("{target} can be pressed"),
@@ -266,7 +443,13 @@ async fn press(page: &Page, target: &str, args: Value, button: &str) {
             args,
         )
         .await;
-    let (x, y) = (number(&at[0]), number(&at[1]));
+    (number(&at[0]), number(&at[1]))
+}
+
+/// Presses what `target` (a script's expression, given `args`) finds with `button` of the
+/// mouse, once it shows and nothing lies over its middle: there, as a person would.
+async fn press(page: &Page, target: &str, args: Value, button: &str) {
+    let (x, y) = aim(page, target, args).await;
     page.mouse("moved", x, y, "none").await;
     page.mouse("pressed", x, y, button).await;
     page.mouse("released", x, y, button).await;
@@ -274,6 +457,13 @@ async fn press(page: &Page, target: &str, args: Value, button: &str) {
 
 async fn click(page: &Page, target: &str, args: Value) {
     press(page, target, args, "left").await;
+}
+
+/// Presses the left button at `x`, `y` of the window.
+async fn click_at(page: &Page, x: f64, y: f64) {
+    page.mouse("moved", x, y, "none").await;
+    page.mouse("pressed", x, y, "left").await;
+    page.mouse("released", x, y, "left").await;
 }
 
 /// Waits until what `script` returns is `expected`, and fails saying `what` it waited for.
@@ -289,6 +479,31 @@ async fn until_is(page: &Page, what: &str, script: &str, args: Value, expected: 
             Value::Null => json!([expected.to_string()]),
             one => json!([one, expected.to_string()]),
         },
+    )
+    .await;
+}
+
+/// Opens the page anew, of no state: what the form held and the folded cards are forgotten.
+async fn reopen(page: &Page, desk: &Rig) {
+    page.open(&desk.url("/healthz")).await;
+    page.js("localStorage.clear(); sessionStorage.clear();", Value::Null)
+        .await;
+    page.open(&desk.url("/")).await;
+}
+
+/// Waits until there are `n` cards, each holding its video when `videos`.
+async fn cards_are(page: &Page, n: usize, videos: bool) {
+    let script = if videos {
+        "return desk.cards().filter((card) => card.querySelector('video')).length;"
+    } else {
+        "return desk.cards().length;"
+    };
+    until_is(
+        page,
+        &format!("{n} cards are there"),
+        script,
+        Value::Null,
+        json!(n),
     )
     .await;
 }
@@ -321,6 +536,9 @@ async fn play(page: &Page, name: &str) {
     .await;
 }
 
+/// The player's button that pauses it, while it plays.
+const PAUSE: &str = "desk.one('button', '一時停止', desk.player())";
+
 /// Waits until the page lies in the window sideways, and fails saying where it was.
 async fn nothing_spills(page: &Page, at: &str) {
     page.until(
@@ -341,309 +559,68 @@ async fn wholly_in_sight(page: &Page, target: &str, args: Value) {
     .await;
 }
 
-// ---- the tests ----
-
-/// The cards of an empty desk become one: the words are ordered with the form.
-async fn words_become_a_video(page: Arc<Page>, desk: Arc<Rig>) {
-    let words = "猫が窓の外を見て、こちらへ振り向く";
-    page.look("dark", 1280, 720).await;
-    page.open(&desk.url("/")).await;
+/// Waits until some of what `target` finds lies in the window.
+async fn in_sight(page: &Page, target: &str, args: Value) {
     page.until(
-        "the words of the form show",
-        "return desk.shows(desk.words());",
-        Value::Null,
+        &format!("{target} is in sight"),
+        &format!("return desk.inView({target}).then((seen) => seen > 0);"),
+        args,
     )
     .await;
-    assert_eq!(
-        page.js("return desk.cards().length;", Value::Null).await,
-        0,
-        "an empty desk has no cards"
-    );
-    page.shot("empty-dark", true).await;
-    page.js("desk.fill(desk.words(), arguments[0]);", json!([words]))
-        .await;
-    click(&page, "desk.make()", Value::Null).await;
-
-    let card = "desk.cards().at(-1)";
-    page.until(
-        "the card says the words",
-        &format!("return {card}?.textContent.includes(arguments[0]);"),
-        json!([words]),
-    )
-    .await;
-    page.until(
-        "its video shows",
-        &format!("return desk.shows({card}.querySelector('video'));"),
-        Value::Null,
-    )
-    .await;
-    page.until(
-        "its video is read",
-        &format!("return {card}.querySelector('video').readyState > 0;"),
-        Value::Null,
-    )
-    .await;
-    let length = page
-        .js(
-            &format!("return {card}.querySelector('video').duration;"),
-            Value::Null,
-        )
-        .await;
-    assert!(number(&length) > 0.5, "the video is {length} seconds long");
-    page.until(
-        "the card says nothing about how it stands",
-        &format!("return desk.all('status', undefined, {card}).length === 0;"),
-        Value::Null,
-    )
-    .await;
-    // the browser decodes it and plays it on
-    page.js(
-        &format!("const video = {card}.querySelector('video'); video.muted = true; video.play();"),
-        Value::Null,
-    )
-    .await;
-    page.until(
-        "its video plays",
-        &format!(
-            "const video = {card}.querySelector('video'); \
-             return video.readyState >= 2 && video.videoWidth > 0 && video.currentTime > 0;"
-        ),
-        Value::Null,
-    )
-    .await;
-
-    // the words stay in the form to be adjusted, and the prompt can be read
-    assert_eq!(
-        page.js("return desk.words().value;", Value::Null).await,
-        words,
-        "the words stay in the form"
-    );
-    unfold(&page, 0).await;
-    click(&page, &format!("desk.text('詳しく', {card})"), Value::Null).await;
-    for said in [
-        "A video of: 猫が窓の外を見て、こちらへ振り向く",
-        "の動画です。",
-    ] {
-        page.until(
-            &format!("the card says {said}"),
-            &format!("return {card}.textContent.includes(arguments[0]);"),
-            json!([said]),
-        )
-        .await;
-    }
-    page.shot("done-dark", true).await;
 }
 
-/// The colour of the button called `name` on the first card, as a computed style says it.
-const COLOUR: &str =
-    "return getComputedStyle(desk.one('button', arguments[0], desk.cards()[0])).color;";
-
-async fn the_icon_that_deletes_is_in_the_colour_of_danger(page: Arc<Page>, desk: Arc<Rig>) {
-    page.open(&desk.url("/")).await;
+/// Waits until what `target` finds shows.
+async fn shows(page: &Page, target: &str, args: Value) {
     page.until(
-        "the card holds its video",
-        "return desk.cards()[0]?.querySelector('video');",
-        Value::Null,
+        &format!("{target} shows"),
+        &format!("return desk.shows({target});"),
+        args,
     )
     .await;
-    unfold(&page, 0).await;
-    for theme in ["dark", "light"] {
-        page.look(theme, 1280, 720).await;
-        let danger = page
-            .js("return desk.resolved('--c-danger');", Value::Null)
-            .await;
-        let ink = page
-            .js("return desk.resolved('--c-on-surface');", Value::Null)
-            .await;
-        assert_ne!(danger, ink, "danger and ink differ in the {theme}");
-        until_is(
-            &page,
-            &format!("消す is in the colour of danger in the {theme}"),
-            COLOUR,
-            json!(["消す"]),
-            danger,
-        )
-        .await;
-        for other in [
-            "ラベルを移す",
-            "コマを切り出す",
-            "同じ内容でもう一度作る",
-            "直して作る",
-        ] {
-            assert_eq!(
-                page.js(COLOUR, json!([other])).await,
-                ink,
-                "{other} in the {theme}"
-            );
-        }
-        page.shot(&format!("card-open-{theme}"), true).await;
-    }
 }
 
-/// The player's button that pauses it, while it plays.
-const PAUSE: &str = "desk.one('button', '一時停止', desk.player())";
-
-async fn the_video_on_the_stage_is_kept_in_sight(page: Arc<Page>, desk: Arc<Rig>) {
-    page.look("light", 400, 640).await;
-    page.open(&desk.url("/")).await;
+/// Waits until what `target` finds is gone, or hidden.
+async fn gone(page: &Page, target: &str, args: Value) {
     page.until(
-        "the cards hold their videos",
-        "return desk.cards().filter((card) => card.querySelector('video')).length === 3;",
-        Value::Null,
+        &format!("{target} is gone"),
+        &format!("return !desk.shows({target});"),
+        args,
     )
     .await;
-    for n in 0..3 {
-        unfold(&page, n).await;
-    }
-    play(&page, "未分類").await;
-    click(&page, PAUSE, Value::Null).await;
-    page.key("Home").await;
-    for n in [1, 2, 0] {
-        page.js("desk.fromMark(arguments[0]).click();", json!([n]))
-            .await;
-        click(&page, PAUSE, Value::Null).await;
-        page.until(
-            &format!("the video of card {n} is on the stage"),
-            "return desk.fromMark(arguments[0]).getAttribute('aria-current') === 'true';",
-            json!([n]),
-        )
-        .await;
-        // its beginning lies just below the stage, which stays where it is
-        until_is(
-            &page,
-            &format!("card {n} begins just below the stage"),
-            "const [, top] = desk.box(desk.cards()[arguments[0]]); \
-             const [, y, , height] = desk.box(desk.player()); \
-             return Math.round(top - (y + height));",
-            json!([n]),
-            json!(12),
-        )
-        .await;
-        wholly_in_sight(&page, "desk.player()", Value::Null).await;
-    }
 }
 
-async fn the_player_fits(page: Arc<Page>, desk: Arc<Rig>) {
-    let ids: Vec<String> = jobs(&desk, "default")
-        .await
-        .iter()
-        .map(|job| job["id"].as_str().unwrap().to_owned())
-        .collect();
-    for (theme, width) in LOOKS {
-        // the look before put the videos in another order
-        arrange(&desk, &ids).await;
-        page.look(theme, width, 800).await;
-        page.open(&desk.url("/")).await;
-        the_player_lies_beside_or_above_the_list(&page, theme, width).await;
-        a_tall_video_has_its_own_frame(&page, theme, width).await;
-    }
-}
-
-/// The player of the three videos, paused in the first: beside the list on a wide window,
-/// above it on a narrow one, and in sight while the list scrolls.
-async fn the_player_lies_beside_or_above_the_list(page: &Page, theme: &str, width: u32) {
-    let at = format!("{theme}, {width}px");
-    page.until(
-        "the cards hold their videos",
-        "return desk.cards().filter((card) => card.querySelector('video')).length === 3;",
-        Value::Null,
-    )
-    .await;
-    play(page, "未分類").await;
-    click(page, PAUSE, Value::Null).await;
-    page.js("desk.slide(desk.position(), '0.5');", Value::Null)
-        .await;
-    until_is(
-        page,
-        &format!("the stage is red ({at})"),
-        "return desk.onStage();",
-        Value::Null,
-        json!("red"),
-    )
-    .await;
-    nothing_spills(page, &at).await;
-    let stage = box_of(page, "desk.player()", Value::Null).await;
-    let videos = box_of(page, "desk.one('list', '作った動画')", Value::Null).await;
-    if width >= 800 {
-        // the list on the left, the stage beside it, as wide as the list
-        assert!(
-            videos[0] + videos[2] <= stage[0],
-            "{at}: {videos:?} {stage:?}"
-        );
-        assert!(
-            (stage[2] - videos[2]).abs() <= 1.0,
-            "{at}: {videos:?} {stage:?}"
-        );
-        // the stage stays in sight while the list scrolls
-        page.js(
-            "window.scrollTo(0, document.body.scrollHeight);",
-            Value::Null,
-        )
-        .await;
-        wholly_in_sight(page, "desk.player()", Value::Null).await;
-        page.js("window.scrollTo(0, 0);", Value::Null).await;
-    } else {
-        // one column: the stage, then the list, and the picture leaves the list in sight
-        assert!(
-            stage[1] + stage[3] <= videos[1],
-            "{at}: {videos:?} {stage:?}"
-        );
-        assert!(stage[2] > f64::from(width) - 32.0, "{at}: {stage:?}");
-        assert!(videos[1] < 800.0, "{at}: {videos:?}");
-        // the stage stays in sight while the list scrolls below it, and a card that is
-        // brought into sight is not left under it
-        page.js("desk.grip(2).focus();", Value::Null).await;
-        page.key("ArrowUp").await;
-        page.key("ArrowDown").await;
-        page.until(
-            "the grip of the third card has the focus",
-            "return document.activeElement === desk.grip(2);",
-            Value::Null,
-        )
-        .await;
-        wholly_in_sight(page, "desk.player()", Value::Null).await;
-        let under = box_of(page, "desk.player()", Value::Null).await;
-        let moved = box_of(page, "desk.cards()[2]", Value::Null).await;
-        assert!(moved[1] >= under[1] + under[3], "{at}: {moved:?} {under:?}");
-        assert!(moved[1] < 800.0, "{at}: {moved:?}");
-    }
-    page.shot(&format!("preview-{theme}-{width}"), false).await;
-}
-
-/// The tall video put first: the frame is its frame, and no higher than the window has room
-/// for.
-async fn a_tall_video_has_its_own_frame(page: &Page, theme: &str, width: u32) {
-    let at = format!("{theme}, {width}px");
-    page.js("desk.grip(2).focus();", Value::Null).await;
-    page.key("ArrowUp").await;
-    page.key("ArrowUp").await;
-    until_is(
-        page,
-        &format!("the tall video is first ({at})"),
-        "return desk.listed();",
-        Value::Null,
-        json!(["三本目の動画", "一本目の動画", "二本目の動画"]),
-    )
-    .await;
-    page.js("desk.slide(desk.position(), '0.5');", Value::Null)
-        .await;
-    until_is(
-        page,
-        &format!("the stage is blue ({at})"),
-        "return desk.onStage();",
-        Value::Null,
-        json!("blue"),
-    )
-    .await;
-    let frame = box_of(page, "desk.player().querySelector('.stage')", Value::Null).await;
+/// Asserts that the box `inner` lies within `x` and `right` sideways.
+fn within(inner: [f64; 4], x: f64, right: f64, what: &str) {
     assert!(
-        (frame[3] / frame[2] - 160.0 / 96.0).abs() < 0.05,
-        "{at}: the frame {frame:?} is the tall video's"
+        inner[0] >= x - 0.5 && inner[0] + inner[2] <= right + 0.5,
+        "{what}: {inner:?} lies beyond {x}..{right}"
     );
-    wholly_in_sight(page, "desk.player()", Value::Null).await;
-    nothing_spills(page, &at).await;
-    page.shot(&format!("preview-tall-{theme}-{width}"), false)
-        .await;
+}
+
+/// The looks the page is measured in: dark and light, at 1280, 400 and 320 pixels.
+const LOOKS: [(&str, u32); 6] = [
+    ("dark", 1280),
+    ("dark", 400),
+    ("dark", 320),
+    ("light", 1280),
+    ("light", 400),
+    ("light", 320),
+];
+/// The looks of what changes at 800 pixels, the narrowest window of two columns, as well.
+const LOOKS_AT_800: [(&str, u32); 8] = [
+    ("dark", 1280),
+    ("dark", 800),
+    ("dark", 400),
+    ("dark", 320),
+    ("light", 1280),
+    ("light", 800),
+    ("light", 400),
+    ("light", 320),
+];
+
+/// Words long enough to fill several lines of a narrow window.
+fn long_words() -> String {
+    "キーボードを打っていた彼女が、足先で床を軽く蹴って椅子ごと20cmほど下がり、もう一度蹴って椅子を回してこちらへ向き直り、控えめに微笑んで「お疲れ様です」と言う".repeat(2)
 }
 
 /// Where the mouse is: the drags of a test move it on from there.
@@ -734,776 +711,23 @@ async fn listed(page: &Page, what: &str, words: &[&str]) {
     .await;
 }
 
-/// Whether the video of the `n`th card has its controls: an open card's has.
-async fn controls(page: &Page, n: usize) -> bool {
-    page.js(
-        "return desk.cards()[arguments[0]].querySelector('video').hasAttribute('controls');",
-        json!([n]),
-    )
-    .await
-        == json!(true)
-}
-
-async fn the_videos_are_put_in_another_order_with_the_mouse(page: Arc<Page>, desk: Arc<Rig>) {
-    page.open(&desk.url("/")).await;
-    listed(&page, "the three cards", &["一本目", "二本目", "三本目"]).await;
+/// Waits until every video in sight has a picture: for a picture of the page to be looked at.
+async fn pictured(page: &Page) {
     page.until(
-        "the last card is in sight",
-        "return desk.inView(desk.cards().at(-1)).then((seen) => seen > 0);",
-        Value::Null,
-    )
-    .await;
-    // which is joined first can be read off the grips
-    let grips =
-        "return [0, 1, 2].map((n) => [desk.name(desk.grip(n)), desk.grip(n).textContent.trim()]);";
-    let said = [1, 2, 3].map(|n| json!([format!("{n} 本目。順番を入れ替える"), n.to_string()]));
-    assert_eq!(page.js(grips, Value::Null).await, json!(said), "the grips");
-
-    // the third is taken by its grip and dropped before the first; the first, open, is a
-    // row while it is held
-    unfold(&page, 0).await;
-    page.until(
-        "the open card's video has its controls",
-        "return desk.cards()[0].querySelector('video').hasAttribute('controls');",
-        Value::Null,
-    )
-    .await;
-    let mut hand = Hand::new(&page);
-    hand.take(2, 400.0, 12.0).await;
-    page.until(
-        "the open card is a row while one is held",
-        "return !desk.cards()[0].querySelector('video').hasAttribute('controls');",
-        Value::Null,
-    )
-    .await;
-    let tallest = page
-        .js(
-            "return Math.max(...desk.cards().map((row) => row.getBoundingClientRect().height));",
-            Value::Null,
-        )
-        .await;
-    assert_eq!(tallest, json!(64), "the rows are short while one is held");
-    assert_eq!(
-        page.js(MARK_SHOWS, Value::Null).await,
-        json!(false),
-        "no line shows before the card is over another"
-    );
-    hand.over(0, true).await;
-    page.until("the line shows where it goes", MARK_SHOWS, Value::Null)
-        .await;
-    let line = box_of(&page, "document.querySelector('.mark')", Value::Null).await;
-    let first = box_of(&page, "desk.cards()[0]", Value::Null).await;
-    assert!(
-        line[1] < first[1],
-        "the line {line:?} is before the first row {first:?}"
-    );
-    page.shot("sorting", false).await;
-    page.js("performance.clearResourceTimings();", Value::Null)
-        .await;
-    hand.drop().await;
-    page.until(
-        "the new order is saved",
-        "return performance.getEntriesByType('resource').some((one) => \
-            one.name.endsWith('/api/labels/default/order') && one.responseStatus === 200);",
-        Value::Null,
-    )
-    .await;
-
-    listed(&page, "the third is first", &["三本目", "一本目", "二本目"]).await;
-    assert_eq!(
-        page.js("return desk.grip(0).textContent.trim();", Value::Null)
-            .await,
-        "1",
-        "the first grip says 1"
-    );
-    assert_eq!(
-        page.js(
-            "return desk.cards()[0].textContent.includes('三本目');",
-            Value::Null
-        )
-        .await,
-        true,
-        "the third is the first card"
-    );
-    page.until(
-        "the card dropped is in sight",
-        "return desk.inView(desk.cards()[0]).then((seen) => seen > 0);",
-        Value::Null,
-    )
-    .await;
-    assert!(controls(&page, 1).await, "the open card is open again");
-    assert!(!controls(&page, 0).await, "the card dropped is folded");
-    assert_eq!(
-        kept(&desk).await,
-        ["三本目", "一本目", "二本目"],
-        "the desk keeps the new order"
-    );
-    page.shot("sorted", true).await;
-    more_drags_and_a_new_video(&page, &desk).await;
-}
-
-/// A row dropped below the middle of another, a drag given up, the page read again and a
-/// new video.
-async fn more_drags_and_a_new_video(page: &Page, desk: &Rig) {
-    let mut hand = Hand::new(page);
-    // a row dropped below the middle of another goes after it
-    hand.take(0, 400.0, 12.0).await;
-    hand.over(1, false).await;
-    hand.drop().await;
-    listed(page, "the first is second", &["一本目", "三本目", "二本目"]).await;
-
-    // the page is as tall with a card in hand as without, wherever the grip is taken
-    let height = "return document.documentElement.scrollHeight;";
-    let tall = page.js(height, Value::Null).await;
-    hand.take(2, 100.0, -12.0).await;
-    assert_eq!(
-        page.js(height, Value::Null).await,
-        tall,
-        "the page is as tall with a card in hand"
-    );
-    page.key("Escape").await;
-    hand.drop().await;
-    listed(
-        page,
-        "a drag given up leaves the order",
-        &["一本目", "三本目", "二本目"],
-    )
-    .await;
-
-    page.open(&desk.url("/")).await;
-    listed(page, "the order stays", &["一本目", "三本目", "二本目"]).await;
-    // a new video goes last
-    made(desk, &[("instruction", "四本目")]).await;
-    listed(
-        page,
-        "a new video goes last",
-        &["一本目", "三本目", "二本目", "四本目"],
-    )
-    .await;
-    assert_eq!(
-        page.js("return desk.grip(3).textContent.trim();", Value::Null)
-            .await,
-        "4",
-        "the new video is the fourth"
-    );
-}
-
-/// The window that translates a passage of the prompt anew.
-const RETRANSLATE: &str = "desk.dialog('訳し直す')";
-/// Its field of the Japanese.
-const JAPANESE: &str = "desk.one('textbox', '日本語の訳', desk.dialog('訳し直す'))";
-
-/// What the mouse would press on each field and button of the window `dialog` finds (near
-/// its left end, at its middle and near its right end), where that is not the window: none,
-/// when the window is in front of everything on the page.
-const UNDER: &str = "const dialog = eval(arguments[0]); const found = []; \
-    for (const part of dialog.querySelectorAll('button, input, select, textarea')) { \
-      if (!desk.shows(part)) continue; \
-      const [x, y, width, height] = desk.box(part); \
-      for (const along of [0.1, 0.5, 0.9]) { \
-        const hit = document.elementFromPoint(x + width * along, y + height / 2); \
-        if (hit === null || !dialog.contains(hit)) { \
-          found.push(`${part.getAttribute('aria-label') ?? part.textContent.trim()} is under ${hit?.outerHTML.slice(0, 80) ?? 'nothing'}`); \
-        } \
-      } \
-    } \
-    return found;";
-
-/// The card (from 0) whose video lies behind the middle line of what `target` finds, across
-/// part of its width; -1 for none.
-const BEHIND: &str = "const [x, y, width, height] = desk.box(eval(arguments[0])); const middle = y + height / 2; \
-    return desk.cards().findIndex((card) => { \
-      const video = card.querySelector('video'); if (!video) return false; \
-      const [vx, vy, vw, vh] = desk.box(video); \
-      return vx < x + width * 0.9 && vx + vw > x + width * 0.1 && middle >= vy && middle <= vy + vh; \
-    });";
-
-/// Selects `part` of the prompt as a mouse would: the page learns of it as it does of a
-/// selection made by hand.
-async fn select(page: &Page, part: &str) {
-    page.js(
-        "const box = desk.one('textbox', '動画の prompt'); const at = box.value.indexOf(arguments[0]); \
-         box.focus(); box.setSelectionRange(at, at + arguments[0].length);",
-        json!([part]),
-    )
-    .await;
-    page.key("Shift").await;
-}
-
-/// Turns the wheel beside the open window until the video of card `n` lies behind what
-/// `target` finds.
-async fn video_behind(page: &Page, n: usize, target: &str, height: f64) {
-    let to = box_of(page, target, Value::Null).await;
-    let video = box_of(
-        page,
-        "desk.cards()[arguments[0]].querySelector('video')",
-        json!([n]),
-    )
-    .await;
-    page.mouse("moved", 4.0, height - 4.0, "none").await;
-    page.wheel(
-        4.0,
-        height - 4.0,
-        video[1] + video[3] / 2.0 - (to[1] + to[3] / 2.0),
-    )
-    .await;
-    until_is(
-        page,
-        &format!("the video of card {n} is behind {target}"),
-        BEHIND,
-        json!([target]),
-        json!(n),
-    )
-    .await;
-}
-
-/// Opens the window that translates `passage` anew, and waits until its field shows.
-async fn translate_anew(page: &Page, passage: &str) {
-    select(page, passage).await;
-    click(page, "desk.one('button', '訳し直す')", Value::Null).await;
-    page.until(
-        "the field of the Japanese shows",
-        &format!("return desk.shows({JAPANESE});"),
+        "every video in sight has a picture",
+        "return [...document.querySelectorAll('video')].filter((video) => video.checkVisibility()) \
+           .every((video) => video.readyState >= 2);",
         Value::Null,
     )
     .await;
 }
 
-async fn the_window_that_translates_anew_opens_in_front_of_the_videos(
-    page: Arc<Page>,
-    desk: Arc<Rig>,
-) {
-    page.look("light", 1280, 800).await;
-    page.open(&desk.url("/")).await;
-    page.until(
-        "the cards hold their videos",
-        "return desk.cards().filter((card) => card.querySelector('video')).length === 3;",
-        Value::Null,
-    )
-    .await;
-    // the videos open, and a prompt written by the LLM to be changed before the next one
-    for n in 0..3 {
-        unfold(&page, n).await;
-    }
-    page.js("desk.fill(desk.words(), '猫が振り向く');", Value::Null)
-        .await;
-    click(&page, "desk.text('prompt を直してから作る')", Value::Null).await;
-    click(
-        &page,
-        "desk.one('button', 'prompt を書かせる')",
-        Value::Null,
-    )
-    .await;
-    page.until(
-        "the prompt is written",
-        "return /It begins\\. Slowly\\./.test(desk.one('textbox', '動画の prompt')?.value);",
-        Value::Null,
-    )
-    .await;
-
-    // what the window does, and that it is in the top layer in front of the videos and the
-    // header, is page.windows.test.ts's (jsdom); here, that nothing lies over its parts with a
-    // video behind it, then another one the list is scrolled to
-    let passage = "It begins. Slowly.";
-    for (n, theme) in [(0, "dark"), (1, "light")] {
-        page.look(theme, 1280, 800).await;
-        translate_anew(&page, passage).await;
-        video_behind(&page, n, JAPANESE, 800.0).await;
-        assert_eq!(
-            page.js(UNDER, json!([RETRANSLATE])).await,
-            json!([]),
-            "the {theme}"
-        );
-        nothing_spills(&page, theme).await;
-        page.shot(&format!("retranslate-over-videos-{theme}-1280"), false)
-            .await;
-        click(
-            &page,
-            &format!("desk.one('button', '閉じる', {RETRANSLATE})"),
-            Value::Null,
-        )
-        .await;
-        page.until(
-            "the window is gone",
-            &format!("return {RETRANSLATE} === null;"),
-            Value::Null,
-        )
-        .await;
-    }
-
-    // around it the scrim is what a press lands on: beside the window, not on the header, the
-    // list or the form behind it
-    for target in [
-        "desk.one('button', 'ラベルを足す')",
-        "desk.cards()[1].querySelector('video')",
-        "desk.make()",
-    ] {
-        translate_anew(&page, passage).await;
-        let at = box_of(&page, target, Value::Null).await;
-        let frame = box_of(&page, RETRANSLATE, Value::Null).await;
-        // the left end of the video, the middle of the rest: beside the window
-        let x = if target.contains("video") {
-            at[0] + 16.0
-        } else {
-            at[0] + at[2] / 2.0
-        };
-        let y = at[1] + at[3] / 2.0;
-        assert!(
-            x < frame[0] || x > frame[0] + frame[2],
-            "{target} at {x} is beside {frame:?}"
-        );
-        assert_eq!(
-            page.js(
-                &format!("return {target}.contains(document.elementFromPoint(arguments[0], arguments[1]));"),
-                json!([x, y]),
-            )
-            .await,
-            json!(false),
-            "{target} is not what a press at {x}, {y} lands on"
-        );
-        page.mouse("moved", x, y, "none").await;
-        page.mouse("pressed", x, y, "left").await;
-        page.mouse("released", x, y, "left").await;
-        page.until(
-            "the window is gone",
-            &format!("return {RETRANSLATE} === null;"),
-            Value::Null,
-        )
-        .await;
-    }
-}
-
-/// Five labels, one of them R18, and one with a long name.
-async fn five_labels(desk: &Rig) {
-    for (name, r18) in [
-        ("解説", false),
-        ("長い名前のラベルを横に並べて確かめる", false),
-        ("別室", true),
-        ("下書き", false),
-        ("保管", false),
-    ] {
-        let answer = desk
-            .http
-            .post(desk.url("/api/labels"))
-            .json(&json!({"name": name, "r18": r18}))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(answer.status(), 201, "the label {name}");
-    }
-}
-
-/// Waits until what `target` finds shows.
-async fn shows(page: &Page, target: &str, args: Value) {
-    page.until(
-        &format!("{target} shows"),
-        &format!("return desk.shows({target});"),
-        args,
-    )
-    .await;
-}
-
-/// The looks the page is measured in: dark and light, at 1280, 400 and 320 pixels.
-const LOOKS: [(&str, u32); 6] = [
-    ("dark", 1280),
-    ("dark", 400),
-    ("dark", 320),
-    ("light", 1280),
-    ("light", 400),
-    ("light", 320),
-];
-
-/// The newest card.
-const NEWEST: &str = "desk.cards().at(-1)";
-
-/// Words long enough to fill several lines of a narrow window.
-fn long_words() -> String {
-    "キーボードを打っていた彼女が、足先で床を軽く蹴って椅子ごと20cmほど下がり、もう一度蹴って椅子を回してこちらへ向き直り、控えめに微笑んで「お疲れ様です」と言う".repeat(2)
-}
-
-/// What lies on the page is measured in every look once it is there, as it is: the window
-/// takes the next size and the page lays itself out again.
-async fn nothing_spills_sideways(page: Arc<Page>, desk: Arc<Rig>) {
-    for (theme, width) in LOOKS {
-        page.look(theme, width, 800).await;
-        page.open(&desk.url("/")).await;
-        shows(&page, "desk.tab('保管')", Value::Null).await;
-        nothing_spills(&page, &format!("{theme}, {width}px, the tabs")).await;
-    }
-    the_form_spills_nothing(&page).await;
-    the_cards_spill_nothing(&page, &desk).await;
-    for (theme, width) in LOOKS {
-        what_opens_spills_nothing(&page, theme, width).await;
-    }
-    the_export_spills_nothing(&page, &desk).await;
-}
-
-/// The form with long words, a picture to begin with and two reference pictures, a length
-/// and the model with the long name.
-async fn the_form_spills_nothing(page: &Page) {
-    page.look("dark", 1280, 800).await;
-    page.js(
-        "desk.fill(desk.words(), arguments[0]);",
-        json!([long_words()]),
-    )
-    .await;
-    click(
-        page,
-        "desk.one('button', undefined, desk.slot('開始画'))",
-        Value::Null,
-    )
-    .await;
-    click(
-        page,
-        "desk.one('button', '執務室', desk.dialog('開始画を選ぶ'))",
-        Value::Null,
-    )
-    .await;
-    click(
-        page,
-        "desk.one('button', undefined, desk.slot('設定画'))",
-        Value::Null,
-    )
-    .await;
-    let refs = "desk.dialog('設定画を選ぶ')";
-    click(
-        page,
-        &format!("desk.one('tab', 'depot', {refs})"),
-        Value::Null,
-    )
-    .await;
-    click(
-        page,
-        &format!("desk.one('button', '執務室', {refs})"),
-        Value::Null,
-    )
-    .await;
-    click(
-        page,
-        &format!("desk.one('button', 'threejs/other.png', {refs})"),
-        Value::Null,
-    )
-    .await;
-    for (theme, width) in LOOKS {
-        page.look(theme, width, 800).await;
-        nothing_spills(page, &format!("{theme}, {width}px, two pictures chosen")).await;
-        page.shot(&format!("picker-many-{theme}-{width}"), true)
-            .await;
-    }
-    click(
-        page,
-        &format!("desk.one('button', '2 枚を入れる', {refs})"),
-        Value::Null,
-    )
-    .await;
-    // the shortest length, so that its card is among those measured, and the model with the
-    // long name, in the form and on the card
-    click(page, "desk.text('1 秒')", Value::Null).await;
-    page.js(
-        "desk.choose(desk.one('combobox', 'モデル'), arguments[0]);",
-        json!([MODEL_B]),
-    )
-    .await;
-    for (theme, width) in LOOKS {
-        page.look(theme, width, 800).await;
-        let select = box_of(page, "desk.one('combobox', 'モデル')", Value::Null).await;
-        assert!(
-            select[0] >= 0.0 && select[0] + select[2] <= f64::from(width),
-            "{theme}, {width}px: the model {select:?}"
-        );
-    }
-}
-
-/// A video made of the form, one that failed, and both cards open.
-async fn the_cards_spill_nothing(page: &Page, desk: &Rig) {
-    click(page, "desk.make()", Value::Null).await;
-    page.until(
-        "the video is made",
-        &format!("return {NEWEST}?.dataset.phase === 'done';"),
-        Value::Null,
-    )
-    .await;
-    unfold(page, 0).await;
-    page.until(
-        "its card says it is of one second",
-        &format!("return {NEWEST}.textContent.includes('・1 秒');"),
-        Value::Null,
-    )
-    .await;
-    // two columns on a wide window, the videos on the left; one column on a narrow one
-    for (theme, width) in LOOKS {
-        page.look(theme, width, 800).await;
-        let at = format!("{theme}, {width}px");
-        let form = box_of(page, "document.querySelector('form')", Value::Null).await;
-        let videos = box_of(page, "desk.one('list', '作った動画')", Value::Null).await;
-        if width >= 800 {
-            assert!(
-                videos[0] + videos[2] <= form[0],
-                "{at}: {videos:?} {form:?}"
-            );
-            assert!(
-                (videos[1] - form[1]).abs() < 8.0,
-                "{at}: {videos:?} {form:?}"
-            );
-        } else {
-            assert!(form[1] + form[3] <= videos[1], "{at}: {videos:?} {form:?}");
-            assert!(videos[0] < 16.0, "{at}: {videos:?}");
-            assert!(videos[2] > f64::from(width) - 32.0, "{at}: {videos:?}");
-        }
-    }
-    click(
-        page,
-        &format!("desk.one('button', 'コマを切り出す', {NEWEST})"),
-        Value::Null,
-    )
-    .await;
-    for (theme, width) in LOOKS {
-        page.look(theme, width, 800).await;
-        shows(
-            page,
-            &format!("desk.one('group', 'コマを切り出す', {NEWEST})"),
-            Value::Null,
-        )
-        .await;
-    }
-    // another job: the same words once more would be another take of the first
-    desk.set("comfy_error", "");
-    page.js(
-        "desk.fill(desk.words(), arguments[0]);",
-        json!([format!("{}。", long_words())]),
-    )
-    .await;
-    click(page, "desk.make()", Value::Null).await;
-    until_is(
-        page,
-        "the second video fails",
-        &format!("return desk.one('status', undefined, {NEWEST})?.textContent.trim();"),
-        Value::Null,
-        json!("ComfyUI で動画を作れませんでした"),
-    )
-    .await;
-    desk.clear("comfy_error");
-}
-
-/// Every card open, a card in hand, and each window and menu that opens over the page, in
-/// one look.
-async fn what_opens_spills_nothing(page: &Page, theme: &str, width: u32) {
-    let at = format!("{theme}, {width}px");
-    page.look(theme, width, 800).await;
-    page.js("window.scrollTo(0, 0);", Value::Null).await;
-    // every card open, with what it tells in detail (a tab opened in the look before folded
-    // them)
-    for n in 0..2 {
-        unfold(page, n).await;
-        let detail = "desk.text('詳しく', desk.cards()[arguments[0]])";
-        let open = format!("return {detail}.closest('details').open;");
-        if page.js(&open, json!([n])).await != json!(true) {
-            click(page, detail, json!([n])).await;
-        }
-    }
-    nothing_spills(page, &format!("{at}, every card open")).await;
-    page.shot(&format!("all-{theme}-{width}"), true).await;
-    // a card in hand: the rows are short and nothing spills
-    let mut hand = Hand::new(page);
-    hand.take(1, 300.0, 12.0).await;
-    hand.over(0, true).await;
-    page.until("the line shows where it goes", MARK_SHOWS, Value::Null)
-        .await;
-    nothing_spills(page, &format!("{at}, a card in hand")).await;
-    page.shot(&format!("sorting-{theme}-{width}"), false).await;
-    page.key("Escape").await;
-    hand.drop().await;
-    if width >= 800 {
-        // the form stays in sight while the videos scroll
-        page.js(
-            "window.scrollTo(0, document.body.scrollHeight);",
-            Value::Null,
-        )
-        .await;
-        page.until(
-            "the button that makes is in sight",
-            "return desk.inView(desk.make()).then((seen) => seen > 0);",
-            Value::Null,
-        )
-        .await;
-    }
-    page.js("window.scrollTo(0, 0);", Value::Null).await;
-    click(
-        page,
-        "desk.one('button', undefined, desk.slot('終了画'))",
-        Value::Null,
-    )
-    .await;
-    shows(page, "desk.one('dialog')", Value::Null).await;
-    nothing_spills(page, &format!("{at}, the pictures to choose from")).await;
-    page.key("Escape").await;
-
-    // the tabs and what opens from them
-    click(
-        page,
-        &format!("desk.one('button', 'ラベルを移す', {NEWEST})"),
-        Value::Null,
-    )
-    .await;
-    shows(page, "desk.dialog('ラベルを移す')", Value::Null).await;
-    nothing_spills(page, &format!("{at}, moving a video")).await;
-    page.shot(&format!("move-{theme}-{width}"), false).await;
-    page.key("Escape").await;
-    click(page, "desk.one('button', 'ラベルを足す')", Value::Null).await;
-    shows(page, "desk.dialog('ラベルを足す')", Value::Null).await;
-    nothing_spills(page, &format!("{at}, adding a label")).await;
-    page.shot(&format!("add-{theme}-{width}"), false).await;
-    page.key("Escape").await;
-    // the last tab is brought into view when it is open; its menu stays inside the window
-    click(page, "desk.tab('保管')", Value::Null).await;
-    press(page, "desk.tab('保管')", Value::Null, "right").await;
-    let menu = box_of(page, "desk.menu()", Value::Null).await;
-    assert!(
-        menu[0] >= 0.0 && menu[0] + menu[2] <= f64::from(width),
-        "{at}: the menu {menu:?}"
-    );
-    nothing_spills(page, &format!("{at}, the menu of a tab")).await;
-    page.shot(&format!("tabs-{theme}-{width}"), false).await;
-    page.key("Escape").await;
-    click(page, "desk.tab('未分類')", Value::Null).await;
-}
-
-/// Writing a label's videos to the depot: a failure with its reason, then the result.
-async fn the_export_spills_nothing(page: &Page, desk: &Rig) {
-    desk.set("depot_full", "");
-    play(page, "未分類").await;
-    click(
-        page,
-        "desk.one('button', 'depot に書き出す', desk.player())",
-        Value::Null,
-    )
-    .await;
-    until_is(
-        page,
-        "the export fails",
-        "return desk.one('status', undefined, desk.exportRow())?.textContent.trim();",
-        Value::Null,
-        json!("depot へ送れませんでした"),
-    )
-    .await;
-    click(page, "desk.text('詳しく', desk.exportRow())", Value::Null).await;
-    for (theme, width) in LOOKS {
-        page.look(theme, width, 800).await;
-        nothing_spills(page, &format!("{theme}, {width}px, a failed export")).await;
-        page.shot(&format!("export-failed-{theme}-{width}"), true)
-            .await;
-    }
-    desk.clear("depot_full");
-    click(
-        page,
-        "desk.one('button', 'もう一度書き出す', desk.exportRow())",
-        Value::Null,
-    )
-    .await;
-    shows(
-        page,
-        "desk.one('link', undefined, desk.exportRow())",
-        Value::Null,
-    )
-    .await;
-    for (theme, width) in LOOKS {
-        page.look(theme, width, 800).await;
-        nothing_spills(page, &format!("{theme}, {width}px, an export done")).await;
-        page.shot(&format!("export-done-{theme}-{width}"), true)
-            .await;
-    }
-}
+/// The colour (of the test videos, or black) the middle of the video of the `n`th card shows,
+/// as the browser decodes the picture it stands on; null until it has one.
+const CARD_COLOUR: &str = "const video = desk.cards()[arguments[0]]?.querySelector('video'); \
+    return video && video.readyState >= 2 ? desk.nearest(desk.drawn(video)) : null;";
 
 // ---- running them ----
-
-type Run = Pin<Box<dyn Future<Output = ()> + Send>>;
-/// A test: its title, and what it does on the page and the desk of its group.
-type Test = (&'static str, fn(Arc<Page>, Arc<Rig>) -> Run);
-/// What the desk of a group begins with, laid out through its API.
-type SetUp = fn(Arc<Rig>) -> Run;
-/// A group: what its desk begins with, and its tests.
-type Group = (SetUp, &'static [Test]);
-
-macro_rules! test {
-    ($title:literal, $test:ident) => {
-        ($title, |page, desk| Box::pin($test(page, desk)))
-    };
-}
-
-/// The tests, in the order they run.
-const GROUPS: &[Group] = &[
-    (
-        |_| Box::pin(async {}),
-        &[test!(
-            "words become a video that plays on the page",
-            words_become_a_video
-        )],
-    ),
-    (
-        |desk| {
-            Box::pin(async move {
-                made(&desk, &[("instruction", "猫が窓の外を見る")]).await;
-            })
-        },
-        &[test!(
-            "the icon that deletes a job is in the colour of danger, in the dark and in the light",
-            the_icon_that_deletes_is_in_the_colour_of_danger
-        )],
-    ),
-    (
-        |desk| {
-            Box::pin(async move {
-                three(&desk).await;
-            })
-        },
-        &[test!(
-            "the video on the stage is kept in sight where its card is higher than the room below the stage",
-            the_video_on_the_stage_is_kept_in_sight
-        )],
-    ),
-    (
-        |desk| {
-            Box::pin(async move {
-                three(&desk).await;
-            })
-        },
-        &[test!("the player fits", the_player_fits)],
-    ),
-    (
-        |desk| {
-            Box::pin(async move {
-                for words in ["一本目", "二本目", "三本目"] {
-                    made(&desk, &[("instruction", words)]).await;
-                }
-            })
-        },
-        &[test!(
-            "the videos of a label are put in another order with the mouse, and stay so",
-            the_videos_are_put_in_another_order_with_the_mouse
-        )],
-    ),
-    (
-        |desk| {
-            Box::pin(async move {
-                for words in ["一本目の動画", "二本目の動画", "三本目の動画"] {
-                    made(&desk, &[("instruction", words)]).await;
-                }
-            })
-        },
-        &[test!(
-            "the window that translates anew opens in front of the videos; what lies around it is not pressed",
-            the_window_that_translates_anew_opens_in_front_of_the_videos
-        )],
-    ),
-    (
-        |desk| {
-            Box::pin(async move {
-                five_labels(&desk).await;
-            })
-        },
-        &[test!("nothing spills sideways", nothing_spills_sideways)],
-    ),
-];
 
 /// Which tests a run takes, as `cargo test` passes its words on: titles that hold any of the
 /// words (all, when there are none), and none that hold a word after `--skip`; with
@@ -1546,8 +770,9 @@ fn said(panic: &(dyn std::any::Any + Send)) -> String {
 async fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let chosen = chosen(&args);
-    let groups: Vec<(SetUp, Vec<&Test>)> = GROUPS
+    let groups: Vec<(SetUp, Vec<&Test>)> = PARTS
         .iter()
+        .flat_map(|groups| groups.iter())
         .map(|(set_up, tests)| {
             (
                 *set_up,
@@ -1599,11 +824,14 @@ async fn main() -> std::process::ExitCode {
                     }
                 }
             };
-            // each test begins on a page of no state, in a window of 1280 by 720 in the light
+            // each test begins on a page of no state, in a window of 1280 by 720 in the light,
+            // that takes no touches and whose requests all go through
             page.open(&desk.url("/healthz")).await;
             page.js("localStorage.clear(); sessionStorage.clear();", Value::Null)
                 .await;
             page.look("light", 1280, 720).await;
+            page.touches(false).await;
+            page.block(&[]).await;
             let began = Instant::now();
             let ran = tokio::spawn(test(page.clone(), desk)).await;
             let took = began.elapsed().as_secs_f64();
