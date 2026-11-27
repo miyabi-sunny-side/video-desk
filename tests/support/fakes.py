@@ -762,7 +762,9 @@ class Llm(Base):
         asked = (data.get("response_format") or {}).get("json_schema", {}).get("name")
         # the real one writes the keys of its answer in the order the schema names them
         schema = (data.get("response_format") or {}).get("json_schema", {}).get("schema") or {}
-        order = list(schema.get("properties", {})) + list(schema.get("properties", {}).get("parts", {}).get("items", {}).get("properties", {}))
+        # the keys of the answer, then those of one of its parts (a still) or steps (a video)
+        properties = schema.get("properties", {})
+        order = list(properties) + [key for many in ("parts", "steps") for key in properties.get(many, {}).get("items", {}).get("properties", {})]
         noted = {"texts": texts, "images": images, "seed": data.get("seed"), "model": data.get("model"), "asked": asked, "order": order,
                  "system": data["messages"][0]["content"].split(".")[0]}
         note(self.service, "POST", self.path, noted)

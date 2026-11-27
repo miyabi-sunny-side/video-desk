@@ -4,8 +4,12 @@
 //! by one, the camera, the sounds) and [`Written::prompt`] puts them together, so a part cannot be
 //! lost between what the LLM understood and what the video model reads. With each step the LLM
 //! copies the user's own words it carries, and [`left_out`] finds the words it copied nowhere.
-use crate::{shot::Shape, tags::Tags};
-use serde_json::{Map, Value, json};
+use crate::{
+    depict::{Body, object},
+    shot::Shape,
+    tags::Tags,
+};
+use serde_json::{Value, json, value::RawValue};
 
 /// What the LLM is told about its job.
 pub const SYSTEM: &str = include_str!("rewrite_system.txt");
@@ -81,7 +85,7 @@ pub struct Ask<'a> {
 
 /// The body for `POST /chat/completions`.
 #[must_use]
-pub fn body(model: Option<&str>, ask: &Ask) -> Value {
+pub fn body(model: Option<&str>, ask: &Ask) -> Body {
     let mut content = vec![json!({
         "type": "text",
         "text": format!(
@@ -114,74 +118,44 @@ pub fn body(model: Option<&str>, ask: &Ask) -> Value {
         .iter()
         .filter(|sight| matches!(sight.role, Role::Reference(_)))
         .count();
-    let mut body = json!({
-        "messages": [
-            {"role": "system", "content": SYSTEM},
-            {"role": "user", "content": content},
-        ],
-        "max_tokens": 2048,
-        // low: the user's words are carried over, not retold
-        "temperature": 0.3,
-        "seed": ask.seed,
-        // llama.cpp hands this to the chat template: answer without thinking first
-        "chat_template_kwargs": {"enable_thinking": false},
-        "response_format": {
-            "type": "json_schema",
-            "json_schema": {
-                "name": "video_prompt",
-                "strict": true,
-                "schema": schema(refs),
-            },
-        },
-    });
-    if let Some(model) = model {
-        body["model"] = json!(model);
-    }
-    body
+    let messages = json!([
+        {"role": "system", "content": SYSTEM},
+        {"role": "user", "content": content},
+    ]);
+    // low: the user's words are carried over, not retold
+    Body::new(model, messages, 0.3, ask.seed, "video_prompt", schema(refs))
 }
 
-/// What the LLM answers with. The keys come in the order it has to think in: what each
-/// reference shows (under its own tag: in a plain list it loses count with many pictures), which
-/// of the user's words are not steps, the first moment, then the steps one by one, each from the
-/// user's own words to their translation and back.
-fn schema(refs: usize) -> Value {
-    let text = json!({"type": "string"});
+/// What the LLM answers with. The keys come in the order it has to think in, as the LLM writes
+/// its answer in the order the schema names them: what each reference shows (under its own tag:
+/// in a plain list it loses count with many pictures), which of the user's words are not steps,
+/// the first moment, then the steps one by one, each from the user's own words to their
+/// translation and back.
+fn schema(refs: usize) -> Box<RawValue> {
+    const TEXT: &str = r#"{"type":"string"}"#;
+    let text = |key| (key, TEXT.to_owned());
     let tags: Vec<String> = (1..=refs).map(tag).collect();
-    let pictures: Map<String, Value> = tags.iter().map(|tag| (tag.clone(), text.clone())).collect();
-    json!({
-        "type": "object",
-        "properties": {
-            "pictures": {
-                "type": "object",
-                "properties": pictures,
-                "required": tags,
-                "additionalProperties": false,
-            },
-            "setting": {"type": "array", "items": text},
-            "scene": text,
-            "steps": {
-                "type": "array",
-                "minItems": 1,
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "words": text,
-                        "does": text,
-                        "how": text,
-                        "seconds": {"type": "number"},
-                        "back": text,
-                    },
-                    "required": ["words", "does", "how", "seconds", "back"],
-                    "additionalProperties": false,
-                },
-            },
-            "camera": text,
-            "keeps": text,
-            "sounds": text,
-        },
-        "required": ["pictures", "setting", "scene", "steps", "camera", "keeps", "sounds"],
-        "additionalProperties": false,
-    })
+    let shown: Vec<(&str, String)> = tags.iter().map(|tag| text(tag.as_str())).collect();
+    let step = object(&[
+        text("words"),
+        text("does"),
+        text("how"),
+        ("seconds", r#"{"type":"number"}"#.to_owned()),
+        text("back"),
+    ]);
+    let schema = object(&[
+        ("pictures", object(&shown)),
+        ("setting", format!(r#"{{"type":"array","items":{TEXT}}}"#)),
+        text("scene"),
+        (
+            "steps",
+            format!(r#"{{"type":"array","minItems":1,"items":{step}}}"#),
+        ),
+        text("camera"),
+        text("keeps"),
+        text("sounds"),
+    ]);
+    RawValue::from_string(schema).expect("the schema is JSON")
 }
 
 /// One thing that happens in the video, carried over from the user's words.
@@ -572,6 +546,20 @@ fn capitalized(text: &str) -> String {
     })
 }
 
+/// Checks that `keys` are named, as keys of a JSON object, in this order in `json`.
+#[cfg(test)]
+pub(crate) fn named_in_order(json: &str, keys: &[&str]) {
+    let at = |key: &str| {
+        let named = format!("\"{key}\":");
+        json.find(&named)
+            .unwrap_or_else(|| panic!("{key} is named in {json}"))
+    };
+    assert!(
+        keys.windows(2).all(|pair| at(pair[0]) < at(pair[1])),
+        "{keys:?} are named in this order in {json}"
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -585,6 +573,11 @@ mod tests {
             seed: 11,
             missed: &[],
         }
+    }
+
+    /// The body as it is sent, read back.
+    fn sent(model: Option<&str>, ask: &Ask) -> Value {
+        serde_json::to_value(body(model, ask)).expect("a body is JSON")
     }
 
     fn reply(content: &str) -> Value {
@@ -638,7 +631,7 @@ mod tests {
 
     #[test]
     fn the_request_states_the_length_and_the_frame_before_the_users_words() {
-        let body = body(None, &ask(&[]));
+        let body = sent(None, &ask(&[]));
         assert_eq!(body["messages"][0]["role"], "system");
         assert_eq!(body["messages"][0]["content"], SYSTEM);
         let content = body["messages"][1]["content"].as_array().expect("parts");
@@ -673,13 +666,50 @@ mod tests {
     }
 
     #[test]
+    fn the_answer_is_asked_for_in_the_order_the_llm_has_to_think_in() {
+        // the LLM writes its keys in the order the schema names them: the user's own words
+        // before their translation, the translation before it is said back
+        let sights = [
+            Sight {
+                role: Role::Reference(1),
+                data_url: "data:a".into(),
+            },
+            Sight {
+                role: Role::Reference(2),
+                data_url: "data:b".into(),
+            },
+        ];
+        let sent = serde_json::to_string(&body(None, &ask(&sights))).expect("a body is JSON");
+        let schema = &sent[sent.find("\"schema\":").expect("a schema is sent")..];
+        named_in_order(
+            schema,
+            &[
+                "pictures",
+                "<Picture 1>",
+                "<Picture 2>",
+                "setting",
+                "scene",
+                "steps",
+                "words",
+                "does",
+                "how",
+                "seconds",
+                "back",
+                "camera",
+                "keeps",
+                "sounds",
+            ],
+        );
+    }
+
+    #[test]
     fn words_the_last_answer_left_out_are_named_when_asking_again() {
         let missed = strings(&["こちらを見ながら", "ゆっくり"]);
         let again = Ask {
             missed: &missed,
             ..ask(&[])
         };
-        let content = body(None, &again)["messages"][1]["content"].clone();
+        let content = sent(None, &again)["messages"][1]["content"].clone();
         let texts: Vec<&str> = content
             .as_array()
             .expect("parts")
@@ -715,7 +745,7 @@ mod tests {
                 data_url: "data:d".into(),
             },
         ];
-        let body = body(Some("gemma"), &ask(&sights));
+        let body = sent(Some("gemma"), &ask(&sights));
         assert_eq!(body["model"], "gemma");
         let content = body["messages"][1]["content"].as_array().expect("parts");
         let texts: Vec<&str> = content.iter().filter_map(|p| p["text"].as_str()).collect();
@@ -1000,7 +1030,7 @@ mod tests {
             ..ask(&[])
         };
         assert_eq!(
-            body(None, &short)["messages"][1]["content"][0]["text"],
+            sent(None, &short)["messages"][1]["content"][0]["text"],
             "Length of the video: 1 second. Frame: 16:9, landscape."
         );
     }

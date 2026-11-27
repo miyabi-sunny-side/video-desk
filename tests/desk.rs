@@ -809,6 +809,14 @@ async fn words_become_a_video() {
         ])
     );
     assert_eq!(
+        asked[0]["order"],
+        json!([
+            "pictures", "setting", "scene", "steps", "camera", "keeps", "sounds", "words", "does",
+            "how", "seconds", "back"
+        ]),
+        "the order the LLM writes its answer in: the user's own words before their translation"
+    );
+    assert_eq!(
         job["prompt"],
         "A video of: 猫が振り向く\n\
          \n\

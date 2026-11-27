@@ -220,7 +220,7 @@ impl Body {
 
 /// A JSON schema for an object with these properties, in this order, all of them required.
 /// `properties` are a name and the schema of its value, as JSON.
-fn object(properties: &[(&str, String)]) -> String {
+pub(crate) fn object(properties: &[(&str, String)]) -> String {
     let name = |name: &str| Value::from(name).to_string();
     let named: Vec<String> = properties
         .iter()
@@ -615,18 +615,7 @@ mod tests {
     fn the_answer_is_asked_for_in_the_order_the_llm_has_to_think_in() {
         // the LLM writes its keys in the order the schema names them: the user's own words
         // before their translation, the translation before it is said back
-        let ordered = |schema: &str, keys: &[&str]| {
-            let at = |key: &str| {
-                let named = format!("\"{key}\":");
-                schema
-                    .find(&named)
-                    .unwrap_or_else(|| panic!("{key} is named in {schema}"))
-            };
-            assert!(
-                keys.windows(2).all(|pair| at(pair[0]) < at(pair[1])),
-                "{keys:?} are named in this order in {schema}"
-            );
-        };
+        let ordered = rewrite::named_in_order;
         let sights = [
             sight(Role::Base, "data:a"),
             sight(Role::Reference(2), "data:b"),
