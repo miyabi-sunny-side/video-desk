@@ -336,6 +336,19 @@ async fn the_videos_of_a_label_play_one_after_the_other(page: Arc<Page>, desk: A
     page.shot("preview-ended", true).await;
 }
 
+/// The longest frame of the page, in milliseconds, among those that end from `from` to `to`
+/// (milliseconds, as `at` in the notes): the time from the note before to the note.
+fn frames(notes: &[Value]) -> impl Fn(f64, f64) -> f64 + '_ {
+    move |from, to| {
+        notes
+            .windows(2)
+            .map(|pair| (number(&pair[0]["at"]), number(&pair[1]["at"])))
+            .filter(|&(_, end)| end >= from && end <= to)
+            .map(|(begin, end)| end - begin)
+            .fold(0.0, f64::max)
+    }
+}
+
 /// Makes a test video of a second at 24 pictures a second, with sound: its first picture is
 /// `first`, the others are `rest`.
 fn opening(desk: &Rig, name: &str, first: &str, rest: &str) {
@@ -391,12 +404,21 @@ async fn videos_with_sound_go_on_from_one_to_the_next_without_a_halt(
         );
     }
     // from the second picture of the first video to that of the third, the first two videos
-    // and their seams take as long as the two videos are: 0.03 seconds for each at most
+    // and their seams take as long as the two videos are, give or take frames of the page:
+    // the next video is set moving on a frame, so each seam may be a frame off (README,
+    // Limits), and each end is seen on the frame after it shows. A busy machine draws longer
+    // frames; a halt at a seam is longer than the frames around it
     let took = (at("blue") - at("red")) / 1000.0;
     let two = lengths[0] + lengths[1];
+    let frame = frames(notes);
+    let seams = ["cyan", "yellow"].map(|first| frame(at(first) - 100.0, at(first)));
+    let ends = frame(at("red"), at("red")).max(frame(at("blue"), at("blue")));
+    // and a few milliseconds a note is taken late within its frame
+    let margin = (seams[0] + seams[1] + ends) / 1000.0 + 0.005;
     assert!(
-        (took - two).abs() < 0.03 * 2.0,
-        "{took} seconds for videos of {two}"
+        (took - two).abs() < margin,
+        "{took} seconds for videos of {two}, with frames of {seams:?} ms at the seams and \
+         {ends} ms at the ends"
     );
 }
 
