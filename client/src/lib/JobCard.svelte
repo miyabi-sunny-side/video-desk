@@ -1917,10 +1917,12 @@
       border-radius: var(--radius-sm)
       object-fit: contain
 
+  // what was said back, then what the prompt left out and where it differs, a line each
   .gist
     overflow-wrap: anywhere
     color: var(--c-muted)
     font-size: var(--fs-sm)
+    white-space: pre-line
 
   .foot
     display: flex
@@ -1988,6 +1990,7 @@
   .said
     margin-top: var(--sp-2)
     overflow-wrap: anywhere
+    white-space: pre-line
 
   pre
     margin: var(--sp-2) 0 0

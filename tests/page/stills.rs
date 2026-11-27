@@ -271,6 +271,76 @@ async fn stills_of_the_third_family_fit(page: Arc<Page>, desk: Arc<Rig>) {
     }
 }
 
+/// A reader of the prompt that finds the light kept where the background is changed.
+const LIGHT_KEPT: &str = r#"{"orders": [{"words": "", "by": [1], "back": "", "same": "yes", "note": ""}], "stays": [{"thing": "the light", "fate": "gone with the background", "note": "背景を替えるのに、光を残すと書いています。"}]}"#;
+
+/// What was said back, the part of the request the prompt left out and where it differs from
+/// the request stand on lines of their own in the details of a card: each begins at the left
+/// edge, below the one before it.
+async fn notes_stand_on_lines_of_their_own(page: Arc<Page>, desk: Arc<Rig>) {
+    // the LLM leaves a piece out however often it is told, and the reader finds the light kept
+    // both times it reads
+    desk.set("llm_forgets", "赤いリボン");
+    desk.set("llm_deaf", "");
+    desk.set("llm_check", &format!("{LIGHT_KEPT}\n{LIGHT_KEPT}\n"));
+    page.open(&desk.url("/")).await;
+    pick_kind(&page, "静止画").await;
+    fill(
+        &page,
+        "desk.stillWords()",
+        "猫の首に赤いリボンを結んで、背景を浜辺にする",
+    )
+    .await;
+    picture_into(&page, "元画像", "元画像を選ぶ").await;
+    page.look("light", 1280, 800).await;
+    click(&page, "desk.make()", Value::Null).await;
+    newest_is(&page, None).await;
+    let detail = "desk.text('詳しく', desk.cards()[0])";
+    let open = format!("return {detail}.closest('details').open;");
+    let starts = "const said = desk.cards()[0].querySelector('details .said').firstChild; \
+         const at = (i) => { const range = document.createRange(); range.setStart(said, i); \
+         range.setEnd(said, i + 1); const found = range.getBoundingClientRect(); \
+         return [found.left, found.top]; }; \
+         return [0, ...[...said.textContent.matchAll(/（prompt/g)].map((m) => m.index)].map(at);";
+    for (theme, width) in LOOKS {
+        let at = format!("{theme}, {width}px");
+        page.look(theme, width, 800).await;
+        // the card open, with what it tells in detail (a look before may have folded it)
+        unfold(&page, 0).await;
+        // the picture read first: it moves what lies under it as it comes
+        page.until(
+            "the picture is read",
+            "const picture = desk.one('img', /^出来た静止画/, desk.cards()[0]); \
+             return picture !== null && picture.complete && picture.naturalWidth > 0;",
+            Value::Null,
+        )
+        .await;
+        if page.js(&open, Value::Null).await != json!(true) {
+            click(&page, detail, Value::Null).await;
+        }
+        page.until("the details are open", &open, Value::Null).await;
+        let lines = page.js(starts, Value::Null).await;
+        let lines: Vec<[f64; 2]> = lines
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|line| [number(&line[0]), number(&line[1])])
+            .collect();
+        assert_eq!(lines.len(), 3, "{at}: said back, left out, differs");
+        for pair in lines.windows(2) {
+            assert!(
+                (pair[1][0] - lines[0][0]).abs() < 1.0 && pair[1][1] > pair[0][1],
+                "{at}: a note begins a line of its own: {lines:?}"
+            );
+        }
+        nothing_spills(&page, &at).await;
+        page.shot(&format!("notes-{theme}-{width}"), true).await;
+    }
+    for flag in ["llm_forgets", "llm_deaf", "llm_check"] {
+        desk.clear(flag);
+    }
+}
+
 /// The rows of a still: five of them with pictures stay readable and within the window, and a
 /// form taller than the window scrolls in itself beside the list.
 async fn rows_of_a_still_fit(page: Arc<Page>, desk: Arc<Rig>) {
@@ -521,6 +591,13 @@ pub(super) const GROUPS: &[Group] = &[
         &[test!(
             "stills of the third family fit, in the form and in the list",
             stills_of_the_third_family_fit
+        )],
+    ),
+    (
+        set_up!(|_desk| {}),
+        &[test!(
+            "what was said back, what was left out and what differs stand on lines of their own",
+            notes_stand_on_lines_of_their_own
         )],
     ),
 ];
