@@ -105,6 +105,7 @@ depot (DEPOT_PORT)
                        path, or for those that hold what the flag holds
   depot_labels_hold    while present, GET /api/labels is not answered
   depot_files_down     while present, GET /files/ answers 500
+  depot_down           while present, every request is read and closed without an answer
 
 Every request is appended to DIR/calls as one JSON object per line. "ready" is printed when
 all four ports are bound; a port that is taken ends the process instead.
@@ -821,7 +822,18 @@ def depot_path(rel):
 class Depot(Base):
     service = "depot"
 
+    def down(self):
+        """Whether the depot is down: then the request is read whole (the connection ends
+        cleanly) and closed without an answer."""
+        if not flag("depot_down"):
+            return False
+        self.upload()
+        self.close_connection = True
+        return True
+
     def do_GET(self):
+        if self.down():
+            return
         note(self.service, "GET", self.path)
         url = urllib.parse.urlsplit(self.path)
         if url.path == "/api/items":
@@ -865,6 +877,8 @@ class Depot(Base):
         self.answer({"error": "not found"}, 404)
 
     def do_PATCH(self):
+        if self.down():
+            return
         url = urllib.parse.urlsplit(self.path)
         body = self.json()
         if not url.path.startswith("/api/items/"):
@@ -905,6 +919,8 @@ class Depot(Base):
                 return data
 
     def do_PUT(self):
+        if self.down():
+            return
         url = urllib.parse.urlsplit(self.path)
         if url.path.startswith("/api/labels/"):
             # one segment: a slash in the name arrives encoded

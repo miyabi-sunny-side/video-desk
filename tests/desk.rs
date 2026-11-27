@@ -7608,7 +7608,7 @@ mod refs {
 
     #[tokio::test]
     async fn a_depot_that_refuses_or_does_not_answer_holds_up_nothing_and_is_said_in_the_log() {
-        let mut rig = Rig::new().await;
+        let rig = Rig::new().await;
         let cat = coloured([200, 120, 30]);
         let order = || words("猫が振り向く").part("ref", file(cat.clone(), "猫.png"));
         rig.set("depot_full", "");
@@ -7633,12 +7633,7 @@ mod refs {
         assert_eq!(depot_items(&rig).len(), 1);
 
         // a depot that does not answer
-        rig.stop_server();
-        let yaml = std::fs::read_to_string(rig.path("desk.yaml")).unwrap();
-        let gone = format!("depot: http://127.0.0.1:{}\n", free_port());
-        let yaml = yaml.replace(&format!("depot: http://127.0.0.1:{}\n", rig.depot), &gone);
-        std::fs::write(rig.path("desk.yaml"), yaml).unwrap();
-        rig.start_server().await;
+        rig.set("depot_down", "");
         let lost = rig.ordered(order()).await;
         rig.reaches(&lost, "done").await;
         filed(&rig, &lost).await;
@@ -7993,21 +7988,15 @@ mod zoning {
     async fn a_depot_that_does_not_answer_is_asked_again_once_it_does() {
         let mut rig = Rig::new().await;
         let (label, picture) = sent_under(&rig, "猫の部屋").await;
-        let address = format!("depot: http://127.0.0.1:{}\n", rig.depot);
-        let yaml = std::fs::read_to_string(rig.path("desk.yaml")).unwrap();
-        // the desk reaches the depot through a port that is closed now
-        let gone = free_port();
-        rig.stop_server();
-        let closed = yaml.replace(&address, &format!("depot: http://127.0.0.1:{gone}\n"));
-        std::fs::write(rig.path("desk.yaml"), closed).unwrap();
-        rig.start_server().await;
+        // the depot closes the connection without an answer
+        rig.set("depot_down", "");
         make_r18(&rig, &label, true).await;
         let why = failed(&rig, &label).await;
         assert!(why.contains("did not answer"), "{why}");
-        assert!(why.contains("refused"), "and why: {why}");
-        // and through the depot again after a restart: what is owed is still owed
+        assert!(why.contains("closed"), "and why: {why}");
+        // and once it answers again after a restart: what is owed is still owed
         rig.stop_server();
-        std::fs::write(rig.path("desk.yaml"), yaml).unwrap();
+        rig.clear("depot_down");
         rig.start_server().await;
         settled(&rig, &label).await;
         assert_eq!(rig.depot_labels().await["猫の部屋"], true);
