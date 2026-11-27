@@ -349,26 +349,32 @@ class Comfy(Base):
             return
         if self.path.startswith("/history/"):
             pid = self.path.rsplit("/", 1)[1]
-            if pid not in prompts:
+            # read at once: the desk may take the entry out, or ComfyUI forget it, meanwhile
+            with lock:
+                prefix = prompts.get(pid)
+                leaves = stopped.get(pid)
+                over = pid in ended
+                odd = unknown.get(pid)
+                still = pid in stills
+            if prefix is None:
                 return self.answer({})
-            if pid in stopped:
-                if time.time() < stopped[pid]:
+            if leaves is not None:
+                if time.time() < leaves:
                     return self.answer({})
                 messages = [["execution_start", {}], ["execution_interrupted", {}]]
                 return self.answer({pid: {"status": {"status_str": "error", "completed": False, "messages": messages}, "outputs": {}}})
-            if flag("hold") and pid not in ended:
+            if flag("hold") and not over:
                 return self.answer({})
             if flag("comfy_error"):
                 messages = [["execution_start", {}], ["execution_error", {"node_type": "SamplerCustomAdvanced", "exception_message": "CUDA out of memory\n"}]]
                 return self.answer({pid: {"status": {"status_str": "error", "completed": False, "messages": messages}, "outputs": {}}})
-            if pid in unknown:
-                cls, name = unknown[pid]
+            if odd:
+                cls, name = odd
                 messages = [["execution_start", {}], ["execution_error", {"node_type": cls, "exception_message": f"{cls}.execute() got an unexpected keyword argument '{name}'\n"}]]
                 return self.answer({pid: {"status": {"status_str": "error", "completed": False, "messages": messages}, "outputs": {}}})
-            prefix = prompts[pid]
             folder, name = os.path.split(prefix)
             os.makedirs(path(os.path.join("output", folder)), exist_ok=True)
-            if pid in stills:
+            if still:
                 saved = path(os.path.join("output", folder, name + "_00001_.png"))
                 if flag("sample_still"):
                     shutil.copyfile(path(open(path("sample_still")).read().strip()), saved)
@@ -384,9 +390,11 @@ class Comfy(Base):
         if self.path == "/queue":
             # what has not ended: everything while held, and a stopped prompt until it has left
             now = time.time()
-            running = [[n, pid, graphs.get(pid, {}), {}, []] for n, pid in enumerate(entries)
-                       if pid in prompts and pid not in ended
-                       and (flag("hold") or pid in stopped and now < stopped[pid])]
+            holding = flag("hold")
+            with lock:
+                running = [[n, pid, graphs.get(pid, {}), {}, []] for n, pid in enumerate(entries)
+                           if pid in prompts and pid not in ended
+                           and (holding or now < stopped.get(pid, now))]
             return self.answer({"queue_running": running, "queue_pending": []})
         self.answer({}, 404)
 
