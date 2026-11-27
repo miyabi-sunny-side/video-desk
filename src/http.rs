@@ -3,7 +3,7 @@ use crate::{
     depot,
     desk::{
         self, Desk, Export, Missing, NewSeed, NewTakes, Order, OrderStep, Refusal, Source, Taking,
-        Told, Unchanged, Unheld, Unlisted, Unstarted,
+        Templated, Told, Unchanged, Unheld, Unlisted, Unstarted,
     },
     hold,
     job::{self, Job, Kind},
@@ -49,6 +49,7 @@ pub fn app(desk: Arc<Desk>) -> Router {
         .route("/labels/{id}/order", get(arranged).put(rearrange))
         .route("/labels/{id}/templates", get(templates).post(add_template))
         .route("/labels/{id}/templates/order", put(arrange_templates))
+        .route("/labels/{id}/flow", get(flow).put(set_flow))
         .route(
             "/labels/{id}/templates/{template}",
             patch(change_template).delete(remove_template),
@@ -167,6 +168,11 @@ fn missing(missing: Missing, named: bool) -> Response {
             "no_such_model",
             "no model of that name is on offer",
         ),
+        Missing::ModelsOfTemplates => problem(
+            StatusCode::CONFLICT,
+            "models_of_templates",
+            "each step of a still of templates is made with the model of its template",
+        ),
         Missing::Storage(message) => problem(StatusCode::INTERNAL_SERVER_ERROR, "storage", message),
     }
 }
@@ -192,6 +198,7 @@ async fn info(State(desk): State<Arc<Desk>>) -> Json<Value> {
         "default_image_model": stills.map(|(_, first)| &first.name),
         "max_still_pictures": crate::config::STILL_PICTURES,
         "max_steps": crate::config::STILL_STEPS,
+        "max_takes": template::TAKES,
         "seconds": video.seconds,
         "default_seconds": video.default_seconds,
         "max_refs": video.max_refs,
@@ -222,6 +229,7 @@ fn unchanged(unchanged: Unchanged, named: bool) -> Response {
     let (status, error, message) = match unchanged {
         Unchanged::NoSuchJob => return not_found(),
         Unchanged::Template(refusal) => return untemplated(refusal),
+        Unchanged::Flow(untaken) => return unflowed(&untaken),
         Unchanged::NoSuchModel => {
             return problem(
                 StatusCode::BAD_REQUEST,
@@ -321,6 +329,48 @@ fn untemplated(refusal: template::Refusal) -> Response {
         ),
     };
     problem(status, error, message)
+}
+
+/// The answer to a flow of templates that was not kept.
+fn unflowed(untaken: &template::Untaken) -> Response {
+    use template::Untaken as U;
+    let (error, message) = match untaken {
+        U::TooMany(most) => ("too_many_steps", format!("at most {most} steps")),
+        U::Takes(most) => ("takes_out_of_range", format!("from 1 to {most} takes")),
+        U::None | U::NoSuchTemplate | U::NotOffered(_) => {
+            ("no_such_template", "no such template".to_owned())
+        }
+    };
+    problem(StatusCode::BAD_REQUEST, error, message)
+}
+
+async fn flow(State(desk): State<Arc<Desk>>, Path(id): Path<String>) -> Response {
+    match desk.flow(&id) {
+        Ok(flow) => Json(flow).into_response(),
+        Err(refused) => unchanged(refused, true),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewFlow {
+    templates: Vec<String>,
+    takes: u32,
+}
+
+async fn set_flow(
+    State(desk): State<Arc<Desk>>,
+    Path(id): Path<String>,
+    Json(new): Json<NewFlow>,
+) -> Response {
+    let flow = template::Flow {
+        templates: new.templates,
+        takes: new.takes,
+    };
+    match desk.set_flow(&id, flow) {
+        Ok(flow) => Json(flow).into_response(),
+        Err(refused) => unchanged(refused, true),
+    }
 }
 
 /// The templates of a label as the API shows them, in their order: each with the name of the
@@ -808,6 +858,10 @@ struct Form {
     /// The steps of a still after the first: each `step` begins one with its words, and the
     /// reference pictures after it are its own.
     steps: Vec<OrderStep>,
+    /// The ids of the templates an order of templates is made of, in their order:
+    /// `templates` is repeated.
+    templates: Vec<String>,
+    takes: Option<u32>,
     /// The slot of the file that was the part read just before: the depot item it came from
     /// may follow it.
     just_filed: Option<&'static str>,
@@ -903,6 +957,8 @@ fn field(form: &mut Form, name: &str, value: &str) -> Result<(), String> {
         "model" => form.model = Some(value.to_owned()),
         "models" => form.models.get_or_insert_default().push(value.to_owned()),
         "prompt" => form.prompt = Some(typed()),
+        "templates" => form.templates.push(value.to_owned()),
+        "takes" => form.takes = Some(value.trim().parse().map_err(|_| bad())?),
         "first_depot" | "last_depot" | "base_depot" | "ref_depot" => {
             let slot = name.trim_end_matches("_depot");
             came_from(form, filed, slot, value)?;
@@ -979,6 +1035,7 @@ fn refusal(refusal: Refusal) -> Response {
             format!("step {step}: at most {most} reference pictures"),
             None,
         ),
+        Refusal::Templates(why) => return untemplated_order(why),
         Refusal::Storage(message) => {
             return problem(StatusCode::INTERNAL_SERVER_ERROR, "storage", message);
         }
@@ -988,6 +1045,45 @@ fn refusal(refusal: Refusal) -> Response {
         Json(json!({"error": error, "message": message, "slot": slot})),
     )
         .into_response()
+}
+
+/// The answer to an order of templates that was not taken.
+fn untemplated_order(why: Templated) -> Response {
+    let (status, error, message) = match why {
+        Templated::Alone => (
+            StatusCode::BAD_REQUEST,
+            "templates_alone",
+            "an order of templates is a still that brings its picture, its label and how many \
+             takes, and nothing else"
+                .to_owned(),
+        ),
+        Templated::TakesAlone => (
+            StatusCode::BAD_REQUEST,
+            "takes_without_templates",
+            "how many takes is told for an order of templates alone".to_owned(),
+        ),
+        Templated::BaseMissing => (
+            StatusCode::BAD_REQUEST,
+            "base_missing",
+            "an order of templates changes a picture: hand it in as base".to_owned(),
+        ),
+        Templated::NoSuchTemplate => (
+            StatusCode::NOT_FOUND,
+            "no_such_template",
+            "no template of that id is under the label".to_owned(),
+        ),
+        Templated::NotOffered(name) => (
+            StatusCode::BAD_REQUEST,
+            "template_not_offered",
+            format!("the model of the template {name:?} is not on offer"),
+        ),
+        Templated::Takes(most) => (
+            StatusCode::BAD_REQUEST,
+            "takes_out_of_range",
+            format!("from 1 to {most} takes"),
+        ),
+    };
+    problem(status, error, message)
 }
 
 /// Reads the form an order comes in.
@@ -1025,6 +1121,8 @@ async fn read_order(desk: &Desk, mut multipart: Multipart) -> Result<Order, Resp
         models,
         prompt: form.prompt,
         steps: form.steps,
+        templates: form.templates,
+        takes: form.takes,
     })
 }
 

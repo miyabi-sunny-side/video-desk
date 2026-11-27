@@ -202,15 +202,59 @@ pub fn drawn(job: &Job, n: u32) -> Result<Drawn, Refusal> {
     })
 }
 
-/// The file the templates are kept in.
+/// The most takes an order of templates asks for.
+pub const TAKES: u32 = 8;
+
+/// The templates a label orders a still in when it is asked for (its workflow): their ids, in
+/// the order of the steps, and how many takes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Flow {
+    #[serde(default)]
+    pub templates: Vec<String>,
+    #[serde(default = "one")]
+    pub takes: u32,
+}
+
+fn one() -> u32 {
+    1
+}
+
+impl Default for Flow {
+    fn default() -> Self {
+        Self {
+            templates: Vec::new(),
+            takes: 1,
+        }
+    }
+}
+
+/// Why templates were not taken for an order, or not kept as a flow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Untaken {
+    /// None was named.
+    None,
+    /// One that was named is not one of the label's.
+    NoSuchTemplate,
+    /// The model of the template of this name is not on offer.
+    NotOffered(String),
+    /// More were named than a still has steps: this many at most.
+    TooMany(usize),
+    /// So many takes are not asked for: from 1 to this many.
+    Takes(u32),
+}
+
+/// The file the templates are kept in, with their flow; a file of the versions before has
+/// none, and they do not write one.
 #[derive(Serialize, Deserialize)]
 struct Kept {
     phrases: Vec<Template>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    flow: Option<Flow>,
 }
 
-/// The templates of one label, in their order.
+/// The templates of one label, in their order, and the flow it keeps of them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Templates(Vec<Template>);
+pub struct Templates(Vec<Template>, Option<Flow>);
 
 impl Templates {
     /// Reads what [`Templates::json`] wrote, or a version before wrote of its phrases.
@@ -224,12 +268,65 @@ impl Templates {
                 one.name = head(&one.text);
             }
         }
-        Ok(Self(kept.phrases))
+        Ok(Self(kept.phrases, kept.flow))
     }
 
     #[must_use]
     pub fn json(&self) -> String {
-        json!({"phrases": self.0}).to_string()
+        serde_json::to_string(&Kept {
+            phrases: self.0.clone(),
+            flow: self.1.clone(),
+        })
+        .unwrap_or_else(|_| json!({"phrases": self.0}).to_string())
+    }
+
+    /// The flow the label keeps, without the templates that were removed since.
+    #[must_use]
+    pub fn flow(&self) -> Flow {
+        let mut flow = self.1.clone().unwrap_or_default();
+        flow.templates.retain(|id| self.get(id).is_some());
+        flow
+    }
+
+    /// Keeps `flow` as the label's, of at most `most` templates: those it names that are not
+    /// the label's are passed over. Answers with it as it is kept.
+    pub fn set_flow(&mut self, flow: Flow, most: usize) -> Result<Flow, Untaken> {
+        if !(1..=TAKES).contains(&flow.takes) {
+            return Err(Untaken::Takes(TAKES));
+        }
+        if flow.templates.len() > most {
+            return Err(Untaken::TooMany(most));
+        }
+        self.1 = Some(flow);
+        let kept = self.flow();
+        self.1 = Some(kept.clone());
+        Ok(kept)
+    }
+
+    /// The templates `ids` name, in their order, each with the model on offer among `choices`
+    /// it is made with ([`Template::offered`]): what an order of at most `most` of them is
+    /// made of.
+    pub fn chosen<'a, T: Offer>(
+        &'a self,
+        ids: &[String],
+        choices: &'a [T],
+        most: usize,
+    ) -> Result<Vec<(&'a Template, &'a T)>, Untaken> {
+        if ids.is_empty() {
+            return Err(Untaken::None);
+        }
+        if ids.len() > most {
+            return Err(Untaken::TooMany(most));
+        }
+        ids.iter()
+            .map(|id| {
+                let one = self.get(id).ok_or(Untaken::NoSuchTemplate)?;
+                let model = one
+                    .offered(choices)
+                    .ok_or_else(|| Untaken::NotOffered(one.name.clone()))?;
+                Ok((one, model))
+            })
+            .collect()
     }
 
     #[must_use]
@@ -641,6 +738,83 @@ mod tests {
                 .as_ref()
                 .map(|one| one.name.as_str()),
             Some("old")
+        );
+    }
+
+    fn choices() -> [crate::config::Choice; 2] {
+        let choice = |name: &str| crate::config::Choice {
+            name: name.into(),
+            unet: format!("{name}.safetensors"),
+            steps: 4,
+            sampler: "euler".into(),
+            scheduler: "simple".into(),
+            volume_db: 0,
+        };
+        [choice("h"), choice("q")]
+    }
+
+    #[test]
+    fn an_order_takes_the_templates_it_names_in_its_order_each_with_its_model_on_offer() {
+        let mut templates = templates();
+        let ids = |ids: &[&str]| -> Vec<String> { ids.iter().map(|&id| id.into()).collect() };
+        let choices = choices();
+        let taken = |templates: &Templates, asked: &[&str]| {
+            templates.chosen(&ids(asked), &choices, 3).map(|taken| {
+                taken
+                    .iter()
+                    .map(|(one, model)| format!("{}:{}", one.id, model.name))
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(
+            taken(&templates, &["b", "a", "b"]),
+            Ok(vec!["b:h".into(), "a:q".into(), "b:h".into()]),
+            "in the order asked, the same one twice"
+        );
+        assert_eq!(taken(&templates, &[]), Err(Untaken::None));
+        assert_eq!(taken(&templates, &["a", "x"]), Err(Untaken::NoSuchTemplate));
+        assert_eq!(
+            taken(&templates, &["a", "a", "a", "a"]),
+            Err(Untaken::TooMany(3))
+        );
+        templates.0[1].model = Some(model("gone"));
+        assert_eq!(
+            taken(&templates, &["a", "b"]),
+            Err(Untaken::NotOffered("影".into()))
+        );
+    }
+
+    #[test]
+    fn a_flow_of_templates_is_kept_with_them_and_loses_those_that_are_removed() {
+        let mut templates = templates();
+        assert_eq!(templates.flow(), Flow::default(), "none kept yet");
+        assert_eq!(Flow::default().takes, 1);
+        let asked = |ids: &[&str], takes| Flow {
+            templates: ids.iter().map(|&id| id.into()).collect(),
+            takes,
+        };
+        assert_eq!(
+            templates.set_flow(asked(&["b", "x", "a", "b"], 2), 4),
+            Ok(asked(&["b", "a", "b"], 2)),
+            "one that is not there is passed over"
+        );
+        let read = Templates::read(&templates.json()).expect("readable");
+        assert_eq!(read.flow(), asked(&["b", "a", "b"], 2));
+        templates.remove("b").expect("removed");
+        assert_eq!(templates.flow(), asked(&["a"], 2));
+        for (flow, refused) in [
+            (asked(&["a"; 5], 1), Untaken::TooMany(4)),
+            (asked(&["a"], 0), Untaken::Takes(TAKES)),
+            (asked(&["a"], TAKES + 1), Untaken::Takes(TAKES)),
+        ] {
+            assert_eq!(templates.set_flow(flow, 4), Err(refused));
+        }
+        assert_eq!(templates.flow(), asked(&["a"], 2), "unchanged");
+        // a file without a flow, as the versions before wrote it, has none
+        let before = r#"{"phrases": [{"id": "a", "name": "白", "text": "背景を白にする"}]}"#;
+        assert_eq!(
+            Templates::read(before).expect("readable").flow(),
+            Flow::default()
         );
     }
 

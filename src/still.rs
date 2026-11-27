@@ -215,9 +215,17 @@ fn step_refs(
 /// step, one on for each step after it. Sampled again and again from the same noise, a
 /// picture gathers grain and blotches; the take's seed alone decides them all, so a graph
 /// sent again is the same.
-fn step_seed(seed: u64, k: usize) -> u64 {
+#[must_use]
+pub fn step_seed(seed: u64, k: usize) -> u64 {
     // a step count of a few at most: the cast keeps the value
     (seed + (k as u64 - 1)) % crate::job::SEEDS
+}
+
+/// The name `LoadImage` loads `file`, relative to ComfyUI's output directory, by: a picture a
+/// graph before saved there.
+#[must_use]
+pub fn from_output(file: &str) -> String {
+    format!("{file} [output]")
 }
 
 /// The noise step `k` of a take of `seed` is sampled from (`RandomNoise`).

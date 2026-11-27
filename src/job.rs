@@ -153,7 +153,7 @@ impl Pictures {
 /// A step of a still after its first: what it asks of the picture the step before it made,
 /// with reference pictures of its own. The first step is the job's own words, reference
 /// pictures and prompt, so a still of one step is written down as before there were steps.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Step {
     /// What the user wrote for the step.
     pub instruction: String,
@@ -165,6 +165,11 @@ pub struct Step {
     /// The LLM's account of the step, in the user's language.
     #[serde(default)]
     pub gist: Option<String>,
+    /// The image model the step is made with, as the settings had it when it was ordered: a
+    /// step a template made has the template's. `None`: that of its take ([`Job::made_with`]),
+    /// as every step had before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ImageChoice>,
 }
 
 /// Where a job stopped.
@@ -448,6 +453,11 @@ pub struct Job {
     /// before, and for the jobs no take of another form was added to.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub others: Vec<Worded>,
+    /// The ids of the templates of its label its steps were made of, in their order, each step
+    /// with the template's prompt, pictures and model: its takes are made with the models of
+    /// the steps, and no other. Empty for the jobs of words.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub templates: Vec<String>,
     /// The job's files are in the R18 place. Not written down: it is where the job was found.
     #[serde(skip)]
     pub zoned: bool,
@@ -497,6 +507,8 @@ struct Record {
     pictures_left: bool,
     #[serde(default)]
     filing: Vec<String>,
+    #[serde(default)]
+    templates: Vec<String>,
     // the take of a record from before there were takes
     #[serde(default)]
     seed: Option<u64>,
@@ -573,6 +585,7 @@ impl TryFrom<Record> for Job {
             filing: record.filing,
             others: record.others,
             takes,
+            templates: record.templates,
             zoned: false,
         })
     }
@@ -828,6 +841,34 @@ impl Job {
         )
     }
 
+    /// Whether its steps were made of templates ([`Self::templates`]).
+    #[must_use]
+    pub fn templated(&self) -> bool {
+        !self.templates.is_empty()
+    }
+
+    /// The image model each step of a still is made with, in their order: a step's own, or
+    /// where it has none, that of `take` ([`Self::made_with`]), or of the job without one.
+    #[must_use]
+    pub fn step_models<'a>(&'a self, take: Option<&'a Take>) -> Vec<Option<&'a ImageChoice>> {
+        let first = match take {
+            Some(take) => self.made_with(take).1,
+            None => self.image_model.as_ref(),
+        };
+        let after = self.steps.iter().map(|step| step.model.as_ref().or(first));
+        std::iter::once(first).chain(after).collect()
+    }
+
+    /// The parts `take` is made in, one graph each ([`parts`]): one for a video, and for a
+    /// still a part for each run of its steps of one image model.
+    #[must_use]
+    pub fn parts(&self, take: &Take) -> Vec<Part> {
+        match self.kind {
+            Kind::Video => vec![Part { from: 1, to: 1 }],
+            Kind::Still => parts(&self.step_models(Some(take))),
+        }
+    }
+
     /// Calls the models it is made with by the names the settings have for them now, where they
     /// had others before: the job's own and its takes', video models and image models. Nothing
     /// else of them changes. Answers with each model that was renamed.
@@ -842,11 +883,13 @@ impl Job {
             }
         }
         if let Some(image) = image {
-            let images = std::iter::once((&mut self.image_model, false)).chain(
-                self.takes
-                    .iter_mut()
-                    .map(|take| (&mut take.image_model, true)),
-            );
+            let images = std::iter::once((&mut self.image_model, false))
+                .chain(self.steps.iter_mut().map(|step| (&mut step.model, false)))
+                .chain(
+                    self.takes
+                        .iter_mut()
+                        .map(|take| (&mut take.image_model, true)),
+                );
             for (choice, take) in images {
                 if let Some(choice) = choice {
                     let offered = (&image.choices[..], &image.formerly);
@@ -936,6 +979,31 @@ impl Job {
     pub fn seeds(&self) -> Vec<u64> {
         self.takes.iter().map(|take| take.seed).collect()
     }
+}
+
+/// Steps `from` to `to` (from 1) of a take: made in one graph, with one model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Part {
+    pub from: usize,
+    pub to: usize,
+}
+
+/// The parts steps made with `models`, in their order, fall into: each run of steps of the
+/// same model is one. ComfyUI holds one model at a time, so a step of another model begins a
+/// graph of its own, which changes the picture the step before it made.
+#[must_use]
+pub fn parts<T: PartialEq>(models: &[T]) -> Vec<Part> {
+    let mut parts: Vec<Part> = Vec::new();
+    for (k, model) in models.iter().enumerate() {
+        match parts.last_mut() {
+            Some(part) if models[part.to - 1] == *model => part.to = k + 1,
+            _ => parts.push(Part {
+                from: k + 1,
+                to: k + 1,
+            }),
+        }
+    }
+    parts
 }
 
 /// The largest seed and one: what the page can show and take back without losing digits.
@@ -1309,6 +1377,7 @@ pub(crate) fn sample(id: &str, phase: Phase) -> Job {
         pictures_left: false,
         filing: Vec::new(),
         others: Vec::new(),
+        templates: Vec::new(),
         zoned: false,
     }
 }
@@ -2517,6 +2586,7 @@ mod tests {
             refs: Vec::new(),
             prompt: Some("Put a hat on it.".into()),
             gist: None,
+            model: None,
         });
         assert_eq!(told(&words), Some(Tags::Image));
         assert!(
@@ -3000,6 +3070,59 @@ mod tests {
             ["ref1.png", "step2-ref1.png"],
             "every reference picture"
         );
+    }
+
+    #[test]
+    fn steps_of_one_model_are_one_part_and_another_model_begins_the_next() {
+        let part = |from, to| Part { from, to };
+        assert_eq!(parts(&["A"]), [part(1, 1)], "one step");
+        assert_eq!(parts(&["A", "A", "A"]), [part(1, 3)], "all of one model");
+        assert_eq!(parts(&["A", "A", "B"]), [part(1, 2), part(3, 3)]);
+        assert_eq!(
+            parts(&["A", "B", "A", "B"]),
+            [part(1, 1), part(2, 2), part(3, 3), part(4, 4)],
+            "turn and turn about"
+        );
+        assert!(parts::<&str>(&[]).is_empty());
+    }
+
+    /// A still of three steps made from templates: each step has its model, the third
+    /// another one than the first two.
+    fn of_templates() -> serde_json::Value {
+        let mut still = of_three_steps();
+        still["wording"] = "given".into();
+        still["templates"] = serde_json::json!(["t1", "t2", "t3"]);
+        still["steps"][0]["model"] = serde_json::to_value(image_choice()).expect("JSON");
+        still["steps"][1]["model"] = serde_json::to_value(qwen_choice()).expect("JSON");
+        still["steps"][1]["prompt"] = "Make the sky of <image1> blue.".into();
+        still
+    }
+
+    #[test]
+    fn a_still_of_templates_is_written_down_with_the_model_of_each_step_and_read_back_as_it_was() {
+        let kept = of_templates();
+        let job: Job = serde_json::from_value(kept.clone()).expect("readable");
+        assert!(job.templated());
+        let models = |n: u32| -> Vec<String> {
+            let take = job.take(n).expect("a take");
+            job.step_models(Some(take))
+                .iter()
+                .map(|model| model.expect("a model").name.clone())
+                .collect()
+        };
+        assert_eq!(models(1), ["画像 B", "画像 B", "画像 Q"]);
+        assert_eq!(job.parts(job.take(1).expect("a take")).len(), 2);
+        assert_eq!(serde_json::to_value(&job).expect("a job is JSON"), kept);
+
+        // a still of steps from before has the model of its take in every step, in one part
+        let before: Job = serde_json::from_value(of_three_steps()).expect("readable");
+        assert!(!before.templated());
+        let take = before.take(3).expect("a take");
+        assert_eq!(before.step_models(Some(take)).len(), 3);
+        assert_eq!(before.parts(take), [Part { from: 1, to: 3 }]);
+        let written = serde_json::to_value(&before).expect("JSON");
+        assert!(written.get("templates").is_none(), "{written}");
+        assert!(written["steps"][0].get("model").is_none(), "{written}");
     }
 
     #[test]

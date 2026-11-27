@@ -1642,7 +1642,7 @@ async fn the_page_is_told_what_can_be_ordered() {
             "models": [{"name": "unet", "unet": "unet.safetensors", "steps": 8, "sampler": "euler", "scheduler": "simple", "volume_db": 0}],
             "default_model": "unet",
             "image_models": [], "default_image_model": null, "max_still_pictures": 8,
-            "max_steps": 8, "version": version,
+            "max_steps": 8, "max_takes": 8, "version": version,
         }),
         "a desk whose settings name no image model offers no stills"
     );
@@ -14782,5 +14782,486 @@ mod steps {
         rig.reaches(&id, "done").await;
         let (_, info) = rig.get("/api/info").await;
         assert_eq!(info["max_steps"], 8);
+    }
+}
+
+mod template_orders {
+    use super::*;
+    use reqwest::Method;
+
+    /// Keeps templates for `label` (`r18` or not) as the desk keeps them, each `(id, name,
+    /// image model)` with the prompt `Change <Picture 1> by <id>.`; the first and `t3` with a
+    /// reference picture of their own.
+    fn keep(rig: &Rig, label: &str, r18: bool, templates: &[(&str, &str, &str)]) {
+        let home = rig.path(if r18 {
+            "state/r18/phrases"
+        } else {
+            "state/phrases"
+        });
+        let kept: Vec<Value> = templates
+            .iter()
+            .enumerate()
+            .map(|(n, (id, name, model))| {
+                let unet = if *model == "画像 A" {
+                    "image-a.safetensors"
+                } else {
+                    "image-b.safetensors"
+                };
+                let refs = if n == 0 || *id == "t3" {
+                    let dir = home.join(label).join(id);
+                    std::fs::create_dir_all(&dir).unwrap();
+                    std::fs::write(dir.join("ref1.png"), png(40, 40)).unwrap();
+                    std::fs::write(dir.join("ref1.thumb.jpg"), png(8, 8)).unwrap();
+                    json!([{"file": "ref1.png", "width": 40, "height": 40, "name": "hat.png"}])
+                } else {
+                    json!([])
+                };
+                json!({"id": id, "name": name, "text": format!("Change <Picture 1> by {id}."),
+                       "model": {"name": model, "unet": unet}, "refs": refs})
+            })
+            .collect();
+        std::fs::create_dir_all(&home).unwrap();
+        let file = home.join(format!("{label}.json"));
+        std::fs::write(file, json!({"phrases": kept}).to_string()).unwrap();
+    }
+
+    /// Three templates of `label`: two of 画像 A, then one of 画像 B.
+    fn three(rig: &Rig, label: &str, r18: bool) {
+        let kept = [
+            ("t1", "一", "画像 A"),
+            ("t2", "二", "画像 A"),
+            ("t3", "三", "画像 B"),
+        ];
+        keep(rig, label, r18, &kept);
+    }
+
+    /// An order of the templates `ids`, in `takes` takes, under `label`, of a picture.
+    fn of(ids: &[&str], takes: u32, label: &str) -> Form {
+        let mut form = Form::new()
+            .text("kind", "still")
+            .text("label", label.to_owned())
+            .text("takes", takes.to_string())
+            .part("base", file(png(64, 36), "frame.png"));
+        for id in ids {
+            form = form.text("templates", (*id).to_owned());
+        }
+        form
+    }
+
+    /// The graphs ComfyUI was sent, in their order.
+    fn graphs(rig: &Rig) -> Vec<Value> {
+        let posts = rig.posts("comfyui", "/prompt").into_iter();
+        posts.map(|post| post["prompt"].clone()).collect()
+    }
+
+    /// What a graph saves its pictures under, and the prompts it gives, in their order.
+    fn saves(graph: &Value) -> Vec<String> {
+        let mut saves: Vec<String> = (graph.as_object().unwrap().values())
+            .filter_map(|node| node["inputs"]["filename_prefix"].as_str())
+            .map(str::to_owned)
+            .collect();
+        saves.sort();
+        saves
+    }
+
+    fn prompts(graph: &Value) -> Vec<String> {
+        let mut said: Vec<String> = (graph.as_object().unwrap().values())
+            .filter_map(|node| node["inputs"]["prompt"].as_str())
+            .map(str::to_owned)
+            .collect();
+        said.sort();
+        said
+    }
+
+    /// Waits until take `n` of a job has made the parts before its last and waits for ComfyUI
+    /// to let go of the model of the first.
+    async fn between_parts(rig: &Rig, id: &str, n: u64) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let take = rig.take(id, n).await;
+            let midway = take["midway"].as_array().map_or(0, Vec::len);
+            if midway == 2 && take["phase"] == "waiting" {
+                return take;
+            }
+            assert!(Instant::now() < deadline, "{take}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_still_of_templates_is_made_take_after_take_and_part_after_part_without_the_llm() {
+        let rig = Rig::stills().await;
+        three(&rig, "default", false);
+        let (status, job) = rig.order(of(&["t1", "t2", "t3"], 2, "default")).await;
+        assert_eq!(status, 201, "{job}");
+        let id = job["id"].as_str().unwrap().to_owned();
+        assert_eq!(job["templates"], json!(["t1", "t2", "t3"]));
+        assert_eq!(job["wording"], "given");
+        assert_eq!(
+            (&job["instruction"], &job["prompt"]),
+            (&json!("一"), &json!("Change <Picture 1> by t1."))
+        );
+        assert_eq!(job["image_model"]["name"], "画像 A");
+        assert_eq!(job["pictures"]["refs"][0]["file"], "ref1.png");
+        let steps = job["steps"].as_array().unwrap();
+        let told: Vec<(&Value, &Value, &Value)> = steps
+            .iter()
+            .map(|step| {
+                (
+                    &step["instruction"],
+                    &step["prompt"],
+                    &step["model"]["name"],
+                )
+            })
+            .collect();
+        assert_eq!(
+            told,
+            [
+                (
+                    &json!("二"),
+                    &json!("Change <Picture 1> by t2."),
+                    &json!("画像 A")
+                ),
+                (
+                    &json!("三"),
+                    &json!("Change <Picture 1> by t3."),
+                    &json!("画像 B")
+                ),
+            ]
+        );
+        // what the order took is the job's: the templates change and go afterwards
+        let gone = [("t3", "三", "画像 A")];
+        keep(&rig, "default", false, &gone);
+        let kept = rig.path("state/phrases/default.json");
+        let text = std::fs::read_to_string(&kept).unwrap();
+        std::fs::write(&kept, text.replace("by t3.", "by another.")).unwrap();
+
+        rig.take_reaches(&id, 2, "done").await;
+        assert!(rig.posts("llm", "/v1/chat/completions").is_empty());
+        // each take in two parts, one after the other: the first model is let go of between
+        let graphs = graphs(&rig);
+        assert_eq!(graphs.len(), 4);
+        let a = "image-a.safetensors";
+        let b = "image-b.safetensors";
+        assert_eq!(rig.swaps(), [a, "free", b, "free", a, "free", b]);
+        assert_eq!(rig.most_held(), "1");
+        let second = format!("{id}-t2");
+        for (graph, stem) in [(&graphs[0], &id), (&graphs[2], &second)] {
+            assert_eq!(
+                saves(graph),
+                [format!("tmp/{stem}_step1"), format!("tmp/{stem}_step2")]
+            );
+            assert_eq!(
+                prompts(graph),
+                ["Change <Picture 1> by t1.", "Change <Picture 1> by t2."]
+            );
+        }
+        // the second part changes what the first saved, from the seed of its own step
+        for (graph, stem, n) in [(&graphs[1], &id, 1), (&graphs[3], &second, 2)] {
+            assert_eq!(saves(graph), [format!("tmp/{stem}")]);
+            assert_eq!(prompts(graph), ["Change <Picture 1> by t3."]);
+            assert_eq!(
+                graph["load_1"]["inputs"]["image"],
+                format!("tmp/{stem}_step2_00001_.png [output]")
+            );
+            assert_eq!(
+                graph["load_2"]["class_type"], "LoadImage",
+                "its own picture"
+            );
+            assert!(graph.get("load_3").is_none());
+            let seed = rig.take(&id, n).await["seed"].as_u64().unwrap();
+            assert_eq!(graph["131"]["inputs"]["noise_seed"], seed + 2);
+        }
+        let take = rig.take(&id, 1).await;
+        assert_eq!(take["video"], format!("tmp/{id}_00001_.png"));
+        for k in [1, 2] {
+            let path = format!("/api/jobs/{id}/takes/1/midway/{k}");
+            assert_eq!(rig.fetched(&path).await.0, 200, "{path}");
+        }
+        assert_eq!(
+            take["midway"],
+            json!([
+                format!("tmp/{id}_step1_00001_.png"),
+                format!("tmp/{id}_step2_00001_.png")
+            ])
+        );
+        // the first part's entry left the history with it: the take leaves one
+        let first = rig.posts("comfyui", "/prompt")[0]["prompt_id"].clone();
+        assert_eq!(rig.history(first.as_str().unwrap()).await, json!({}));
+
+        added_as_ordered(&rig, &id).await;
+    }
+
+    /// Another take of a still of templates whose third template, of 画像 B, was changed since:
+    /// it is made as it was ordered, and in no other model.
+    async fn added_as_ordered(rig: &Rig, id: &str) {
+        let n = rig.added(id).await;
+        rig.take_reaches(id, n, "done").await;
+        let graphs = graphs(rig);
+        let last = &graphs[5];
+        assert_eq!(prompts(last), ["Change <Picture 1> by t3."], "{last}");
+        let unet = &last["136"]["inputs"]["unet_name"];
+        assert_eq!(unet, "image-b.safetensors", "{last}");
+        let path = format!("/api/jobs/{id}/takes");
+        let (status, refused) = rig
+            .send(Method::POST, &path, json!({"model": "画像 B"}))
+            .await;
+        assert_eq!(status, 409, "{refused}");
+        assert_eq!(refused["error"], "models_of_templates", "{refused}");
+    }
+
+    #[tokio::test]
+    async fn templates_of_one_model_are_made_in_one_graph() {
+        let rig = Rig::stills().await;
+        three(&rig, "default", false);
+        let id = rig.ordered(of(&["t1", "t2"], 1, "default")).await;
+        rig.reaches(&id, "done").await;
+        assert_eq!(graphs(&rig).len(), 1);
+        assert_eq!(
+            saves(&rig.graph()),
+            [format!("tmp/{id}"), format!("tmp/{id}_step1")]
+        );
+        assert_eq!(rig.swaps(), ["image-a.safetensors"]);
+    }
+
+    #[tokio::test]
+    async fn a_take_of_templates_goes_on_after_kills_between_its_parts_and_in_one() {
+        let mut rig = Rig::stills().await;
+        three(&rig, "default", false);
+        rig.set("comfy_slow", "");
+        let id = rig.ordered(of(&["t1", "t2", "t3"], 1, "default")).await;
+        let take = between_parts(&rig, &id, 1).await;
+        assert_eq!(take["prompt_id"], Value::Null, "{take}");
+        rig.kill_server(KILL);
+        rig.start_server().await;
+        rig.set("hold", "");
+        rig.clear("comfy_slow");
+        while graphs(&rig).len() < 2 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        rig.reaches(&id, "generating").await;
+        rig.kill_server(KILL);
+        rig.start_server().await;
+        rig.clear("hold");
+        let job = rig.reaches(&id, "done").await;
+        let graphs = graphs(&rig);
+        assert_eq!(graphs.len(), 2, "each part queued once");
+        assert_eq!(prompts(&graphs[1]), ["Change <Picture 1> by t3."]);
+        assert_eq!(job["takes"][0]["midway"].as_array().unwrap().len(), 2);
+        assert_eq!(job["video"], format!("tmp/{id}_00001_.png"));
+    }
+
+    #[tokio::test]
+    async fn a_take_of_templates_that_fails_in_a_part_says_where_and_leaves_nothing_on_the_way() {
+        let rig = Rig::stills().await;
+        three(&rig, "default", false);
+        let id = rig.ordered(of(&["t1", "t2", "t3"], 2, "default")).await;
+        // ComfyUI refuses the second part of the first take alone
+        rig.set(
+            "comfy_unlisted",
+            &format!("tmp/{id}_step2_00001_.png [output]"),
+        );
+        let failed = rig.take_reaches(&id, 1, "failed").await;
+        let message = failed["failure"]["message"].as_str().unwrap();
+        assert!(message.starts_with("step 3: "), "{message}");
+        assert_eq!(failed["midway"], Value::Null);
+        rig.take_reaches(&id, 2, "done").await;
+        let mine = |stem: &str| -> Vec<String> {
+            let saved = rig.saved().into_iter();
+            saved
+                .filter(|file| file.starts_with(&format!("{stem}_")))
+                .collect()
+        };
+        assert!(mine(&id).is_empty(), "{:?}", rig.saved());
+        // made again: from its first step, under its number
+        rig.clear("comfy_unlisted");
+        let (status, _) = rig.retake(&id, 1).await;
+        assert_eq!(status, 200);
+        let take = rig.take_reaches(&id, 1, "done").await;
+        assert_eq!(take["midway"].as_array().unwrap().len(), 2);
+        assert_eq!(graphs(&rig).len(), 1 + 1 + 2 + 2);
+        assert_eq!(mine(&id).len(), 3, "{:?}", rig.saved());
+
+        // stopped, or deleted, between its parts: nothing of it is left
+        rig.set("comfy_slow", "");
+        for stops in [true, false] {
+            let n = rig.added(&id).await;
+            between_parts(&rig, &id, n).await;
+            let stem = format!("{id}-t{n}");
+            assert_eq!(mine(&stem).len(), 2);
+            let (status, _) = if stops {
+                rig.cancel_take(&id, &n.to_string()).await
+            } else {
+                rig.delete_take(&id, &n.to_string()).await
+            };
+            assert!([200, 202].contains(&status), "{status}");
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !mine(&stem).is_empty() {
+                assert!(Instant::now() < deadline, "{:?}", rig.saved());
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            if stops {
+                let take = rig.take_reaches(&id, n, "cancelled").await;
+                assert_eq!(take["midway"], Value::Null);
+            }
+        }
+        let n = rig.added(&id).await;
+        between_parts(&rig, &id, n).await;
+        let (status, _) = rig.delete_job(&id).await;
+        assert_eq!(status, 202, "the take under way goes once it is stopped");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !rig.saved().is_empty() {
+            assert!(Instant::now() < deadline, "{:?}", rig.saved());
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_still_of_templates_of_an_r18_label_lies_in_the_zone_and_its_flow_is_its_own() {
+        let rig = Rig::stills().await;
+        let zone = rig.label("zone", true).await;
+        three(&rig, &zone, true);
+        let id = rig.ordered(of(&["t1", "t3"], 1, &zone)).await;
+        let job = rig.reaches(&id, "done").await;
+        assert_eq!(job["video"], "still.png");
+        assert_eq!(job["takes"][0]["midway"], json!(["still-step1.png"]));
+        let dir = rig.path("state/r18/jobs").join(&id);
+        for name in ["still.png", "still-step1.png", "ref1.png"] {
+            assert!(dir.join(name).is_file(), "{name}");
+        }
+        let posts = rig.posts("comfyui", "/prompt");
+        let saved = saves(&posts[1]["prompt"]);
+        assert_eq!(saved, [format!("tmp-r18/{id}")]);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let mut left = Vec::new();
+            for post in &posts {
+                let entry = rig.history(post["prompt_id"].as_str().unwrap()).await;
+                if entry != json!({}) {
+                    left.push(entry);
+                }
+            }
+            if left.is_empty() && rig.saved().is_empty() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{left:?} {:?}", rig.saved());
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        // the flow of a label: kept with its templates, without those removed since
+        let path = format!("/api/labels/{zone}/flow");
+        let (status, flow) = rig.get(&path).await;
+        assert_eq!(
+            (status, &flow),
+            (200, &json!({"templates": [], "takes": 1}))
+        );
+        let asked = json!({"templates": ["t3", "x", "t1", "t3"], "takes": 3});
+        let (status, flow) = rig.send(Method::PUT, &path, asked).await;
+        assert_eq!(status, 200, "{flow}");
+        assert_eq!(flow, json!({"templates": ["t3", "t1", "t3"], "takes": 3}));
+        let (status, _) = rig
+            .send(
+                Method::DELETE,
+                &format!("/api/labels/{zone}/templates/t1"),
+                Value::Null,
+            )
+            .await;
+        assert_eq!(status, 200);
+        let (_, flow) = rig.get(&path).await;
+        assert_eq!(flow, json!({"templates": ["t3", "t3"], "takes": 3}));
+        let kept = std::fs::read_to_string(rig.path(&format!("state/r18/phrases/{zone}.json")));
+        assert!(kept.unwrap().contains("\"flow\""), "in the zone");
+        assert!(!rig.path(&format!("state/phrases/{zone}.json")).exists());
+        let (_, other) = rig.get("/api/labels/default/flow").await;
+        assert_eq!(other, json!({"templates": [], "takes": 1}));
+        for (asked, error) in [
+            (
+                json!({"templates": vec!["t3"; 9], "takes": 1}),
+                "too_many_steps",
+            ),
+            (
+                json!({"templates": ["t3"], "takes": 0}),
+                "takes_out_of_range",
+            ),
+            (
+                json!({"templates": ["t3"], "takes": 9}),
+                "takes_out_of_range",
+            ),
+        ] {
+            let (status, refused) = rig.send(Method::PUT, &path, asked).await;
+            assert_eq!((status, refused["error"].as_str()), (400, Some(error)));
+        }
+        let (status, _) = rig.get("/api/labels/nobody/flow").await;
+        assert_eq!(status, 404);
+        let (_, info) = rig.get("/api/info").await;
+        assert_eq!(info["max_takes"], 8);
+    }
+
+    #[tokio::test]
+    async fn orders_of_templates_that_cannot_be_made_are_refused_with_the_reason() {
+        let rig = Rig::stills().await;
+        keep(
+            &rig,
+            "default",
+            false,
+            &[("t1", "一", "画像 A"), ("t2", "二", "画像 B")],
+        );
+        // a template whose model the settings no longer offer
+        let kept = rig.path("state/phrases/default.json");
+        let text = std::fs::read_to_string(&kept).unwrap();
+        std::fs::write(
+            &kept,
+            text.replace("image-b.safetensors", "gone.safetensors"),
+        )
+        .unwrap();
+        let other = rig.label("other", false).await;
+        let nine: Vec<&str> = ["t1"; 9].to_vec();
+        let cases = [
+            (
+                of(&["t1"], 1, "default").text("instruction", "words"),
+                "templates_alone",
+            ),
+            (
+                of(&["t1"], 1, "default").text("prompt", "a prompt"),
+                "templates_alone",
+            ),
+            (
+                of(&["t1"], 1, "default").text("raw", "true"),
+                "templates_alone",
+            ),
+            (
+                of(&["t1"], 1, "default").text("step", "more"),
+                "templates_alone",
+            ),
+            (
+                of(&["t1"], 1, "default").text("model", "画像 A"),
+                "templates_alone",
+            ),
+            (
+                of(&["t1"], 1, "default").part("ref", file(png(8, 8), "r.png")),
+                "templates_alone",
+            ),
+            (
+                Form::new().text("kind", "still").text("templates", "t1"),
+                "base_missing",
+            ),
+            (of(&["x"], 1, "default"), "no_such_template"),
+            (of(&["t1"], 1, &other), "no_such_template"),
+            (of(&["t2"], 1, "default"), "template_not_offered"),
+            (of(&nine, 1, "default"), "too_many_steps"),
+            (of(&["t1"], 0, "default"), "takes_out_of_range"),
+            (of(&["t1"], 9, "default"), "takes_out_of_range"),
+            (still("words").text("takes", "2"), "takes_without_templates"),
+        ];
+        for (form, error) in cases {
+            let (status, refused) = rig.order(form).await;
+            assert!(
+                status == 400 || status == 404,
+                "{error}: {status} {refused}"
+            );
+            assert_eq!(refused["error"], error, "{refused}");
+        }
+        assert!(graphs(&rig).is_empty());
+        assert_eq!(rig.files("state/jobs").len(), 0, "nothing is kept");
     }
 }

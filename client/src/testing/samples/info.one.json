@@ -11,6 +11,7 @@
     "max_refs": 9,
     "max_steps": 8,
     "max_still_pictures": 8,
+    "max_takes": 8,
     "models": [
       {
         "name": "unet",

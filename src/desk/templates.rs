@@ -4,15 +4,24 @@
 //!
 //! The names and the prompts never go into the log: what an R18 label keeps is told to a
 //! request that names it, and to nothing else.
-use super::{Desk, Unchanged, ZONE, carry, keep_file, noise, stamp};
+use super::{
+    Desk, Order, Refusal, Source, Templated, Unchanged, ZONE, carry, fresh_seed, keep_file, noise,
+    now, now_micros, stamp,
+};
 use crate::{
-    job,
+    config::{ImageChoice, STILL_STEPS},
+    job::{self, Job, Kind, Picture, Pictures, Slot, Step, Wording},
     label::{self, Shelf},
-    model,
-    template::{self, Template, Templates},
+    model, picture,
+    shot::Shape,
+    template::{self, Flow, Template, Templates, Untaken},
 };
 use std::path::{Path, PathBuf};
 use tracing::{info, warn};
+
+/// The templates an order names, in its order: each as it is when the order is taken, with its
+/// model on offer and the directory its pictures lie in.
+type Chosen = Vec<(Template, ImageChoice, PathBuf)>;
 
 /// A template as the desk tells it: with the name of its model, and whether that is on offer.
 pub struct Told {
@@ -198,6 +207,173 @@ impl Desk {
         Ok(all)
     }
 
+    /// The flow label `id` keeps: the templates it orders a still in, without those removed
+    /// since, and how many takes.
+    pub fn flow(&self, id: &str) -> Result<Flow, Unchanged> {
+        let book = self.lock();
+        Ok(self.kept_templates(&book.shelf, id)?.flow())
+    }
+
+    /// Keeps `flow` as label `id`'s ([`Templates::set_flow`]), and answers with it as it is
+    /// kept.
+    pub fn set_flow(&self, id: &str, flow: Flow) -> Result<Flow, Unchanged> {
+        let book = self.lock();
+        let mut templates = self.kept_templates(&book.shelf, id)?;
+        let kept = templates
+            .set_flow(flow, STILL_STEPS)
+            .map_err(Unchanged::Flow)?;
+        self.keep_templates(id, book.shelf.r18(id), &templates)?;
+        Ok(kept)
+    }
+
+    /// The templates order `ids` of `label` names, in their order, as they are now, each with
+    /// its model on offer and where its pictures lie; and whether the label is R18.
+    fn ordered_templates(&self, label: &str, ids: &[String]) -> Result<(bool, Chosen), Refusal> {
+        let image = self.config.image.as_ref();
+        let image = image.ok_or(Refusal::StillsNotOffered)?;
+        let book = self.lock();
+        let zoned = book.shelf.get(label).ok_or(Refusal::NoSuchLabel)?.r18;
+        let templates = self
+            .kept_templates(&book.shelf, label)
+            .map_err(|e| match e {
+                Unchanged::Storage(message) => Refusal::Storage(message),
+                _ => Refusal::NoSuchLabel,
+            })?;
+        let kept_in = self.templates_shelf(label, zoned);
+        let chosen = templates
+            .chosen(ids, &image.choices, STILL_STEPS)
+            .map_err(|untaken| match untaken {
+                Untaken::NotOffered(name) => Refusal::Templates(Templated::NotOffered(name)),
+                Untaken::TooMany(most) => Refusal::TooManySteps(most),
+                Untaken::None | Untaken::NoSuchTemplate | Untaken::Takes(_) => {
+                    Refusal::Templates(Templated::NoSuchTemplate)
+                }
+            })?
+            .into_iter()
+            .map(|(one, model)| (one.clone(), model.clone(), one.dir(&kept_in)))
+            .collect();
+        Ok((zoned, chosen))
+    }
+
+    /// Keeps the picture `base` of an order of the templates `chosen` in `dir`, and copies of
+    /// the templates' pictures: answers with the job's pictures, and the steps after the first.
+    async fn keep_templated(
+        &self,
+        dir: &Path,
+        base: Source,
+        chosen: &Chosen,
+        zoned: bool,
+    ) -> Result<(Pictures, Vec<Step>), Refusal> {
+        let storage = |e: std::io::Error| Refusal::Storage(e.to_string());
+        let base = self.keep(dir, Slot::Base, base, zoned).await?;
+        let mut pictures = Pictures {
+            base: Some(base),
+            ..Pictures::default()
+        };
+        let mut steps = Vec::with_capacity(chosen.len().saturating_sub(1));
+        for (k, (one, model, from)) in chosen.iter().enumerate() {
+            let slot = |n| {
+                if k == 0 {
+                    Slot::Reference(n)
+                } else {
+                    Slot::StepReference(k + 1, n)
+                }
+            };
+            let refs = copied(from, dir, &one.refs, slot).map_err(storage)?;
+            if k == 0 {
+                pictures.refs = refs;
+            } else {
+                steps.push(Step {
+                    instruction: one.name.clone(),
+                    refs,
+                    prompt: Some(one.text.clone()),
+                    gist: None,
+                    model: Some(model.clone()),
+                });
+            }
+        }
+        Ok((pictures, steps))
+    }
+
+    /// Takes an order of templates: a still of the picture it brings, a step for each template
+    /// it names, in their order, with the template's name as its words, its prompt as it is,
+    /// copies of its pictures and its model on offer; as many takes as it asks for, the first
+    /// with the seed it names. What the templates are then is the job's: they may change or
+    /// go afterwards. The LLM writes nothing for it.
+    pub(super) async fn order_templates(&self, order: Order) -> Result<Job, Refusal> {
+        let alone = order.kind == Kind::Still
+            && order.instruction.trim().is_empty()
+            && !order.raw
+            && order.prompt.is_none()
+            && order.steps.is_empty()
+            && order.refs.is_empty()
+            && order.models.is_empty()
+            && order.first.is_none()
+            && order.last.is_none();
+        if !alone {
+            return Err(Refusal::Templates(Templated::Alone));
+        }
+        let base = order
+            .base
+            .ok_or(Refusal::Templates(Templated::BaseMissing))?;
+        let takes = order.takes.unwrap_or(1);
+        if !(1..=template::TAKES).contains(&takes) {
+            return Err(Refusal::Templates(Templated::Takes(template::TAKES)));
+        }
+        let label = order.label.unwrap_or_else(label::default_id);
+        let (zoned, chosen) = self.ordered_templates(&label, &order.templates)?;
+        let (id, dir) = self
+            .room(zoned)
+            .map_err(|e| Refusal::Storage(e.to_string()))?;
+        let (pictures, steps) = match self.keep_templated(&dir, base, &chosen, zoned).await {
+            Ok(kept) => kept,
+            Err(refusal) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                return Err(refusal);
+            }
+        };
+        let shape = pictures
+            .base
+            .as_ref()
+            .map_or(Shape::Wide, |base| Shape::of(base.width, base.height));
+        let (first, model, _) = &chosen[0];
+        let micros = now_micros();
+        let mut job = Job {
+            id,
+            created_unix: now(),
+            created_micros: micros,
+            instruction: first.name.clone(),
+            raw: false,
+            seconds: 0,
+            shape,
+            pictures,
+            prompt: Some(first.text.clone()),
+            wording: Wording::Given,
+            gist: None,
+            label,
+            place: 0,
+            model: None,
+            kind: Kind::Still,
+            image_model: Some(model.clone()),
+            steps,
+            takes: Vec::new(),
+            chosen: None,
+            last_take: 0,
+            pictures_left: false,
+            // their pictures were left in the depot with the jobs they were taken from
+            filing: Vec::new(),
+            others: Vec::new(),
+            templates: order.templates,
+            zoned,
+        };
+        let more = vec![(None, None); takes as usize - 1];
+        job.add_takes(vec![(None, None)], order.seed, fresh_seed, micros, now());
+        job.add_takes(more, None, fresh_seed, micros, now());
+        self.admit(&mut job)?;
+        self.wake.notify_one();
+        Ok(job)
+    }
+
     /// The file of one of the pictures of template `one` of label `id`, or of its small copy.
     #[must_use]
     pub fn template_picture(&self, id: &str, one: &str, file: &str) -> Option<PathBuf> {
@@ -295,6 +471,31 @@ fn read_templates(file: &Path) -> Result<Templates, Unchanged> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Templates::default()),
         Err(e) => Err(Unchanged::Storage(e.to_string())),
     }
+}
+
+/// Copies the pictures `refs` of a template, and their small copies, from its directory `from`
+/// into a job's `to`, each under the name of its slot (`slot` of its number, from 1). Answers
+/// with them as the job has them.
+fn copied(
+    from: &Path,
+    to: &Path,
+    refs: &[Picture],
+    slot: impl Fn(usize) -> Slot,
+) -> std::io::Result<Vec<Picture>> {
+    let mut copies = Vec::with_capacity(refs.len());
+    for (n, picture) in refs.iter().enumerate() {
+        let file = slot(n + 1).file(picture::ext(&picture.file));
+        std::fs::copy(from.join(&picture.file), to.join(&file))?;
+        std::fs::copy(
+            from.join(job::thumb(&picture.file)),
+            to.join(job::thumb(&file)),
+        )?;
+        copies.push(Picture {
+            file,
+            ..picture.clone()
+        });
+    }
+    Ok(copies)
 }
 
 /// Copies the reference pictures of `template`, and their small copies, from the directory of

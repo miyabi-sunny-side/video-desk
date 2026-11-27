@@ -477,7 +477,8 @@ job's model or another one. A job is ordered with one take, or with one for each
 names, and `POST /api/jobs/{id}/takes` adds more, to try the same video again, or with other
 models, and keep the best one. On the page, 作る on an unchanged form and the icon of a card
 add a take, and the card is where a take is adopted, adopted for good, made again, or
-deleted.
+deleted. A still of templates has the models of its steps, and its takes no other
+([Making a still](#making-a-still)).
 
 - **On the page.** 作る on a form that orders the same with another model, and the icons of
   the card, add takes of other models to the job, one model or every model at once; the card
@@ -560,7 +561,7 @@ by then.
 | `queued` | It stays in the queue, in its place. |
 | `writing` | The LLM is asked again, once for all the takes of the job that wait for the prompt. A prompt that was written already is used. |
 | `waiting` | The GPU is asked for again. |
-| `generating` | ComfyUI is asked about its prompt (below). |
+| `generating` | ComfyUI is asked about its prompt (below). A still of templates whose steps have more than one model goes on with the part it was making: the parts made before are not made again. |
 | being stopped | It ends as `cancelled`, and is taken out of ComfyUI's queue. |
 | being stopped to be deleted | It ends as one being stopped does, without being made again, and goes; so does its job when no other take is left. |
 
@@ -817,6 +818,24 @@ prompt, no pictures, and no model of its own, which makes it with the image mode
 first until one is chosen; a phrase without a name is named by the head of its words. An
 earlier version reads the templates as phrases of their names and prompts, and writing them
 there leaves out their models and pictures.
+
+**A still of templates.** An order can name templates of its label in place of words
+(`templates`, repeated, in the order of the steps) with a picture to change and how many
+takes (`takes`, 1 to 8): it is a still of one step for each template, the template's name
+as its words, its prompt as it is sent, its reference pictures and its model. No LLM writes
+or reads anything for it. What the templates are when it is ordered is the job's: changing or
+deleting them afterwards changes nothing of it. Steps of one model are made in one graph;
+where the next step has another model, the picture the steps before made is changed in a
+graph of its own, after ComfyUI has let go of the model before. A take is made from its
+first step to its last before the next take begins, and asks for the GPU once. 作る again
+adds a take of the same steps and models; another model is not taken for it. An earlier
+version reads such a job as a still whose prompts came with the order, and makes what it is
+left with, or is asked to make again, with the first step's model in every step.
+
+Each label keeps one flow of templates, the ones to order in their order and how many takes,
+in the file of its templates (`GET`/`PUT /api/labels/{id}/flow`). A template that is deleted
+leaves the flow. An earlier version keeps the templates and leaves out the flow when it
+writes them.
 
 **The prompt.** As for a video, the LLM does not write the prompt but answers with its
 parts, each with the words of yours it carries, and words it copied nowhere are named to it
@@ -1301,6 +1320,8 @@ picture a still changes are not.
 | `DELETE /api/labels/{id}/templates/{template}` | Deletes a template and its pictures. Answers with `{"templates": […]}` |
 | `PUT /api/labels/{id}/templates/order` | Puts the templates in an order. JSON `{"templates": ["<id>", …]}`: an id that is not one of them is passed over, and those it leaves out follow in the order they had. Answers with `{"templates": […]}` |
 | `GET /api/labels/{id}/templates/{template}/pictures/{file}` | One of a template's reference pictures, or its small copy (`ref1.thumb.jpg`) |
+| `GET /api/labels/{id}/flow` | The label's flow of templates: `{"templates": ["<id>", …], "takes": <n>}`, without the templates deleted since; `{"templates": [], "takes": 1}` before one is kept |
+| `PUT /api/labels/{id}/flow` | Keeps the label's flow. JSON `{"templates", "takes"}`: an id that is not a template of the label is passed over, and the same one may come twice. Answers with the flow as it is kept. Refused with `too_many_steps` beyond `max_steps`, and `takes_out_of_range` outside 1 to `max_takes` |
 | `GET /api/jobs` | The jobs outside the R18 labels, newest first |
 | `GET /api/jobs?label={id}` | The jobs under one label, R18 or not, in the order of the label, with `videos` as above. `404` for a label that does not exist |
 | `POST /api/jobs` | Orders a video, or a still (multipart form, below). `201` with the job |
@@ -1347,6 +1368,22 @@ A browser sends the line breaks of a form as CR LF; `instruction`, `prompt` and 
 
 A job of a still of steps has `steps`, those after the first, each with its `instruction`,
 `refs`, `prompt` and `gist` (the first step is the job's own); a job of one step has none.
+
+An order of templates (`kind=still`) brings `base`, `label`, `templates` (repeatable: the ids
+of templates of the label, in the order of the steps) and `takes` (1 to `max_takes` of
+`GET /api/info`; 1 when left out), and `seed` for its first take, and nothing else. Its job
+has `templates`, the ids it was made of, and each of its `steps` has `model`, the image model
+of its template (the first step's is the job's `image_model`). Refused with
+`templates_alone` for any other field, `base_missing`, `no_such_template` (`404`) for an id
+that is not a template of the label, `template_not_offered` when a template's model is not on
+offer, `too_many_steps`, `takes_out_of_range`, and `takes_without_templates` for `takes` in
+an order of words. A take of it is not added with another model (`409`,
+`models_of_templates`).
+
+```sh
+curl -s localhost:5018/api/jobs -F kind=still -F label=default -F base=@frame.png \
+  -F templates=20261127-101500-1a2b -F templates=20261127-102000-3c4d -F takes=2
+```
 
 ```sh
 curl -s localhost:5018/api/jobs -F instruction='猫が窓の外を見て、こちらへ振り向く' -F first=@cat.png
@@ -1515,6 +1552,9 @@ around them.
   how a thing looks comes from your words alone.
 - The size of a still is that of its model in the settings (`megapixels`); it cannot be
   chosen for one order.
+- A still of templates whose steps have two models takes as long as two takes, and more:
+  ComfyUI lets go of one model and loads the other, in each take. The picture handed from
+  one model to the next is the PNG the first saved.
 - A label keeps 50 templates at most, each with a name of up to 24 characters and a prompt
   of up to 4000. Two templates of one label never have the same name. A template is kept
   only from a still of one step that changes a picture, and its pictures are not changed in

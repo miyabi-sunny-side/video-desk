@@ -26,8 +26,8 @@ use crate::{
     follow::{self, Moving, Next, Shown, Stall},
     gpu::{Leasing, Switch},
     job::{
-        self, Failure, Job, Kind, Phase, Picture, Pictures, Place, Slot, Stage, Step as Stepped,
-        Take, Which, Wording, Words,
+        self, Failure, Job, Kind, Part, Phase, Picture, Pictures, Place, Slot, Stage,
+        Step as Stepped, Take, Which, Wording, Words,
     },
     join,
     label::{self, Label, Shelf},
@@ -319,6 +319,11 @@ pub struct Order {
     /// For a still, the steps after the first, in their order: the first is the order's own
     /// words and reference pictures.
     pub steps: Vec<OrderStep>,
+    /// The ids of templates of its label, in the order of the steps: a still made of them,
+    /// each step with its prompt, pictures and model, and nothing of the LLM.
+    pub templates: Vec<String>,
+    /// How many takes an order of templates is made in: one when it does not say.
+    pub takes: Option<u32>,
 }
 
 /// A step of a still after the first, as it is ordered.
@@ -460,7 +465,26 @@ pub enum Refusal {
         step: usize,
         most: usize,
     },
+    /// An order of templates that cannot be made.
+    Templates(Templated),
     Storage(String),
+}
+
+/// Why an order of templates was not taken.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Templated {
+    /// It came with more than its picture, its label and how many takes.
+    Alone,
+    /// A number of takes came without templates.
+    TakesAlone,
+    /// It has no picture to change.
+    BaseMissing,
+    /// A template it names is not one of its label's.
+    NoSuchTemplate,
+    /// The model of the template of this name is not on offer.
+    NotOffered(String),
+    /// It asks for so many takes: from 1 to this many.
+    Takes(u32),
 }
 
 /// Why a job or one of its takes was not deleted, chosen, added to or stopped.
@@ -474,6 +498,8 @@ pub enum Missing {
     NotOver,
     /// A take is to be made with a model that is not on offer for its job.
     NoSuchModel,
+    /// A take is to be made with another model than the steps of a still of templates have.
+    ModelsOfTemplates,
     Storage(String),
 }
 
@@ -523,6 +549,8 @@ pub enum Unchanged {
     NoSuchJob,
     Label(label::Refusal),
     Template(crate::template::Refusal),
+    /// A flow of templates that is not kept.
+    Flow(crate::template::Untaken),
     /// The settings offer no image model by that name.
     NoSuchModel,
     Storage(String),
@@ -1258,12 +1286,32 @@ impl Desk {
     /// Removes what ComfyUI saved for these takes, by their [`job::stem`]s, and the desk did
     /// not take in.
     fn sweep(&self, stems: &[String]) {
+        if stems.is_empty() {
+            return;
+        }
         for dir in job::SAVED_IN {
             let saved = self.config.output_dir.join(dir);
             for entry in std::fs::read_dir(&saved).into_iter().flatten().flatten() {
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
                 if stems.iter().any(|stem| job::saved_for(stem, &name)) {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+    }
+
+    /// Removes what ComfyUI saved for the take whose [`job::stem`] is `stem` from its step
+    /// `from` (from 1) on: what the parts before that made stays.
+    fn sweep_from(&self, stem: &str, from: usize) {
+        for dir in job::SAVED_IN {
+            let saved = self.config.output_dir.join(dir);
+            for entry in std::fs::read_dir(&saved).into_iter().flatten().flatten() {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                let before =
+                    job::midway_step(stem, &format!("{dir}/{name}")).is_some_and(|k| k < from);
+                if job::saved_for(stem, &name) && !before {
                     let _ = std::fs::remove_file(entry.path());
                 }
             }
@@ -1310,6 +1358,10 @@ impl Desk {
                 {
                     failed = Some(e);
                     break;
+                }
+                // what the parts of a take under way made stays where the next part finds it
+                if !take.phase.finished() {
+                    continue;
                 }
                 for (k, made) in take.midway.iter_mut().enumerate() {
                     if let Err(e) = take_in(made, job::kept_midway(n, k + 1), &mut moved) {
@@ -1629,6 +1681,7 @@ impl Desk {
                 refs,
                 prompt: None,
                 gist: None,
+                model: None,
             });
         }
         Ok(steps)
@@ -1692,6 +1745,17 @@ impl Desk {
 
     /// Takes an order: keeps its pictures and puts the job at the end of the queue.
     pub async fn order(&self, order: Order) -> Result<Job, Refusal> {
+        if !order.templates.is_empty() {
+            self.order_templates(order).await
+        } else if order.takes.is_some() {
+            Err(Refusal::Templates(Templated::TakesAlone))
+        } else {
+            self.order_words(order).await
+        }
+    }
+
+    /// Takes an order of words: keeps its pictures and puts the job at the end of the queue.
+    async fn order_words(&self, order: Order) -> Result<Job, Refusal> {
         let worded = Worded::of(&order.instruction, order.raw, order.prompt.as_deref())
             .ok_or(Refusal::InstructionEmpty)?;
         self.offers(&order)?;
@@ -1777,6 +1841,7 @@ impl Desk {
             pictures_left: false,
             filing: Vec::new(),
             others: Vec::new(),
+            templates: Vec::new(),
             zoned,
         };
         // its reference pictures go to the depot once: its takes have the same pictures
@@ -1808,6 +1873,10 @@ impl Desk {
             NewSeed::Fresh => None,
             NewSeed::Given(seed) => Some(seed),
         };
+        // each step of a still of templates is made with its template's model
+        if job.templated() && !new.models.is_empty() {
+            return Err(Missing::ModelsOfTemplates);
+        }
         let models: Vec<job::Chosen> = if new.models.is_empty() {
             vec![(None, None)]
         } else {
@@ -2668,17 +2737,27 @@ impl Desk {
         };
         let owes = began && book.shelf.r18(&book.jobs[at].label);
         let job = &mut book.jobs[at];
+        let steps = !job.steps.is_empty();
         let Some(take) = job.take_mut(n) else {
             return;
         };
         change(take);
         take.owed.leftovers = owes;
+        // what the steps of a still that was not made saved on the way goes: it is made anew
+        // from its first step, if at all
+        let unmade = steps && matches!(take.phase, Phase::Failed | Phase::Cancelled);
+        if unmade {
+            take.midway.clear();
+        }
+        let swept = unmade.then(|| [job::stem(id, n)]);
+        let swept = swept.as_ref().map_or(&[][..], |stem| &stem[..]);
         let discard = take.owed.discard;
         if owes {
             job.pictures_left = true;
         }
         if !discard {
             self.save(job);
+            self.sweep(swept);
             return;
         }
         let ended = job.clone();
@@ -2698,6 +2777,7 @@ impl Desk {
                 self.save(&book.jobs[at]);
             }
         }
+        self.sweep(swept);
     }
 
     /// The take is made. Under an R18 label what it made is taken out of ComfyUI's output
@@ -3374,6 +3454,14 @@ impl Desk {
     /// Makes one take, a video or a still, and answers with its file, relative to ComfyUI's
     /// output directory. A take a stopped server left under way goes on from where its record
     /// says it was: one that was queued is followed.
+    ///
+    /// A still whose steps are made with more than one model is made in parts, one graph for
+    /// each run of steps of one model ([`Job::parts`]), one after the other: each changes the
+    /// picture the part before it made, and ComfyUI lets go of one model before it loads the
+    /// next. The take asks for the GPU once. A part that is made leaves its pictures on the way
+    /// with the take, and its entry goes from ComfyUI's history, so a server that stops goes on
+    /// with the next part.
+    #[allow(clippy::too_many_lines)] // one part after the other
     async fn make(&self, job: &Job, take: &Take, ran: &Mutex<Ran>) -> Result<Made, Failure> {
         let prompts = job.prompts_for(take);
         if prompts.is_empty() {
@@ -3381,22 +3469,29 @@ impl Desk {
         }
         // made with the models it was added with, or with those its job was ordered with; a
         // record without one is never made again
-        let (video, image) = job.made_with(take);
+        let (video, _) = job.made_with(take);
+        let models = job.step_models(Some(take));
         // An image model sees a picture only under a tag of its own form. A take is sent the
         // prompts written in its form, or the job's in the form of its: those say the same once
         // their tags are where the LLM was told the same in either form. The job keeps its
-        // prompts in the form of its own model.
+        // prompts in the form of its own model, each step in that of the model it has.
         let (kept, prompts): (Vec<String>, Vec<String>) = match job.kind {
             Kind::Video => (
                 prompts.iter().map(|p| (*p).to_owned()).collect(),
                 prompts.iter().map(|p| (*p).to_owned()).collect(),
             ),
             Kind::Still => {
-                let own = self.tags(job.kind, job.image_model.as_ref());
-                let its = self.tags(job.kind, image);
+                let form = |prompt: &str, model: Option<&&ImageChoice>| {
+                    self.tags(job.kind, model.copied()).rewritten(prompt)
+                };
+                let own = job.step_models(None);
                 (
-                    job.prompts().iter().map(|p| own.rewritten(p)).collect(),
-                    prompts.iter().map(|p| its.rewritten(p)).collect(),
+                    (job.prompts().iter().enumerate())
+                        .map(|(k, p)| form(p, own.get(k).and_then(Option::as_ref)))
+                        .collect(),
+                    (prompts.iter().enumerate())
+                        .map(|(k, p)| form(p, models.get(k).and_then(Option::as_ref)))
+                        .collect(),
                 )
             }
         };
@@ -3409,54 +3504,104 @@ impl Desk {
         });
 
         let comfyui = failure(Stage::Comfyui);
-        let with = match job.kind {
-            Kind::Video => With::Video(video.cloned().unwrap_or_else(|| self.models().1.clone())),
-            Kind::Still => {
-                let choice = self.image_model(image);
-                With::Still(choice.ok_or_else(|| comfyui("no image model is on offer".into()))?)
-            }
-        };
+        let parts = job.parts(take);
+        let count = prompts.len();
+        // what the parts made before the server stopped
+        let mut midway = take.midway.clone();
         // a take names a prompt from the moment it may have been queued: one a stopped server
         // left so, generating or asking for the GPU again, is followed
-        let queued = take.prompt_id.clone();
-        let (id, started, unasked) = if let Some(id) = queued {
-            // ComfyUI went on with it while the server was stopped
-            let since = Duration::from_secs(now().saturating_sub(take.phase_since_unix));
-            let started = Instant::now()
-                .checked_sub(since)
-                .unwrap_or_else(Instant::now);
-            // The lease it held is taken again, or found held still, before ComfyUI is
-            // followed: gpu-switch may have handed the GPU on meanwhile, and stopped ComfyUI.
-            // A gpu-switch older than leases is asked once ComfyUI does not answer, and so is
-            // one that does not answer now: ComfyUI is followed meanwhile.
-            if let Some(switch) = &self.switch
-                && let Err(e) = self.take_gpu(job, take, switch, Asking::Resumed).await
-            {
-                warn!(job = %job.id, take = take.n, "{e}: the GPU is asked for once ComfyUI does not answer");
+        let mut queued = take.prompt_id.clone();
+        let mut started: Option<Instant> = None;
+        for (i, part) in parts.iter().enumerate() {
+            if part.to <= midway.len() {
+                continue;
             }
-            (id, started, !self.leasing().taken)
-        } else {
-            if let Some(switch) = &self.switch {
-                self.take_gpu(job, take, switch, Asking::ToMake)
+            let with = match job.kind {
+                Kind::Video => {
+                    With::Video(video.cloned().unwrap_or_else(|| self.models().1.clone()))
+                }
+                Kind::Still => {
+                    let model = models.get(part.from - 1).copied().flatten();
+                    let choice = self.image_model(model);
+                    With::Still(choice.ok_or_else(|| comfyui("no image model is on offer".into()))?)
+                }
+            };
+            let piece = Piece {
+                part: *part,
+                of: count,
+                handed: (part.from.checked_sub(2)).and_then(|k| midway.get(k).cloned()),
+                with,
+            };
+            let with = &piece.with;
+            let (id, unasked) = if let Some(id) = queued.take() {
+                // ComfyUI went on with it while the server was stopped
+                let since = Duration::from_secs(now().saturating_sub(take.phase_since_unix));
+                started = Some(
+                    Instant::now()
+                        .checked_sub(since)
+                        .unwrap_or_else(Instant::now),
+                );
+                // The lease it held is taken again, or found held still, before ComfyUI is
+                // followed: gpu-switch may have handed the GPU on meanwhile, and stopped
+                // ComfyUI. A gpu-switch older than leases is asked once ComfyUI does not
+                // answer, and so is one that does not answer now: ComfyUI is followed
+                // meanwhile.
+                if let Some(switch) = &self.switch
+                    && let Err(e) = self.take_gpu(job, take, switch, Asking::Resumed).await
+                {
+                    warn!(job = %job.id, take = take.n, "{e}: the GPU is asked for once ComfyUI does not answer");
+                }
+                (id, !self.leasing().taken)
+            } else {
+                // the GPU is asked for once a take: the parts after the first have it
+                if started.is_none()
+                    && let Some(switch) = &self.switch
+                {
+                    self.take_gpu(job, take, switch, Asking::ToMake)
+                        .await
+                        .map_err(failure(Stage::Gpu))?;
+                }
+                self.make_room(job, take, with.unet())
                     .await
-                    .map_err(failure(Stage::Gpu))?;
-            }
-            self.make_room(job, take, with.unet())
+                    .map_err(&comfyui)?;
+                started.get_or_insert_with(Instant::now);
+                self.update_take(&job.id, take.n, |take| take.enter(Phase::Generating, now()));
+                let id = job::prompt_id(&job::stem(&job.id, take.n), now_nanos());
+                let id = self
+                    .queue(job, take, &prompts, &id, ran, &piece)
+                    .await
+                    .map_err(|failure| in_steps(failure, *part, parts.len()))?;
+                (id, false)
+            };
+            let made = self
+                .followed(job, take, &prompts, &id, ran, unasked, &piece)
                 .await
-                .map_err(&comfyui)?;
-            let started = Instant::now();
-            self.update_take(&job.id, take.n, |take| take.enter(Phase::Generating, now()));
-            let id = job::prompt_id(&job::stem(&job.id, take.n), now_nanos());
-            let id = self.queue(job, take, &with, &prompts, &id, ran).await?;
-            (id, started, false)
-        };
-        let made = self
-            .followed(job, take, &with, &prompts, &id, ran, unasked)
-            .await?;
-        self.update_take(&job.id, take.n, |take| {
-            take.took.generating = Some(started.elapsed().as_secs_f64());
-        });
-        Ok(made)
+                .map_err(|failure| in_steps(failure, *part, parts.len()))?;
+            midway.extend(made.midway);
+            if i + 1 == parts.len() {
+                let started = started.unwrap_or_else(Instant::now);
+                self.update_take(&job.id, take.n, |take| {
+                    take.took.generating = Some(started.elapsed().as_secs_f64());
+                });
+                return Ok(Made {
+                    file: made.file,
+                    midway,
+                });
+            }
+            // The picture of its last step is the one the next part changes. Its entry goes
+            // first: a server that stops before the part is written down finds the pictures
+            // in the output directory, as for a prompt ComfyUI forgot.
+            self.take_out(&id).await;
+            midway.push(made.file);
+            let on = midway.clone();
+            self.update_take(&job.id, take.n, |take| {
+                take.midway = on;
+                take.prompt_id = None;
+                take.sends = 0;
+            });
+            info!(job = %job.id, take = take.n, steps = part.to, "the steps of one model are made");
+        }
+        Err(comfyui("the take has no step left to make".into()))
     }
 
     /// Uploads a job's pictures and queues its graph under prompt `id`, and counts that on the
@@ -3468,14 +3613,15 @@ impl Desk {
         &self,
         job: &Job,
         take: &Take,
-        with: &With,
         prompts: &[String],
         id: &str,
         ran: &Mutex<Ran>,
+        piece: &Piece,
     ) -> Result<String, Failure> {
         let comfyui = failure(Stage::Comfyui);
+        let with = &piece.with;
         let names = self.hand_over(job, ran).await.map_err(&comfyui)?;
-        let graph = self.graph(job, take, with, prompts, names);
+        let graph = self.graph(job, take, prompts, names, piece);
         // from here on ComfyUI holds this model, or is about to, and the prompt is the desk's
         self.holds(Held::Unet(with.unet().to_owned()));
         self.note_queued(id);
@@ -3522,16 +3668,17 @@ impl Desk {
     }
 
     /// The graph ComfyUI is asked for a job with: that of a video, or that of a still of
-    /// the family of its image model, in each of its steps. `prompts` are those of the steps,
-    /// and `names` the job's pictures as ComfyUI knows them, in the order of
-    /// [`Job::every_picture`].
+    /// the family of its image model, in each of the steps of `piece`. `prompts` are those of
+    /// the steps, and `names` the job's pictures as ComfyUI knows them, in the order of
+    /// [`Job::every_picture`]. A part after the first changes the picture the part before it
+    /// made, where ComfyUI saved it.
     fn graph(
         &self,
         job: &Job,
         take: &Take,
-        with: &With,
         prompts: &[String],
         names: Vec<String>,
+        piece: &Piece,
     ) -> Value {
         let mut names = names.into_iter();
         let first = job.pictures.first.as_ref().and_then(|_| names.next());
@@ -3558,17 +3705,25 @@ impl Desk {
                 }
             })
             .collect();
-        let prefix = &prefixes[0];
-        let then: Vec<Then> = steps
-            .iter()
-            .enumerate()
-            .map(|(k, refs)| Then {
-                prompt: prompts.get(k + 1).map_or("", String::as_str),
-                refs,
-                prefix: &prefixes[k + 1],
+        let Part { from, to } = piece.part;
+        let prefix = &prefixes[from - 1];
+        // the steps of the part after its first: each changes the picture of the one before
+        let then: Vec<Then> = (from + 1..=to)
+            .map(|k| Then {
+                prompt: prompts.get(k - 1).map_or("", String::as_str),
+                refs: &steps[k - 2],
+                prefix: &prefixes[k - 1],
             })
             .collect();
-        match with {
+        // the first step of a part after the first changes the picture the part before made
+        let handed = piece.handed.as_deref().map(still::from_output);
+        let (prompt, base, refs) = if from == 1 {
+            (prompt, base, &refs)
+        } else {
+            let prompt = prompts.get(from - 1).map_or("", String::as_str);
+            (prompt, handed, &steps[from - 2])
+        };
+        match &piece.with {
             With::Video(choice) => shot::graph(
                 &self.config.model,
                 choice,
@@ -3580,7 +3735,7 @@ impl Desk {
                     megapixels: self.config.video.megapixels,
                     first: first.as_deref(),
                     last: last.as_deref(),
-                    refs: &refs,
+                    refs,
                     prefix,
                 },
             ),
@@ -3588,10 +3743,11 @@ impl Desk {
                 choice,
                 &Still {
                     prompt,
-                    seed: take.seed,
+                    // each step from a noise of its own, counted from the first of the take
+                    seed: still::step_seed(take.seed, from),
                     shape: job.shape,
                     base: base.as_deref(),
-                    refs: &refs,
+                    refs,
                     prefix,
                     then: &then,
                 },
@@ -3623,11 +3779,11 @@ impl Desk {
         &self,
         job: &Job,
         take: &Take,
-        with: &With,
         prompts: &[String],
         id: &str,
         ran: &Mutex<Ran>,
         unasked: bool,
+        piece: &Piece,
     ) -> Result<Made, Failure> {
         let comfyui = failure(Stage::Comfyui);
         let mut id = id.to_owned();
@@ -3705,13 +3861,14 @@ impl Desk {
                             Shown::NoLog
                         };
                     // what the steps of a still saved on the way is kept apart from the still
-                    let (told, midway) = apart(told, &stem);
+                    let (told, midway) = apart(told, &stem, piece);
                     let lost = told == Progress::Unknown;
                     unknown = if lost { unknown + 1 } else { 0 };
                     let saved = if lost {
                         let dir = self.config.output_dir.clone();
                         let of = stem.clone();
-                        tokio::task::spawn_blocking(move || saved(&dir, &of))
+                        let (part, count) = (piece.part, piece.of);
+                        tokio::task::spawn_blocking(move || saved(&dir, &of, part, count))
                             .await
                             .ok()
                             .flatten()
@@ -3753,7 +3910,7 @@ impl Desk {
                                     .await
                                     .map_err(failure(Stage::Gpu))?;
                             }
-                            id = self.send_again(job, take, with, prompts, &id, ran).await?;
+                            id = self.send_again(job, take, prompts, &id, ran, piece).await?;
                             unknown = 0;
                             sent_unix = now();
                             moving.begin(Instant::now());
@@ -3789,7 +3946,7 @@ impl Desk {
                     .map_err(failure(Stage::Gpu))?
                 {
                     restarted = true;
-                    id = self.send_again(job, take, with, prompts, &id, ran).await?;
+                    id = self.send_again(job, take, prompts, &id, ran, piece).await?;
                     unknown = 0;
                     misses = 0;
                     sent_unix = now();
@@ -3802,26 +3959,27 @@ impl Desk {
         }
     }
 
-    /// Sends a take's graph to ComfyUI once more under prompt `id`, once the GPU is the
-    /// tenant's: room is made for its model, what ComfyUI was saving of it when it stopped is
-    /// swept away, and the take is generating anew. Answers with the id to follow.
+    /// Sends the graph of a part of a take to ComfyUI once more under prompt `id`, once the
+    /// GPU is the tenant's: room is made for its model, what ComfyUI was saving of the part
+    /// when it stopped is swept away (what the parts before it made stays), and the take is
+    /// generating anew. Answers with the id to follow.
     async fn send_again(
         &self,
         job: &Job,
         take: &Take,
-        with: &With,
         prompts: &[String],
         id: &str,
         ran: &Mutex<Ran>,
+        piece: &Piece,
     ) -> Result<String, Failure> {
-        self.make_room(job, take, with.unet())
+        self.make_room(job, take, piece.with.unet())
             .await
             .map_err(failure(Stage::Comfyui))?;
-        self.sweep(&[job::stem(&job.id, take.n)]);
+        self.sweep_from(&job::stem(&job.id, take.n), piece.part.from);
         self.update_take(&job.id, take.n, |take| {
             take.enter(Phase::Generating, now());
         });
-        self.queue(job, take, with, prompts, id, ran).await
+        self.queue(job, take, prompts, id, ran, piece).await
     }
 
     /// How long ComfyUI may not move on with a take before it is taken for stuck: zero
@@ -3851,23 +4009,53 @@ struct Made {
     midway: Vec<String>,
 }
 
-/// What ComfyUI says of the prompt of the take whose [`job::stem`] is `stem`, without the
-/// pictures the steps of a still saved on the way to it, and those pictures, in their order.
-fn apart(told: Progress, stem: &str) -> (Progress, Vec<String>) {
+/// One graph of a take: the steps of its part, of how many the take has, the picture its first
+/// step changes, where the part before it saved that in ComfyUI's output directory, and the
+/// model it is made with. A video, or a still of one model, is one part of all of its steps.
+struct Piece {
+    part: Part,
+    of: usize,
+    handed: Option<String>,
+    with: With,
+}
+
+/// The step that saved `file` for the take whose [`job::stem`] is `stem`, of the `count` steps
+/// of the take: a picture on the way names its step; the still, the last.
+fn step_of(stem: &str, file: &str, count: usize) -> usize {
+    job::midway_step(stem, file).unwrap_or(count)
+}
+
+/// Of the files a part of a take saved (`files`), what it made: the picture of its last step;
+/// and the pictures its steps before the last saved on the way, in their order.
+fn part_made(
+    files: Vec<String>,
+    stem: &str,
+    part: Part,
+    count: usize,
+) -> (Vec<String>, Vec<String>) {
+    let (made, mut midway): (Vec<String>, Vec<String>) = files
+        .into_iter()
+        .filter(|file| (part.from..=part.to).contains(&step_of(stem, file, count)))
+        .partition(|file| step_of(stem, file, count) == part.to);
+    midway.sort_by_key(|file| step_of(stem, file, count));
+    (made, midway)
+}
+
+/// What ComfyUI says of the prompt of a part of the take whose [`job::stem`] is `stem`: what
+/// it made, and the pictures its steps saved on the way to it, in their order.
+fn apart(told: Progress, stem: &str, piece: &Piece) -> (Progress, Vec<String>) {
     let Progress::Done(files) = told else {
         return (told, Vec::new());
     };
-    let (mut midway, rest): (Vec<String>, Vec<String>) = files
-        .into_iter()
-        .partition(|file| job::midway_step(stem, file).is_some());
-    midway.sort_by_key(|file| job::midway_step(stem, file));
-    (Progress::Done(rest), midway)
+    let (made, midway) = part_made(files, stem, piece.part, piece.of);
+    (Progress::Done(made), midway)
 }
 
-/// What ComfyUI saved and finished for the take whose [`job::stem`] is `id` in its output
-/// directory `output`, relative to that directory: the still or the video, and the pictures
-/// the steps of a still made on the way.
-fn saved(output: &Path, id: &str) -> Option<Made> {
+/// What ComfyUI saved and finished for part `part` of the `count` steps of the take whose
+/// [`job::stem`] is `id` in its output directory `output`, relative to that directory: the
+/// still or the video, or the picture of the part's last step, and the pictures its steps
+/// made on the way.
+fn saved(output: &Path, id: &str, part: Part, count: usize) -> Option<Made> {
     // the directory and the name of each file
     let mut names: Vec<(&str, String)> = job::SAVED_IN
         .into_iter()
@@ -3884,19 +4072,31 @@ fn saved(output: &Path, id: &str) -> Option<Made> {
     let whole = |(dir, name): &&(&str, String)| {
         std::fs::read(output.join(dir).join(name)).is_ok_and(|bytes| follow::whole(name, &bytes))
     };
-    let file = names
-        .iter()
-        .filter(|(_, name)| job::made_for(id, name))
-        .find(whole)
-        .map(|(dir, name)| format!("{dir}/{name}"))?;
-    let mut midway: Vec<String> = names
+    let files = names
         .iter()
         .filter(whole)
         .map(|(dir, name)| format!("{dir}/{name}"))
-        .filter(|file| job::midway_step(id, file).is_some())
         .collect();
-    midway.sort_by_key(|file| job::midway_step(id, file));
+    let (made, midway) = part_made(files, id, part, count);
+    let file = made.into_iter().next()?;
     Some(Made { file, midway })
+}
+
+/// A failure of the part `part` of a take of `parts`: where there are several, it says which
+/// steps it made.
+fn in_steps(failure: Failure, part: Part, parts: usize) -> Failure {
+    if parts < 2 {
+        return failure;
+    }
+    let steps = if part.from == part.to {
+        format!("step {}", part.from)
+    } else {
+        format!("steps {} to {}", part.from, part.to)
+    };
+    Failure {
+        message: format!("{steps}: {}", failure.message),
+        ..failure
+    }
 }
 
 /// The model a job is made with.
