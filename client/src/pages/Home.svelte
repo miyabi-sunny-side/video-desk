@@ -1298,8 +1298,8 @@
     {/if}
 
     <form class="order" hidden={previewing} bind:this={form} {onsubmit}>
-      <!-- one place for the two kinds: what a video begins with is what a still changes. A
-           still is above all the picture it changes: its place is first, before the rows -->
+      <!-- one place for the two kinds: what a video begins with is what a still changes. The
+           pictures come first in both, before the words of a video and the rows of a still -->
       {#snippet slotsOf(draft: Draft, info: Info)}
         <div class="slots">
           <!-- one place for the two kinds: what a video begins with is what a still changes -->
@@ -1370,8 +1370,8 @@
           {/each}
         </fieldset>
       {/if}
+      {@render slotsOf(draft, info)}
       {#if still}
-        {@render slotsOf(draft, info)}
         <!-- a still is ordered row by row: one thing to do in each, with its pictures -->
         <Steps
           bind:draft
@@ -1393,7 +1393,6 @@
           aria-label="どんな動画にするか"
           placeholder="どんな動画にしますか（日本語で書けます）"
           {onkeydown}></textarea>
-        {@render slotsOf(draft, info)}
       {/if}
 
       <div class="options">

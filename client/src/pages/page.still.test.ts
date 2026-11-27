@@ -566,7 +566,7 @@ it("a still is used next as a picture of what the form orders, which goes on ord
 
 it("a still is ordered and used next with the keyboard alone", async () => {
   await ready(desk);
-  words().focus();
+  within(slot("開始画")).getByRole("button").focus();
   await press("Tab", { shiftKey: true });
   expect(document.activeElement).toBe(kind("動画"));
   await press("ArrowRight");

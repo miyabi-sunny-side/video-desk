@@ -639,15 +639,13 @@ it("a video is made once more with its own model, and put back into the form wit
 
 it("the form is worked with the keyboard alone", async () => {
   await ready(desk);
-  words().focus();
+  // from the pictures on to the words, and on to the length
+  within(slot("開始画")).getByRole("button").focus();
+  await press("Tab");
+  await press("Tab");
+  await press("Tab");
+  expect(document.activeElement).toBe(words());
   await fill(words(), "猫");
-  // from the words on to the pictures
-  await press("Tab");
-  expect(document.activeElement).toBe(
-    within(slot("開始画")).getByRole("button"),
-  );
-  await press("Tab");
-  await press("Tab");
   await press("Tab");
   expect(document.activeElement).toBe(radio("5 秒"));
   await press("ArrowLeft");

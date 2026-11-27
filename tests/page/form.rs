@@ -173,6 +173,28 @@ async fn the_form_spills_nothing(page: &Page) {
         Value::Null,
     )
     .await;
+    // the pictures of a video, the reference pictures among them, stand above its words, as
+    // the picture a still changes does
+    for theme in ["dark", "light"] {
+        for width in [1280, 360] {
+            let at = format!("{theme}, {width}px, the pictures of a video");
+            page.look(theme, width, 800).await;
+            let words = box_of(page, "desk.words()", Value::Null).await;
+            let slots = page
+                .js(
+                    "return [...document.querySelectorAll('form .slots > .slot')].map(desk.box);",
+                    Value::Null,
+                )
+                .await;
+            let slots = slots.as_array().unwrap();
+            assert_eq!(slots.len(), 5, "{at}: 開始画, 終了画 and three 設定画");
+            for slot in slots {
+                let slot = [0, 1, 2, 3].map(|n| number(&slot[n]));
+                assert!(slot[1] + slot[3] <= words[1], "{at}: {slot:?} {words:?}");
+            }
+            nothing_spills(page, &at).await;
+        }
+    }
     // the shortest length, so that its card is among those measured, and the model with the
     // long name, in the form and on the card
     click(page, "desk.text('1 秒')", Value::Null).await;
@@ -592,7 +614,9 @@ async fn on_a_low_window_the_words_come_into_sight(page: Arc<Page>, desk: Arc<Ri
 
     // two columns on a wide, low window: the form scrolls in itself, its words as tall as ever
     let tall = bottom - top;
-    page.look("light", 1280, 420).await;
+    // (low enough that the form, its pictures above the words, scrolls far enough to hide
+    // some of them)
+    page.look("light", 1280, 360).await;
     click(&page, "desk.text('詳しい設定')", Value::Null).await;
     let (top, bottom) = words_at_rest(&page).await;
     assert!(
@@ -614,7 +638,7 @@ async fn on_a_low_window_the_words_come_into_sight(page: Arc<Page>, desk: Arc<Ri
     click(&page, edit, json!([0])).await;
     let (top, bottom) = words_at_rest(&page).await;
     assert!(top >= header[3], "the words {top} are not under the header");
-    assert!(bottom <= 420.0, "the words end at {bottom}, in the window");
+    assert!(bottom <= 360.0, "the words end at {bottom}, in the window");
     page.js("desk.make().scrollIntoViewIfNeeded();", Value::Null)
         .await;
     wholly_in_sight(&page, "desk.make()", Value::Null).await;

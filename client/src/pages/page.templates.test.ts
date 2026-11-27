@@ -471,7 +471,7 @@ it("the window shows the templates of the open tab's label, and how one is kept 
   ]);
 });
 
-it("a still's form has the picture it changes first, and rows without phrases; a video's form is as it was", async () => {
+it("a still's form has the picture it changes first, and rows without phrases; a video's form has its pictures first too, and its words no button of their own", async () => {
   await ready(desk);
   const order = () =>
     [
@@ -481,7 +481,15 @@ it("a still's form has the picture it changes first, and rows without phrases; a
     ].map(
       (one) => one.getAttribute("aria-label") ?? one.getAttribute("name") ?? "",
     );
-  expect(order().slice(0, 2)).toEqual(["どんな動画にするか", "開始画"]);
+  expect(order().slice(0, 4)).toEqual([
+    "開始画",
+    "終了画",
+    "設定画",
+    "どんな動画にするか",
+  ]);
+  expect(screen.queryAllByRole("button", { name: /設定画を足す$/ })).toEqual(
+    [],
+  );
   await pickKind("静止画");
   expect(order().slice(0, 2)).toEqual(["元画像", "どんな絵にするか"]);
   expect(screen.queryByRole("button", { name: /頻出命令/ })).toBeNull();
