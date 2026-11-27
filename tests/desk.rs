@@ -514,6 +514,21 @@ impl Rig {
         }
     }
 
+    /// Waits until the desk has told gpu-switch that `count` takes are done: it tells it once
+    /// it has taken out of ComfyUI what the take left there (the history entry, the pictures
+    /// of an R18 label's job).
+    async fn said_done(&self, count: usize) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while self.posts("gpu-switch", "/api/done").len() < count {
+            assert!(
+                Instant::now() < deadline,
+                "gpu-switch was not told {count} takes are done: {:?}",
+                self.calls("gpu-switch")
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
     /// Waits until the stand-in for `service` got a POST to `path`.
     async fn posted(&self, service: &str, path: &str) -> Vec<Value> {
         let deadline = Instant::now() + Duration::from_secs(30);
@@ -2573,6 +2588,7 @@ async fn the_jobs_of_an_r18_label_are_listed_only_under_its_name_and_lie_apart()
         .await;
     rig.reaches(&plain, "done").await;
     let job = rig.reaches(&id, "done").await;
+    rig.said_done(2).await;
 
     assert_eq!(rig.listed(None).await, [plain.as_str()], "no label named");
     assert_eq!(rig.listed(Some(&zone)).await, [id.as_str()]);
@@ -2743,6 +2759,7 @@ async fn a_job_put_under_an_r18_label_while_it_is_made_ends_in_the_zone() {
     rig.clear("hold");
 
     let job = rig.reaches(&id, "done").await;
+    rig.said_done(1).await;
     assert_eq!(job["video"], "video.mp4");
     assert!(
         rig.path(&format!("state/r18/jobs/{id}/video.mp4"))
