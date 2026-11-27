@@ -345,6 +345,10 @@ const situations: Record<
     ),
   still: (desk) =>
     desk.fetch(`/api/jobs/${desk.has("一本目", "still").id}/takes/1/still`),
+  midway: (desk) =>
+    desk.fetch(
+      `/api/jobs/${desk.has("一本目", "still-steps").id}/takes/1/midway/1`,
+    ),
   hold: (desk) => desk.fetch("/api/hold"),
   "hold-placed": (desk) =>
     desk.fetch("/api/hold", {

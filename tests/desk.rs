@@ -11386,6 +11386,7 @@ mod samples {
         "jobs.still-again",
         "jobs.still-differs",
         "jobs.still-failed",
+        "jobs.still-steps",
         "jobs.still-takes",
         "jobs.still-takes-making",
         "jobs.still-takes-stopped",
@@ -11413,6 +11414,7 @@ mod samples {
         "labels",
         "labels.zone-refused",
         "labels.zoning",
+        "midway",
         "moved",
         "order",
         "ordered",
@@ -12015,6 +12017,21 @@ mod samples {
         assert_eq!(rig.added(&id).await, 2, "another take");
         rig.take_reaches(&id, 2, "done").await;
         samples.list(&rig, "jobs.still-again", &label).await;
+
+        // a still of three steps, the second with a reference picture of its own
+        let label = rig.label("段", false).await;
+        let form = words(WORDS)
+            .text("label", label.clone())
+            .text("kind", "still")
+            .text("step", "帽子をかぶせる")
+            .part("ref", file(png(18, 32), "hat.png"))
+            .text("step", "背景を夜にする");
+        let id = rig.ordered(form).await;
+        listed_in(&rig, &mut samples, "jobs.still-steps", &label, "done").await;
+        let path = format!("/api/jobs/{id}/takes/1/midway/1");
+        samples
+            .ask(&rig, "midway", "GET", &path, Sent::Nothing)
+            .await;
 
         // a picture of the depot that is not there any more
         let gone = words(WORDS).text("ref", "depot:threejs/office.png");

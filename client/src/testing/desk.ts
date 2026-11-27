@@ -208,6 +208,7 @@ const ROUTES = [
   "POST /api/jobs/{}/takes/{}/settle",
   "GET /api/jobs/{}/pictures/{}",
   "GET /api/jobs/{}/takes/{}/still",
+  "GET /api/jobs/{}/takes/{}/midway/{}",
   "GET /api/depot/pictures",
   "GET /api/hold",
   "PUT /api/hold",
@@ -230,6 +231,7 @@ const ORDERED = [
   "kind",
   "image_model",
   "wording",
+  "steps",
 ];
 
 /** The words the jobs of the samples were ordered with. */
@@ -416,13 +418,17 @@ export function fakeDesk(options: { info?: string } = {}) {
    * (as the samples name them: first.png, ref1.png…), with the name it was handed in as and
    * the item of the depot it came from (`<slot>_depot` right after a file).
    */
-  function picturesOf(form: FormData): Job["pictures"] {
+  function picturesOf(form: FormData): Job["pictures"] & {
+    steps: NonNullable<Job["steps"]>;
+  } {
     const pictures: Job["pictures"] = {
       first: null,
       last: null,
       base: null,
       refs: [],
     };
+    // a still's steps after the first: each `step` begins one, and the refs after it are its own
+    const steps: NonNullable<Job["steps"]> = [];
     let filed: Picture | null = null;
     for (const [field, value] of form.entries()) {
       if (field.endsWith("_depot") && filed) {
@@ -430,6 +436,15 @@ export function fakeDesk(options: { info?: string } = {}) {
         continue;
       }
       filed = null;
+      if (field === "step") {
+        steps.push({
+          instruction: String(value),
+          refs: [],
+          prompt: null,
+          gist: null,
+        });
+        continue;
+      }
       if (!SLOTS.includes(field)) {
         continue;
       }
@@ -442,10 +457,12 @@ export function fakeDesk(options: { info?: string } = {}) {
         strays.push(`a picture the stand-in cannot keep: ${field} ${value}`);
         continue;
       }
+      const step = field === "ref" ? steps.at(-1) : undefined;
       const one: Picture = {
         ...structuredClone(PICTURE),
-        file:
-          field === "ref"
+        file: step
+          ? `step${steps.length + 1}-ref${step.refs.length + 1}.png`
+          : field === "ref"
             ? `ref${pictures.refs.length + 1}.png`
             : `${field}.png`,
         name: depot === null ? (value as File).name : depot.split("/").at(-1),
@@ -453,14 +470,16 @@ export function fakeDesk(options: { info?: string } = {}) {
       if (depot !== null) {
         one.depot = depot;
       }
-      if (field === "ref") {
+      if (step) {
+        step.refs.push(one);
+      } else if (field === "ref") {
         pictures.refs.push(one);
       } else {
         pictures[field as "first" | "last" | "base"] = one;
       }
       filed = one;
     }
-    return pictures;
+    return { ...pictures, steps };
   }
 
   /** Adds a label after the others, as the real desk makes one. */
@@ -670,7 +689,11 @@ export function fakeDesk(options: { info?: string } = {}) {
         one.prompt = prompt;
         one.wording = "given";
       }
-      one.pictures = picturesOf(form);
+      const { steps, ...pictures } = picturesOf(form);
+      one.pictures = pictures;
+      if (steps.length > 0) {
+        one.steps = steps;
+      }
       jobs.push(one);
       return answer(status(ordered), one);
     },
@@ -748,6 +771,7 @@ export function fakeDesk(options: { info?: string } = {}) {
     }),
     "GET /api/jobs/{}/pictures/{}": () => png(status("picture")),
     "GET /api/jobs/{}/takes/{}/still": () => png(status("still")),
+    "GET /api/jobs/{}/takes/{}/midway/{}": () => png(status("midway")),
     "GET /api/depot/pictures": ({ query }) => {
       // the whole depot, or what it holds under the name of one label
       const label = query.get("label");

@@ -183,6 +183,17 @@
   /** Every take of the job has come to its end. */
   const finished = $derived(!unfinished([job]));
   const still = $derived(job.kind === "still");
+  /** The steps of a still, the first among them, each with its prompt and what the LLM said back: one for any other job. */
+  const steps = $derived([
+    { instruction: job.instruction, prompt: job.prompt, gist: job.gist },
+    ...(job.steps ?? []),
+  ]);
+  /** What the steps of the take on show made on the way, where they are served from. */
+  const midway = $derived(
+    (at.midway ?? []).map(
+      (_, k) => `/api/jobs/${job.id}/takes/${at.n}/midway/${k + 1}`,
+    ),
+  );
   /** Where what the take on show made is fetched from. */
   const made = $derived(takeFile(job, at.n));
   /** Where the still on show is saved from, and under which name: a job of one take saves it as it always did. */
@@ -553,9 +564,23 @@
         <span>{standing.text}</span>
       </p>
     {/if}
-    <p class="words">{job.instruction}</p>
-    {#if shown && !finished && job.gist}
-      <p class="gist">{job.gist}</p>
+    {#if steps.length === 1}
+      <p class="words">{job.instruction}</p>
+      {#if shown && !finished && job.gist}
+        <p class="gist">{job.gist}</p>
+      {/if}
+    {:else if shown}
+      <!-- a still of steps, open: every step, by its number -->
+      <ol class="words steps">
+        {#each steps as step, k (k)}
+          <li>{step.instruction || "（設定画だけ）"}</li>
+        {/each}
+      </ol>
+    {:else}
+      <p class="words stepped">
+        <span class="first">{job.instruction}</span>
+        <span class="more">（ほか {steps.length - 1} 段）</span>
+      </p>
     {/if}
   </div>
   <div class="marks">
@@ -993,11 +1018,32 @@
           {#if job.failure && !several}
             <p class="reason">{job.failure.message}</p>
           {/if}
-          {#if finished && job.gist}
-            <p class="said">{job.gist}</p>
-          {/if}
-          {#if job.prompt}
-            <pre>{job.prompt}</pre>
+          {#if steps.length > 1}
+            {#each steps as step, k (k)}
+              <p class="said">
+                {k + 1} 行目{step.gist ? `：${step.gist}` : ""}
+              </p>
+              {#if step.prompt}
+                <pre>{step.prompt}</pre>
+              {/if}
+            {/each}
+            {#if midway.length > 0}
+              <!-- what the take on show made on its way: each opens in a window of its own -->
+              <div class="midway">
+                {#each midway as url, k (url)}
+                  <a href={url} target="_blank" rel="noopener">
+                    <img src={url} alt={`${k + 1} 行目で出来た絵`} />
+                  </a>
+                {/each}
+              </div>
+            {/if}
+          {:else}
+            {#if finished && job.gist}
+              <p class="said">{job.gist}</p>
+            {/if}
+            {#if job.prompt}
+              <pre>{job.prompt}</pre>
+            {/if}
           {/if}
           {#if several}
             <!-- lines, not a list: the card is an item of the list of jobs -->
@@ -1555,6 +1601,39 @@
     overflow-wrap: anywhere
     font-size: var(--fs-md)
     line-height: 1.5
+
+  // the steps of a still, numbered
+  .steps
+    margin: 0
+    padding-left: 1.5em
+
+  // folded: the first step cut short, and how many follow it, which is not cut
+  .job:not(.open) .words.stepped
+    display: flex
+    min-width: 0
+
+    .first
+      min-width: 0
+      overflow: hidden
+      text-overflow: ellipsis
+
+    .more
+      flex-shrink: 0
+      color: var(--c-muted)
+
+  .midway
+    display: flex
+    flex-wrap: wrap
+    gap: var(--sp-1)
+    margin-top: var(--sp-2)
+
+    img
+      display: block
+      height: 48px
+      max-width: 96px
+      border: 1px solid var(--c-border)
+      border-radius: var(--radius-sm)
+      object-fit: contain
 
   .gist
     overflow-wrap: anywhere

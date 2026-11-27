@@ -517,6 +517,38 @@ export const stillWords = () =>
   screen.getByRole<HTMLTextAreaElement>("textbox", {
     name: "どんな絵にするか",
   });
+/** The words of row `n` (from 1) of the form of a still. */
+export const rowWords = (n: number) =>
+  n === 1
+    ? stillWords()
+    : screen.getByRole<HTMLTextAreaElement>("textbox", { name: `${n} 行目` });
+/** The rows of the form of a still, as many as it shows: the words of each. */
+export const rowTexts = () =>
+  [...document.querySelectorAll<HTMLTextAreaElement>(".rows textarea")].map(
+    (box) => box.value,
+  );
+/** The button of row `n` of the form of a still that adds reference pictures to it. */
+export const addRef = (n = 1) =>
+  screen.getByRole<HTMLButtonElement>("button", {
+    name: `${n} 行目の設定画を足す`,
+  });
+/** Where the reference pictures of row `n` of the form of a still are shown from, in their order. */
+export const rowPictures = (n = 1) =>
+  screen
+    .queryAllByRole("img", { name: new RegExp(`^${n} 行目の設定画 \\d+$`) })
+    .map((img) => img.getAttribute("src"));
+/** Adds `files` to row `n` of the form of a still, from the files of the picture window. */
+export async function refsInto(n: number, files: File[]) {
+  await fireEvent.click(addRef(n));
+  const picker = screen.getByRole("dialog", { name: "設定画を選ぶ" });
+  await fireEvent.click(
+    within(picker).getByRole("button", { name: "ファイルから" }),
+  );
+  await chooseFiles(files);
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "設定画を選ぶ" })).toBeNull(),
+  );
+}
 /** The select of the form that names the model. */
 export const model = () =>
   screen.getByRole<HTMLSelectElement>("combobox", { name: "モデル" });

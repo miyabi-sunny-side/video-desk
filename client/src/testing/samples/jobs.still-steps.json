@@ -1,0 +1,124 @@
+{
+  "asked": "GET /api/jobs?label=id-5",
+  "body": {
+    "jobs": [
+      {
+        "chosen": null,
+        "created_micros": 1800000000000000,
+        "created_unix": 1800000000,
+        "failure": null,
+        "gist": "「猫が振り向く」の絵です。",
+        "id": "id-6",
+        "image_model": {
+          "family": "minimax-h3-image",
+          "megapixels": 2.0,
+          "name": "画像 A",
+          "sampler": "euler",
+          "scheduler": "simple",
+          "sigmas": null,
+          "steps": 6,
+          "text_encoder": "te.safetensors",
+          "unet": "image-a.safetensors",
+          "vae": "image-a-vae.safetensors"
+        },
+        "instruction": "猫が振り向く",
+        "kind": "still",
+        "label": "id-5",
+        "last_take": 1,
+        "midway": [
+          "video/desk/id-6_step1_00001_.png",
+          "video/desk/id-6_step2_00001_.png"
+        ],
+        "model": null,
+        "phase": "done",
+        "phase_since_unix": 1800000000,
+        "pictures": {
+          "base": null,
+          "first": null,
+          "last": null,
+          "refs": []
+        },
+        "place": 1,
+        "prompt": "Make it: 猫が振り向く. Keep the light. A plain photograph.",
+        "prompt_id": "00000000-0000-0000-0000-000000000000",
+        "raw": false,
+        "seconds": 0,
+        "seed": 7,
+        "sends": 1,
+        "shape": "wide",
+        "steps": [
+          {
+            "gist": "「帽子をかぶせる」の絵です。",
+            "instruction": "帽子をかぶせる",
+            "prompt": "<Picture 1> shows the thing 1. <Picture 2> shows the thing 2. Make it: 帽子をかぶせる. It looks new. Keep the light. Everything else stays.",
+            "refs": [
+              {
+                "file": "step2-ref1.png",
+                "height": 32,
+                "name": "hat.png",
+                "width": 18
+              }
+            ]
+          },
+          {
+            "gist": "「背景を夜にする」の絵です。",
+            "instruction": "背景を夜にする",
+            "prompt": "<Picture 1> shows the thing 1. Make it: 背景を夜にする. It looks new. Keep the light. Everything else stays.",
+            "refs": []
+          }
+        ],
+        "take": 1,
+        "takes": [
+          {
+            "asked_micros": 1800000000000000,
+            "failure": null,
+            "image_model": {
+              "family": "minimax-h3-image",
+              "megapixels": 2.0,
+              "name": "画像 A",
+              "sampler": "euler",
+              "scheduler": "simple",
+              "sigmas": null,
+              "steps": 6,
+              "text_encoder": "te.safetensors",
+              "unet": "image-a.safetensors",
+              "vae": "image-a-vae.safetensors"
+            },
+            "midway": [
+              "video/desk/id-6_step1_00001_.png",
+              "video/desk/id-6_step2_00001_.png"
+            ],
+            "model": null,
+            "n": 1,
+            "phase": "done",
+            "phase_since_unix": 1800000000,
+            "prompt_id": "00000000-0000-0000-0000-000000000000",
+            "seed": 7,
+            "sends": 1,
+            "took": {
+              "generating": 60,
+              "swapping": null,
+              "waiting": 60,
+              "writing": 60
+            },
+            "video": "video/desk/id-6_00001_.png",
+            "waiting_for": []
+          }
+        ],
+        "took": {
+          "generating": 60,
+          "swapping": null,
+          "waiting": 60,
+          "writing": 60
+        },
+        "using": 1,
+        "video": "video/desk/id-6_00001_.png",
+        "waiting_for": [],
+        "wording": "written"
+      }
+    ],
+    "videos": []
+  },
+  "status": 200,
+  "type": "application/json"
+}

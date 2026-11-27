@@ -72,6 +72,7 @@ import jobsQueued from "./samples/jobs.queued.json";
 import jobsStill from "./samples/jobs.still.json";
 import jobsStillAgain from "./samples/jobs.still-again.json";
 import jobsStillFailed from "./samples/jobs.still-failed.json";
+import jobsStillSteps from "./samples/jobs.still-steps.json";
 import jobsStillTakes from "./samples/jobs.still-takes.json";
 import jobsStillTakesMaking from "./samples/jobs.still-takes-making.json";
 import jobsStillTakesStopped from "./samples/jobs.still-takes-stopped.json";
@@ -196,6 +197,7 @@ export const checked = [
   jobsWritingTakes.body satisfies Read<Listing>,
   jobsStillAgain.body satisfies Read<Listing>,
   jobsStillFailed.body satisfies Read<Listing>,
+  jobsStillSteps.body satisfies Read<Listing>,
   jobsSwapping.body satisfies Read<Listing>,
   hold.body satisfies Read<Holding>,
   holdAgent.body satisfies Read<Holding>,

@@ -47,6 +47,8 @@
   import { refreshHold, refreshLabels, shelf } from "../lib/shelf.svelte";
   import Slot from "../lib/Slot.svelte";
   import { heard } from "../lib/stale";
+  import { refRow } from "../lib/steps";
+  import Steps from "../lib/Steps.svelte";
   import {
     addsTo,
     forgetting,
@@ -392,6 +394,23 @@
     }
   }
 
+  /** Lets go of every picture a form holds, in every row. */
+  function releaseAll(form: Draft) {
+    [form.first, form.last, ...form.refs].forEach(release);
+    form.steps.forEach((step) => step.refs.forEach(release));
+  }
+
+  /** The reference pictures of row `row` of a form: the form's own for the first, those of a step after it, which the row at the end becomes once it gets one. */
+  function refsOf(into: Draft, row = 0): Pick[] {
+    if (row === 0) {
+      return into.refs;
+    }
+    while (into.steps.length < row) {
+      into.steps.push({ instruction: "", refs: [] });
+    }
+    return into.steps[row - 1].refs;
+  }
+
   /** Puts `pick` in the slot of `target` of the form, or of `into`, a form the page may no longer show. */
   function put(target: Target, pick: Pick | null, into: Draft | null = draft) {
     if (!into) {
@@ -400,14 +419,17 @@
     if (typeof target === "string") {
       release(into[target]);
       into[target] = pick;
-    } else if (pick === null) {
-      release(into.refs[target.ref]);
-      into.refs.splice(target.ref, 1);
-    } else if (target.ref < into.refs.length) {
-      release(into.refs[target.ref]);
-      into.refs[target.ref] = pick;
+      return;
+    }
+    const refs = refsOf(into, target.row);
+    if (pick === null) {
+      release(refs[target.ref]);
+      refs.splice(target.ref, 1);
+    } else if (target.ref < refs.length) {
+      release(refs[target.ref]);
+      refs[target.ref] = pick;
     } else {
-      into.refs.push(pick);
+      refs.push(pick);
     }
   }
 
@@ -437,20 +459,26 @@
     const holds =
       typeof target === "string"
         ? into[target] !== null
-        : target !== null && target.ref < into.refs.length;
+        : target !== null &&
+          (target.row ?? 0) <= into.steps.length &&
+          target.ref < refsOf(into, target.row).length;
     if (target !== null && holds) {
       put(target, { kind: "gone" }, into);
     }
   }
 
-  /** Puts reference pictures after the ones already there, as many as one video takes. */
-  function addMany(picks: Pick[]) {
+  /** Puts reference pictures after the ones already there, in row `row` of a still: as many as one video, or the row, takes. */
+  function addMany(picks: Pick[], row = 0) {
     if (!draft || !info || picks.length === 0) {
       return;
     }
-    const most = refsRoom(draft, info);
-    const { refs, left } = addRefs(draft.refs, picks, most);
-    draft.refs = refs;
+    const most = refsRoom(draft, info, row);
+    const { refs, left } = addRefs(refsOf(draft, row), picks, most);
+    if (row === 0) {
+      draft.refs = refs;
+    } else {
+      draft.steps[row - 1].refs = refs;
+    }
     left.forEach(release);
     problem = left.length > 0 ? leftText(left.length, most) : null;
   }
@@ -460,9 +488,9 @@
     if (!draft || !info || target === null || typeof target === "string") {
       return 1;
     }
-    return target.ref < draft.refs.length
-      ? 1
-      : refsRoom(draft, info) - draft.refs.length;
+    const row = target.row ?? 0;
+    const held = row <= draft.steps.length ? refsOf(draft, row).length : 0;
+    return target.ref < held ? 1 : refsRoom(draft, info, row) - held;
   }
 
   /** Opens the file dialog for the slot being chosen for. */
@@ -487,20 +515,22 @@
   /** The user turns from the depot to files: the pictures marked so far go in first. */
   function filesInstead(marked: Pick[]) {
     pickerOpen = false;
-    if (draft && info && room(choosing) > 1) {
-      addMany(marked);
-      if (draft.refs.length >= refsRoom(draft, info)) {
+    if (draft && info && room(choosing) > 1 && typeof choosing === "object") {
+      const row = choosing?.row ?? 0;
+      addMany(marked, row);
+      const held = refsOf(draft, row).length;
+      if (held >= refsRoom(draft, info, row)) {
         choosing = null;
         return;
       }
-      choosing = { ref: draft.refs.length };
+      choosing = { ref: held, row: choosing?.row };
     }
     openFiles();
   }
 
   function chosen(picks: Pick[]) {
     if (choosing !== null && room(choosing) > 1) {
-      addMany(picks);
+      addMany(picks, typeof choosing === "object" ? (choosing.row ?? 0) : 0);
     } else if (choosing !== null && picks.length > 0) {
       put(choosing, picks[0]);
     }
@@ -526,6 +556,14 @@
   function slotButton(target: Target | null): HTMLElement | null {
     if (target === null || !draft) {
       return null;
+    }
+    // a row of a still: its button, or once it takes no more, its last picture
+    if (typeof target === "object" && target.row !== undefined) {
+      const add = document.getElementById(`row-${target.row}-add`);
+      const held = refsOf(draft, target.row).length;
+      return add && !(add as HTMLButtonElement).disabled
+        ? add
+        : document.getElementById(`row-${target.row}-ref-${held - 1}`);
     }
     return (
       document
@@ -632,7 +670,8 @@
     }
     problem = null;
     if (to === "ref") {
-      addMany([pick]);
+      // a still takes it into the last row that says something
+      addMany([pick], draft.kind === "still" ? refRow(draft) : 0);
     } else {
       put(to, pick);
       draft.shape = job.shape;
@@ -660,8 +699,14 @@
     if (!into || !info) {
       release(pick);
     } else if (to === "ref") {
-      const { refs, left } = addRefs(into.refs, [pick], refsRoom(into, info));
-      into.refs = refs;
+      const row = into.kind === "still" ? refRow(into) : 0;
+      const most = refsRoom(into, info, row);
+      const { refs, left } = addRefs(refsOf(into, row), [pick], most);
+      if (row === 0) {
+        into.refs = refs;
+      } else {
+        into.steps[row - 1].refs = refs;
+      }
       left.forEach(release);
     } else {
       put(to, pick, into);
@@ -839,12 +884,15 @@
   /** Copies of the pictures of a job, in the slots they go in. */
   async function copiesOf(job: Job): Promise<Pictures<Got>> {
     const wants = wanted(job);
-    const [first, last, refs] = await Promise.all([
+    const [first, last, refs, steps] = await Promise.all([
       wants.first && copyOf(wants.first),
       wants.last && copyOf(wants.last),
       Promise.all(wants.refs.map(copyOf)),
+      Promise.all(
+        (wants.steps ?? []).map((refs) => Promise.all(refs.map(copyOf))),
+      ),
     ]);
-    return { first, last, refs };
+    return { first, last, refs, steps };
   }
 
   /**
@@ -860,7 +908,7 @@
     again: Job | null,
   ) {
     if (mine !== editing) {
-      [next.first, next.last, ...next.refs].forEach(release);
+      releaseAll(next);
       return;
     }
     if (formOf?.r18 === side) {
@@ -868,7 +916,7 @@
       return;
     }
     if (shelved) {
-      [shelved.first, shelved.last, ...shelved.refs].forEach(release);
+      releaseAll(shelved);
     }
     next.kind = info ? formKind(next.kind, info) : next.kind;
     shelved = next;
@@ -891,6 +939,10 @@
         first: slot(got.first),
         last: slot(got.last),
         refs: got.refs.map(held),
+        steps: next.steps.map((step, k) => ({
+          ...step,
+          refs: (got.steps?.[k] ?? []).map(held),
+        })),
       },
       mine,
       side,
@@ -918,7 +970,7 @@
   /** Makes `next` the form, and brings its words into sight. As it is, the form orders `again` once more, if it names a job: 作る gives it another take. */
   function putBack(next: Draft, again: Job | null) {
     if (draft) {
-      [draft.first, draft.last, ...draft.refs].forEach(release);
+      releaseAll(draft);
     }
     // a still that is put back on a desk that offers none any more is worded as a video
     next.kind = info ? formKind(next.kind, info) : next.kind;
@@ -1230,17 +1282,29 @@
           {/each}
         </fieldset>
       {/if}
-      <textarea
-        bind:this={words}
-        bind:value={draft.instruction}
-        rows="4"
-        aria-label={still ? "どんな絵にするか" : "どんな動画にするか"}
-        placeholder={still
-          ? draft.first
-            ? "絵をどう変えますか（日本語で書けます）"
-            : "どんな絵にしますか（日本語で書けます）"
-          : "どんな動画にしますか（日本語で書けます）"}
-        {onkeydown}></textarea>
+      {#if still}
+        <!-- a still is ordered row by row: one thing to do in each, with its pictures -->
+        <Steps
+          bind:draft
+          {info}
+          bind:first={words}
+          onchoose={(row) => choose({ ref: refsOf(draft!, row).length, row })}
+          onfiles={(row, files) =>
+            void change({ ref: 0, row }, () =>
+              addMany(files.map(fromFile), row),
+            )}
+          onclear={(row, n) => put({ ref: n, row }, null)}
+          {onkeydown}
+        />
+      {:else}
+        <textarea
+          bind:this={words}
+          bind:value={draft.instruction}
+          rows="4"
+          aria-label="どんな動画にするか"
+          placeholder="どんな動画にしますか（日本語で書けます）"
+          {onkeydown}></textarea>
+      {/if}
 
       <div class="slots">
         <!-- one place for the two kinds: what a video begins with is what a still changes -->
@@ -1266,7 +1330,7 @@
             onclear={() => void clear("last")}
           />
         {/if}
-        {#each draft.refs as pick, n (n)}
+        {#each still ? [] : draft.refs as pick, n (n)}
           <Slot
             id={slotId({ ref: n }, draft.refs.length)}
             label={draft.refs.length > 1 ? `設定画 ${n + 1}` : "設定画"}
@@ -1277,7 +1341,7 @@
             onclear={() => void clear({ ref: n })}
           />
         {/each}
-        {#if draft.refs.length < refsRoom(draft, info)}
+        {#if !still && draft.refs.length < refsRoom(draft, info)}
           <Slot
             id={slotId({ ref: draft.refs.length }, draft.refs.length)}
             label="設定画"

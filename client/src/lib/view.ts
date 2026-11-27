@@ -1,4 +1,5 @@
 import type { Info, Job, Kind, Picture, Shape, Stage, Take } from "./api";
+import { blank, sent, type DraftStep } from "./steps";
 
 /**
  * A picture chosen for a slot: a file the page holds, one in the depot, or one that is gone.
@@ -14,11 +15,12 @@ export type Pick =
 /** A picture that is there to be shown: one that is not gone. */
 export type Shown = Exclude<Pick, { kind: "gone" }>;
 
-/** What the slots of a form hold, or of a job: where the order begins, where a video ends, and the reference pictures. */
+/** What the slots of a form hold, or of a job: where the order begins, where a video ends, and the reference pictures; of a still of steps, also those of each step after the first. */
 export interface Pictures<T> {
   first: T | null;
   last: T | null;
   refs: T[];
+  steps?: T[][];
 }
 
 /** A picture of a job the form takes a copy of: where it is served, the name the copy has, and the depot item it came from. */
@@ -46,6 +48,8 @@ export interface Draft {
   /** The last frame of a video. A still leaves it out. */
   last: Pick | null;
   refs: Pick[];
+  /** The rows of a still after its first, which is `instruction` and `refs`: a video leaves them out, and they stay for the next still. */
+  steps: DraftStep[];
 }
 
 /** A place of the form a picture is put in: where the order begins from, where a video ends, or among the reference pictures. */
@@ -56,8 +60,8 @@ export function quoted(parts: string[]): string {
   return parts.map((part) => `「${part}」`).join("");
 }
 
-/** A place a picture can go: where the order begins from (the first frame of a video, the picture a still changes), the last frame of a video, or reference picture `ref` (from 0). */
-export type Target = "first" | "last" | { ref: number };
+/** A place a picture can go: where the order begins from (the first frame of a video, the picture a still changes), the last frame of a video, or reference picture `ref` (from 0), of row `row` of a still (from 0; the first row's are the form's own). */
+export type Target = "first" | "last" | { ref: number; row?: number };
 
 /** The id of the slot of the form that holds the picture of `target`, while the form holds `refs` reference pictures: one that is not there yet goes into the empty slot after them. */
 export function slotId(target: Target, refs: number): string {
@@ -118,16 +122,17 @@ export function emptyDraft(info: Info): Draft {
     first: null,
     last: null,
     refs: [],
+    steps: [],
   };
 }
 
-/** Whether a draft holds nothing the user wrote or picked: no words, seed or picture. */
+/** Whether a draft holds nothing the user wrote or picked: no words, seed or picture, in no row. */
 export function untouched(draft: Draft): boolean {
   const written = [draft.instruction, draft.seed].some(
     (text) => text.trim() !== "",
   );
   const picked = draft.first || draft.last || draft.refs.length > 0;
-  return !written && !picked;
+  return !written && !picked && draft.steps.every(blank);
 }
 
 /** What the form orders for a draft of `kind`: a still only where the desk offers stills. A still can be put back into the form of a desk whose settings name no image model any more. */
@@ -135,11 +140,12 @@ export function formKind(kind: Kind, info: Info): Kind {
   return info.image_models.length > 0 ? kind : "video";
 }
 
-/** How many reference pictures the order of the draft takes: a still counts the picture it changes among its pictures. */
-export function refsRoom(draft: Draft, info: Info): number {
-  return draft.kind === "still"
-    ? info.max_still_pictures - (draft.first ? 1 : 0)
-    : info.max_refs;
+/** How many reference pictures the order of the draft takes, in its row `row` for a still: a still counts the picture each row changes among its pictures, the one the row before made for a row after the first. */
+export function refsRoom(draft: Draft, info: Info, row = 0): number {
+  if (draft.kind !== "still") {
+    return info.max_refs;
+  }
+  return info.max_still_pictures - (row > 0 || draft.first ? 1 : 0);
 }
 
 /**
@@ -246,6 +252,11 @@ export function draftFrom(
     first: null,
     last: null,
     refs: [],
+    // the pictures of its steps come as copies, as its own do
+    steps: (job.steps ?? []).map((step) => ({
+      instruction: step.instruction,
+      refs: [],
+    })),
   };
 }
 
@@ -265,6 +276,7 @@ export function followFrom(
     ...draftFrom(job, info, model, imageModel),
     kind: "video",
     instruction: "",
+    steps: [],
   };
 }
 
@@ -285,6 +297,7 @@ export function wanted(job: Job): Pictures<Wanted> {
     first: begun ? want(begun) : null,
     last: job.pictures.last ? want(job.pictures.last) : null,
     refs: job.pictures.refs.map(want),
+    steps: job.steps?.map((step) => step.refs.map(want)),
   };
 }
 
@@ -391,11 +404,15 @@ function told(
   value: (pick: Pick) => File | string = pickValue,
 ): [string, File | string][] {
   const still = draft.kind === "still";
+  // a still sends its rows that say something or bring a picture: the first is the order's own
+  const [first, ...steps] = still
+    ? sent(draft)
+    : [{ instruction: draft.instruction, refs: draft.refs }];
   const fields: [string, File | string][] = [];
   if (still) {
     fields.push(["kind", "still"]);
   }
-  fields.push(["instruction", draft.instruction]);
+  fields.push(["instruction", first.instruction]);
   if (!still) {
     fields.push(["seconds", String(draft.seconds)]);
   }
@@ -419,8 +436,15 @@ function told(
       picture(field, pick);
     }
   }
-  for (const pick of draft.refs) {
+  for (const pick of first.refs) {
     picture("ref", pick);
+  }
+  // each step after the first begins with its words, and its pictures follow it
+  for (const step of steps) {
+    fields.push(["step", step.instruction]);
+    for (const pick of step.refs) {
+      picture("ref", pick);
+    }
   }
   return fields;
 }
@@ -442,7 +466,19 @@ function goneSlot(draft: Draft): string | null {
     }
   }
   const n = draft.refs.findIndex((pick) => pick.kind === "gone");
-  return n < 0 ? null : `ref${n + 1}`;
+  if (n >= 0) {
+    return `ref${n + 1}`;
+  }
+  if (draft.kind !== "still") {
+    return null;
+  }
+  for (const [k, step] of draft.steps.entries()) {
+    const at = step.refs.findIndex((pick) => pick.kind === "gone");
+    if (at >= 0) {
+      return `step${k + 2}-ref${at + 1}`;
+    }
+  }
+  return null;
 }
 
 /** The place of the form that holds the picture of `slot`, as the server names it: a still sends the picture a video begins with as the one it changes. `null` for a slot the form does not have. */
@@ -452,6 +488,11 @@ export function goneAt(slot: string | null): Target | null {
   }
   if (slot === "last") {
     return "last";
+  }
+  const stepped = slot?.match(/^step([1-9]\d*)-ref([1-9]\d*)$/);
+  if (stepped) {
+    const [step, ref] = [Number(stepped[1]), Number(stepped[2])];
+    return step > 1 ? { row: step - 1, ref: ref - 1 } : null;
   }
   const number = Number(slot?.match(/^ref([1-9]\d*)$/)?.[1] ?? 0);
   return number > 0 ? { ref: number - 1 } : null;
@@ -683,6 +724,10 @@ export function finished(phase: Take["phase"]): boolean {
 function slotName(slot: string | null): string {
   if (slot !== null && slot in PICTURES) {
     return pictureName(slot as Field);
+  }
+  const stepped = slot?.match(/^step(\d+)-ref(\d+)$/);
+  if (stepped) {
+    return `${stepped[1]} 行目の設定画 ${stepped[2]} `;
   }
   const number = slot?.match(/^ref(\d+)$/)?.[1];
   return number ? `設定画 ${number} ` : "絵";

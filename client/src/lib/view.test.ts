@@ -573,6 +573,7 @@ describe("drafts", () => {
       first: null,
       last: null,
       refs: [],
+      steps: [],
     });
   });
 
@@ -628,6 +629,7 @@ describe("drafts", () => {
       first: null,
       last: null,
       refs: [],
+      steps: [],
     });
   });
 
@@ -728,6 +730,7 @@ describe("a video that goes on from where a job's video ends", () => {
       first: null,
       last: null,
       refs: [],
+      steps: [],
     });
   });
 
@@ -904,6 +907,137 @@ describe("sameness", () => {
   });
 });
 
+describe("a still of steps", () => {
+  const hat: Pick = { kind: "depot", source: "comfyui", path: "hat.png" };
+  const sea: Pick = { kind: "depot", source: "comfyui", path: "sea.png" };
+  const draft: Draft = {
+    ...emptyDraft(INFO),
+    kind: "still",
+    imageModel: "画像 B",
+    instruction: "猫の毛を白くする",
+    refs: [hat],
+    steps: [
+      { instruction: "帽子をかぶせる", refs: [sea] },
+      { instruction: "", refs: [] },
+      { instruction: "背景を夜にする", refs: [] },
+    ],
+  };
+  const fields = (form: FormData) =>
+    [...form.entries()]
+      .filter(([name]) => !["kind", "shape", "label", "model"].includes(name))
+      .map(([name, value]) => [name, String(value)]);
+
+  it("is ordered row by row, each with its reference pictures, without the rows that say nothing", () => {
+    expect(fields(orderForm(draft, "default"))).toEqual([
+      ["instruction", "猫の毛を白くする"],
+      ["ref", "depot:comfyui/hat.png"],
+      ["step", "帽子をかぶせる"],
+      ["ref", "depot:comfyui/sea.png"],
+      ["step", "背景を夜にする"],
+    ]);
+    // one row: as a still always was
+    const one: Draft = { ...draft, steps: [{ instruction: " ", refs: [] }] };
+    expect(fields(orderForm(one, "default"))).toEqual([
+      ["instruction", "猫の毛を白くする"],
+      ["ref", "depot:comfyui/hat.png"],
+    ]);
+    // a first row that says nothing is left out as well
+    const later: Draft = { ...draft, instruction: "", refs: [] };
+    expect(fields(orderForm(later, "default")).slice(0, 2)).toEqual([
+      ["instruction", "帽子をかぶせる"],
+      ["ref", "depot:comfyui/sea.png"],
+    ]);
+    // a video has no steps: the rows after the first wait for the next still
+    const video = orderForm({ ...draft, kind: "video" }, "default");
+    expect(video.getAll("step")).toEqual([]);
+  });
+
+  it("orders the same once every row is the same, in the same order", () => {
+    const same = sameness(draft, "default");
+    expect(sameness({ ...draft, steps: [...draft.steps] }, "default")).toBe(
+      same,
+    );
+    const changes: Draft["steps"][] = [
+      [draft.steps[2], draft.steps[1], draft.steps[0]],
+      [{ instruction: "帽子をかぶせる", refs: [] }, draft.steps[2]],
+      [draft.steps[0]],
+      [{ instruction: "帽子をかぶる", refs: [sea] }, draft.steps[2]],
+    ];
+    for (const steps of changes) {
+      expect(
+        sameness({ ...draft, steps }, "default"),
+        JSON.stringify(steps),
+      ).not.toBe(same);
+    }
+    // the rows that say nothing are no part of it
+    expect(
+      sameness(
+        { ...draft, steps: [draft.steps[0], draft.steps[2]] },
+        "default",
+      ),
+    ).toBe(same);
+  });
+
+  it("comes back into the form with every row from the pencil", () => {
+    const made = still({
+      steps: [
+        {
+          instruction: "帽子をかぶせる",
+          refs: [
+            { file: "step2-ref1.png", width: 1, height: 1, name: "帽子.png" },
+          ],
+          prompt: "Put the hat on.",
+          gist: "帽子をかぶせます。",
+        },
+        { instruction: "背景を夜にする", refs: [], prompt: null, gist: null },
+      ],
+    });
+    const back = draftFrom(made, INFO, "本体 A");
+    expect(back.instruction).toBe("猫の毛を白くする");
+    expect(back.steps).toEqual([
+      { instruction: "帽子をかぶせる", refs: [] },
+      { instruction: "背景を夜にする", refs: [] },
+    ]);
+    const at = "/api/jobs/20261124-153012-2abc/pictures";
+    expect(wanted(made).steps).toEqual([
+      [{ url: `${at}/step2-ref1.png`, name: "帽子.png", depot: null }],
+      [],
+    ]);
+    expect(draftFrom(still(), INFO, "本体 A").steps).toEqual([]);
+    expect(followFrom(made, INFO, "本体 A").steps).toEqual([]);
+  });
+
+  it("is touched by what its rows hold", () => {
+    const empty = emptyDraft(INFO);
+    expect(empty.steps).toEqual([]);
+    expect(
+      untouched({ ...empty, steps: [{ instruction: "", refs: [] }] }),
+    ).toBe(true);
+    expect(
+      untouched({ ...empty, steps: [{ instruction: "帽子", refs: [] }] }),
+    ).toBe(false);
+    expect(
+      untouched({ ...empty, steps: [{ instruction: "", refs: [sea] }] }),
+    ).toBe(false);
+  });
+
+  it("names the rows of a picture that is gone, and takes each row's own count of pictures", () => {
+    const gone: Draft = {
+      ...draft,
+      steps: [{ instruction: "帽子", refs: [sea, { kind: "gone" }] }],
+    };
+    expect(unready(gone, INFO)).toBe(
+      "2 行目の設定画 2 の絵が無くなっています。選び直すか、外してください",
+    );
+    expect(goneAt("step2-ref1")).toEqual({ row: 1, ref: 0 });
+    expect(goneAt("step3-ref2")).toEqual({ row: 2, ref: 1 });
+    expect(goneAt("step1-ref1")).toBeNull();
+    expect(refsRoom(draft, INFO, 1)).toBe(7);
+    expect(refsRoom({ ...draft, first: hat }, INFO, 0)).toBe(7);
+    expect(refsRoom(draft, INFO, 0)).toBe(8);
+  });
+});
+
 describe("pickThumb", () => {
   it("points at the small copy of each kind of picture", () => {
     expect(
@@ -946,6 +1080,7 @@ describe("orderForm", () => {
         depot: "video-desk/refs/b.png",
       },
     ],
+    steps: [],
   };
   const fields = (form: FormData) =>
     [...form.entries()].map(([name, value]) => [

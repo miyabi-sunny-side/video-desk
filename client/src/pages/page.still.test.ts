@@ -13,6 +13,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Job } from "../lib/api";
 import { fakeDesk, type Desk } from "../testing/desk";
 import {
+  addRef,
   cardOf,
   cards,
   chooseFiles,
@@ -31,6 +32,8 @@ import {
   poll,
   press,
   ready,
+  refsInto,
+  rowPictures,
   send,
   shown,
   slot,
@@ -75,10 +78,14 @@ const sentTo = (choices: HTMLElement) =>
 const sendTo = (choices: HTMLElement, name: string) =>
   within(choices).getByRole("button", { name });
 
-/** Chooses the depot's picture 執務室 as the next reference picture. */
+/** Chooses the depot's picture 執務室 as the next reference picture: of a video, or of the first row of a still. */
 async function officeAsRef() {
-  const empty = screen.getAllByRole("group", { name: "設定画" }).at(-1)!;
-  await fireEvent.click(within(empty).getByRole("button"));
+  if (kind("静止画").checked) {
+    await fireEvent.click(addRef(1));
+  } else {
+    const empty = screen.getAllByRole("group", { name: "設定画" }).at(-1)!;
+    await fireEvent.click(within(empty).getByRole("button"));
+  }
   const picker = screen.getByRole("dialog", { name: "設定画を選ぶ" });
   await fireEvent.click(within(picker).getByRole("tab", { name: "depot" }));
   await fireEvent.click(
@@ -192,7 +199,9 @@ it("the form orders a video or a still, and shows what each takes", async () => 
   expect(hasSlot("元画像")).toBe(true);
   expect(hasSlot("開始画")).toBe(false);
   expect(hasSlot("終了画")).toBe(false);
-  expect(hasSlot("設定画")).toBe(true);
+  // its reference pictures are those of its rows
+  expect(hasSlot("設定画")).toBe(false);
+  expect(addRef(1)).toBeTruthy();
   expect(offered()).toEqual([
     "画像 A",
     "画像 B",
@@ -508,9 +517,9 @@ it("a still is used next as a picture of what the form orders, which goes on ord
   const base = shown("元画像");
   await officeAsRef();
   await fireEvent.click(sendTo(next(), "設定画"));
-  await waitFor(() => expect(shown("設定画 2")).toMatch(/^blob:/));
+  await waitFor(() => expect(rowPictures(1)[1]).toMatch(/^blob:/));
   expect(kind("静止画").checked).toBe(true);
-  expect(shown("設定画 1")).toMatch(/^\/api\/depot\/thumb\//);
+  expect(rowPictures(1)[0]).toMatch(/^\/api\/depot\/thumb\//);
   // a copy of the still of the take on show, which the form holds as its own
   expect(shown("元画像")).toBe(base);
 
@@ -585,11 +594,7 @@ it("a still is ordered and used next with the keyboard alone", async () => {
   await press("Tab");
   expect(document.activeElement).toBe(sendTo(next, "設定画"));
   await press("Enter");
-  await waitFor(() =>
-    expect(
-      screen.getAllByRole("button", { name: "設定画を替える" }),
-    ).toHaveLength(1),
-  );
+  await waitFor(() => expect(rowPictures(1)).toHaveLength(1));
   expect(kind("静止画").checked).toBe(true);
   expect(document.activeElement, "the focus stays where it was pressed").toBe(
     sendTo(next, "設定画"),
@@ -666,7 +671,7 @@ it("reference pictures that are too many for what is ordered are said before the
     screen.queryAllByRole("button", { name: /^設定画 \dを替える$/ });
   await waitFor(() => expect(changers()).toHaveLength(room));
   await pickKind("静止画");
-  expect(changers(), "the pictures stay in the form").toHaveLength(room);
+  expect(rowPictures(1), "the pictures stay in the form").toHaveLength(room);
   await fireEvent.click(make());
   await waitFor(() =>
     expect(screen.getByRole("alert").textContent).toBe(
@@ -678,9 +683,10 @@ it("reference pictures that are too many for what is ordered are said before the
     "nothing was ordered",
   ).toEqual([]);
   expect(cards()).toHaveLength(0);
-  // one less, and the still is made
+  // one less, and the still is made: the pictures are those of its first row
+  expect(rowPictures(1)).toHaveLength(room);
   await fireEvent.click(
-    within(slot(`設定画 ${room}`)).getByRole("button", { name: /外す/ }),
+    screen.getByRole("button", { name: `1 行目の設定画 ${room}を外す` }),
   );
   const job = await send(desk);
   await made(job, "still");
@@ -692,7 +698,7 @@ it("a still is made by a model of the third family, which reads its pictures und
   await pickKind("静止画");
   await fill(stillWords(), "猫に帽子をかぶせる");
   await pictureInto("元画像", "元画像を選ぶ", png("cat.png"));
-  await pictureInto("設定画", "設定画を選ぶ", png("hat.png"));
+  await refsInto(1, [png("hat.png")]);
   await chooseModel("画像 Q");
   const job = await send(desk);
   const card = await made(job, "still");

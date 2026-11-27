@@ -647,12 +647,14 @@ updated, without connecting again. It offers no event stream (`GET /mcp` answers
 ## Making a still
 
 Where the settings name image models, the form begins with a choice: 動画 or 静止画. For a
-still it takes your words, one picture to change (元画像) and reference pictures (設定画),
-and has no length.
+still it takes your words row by row, one picture to change (元画像) and reference pictures
+(設定画) for each row, and has no length.
 
 元画像 and the 開始画 of a video are one picture: switch between 動画 and 静止画 and it is
 there under the other name. 終了画 is a video's alone: a still is ordered without it, and it
-is still there when you switch back to 動画. The reference pictures are the same for both.
+is still there when you switch back to 動画. The words and the reference pictures of a
+video are those of the first row of a still; the rows after it wait while the form orders a
+video.
 
 - **With a picture to change**, the still is that picture with your changes made to it. It
   keeps the shape of the picture and is made at the size of the model (`megapixels`): the
@@ -704,11 +706,18 @@ finished still again there are two ways:
 
 **In steps.** An image model often does only some of several changes asked for at once. A
 still can then be ordered in steps, up to eight: each step is one thing to do, with
-reference pictures of its own, and is made from the picture the step before it made. The
+reference pictures of its own, and is made from the picture the step before it made. On the
+form each step is a row: write one thing in it, and add its 設定画 with the picture button
+on its right (or drop pictures onto the row). Once the last row says something, an empty
+row grows under it for the next step; a row with neither words nor pictures is left out.
+Drag a row by its grip, or press the arrow keys on the grip, to put it before or after
+another: its pictures go with it. The
 first step works on 元画像, or makes the still from words when there is none; the last
 step's picture is the still. It is one order and one job: every take goes through all the
 steps, in one graph, and keeps the picture each step before the last made, which the job
-shows with the take.
+shows with the take: the card of such a still lists its steps, and its details show each
+step's prompt and the pictures the take on show made on the way, each opening at its full
+size in a window of its own.
 
 The LLM writes the prompt of every step when the order comes, before any picture is made.
 A step after the first is written from its own words and reference pictures: the LLM is
@@ -1376,8 +1385,12 @@ around them.
   things beside the change can shift, and a reflection in a window may follow the change
   or not.
 - Each step of a still of steps draws the picture once more, and loses some of its detail:
-  the more steps, the more is lost. Each step is sampled in its turn, so a take takes longer
-  with every step.
+  the more steps, the more is lost: after three, a plain wall and floor came out grainy. Each
+  step is sampled in its turn: on the machine above, with a `qwen-image-2.1` model at 2
+  megapixels, a take of three steps took 114 seconds where one of a single step took 37
+  (with the loading of the model).
+- A step is told to keep everything else, and can still change more than it asks: putting
+  a hat on a table took away the ball that stood there.
 - The prompts of the steps are written before any picture is made: the LLM does not see the
   picture a step after the first changes. A step that names what an earlier step added
   ("その帽子を赤くする") is written about a thing the LLM has not seen, and what it says of

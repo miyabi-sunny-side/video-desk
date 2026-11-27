@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 use super::{
-    Group, IMAGE_B, IMAGE_Q, IMAGE_Q_FULL, LOOKS, LOOKS_AT_800, Page, Rig, box_of, cards_are,
+    Group, IMAGE_B, IMAGE_Q, IMAGE_Q_FULL, LOOKS, LOOKS_AT_800, Page, Rig, aim, box_of, cards_are,
     choose, click, fill, in_sight, made, nothing_spills, number, png, shows, unfold, within,
 };
 
@@ -40,6 +40,32 @@ async fn picture_into(page: &Page, name: &str, title: &str) {
         "the window is gone",
         "return desk.dialog(arguments[0]) === null;",
         json!([title]),
+    )
+    .await;
+}
+
+/// Adds a picture from a file to row `n` (from 1) of the form of a still, through the window
+/// of reference pictures.
+async fn picture_into_row(page: &Page, n: usize) {
+    click(
+        page,
+        "desk.one('button', arguments[0])",
+        json!([format!("{n} 行目の設定画を足す")]),
+    )
+    .await;
+    click(
+        page,
+        "desk.one('button', 'ファイルから', desk.dialog('設定画を選ぶ'))",
+        Value::Null,
+    )
+    .await;
+    let data = base64::engine::general_purpose::STANDARD.encode(png(18, 32));
+    page.js("desk.handFile(arguments[0], 'sheet.png');", json!([data]))
+        .await;
+    page.until(
+        "the window is gone",
+        "return desk.dialog('設定画を選ぶ') === null;",
+        Value::Null,
     )
     .await;
 }
@@ -128,7 +154,7 @@ async fn stills_fit(page: Arc<Page>, desk: Arc<Rig>) {
     pick_kind(&page, "静止画").await;
     fill(&page, "desk.stillWords()", long).await;
     picture_into(&page, "元画像", "元画像を選ぶ").await;
-    picture_into(&page, "設定画", "設定画を選ぶ").await;
+    picture_into_row(&page, 1).await;
     choose(&page, "desk.one('combobox', 'モデル')", IMAGE_B).await;
     // the model and the main button stand in one row, within the page
     for (theme, width) in LOOKS_AT_800 {
@@ -198,7 +224,7 @@ async fn stills_of_the_third_family_fit(page: Arc<Page>, desk: Arc<Rig>) {
     )
     .await;
     picture_into(&page, "元画像", "元画像を選ぶ").await;
-    picture_into(&page, "設定画", "設定画を選ぶ").await;
+    picture_into_row(&page, 1).await;
     choose(&page, "desk.one('combobox', 'モデル')", IMAGE_Q_FULL).await;
     for (theme, width) in LOOKS {
         page.look(theme, width, 800).await;
@@ -244,6 +270,108 @@ async fn stills_of_the_third_family_fit(page: Arc<Page>, desk: Arc<Rig>) {
     }
 }
 
+/// The rows of a still: five of them with pictures stay readable and within the window, and a
+/// form taller than the window scrolls in itself beside the list.
+async fn rows_of_a_still_fit(page: Arc<Page>, desk: Arc<Rig>) {
+    page.open(&desk.url("/")).await;
+    pick_kind(&page, "静止画").await;
+    picture_into(&page, "元画像", "元画像を選ぶ").await;
+    let rows = [
+        "猫の毛を真っ白にする",
+        "首に赤くて大きいリボンを結び、その先に小さな鈴を付ける",
+        "設定画の帽子をかぶせる",
+        "窓の外を夜の雨の街に変える",
+        "鉢植えの隣に小さな木の札を立てる",
+    ];
+    for (n, words) in rows.iter().enumerate() {
+        let box_ = if n == 0 {
+            "desk.stillWords()".to_owned()
+        } else {
+            format!("desk.one('textbox', '{} 行目')", n + 1)
+        };
+        fill(&page, &box_, words).await;
+        if n % 2 == 0 {
+            picture_into_row(&page, n + 1).await;
+        }
+    }
+    picture_into_row(&page, 3).await;
+    for (theme, width) in [
+        ("dark", 1280),
+        ("light", 1280),
+        ("dark", 360),
+        ("light", 360),
+    ] {
+        let at = format!("{theme}, {width}px");
+        page.look(theme, width, 640).await;
+        nothing_spills(&page, &at).await;
+        // every row's words are as wide as most of the form, and lie within the window
+        let form = box_of(&page, "document.querySelector('.rows')", Value::Null).await;
+        let boxes = page
+            .js(
+                "return [...document.querySelectorAll('.rows textarea')].map(desk.box);",
+                Value::Null,
+            )
+            .await;
+        let boxes = boxes.as_array().unwrap();
+        assert_eq!(boxes.len(), 6, "{at}: five rows and the empty one");
+        for found in boxes {
+            let found = [0, 1, 2, 3].map(|n| number(&found[n]));
+            within(found, 0.0, f64::from(width), &at);
+            assert!(
+                found[2] >= form[2] - 2.0 * 36.0 - 2.0 * 8.0 - 1.0,
+                "{at}: {found:?} {form:?}"
+            );
+            assert!(found[2] >= 200.0, "{at}: {found:?}");
+        }
+        buttons_within(&page, "document.querySelector('.rows')", width, &at).await;
+        page.shot(&format!("rows-{theme}-{width}"), true).await;
+    }
+    // two columns: the form is taller than the window and scrolls in itself to its button
+    page.look("dark", 1280, 640).await;
+    let scrolls = page
+        .js(
+            "const form = document.querySelector('form.order');              return [form.scrollHeight > form.clientHeight + 1, getComputedStyle(form).overflowY];",
+            Value::Null,
+        )
+        .await;
+    assert_eq!(scrolls, json!([true, "auto"]), "the form scrolls in itself");
+    page.js(
+        "document.querySelector('form.order').scrollTop = 1e6;",
+        Value::Null,
+    )
+    .await;
+    in_sight(&page, "desk.make()", Value::Null).await;
+    page.shot("rows-dark-1280-scrolled", false).await;
+
+    // the fourth row is taken by its grip and put above the second, with the mouse
+    page.js(
+        "document.querySelector('form.order').scrollTop = 0;",
+        Value::Null,
+    )
+    .await;
+    let grip = "desk.one('button', '4 行目を動かす')";
+    let (x, y) = aim(&page, grip, Value::Null).await;
+    let second = box_of(
+        &page,
+        "document.querySelectorAll('.rows > li')[1]",
+        Value::Null,
+    )
+    .await;
+    page.mouse("moved", x, y, "none").await;
+    page.mouse("pressed", x, y, "left").await;
+    for step in 1..=4 {
+        let to = y + (second[1] + 4.0 - y) * f64::from(step) / 4.0;
+        page.mouse("moved", x, to, "left").await;
+    }
+    page.mouse("released", x, second[1] + 4.0, "left").await;
+    page.until(
+        "the fourth row is the second",
+        "return [...document.querySelectorAll('.rows textarea')].map((box) => box.value).slice(0, 3).join('|') === arguments[0];",
+        json!([format!("{}|{}|{}", rows[0], rows[3], rows[1])]),
+    )
+    .await;
+}
+
 pub(super) const GROUPS: &[Group] = &[
     (
         set_up!(|desk| {
@@ -257,6 +385,13 @@ pub(super) const GROUPS: &[Group] = &[
     (
         set_up!(|_desk| {}),
         &[test!("stills fit, in the form and in the list", stills_fit)],
+    ),
+    (
+        set_up!(|_desk| {}),
+        &[test!(
+            "five rows of a still with pictures fit, and a tall form scrolls in itself",
+            rows_of_a_still_fit
+        )],
     ),
     (
         set_up!(|_desk| {}),
