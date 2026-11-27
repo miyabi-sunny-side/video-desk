@@ -22,6 +22,11 @@ pub const SYSTEM: &str = include_str!("depict_check.txt");
 /// What the reader answers with, in the order it is to think in.
 const SCHEMA: &str = include_str!("depict_check_schema.json");
 
+/// How many answers are read against the request before giving up: the first, and those the
+/// LLM writes again, told where the one before differed. As many as the replies read for the
+/// words an answer leaves out ([`rewrite::TRIES`]).
+pub const TRIES: u64 = rewrite::TRIES;
+
 /// The pictures of a still, as the prompt counts them and the user calls them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pictures {
@@ -353,22 +358,12 @@ pub fn told(prompt: &str, differs: &[Difference], pictures: Pictures) -> String 
     )
 }
 
-/// How an answer fared: how many differences the reader found in its prompt, and how many
-/// bytes of the request it left out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Tally {
-    pub differences: usize,
-    pub left_out: usize,
-}
-
-/// Whether the answer written again is used rather than the first: only when the reader
-/// found fewer differences in it and it leaves no more of the request out. One the reader
-/// could not read (`None`) is not used.
+/// Why a prompt is not used when the reader still finds it to differ from the request where
+/// `differs` says, after [`TRIES`] readings: what the user is told of the take that fails.
 #[must_use]
-pub fn again_is_better(first: Tally, again: Option<Tally>) -> bool {
-    again.is_some_and(|again| {
-        again.differences < first.differences && again.left_out <= first.left_out
-    })
+pub fn unresolved(differs: &[Difference], pictures: Pictures) -> String {
+    let shown: Vec<String> = differs.iter().map(|d| d.shown(pictures)).collect();
+    format!("prompt が指示と食い違う所: {}", rewrite::quoted(&shown))
 }
 
 #[cfg(test)]
@@ -890,25 +885,22 @@ mod tests {
     }
 
     #[test]
-    fn the_answer_written_again_is_used_only_when_it_fares_better() {
-        let tally = |differences, left_out| Tally {
-            differences,
-            left_out,
-        };
-        for (first, again, wanted) in [
-            (tally(1, 0), Some(tally(0, 0)), true),
-            (tally(2, 0), Some(tally(1, 0)), true),
-            (tally(1, 0), Some(tally(1, 0)), false),
-            (tally(1, 0), Some(tally(0, 6)), false),
-            (tally(1, 6), Some(tally(0, 6)), true),
-            (tally(1, 0), None, false),
-        ] {
-            assert_eq!(
-                again_is_better(first, again),
-                wanted,
-                "{first:?} against {again:?}"
-            );
-        }
+    fn differences_that_stay_are_why_the_prompt_is_turned_down() {
+        let differs = [
+            Difference::Kept {
+                thing: "the light".into(),
+                note: "背景を替えるのに、光を残すと書いています。".into(),
+            },
+            Difference::Unpointed {
+                words: "背景を設定画3に".into(),
+                missing: vec![4],
+                sentences: "Replace the background.".into(),
+            },
+        ];
+        assert_eq!(
+            unresolved(&differs, IMAGE3),
+            "prompt が指示と食い違う所: 「背景を替えるのに、光を残すと書いています。」「設定画3を指していない: 背景を設定画3に」"
+        );
     }
 
     #[test]

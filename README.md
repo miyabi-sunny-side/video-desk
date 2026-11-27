@@ -408,8 +408,9 @@ Once the records have their new names, `formerly` may be left out.
    does not name is introduced in a sentence at the top ("The office looks as shown in
    `<Picture 2>`."), because the model ignores a picture that is never named.
    Words of yours that the LLM copied to no step are named to it and it is asked again, up to
-   three times. What is still missing after that is told on the job ("prompt に入らなかった
-   部分"), and the video is made all the same. The steps said back are what the page shows
+   three times. When words are still missing after that, nothing is made of the answer: the
+   takes fail at `llm`, their reason names what is missing ("prompt に入らなかった部分: 「…」"),
+   and 作り直す has the prompt written anew. The steps said back are what the page shows
    while the video is made. A job that was ordered with its prompt through the API skips
    this step: the prompt is used as it came, and nothing is added to it
    ([`prompt`](#http-api)).
@@ -858,9 +859,9 @@ a still names the model of each step under 詳しく; 別のモデルで作る a
 it, and 同じ内容でもう一度作る adds a take of the same steps and models.
 
 **The prompt.** As for a video, the LLM does not write the prompt but answers with its
-parts, each with the words of yours it carries, and words it copied nowhere are named to it
-and told on the job. A still has no timeline and no line about music; its prompt is one
-paragraph:
+parts, each with the words of yours it carries, and words it copied nowhere are named to it;
+an answer still missing words after three tries fails the take. A still has no timeline and
+no line about music; its prompt is one paragraph:
 
 - When pictures come with the order, each thing you ask for becomes an instruction
   ("Change the fur of the cat in `<Picture 1>` to white.") followed by a sentence on how
@@ -892,12 +893,16 @@ kinds of fault are acted on:
 - a part of your words stands in no instruction, or an instruction carries nothing you
   asked for.
 
-On a fault, the LLM writes its answer once more, told where, and that answer is used if it
-has fewer faults and leaves no more of your words out. A fault still found is told on the
-job ("prompt が指示と食い違う所: …"); the still is made all the same.
-This costs one more request to the LLM, and two more on a fault. A reading the LLM does not
-answer leaves the prompt as it was written, and a prompt you bring yourself is
-used as it is.
+On a fault, the LLM writes its answer once more, told where, with a seed of its own, and the
+answer is read again; up to three readings in all. A prompt with a fault still found after
+the third is not made: the takes fail at `llm`, with where it differs as their reason
+("prompt が指示と食い違う所: 「…」"), and 作り直す has the prompt written anew. An answer
+written again that leaves words out after its three tries fails the takes the same way, with
+both reasons on a line each.
+This costs one more request to the LLM, and two more for each fault. When the first reading
+does not come (no answer, an error, or a reply that is no reading), the prompt is used as it
+was written; when that of an answer written again does not come, the fault found before
+stands and the takes fail. A prompt you bring yourself is used as it is.
 
 These two forms were chosen by making the same orders in several forms with the
 `minimax-h3-image` and the `p-h3-image` model. Told without how the change looks, an image model added three halves of an egg

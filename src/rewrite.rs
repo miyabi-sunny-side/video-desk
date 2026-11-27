@@ -14,7 +14,8 @@ use serde_json::{Value, json, value::RawValue};
 /// What the LLM is told about its job.
 pub const SYSTEM: &str = include_str!("rewrite_system.txt");
 
-/// How many replies are read before giving up.
+/// How many replies are read before giving up: an answer that still leaves words of the
+/// request out after them is not used ([`unfinished`]).
 pub const TRIES: u64 = 3;
 
 /// The line that rules background music out, in the words the video model was trained on
@@ -246,17 +247,11 @@ impl Written {
         left_out(request, &self.quoted)
     }
 
-    /// Every step said back in the user's language, one sentence after the other.
+    /// Every step said back in the user's language, one sentence after the other: what the
+    /// user reads to check the answer against their request.
     #[must_use]
     pub fn said(&self) -> String {
         said(self.steps.iter().map(|step| step.back.as_str()))
-    }
-
-    /// What the user reads to check the answer against their `request`: every step said back in
-    /// their language, and the parts of the request that reached no step.
-    #[must_use]
-    pub fn gist(&self, request: &str) -> String {
-        gist(&self.said(), &self.left_out(request), &[])
     }
 }
 
@@ -276,25 +271,11 @@ pub(crate) fn said<'a>(backs: impl Iterator<Item = &'a str>) -> String {
         .collect()
 }
 
-/// What the user reads to check an answer: what it `said` back, the parts of the request it
-/// `missed`, and where its prompt `differs` from the request (as a reader found it).
-pub(crate) fn gist(said: &str, missed: &[String], differs: &[String]) -> String {
-    let note = |head: &str, texts: &[String]| {
-        if texts.is_empty() {
-            String::new()
-        } else {
-            format!("（{head}: {}）", quoted(texts))
-        }
-    };
-    [
-        said.to_owned(),
-        note("prompt に入らなかった部分", missed),
-        note("prompt が指示と食い違う所", differs),
-    ]
-    .into_iter()
-    .filter(|part| !part.is_empty())
-    .collect::<Vec<_>>()
-    .join("\n")
+/// Why an answer is not used when it still leaves the parts `missed` of the request out after
+/// [`TRIES`] replies: what the user is told of the take that fails.
+#[must_use]
+pub fn unfinished(missed: &[String]) -> String {
+    format!("prompt に入らなかった部分: {}", quoted(missed))
 }
 
 /// `texts` in the brackets the user's language quotes with: 「a」「b」.
@@ -926,8 +907,8 @@ mod tests {
     }
 
     #[test]
-    fn the_steps_are_said_back_and_what_was_left_out_is_told() {
-        let mut said = written(vec![
+    fn the_steps_are_said_back() {
+        let said = written(vec![
             Step {
                 back: "猫が振り向きます。".into(),
                 ..step("The cat turns.", "", 1.0)
@@ -942,45 +923,19 @@ mod tests {
                 ..step("Then it sits down.", "", 1.0)
             },
         ]);
-        said.quoted = strings(&["猫が振り向く"]);
-        assert_eq!(
-            said.gist("猫が振り向く"),
-            "猫が振り向きます。一度だけ鳴きます。それから座り。"
-        );
-        said.quoted = strings(&["猫が振り向いて"]);
-        assert_eq!(
-            said.gist("ゆっくりと猫が振り向いて、一度だけ鳴く"),
-            "猫が振り向きます。一度だけ鳴きます。それから座り。\n（prompt に入らなかった部分: 「ゆっくりと」「一度だけ鳴く」）"
-        );
         assert_eq!(
             said.said(),
-            "猫が振り向きます。一度だけ鳴きます。それから座り。",
-            "the steps alone, for what tells the missing parts apart"
+            "猫が振り向きます。一度だけ鳴きます。それから座り。"
         );
-        assert_eq!(written(vec![step("It rains.", "", 1.0)]).gist(""), "");
+        assert_eq!(written(vec![step("It rains.", "", 1.0)]).said(), "");
     }
 
     #[test]
-    fn where_a_prompt_differs_from_the_request_is_told_after_what_it_left_out() {
-        let missed = strings(&["首に"]);
-        let differs = strings(&[
-            "設定画3を指していない: 背景を設定画3にすりかえて。",
-            "残すと書いている: the lighting",
-        ]);
+    fn an_answer_that_leaves_parts_out_is_turned_down_with_them() {
         assert_eq!(
-            gist("猫が振り向きます。", &missed, &differs),
-            "猫が振り向きます。\n（prompt に入らなかった部分: 「首に」）\n\
-             （prompt が指示と食い違う所: 「設定画3を指していない: 背景を設定画3にすりかえて。」「残すと書いている: the lighting」）"
+            unfinished(&strings(&["ゆっくりと", "一度だけ鳴く"])),
+            "prompt に入らなかった部分: 「ゆっくりと」「一度だけ鳴く」"
         );
-        assert_eq!(
-            gist("猫が振り向きます。", &[], &differs[1..]),
-            "猫が振り向きます。\n（prompt が指示と食い違う所: 「残すと書いている: the lighting」）"
-        );
-        assert_eq!(
-            gist("", &[], &differs[..1]),
-            "（prompt が指示と食い違う所: 「設定画3を指していない: 背景を設定画3にすりかえて。」）"
-        );
-        assert_eq!(gist("猫が振り向きます。", &[], &[]), "猫が振り向きます。");
     }
 
     #[test]

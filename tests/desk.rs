@@ -1435,7 +1435,7 @@ async fn orders_that_cannot_be_made_are_refused_with_the_reason() {
 }
 
 #[tokio::test]
-async fn words_the_llm_left_out_are_asked_for_again_and_told_when_they_stay_out() {
+async fn words_the_llm_left_out_are_asked_for_again_and_fail_the_take_when_they_stay_out() {
     let rig = Rig::new().await;
     let order = "猫がゆっくり振り向いて、一度だけ鳴く";
     let said = "「猫がゆっくり振り向いて、一度だけ鳴く」の動画です。";
@@ -1457,23 +1457,25 @@ async fn words_the_llm_left_out_are_asked_for_again_and_told_when_they_stay_out(
     );
     assert_eq!(job["gist"], said, "nothing is missing in the end");
 
-    // an LLM that does not listen
+    // an LLM that does not listen: the video is not made of what it wrote
     rig.set("llm_deaf", "");
     let id = rig.ordered(words(order)).await;
-    let job = rig.reaches(&id, "done").await;
+    let job = rig.reaches(&id, "failed").await;
     assert_eq!(
         rig.posts("llm", "/v1/chat/completions").len(),
         2 + 3,
         "three tries"
     );
+    assert_eq!(job["failure"]["at"], "llm");
     assert_eq!(
-        job["gist"],
-        format!("{said}\n（prompt に入らなかった部分: 「ゆっくり振り向いて」）"),
+        job["failure"]["message"], "prompt に入らなかった部分: 「ゆっくり振り向いて」",
         "the user is told what did not arrive"
     );
-    assert!(
-        job["prompt"].as_str().unwrap().contains("Timeline:"),
-        "the video is made all the same: {job}"
+    assert_eq!(job["prompt"], Value::Null, "{job}");
+    assert_eq!(
+        rig.posts("comfyui", "/prompt").len(),
+        1,
+        "nothing is queued but the first video"
     );
 }
 
@@ -4062,7 +4064,7 @@ async fn a_still_that_brings_its_prompt_is_made_with_it_as_it_is() {
 }
 
 #[tokio::test]
-async fn words_a_still_left_out_are_asked_for_again() {
+async fn words_a_still_left_out_are_asked_for_again_and_fail_the_take_when_they_stay_out() {
     let rig = Rig::stills().await;
     rig.set("llm_forgets", "首に赤いリボン");
     let id = rig.ordered(still("猫の首に赤いリボンを結ぶ")).await;
@@ -4076,6 +4078,22 @@ async fn words_a_still_left_out_are_asked_for_again() {
          「首に赤いリボン」. Hand them out too."
     );
     assert_eq!(job["gist"], "「猫の首に赤いリボンを結ぶ」の絵です。");
+
+    // an LLM that does not listen: the still is not made of what it wrote
+    rig.set("llm_deaf", "");
+    let id = rig.ordered(still("猫の首に赤いリボンを結ぶ")).await;
+    let job = rig.reaches(&id, "failed").await;
+    assert_eq!(rig.posts("llm", "/v1/chat/completions").len(), 2 + 3);
+    assert_eq!(job["failure"]["at"], "llm");
+    assert_eq!(
+        job["failure"]["message"],
+        "prompt に入らなかった部分: 「首に赤いリボン」"
+    );
+    assert_eq!(
+        rig.posts("comfyui", "/prompt").len(),
+        1,
+        "the first still alone"
+    );
 }
 
 /// A still that changes a picture after a reference picture, with a fixed seed.
@@ -4140,7 +4158,7 @@ async fn the_prompt_of_a_still_with_pictures_is_read_again_against_the_request()
     let checked = rig.logged("the prompt is checked");
     assert_eq!(checked.len(), 1, "{checked:?}");
     assert!(
-        checked[0].contains("found=0") && checked[0].contains("again_asked=false"),
+        checked[0].contains("found=0") && checked[0].contains("rewrites=0"),
         "{checked:?}"
     );
     assert!(
@@ -4166,11 +4184,29 @@ async fn the_prompt_of_a_still_with_pictures_is_read_again_against_the_request()
     );
 }
 
+/// What a reader of the prompt that found the light kept is told when the answer is written
+/// again: the `prompt` it found it in.
+fn told_light_kept(prompt: &str) -> String {
+    format!(
+        "A reader checked the prompt that was put together from your last answer against the \
+         request. That prompt was:\n\
+         {prompt}\n\
+         It does not say what the user said in these places:\n\
+         - \"keeps\" names \"the light\", which the request does not leave as it is. \
+         背景を替えるのに、光を残すと書いています。\n\
+         Write your answer again so that these places say what the user said. Change nothing else."
+    )
+}
+
+/// The still a reader that found the light kept fails with.
+const LIGHT_KEPT_STAYS: &str =
+    "prompt が指示と食い違う所: 「背景を替えるのに、光を残すと書いています。」";
+
 #[tokio::test]
-async fn a_still_whose_prompt_differs_from_the_request_is_written_again_once() {
+async fn a_still_whose_prompt_differs_from_the_request_is_written_again_until_it_does_not() {
     let rig = Rig::stills().await;
-    // the reader finds the light kept once; the answer written again it finds right
-    rig.set("llm_check", LIGHT_KEPT);
+    // the reader finds the light kept twice; the answer written the third time it finds right
+    rig.set("llm_check", &format!("{LIGHT_KEPT}\n{LIGHT_KEPT}\n"));
     let id = rig.ordered(still_with_pictures("背景を浜辺にする")).await;
     let job = rig.reaches(&id, "done").await;
     let asked = rig.posts("llm", "/v1/chat/completions");
@@ -4181,58 +4217,86 @@ async fn a_still_whose_prompt_differs_from_the_request_is_written_again_once() {
             "still_prompt",
             "prompt_check",
             "still_prompt",
+            "prompt_check",
+            "still_prompt",
             "prompt_check"
         ],
-        "written, read, written again, read again"
+        "written, read, and again until the reader finds nothing"
     );
-    let again = asked[2]["texts"].as_array().unwrap();
+    let told = |n: usize| {
+        asked[n]["texts"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .clone()
+    };
     assert_eq!(
-        again.last().unwrap(),
-        &format!(
-            "A reader checked the prompt that was put together from your last answer against the \
-             request. That prompt was:\n\
-             {}\n\
-             It does not say what the user said in these places:\n\
-             - \"keeps\" names \"the light\", which the request does not leave as it is. \
-             背景を替えるのに、光を残すと書いています。\n\
-             Write your answer again so that these places say what the user said. Change nothing else.",
-            made_of("背景を浜辺にする")
-        ),
+        told(2),
+        told_light_kept(&made_of("背景を浜辺にする")),
         "told last, after the request"
+    );
+    let second = "Make it: 背景を浜辺にする. It looks new, as written again with seed 45. \
+                  Keep the light. Everything else stays.";
+    assert_eq!(
+        told(4),
+        told_light_kept(second),
+        "told of the answer written again"
     );
     assert_eq!(
         asked[2]["images"].as_array().unwrap().len(),
         2,
         "with the pictures"
     );
-    assert_eq!(asked[2]["seed"], 45, "a seed of its own");
     assert_eq!(
-        job["gist"], "「背景を浜辺にする」の絵です。",
-        "nothing differs in the answer written again"
+        [&asked[2]["seed"], &asked[4]["seed"]],
+        [45, 48],
+        "a seed of its own each time"
     );
+    let third = "<Picture 1> shows the thing 1. <Picture 2> shows the thing 2. \
+                 Make it: 背景を浜辺にする. It looks new, as written again with seed 48. \
+                 Keep the light. Everything else stays.";
+    assert_eq!(job["prompt"], third, "the third answer is used");
+    assert_eq!(rig.graph()["133"]["inputs"]["prompt"], third, "and made");
+    assert_eq!(job["gist"], "「背景を浜辺にする」の絵です。");
 
-    // a reader that finds the same fault every time: it is written again once, and the
-    // difference is told with the job, which is made all the same
+    // a reader that finds the same fault every time: after the third reading the still is
+    // not made, and the user is told where its prompt differs
     rig.set(
         "llm_check",
         &format!("{LIGHT_KEPT}\n{LIGHT_KEPT}\n{LIGHT_KEPT}\n"),
     );
     let id = rig.ordered(still_with_pictures("背景を浜辺にする")).await;
-    let job = rig.reaches(&id, "done").await;
+    let job = rig.reaches(&id, "failed").await;
     let asked = rig.posts("llm", "/v1/chat/completions");
-    assert_eq!(asked.len(), 8, "four more, and no third time: {asked:?}");
     assert_eq!(
-        job["gist"],
-        "「背景を浜辺にする」の絵です。\n（prompt が指示と食い違う所: 「背景を替えるのに、光を残すと書いています。」）"
+        asked.len(),
+        12,
+        "six more, and no fourth reading: {asked:?}"
     );
+    assert_eq!(job["failure"]["at"], "llm");
+    assert_eq!(job["failure"]["message"], LIGHT_KEPT_STAYS);
+    assert_eq!(job["prompt"], Value::Null);
     assert_eq!(
-        job["prompt"],
-        format!(
-            "<Picture 1> shows the thing 1. <Picture 2> shows the thing 2. {}",
-            made_of("背景を浜辺にする")
-        )
+        rig.posts("comfyui", "/prompt").len(),
+        1,
+        "the first still alone"
     );
-    rig.clear("llm_check");
+
+    // an answer written again that leaves words out however often it is told: both are told
+    rig.set("llm_check", LIGHT_KEPT);
+    rig.set("llm_forgets_read", "背景を浜辺");
+    rig.set("llm_deaf", "");
+    let id = rig.ordered(still_with_pictures("背景を浜辺にする")).await;
+    let job = rig.reaches(&id, "failed").await;
+    assert_eq!(
+        job["failure"]["message"],
+        format!("{LIGHT_KEPT_STAYS}\nprompt に入らなかった部分: 「背景を浜辺」")
+    );
+    assert_eq!(rig.posts("comfyui", "/prompt").len(), 1);
+    for flag in ["llm_check", "llm_forgets_read", "llm_deaf"] {
+        rig.clear(flag);
+    }
     let checked = rig.logged("the prompt is checked");
     assert!(
         checked
@@ -4279,6 +4343,23 @@ async fn a_prompt_the_reader_cannot_read_is_used_as_it_was_written() {
         "nothing differs"
     );
     assert_eq!(rig.posts("llm", "/v1/chat/completions").len(), 4);
+
+    // an answer written again that cannot be read does not put right what was found before
+    rig.set("llm_check", &format!("{LIGHT_KEPT}\nLooks fine to me.\n"));
+    let id = rig.ordered(still_with_pictures("背景を浜辺にする")).await;
+    let job = rig.reaches(&id, "failed").await;
+    assert_eq!(
+        rig.posts("llm", "/v1/chat/completions").len(),
+        4 + 4,
+        "written, read, written again, not read, and no more"
+    );
+    assert_eq!(job["failure"]["message"], LIGHT_KEPT_STAYS);
+    assert_eq!(
+        rig.posts("comfyui", "/prompt").len(),
+        2,
+        "the stills before alone"
+    );
+    rig.clear("llm_check");
 }
 
 #[tokio::test]
@@ -14337,12 +14418,16 @@ mod samples {
         })
         .await;
         let mut samples = Samples::default();
-        // a still made with the difference left: its job tells it
+        // a still whose prompt still differed after it was written again: it failed, telling
+        // where
         let label = rig.label("食い違う静止画", false).await;
-        rig.set("llm_check", &format!("{LIGHT_KEPT}\n{LIGHT_KEPT}\n"));
+        rig.set(
+            "llm_check",
+            &format!("{LIGHT_KEPT}\n{LIGHT_KEPT}\n{LIGHT_KEPT}\n"),
+        );
         rig.ordered(still_with_pictures(WORDS).text("label", label.clone()))
             .await;
-        listed_in(&rig, &mut samples, "jobs.still-differs", &label, "done").await;
+        listed_in(&rig, &mut samples, "jobs.still-differs", &label, "failed").await;
         rig.clear("llm_check");
 
         // a prompt without words: it is the words, used as they are

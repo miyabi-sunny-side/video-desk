@@ -6,8 +6,11 @@
         "chosen": null,
         "created_micros": 1800000000000000,
         "created_unix": 1800000000,
-        "failure": null,
-        "gist": "「猫が振り向く」の絵です。\n（prompt が指示と食い違う所: 「背景を替えるのに、光を残すと書いています。」）",
+        "failure": {
+          "at": "llm",
+          "message": "prompt が指示と食い違う所: 「背景を替えるのに、光を残すと書いています。」"
+        },
+        "gist": null,
         "id": "id-2",
         "image_model": {
           "family": "minimax-h3-image",
@@ -26,7 +29,7 @@
         "label": "id-1",
         "last_take": 1,
         "model": null,
-        "phase": "done",
+        "phase": "failed",
         "phase_since_unix": 1800000000,
         "pictures": {
           "base": {
@@ -47,18 +50,21 @@
           ]
         },
         "place": 1,
-        "prompt": "<Picture 1> shows the thing 1. <Picture 2> shows the thing 2. Make it: 猫が振り向く. It looks new. Keep the light. Everything else stays.",
-        "prompt_id": "00000000-0000-0000-0000-000000000000",
+        "prompt": null,
+        "prompt_id": null,
         "raw": false,
         "seconds": 0,
         "seed": 7,
-        "sends": 1,
+        "sends": 0,
         "shape": "wide",
         "take": 1,
         "takes": [
           {
             "asked_micros": 1800000000000000,
-            "failure": null,
+            "failure": {
+              "at": "llm",
+              "message": "prompt が指示と食い違う所: 「背景を替えるのに、光を残すと書いています。」"
+            },
             "image_model": {
               "family": "minimax-h3-image",
               "megapixels": 2.0,
@@ -73,30 +79,29 @@
             },
             "model": null,
             "n": 1,
-            "phase": "done",
+            "phase": "failed",
             "phase_since_unix": 1800000000,
-            "prompt": "<Picture 1> shows the thing 1. <Picture 2> shows the thing 2. Make it: 猫が振り向く. It looks new. Keep the light. Everything else stays.",
-            "prompt_id": "00000000-0000-0000-0000-000000000000",
+            "prompt_id": null,
             "seed": 7,
-            "sends": 1,
+            "sends": 0,
             "took": {
-              "generating": 60,
+              "generating": null,
               "swapping": null,
-              "waiting": 60,
-              "writing": 60
+              "waiting": null,
+              "writing": null
             },
-            "video": "tmp/id-2_00001_.png",
+            "video": null,
             "waiting_for": []
           }
         ],
         "took": {
-          "generating": 60,
+          "generating": null,
           "swapping": null,
-          "waiting": 60,
-          "writing": 60
+          "waiting": null,
+          "writing": null
         },
-        "using": 1,
-        "video": "tmp/id-2_00001_.png",
+        "using": null,
+        "video": null,
         "waiting_for": [],
         "wording": "written"
       }

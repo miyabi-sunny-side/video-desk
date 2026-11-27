@@ -1764,7 +1764,8 @@
       border-radius: var(--radius-sm)
       object-fit: contain
 
-  // what was said back, then what the prompt left out and where it differs, a line each
+  // what was said back, then, in a record of a version before v0.1.79, what the prompt left out
+  // and where it differs, a line each
   .gist
     overflow-wrap: anywhere
     color: var(--c-muted)
@@ -1829,10 +1830,12 @@
       width: fit-content
       cursor: pointer
 
+  // a reason of several lines, such as where the prompt differs and what it left out, a line each
   .reason
     margin-top: var(--sp-2)
     overflow-wrap: anywhere
     color: var(--c-danger)
+    white-space: pre-line
 
   .said
     margin-top: var(--sp-2)

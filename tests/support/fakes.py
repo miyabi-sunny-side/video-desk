@@ -87,7 +87,11 @@ LLM (LLM_PORT)
                 in the scene and handed whole to the first step; for a still, the parts of its
                 prompt, with the request handed whole to the first part)
   llm_forgets   a part of the request that is handed to no step, until the LLM is told so
+  llm_forgets_read  the same for a still, but only once the LLM is told where a reader found its
+                prompt to differ
   llm_deaf      while present, being told changes nothing
+  A still written again where a reader found its prompt to differ says how it looks with the
+  seed it was written with ("It looks new, as written again with seed 45.").
   llm_down      while present, answers 500
   An answer is cut off where the room the request gives it (max_tokens, a letter for a
   token) ends, as the real one's is: what is left is no JSON.
@@ -797,10 +801,13 @@ class Llm(Base):
         elif asked == "still_prompt":
             request = next(text for text in texts if text.startswith("The request:")).split("\n", 1)[1]
             told = any(text.startswith("Your last answer left") for text in texts) and not flag("llm_deaf")
-            words = request.split(open(path("llm_forgets")).read(), 1) if flag("llm_forgets") and not told else [request]
+            read = any(text.startswith("A reader checked") for text in texts)
+            forgets = "llm_forgets" if flag("llm_forgets") else "llm_forgets_read" if read and flag("llm_forgets_read") else None
+            words = request.split(open(path(forgets)).read(), 1) if forgets and not told else [request]
+            looks = f"It looks new, as written again with seed {data.get('seed')}." if read else "It looks new."
             # the pictures under the tags the request names them by
             tags = list(schema.get("properties", {}).get("pictures", {}).get("properties", {}))
-            parts = [{"words": words[0], "says": f"Make it: {request}", "looks": "It looks new.", "back": f"「{request}」の絵です。"},
+            parts = [{"words": words[0], "says": f"Make it: {request}", "looks": looks, "back": f"「{request}」の絵です。"},
                      {"words": words[-1] if len(words) > 1 else "", "says": "Keep the light.", "looks": "", "back": ""}]
             if not tags:
                 # as the request asks: how a part looks is told only where a picture is changed

@@ -3148,8 +3148,8 @@ impl Desk {
     }
 
     /// Asks the LLM for the parts of the prompt. An answer that leaves words of the instruction
-    /// out is not taken at once: the LLM is asked again and told which. When it runs out of
-    /// tries, the answer that left out the least is used: what is missing is told with it.
+    /// out is not taken: the LLM is asked again and told which. When it runs out of tries, no
+    /// answer is used and the error names what is still missing ([`rewrite::unfinished`]).
     /// `ask` is the first request; the ones after it differ in their seed and in what they
     /// name as missing.
     async fn write(&self, ask: &rewrite::Ask<'_>) -> Result<rewrite::Written, String> {
@@ -3191,72 +3191,70 @@ impl Desk {
 
     /// Has the LLM write the parts of the prompt of a still ([`Self::depict`]) and, when
     /// pictures come with it, read the prompt they make against the request ([`check`]).
-    /// Where it differs, the LLM is asked once to write its answer again, told where; that
-    /// answer is used only when it fares better. Answers with the parts and with what the user
-    /// is shown of the differences that are left. A prompt that cannot be read is used as it
-    /// was written. `job` is the job it is written for, to name in the log.
+    /// While it differs, the LLM writes its answer again, told where, and the answer is read
+    /// again, up to [`check::TRIES`] readings. An answer that still differs is not used: the
+    /// error names where ([`check::unresolved`]), with why the last answer written again did
+    /// not come, when it did not. A first answer that cannot be read is used as it was written;
+    /// one written again that cannot be read leaves the differences found before standing.
+    /// `job` is the job it is written for, to name in the log.
     async fn depicted(
         &self,
         ask: &depict::Ask<'_>,
         job: Option<&str>,
-    ) -> Result<(depict::Written, Vec<String>), String> {
-        let written = self.depict(ask).await?;
+    ) -> Result<depict::Written, String> {
+        let mut written = self.depict(ask).await?;
         if ask.pictures() == 0 {
-            return Ok((written, Vec::new()));
+            return Ok(written);
         }
         let started = Instant::now();
         let pictures = check::Pictures::of(ask);
-        let Some(found) = self.checked(ask, &written, pictures, job).await else {
-            return Ok((written, Vec::new()));
+        let Some(mut found) = self.checked(ask, &written, pictures, job).await else {
+            return Ok(written);
         };
-        let (mut again_asked, mut again_used) = (false, false);
-        let found_first = found.len();
-        let (used, left) = if found.is_empty() {
-            (written, found)
-        } else {
+        let first = found.len();
+        let mut rewrites = 0;
+        // why the last answer written again did not come
+        let mut not_written = None;
+        while !found.is_empty() && rewrites + 1 < check::TRIES {
+            rewrites += 1;
             let prompt = depict::tagged(&written.prompt(), pictures.count(), ask.tags);
             let told = check::told(&prompt, &found, pictures);
+            // past the seeds the tries of the answer before used
             let again = depict::Ask {
-                seed: ask.seed + rewrite::TRIES,
+                seed: ask.seed + rewrites * rewrite::TRIES,
                 told: Some(&told),
                 ..ask.clone()
             };
-            again_asked = true;
-            match self.depict(&again).await {
-                Ok(other) => {
-                    let then = self.checked(ask, &other, pictures, job).await;
-                    let tally = |differs: &[check::Difference], written: &depict::Written| {
-                        let missed = written.left_out(ask.instruction);
-                        check::Tally {
-                            differences: differs.len(),
-                            left_out: missed.iter().map(String::len).sum(),
-                        }
-                    };
-                    let first = tally(&found, &written);
-                    let second = then.as_ref().map(|then| tally(then, &other));
-                    match then {
-                        Some(then) if check::again_is_better(first, second) => {
-                            again_used = true;
-                            (other, then)
-                        }
-                        _ => (written, found),
-                    }
+            let other = match self.depict(&again).await {
+                Ok(other) => other,
+                Err(e) => {
+                    not_written = Some(e);
+                    break;
                 }
-                Err(_) => (written, found),
-            }
-        };
+            };
+            // nothing tells the differences were put right: they stand
+            let Some(then) = self.checked(ask, &other, pictures, job).await else {
+                break;
+            };
+            (written, found) = (other, then);
+        }
         // nothing of the prompt, the instruction or the differences: an R18 job comes this way
         info!(
             job = job.map(tracing::field::display),
-            found = found_first,
-            again_asked,
-            again_used,
-            left = left.len(),
+            found = first,
+            rewrites,
+            left = found.len(),
             seconds = started.elapsed().as_secs_f64(),
             "the prompt is checked"
         );
-        let shown = left.iter().map(|differs| differs.shown(pictures)).collect();
-        Ok((used, shown))
+        if found.is_empty() {
+            return Ok(written);
+        }
+        let why = check::unresolved(&found, pictures);
+        Err(match not_written {
+            Some(e) => format!("{why}\n{e}"),
+            None => why,
+        })
     }
 
     /// Has the LLM read the prompt `written` makes against the request of `ask`, and answers
@@ -3287,7 +3285,10 @@ impl Desk {
 
     /// Has the LLM carry an instruction over, and asks again while its answer leaves words
     /// out. `body` makes the request of an attempt, told what the last answer left out;
-    /// `read` reads a reply, and `left_out` finds what an answer left out.
+    /// `read` reads a reply, and `left_out` finds what an answer left out. An answer that
+    /// leaves words out is never used: when the tries run out, the error names what the last
+    /// answer read left out ([`rewrite::unfinished`]), or, with none read, why not. An LLM
+    /// that does not answer ends the tries with its error.
     async fn carried<W, B: Serialize>(
         &self,
         body: impl Fn(u64, &[String]) -> B,
@@ -3295,29 +3296,24 @@ impl Desk {
         left_out: impl Fn(&W) -> Vec<String>,
     ) -> Result<W, String> {
         let mut last = String::new();
-        let mut best: Option<(usize, W)> = None;
         let mut missed = Vec::new();
         for attempt in 0..rewrite::TRIES {
-            // an LLM that fails when asked again leaves the answer it gave before
-            let reply = match self.chat(&body(attempt, &missed), WRITING).await {
-                Ok(reply) => reply,
-                Err(e) => return best.map(|(_, written)| written).ok_or(e),
-            };
+            let reply = self.chat(&body(attempt, &missed), WRITING).await?;
             match read(&reply) {
                 Ok(written) => {
                     missed = left_out(&written);
-                    let size: usize = missed.iter().map(String::len).sum();
-                    if size == 0 {
+                    if missed.is_empty() {
                         return Ok(written);
-                    }
-                    if best.as_ref().is_none_or(|(least, _)| size < *least) {
-                        best = Some((size, written));
                     }
                 }
                 Err(e) => last = e,
             }
         }
-        best.map(|(_, written)| written).ok_or(last)
+        Err(if missed.is_empty() {
+            last
+        } else {
+            rewrite::unfinished(&missed)
+        })
     }
 
     /// Has the LLM write the prompt of a job, and answers with it and with what the user
@@ -3346,7 +3342,7 @@ impl Desk {
                 let written = self.write(&ask).await?;
                 let refs = job.pictures.refs.len();
                 let prompt = rewrite::with_tags(&written.prompt(job.seconds), refs, &written.shows);
-                Ok(vec![(prompt, written.gist(&job.instruction))])
+                Ok(vec![(prompt, written.said())])
             }
             Kind::Still => {
                 let count = 1 + job.steps.len();
@@ -3418,9 +3414,9 @@ impl Desk {
             told: None,
             unseen,
         };
-        let (written, differs) = self.depicted(&ask, Some(&job.id)).await?;
+        let written = self.depicted(&ask, Some(&job.id)).await?;
         let prompt = depict::with_tags(&written.prompt(), ask.pictures(), &written.shows, tags);
-        Ok((prompt, written.gist(instruction, &differs)))
+        Ok((prompt, written.said()))
     }
 
     /// The image model a still is made with: `chosen`, the one of its take or its job; a

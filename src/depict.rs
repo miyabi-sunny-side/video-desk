@@ -375,18 +375,11 @@ impl Written {
         rewrite::left_out(request, &self.quoted)
     }
 
-    /// Every part said back in the user's language, one sentence after the other.
+    /// Every part said back in the user's language, one sentence after the other: what the
+    /// user reads to check the answer against their request.
     #[must_use]
     pub fn said(&self) -> String {
         rewrite::said(self.parts.iter().map(|part| part.back.as_str()))
-    }
-
-    /// What the user reads to check the answer against their `request`
-    /// ([`rewrite::Written::gist`]), with where a reader found its prompt to differ from it
-    /// (`differs`, [`crate::check::Difference::shown`]).
-    #[must_use]
-    pub fn gist(&self, request: &str, differs: &[String]) -> String {
-        rewrite::gist(&self.said(), &self.left_out(request), differs)
     }
 }
 
@@ -967,7 +960,7 @@ mod tests {
     }
 
     #[test]
-    fn the_parts_are_said_back_and_what_was_left_out_is_told() {
+    fn the_parts_are_said_back_and_what_was_left_out_is_found() {
         let written = Written {
             parts: vec![
                 part("Change the fur to white.", "", "猫の毛を白くします"),
@@ -981,15 +974,6 @@ mod tests {
         let request = "猫の毛を白くして、首に赤いリボンを結ぶ";
         assert_eq!(written.left_out(request), ["首に赤いリボンを結ぶ"]);
         assert_eq!(written.said(), "猫の毛を白くします。リボンを結びます。");
-        assert_eq!(
-            written.gist(request, &[]),
-            "猫の毛を白くします。リボンを結びます。\n（prompt に入らなかった部分: 「首に赤いリボンを結ぶ」）"
-        );
-        assert_eq!(
-            written.gist(request, &["指示になっていない: 首に".to_owned()]),
-            "猫の毛を白くします。リボンを結びます。\n（prompt に入らなかった部分: 「首に赤いリボンを結ぶ」）\n\
-             （prompt が指示と食い違う所: 「指示になっていない: 首に」）"
-        );
     }
 
     #[test]
