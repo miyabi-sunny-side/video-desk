@@ -1499,7 +1499,11 @@ around them.
   things beside the change can shift, and a reflection in a window may follow the change
   or not.
 - Each step of a still of steps draws the picture once more, and loses some of its detail:
-  the more steps, the more is lost: after three, a plain wall and floor came out grainy. Each
+  the more steps, the more is lost. With the `qwen-image-2.1` model of the machine above,
+  small letters lost about 1.5 dB a step against 元画像, while a plain wall stayed as smooth
+  after four steps as after one. A step can also change more than it asks: in the same four
+  steps, a `p-h3-image` model wrote other digits on a sign and a `minimax-h3-image` one
+  covered the wall in wood. Each
   step is sampled in its turn: on the machine above, with a `qwen-image-2.1` model at 2
   megapixels, a take of three steps took 114 seconds where one of a single step took 37
   (with the loading of the model).
