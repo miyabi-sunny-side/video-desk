@@ -2359,9 +2359,13 @@ test("stills of the third family fit, in the form and in the list @scene", async
         await expect(card.locator("pre")).toContainText("<image1> shows");
         expect(await overflow(page)).toBeLessThanOrEqual(0);
 
-        // a still the pixel head could not make, with what ComfyUI said
+        // a still the pixel head could not make, with what ComfyUI said: other words, which
+        // order another job (another model alone gives the same job a take)
         set("comfy_lacks", "QwenImage21Pixel");
         await model(page).selectOption(IMAGE_Q);
+        await stillWords(page).fill(
+          "窓辺に座っている猫の毛を真っ白にして、首に青くて小さいリボンを結ぶ",
+        );
         await make(page).click();
         const failed = cards(page).last();
         await expect(failed.getByRole("status")).toHaveText(
@@ -3625,7 +3629,8 @@ test("the operations of the foot stay where they are, whatever the takes are; a 
       const card = cards(page).last();
       await unfold(card);
       const first = await places(card);
-      expect(first).toHaveLength(kind === "video" ? 6 : 7);
+      // the desk offers several models of each kind: 別のモデルで作る is there as well
+      expect(first).toHaveLength(kind === "video" ? 7 : 8);
       await expect(stopper(card)).toBeHidden();
       set("hold");
       await againOf(card).click();

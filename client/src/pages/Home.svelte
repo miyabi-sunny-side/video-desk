@@ -5,6 +5,7 @@
     PAGE_VERSION,
     Refused,
     addTake,
+    addTakes,
     cancelJob,
     chooseTake,
     deleteJob,
@@ -60,6 +61,7 @@
   import {
     addRefs,
     draftFrom,
+    draftModel,
     emptyDraft,
     formKind,
     goneAt,
@@ -808,6 +810,8 @@
     /** What it orders ({@link sameness}). */
     order: string;
     seed: string;
+    /** The model a take of it is added with: the form's, whichever model the job has. */
+    model: string;
     prompt: string;
   }
 
@@ -823,13 +827,14 @@
       form: orderForm(ordered, label),
       order: sameness(ordered, label),
       seed: ordered.seed.trim(),
+      model: draftModel(ordered),
       prompt: ordered.prompt,
     };
     pending += 1;
     line = line.then(() => place(press)).finally(() => (pending -= 1));
   }
 
-  /** Sends one press of 作る: another take of the job it orders again, or a new job. */
+  /** Sends one press of 作る: another take of the job it orders again, of the model of the form, or a new job. */
   async function place(press: Press) {
     try {
       const to = addsTo(last, press.order, jobs);
@@ -837,15 +842,17 @@
       const seeded = press.seed === "" || /^\d+$/.test(press.seed);
       let job =
         to !== null && seeded
-          ? await addTake(to, press.seed || undefined).catch(
-              (error: unknown) => {
-                // the job went meanwhile: the press makes a new one
-                if (error instanceof Refused && error.error === "not_found") {
-                  return null;
-                }
-                throw error;
-              },
-            )
+          ? await addTake(
+              to,
+              press.seed || undefined,
+              press.model || undefined,
+            ).catch((error: unknown) => {
+              // the job went meanwhile: the press makes a new one
+              if (error instanceof Refused && error.error === "not_found") {
+                return null;
+              }
+              throw error;
+            })
           : null;
       const added = job !== null;
       job ??= await postOrder(press.form);
@@ -910,10 +917,24 @@
     }
   }
 
-  /** Gives a job another take, with a fresh seed. Each press is one take, sent at once. */
-  async function again(job: Job) {
+  /** Gives a job another take, with a fresh seed: of the model named, or of the job's own (`null`). Each press is one take, sent at once. */
+  function again(job: Job, model: string | null) {
+    return added(addTake(job.id, undefined, model ?? undefined));
+  }
+
+  /** Gives a job a take of each of the models named, with fresh seeds, in one request: all of them, or none. */
+  function makeWith(job: Job, models: string[]) {
+    return added(
+      models.length === 1
+        ? addTake(job.id, undefined, models[0])
+        : addTakes(job.id, models),
+    );
+  }
+
+  /** Shows the job a request gave takes, as it answers it. */
+  async function added(asked: Promise<Job>) {
     try {
-      const fresh = await addTake(job.id);
+      const fresh = await asked;
       if (fresh.label === shelf.current) {
         outdate();
         jobs = replaced(jobs ?? [], fresh);
@@ -1607,15 +1628,16 @@
             bind:this={list}
             {jobs}
             {videos}
+            {info}
             {now}
-            fps={info.fps}
             playing={previewing ? onStage : null}
             onfrom={previewing ? (job) => player?.from(job.id) : undefined}
             onarrange={arrange}
             {ordering}
             onframe={useFrame}
             onuse={useStill}
-            onagain={(job) => void again(job)}
+            onagain={(job, model) => void again(job, model)}
+            onwith={(job, models) => void makeWith(job, models)}
             onedit={edit}
             oncancel={(job) => void cancel(job)}
             ondelete={askDelete}

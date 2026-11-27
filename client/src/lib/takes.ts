@@ -1,7 +1,7 @@
 // The takes of a job: what is made once over with a seed of its own. Which take a card
 // shows, what it says of them, and to which job an order adds one. Nothing here touches the
 // page or the server.
-import type { Job, Take } from "./api";
+import type { ImageModel, Info, Job, Kind, Model, Take } from "./api";
 import { clock, finished, kindName, type Draft } from "./view";
 
 /** The job the form was last ordered as, and what the form ordered then ({@link sameness}). */
@@ -27,18 +27,73 @@ export function addsTo(
 }
 
 /**
- * Whether a job put back into the form is made with what the form shows: of its kind, and
- * with its own model. Else the form, ordered as it is, orders another job: a take of this
- * one would be made with a model the form does not show.
+ * Whether a job put back into the form is what the form orders: of its kind. The model is
+ * the take's: the form, with another model, gives the job a take of that model. Else the
+ * form, ordered as it is, orders another job.
  */
 export function madeAs(job: Job, draft: Draft): boolean {
-  if (job.kind !== draft.kind) {
-    return false;
-  }
-  return job.kind === "still"
-    ? (job.image_model?.name ?? draft.imageModel) === draft.imageModel
-    : (job.model?.name ?? draft.model) === draft.model;
+  return job.kind === draft.kind;
 }
+
+/** The model a take of `job` is made with: a video's video model, a still's image model. `null` for a job from before there was a choice. */
+export function takeModel(job: Job, take: Take): Model | ImageModel | null {
+  return job.kind === "still" ? take.image_model : take.model;
+}
+
+/** The names of the models the desk offers for what a job of `kind` makes, in the order of its settings. */
+export function choices(kind: Kind, info: Info): string[] {
+  return (kind === "still" ? info.image_models : info.models).map(
+    (model) => model.name,
+  );
+}
+
+/** Whether `a` and `b` are one model: of one name, which loads one file. How loud a video model makes its sound is not what makes it. */
+function sameModel(a: Model | ImageModel, b: Model | ImageModel): boolean {
+  return a.name === b.name && a.unet === b.unet;
+}
+
+/**
+ * Whether a take can be added with the model take `take` was made with: the desk offers one
+ * of its name and file. A take of a job from before there was a choice is made as its job
+ * is, and can.
+ */
+export function onOffer(job: Job, take: Take, info: Info): boolean {
+  const own = takeModel(job, take);
+  const offered: (Model | ImageModel)[] =
+    job.kind === "still" ? info.image_models : info.models;
+  return own === null || offered.some((model) => sameModel(model, own));
+}
+
+/** The takes of one model, among those of a job: the model's name, and its takes in the order of their numbers. */
+export interface ModelTakes {
+  /** Tells the model apart from the others: its name and its file. */
+  key: string;
+  name: string;
+  takes: Take[];
+}
+
+/**
+ * The takes of a job by their models, the model of the first take first, each with its takes
+ * in the order of their numbers. `null` for a job whose takes are of one model: they are
+ * not grouped.
+ */
+export function byModel(job: Job): ModelTakes[] | null {
+  const groups: ModelTakes[] = [];
+  for (const take of [...job.takes].sort((a, b) => a.n - b.n)) {
+    const model = takeModel(job, take);
+    const key = model === null ? "" : `${model.name}\u0000${model.unet}`;
+    const group = groups.find((one) => one.key === key);
+    if (group) {
+      group.takes.push(take);
+    } else {
+      groups.push({ key, name: model?.name ?? UNRECORDED, takes: [take] });
+    }
+  }
+  return groups.length > 1 ? groups : null;
+}
+
+/** What the model of a take of a job from before there was a choice is called, beside takes of models of their own. */
+const UNRECORDED = "モデルの記録なし";
 
 /** Whether a take has something to show: a video, or a still. */
 export function made(take: Take): boolean {
@@ -71,14 +126,16 @@ export function replaced(jobs: readonly Job[], fresh: Job): Job[] {
   );
 }
 
-/** What a take is called among the takes of its card: its number, where it stands (`standing`), or that it is being stopped to go, and whether it is the adopted one. */
+/** What a take is called among the takes of its card: its number, the name of its model among takes of several models, where it stands (`standing`), or that it is being stopped to go, and whether it is the adopted one. */
 export function takeName(
   take: Take,
   standing: string,
   adopted: boolean,
+  model: string | null = null,
 ): string {
   return [
     `候補 ${take.n}`,
+    model,
     take.stopping ? "止めています" : standing,
     adopted && "採用",
   ]
@@ -98,9 +155,9 @@ export type TakeEntry =
  * The menu of a take: 採用, which makes it the job's video for now; 本採用, which makes it so for
  * good and deletes every other take; 作り直す, which adds a take of its seed; a line; and 削除.
  * The line parts what cannot be undone from its neighbours. An item that cannot be chosen
- * stays, and says why.
+ * stays, and says why. `offered`: the desk offers the model of the take ({@link onOffer}).
  */
-export function takeMenu(job: Job, take: Take): TakeEntry[] {
+export function takeMenu(job: Job, take: Take, offered = true): TakeEntry[] {
   const unmade = made(take)
     ? null
     : finished(take.phase)
@@ -117,14 +174,17 @@ export function takeMenu(job: Job, take: Take): TakeEntry[] {
       unmade ?? (job.chosen === take.n ? "採用しています" : null),
     ),
     item("settle", "本採用", unmade),
-    item("retake", "作り直す", unretaken(job, take)),
+    item("retake", "作り直す", unretaken(job, take, offered)),
     { separator: true },
     item("delete", "削除", forgets(take) ? null : "止めています"),
   ];
 }
 
-/** Why a take cannot be made again now; `null` when it can: it ended without a video (it failed, or was stopped), and no take of its seed is under way. */
-function unretaken(job: Job, take: Take): string | null {
+/** Why a take cannot be added with the model of another, which the desk does not offer now. */
+export const UNOFFERED = "このモデルは今は選べません";
+
+/** Why a take cannot be made again now; `null` when it can: it ended without a video (it failed, or was stopped), the desk offers its model (`offered`), and no take of its seed is under way. */
+function unretaken(job: Job, take: Take, offered: boolean): string | null {
   if (take.stopping) {
     return "止めています";
   }
@@ -133,6 +193,9 @@ function unretaken(job: Job, take: Take): string | null {
   }
   if (!finished(take.phase)) {
     return "まだ出来ていません";
+  }
+  if (!offered) {
+    return UNOFFERED;
   }
   const again = job.takes.some(
     (other) => other.seed === take.seed && !finished(other.phase),
@@ -145,12 +208,16 @@ export function adopts(job: Job, take: Take): boolean {
   return made(take) && job.chosen !== take.n;
 }
 
-/** What a take pressed twice (a double click, or Enter) does: adopts one that was made, makes one that failed again, or nothing. */
-export function twice(job: Job, take: Take): "adopt" | "retake" | null {
+/** What a take pressed twice (a double click, or Enter) does: adopts one that was made, makes one that failed again while the desk offers its model (`offered`), or nothing. */
+export function twice(
+  job: Job,
+  take: Take,
+  offered = true,
+): "adopt" | "retake" | null {
   if (adopts(job, take)) {
     return "adopt";
   }
-  return take.phase === "failed" && unretaken(job, take) === null
+  return take.phase === "failed" && unretaken(job, take, offered) === null
     ? "retake"
     : null;
 }
@@ -160,13 +227,15 @@ export function forgets(take: Take): boolean {
   return !take.stopping;
 }
 
-/** What the mouse does to a take, as its pill tells on hover: a double click adopts one that was made, and makes one that failed again. */
-export function takeHint(take: Take): string {
+/** What the mouse does to a take, as its pill tells on hover: a double click adopts one that was made, and makes one that failed again while the desk offers its model (`offered`). */
+export function takeHint(take: Take, offered = true): string {
   const rest = "中クリックで削除・右クリックでメニュー";
   if (made(take)) {
     return `ダブルクリックで採用・${rest}`;
   }
-  return take.phase === "failed" ? `ダブルクリックで作り直す・${rest}` : rest;
+  return take.phase === "failed" && offered
+    ? `ダブルクリックで作り直す・${rest}`
+    : rest;
 }
 
 /** Whether a middle click on the row of a job deletes it at once: a job of one take, which is not being stopped to go already. */
@@ -197,9 +266,9 @@ export function settling(job: Job, n: number): { title: string; text: string } {
   };
 }
 
-/** What the details of a card say of a take: its seed, and how long it took to make. */
-export function takeLine(take: Take): string {
-  return [`候補 ${take.n}`, `seed ${take.seed}`, tookLine(take)]
+/** What the details of a card say of a take: the name of its model among takes of several models, its seed, and how long it took to make. */
+export function takeLine(take: Take, model: string | null = null): string {
+  return [`候補 ${take.n}`, model, `seed ${take.seed}`, tookLine(take)]
     .filter((part) => part)
     .join("・");
 }

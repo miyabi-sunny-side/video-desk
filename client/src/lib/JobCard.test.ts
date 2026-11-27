@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import { afterEach, describe, expect, it } from "vitest";
 
-import type { Job, Kind, Phase, Take } from "./api";
+import type { Info, Job, Kind, Phase, Take } from "./api";
 import Icon from "./Icon.svelte";
 import JobCard from "./JobCard.svelte";
 
@@ -60,13 +60,42 @@ function job(kind: Kind, instruction: string, takes: Take[]): Job {
   };
 }
 
-/** Draws the card of `one` in the list, folded as every card begins. */
-function card(one: Job) {
+const MODEL = {
+  name: "本体 A",
+  unet: "model-a.safetensors",
+  steps: 8,
+  sampler: "euler",
+  scheduler: "simple",
+};
+/** A desk that offers one video model, and no image model. */
+const INFO: Info = {
+  seconds: [3, 5],
+  default_seconds: 5,
+  max_refs: 9,
+  fps: 24,
+  depot: true,
+  ffmpeg: true,
+  models: [MODEL],
+  default_model: "本体 A",
+  image_models: [],
+  default_image_model: null,
+  max_still_pictures: 8,
+  version: "0.0.0",
+};
+/** A desk that offers two video models. */
+const TWO: Info = {
+  ...INFO,
+  models: [MODEL, { ...MODEL, name: "本体 B", unet: "model-b.safetensors" }],
+};
+
+/** Draws the card of `one` in the list, folded as every card begins, on a desk that offers what `info` says. */
+function card(one: Job, info: Info = INFO) {
   return render(JobCard, {
     props: {
       job: one,
+      info,
       now: NOW,
-      usual: null,
+      usual: () => null,
       fps: 24,
       number: null,
       grip: {},
@@ -74,6 +103,7 @@ function card(one: Job) {
       onframe: () => {},
       onuse: () => {},
       onagain: () => {},
+      onwith: () => {},
       onedit: () => {},
       oncancel: () => {},
       ondelete: () => {},
@@ -216,8 +246,8 @@ describe("the takes and the operations of an open card", () => {
   afterEach(cleanup);
 
   /** The card of `one`, opened. */
-  async function opened(one: Job) {
-    const drawn = card(one);
+  async function opened(one: Job, info: Info = INFO) {
+    const drawn = card(one, info);
     await fireEvent.click(row(drawn.container));
     return drawn.container;
   }
@@ -293,8 +323,8 @@ describe("the takes and the operations of an open card", () => {
   });
 
   it("keeps the same operations in the foot, whether a take is in the making or not", async () => {
-    const names = async (one: Job) => {
-      const container = await opened(one);
+    const names = async (one: Job, info: Info = INFO) => {
+      const container = await opened(one, info);
       const actions = Array.from(
         container.querySelectorAll<HTMLElement>(".foot .actions > *"),
       );
@@ -328,6 +358,16 @@ describe("the takes and the operations of an open card", () => {
     ];
     expect(await names(job("still", "a", [take(1, "done")]))).toEqual(still);
     expect(await names(job("still", "a", [take(1, "failed")]))).toEqual(still);
+    // a desk of two video models: another model, right of the same once more, on every card
+    const two = [...video.slice(0, 4), "別のモデルで作る", ...video.slice(4)];
+    expect(await names(job("video", "a", [take(1, "done")]), TWO)).toEqual(two);
+    expect(
+      await names(job("video", "a", [take(1, "done"), take(2, "queued")]), TWO),
+    ).toEqual(two);
+    // none for a still: the desk offers no image model
+    expect(await names(job("still", "a", [take(1, "done")]), TWO)).toEqual(
+      still,
+    );
   });
 });
 

@@ -102,6 +102,13 @@ function sent(): FormData {
   );
   return orders.at(-1)!.body as FormData;
 }
+/** What the page gave job `id` takes with: the body of each `POST /api/jobs/{id}/takes`. */
+const takesOf = (id: string) =>
+  desk.asked
+    .filter(
+      (one) => one.method === "POST" && one.path === `/api/jobs/${id}/takes`,
+    )
+    .map((one) => one.body);
 /** The names of the files an order hands in for `field`. */
 const files = (form: FormData, field: string) =>
   form.getAll(field).map((one) => (one instanceof File ? one.name : one));
@@ -760,14 +767,15 @@ it("a prompt written for one image model is made by another: its tags are rewrit
   await waitFor(() =>
     expect(stillPrompt().value).toMatch(/^Make it: 猫の毛を白くする\./),
   );
-  const plain = stillPrompt().value;
-  // and is made by a model of the other form as it stands
+  // the same prompt, with a model of the other form: a take of that model on the same
+  // card, which the desk makes from the job's prompt in the tags of its model
+  // (tests/desk.rs)
+  expect(stillPrompt().value).toBe(written);
   await chooseModel("画像 B");
-  const other = await send(desk);
-  await waitFor(() => expect(cards()).toHaveLength(2));
-  await made(other, "still");
-  expect(sent().get("prompt")).toBe(plain);
-  expect(sent().get("model")).toBe("画像 B");
+  await fireEvent.click(make());
+  await waitFor(() => expect(takesOf(job.id)).toEqual([{ model: "画像 B" }]));
+  expect(cards()).toHaveLength(1);
+  expect(asked(), "the LLM was asked to write twice").toHaveLength(2);
 });
 
 it("a ComfyUI that lacks the pixel head says so on the card", async () => {
@@ -789,10 +797,11 @@ it("a ComfyUI that lacks the pixel head says so on the card", async () => {
   expect(failed().textContent).toContain(
     "Node 'QwenImage21PixelDecode' not found. The custom node may not be installed.",
   );
-  // a model that is decoded by the VAE is made all the same
+  // a model that is decoded by the VAE is made all the same: a take of it on the same card
   await chooseModel("画像 Q 35");
-  const other = await send(desk);
-  expect(sent().get("model")).toBe("画像 Q 35");
-  await waitFor(() => expect(cards()).toHaveLength(2));
-  await made(other, "still");
+  await fireEvent.click(make());
+  await waitFor(() =>
+    expect(takesOf(job.id)).toEqual([{ model: "画像 Q 35" }]),
+  );
+  expect(cards()).toHaveLength(1);
 });

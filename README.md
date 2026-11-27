@@ -119,7 +119,9 @@ first and the videos follow below it.
 - Write what the video should show and press 作る ("make"). Ctrl+Enter does the same.
   Pressed again on a form that is as it was, 作る gives the same job another take: the same
   prompt and pictures with a new seed, or the seed under 詳しい設定
-  ([Takes of a job](#takes-of-a-job)). Anything else changed, or another tab, orders a new job.
+  ([Takes of a job](#takes-of-a-job)). The model is the take's as well: with another model
+  chosen, 作る gives the job a take of that model, beside the others. Anything else changed,
+  or another tab, orders a new job.
 - The three kinds of picture are optional. 開始画 becomes the first frame, 終了画 the last
   frame. 設定画 (a reference picture) tells how a person or a place looks and is not a frame.
   Click a slot to choose a file or a picture from the depot, or drop or paste a file onto it.
@@ -162,15 +164,21 @@ first and the videos follow below it.
   Space, to open the job, and again to fold it. Any number can be open at once; opening the
   page or the tab folds them all. An open job shows all of your words, your steps said back in
   your language while it is made, the video and the icons.
-- 詳しく opens the written prompt, the seed and the model it was made with, how long it took
-  and, for a failure, the reason; この prompt を直して作る there puts that prompt into the prompt box, beside the
-  job's words. The icons add a take to the job, put the job back into the form to change it,
-  and delete it with all its takes (the red trash can at the right end, which asks first);
-  while a take is made, a square at the left end stops it. The icons keep their places
-  whatever the job's takes are: one that cannot be used for the take on show is dimmed.
+- 詳しく opens the written prompt, the seed and the model the take on show was made with, how
+  long it took and, for a failure, the reason; この prompt を直して作る there puts that prompt into the prompt box, beside the
+  job's words. The icons add a take to the job with the model of the take on show, put the
+  job back into the form to change it, and delete it with all its takes (the red trash can at
+  the right end, which asks first); while a take is made, a square at the left end stops it.
+  Where the settings offer more than one model for what the job makes, the stack of layers
+  right of the icon that adds a take opens a menu of those models: one adds a take of it, and
+  全部のモデルで作る ("make with every model") adds a take of each, the model of the take on
+  show among them. The icons keep their places whatever the job's takes are: one that cannot
+  be used for the take on show is dimmed.
 - A job of several takes says in its row how many of them were made and how many there are
-  (`2/3`). Open, it lists its takes by their numbers under the icons. Click a number, or move
-  with the left and the right arrow, to see that take; a video plays from its start. The
+  (`2/3`). Open, it lists its takes by their numbers under the icons; takes of different
+  models are listed by model, each model named before its first take, and the model that
+  made the first take first. Click a number, or move with the left and the right arrow, to
+  see that take; a video plays from its start. The
   number in bold is the adopted take (採用), the one the videos are joined with. Double-click
   a number, middle-click it, or open its menu, to adopt that take, make it again or delete it
   ([Takes of a job](#takes-of-a-job)). Saving a still, cutting a frame and using a still next
@@ -430,9 +438,11 @@ models, and keep the best one. On the page, 作る on an unchanged form and the 
 add a take, and the card is where a take is adopted, adopted for good, made again, or
 deleted.
 
-- **On the page.** Double-click the number of a take, or press Enter on it: a take that was
+- **On the page.** 作る on a form that orders the same with another model, and the icons of
+  the card, add takes of other models to the job, one model or every model at once; the card
+  lists the takes by model. Double-click the number of a take, or press Enter on it: a take that was
   made is adopted, and the others stay; a take that failed is made again, as a new take with
-  its seed at the end of the numbers. The failed one stays until you delete it, and the take
+  its seed and its model at the end of the numbers. The failed one stays until you delete it, and the take
   on show does not change. Pressed again while that take is under way, nothing more is
   added. Right-click a number, hold a finger on it, or press the menu key or Shift+F10, for
   its menu: 採用 ("adopt"); 本採用 ("adopt for good"), which deletes every other take after
@@ -441,7 +451,9 @@ deleted.
   take at once, as 削除 does. A job of one take has no numbers: middle-click its row, folded
   or open, to delete the job at once, without the question its trash can asks. A take that
   is being made when it is deleted is dimmed until it has stopped, and goes then; so does a
-  job of one take, which is stopped first.
+  job of one take, which is stopped first. A take whose model is no longer in the settings is
+  seen, adopted and deleted as any other, but neither the icon that adds a take nor 作り直す
+  works on it: they say このモデルは今は選べません ("this model cannot be chosen now").
 
 - **Numbers.** The takes of a job are numbered from 1. A number is given once: a take that
   is deleted leaves a gap.
@@ -854,10 +866,13 @@ is made with the model that was chosen for it. When the page is opened the selec
 first model of the list, whichever model ComfyUI was sent last. From then on it stays as you
 set it, under every tab. A job says what it is made with under 詳しく: the name of the
 model, its steps, sampler and scheduler, and its volume where it is not 0 (音量 -6 dB), as
-the settings had them when it was ordered. The
-icon that adds a take uses the job's own model, and putting a job back into the form sets the
-select to it; for a job whose model is no longer in the settings the select stays as it is,
-and 作る orders a new job with it. With a single model there is no select.
+the settings had them when that take was added. A job holds takes of any of the models: 作る
+on the same form with another model chosen, and the card's menu of models, add a take of it
+([Takes of a job](#takes-of-a-job)), made with the model as the settings have it then. The
+icon that adds a take uses the model of the take on show; it is dimmed for a model that is no
+longer in the settings, which is told apart by its name and its file. Putting a job back into
+the form sets the select to the model of the take it shows, or leaves the select as it is
+when that model is gone. With a single model there is no select, and no menu of models.
 
 ComfyUI keeps a video model in memory once it has loaded it, and does not let go of it when
 a job asks for another one. Two of them need more memory than a machine that fits one has:

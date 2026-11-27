@@ -1,15 +1,17 @@
 import { describe, expect, it } from "vitest";
 
-import type { Job, Phase, Take } from "./api";
+import type { Info, Job, Phase, Take } from "./api";
 import { emptyDraft, type Draft } from "./view";
 import {
   addsTo,
   adopts,
+  byModel,
   dropsJob,
   forgets,
   forgetting,
   madeAs,
   made,
+  onOffer,
   playsOnTurn,
   replaced,
   settling,
@@ -180,6 +182,15 @@ describe("takeName", () => {
     ).toBe("候補 4・止めています");
   });
 
+  it("names the model after the number, among takes of several models", () => {
+    expect(takeName(take(2, "done"), "出来た", true, "本体 B")).toBe(
+      "候補 2・本体 B・出来た・採用",
+    );
+    expect(
+      takeName(take(4, "generating", { stopping: true }), "", false, "本体 A"),
+    ).toBe("候補 4・本体 A・止めています");
+  });
+
   it("never says 使う候補", () => {
     for (const adopted of [true, false]) {
       expect(takeName(take(1, "done"), "出来た", adopted)).not.toContain(
@@ -292,6 +303,30 @@ describe("takeMenu", () => {
     expect(shown(takeMenu(other, failed))[2]).toBe("作り直す");
   });
 
+  it("does not make a take again whose model the desk no longer offers, and does all else to it", () => {
+    for (const phase of ["failed", "cancelled"] as const) {
+      const one = take(2, phase);
+      expect(
+        shown(takeMenu(job([take(1, "done"), one]), one, false)),
+        phase,
+      ).toEqual([
+        "採用（出来ていません）",
+        "本採用（出来ていません）",
+        "作り直す（このモデルは今は選べません）",
+        "---",
+        "削除",
+      ]);
+    }
+    const made = take(2, "done");
+    expect(shown(takeMenu(job([take(1, "done"), made]), made, false))).toEqual([
+      "採用",
+      "本採用",
+      "作り直す（出来ています）",
+      "---",
+      "削除",
+    ]);
+  });
+
   it("does not adopt the take that is adopted already, and settles on it", () => {
     const one = take(2, "done");
     expect(
@@ -368,6 +403,13 @@ describe("twice", () => {
     ]);
     expect(twice(remade, failed)).toBeNull();
   });
+
+  it("does not make a failed take again whose model the desk no longer offers, and adopts one that was made", () => {
+    const failed = take(2, "failed");
+    const both = job([take(1, "done"), failed], { chosen: null, using: null });
+    expect(twice(both, failed, false)).toBeNull();
+    expect(twice(both, both.takes[0], false)).toBe("adopt");
+  });
 });
 
 describe("forgets", () => {
@@ -399,6 +441,15 @@ describe("takeHint", () => {
         "中クリックで削除・右クリックでメニュー",
       );
     }
+  });
+
+  it("does not offer to make a failed take again whose model the desk no longer offers", () => {
+    expect(takeHint(take(2, "failed"), false)).toBe(
+      "中クリックで削除・右クリックでメニュー",
+    );
+    expect(takeHint(take(1, "done"), false)).toBe(
+      "ダブルクリックで採用・中クリックで削除・右クリックでメニュー",
+    );
   });
 });
 
@@ -492,6 +543,12 @@ describe("takeLine", () => {
     expect(takeLine(take(2, "done"))).toBe("候補 2・seed 102・生成 1:02");
     expect(takeLine(take(3, "queued"))).toBe("候補 3・seed 103");
   });
+
+  it("names the model after the number, among takes of several models", () => {
+    expect(takeLine(take(2, "done"), "本体 B")).toBe(
+      "候補 2・本体 B・seed 102・生成 1:02",
+    );
+  });
 });
 
 describe("tookLine", () => {
@@ -558,49 +615,169 @@ describe("forgetting", () => {
   });
 });
 
-describe("madeAs", () => {
-  const MODEL = {
-    name: "本体 A",
-    unet: "a.safetensors",
-    steps: 8,
-    sampler: "euler",
-    scheduler: "simple",
-  };
-  const draft: Draft = {
-    ...emptyDraft({
-      seconds: [3, 5],
-      default_seconds: 5,
-      max_refs: 3,
-      fps: 24,
-      depot: false,
-      ffmpeg: true,
-      models: [MODEL],
-      default_model: "本体 A",
-      image_models: [],
-      default_image_model: null,
-      max_still_pictures: 8,
-      version: "0.1.21",
-    }),
-    instruction: "猫が振り向く",
-  };
-  const video = job([take(1, "done")], { model: MODEL });
+const MODEL_A = {
+  name: "本体 A",
+  unet: "a.safetensors",
+  steps: 8,
+  sampler: "euler",
+  scheduler: "simple",
+};
+const MODEL_B = {
+  name: "本体 B",
+  unet: "b.safetensors",
+  steps: 20,
+  sampler: "lcm",
+  scheduler: "beta",
+  volume_db: -6,
+};
+const IMAGE_A = {
+  name: "画像 A",
+  family: "minimax-h3-image" as const,
+  unet: "image-a.safetensors",
+  text_encoder: "te.safetensors",
+  vae: "image-a-vae.safetensors",
+  sampler: "euler",
+  steps: 6,
+  scheduler: "simple",
+  sigmas: null,
+  megapixels: 2,
+};
+const IMAGE_B = { ...IMAGE_A, name: "画像 B", unet: "image-b.safetensors" };
+const INFO: Info = {
+  seconds: [3, 5],
+  default_seconds: 5,
+  max_refs: 3,
+  fps: 24,
+  depot: false,
+  ffmpeg: true,
+  models: [MODEL_A, { ...MODEL_B, volume_db: 0 }],
+  default_model: "本体 A",
+  image_models: [IMAGE_A],
+  default_image_model: "画像 A",
+  max_still_pictures: 8,
+  version: "0.1.21",
+};
 
-  it("is whether a job put back into the form would be made with what the form shows", () => {
+describe("madeAs", () => {
+  const draft: Draft = { ...emptyDraft(INFO), instruction: "猫が振り向く" };
+  const video = job([take(1, "done", { model: MODEL_A })], { model: MODEL_A });
+
+  it("is whether a job put back into the form is of the kind the form orders, whatever model the form shows", () => {
     expect(madeAs(video, draft)).toBe(true);
+    // another model makes another take of the same job
+    expect(madeAs(video, { ...draft, model: "本体 B" })).toBe(true);
     // from before there was a choice of models
     expect(madeAs({ ...video, model: null }, draft)).toBe(true);
+    const still = job([take(1, "done", { image_model: IMAGE_A })], {
+      kind: "still",
+      image_model: IMAGE_A,
+    });
+    expect(
+      madeAs(still, { ...draft, kind: "still", imageModel: "画像 B" }),
+    ).toBe(true);
   });
 
-  it("is not so for a job whose model the form shows another in the place of", () => {
-    expect(madeAs(video, { ...draft, model: "本体 B" })).toBe(false);
+  it("is not so for a job of the other kind", () => {
     expect(madeAs(video, { ...draft, kind: "still" })).toBe(false);
-    const still = { ...video, kind: "still" as const, model: null };
-    const image = { ...still, image_model: { name: "画像 A" } } as Job;
-    expect(
-      madeAs(image, { ...draft, kind: "still", imageModel: "画像 A" }),
-    ).toBe(true);
-    expect(
-      madeAs(image, { ...draft, kind: "still", imageModel: "画像 B" }),
-    ).toBe(false);
+    const still = job([take(1, "done")], { kind: "still" });
+    expect(madeAs(still, draft)).toBe(false);
+  });
+});
+
+describe("onOffer", () => {
+  it("is whether the desk offers a model of the name and the file a take was made with", () => {
+    const one = take(1, "done", { model: MODEL_A });
+    expect(onOffer(job([one]), one, INFO)).toBe(true);
+    // its volume is not what makes a model
+    const louder = take(2, "done", { model: MODEL_B });
+    expect(onOffer(job([louder]), louder, INFO)).toBe(true);
+  });
+
+  it("is not so for a model whose name now loads another file, nor for one taken out of the settings", () => {
+    const moved = take(1, "done", {
+      model: { ...MODEL_A, unet: "a-2.safetensors" },
+    });
+    expect(onOffer(job([moved]), moved, INFO)).toBe(false);
+    const gone = take(1, "failed", {
+      model: { ...MODEL_A, name: "本体 C", unet: "c.safetensors" },
+    });
+    expect(onOffer(job([gone]), gone, INFO)).toBe(false);
+    // the file of another name is another model
+    const renamed = take(1, "done", { model: { ...MODEL_A, name: "本体 Z" } });
+    expect(onOffer(job([renamed]), renamed, INFO)).toBe(false);
+  });
+
+  it("reads the image models for a still, and offers a take from before there was a choice", () => {
+    const still = take(1, "done", { image_model: IMAGE_A });
+    expect(onOffer(job([still], { kind: "still" }), still, INFO)).toBe(true);
+    const other = take(1, "done", { image_model: IMAGE_B });
+    expect(onOffer(job([other], { kind: "still" }), other, INFO)).toBe(false);
+    // made as its job is
+    const old = take(1, "done");
+    expect(onOffer(job([old]), old, INFO)).toBe(true);
+  });
+});
+
+describe("byModel", () => {
+  const a = (n: number, phase: Phase = "done") =>
+    take(n, phase, { model: MODEL_A });
+  const b = (n: number, phase: Phase = "done") =>
+    take(n, phase, { model: MODEL_B });
+  /** The groups as the names and the numbers of their takes. */
+  const said = (one: Job) =>
+    byModel(one)?.map((group) => [group.name, group.takes.map((t) => t.n)]) ??
+    null;
+
+  it("does not group the takes of one model, nor those of a job from before there was a choice", () => {
+    expect(byModel(job([a(1), a(2), a(3)]))).toBeNull();
+    expect(byModel(job([a(1)]))).toBeNull();
+    expect(byModel(job([take(1, "done"), take(2, "done")]))).toBeNull();
+    // a model that only sounds louder is the same model
+    const quiet = take(2, "done", { model: { ...MODEL_B, volume_db: 0 } });
+    expect(byModel(job([b(1), quiet]))).toBeNull();
+  });
+
+  it("groups the takes of each model, in the order of their first takes, each in the order of its numbers", () => {
+    expect(said(job([a(1), b(2), a(3), b(4), a(5)]))).toEqual([
+      ["本体 A", [1, 3, 5]],
+      ["本体 B", [2, 4]],
+    ]);
+    expect(said(job([b(1), a(2), b(3)]))).toEqual([
+      ["本体 B", [1, 3]],
+      ["本体 A", [2]],
+    ]);
+  });
+
+  it("orders the groups anew once takes were deleted, and stops grouping once one model is left", () => {
+    // take 1 went: 本体 B begins first
+    expect(said(job([b(2), a(3), b(4), a(5)]))).toEqual([
+      ["本体 B", [2, 4]],
+      ["本体 A", [3, 5]],
+    ]);
+    expect(byModel(job([a(3), a(5)]))).toBeNull();
+  });
+
+  it("tells models apart by their name and their file, and the models of a still by its image models", () => {
+    const moved = take(2, "done", {
+      model: { ...MODEL_A, unet: "a-2.safetensors" },
+    });
+    expect(byModel(job([a(1), moved]))).toHaveLength(2);
+    const stills = job(
+      [
+        take(1, "done", { image_model: IMAGE_A }),
+        take(2, "done", { image_model: IMAGE_B }),
+        take(3, "done", { image_model: IMAGE_A }),
+      ],
+      { kind: "still" },
+    );
+    expect(said(stills)).toEqual([
+      ["画像 A", [1, 3]],
+      ["画像 B", [2]],
+    ]);
+    // a take from before there was a choice, beside one added with a model
+    expect(said(job([take(1, "done"), b(2)]))).toEqual([
+      ["モデルの記録なし", [1]],
+      ["本体 B", [2]],
+    ]);
   });
 });

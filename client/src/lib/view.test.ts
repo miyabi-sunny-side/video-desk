@@ -306,6 +306,33 @@ describe("usual", () => {
     ];
     expect(usual(jobs, job())).toBe(150);
   });
+
+  it("counts the takes made with the model of the take it is asked for, whatever model their jobs have", () => {
+    const take = job().takes[0];
+    const made = (n: number, model: typeof MODEL_A, generating: number) => ({
+      ...take,
+      n,
+      model,
+      took: { ...take.took, generating },
+    });
+    // a job of 本体 A, and takes of 本体 B added to it
+    const both = job({
+      takes: [
+        made(1, MODEL_A, 40),
+        made(2, MODEL_B, 100),
+        made(3, MODEL_B, 120),
+      ],
+    });
+    const jobs = [
+      both,
+      job({ model: MODEL_B, takes: [made(1, MODEL_B, 140)] }),
+    ];
+    expect(usual(jobs, both, both.takes[0])).toBe(40);
+    expect(usual(jobs, both, both.takes[1])).toBe(120);
+    // the take the job shows, when no take is named
+    expect(usual(jobs, both)).toBe(40);
+    expect(usual(jobs, job({ model: MODEL_B }))).toBe(120);
+  });
 });
 
 describe("status", () => {
@@ -876,21 +903,23 @@ describe("sameness", () => {
   };
   const same = sameness(draft, "default");
 
-  it("is one for drafts that order the same, whatever their seed", () => {
+  it("is one for drafts that order the same, whatever their seed and their model", () => {
     expect(sameness({ ...draft }, "default")).toBe(same);
     expect(sameness({ ...draft, seed: "7" }, "default")).toBe(same);
+    // the model is the take's: another one makes another take of the same job
+    expect(draft.model).toBe("本体 B");
+    expect(sameness({ ...draft, model: "本体 A" }, "default")).toBe(same);
     // a prompt that does not go with the order
     expect(sameness({ ...draft, prompt: "A cat." }, "default")).toBe(same);
   });
 
-  it("is another once anything the order carries is changed, or its label", () => {
+  it("is another once anything else the order carries is changed, or its label", () => {
     const changes: Partial<Draft>[] = [
       { instruction: "猫が振り向く。" },
       { kind: "still" },
       { edit: true, prompt: "A cat." },
       { seconds: 3 },
       { shape: "tall" },
-      { model: "本体 A" },
       // the same file, chosen once more
       { first: { kind: "file", file, url: "blob:b" } },
       { first: null },
@@ -925,9 +954,9 @@ describe("sameness", () => {
     ).toBe(one);
     // it has the shape of the picture it changes
     expect(sameness({ ...still, shape: "tall" }, "default")).toBe(one);
-    expect(sameness({ ...still, imageModel: "画像 Q" }, "default")).not.toBe(
-      one,
-    );
+    // its image model is the take's
+    expect(sameness({ ...still, imageModel: "画像 Q" }, "default")).toBe(one);
+    expect(sameness({ ...still, instruction: "猫" }, "default")).not.toBe(one);
   });
 });
 

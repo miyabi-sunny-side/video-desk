@@ -556,20 +556,18 @@ it("a video is made once more with its own model, and put back into the form wit
   await made(desk, first.id);
   await made(desk, second.id);
 
-  // once more: with the model of the video, whatever the form says
+  // once more: with the model of the take on show, whatever the form says
   const card = () => cards()[0];
   await unfold(card());
   await fireEvent.click(
     within(card()).getByRole("button", { name: "同じ内容でもう一度作る" }),
   );
   await waitFor(() => expect(desk.jobs[0].takes).toHaveLength(2));
-  // the take is asked of the job, which has its model: the form's is not sent
   const taken = desk.asked.filter(
     (one) =>
       one.method === "POST" && one.path === `/api/jobs/${first.id}/takes`,
   );
-  expect(taken).toHaveLength(1);
-  expect(JSON.stringify(taken[0].body ?? null)).not.toContain("本体");
+  expect(taken.map((one) => one.body)).toEqual([{ model: "本体 B" }]);
   desk.becomes(first.id, "done-again");
   await poll();
   await waitFor(() =>

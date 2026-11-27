@@ -10,11 +10,14 @@ import {
   type Export,
   type Hold,
   type Holding,
+  type ImageModel,
   type Info,
   type Job,
   type Label,
+  type Model,
   type Picture,
   type Shape,
+  type Take,
 } from "../lib/api";
 
 /** An answer of the real desk: what was asked, and what came back (its body when it is JSON). */
@@ -348,11 +351,29 @@ export function fakeDesk(options: { info?: string } = {}) {
     return job;
   }
 
+  /**
+   * Gives the takes of `takes` that were made with the models of `template` (a job of a
+   * sample, which was ordered with the models the desk offers first) those of `job`, which
+   * its order named: a take added with a model of its own keeps it.
+   */
+  function ownModels(takes: Take[], template: Job, job: Job) {
+    const named = (one: { name: string } | null) => one?.name ?? null;
+    for (const take of takes) {
+      if (named(take.model) === named(template.model)) {
+        take.model = structuredClone(job.model);
+      }
+      if (named(take.image_model) === named(template.image_model)) {
+        take.image_model = structuredClone(job.image_model);
+      }
+    }
+  }
+
   /** Puts `job` in the state of `template`: it keeps what its order gave it. */
   function become(job: Job, template: Job) {
     const next = stamped(
       renamed(template, template.id, job.id, job.instruction),
     ) as unknown as Record<string, unknown>;
+    ownModels(next.takes as Take[], template, job);
     const own = job as unknown as Record<string, unknown>;
     for (const key of ORDERED) {
       next[key] = own[key];
@@ -369,6 +390,26 @@ export function fakeDesk(options: { info?: string } = {}) {
 
   function job(id: string): Job | undefined {
     return jobs.find((one) => one.id === id);
+  }
+
+  /**
+   * The model named `name` that a take of `one` is added with, as the desk writes it down: a
+   * video model of what it offers (with no volume where it changes none), or a still's
+   * image model. `undefined` for a name it does not offer.
+   */
+  function modelNamed(one: Job, name: string): Model | ImageModel | undefined {
+    if (one.kind === "still") {
+      return structuredClone(
+        info.image_models.find((model) => model.name === name),
+      );
+    }
+    const model = structuredClone(
+      info.models.find((each) => each.name === name),
+    );
+    if (model && !model.volume_db) {
+      delete model.volume_db;
+    }
+    return model;
   }
 
   /**
@@ -615,6 +656,7 @@ export function fakeDesk(options: { info?: string } = {}) {
       if (form.has("shape")) {
         one.shape = form.get("shape") as Shape;
       }
+      const template = structuredClone(one);
       if (still) {
         one.image_model =
           info.image_models.find((model) => model.name === form.get("model")) ??
@@ -624,6 +666,7 @@ export function fakeDesk(options: { info?: string } = {}) {
           info.models.find((model) => model.name === form.get("model")) ??
           one.model;
       }
+      ownModels(one.takes, template, one);
       // an empty prompt is none: the LLM writes one
       if (prompt.trim() !== "" && !raw) {
         one.prompt = prompt;
@@ -657,20 +700,39 @@ export function fakeDesk(options: { info?: string } = {}) {
     }),
     "POST /api/jobs/{}/takes": withJob((one, { body }) => {
       // the take the real desk added: the last of its answer, with the seed it was asked for
-      // (that of the take it makes again)
+      // (that of the take it makes again), and the model (a take for each of the models)
       const added = kept("take-added").takes.at(-1)!;
-      const asked = (body ?? {}) as { seed?: number; retake?: number };
-      const seed =
-        asked.retake === undefined
-          ? asked.seed
-          : one.takes.find((take) => take.n === asked.retake)?.seed;
-      const take = stamped({
-        ...added,
-        n: one.last_take + 1,
-        seed: seed ?? added.seed,
-      });
-      one.takes.push(take);
-      one.last_take = take.n;
+      const asked = (body ?? {}) as {
+        seed?: number;
+        retake?: number;
+        model?: string;
+        models?: string[];
+      };
+      const again = one.takes.find((take) => take.n === asked.retake);
+      const seed = asked.retake === undefined ? asked.seed : again?.seed;
+      const names = asked.models ?? (asked.model ? [asked.model] : [null]);
+      const models = names.map((name) => name && modelNamed(one, name));
+      if (models.includes(undefined)) {
+        strays.push(`a model the desk does not offer: ${names.join(", ")}`);
+        return answer(400);
+      }
+      for (const model of models) {
+        const take = stamped({
+          ...added,
+          n: one.last_take + 1,
+          seed: seed ?? added.seed,
+          // a take made again is made with the models of the take it makes again
+          model: again?.model ?? one.model,
+          image_model: again?.image_model ?? one.image_model,
+        });
+        if (model && one.kind === "still") {
+          take.image_model = model as ImageModel;
+        } else if (model) {
+          take.model = model as Model;
+        }
+        one.takes.push(take);
+        one.last_take = take.n;
+      }
       return answer(status("take-added"), one);
     }),
     "DELETE /api/jobs/{}/takes/{}": withJob((one, { parts }) => {

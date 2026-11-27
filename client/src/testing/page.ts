@@ -645,6 +645,12 @@ export const pickOf = (card: HTMLElement, n: number) =>
 /** What gives the job of an open card another take. */
 export const againOf = (card: HTMLElement) =>
   within(card).getByRole("button", { name: "同じ内容でもう一度作る" });
+/** What opens the menu of the models a take of the job of an open card can be added with; `null` where the desk offers one. */
+export const anotherOf = (card: HTMLElement) =>
+  within(card).queryByRole("button", { name: "別のモデルで作る" });
+/** The menu of the models a take can be added with. */
+export const modelMenu = () =>
+  screen.queryByRole("menu", { name: "別のモデルで作る" });
 /** What stops every take of an open card that is not over; `null` while there is none, where its place stays unseen. */
 export const stopper = (card: HTMLElement) =>
   within(card).queryByRole("button", { name: "止める" });

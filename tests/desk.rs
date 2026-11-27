@@ -12001,6 +12001,7 @@ mod samples {
         "jobs.takes-fifth-making",
         "jobs.takes-five",
         "jobs.takes-made",
+        "jobs.takes-models",
         "jobs.takes-one-left",
         "jobs.takes-stopping",
         "jobs.takes-three",
@@ -12039,6 +12040,8 @@ mod samples {
         "settled.stopping",
         "still",
         "take-added",
+        "take-added.model",
+        "take-added.models",
         "take-deleted",
         "take-stopping",
         "translation",
@@ -12502,6 +12505,39 @@ mod samples {
         listed_in(&rig, &mut samples, name, &label, phase).await;
         rig.clear("hold");
         rig.reaches(&second, "done").await;
+        samples.compare();
+    }
+
+    #[tokio::test]
+    async fn the_answers_about_takes_of_other_models_are_the_samples() {
+        let rig = Rig::set_up(Setup {
+            offer: Offer::All,
+            ..Setup::default()
+        })
+        .await;
+        let mut samples = Samples::default();
+        let label = rig.label("モデル違い", false).await;
+        let form = with_model(WORDS, "本体 A").text("label", label.clone());
+        let id = rig.ordered(form).await;
+        rig.reaches(&id, "done").await;
+        let path = format!("/api/jobs/{id}/takes");
+        let both = Sent::Json(json!({"models": ["本体 B", "本体 A"]}));
+        samples
+            .ask(&rig, "take-added.models", "POST", &path, both)
+            .await;
+        rig.take_reaches(&id, 2, "done").await;
+        rig.take_reaches(&id, 3, "done").await;
+        // takes of two models, made: 本体 A's first and third, 本体 B's second
+        samples.list(&rig, "jobs.takes-models", &label).await;
+
+        let id = rig.ordered(with_model(WORDS, "本体 A")).await;
+        rig.reaches(&id, "done").await;
+        let path = format!("/api/jobs/{id}/takes");
+        let one = Sent::Json(json!({"model": "本体 B"}));
+        samples
+            .ask(&rig, "take-added.model", "POST", &path, one)
+            .await;
+        rig.take_reaches(&id, 2, "done").await;
         samples.compare();
     }
 

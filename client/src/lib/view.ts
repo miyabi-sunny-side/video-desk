@@ -557,15 +557,23 @@ export function orderForm(draft: Draft, label: string): FormData {
 
 /**
  * What an order of `draft` under `label` makes: two drafts that order the same make the
- * same job, which another order of it gives another take. The seed is the take's, and no
- * part of it. A file is the one that was chosen: chosen again, it is another.
+ * same job, which another order of it gives another take. The seed and the model are the
+ * take's, and no part of it: another model makes a take of that model. A file is the one
+ * that was chosen: chosen again, it is another.
  */
 export function sameness(draft: Draft, label: string): string {
   const named = (pick: Pick) =>
     pick.kind === "file" ? `file:${pick.url}` : pickValue(pick);
   return JSON.stringify(
-    ordered(draft, label, named).filter(([name]) => name !== "seed"),
+    ordered(draft, label, named).filter(
+      ([name]) => name !== "seed" && name !== "model",
+    ),
   );
+}
+
+/** The model a take of `draft` is added with, by its name: the video model, or the image model of a still. */
+export function draftModel(draft: Draft): string {
+  return draft.kind === "still" ? draft.imageModel : draft.model;
 }
 
 /**
@@ -589,10 +597,15 @@ export function clock(seconds: number): string {
   return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
 }
 
-/** Whether two jobs take their time the same way: of one kind, made with the same file, sampled in as many steps or at the same size. */
-function sameModel(a: Job, b: Job): boolean {
+/** What a take is made with, as far as it tells how long it takes. */
+interface Models {
+  model: Take["model"];
+  image_model: Take["image_model"];
+}
+
+/** Whether two takes take their time the same way: made with the same file, sampled in as many steps or at the same size. */
+function sameModel(a: Models, b: Models): boolean {
   return (
-    a.kind === b.kind &&
     a.model?.unet === b.model?.unet &&
     a.model?.steps === b.model?.steps &&
     a.image_model?.unet === b.image_model?.unet &&
@@ -600,12 +613,16 @@ function sameModel(a: Job, b: Job): boolean {
   );
 }
 
-/** How long jobs like `like` usually took to generate: the median of the takes that were made of the jobs of its kind, its length and its model. */
-export function usual(jobs: Job[], like: Job): number | null {
+/** How long a take of `like` made with the models of `made` (the take the job shows, unless another is named) usually took to generate: the median of the takes that were made with them, of the jobs of its kind and length. */
+export function usual(
+  jobs: Job[],
+  like: Job,
+  made: Models = like,
+): number | null {
   const times = jobs
-    .filter((job) => job.seconds === like.seconds && sameModel(job, like))
+    .filter((job) => job.kind === like.kind && job.seconds === like.seconds)
     .flatMap((job) => job.takes)
-    .filter((take) => take.phase === "done")
+    .filter((take) => take.phase === "done" && sameModel(take, made))
     .map((take) => take.took.generating)
     .filter((time): time is number => time !== null)
     .sort((a, b) => a - b);

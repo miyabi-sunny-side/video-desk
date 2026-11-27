@@ -252,6 +252,18 @@ const situations: Record<
   },
   "take-added": (desk) =>
     desk.fetch(`/api/jobs/${desk.has("一本目").id}/takes`, { method: "POST" }),
+  // a take of the other video model, added to a job of the first
+  "take-added.model": (desk) =>
+    desk.fetch(`/api/jobs/${desk.has("一本目").id}/takes`, {
+      method: "POST",
+      body: JSON.stringify({ model: "本体 B" }),
+    }),
+  // a take of each model, the other first, added to a job of the first
+  "take-added.models": (desk) =>
+    desk.fetch(`/api/jobs/${desk.has("一本目").id}/takes`, {
+      method: "POST",
+      body: JSON.stringify({ models: ["本体 B", "本体 A"] }),
+    }),
   cancelled: (desk) =>
     desk.fetch(`/api/jobs/${desk.has("一本目", "queued").id}/cancel`, {
       method: "POST",

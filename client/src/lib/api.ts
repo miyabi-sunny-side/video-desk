@@ -443,19 +443,33 @@ export async function translate(
   return send<Translation>("POST", "/api/translate", asked, signal);
 }
 
-/** Adds a take to a job: with `seed`, written in digits, or a fresh one. Answers with the job. */
-export async function addTake(id: string, seed?: string): Promise<Job> {
+/** Adds a take to a job: with `seed`, written in digits, or a fresh one; with the model named `model` (one the desk offers for the job's kind), or the job's. Answers with the job. */
+export async function addTake(
+  id: string,
+  seed?: string,
+  model?: string,
+): Promise<Job> {
   if (seed !== undefined && !/^\d+$/.test(seed)) {
     throw new Refused("invalid", `seed: "${seed}" is not understood`, null);
   }
   // the digits as they are: a seed longer than a double holds keeps every one of them
+  const fields = [
+    seed !== undefined && `"seed":${seed}`,
+    model !== undefined && `"model":${JSON.stringify(model)}`,
+  ].filter((field) => field);
   return taken<Job>(
     await fetch(`/api/jobs/${id}/takes`, {
       method: "POST",
-      headers: seed === undefined ? {} : { "Content-Type": "application/json" },
-      body: seed === undefined ? undefined : `{"seed":${seed}}`,
+      headers:
+        fields.length === 0 ? {} : { "Content-Type": "application/json" },
+      body: fields.length === 0 ? undefined : `{${fields.join(",")}}`,
     }),
   );
+}
+
+/** Adds a take to a job for each of the models named, last and in their order, with seeds of their own: all of them, or none. Answers with the job. */
+export async function addTakes(id: string, models: string[]): Promise<Job> {
+  return send<Job>("POST", `/api/jobs/${id}/takes`, { models });
 }
 
 /** Adds a take to a job with the seed of its take `n`: that take is made again, last. The desk reads the seed, every digit of it. Answers with the job. */

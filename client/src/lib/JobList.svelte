@@ -2,7 +2,7 @@
   import { flushSync, tick } from "svelte";
   import type { HTMLButtonAttributes } from "svelte/elements";
 
-  import type { Job, Kind } from "./api";
+  import type { Info, Job, Kind } from "./api";
   import JobCard from "./JobCard.svelte";
   import {
     edgeScroll,
@@ -19,8 +19,8 @@
   let {
     jobs,
     videos,
+    info,
     now,
-    fps,
     playing = null,
     ordering,
     onfrom,
@@ -28,6 +28,7 @@
     onframe,
     onuse,
     onagain,
+    onwith,
     onedit,
     oncancel,
     ondelete,
@@ -42,10 +43,10 @@
     jobs: Job[];
     /** The ids of the jobs an export joins, in the order it joins them. */
     videos: string[];
+    /** What the desk offers: the frames per second of the videos, and the models a take can be added with. */
+    info: Info;
     /** The time, in seconds since the epoch. */
     now: number;
-    /** Frames per second of the videos. */
-    fps: number;
     /** The id of the video on the stage where the videos are played one after the other. */
     playing?: string | null;
     /** Play the videos one after the other from a job's video on. Given while they are being played. */
@@ -58,8 +59,10 @@
     onframe: (job: Job, to: Place, file: File) => void;
     /** The still take `n` of a job made is sent to a place of the form. */
     onuse: (job: Job, to: Place, n: number) => void;
-    /** The job gets another take. */
-    onagain: (job: Job) => void;
+    /** The job gets another take: of the model named, or of its own (`null`). */
+    onagain: (job: Job, model: string | null) => void;
+    /** The job gets a take of each of the models named. */
+    onwith: (job: Job, models: string[]) => void;
     onedit: (job: Job, words: "instruction" | "prompt") => void;
     /** Every take of a job that is not over is stopped. */
     oncancel: (job: Job) => void;
@@ -303,9 +306,10 @@
       {@const number = videos.indexOf(job.id) + 1}
       <JobCard
         {job}
+        {info}
         {now}
-        {fps}
-        usual={usual(jobs, job)}
+        fps={info.fps}
+        usual={(made) => usual(jobs, job, made)}
         number={number > 0 ? number : null}
         grip={gripOf(job)}
         fixed={jobs.length < 2}
@@ -316,7 +320,8 @@
         onfrom={onfrom ? () => onfrom(job) : undefined}
         onframe={(to, file) => onframe(job, to, file)}
         onuse={(to, n) => onuse(job, to, n)}
-        onagain={() => onagain(job)}
+        onagain={(model) => onagain(job, model)}
+        onwith={(models) => onwith(job, models)}
         onedit={(words) => onedit(job, words)}
         oncancel={() => oncancel(job)}
         ondelete={() => ondelete(job)}

@@ -2,25 +2,30 @@
   import { tick } from "svelte";
   import type { HTMLButtonAttributes } from "svelte/elements";
 
-  import type { Job, Kind, Take } from "./api";
+  import type { Info, Job, Kind, Take } from "./api";
   import Icon from "./Icon.svelte";
   import Menu, { type MenuEntry } from "./Menu.svelte";
   import { gripName } from "./order";
   import { menuOpener, middleClick } from "./press";
   import {
+    byModel,
+    choices,
     dropsJob,
     forgets,
     made as hasMade,
+    onOffer,
     playsOnTurn,
     stoppable,
     takeFile,
     takeHint,
     takeLine,
     takeMenu,
+    takeModel,
     takeName,
     tally,
     tookLine,
     twice,
+    UNOFFERED,
     viewed,
     type TakeAction,
   } from "./takes";
@@ -43,6 +48,7 @@
 
   let {
     job,
+    info,
     now,
     usual,
     fps,
@@ -57,6 +63,7 @@
     onframe,
     onuse,
     onagain,
+    onwith,
     onedit,
     oncancel,
     ondelete,
@@ -68,10 +75,12 @@
     onmove,
   }: {
     job: Job;
+    /** What the desk offers: the models a take can be added with. */
+    info: Info;
     /** The time, in seconds since the epoch. */
     now: number;
-    /** How long a video of this length usually takes to generate. */
-    usual: number | null;
+    /** How long a take of this job made with the models of `made` usually takes to generate. */
+    usual: (made: Pick<Take, "model" | "image_model">) => number | null;
     /** Frames per second of the video. */
     fps: number;
     /** Which of the videos an export joins this is, from 1; `null` for a job that is none of them. */
@@ -94,8 +103,10 @@
     onframe: (to: Place, file: File) => void;
     /** The still take `n` made is used next, as a picture of the next order. */
     onuse: (to: Place, n: number) => void;
-    /** Make the same thing once more: the job gets another take. */
-    onagain: () => void;
+    /** Make the same thing once more: the job gets another take, of the model named (that of the take on show), or of its own for a job from before there was a choice (`null`). */
+    onagain: (model: string | null) => void;
+    /** Make the same thing with the models named: the job gets a take of each. */
+    onwith: (models: string[]) => void;
     /** Put the job's words (or its written prompt) back into the form. */
     onedit: (words: "instruction" | "prompt") => void;
     /** Stop every take of the job that is not over. */
@@ -132,10 +143,11 @@
       cutting = false;
       using = false;
       menu = null;
+      models = null;
     }
   }
 
-  const standing = $derived(status(job, now, usual));
+  const standing = $derived(status(job, now, usual(job)));
   /** The job has more takes than one: they are listed in the card, each with what is done to it. */
   const several = $derived(job.takes.length > 1);
   const count = $derived(tally(job));
@@ -143,7 +155,25 @@
   const at = $derived(viewed(job, shown ? viewing : null));
   /** What the take on show made, if it made anything. */
   const atMade = $derived(hasMade(at));
-  const with_ = $derived(madeWith(job, !several));
+  /** What the details say it was made with: the models of the take on show. */
+  const with_ = $derived(
+    madeWith(
+      { ...job, model: at.model, image_model: at.image_model },
+      !several,
+    ),
+  );
+  /** The takes by their models, where they are of several: their names tell them apart. */
+  const groups = $derived(byModel(job));
+  /** The name of the model of a take, among takes of several models. */
+  function modelName(take: Take): string | null {
+    return groups?.find((group) => group.takes.includes(take))?.name ?? null;
+  }
+  /** Whether a take can be added with the model of `take`: the desk offers it still. */
+  const offered = (take: Take) => onOffer(job, take, info);
+  /** The take on show can be made once more with its model. */
+  const atOffered = $derived(offered(at));
+  /** The models the desk offers for what the job makes: with more than one, a take can be added with another. */
+  const others = $derived(choices(job.kind, info));
   /** Every take of the job has come to its end. */
   const finished = $derived(!unfinished([job]));
   const still = $derived(job.kind === "still");
@@ -160,7 +190,7 @@
     if (!several || atMade) {
       return null;
     }
-    const said = status({ ...at, kind: job.kind }, now, usual);
+    const said = status({ ...at, kind: job.kind }, now, usual(at));
     const text = said.text === standing.text ? null : said;
     const reason = at.failure?.message ?? null;
     return text || reason ? { text, reason } : null;
@@ -174,8 +204,13 @@
 
   /** What a take is called in the list of takes. */
   function nameOf(take: Take): string {
-    const said = status({ ...take, kind: job.kind }, now, usual).text;
-    return takeName(take, said || "出来た", take.n === job.using);
+    const said = status({ ...take, kind: job.kind }, now, usual(take)).text;
+    return takeName(
+      take,
+      said || "出来た",
+      take.n === job.using,
+      modelName(take),
+    );
   }
 
   /** Plays the video from its start. A browser that does not let it play leaves it as it is. */
@@ -207,7 +242,7 @@
 
   /** What a take pressed twice does (a double click, or Enter): one that was made is adopted, and what plays goes on playing; one that failed is made again. */
   function pressedTwice(take: Take) {
-    const does = twice(job, take);
+    const does = twice(job, take, offered(take));
     if (does === "adopt") {
       onchoose(take.n);
     } else if (does === "retake") {
@@ -228,8 +263,37 @@
   function openMenu(n: number, pick: HTMLElement) {
     const rect = (pick.querySelector(".pill") ?? pick).getBoundingClientRect();
     back = pick.querySelector("input");
+    models = null;
     menu = { n, x: rect.left, y: rect.bottom };
   }
+
+  /** The menu of the models a take can be added with: where its top left corner goes. */
+  let models = $state<{ x: number; y: number } | null>(null);
+  /** What opens the menu of the models, where the focus goes back to as it closes. */
+  let another = $state<HTMLButtonElement | undefined>();
+
+  /** Opens the menu of the models under what opens it, from its left edge; closes it when it is open. */
+  function toggleModels() {
+    if (models) {
+      models = null;
+      return;
+    }
+    const rect = another?.getBoundingClientRect();
+    menu = null;
+    models = { x: rect?.left ?? 0, y: rect?.bottom ?? 0 };
+  }
+
+  function closeModels() {
+    models = null;
+    another?.focus();
+  }
+
+  /** The menu of the models: each that the desk offers for what the job makes, and below a line all of them, a take of each. */
+  const modelItems = $derived<MenuEntry[]>([
+    ...others.map((name) => ({ text: name, onselect: () => onwith([name]) })),
+    { separator: true },
+    { text: "全部のモデルで作る", onselect: () => onwith(others) },
+  ]);
 
   function closeMenu() {
     menu = null;
@@ -256,7 +320,7 @@
   }
 
   function menuItems(take: Take): MenuEntry[] {
-    return takeMenu(job, take).map((entry) =>
+    return takeMenu(job, take, offered(take)).map((entry) =>
       "separator" in entry
         ? entry
         : {
@@ -649,15 +713,34 @@
               <Icon name="scissors" />
             </button>
           {/if}
+          <!-- with the model of the take on show; one the desk no longer offers keeps the
+               place, and says why -->
           <button
             class="icon-btn"
             type="button"
             aria-label="同じ内容でもう一度作る"
-            title="同じ内容でもう一度作る"
-            onclick={onagain}
+            title={atOffered
+              ? "同じ内容でもう一度作る"
+              : `同じ内容でもう一度作る（${UNOFFERED}）`}
+            disabled={!atOffered}
+            onclick={() => onagain(takeModel(job, at)?.name ?? null)}
           >
             <Icon name="refresh-cw" />
           </button>
+          {#if others.length > 1}
+            <button
+              class="icon-btn"
+              type="button"
+              aria-label="別のモデルで作る"
+              title="別のモデルで作る"
+              aria-haspopup="menu"
+              aria-expanded={models !== null}
+              bind:this={another}
+              onclick={toggleModels}
+            >
+              <Icon name="layers" />
+            </button>
+          {/if}
           <button
             class="icon-btn"
             type="button"
@@ -679,58 +762,83 @@
         </span>
       </div>
 
+      {#snippet pick(take: Take)}
+        {@const name = nameOf(take)}
+        <label
+          class="pick"
+          class:stopping={take.stopping}
+          title={`${name}（${takeHint(take, offered(take))}）`}
+          ondblclick={() => pressedTwice(take)}
+          use:middleClick={() => {
+            if (forgets(take)) {
+              onforget(take.n);
+            }
+          }}
+          use:menuOpener={(pick) => openMenu(take.n, pick)}
+        >
+          <input
+            type="radio"
+            name={`take-${job.id}`}
+            value={take.n}
+            checked={take.n === at.n}
+            aria-label={name}
+            onclick={() => again(take)}
+            onchange={() => void turn(take.n)}
+            onkeydown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                pressedTwice(take);
+              }
+            }}
+          />
+          <span class="pill">
+            <span class="n" class:adopted={take.n === job.using}>{take.n}</span>
+            {#if take.phase === "waiting" || take.phase === "generating"}
+              <span class="spinner" aria-hidden="true"></span>
+            {:else if take.phase === "queued" || take.phase === "writing"}
+              <span class="sign-of muted"><Icon name="clock" /></span>
+            {:else if take.phase === "failed"}
+              <span class="sign-of danger"><Icon name="alert-triangle" /></span>
+            {:else if take.phase === "cancelled"}
+              <span class="sign-of muted"><Icon name="ban" /></span>
+            {/if}
+          </span>
+        </label>
+      {/snippet}
+
       {#if several}
         <!-- the takes, by their numbers: pressed, one is shown, and played; pressed twice,
              it is adopted; its menu holds the rest. Under the operations, so that a take that
-             is added moves none of them. -->
-        <div class="takes" role="group" aria-label="候補">
-          {#each job.takes as take (take.n)}
-            {@const name = nameOf(take)}
-            <label
-              class="pick"
-              class:stopping={take.stopping}
-              title={`${name}（${takeHint(take)}）`}
-              ondblclick={() => pressedTwice(take)}
-              use:middleClick={() => {
-                if (forgets(take)) {
-                  onforget(take.n);
-                }
-              }}
-              use:menuOpener={(pick) => openMenu(take.n, pick)}
-            >
-              <input
-                type="radio"
-                name={`take-${job.id}`}
-                value={take.n}
-                checked={take.n === at.n}
-                aria-label={name}
-                onclick={() => again(take)}
-                onchange={() => void turn(take.n)}
-                onkeydown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    pressedTwice(take);
-                  }
-                }}
-              />
-              <span class="pill">
-                <span class="n" class:adopted={take.n === job.using}
-                  >{take.n}</span
-                >
-                {#if take.phase === "waiting" || take.phase === "generating"}
-                  <span class="spinner" aria-hidden="true"></span>
-                {:else if take.phase === "queued" || take.phase === "writing"}
-                  <span class="sign-of muted"><Icon name="clock" /></span>
-                {:else if take.phase === "failed"}
-                  <span class="sign-of danger"
-                    ><Icon name="alert-triangle" /></span
+             is added moves none of them. Takes of several models go by model: each model
+             is named before its first take, which it never wraps away from, and its takes
+             go on a line of their own while they fit. What the name says each take's name
+             says as well. -->
+        <div
+          class="takes"
+          class:grouped={groups}
+          role="group"
+          aria-label="候補"
+        >
+          {#if groups}
+            {#each groups as group (group.key)}
+              {@const [first, ...rest] = group.takes}
+              <span class="group">
+                <span class="lead">
+                  <span class="model" title={group.name} aria-hidden="true"
+                    >{group.name}</span
                   >
-                {:else if take.phase === "cancelled"}
-                  <span class="sign-of muted"><Icon name="ban" /></span>
-                {/if}
+                  {@render pick(first)}
+                </span>
+                {#each rest as take (take.n)}
+                  {@render pick(take)}
+                {/each}
               </span>
-            </label>
-          {/each}
+            {/each}
+          {:else}
+            {#each job.takes as take (take.n)}
+              {@render pick(take)}
+            {/each}
+          {/if}
         </div>
       {/if}
 
@@ -750,7 +858,7 @@
             <!-- lines, not a list: the card is an item of the list of jobs -->
             <div class="lines">
               {#each job.takes as take (take.n)}
-                <p class="meta">{takeLine(take)}</p>
+                <p class="meta">{takeLine(take, modelName(take))}</p>
               {/each}
             </div>
           {:else if tookLine(at)}
@@ -782,6 +890,15 @@
       y={menu.y}
       items={menuItems(menuTake)}
       onclose={closeMenu}
+    />
+  {/if}
+  {#if models && shown}
+    <Menu
+      label="別のモデルで作る"
+      x={models.x}
+      y={models.y}
+      items={modelItems}
+      onclose={closeModels}
     />
   {/if}
 </li>
@@ -1099,6 +1216,37 @@
     flex-wrap: wrap
     align-items: center
     gap: var(--sp-1) var(--sp-2)
+
+    // the takes of each model keep together on a line while they fit, and stand apart from
+    // those of the next model
+    &.grouped
+      column-gap: var(--sp-4)
+
+  .group
+    display: flex
+    flex-wrap: wrap
+    align-items: center
+    gap: var(--sp-1) var(--sp-2)
+    min-width: 0
+    max-width: 100%
+
+  // the name of a model and its first take, which wrap together: a long name is cut short
+  // within the card
+  .lead
+    display: flex
+    align-items: center
+    gap: var(--sp-2)
+    min-width: 0
+    max-width: 100%
+
+  .model
+    min-width: 0
+    max-width: 14em
+    overflow: hidden
+    color: var(--c-muted)
+    font-size: var(--fs-xs)
+    text-overflow: ellipsis
+    white-space: nowrap
 
   .pick
     cursor: pointer

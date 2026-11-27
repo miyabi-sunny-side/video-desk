@@ -135,9 +135,13 @@ it("作る pressed again on the same form gives its job another take; a change m
   desk.becomes(job.id, "three-takes");
   await after(() => expect(tallied(cards()[0])).toBe("3/3"));
   expect(cards()).toHaveLength(1);
-  // one order, and two takes of its job: the desk writes the prompt of a job once
+  // one order, and two takes of its job, of the model the form shows: the desk writes the
+  // prompt of a job once
   expect(orders(desk)).toHaveLength(1);
-  expect(takesAsked(job.id)).toEqual([undefined, undefined]);
+  expect(takesAsked(job.id)).toEqual([
+    { model: "本体 A" },
+    { model: "本体 A" },
+  ]);
   expect(writings(desk)).toHaveLength(0);
 
   // the seed is the take's: a take of that seed
@@ -145,8 +149,13 @@ it("作る pressed again on the same form gives its job another take; a change m
   await fill(seedBox(), "424242");
   await fireEvent.click(make());
   await waitFor(() => expect(takesAsked(job.id)).toHaveLength(3));
-  expect(takesAsked(job.id)[2]).toEqual({ seed: 424242 });
+  expect(takesAsked(job.id)[2]).toEqual({ seed: 424242, model: "本体 A" });
   await fill(seedBox(), "");
+  // so is the model: the other one gives the same job a take of it, and orders no job
+  await chooseModel("本体 B");
+  await fireEvent.click(make());
+  await waitFor(() => expect(takesAsked(job.id)).toHaveLength(4));
+  expect(takesAsked(job.id)[3]).toEqual({ model: "本体 B" });
   expect(cards()).toHaveLength(1);
   expect(orders(desk)).toHaveLength(1);
   expect(writings(desk)).toHaveLength(0);
@@ -155,15 +164,10 @@ it("作る pressed again on the same form gives its job another take; a change m
   await fill(words(), "同じ内容の動画。");
   await fireEvent.click(make());
   await waitFor(() => expect(cards()).toHaveLength(2));
-  // each of the settings that go with the order is another job
+  // each of the other settings that go with the order is another job
   const changes: [string, () => Promise<unknown>][] = [
     ["長さ", () => fireEvent.click(screen.getByText("3 秒", { exact: true }))],
     ["向き", () => fireEvent.click(screen.getByText("縦", { exact: true }))],
-    // the other model than the one the form shows
-    [
-      "モデル",
-      () => chooseModel(model().value === "本体 B" ? "本体 A" : "本体 B"),
-    ],
     ["絵", () => pictureInto("開始画", "開始画を選ぶ")],
     ["作る物", () => pickKind("静止画")],
   ];
@@ -174,12 +178,13 @@ it("作る pressed again on the same form gives its job another take; a change m
   }
   // and again with nothing changed: a take of the last
   await fireEvent.click(make());
-  await waitFor(() => expect(takesOfEach()).toEqual([4, 1, 1, 1, 1, 1, 2]));
-  expect(cards()).toHaveLength(7);
-  expect(orders(desk)).toHaveLength(7);
-  // the last is a still of the same words
-  expect(orders(desk)[6].get("kind")).toBe("still");
-  expect(orders(desk)[6].get("instruction")).toBe("同じ内容の動画。");
+  await waitFor(() => expect(takesOfEach()).toEqual([5, 1, 1, 1, 1, 2]));
+  expect(cards()).toHaveLength(6);
+  expect(orders(desk)).toHaveLength(6);
+  // the last is a still of the same words, and its take is of the image model of the form
+  expect(orders(desk)[5].get("kind")).toBe("still");
+  expect(orders(desk)[5].get("instruction")).toBe("同じ内容の動画。");
+  expect(takesAsked(desk.jobs[5].id)).toEqual([{ model: "画像 A" }]);
 
   // under another label the same form is another job, under that label
   await addLabel("別のラベル", false);
@@ -189,7 +194,7 @@ it("作る pressed again on the same form gives its job another take; a change m
   await waitFor(() => expect(cards()).toHaveLength(1));
   expect(tallied(cards()[0])).toBeNull();
   expect(orders(desk).at(-1)!.get("label")).toBe(desk.labels.at(-1)!.id);
-  expect(takesOfEach()).toHaveLength(7);
+  expect(takesOfEach()).toHaveLength(6);
 });
 
 it("同じ内容でもう一度作る adds takes to its card as fast as it is pressed, and the LLM writes the prompt once", async () => {
@@ -320,8 +325,13 @@ it("stills have takes as videos do: a press turns, a double click adopts; what i
   expect(cards()).toHaveLength(1);
   expect(orders(desk)).toHaveLength(1);
   expect(writings(desk)).toHaveLength(0);
-  // the third take was asked with its seed; the fourth with none
-  expect(takesAsked(job.id)).toEqual([undefined, { seed: 77 }, undefined]);
+  // the third take was asked with its seed; the fourth with none; each of the image model of
+  // the form, or of the take on show
+  expect(takesAsked(job.id)).toEqual([
+    { model: "画像 A" },
+    { seed: 77, model: "画像 A" },
+    { model: "画像 A" },
+  ]);
 
   // the takes under way are stopped from the foot, and stay as stopped; the menu holds
   // what it holds on a card of videos
