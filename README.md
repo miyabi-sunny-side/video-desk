@@ -1672,9 +1672,11 @@ around them.
   one video follows another, the next one is set moving without its sound a moment before
   the one before it ends, since a browser takes a while to set a file with sound going: its
   pictures follow at once, and its sound comes in when it takes the stage, a few hundredths
-  of a second into it. On a busy machine its first picture can stand a frame of the page
-  shorter or longer than in the joined video. The first video takes about a tenth of a
-  second to begin. A video
+  of a second into it. Its first picture can stand a frame of the page shorter than in the
+  joined video, or up to two frames longer: the next video is set moving on one frame and
+  its second picture is drawn on another. A busy machine draws the frames further apart,
+  and the first picture stands longer by as much (as long as 0.19 seconds where the joined
+  video shows it for 0.042). The first video takes about a tenth of a second to begin. A video
   that is not read yet when its turn comes is waited for on the last picture of the one
   before.
 - The player reads the length of every video when it opens, one after the other, and begins
