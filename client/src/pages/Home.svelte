@@ -54,7 +54,7 @@
   import TemplateWindow from "../lib/TemplateWindow.svelte";
   import Slot from "../lib/Slot.svelte";
   import { heard } from "../lib/stale";
-  import { refRow } from "../lib/steps";
+  import { refRow, sentAt } from "../lib/steps";
   import Steps from "../lib/Steps.svelte";
   import {
     addsTo,
@@ -72,6 +72,7 @@
     emptyDraft,
     followFrom,
     formKind,
+    formSlot,
     goneAt,
     leftText,
     orderForm,
@@ -791,17 +792,18 @@
       last = { id: job.id, order: press.order };
       void showJob(job, added);
     } catch (error) {
+      // the desk numbers the rows of a still it is sent; the form, every row
+      const slot = !(error instanceof Refused)
+        ? null
+        : press.draft.kind === "still"
+          ? formSlot(error.slot, sentAt(press.draft))
+          : error.slot;
       if (error instanceof Refused && error.error === "picture_gone") {
-        goneFrom(press.draft, error.slot);
+        goneFrom(press.draft, slot);
       }
       problem =
         error instanceof Refused
-          ? refusalText(
-              error.error,
-              error.slot,
-              error.message,
-              press.draft.kind,
-            )
+          ? refusalText(error.error, slot, error.message, press.draft.kind)
           : "送れませんでした。もう一度試してください";
     }
   }

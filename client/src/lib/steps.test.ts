@@ -1,7 +1,15 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 
-import { blank, refRow, reordered, sent, shownRows, tidied } from "./steps";
+import {
+  blank,
+  refRow,
+  reordered,
+  sent,
+  sentAt,
+  shownRows,
+  tidied,
+} from "./steps";
 import type { Pick } from "./view";
 
 const hat: Pick = { kind: "depot", source: "comfyui", path: "hat.png" };
@@ -76,15 +84,26 @@ describe("the rows of a still", () => {
     });
   });
 
-  it("are sent without those that say nothing and bring no picture", () => {
+  it("are sent without the rows that say nothing, and their pictures with them", () => {
     expect(words(sent(form("1", row(""), row("3"), row(""))))).toEqual([
       "1",
       "3",
     ]);
-    expect(sent(form("", row("2", [hat])))).toEqual([row("2", [hat])]);
-    expect(sent(form("1", row("", [hat])))).toEqual([row("1"), row("", [hat])]);
-    // nothing at all: the first row, which the desk refuses for its missing words
-    expect(sent(form("", row("")))).toEqual([row("")]);
+    // a first row of pictures alone: the second is the first sent
+    const first = { ...form(" ", row("2", [sea])), refs: [hat] };
+    expect(sent(first)).toEqual([row("2", [sea])]);
+    expect(sentAt(first)).toEqual([1]);
+    // a last row of pictures alone: its pictures go into no other row
+    expect(sent(form("1", row("", [hat])))).toEqual([row("1")]);
+    // a row of pictures alone between rows that say something
+    const between = form("1", row(" ", [hat]), row("3", [sea]), row(""));
+    expect(sent(between)).toEqual([row("1"), row("3", [sea])]);
+    expect(sentAt(between)).toEqual([0, 2]);
+    // none says anything: one row that says nothing and brings no picture, which the desk
+    // refuses for its missing words
+    const none = { ...form("", row(" ", [sea])), refs: [hat] };
+    expect(sent(none)).toEqual([row("")]);
+    expect(sentAt(none)).toEqual([]);
   });
 
   it("take a picture sent to the reference pictures into the last row that says something", () => {

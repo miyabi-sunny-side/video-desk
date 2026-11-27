@@ -9,6 +9,7 @@ import {
   emptyDraft,
   failureText,
   formKind,
+  formSlot,
   goneAt,
   imageModelFor,
   images,
@@ -966,12 +967,30 @@ describe("a still of steps", () => {
       ["instruction", "猫の毛を白くする"],
       ["ref", "depot:comfyui/hat.png"],
     ]);
-    // a first row that says nothing is left out as well
-    const later: Draft = { ...draft, instruction: "", refs: [] };
-    expect(fields(orderForm(later, "default")).slice(0, 2)).toEqual([
+    // a first row that says nothing is left out as well, its pictures with it
+    const later: Draft = { ...draft, instruction: " " };
+    expect(fields(orderForm(later, "default"))).toEqual([
       ["instruction", "帽子をかぶせる"],
       ["ref", "depot:comfyui/sea.png"],
+      ["step", "背景を夜にする"],
     ]);
+    // so is a row of pictures alone after one that says something: they go into no other
+    const after: Draft = {
+      ...draft,
+      steps: [{ instruction: "", refs: [sea] }, draft.steps[2]],
+    };
+    expect(fields(orderForm(after, "default"))).toEqual([
+      ["instruction", "猫の毛を白くする"],
+      ["ref", "depot:comfyui/hat.png"],
+      ["step", "背景を夜にする"],
+    ]);
+    // no row says anything: words that say nothing, and no picture, which the desk refuses
+    const none: Draft = {
+      ...draft,
+      instruction: "",
+      steps: [{ instruction: " ", refs: [sea] }],
+    };
+    expect(fields(orderForm(none, "default"))).toEqual([["instruction", ""]]);
     // a video has no steps: the rows after the first wait for the next still
     const video = orderForm({ ...draft, kind: "video" }, "default");
     expect(video.getAll("step")).toEqual([]);
@@ -1057,6 +1076,29 @@ describe("a still of steps", () => {
     expect(goneAt("step2-ref1")).toEqual({ row: 1, ref: 0 });
     expect(goneAt("step3-ref2")).toEqual({ row: 2, ref: 1 });
     expect(goneAt("step1-ref1")).toBeNull();
+    // rows that say nothing are not sent: a picture of theirs that is gone, or one too many,
+    // is no matter, and the rows are named as the form has them
+    const wordless: Draft = {
+      ...draft,
+      instruction: "",
+      refs: Array<Pick>(9).fill(hat),
+      steps: [
+        { instruction: "", refs: [{ kind: "gone" }] },
+        { instruction: "帽子", refs: [sea, { kind: "gone" }] },
+      ],
+    };
+    expect(unready(wordless, INFO)).toBe(
+      "3 行目の設定画 2 の絵が無くなっています。選び直すか、外してください",
+    );
+    expect(
+      unready({ ...wordless, steps: [wordless.steps[0]] }, INFO),
+    ).toBeNull();
+    // the desk numbers the rows it is sent; the form, every row
+    expect(formSlot("ref2", [2, 3])).toBe("step3-ref2");
+    expect(formSlot("step2-ref1", [0, 2])).toBe("step3-ref1");
+    expect(formSlot("step2-ref1", [1, 2])).toBe("step3-ref1");
+    expect(formSlot("ref1", [0, 2])).toBe("ref1");
+    expect(formSlot("base", [1])).toBe("base");
     expect(refsRoom(draft, INFO, 1)).toBe(7);
     expect(refsRoom({ ...draft, first: hat }, INFO, 0)).toBe(7);
     expect(refsRoom(draft, INFO, 0)).toBe(8);

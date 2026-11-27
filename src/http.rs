@@ -1115,7 +1115,7 @@ fn refusal(refusal: Refusal) -> Response {
         Refusal::TooManySteps(most) => ("too_many_steps", format!("at most {most} steps"), None),
         Refusal::StepEmpty(step) => (
             "step_empty",
-            format!("step {step} says nothing and has no picture"),
+            format!("step {step} says nothing"),
             None,
         ),
         Refusal::StepTooFull { step, most } => (

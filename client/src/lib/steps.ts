@@ -57,8 +57,18 @@ export function refRow(form: Rows): number {
   return Math.max(0, written.lastIndexOf(true));
 }
 
-/** The rows an order sends: those that say something or bring a picture; when none does, the first. */
+/** Whether a row says something: the rows that do not are not sent, nor their pictures. */
+export function says(row: Row): boolean {
+  return row.instruction.trim() !== "";
+}
+
+/** The rows an order sends: those that say something; when none does, one that says nothing and brings no picture, which the desk refuses for its missing words. */
 export function sent(form: Rows): Row[] {
-  const rows = rowsOf(form).filter((row) => !blank(row));
-  return rows.length > 0 ? rows : rowsOf(form).slice(0, 1);
+  const rows = rowsOf(form).filter(says);
+  return rows.length > 0 ? rows : [{ instruction: "", refs: [] }];
+}
+
+/** Where the rows an order sends stand in the form, from 0. */
+export function sentAt(form: Rows): number[] {
+  return rowsOf(form).flatMap((row, n) => (says(row) ? [n] : []));
 }

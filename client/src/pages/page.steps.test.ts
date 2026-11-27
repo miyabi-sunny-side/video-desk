@@ -11,7 +11,7 @@ import {
 } from "@testing-library/svelte";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { fakeDesk, type Desk } from "../testing/desk";
+import { fakeDesk, sample, type Desk } from "../testing/desk";
 import {
   addRef,
   chooseFiles,
@@ -112,6 +112,42 @@ it("a row grows below the last once something is written in it, and an order of 
   expect(rowsOf(orders(desk).at(-1)!)).toEqual([
     ["instruction", "猫の毛を白くする"],
   ]);
+});
+
+it("a row of pictures alone stays in the form but is not sent, and an order whose rows all say nothing is refused", async () => {
+  await ready(desk);
+  await pickKind("静止画");
+  await fill(rowWords(1), "猫の毛を白くする");
+  // the picture comes before the words: the row stays once the focus has left the rows
+  await refsInto(2, [png("hat.png")]);
+  rowWords(1).focus();
+  make().focus();
+  await waitFor(() => expect(rowTexts()).toEqual(["猫の毛を白くする", ""]));
+  expect(rowPictures(2)).toHaveLength(1);
+  await fill(rowWords(2), "帽子をかぶせる");
+  await fill(rowWords(3), "背景を夜にする");
+  // its words taken back: the row of pictures alone between two is not sent
+  await fill(rowWords(2), " ");
+  await send(desk);
+  expect(rowsOf(orders(desk).at(-1)!)).toEqual([
+    ["instruction", "猫の毛を白くする"],
+    ["step", "背景を夜にする"],
+  ]);
+
+  // no row says anything: the order goes without a picture, and the desk refuses it
+  for (const n of [1, 3]) {
+    await fill(rowWords(n), "");
+  }
+  desk.fails("POST /api/jobs", sample("refused"));
+  await fireEvent.click(make());
+  await waitFor(() =>
+    expect(screen.getByRole("alert").textContent).toBe(
+      "どんな絵にするかを書いてください",
+    ),
+  );
+  expect(rowsOf(orders(desk).at(-1)!)).toEqual([["instruction", ""]]);
+  expect(desk.jobs).toHaveLength(1);
+  expect(rowPictures(2), "the form keeps the picture").toHaveLength(1);
 });
 
 it("rows change places with their pictures, and the order follows", async () => {

@@ -1,5 +1,5 @@
 import type { Info, Job, Kind, Picture, Shape, Stage, Take } from "./api";
-import { blank, sent, type DraftStep } from "./steps";
+import { blank, rowsOf, says, sent, sentAt, type DraftStep } from "./steps";
 
 /**
  * A picture chosen for a slot: a file the page holds, one in the depot, or one that is gone.
@@ -404,7 +404,7 @@ function told(
   value: (pick: Pick) => File | string = pickValue,
 ): [string, File | string][] {
   const still = draft.kind === "still";
-  // a still sends its rows that say something or bring a picture: the first is the order's own
+  // a still sends its rows that say something, with their pictures: the first is the order's own
   const [first, ...steps] = still
     ? sent(draft)
     : [{ instruction: draft.instruction, refs: draft.refs }];
@@ -457,7 +457,7 @@ function formOf(fields: [string, File | string][]): FormData {
   return form;
 }
 
-/** The slot, as the server names it, of the first picture of the form that is gone and would be sent. `null` when none is. */
+/** The slot of the first picture of the form that is gone and would be sent, named as the server names slots but with the rows numbered as the form has them. `null` when none is. */
 function goneSlot(draft: Draft): string | null {
   for (const place of ["first", "last"] as const) {
     const field = fieldOf(place, draft.kind);
@@ -465,20 +465,31 @@ function goneSlot(draft: Draft): string | null {
       return field;
     }
   }
-  const n = draft.refs.findIndex((pick) => pick.kind === "gone");
-  if (n >= 0) {
-    return `ref${n + 1}`;
-  }
-  if (draft.kind !== "still") {
-    return null;
-  }
-  for (const [k, step] of draft.steps.entries()) {
-    const at = step.refs.findIndex((pick) => pick.kind === "gone");
+  // a still sends the rows that say something; a video, its first alone
+  const rows = rowsOf(draft);
+  for (const n of draft.kind === "still" ? sentAt(draft) : [0]) {
+    const at = rows[n].refs.findIndex((pick) => pick.kind === "gone");
     if (at >= 0) {
-      return `step${k + 2}-ref${at + 1}`;
+      return n === 0 ? `ref${at + 1}` : `step${n + 1}-ref${at + 1}`;
     }
   }
   return null;
+}
+
+/** The slot of the form that `slot`, as the server names it of an order of a still, stands for: the order numbers the rows it is sent, `at` (from {@link sentAt}) where they stand in the form. Another slot is as it is. */
+export function formSlot(slot: string | null, at: number[]): string | null {
+  const stepped = slot?.match(/^step([1-9]\d*)-ref([1-9]\d*)$/);
+  const first = slot?.match(/^ref([1-9]\d*)$/);
+  const [step, ref] = stepped
+    ? [Number(stepped[1]) - 1, stepped[2]]
+    : first
+      ? [0, first[1]]
+      : [-1, ""];
+  const row = at[step];
+  if (row === undefined) {
+    return slot;
+  }
+  return row === 0 ? `ref${ref}` : `step${row + 1}-ref${ref}`;
 }
 
 /** The place of the form that holds the picture of `slot`, as the server names it: a still sends the picture a video begins with as the one it changes. `null` for a slot the form does not have. */
@@ -505,9 +516,11 @@ export function unready(draft: Draft, info: Info): string | null {
     return goneText(gone);
   }
   // the reference pictures stay in the form when what is ordered is changed, and a
-  // picture to change takes the place of one: more may be there than this order takes
+  // picture to change takes the place of one: more may be there than this order takes. A
+  // still's first row that says nothing is not sent, nor its pictures
   const room = refsRoom(draft, info);
-  const over = draft.refs.length - room;
+  const held = draft.kind === "still" && !says(draft) ? 0 : draft.refs.length;
+  const over = held - room;
   if (over > 0) {
     const based =
       draft.kind === "still" && draft.first

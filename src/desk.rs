@@ -334,7 +334,7 @@ pub struct OrderStep {
 }
 
 /// Whether the steps of an order of `kind` can be made: as many as a still may have, each of
-/// them saying something or bringing a picture, with no more reference pictures than fit
+/// them saying something, with no more reference pictures than fit
 /// beside the picture each changes, from words worded by the LLM. An order of one step is
 /// not looked at.
 fn steps_offered(order: &Order) -> Result<(), Refusal> {
@@ -352,7 +352,8 @@ fn steps_offered(order: &Order) -> Result<(), Refusal> {
     }
     for (k, step) in order.steps.iter().enumerate() {
         let step_no = k + 2;
-        if step.instruction.trim().is_empty() && step.refs.is_empty() {
+        // a step of pictures alone says nothing either: the LLM would be given no words
+        if step.instruction.trim().is_empty() {
             return Err(Refusal::StepEmpty(step_no));
         }
         // each changes the picture the one before made
@@ -458,7 +459,7 @@ pub enum Refusal {
     StepsWorded,
     /// More steps were ordered than a still may have: this many at most.
     TooManySteps(usize),
-    /// Step `n` (from 2) says nothing and brings no picture.
+    /// Step `n` (from 2) says nothing, whatever pictures it brings.
     StepEmpty(usize),
     /// A step brings more reference pictures than fit beside the picture it changes.
     StepTooFull {

@@ -15101,7 +15101,17 @@ mod steps {
         assert_eq!(answer["error"], "too_many_steps", "{answer}");
         let answer = refused(still("一段目").text("step", " ").text("step", "三段目")).await;
         assert_eq!(answer["error"], "step_empty", "{answer}");
-        assert_eq!(answer["message"], "step 2 says nothing and has no picture");
+        assert_eq!(answer["message"], "step 2 says nothing");
+        // a step of pictures alone says nothing as well
+        for words in ["", " "] {
+            let form = still("一段目")
+                .text("step", "二段目")
+                .text("step", words)
+                .part("ref", file(png(8, 8), "a.png"));
+            let answer = refused(form).await;
+            assert_eq!(answer["error"], "step_empty", "{answer}");
+            assert_eq!(answer["message"], "step 3 says nothing");
+        }
         let mut full = still("一段目").text("step", "二段目");
         for n in 0..8 {
             full = full.part("ref", file(png(8, 8), &format!("{n}.png")));
@@ -15113,12 +15123,6 @@ mod steps {
         assert_eq!(answer["error"], "steps_not_offered", "{answer}");
         let answer = refused(still("一段目").text("raw", "true").text("step", "二段目")).await;
         assert_eq!(answer["error"], "steps_worded", "{answer}");
-        // a step of pictures alone is taken
-        let form = still("一段目")
-            .text("step", "")
-            .part("ref", file(png(8, 8), "a.png"));
-        let id = rig.ordered(form).await;
-        rig.reaches(&id, "done").await;
         let (_, info) = rig.get("/api/info").await;
         assert_eq!(info["max_steps"], 8);
     }
