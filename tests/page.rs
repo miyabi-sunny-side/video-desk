@@ -541,7 +541,10 @@ async fn unfold(page: &Page, n: usize) {
         .await;
 }
 
-/// Opens the menu of the tab `name` and has its videos played one after the other.
+/// Opens the menu of the tab `name` and has its videos played one after the other, once the
+/// player has read them: until then the stage has no frame of its own, and once the first
+/// video tells it, the stage grows and what lies under it moves (a press aimed before that
+/// lands beside its button).
 async fn play(page: &Page, name: &str) {
     press(page, "desk.tab(arguments[0])", json!([name]), "right").await;
     click(
@@ -551,8 +554,9 @@ async fn play(page: &Page, name: &str) {
     )
     .await;
     page.until(
-        "the player shows",
-        "return desk.shows(desk.player());",
+        "the player shows, and has read the videos",
+        "const player = desk.player(); \
+         return desk.shows(player) && player.dataset.state !== 'loading';",
         Value::Null,
     )
     .await;
