@@ -22,6 +22,7 @@ const info = (patch: Partial<Info> = {}): Info => ({
   default_image_model: null,
   max_still_pictures: 8,
   max_steps: 8,
+  max_takes: 8,
   version: "0.1.20",
   ...patch,
 });

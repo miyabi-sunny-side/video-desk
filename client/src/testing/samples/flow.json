@@ -1,0 +1,9 @@
+{
+  "asked": "GET /api/labels/id-1/flow",
+  "body": {
+    "takes": 1,
+    "templates": []
+  },
+  "status": 200,
+  "type": "application/json"
+}

@@ -846,6 +846,14 @@
     }
   }
 
+  /** Lists a still the window of post-processing ordered, last, where it went: the focus stays where it is. */
+  function ordered(job: Job) {
+    if (job.label === shelf.current) {
+      outdate();
+      jobs = [...(jobs ?? []), job];
+    }
+  }
+
   /** Gives a job another take, with a fresh seed: of the model named, or of the job's own (`null`). Each press is one take, sent at once. */
   function again(job: Job, model: string | null) {
     return added(addTake(job.id, undefined, model ?? undefined));
@@ -1588,6 +1596,7 @@
             onretake={(job, n) => void makeAgain(job, n)}
             onmove={askWhere}
             onfollow={(job, file) => void follow(job, file)}
+            onordered={ordered}
           />
         {/if}
       {/if}

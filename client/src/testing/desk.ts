@@ -8,6 +8,7 @@ import {
   PAGE_VERSION,
   type DepotPicture,
   type Export,
+  type Flow,
   type Hold,
   type Holding,
   type ImageModel,
@@ -204,6 +205,8 @@ const ROUTES = [
   "PUT /api/labels/{}/templates/order",
   "PATCH /api/labels/{}/templates/{}",
   "DELETE /api/labels/{}/templates/{}",
+  "GET /api/labels/{}/flow",
+  "PUT /api/labels/{}/flow",
   "GET /api/jobs",
   "POST /api/jobs",
   "PATCH /api/jobs/{}",
@@ -343,6 +346,8 @@ export function fakeDesk(options: { info?: string } = {}) {
   const strays: string[] = [];
   /** The templates of each label, by its id. */
   const templates = new Map<string, Template[]>();
+  /** The flow of templates each label keeps, by its id. */
+  const flows = new Map<string, Flow>();
   let templatesMade = 0;
   /** Those who hold the queue, in the order they began to. */
   const holds: Hold[] = [];
@@ -619,6 +624,51 @@ export function fakeDesk(options: { info?: string } = {}) {
       sample("refused.template-taken").body,
     );
 
+  /** A still ordered of a picture by templates of its label (`templates`, in their order), as the desk makes one: its steps are the templates, each with its model. */
+  function orderedOfTemplates(form: FormData): Response {
+    const label = String(form.get("label") ?? "default");
+    const list = templates.get(label) ?? [];
+    const chosen = form
+      .getAll("templates")
+      .map((id) => list.find((one) => one.id === id));
+    if (chosen.some((one) => one === undefined)) {
+      strays.push(`an order of templates the label does not keep: ${label}`);
+      return answer(404);
+    }
+    const [first, ...rest] = chosen as Template[];
+    const modelOf = (one: Template) =>
+      structuredClone(
+        info.image_models.find((model) => model.name === one.model),
+      );
+    const one = made(kept("ordered.templates"), first.name);
+    one.label = label;
+    one.templates = form.getAll("templates").map(String);
+    one.prompt = first.prompt;
+    one.image_model = modelOf(first) ?? one.image_model;
+    // copies of the templates' pictures, under the names of their slots in the job
+    const copies = (refs: Picture[], file: (n: number) => string) =>
+      refs.map((picture, n) => ({
+        ...structuredClone(picture),
+        file: file(n + 1),
+      }));
+    one.steps = rest.map((step, k) => ({
+      instruction: step.name,
+      refs: copies(step.refs, (n) => `step${k + 2}-ref${n}.png`),
+      prompt: step.prompt,
+      gist: null,
+      model: modelOf(step),
+    }));
+    const { base } = picturesOf(form);
+    one.pictures = {
+      first: null,
+      last: null,
+      base,
+      refs: copies(first.refs, (n) => `ref${n}.png`),
+    };
+    jobs.push(one);
+    return answer(status("ordered.templates"), one);
+  }
+
   const handlers: Record<(typeof ROUTES)[number], Handler> = {
     "GET /api/info": () => answer(status("info"), info),
     "GET /api/labels": () =>
@@ -758,6 +808,26 @@ export function fakeDesk(options: { info?: string } = {}) {
       );
       return templatesAnswer("template-removed", list);
     },
+    "GET /api/labels/{}/flow": (call) => {
+      const list = templatesOf(call);
+      const kept = flows.get(labelOf(call)) ?? sample<Flow>("flow").body;
+      const templates = kept.templates.filter((id) =>
+        list.some((one) => one.id === id),
+      );
+      return answer(status("flow"), { ...kept, templates });
+    },
+    "PUT /api/labels/{}/flow": (call) => {
+      const list = templatesOf(call);
+      const asked = call.body as Flow;
+      const kept = {
+        templates: asked.templates.filter((id) =>
+          list.some((one) => one.id === id),
+        ),
+        takes: asked.takes,
+      };
+      flows.set(labelOf(call), kept);
+      return answer(status("flow-kept"), kept);
+    },
     "GET /api/jobs": ({ query }) => {
       const under = jobs.filter(
         (one) => one.label === (query.get("label") ?? "default"),
@@ -770,6 +840,9 @@ export function fakeDesk(options: { info?: string } = {}) {
     },
     "POST /api/jobs": ({ body }) => {
       const form = body as FormData;
+      if (form.has("templates")) {
+        return orderedOfTemplates(form);
+      }
       const still = form.get("kind") === "still";
       const instruction = String(form.get("instruction") ?? "");
       const prompt = String(form.get("prompt") ?? "");

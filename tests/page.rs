@@ -44,6 +44,8 @@ macro_rules! set_up {
     };
 }
 
+#[path = "page/after.rs"]
+mod after;
 #[path = "page/cards.rs"]
 mod cards;
 #[path = "page/form.rs"]
@@ -62,7 +64,7 @@ mod takes;
 mod windows;
 
 /// The parts of the page, in the order their tests run.
-const PARTS: [&[Group]; 8] = [
+const PARTS: [&[Group]; 9] = [
     form::GROUPS,
     stills::GROUPS,
     windows::GROUPS,
@@ -71,6 +73,7 @@ const PARTS: [&[Group]; 8] = [
     order::GROUPS,
     player::GROUPS,
     labels::GROUPS,
+    after::GROUPS,
 ];
 
 /// What every document of the page runs first: the finders and measures of the tests, and

@@ -673,6 +673,7 @@ const INFO: Info = {
   default_image_model: "画像 A",
   max_still_pictures: 8,
   max_steps: 8,
+  max_takes: 8,
   version: "0.1.21",
 };
 

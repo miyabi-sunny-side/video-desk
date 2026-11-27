@@ -1,0 +1,9 @@
+{
+  "asked": "POST /api/jobs",
+  "body": {
+    "error": "takes_out_of_range",
+    "message": "from 1 to 8 takes"
+  },
+  "status": 400,
+  "type": "application/json"
+}

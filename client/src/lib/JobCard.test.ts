@@ -81,6 +81,7 @@ const INFO: Info = {
   default_image_model: null,
   max_still_pictures: 8,
   max_steps: 8,
+  max_takes: 8,
   version: "0.0.0",
 };
 /** A desk that offers two video models. */
@@ -115,6 +116,7 @@ function card(one: Job, info: Info = INFO) {
       onretake: () => {},
       onmove: () => {},
       onfollow: () => {},
+      onordered: () => {},
     },
   });
 }

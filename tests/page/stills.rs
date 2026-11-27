@@ -502,7 +502,7 @@ pub(super) async fn twenty_templates(desk: &Rig) {
 }
 
 /// The box `inner` lies within the window `width` wide and `height` high.
-fn in_window(inner: [f64; 4], width: u32, height: u32, what: &str) {
+pub(super) fn in_window(inner: [f64; 4], width: u32, height: u32, what: &str) {
     within(inner, 0.0, f64::from(width), what);
     assert!(
         inner[1] >= -0.5 && inner[1] + inner[3] <= f64::from(height) + 0.5,

@@ -271,6 +271,36 @@ const situations: Record<
       { method: "DELETE" },
     );
   },
+  flow: (desk) => desk.fetch("/api/labels/default/flow"),
+  "flow-kept": (desk) => {
+    desk.keeps("default", { name: "白い猫" }, { name: "線を細く" });
+    const [white, lines] = desk.templates.get("default")!;
+    return desk.fetch("/api/labels/default/flow", {
+      method: "PUT",
+      body: JSON.stringify({ templates: [white.id, lines.id], takes: 2 }),
+    });
+  },
+  "ordered.templates": (desk) => {
+    desk.keeps(
+      "default",
+      { name: "白い猫", model: "画像 A", refs: [{ ...PICTURE }] },
+      { name: "線を細く", model: "画像 B", refs: [{ ...PICTURE }] },
+    );
+    const form = new FormData();
+    form.set("kind", "still");
+    form.set("label", "default");
+    form.set("base", new File(["png"], "frame.png", { type: "image/png" }));
+    for (const one of desk.templates.get("default")!) {
+      form.append("templates", one.id);
+    }
+    form.set("takes", "1");
+    return desk.fetch("/api/jobs", { method: "POST", body: form });
+  },
+  "refused.templates": (desk) => {
+    // more takes than the desk makes
+    desk.fails("POST /api/jobs", sample("refused.templates"));
+    return desk.fetch("/api/jobs", { method: "POST", body: new FormData() });
+  },
   refused: (desk) => {
     desk.fails("POST /api/jobs", sample("refused"));
     return desk.fetch("/api/jobs", { method: "POST", body: new FormData() });

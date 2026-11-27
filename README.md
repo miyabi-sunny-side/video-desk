@@ -195,6 +195,13 @@ first and the videos follow below it.
   or 設定画 while the form orders a video, 元画像 or 設定画 while it orders a still. The
   frame replaces the picture in that slot, in the shape of the video, or goes after the
   reference pictures; the form stays on what it orders.
+- 後処理 (the wand right of the scissors, on a desk that makes stills) makes a still of the
+  frame on show with the templates of the label, one step for each, in the order you chose
+  ([Making a still](#making-a-still)). Its window holds the order, a row for each template
+  (the empty row at the end adds one), 提示数 (how many takes; the arrow keys count it up and
+  down), and the frame: 見ているコマを登録 orders the still, made one take after the other.
+  The label keeps the order and 提示数, so the next time two presses do it. The form stays as
+  it is.
 - Under 詳しい設定 you can fix the seed.
 - The tabs in the title row are the labels. A tab lists its videos, and a new video goes under
   the tab that is open. The + after the tabs adds a label: a name, and 普通 (ordinary) or R18.
@@ -836,6 +843,14 @@ Each label keeps one flow of templates, the ones to order in their order and how
 in the file of its templates (`GET`/`PUT /api/labels/{id}/flow`). A template that is deleted
 leaves the flow. An earlier version keeps the templates and leaves out the flow when it
 writes them.
+
+On the page, 後処理 on an open video orders such a still of the frame the player stands on
+(its last frame once it has played to its end, or the last frame of the take on show while
+the last frames are laid side by side). Its window chooses the templates of the label, each
+named with its model, and how many takes, and keeps them as the label's flow as they are
+changed; 調整テンプレートを整理 opens the window that tidies the templates. The card of such
+a still names the model of each step under 詳しく; 別のモデルで作る and 直して作る do not take
+it, and 同じ内容でもう一度作る adds a take of the same steps and models.
 
 **The prompt.** As for a video, the LLM does not write the prompt but answers with its
 parts, each with the words of yours it carries, and words it copied nowhere are named to it

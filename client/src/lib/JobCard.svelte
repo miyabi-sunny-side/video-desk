@@ -2,6 +2,7 @@
   import { tick } from "svelte";
   import type { HTMLButtonAttributes } from "svelte/elements";
 
+  import AfterWindow from "./AfterWindow.svelte";
   import type { Info, Job, Kind, Take } from "./api";
   import { regain } from "./focus";
   import Icon from "./Icon.svelte";
@@ -80,6 +81,7 @@
     onretake,
     onmove,
     onfollow,
+    onordered,
   }: {
     job: Job;
     /** What the desk offers: the models a take can be added with. */
@@ -134,6 +136,8 @@
     onmove: () => void;
     /** The last frame of the take on show was cut out, to begin a video that goes on from it. */
     onfollow: (file: File) => void;
+    /** A still was ordered of a frame of the video, by the templates of its label: the desk answered with it. */
+    onordered: (job: Job) => void;
   } = $props();
 
   /** The job was opened with its row. Every job begins folded, and is not opened by itself. */
@@ -188,6 +192,12 @@
   /** Every take of the job has come to its end. */
   const finished = $derived(!unfinished([job]));
   const still = $derived(job.kind === "still");
+  /** The desk makes stills: a frame of a video can be post-processed by templates. */
+  const stills = $derived(info.image_models.length > 0);
+  /** A still made by templates of its label: each step has the model and the prompt of its template. */
+  const templated = $derived((job.templates?.length ?? 0) > 0);
+  /** Why a still of templates is not made with another model, nor its words changed. */
+  const FIXED = "調整テンプレートの段はモデルと prompt が決まっています";
   /** Why the take on show cannot be kept as a template, for a still: `null` when it can. */
   const unkept = $derived(still ? unsavable(job, at) : null);
   /** The take whose window that keeps it as a template is open. */
@@ -197,6 +207,15 @@
     { instruction: job.instruction, prompt: job.prompt, gist: job.gist },
     ...(job.steps ?? []),
   ]);
+  /** The models of the steps of a still of templates, by their names: none for any other job. */
+  const stepModels = $derived(
+    templated
+      ? [
+          job.image_model?.name ?? null,
+          ...(job.steps ?? []).map((step) => step.model?.name ?? null),
+        ]
+      : [],
+  );
   /** What the steps of the take on show made on the way, where they are served from. */
   const midway = $derived(
     (at.midway ?? []).map(
@@ -523,6 +542,29 @@
     await settled(source);
     const last = frameCount(source.duration, fps);
     return drawn(source, frameName(job.id, last));
+  }
+
+  /** The frame on show, cut out for the window of post-processing: which of how many. */
+  let after = $state<{ file: File; n: number; of: number } | null>(null);
+
+  /** Cuts out the frame on show for the window of post-processing, which opens with it: the frame the player stands on, or among the last frames side by side, the last of the take on show. */
+  async function openAfter() {
+    const source = grid ? tiles[at.n] : video;
+    if (!source) {
+      return;
+    }
+    source.pause();
+    await measured(source);
+    if (grid) {
+      toEnd(source);
+    }
+    await settled(source);
+    const of = frameCount(source.duration, fps);
+    const n = frameAt(source.currentTime, fps, of);
+    const file = await drawn(source, frameName(job.id, n));
+    if (file) {
+      after = { file, n, of };
+    }
   }
 
   /** The last frame of the take on show begins a video that goes on from it. */
@@ -910,6 +952,20 @@
             >
               <Icon name="scissors" />
             </button>
+            <!-- the frame on show, made a still by the templates of the label in their order -->
+            {#if stills}
+              <button
+                class="icon-btn"
+                type="button"
+                aria-label="後処理"
+                title={atMade ? "後処理" : "後処理（出来た候補で使えます）"}
+                aria-haspopup="dialog"
+                disabled={!atMade}
+                onclick={() => void openAfter()}
+              >
+                <Icon name="wand" />
+              </button>
+            {/if}
           {/if}
           <!-- a video that goes on from the last frame of the take on show -->
           {#if !still}
@@ -936,7 +992,8 @@
               ? "同じ内容でもう一度作る"
               : `同じ内容でもう一度作る（${UNOFFERED}）`}
             disabled={!atOffered}
-            onclick={() => onagain(takeModel(job, at)?.name ?? null)}
+            onclick={() =>
+              onagain(templated ? null : (takeModel(job, at)?.name ?? null))}
           >
             <Icon name="refresh-cw" />
           </button>
@@ -945,9 +1002,12 @@
               class="icon-btn"
               type="button"
               aria-label="別のモデルで作る"
-              title="別のモデルで作る"
+              title={templated
+                ? `別のモデルで作る（${FIXED}）`
+                : "別のモデルで作る"}
               aria-haspopup="menu"
               aria-expanded={models !== null}
+              disabled={templated}
               bind:this={another}
               onclick={toggleModels}
             >
@@ -958,7 +1018,8 @@
             class="icon-btn"
             type="button"
             aria-label="直して作る"
-            title="直して作る"
+            title={templated ? `直して作る（${FIXED}）` : "直して作る"}
+            disabled={templated}
             onclick={onedit}
           >
             <Icon name="pencil" />
@@ -1070,7 +1131,9 @@
           {#if steps.length > 1}
             {#each steps as step, k (k)}
               <p class="said">
-                {k + 1} 行目{step.gist ? `：${step.gist}` : ""}
+                {k + 1} 行目{stepModels[k]
+                  ? `（${stepModels[k]}）`
+                  : ""}{step.gist ? `：${step.gist}` : ""}
               </p>
               {#if step.prompt}
                 <pre>{step.prompt}</pre>
@@ -1128,6 +1191,14 @@
       y={models.y}
       items={modelItems}
       onclose={closeModels}
+    />
+  {/if}
+  {#if after}
+    <AfterWindow
+      {job}
+      frame={after}
+      {onordered}
+      onclose={() => (after = null)}
     />
   {/if}
   {#if keeping}

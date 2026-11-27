@@ -40,6 +40,10 @@ export function templateProblem(error: unknown): string {
     not_one_step: "段が 1 つで元画像のある静止画だけ保存できます",
     not_made: "出来た候補だけ保存できます",
     no_such_label: "このラベルはもう在りません",
+    template_not_offered: "モデルが今は選べない調整テンプレートが在ります",
+    too_many_steps: "調整テンプレートが多すぎます",
+    takes_out_of_range: "提示数が範囲の外です",
+    base_missing: "コマを切り出せませんでした",
   };
   return told[error.error] ?? error.message;
 }

@@ -103,6 +103,8 @@ export interface Step {
   /** What the image model is given for it, once it is written. */
   prompt: string | null;
   gist: string | null;
+  /** For a still of templates, the image model of its template: its takes are made with it. */
+  model?: ImageModel;
 }
 
 /** A job: what is made, once over, and its takes. Beside its own fields it has those of the take it shows (`take`), as a page that shows one making of a job reads them. */
@@ -147,6 +149,8 @@ export interface Job {
   image_model: ImageModel | null;
   /** For a still of steps, those after the first, which is the job's own words, pictures and prompt. Absent for one step. */
   steps?: Step[];
+  /** For a still made of templates of its label, their ids in the order of its steps: each step has the model of its template, and its takes no other. */
+  templates?: string[];
   /** Its takes, by their numbers. */
   takes: Take[];
   /** The take the user chose to be its video; `null` until one is chosen. */
@@ -188,6 +192,12 @@ export interface Template {
   refs: Picture[];
 }
 
+/** The templates a label orders a still of a frame in, in the order of the steps, and how many takes: what it keeps of them for the next time. */
+export interface Flow {
+  templates: string[];
+  takes: number;
+}
+
 /** Where the writing of a label's videos to the depot stands. */
 export type ExportPhase = "joining" | "sending" | "done" | "failed";
 /** Where it stopped. */
@@ -225,6 +235,8 @@ export interface Info {
   max_still_pictures: number;
   /** How many steps one still may be ordered in. */
   max_steps: number;
+  /** How many takes a still of templates may be ordered in. */
+  max_takes: number;
   /** The version of video-desk that answers. */
   version: string;
 }
@@ -442,6 +454,16 @@ export async function arrangeTemplates(
     { templates },
   );
   return answer.templates;
+}
+
+/** The flow of templates a label keeps, without those removed since. */
+export async function fetchFlow(label: string): Promise<Flow> {
+  return json<Flow>(await fetch(`/api/labels/${label}/flow`));
+}
+
+/** Keeps the flow of templates of a label. Answers with it as it is kept. */
+export async function putFlow(label: string, flow: Flow): Promise<Flow> {
+  return send<Flow>("PUT", `/api/labels/${label}/flow`, flow);
 }
 
 /** The last export of a label, if there was one. */

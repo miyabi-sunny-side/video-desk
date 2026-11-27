@@ -13109,6 +13109,8 @@ mod samples {
         "export.failed",
         "export.none",
         "export.sending",
+        "flow",
+        "flow-kept",
         "hold",
         "hold-lifted",
         "hold-placed",
@@ -13134,6 +13136,7 @@ mod samples {
         "jobs.still-differs",
         "jobs.still-failed",
         "jobs.still-steps",
+        "jobs.still-templates",
         "jobs.still-takes",
         "jobs.still-takes-making",
         "jobs.still-takes-stopped",
@@ -13168,6 +13171,7 @@ mod samples {
         "ordered",
         "ordered.raw",
         "ordered.still",
+        "ordered.templates",
         "picture",
         "refused",
         "refused.export-running",
@@ -13175,6 +13179,7 @@ mod samples {
         "refused.gone-first",
         "refused.name-taken",
         "refused.template-taken",
+        "refused.templates",
         "retaken",
         "settled",
         "settled.second",
@@ -13557,17 +13562,21 @@ mod samples {
         samples
             .ask(&rig, "templates-arranged", "PUT", &arranged, order)
             .await;
+        // the still the templates were taken from goes first: the label lists what they make
+        // alone
+        let gone = |job: String| {
+            let rig = &rig;
+            async move {
+                let path = format!("/api/jobs/{job}");
+                let (status, _) = rig.send(reqwest::Method::DELETE, &path, Value::Null).await;
+                assert_eq!(status, 204, "{path}");
+            }
+        };
+        gone(job).await;
+        gone(templates_ordered(&rig, &mut samples, &id, [&white, &lines]).await).await;
         samples
             .ask(&rig, "template-removed", "DELETE", &one, Sent::Nothing)
             .await;
-        let (status, _) = rig
-            .send(
-                reqwest::Method::DELETE,
-                &format!("/api/jobs/{job}"),
-                Value::Null,
-            )
-            .await;
-        assert_eq!(status, 204);
         samples
             .ask(&rig, "label-removed", "DELETE", &path, Sent::Nothing)
             .await;
@@ -13592,6 +13601,42 @@ mod samples {
 
     /// Waits until the job under `label` is in `phase`, and keeps the list of the label as
     /// sample `name`.
+    /// The flow of label `id` as it is read and kept, of the templates `two` (of 画像 A and
+    /// 画像 B), a still ordered of them and one refused, and the label's jobs once it is made.
+    /// The id of the still.
+    async fn templates_ordered(
+        rig: &Rig,
+        samples: &mut Samples,
+        id: &str,
+        two: [&String; 2],
+    ) -> String {
+        let flow = format!("/api/labels/{id}/flow");
+        samples.ask(rig, "flow", "GET", &flow, Sent::Nothing).await;
+        let kept = Sent::Json(json!({"templates": two, "takes": 2}));
+        samples.ask(rig, "flow-kept", "PUT", &flow, kept).await;
+        let order = |takes: &str| {
+            Form::new()
+                .text("kind", "still")
+                .text("label", id.to_owned())
+                .text("templates", two[0].clone())
+                .text("templates", two[1].clone())
+                .text("takes", takes.to_owned())
+                .part("base", file(png(64, 36), "frame.png"))
+        };
+        let ordered = Sent::Form(order("1"));
+        let job = samples
+            .ask(rig, "ordered.templates", "POST", "/api/jobs", ordered)
+            .await;
+        let refused = Sent::Form(order("9"));
+        samples
+            .ask(rig, "refused.templates", "POST", "/api/jobs", refused)
+            .await;
+        let job = job["id"].as_str().unwrap().to_owned();
+        rig.reaches(&job, "done").await;
+        samples.list(rig, "jobs.still-templates", id).await;
+        job
+    }
+
     async fn listed_in(rig: &Rig, samples: &mut Samples, name: &str, label: &str, phase: &str) {
         let id = rig.listed(Some(label)).await[0].clone();
         rig.reaches(&id, phase).await;

@@ -46,7 +46,7 @@ async fn taken(desk: &Rig, words: &str, first: &str, more: &[&str]) {
 /// Makes a test video of `pictures` pictures (24 a second) in the desk's directory: `early`
 /// up to its last picture, which alone is `last`, with the number of each picture (from 1)
 /// burnt into its top left corner, for the eye.
-fn numbered(desk: &Rig, name: &str, early: &str, last: &str, pictures: u32) {
+pub(super) fn numbered(desk: &Rig, name: &str, early: &str, last: &str, pictures: u32) {
     let colour =
         |c: &str, n: u32| format!("color=c={c}:s=160x96:r=24:d={:.6}", f64::from(n) / 24.0);
     let made = std::process::Command::new("ffmpeg")
@@ -856,8 +856,9 @@ async fn the_operations_of_the_foot_stay_where_they_are(page: Arc<Page>, desk: A
         pictures_read(&page, LAST).await;
         let first = page.js(PLACES, Value::Null).await;
         // the desk offers several models of each kind: 別のモデルで作る is there as well; a
-        // video has 続きを作成 where a still has 次に使う, 保存する and 調整テンプレートとして保存
-        let operations = if kind == "video" { 8 } else { 9 };
+        // video has コマを切り出す, 後処理 and 続きを作成 where a still has 次に使う, 保存する and
+        // 調整テンプレートとして保存
+        let operations = 9;
         assert_eq!(
             first.as_array().unwrap().len(),
             operations,
