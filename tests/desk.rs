@@ -459,15 +459,14 @@ impl Rig {
             .unwrap()
     }
 
-    /// The files ComfyUI's output directory holds for the desk.
+    /// The files ComfyUI's output directory holds for the desk, in the directories it has
+    /// ComfyUI save in: those of the labels that are not R18, of the R18 labels, and of the
+    /// versions before 0.1.70.
     fn saved(&self) -> Vec<String> {
-        std::fs::read_dir(self.path("output/video/desk"))
-            .map(|entries| {
-                entries
-                    .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-                    .collect()
-            })
-            .unwrap_or_default()
+        ["tmp", "tmp-r18", "video/desk"]
+            .into_iter()
+            .flat_map(|dir| self.files(&format!("output/{dir}")))
+            .collect()
     }
 
     /// The pictures ComfyUI's input directory holds, with their sizes.
@@ -785,6 +784,12 @@ fn named_after(name: &str, label: &str) -> bool {
         })
 }
 
+/// The stem of the take a prefix the desk had ComfyUI save under names: under a label that is
+/// not R18, or under an R18 label.
+fn saved_stem(prefix: &str) -> Option<&str> {
+    (prefix.strip_prefix("tmp/")).or_else(|| prefix.strip_prefix("tmp-r18/"))
+}
+
 fn words(instruction: &str) -> Form {
     Form::new().text("instruction", instruction.to_owned())
 }
@@ -844,10 +849,10 @@ async fn words_become_a_video() {
     assert_eq!(graph["131"]["inputs"]["noise_seed"], job["seed"]);
     assert_eq!(
         graph["92"]["inputs"]["filename_prefix"],
-        format!("video/desk/{id}")
+        format!("tmp/{id}")
     );
 
-    assert_eq!(job["video"], format!("video/desk/{id}_00001_.mp4"));
+    assert_eq!(job["video"], format!("tmp/{id}_00001_.mp4"));
     let sample = std::fs::read(format!("{SUPPORT}/sample.mp4")).unwrap();
     let part = rig
         .http
@@ -1561,7 +1566,7 @@ async fn deleting_a_job_removes_its_pictures_and_its_video() {
         .ordered(words("猫").part("first", file(png(8, 8), "a.png")))
         .await;
     rig.reaches(&id, "done").await;
-    let video = rig.path(&format!("output/video/desk/{id}_00001_.mp4"));
+    let video = rig.path(&format!("output/tmp/{id}_00001_.mp4"));
     let kept = rig.path(&format!("state/jobs/{id}"));
     assert!(video.is_file() && kept.join("first.png").is_file(), "kept");
 
@@ -2394,7 +2399,7 @@ async fn a_job_put_under_an_r18_label_takes_its_files_and_its_video_along() {
         .ordered(words("猫が振り向く").part("first", file(png(8, 8), "a.png")))
         .await;
     rig.reaches(&id, "done").await;
-    let saved = rig.path(&format!("output/video/desk/{id}_00001_.mp4"));
+    let saved = rig.path(&format!("output/tmp/{id}_00001_.mp4"));
     let plain = rig.path(&format!("state/jobs/{id}"));
     let zoned = rig.path(&format!("state/r18/jobs/{id}"));
     assert!(
@@ -2605,8 +2610,8 @@ async fn a_video_comfyui_has_just_saved_is_not_lost_when_its_job_goes_into_the_z
     let id = rig.ordered(words("猫が振り向く")).await;
     rig.reaches(&id, "generating").await;
     // ComfyUI has saved the video; the desk has not asked yet
-    std::fs::create_dir_all(rig.path("output/video/desk")).unwrap();
-    let saved = rig.path(&format!("output/video/desk/{id}_00001_.mp4"));
+    std::fs::create_dir_all(rig.path("output/tmp")).unwrap();
+    let saved = rig.path(&format!("output/tmp/{id}_00001_.mp4"));
     std::fs::copy(format!("{SUPPORT}/sample.mp4"), &saved).unwrap();
 
     assert_eq!(rig.relabel(&id, &zone).await.0, 200);
@@ -3006,7 +3011,7 @@ async fn a_failed_export_says_where_it_stopped() {
     rig.clear("depot_full");
     assert!(rig.files("state/exports").is_empty(), "nothing is left");
 
-    std::fs::remove_file(rig.path(&format!("output/video/desk/{id}_00001_.mp4"))).unwrap();
+    std::fs::remove_file(rig.path(&format!("output/tmp/{id}_00001_.mp4"))).unwrap();
     let (status, again) = rig.export(&study).await;
     assert_eq!(status, 202, "a failed export can be tried again: {again}");
     let failed = rig.exported(&study, "failed").await;
@@ -3897,10 +3902,7 @@ async fn a_picture_is_changed_into_a_still_by_an_image_model() {
     assert_eq!(graph["129"]["class_type"], "KSampler");
     assert_eq!(graph["129"]["inputs"]["seed"], 42);
     assert_eq!(graph["scale_1"]["inputs"]["resize_type.megapixels"], 2.0);
-    assert_eq!(
-        graph["9"]["inputs"]["filename_prefix"],
-        format!("video/desk/{id}")
-    );
+    assert_eq!(graph["9"]["inputs"]["filename_prefix"], format!("tmp/{id}"));
     let classes = rig.classes();
     assert!(
         !classes.iter().any(|class| class.contains("Video")),
@@ -3912,7 +3914,7 @@ async fn a_picture_is_changed_into_a_still_by_an_image_model() {
     assert_ne!(loaded("load_1"), loaded("load_2"));
 
     // the still is kept where the videos are, and served as a picture
-    assert_eq!(job["video"], format!("video/desk/{id}_00001_.png"));
+    assert_eq!(job["video"], format!("tmp/{id}_00001_.png"));
     let (status, kind, bytes) = rig.fetched(&format!("/api/jobs/{id}/still")).await;
     assert_eq!((status, kind.as_str()), (200, "image/png"));
     assert_eq!(image::load_from_memory(&bytes).unwrap().width(), 64);
@@ -4295,7 +4297,7 @@ async fn a_video_is_asked_of_comfyui_as_before_on_a_desk_that_offers_stills() {
         let mut graph = rig.graph();
         assert_eq!(
             graph["92"]["inputs"]["filename_prefix"],
-            format!("video/desk/{id}")
+            format!("tmp/{id}")
         );
         graph["92"]["inputs"]["filename_prefix"] = Value::Null;
         graphs.push(graph);
@@ -4702,7 +4704,7 @@ async fn a_still_of_the_third_family_names_its_pictures_by_the_tags_its_model_re
     );
 
     // the still is kept and served like any other
-    assert_eq!(job["video"], format!("video/desk/{id}_00001_.png"));
+    assert_eq!(job["video"], format!("tmp/{id}_00001_.png"));
     let (status, kind, _) = rig.fetched(&format!("/api/jobs/{id}/still")).await;
     assert_eq!((status, kind.as_str()), (200, "image/png"));
 }
@@ -5379,11 +5381,15 @@ mod takes {
 
         /// The graphs ComfyUI was asked to queue for take `n` of a job.
         pub(super) fn graphs(&self, id: &str, n: u64) -> Vec<Value> {
-            let prefix = json!(format!("video/desk/{}", stem(id, n)));
+            let stem = stem(id, n);
+            let prefixes = [
+                json!(format!("tmp/{stem}")),
+                json!(format!("tmp-r18/{stem}")),
+            ];
             let saves = |graph: &Value| {
                 (graph.as_object().into_iter())
                     .flat_map(|nodes| nodes.values())
-                    .any(|node| node["inputs"]["filename_prefix"] == prefix)
+                    .any(|node| prefixes.contains(&node["inputs"]["filename_prefix"]))
             };
             let posts = self.posts("comfyui", "/prompt").into_iter();
             posts
@@ -5420,7 +5426,7 @@ mod takes {
         let job = rig.reaches(id, "done").await;
         assert_eq!(job["using"], 1);
         assert_eq!(job["takes"][0]["phase"], "done");
-        assert_eq!(job["video"], format!("video/desk/{id}_00001_.mp4"));
+        assert_eq!(job["video"], format!("tmp/{id}_00001_.mp4"));
         let (status, used) = rig.bytes(&format!("/api/jobs/{id}/video")).await;
         let (_, first) = rig.bytes(&format!("/api/jobs/{id}/takes/1/video")).await;
         assert_eq!(status, 200);
@@ -5591,7 +5597,7 @@ mod takes {
                     let prefix = nodes
                         .values()
                         .find_map(|node| node["inputs"]["filename_prefix"].as_str())?;
-                    Some(prefix.trim_start_matches("video/desk/").to_owned())
+                    Some(saved_stem(prefix).unwrap_or(prefix).to_owned())
                 })
                 .collect()
         }
@@ -6259,7 +6265,7 @@ mod takes {
         rig.reaches(&id, "done").await;
         let second = rig.added(&id).await;
         rig.take_reaches(&id, second, "done").await;
-        let saved = |n: u64| rig.path(&format!("output/video/desk/{}_00001_.mp4", stem(&id, n)));
+        let saved = |n: u64| rig.path(&format!("output/tmp/{}_00001_.mp4", stem(&id, n)));
         assert!(saved(1).is_file() && saved(second).is_file());
         let (status, _) = rig.choose(&id, json!(second)).await;
         assert_eq!(status, 200);
@@ -8692,7 +8698,7 @@ mod restart {
             .into_iter()
             .filter(|name| name.starts_with(&format!("{stem}_")))
             .map(|name| {
-                let bytes = std::fs::read(rig.path(&format!("output/video/desk/{name}"))).unwrap();
+                let bytes = std::fs::read(rig.path(&format!("output/tmp/{name}"))).unwrap();
                 (name, bytes)
             })
             .collect();
@@ -8710,7 +8716,7 @@ mod restart {
         went: &Value,
     ) {
         for (file, bytes) in files {
-            std::fs::write(rig.path(&format!("output/video/desk/{file}")), bytes).unwrap();
+            std::fs::write(rig.path(&format!("output/tmp/{file}")), bytes).unwrap();
         }
         std::fs::create_dir_all(rig.path("state/left")).unwrap();
         std::fs::write(
@@ -8772,13 +8778,13 @@ mod restart {
 
     /// How often ComfyUI was asked to queue the graph of job `id`.
     fn queued(rig: &Rig, id: &str) -> usize {
-        let prefix = json!(format!("video/desk/{id}"));
+        let prefixes = [json!(format!("tmp/{id}")), json!(format!("tmp-r18/{id}"))];
         let saves = |graph: &Value| {
             graph
                 .as_object()
                 .into_iter()
                 .flat_map(|nodes| nodes.values())
-                .any(|node| node["inputs"]["filename_prefix"] == prefix)
+                .any(|node| prefixes.contains(&node["inputs"]["filename_prefix"]))
         };
         rig.posts("comfyui", "/prompt")
             .iter()
@@ -8795,7 +8801,7 @@ mod restart {
                 let prefix = nodes
                     .values()
                     .find_map(|node| node["inputs"]["filename_prefix"].as_str())?;
-                prefix.strip_prefix("video/desk/").map(str::to_owned)
+                saved_stem(prefix).map(str::to_owned)
             })
             .collect()
     }
@@ -8959,7 +8965,7 @@ mod restart {
         assert_eq!(queued(&rig, &id), 1, "not queued again");
         assert_eq!(
             job["video"],
-            format!("video/desk/{id}_00001_.mp4"),
+            format!("tmp/{id}_00001_.mp4"),
             "what ComfyUI made"
         );
         assert!(job["took"]["generating"].as_f64().unwrap() >= 1.5, "{job}");
@@ -9036,6 +9042,7 @@ mod restart {
         let mut rig = Rig::new().await;
         let id = ended_while_generating(&mut rig, KILL).await;
         rig.set("comfy_restarted", "");
+        // where a version before 0.1.70 had it saved
         let saved = rig.path(&format!("output/video/desk/{id}_00001_.mp4"));
         std::fs::create_dir_all(saved.parent().unwrap()).unwrap();
         std::fs::copy(format!("{SUPPORT}/sample.mp4"), &saved).unwrap();
@@ -9053,12 +9060,56 @@ mod restart {
     }
 
     #[tokio::test]
+    async fn a_take_of_an_r18_label_the_version_before_sent_is_taken_in_from_where_it_saved() {
+        let mut rig = Rig::stills().await;
+        let zone = rig.label("zone", true).await;
+        rig.set("hold", "");
+        let id = rig
+            .ordered(super::steps::three(true).text("label", zone))
+            .await;
+        rig.reaches(&id, "generating").await;
+        rig.posted("comfyui", "/prompt").await;
+        rig.kill_server(KILL);
+        // ComfyUI makes the take as a version before 0.1.70 queued it: saved under video/desk/
+        let sent = rig.posts("comfyui", "/prompt").pop().unwrap();
+        let mut graph = sent["prompt"].clone();
+        for node in graph.as_object_mut().unwrap().values_mut() {
+            if let Some(prefix) = node["inputs"]["filename_prefix"].as_str() {
+                let before = prefix.replacen("tmp-r18/", "video/desk/", 1);
+                assert_ne!(before, prefix, "saved apart");
+                node["inputs"]["filename_prefix"] = json!(before);
+            }
+        }
+        let queued = rig
+            .http
+            .post(format!("http://127.0.0.1:{}/prompt", rig.comfy))
+            .json(&json!({"prompt": graph, "prompt_id": sent["prompt_id"]}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(queued.status(), 200);
+        rig.start_server().await;
+        rig.clear("hold");
+        let job = rig.reaches(&id, "done").await;
+        assert_eq!(job["video"], "still.png");
+        assert_eq!(
+            job["takes"][0]["midway"],
+            json!(["still-step1.png", "still-step2.png"])
+        );
+        let dir = rig.path(&format!("state/r18/jobs/{id}"));
+        for name in ["still.png", "still-step1.png", "still-step2.png"] {
+            assert!(dir.join(name).is_file(), "{name} lies in the zone");
+        }
+        assert!(rig.saved().is_empty(), "{:?}", rig.saved());
+    }
+
+    #[tokio::test]
     async fn a_video_comfyui_had_not_finished_writing_is_made_again() {
         let mut rig = Rig::new().await;
         let id = ended_while_generating(&mut rig, KILL).await;
         rig.set("comfy_restarted", "");
         rig.clear("hold");
-        let saved = rig.path(&format!("output/video/desk/{id}_00001_.mp4"));
+        let saved = rig.path(&format!("output/tmp/{id}_00001_.mp4"));
         std::fs::create_dir_all(saved.parent().unwrap()).unwrap();
         let sample = std::fs::read(format!("{SUPPORT}/sample.mp4")).unwrap();
         std::fs::write(&saved, &sample[..sample.len() / 2]).unwrap();
@@ -11685,7 +11736,7 @@ mod leases {
                     let prefix = nodes
                         .values()
                         .find_map(|node| node["inputs"]["filename_prefix"].as_str())?;
-                    format!("prompt {}", prefix.strip_prefix("video/desk/")?)
+                    format!("prompt {}", saved_stem(prefix)?)
                 }
                 ("comfyui", "/history") if call["body"]["delete"].is_array() => "forget".to_owned(),
                 _ => return None,
@@ -14352,7 +14403,7 @@ mod steps {
 
     /// The prefixes a graph of three steps saves take `stem` under, in their order.
     fn three_saves(stem: &str) -> [String; 3] {
-        ["", "_step1", "_step2"].map(|after| format!("video/desk/{stem}{after}"))
+        ["", "_step1", "_step2"].map(|after| format!("tmp/{stem}{after}"))
     }
 
     /// The prompts the conditionings of the graph ComfyUI was sent last carry.
@@ -14430,13 +14481,13 @@ mod steps {
         );
 
         // the take's still is the last step's picture; those on the way are kept and served
-        assert_eq!(job["video"], format!("video/desk/{id}_00001_.png"));
+        assert_eq!(job["video"], format!("tmp/{id}_00001_.png"));
         let take = &job["takes"][0];
         assert_eq!(
             take["midway"],
             json!([
-                format!("video/desk/{id}_step1_00001_.png"),
-                format!("video/desk/{id}_step2_00001_.png"),
+                format!("tmp/{id}_step1_00001_.png"),
+                format!("tmp/{id}_step2_00001_.png"),
             ])
         );
         for (k, served) in [("1", 200), ("2", 200), ("3", 404), ("0", 404), ("x", 404)] {
@@ -14457,6 +14508,44 @@ mod steps {
         assert_eq!(take["midway"].as_array().unwrap().len(), 2, "{take}");
         assert_eq!(prompts(&rig.graph()), written);
         assert_eq!(saved_as(&rig.graph()), three_saves(&takes::stem(&id, n)));
+    }
+
+    #[tokio::test]
+    async fn what_is_made_is_saved_apart_by_whether_its_label_is_r18() {
+        let rig = Rig::stills().await;
+        let zone = rig.label("zone", true).await;
+        for (label, dir) in [("default".to_owned(), "tmp/"), (zone, "tmp-r18/")] {
+            for (form, kept) in [
+                (words("猫が振り向く"), "video.mp4"),
+                (still("猫の毛を白くする"), "still.png"),
+                (three(true), "still-step2.png"),
+            ] {
+                let id = rig.ordered(form.text("label", label.clone())).await;
+                rig.reaches(&id, "done").await;
+                let graph = rig.graph();
+                let saves: Vec<&str> = (graph.as_object().unwrap().values())
+                    .filter_map(|node| node["inputs"]["filename_prefix"].as_str())
+                    .collect();
+                assert!(!saves.is_empty(), "{graph}");
+                assert!(saves.iter().all(|save| save.starts_with(dir)), "{saves:?}");
+                if dir == "tmp-r18/" {
+                    // taken out of ComfyUI's output into the zone
+                    let dir = rig.path(&format!("state/r18/jobs/{id}"));
+                    assert!(dir.join(kept).is_file(), "{kept} lies in the zone");
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    while !rig.files("output/tmp-r18").is_empty() {
+                        assert!(Instant::now() < deadline, "{:?}", rig.saved());
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            rig.saved().len(),
+            1 + 1 + 3,
+            "the other label's: {:?}",
+            rig.saved()
+        );
     }
 
     #[tokio::test]
@@ -14501,7 +14590,7 @@ mod steps {
         let record = restart::record(&rig, &id);
         assert!(record.get("steps").is_none(), "{record}");
         assert!(record["takes"][0].get("midway").is_none(), "{record}");
-        assert_eq!(saved_as(&rig.graph()), [format!("video/desk/{id}")]);
+        assert_eq!(saved_as(&rig.graph()), [format!("tmp/{id}")]);
         assert_eq!(rig.saved(), [format!("{id}_00001_.png")]);
     }
 
@@ -14512,11 +14601,12 @@ mod steps {
         let id = rig.ordered(three(true)).await;
         rig.take_reaches(&id, 1, "failed").await;
         rig.clear("comfy_error");
-        // what ComfyUI saved of the making that failed: the first step's picture, and a still
+        // what ComfyUI saved of the making that failed: the first step's picture, and a still,
+        // the one where a version before 0.1.70 had it saved
         let left = [format!("{id}_step1_00009_.png"), format!("{id}_00009_.png")];
-        std::fs::create_dir_all(rig.path("output/video/desk")).unwrap();
-        for name in &left {
-            std::fs::write(rig.path(&format!("output/video/desk/{name}")), png(8, 8)).unwrap();
+        for (dir, name) in ["tmp", "video/desk"].into_iter().zip(&left) {
+            std::fs::create_dir_all(rig.path(&format!("output/{dir}"))).unwrap();
+            std::fs::write(rig.path(&format!("output/{dir}/{name}")), png(8, 8)).unwrap();
         }
         let (status, job) = rig.retake(&id, 1).await;
         assert_eq!(status, 200, "{job}");
@@ -14524,8 +14614,8 @@ mod steps {
         assert_eq!(
             take["midway"],
             json!([
-                format!("video/desk/{id}_step1_00001_.png"),
-                format!("video/desk/{id}_step2_00001_.png"),
+                format!("tmp/{id}_step1_00001_.png"),
+                format!("tmp/{id}_step2_00001_.png"),
             ])
         );
         let saved = rig.saved();

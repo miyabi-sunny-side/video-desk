@@ -620,8 +620,10 @@ class Switch(Base):
         expire()
         if self.path == "/api/done":
             data = json.loads(self.body() or b"null")
-            saved = path(os.path.join("output", "video", "desk"))
-            kept = sorted(os.listdir(saved)) if os.path.isdir(saved) else []
+            # where the desk has ComfyUI save: under the labels that are not R18, the R18 ones,
+            # and before 0.1.70
+            dirs = [path(os.path.join("output", *d)) for d in (["tmp"], ["tmp-r18"], ["video", "desk"])]
+            kept = sorted(name for d in dirs if os.path.isdir(d) for name in os.listdir(d))
             with lock:
                 held = bool(lease[0]) and lease[0]["tenant"] == data.get("tenant")
             note(self.service, "POST", self.path, dict(data, held=held, output=kept, done=done_takes()))

@@ -1258,12 +1258,14 @@ impl Desk {
     /// Removes what ComfyUI saved for these takes, by their [`job::stem`]s, and the desk did
     /// not take in.
     fn sweep(&self, stems: &[String]) {
-        let saved = self.config.output_dir.join(job::prefix(""));
-        for entry in std::fs::read_dir(&saved).into_iter().flatten().flatten() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if stems.iter().any(|stem| job::saved_for(stem, &name)) {
-                let _ = std::fs::remove_file(entry.path());
+        for dir in job::SAVED_IN {
+            let saved = self.config.output_dir.join(dir);
+            for entry in std::fs::read_dir(&saved).into_iter().flatten().flatten() {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if stems.iter().any(|stem| job::saved_for(stem, &name)) {
+                    let _ = std::fs::remove_file(entry.path());
+                }
             }
         }
     }
@@ -3543,14 +3545,16 @@ impl Desk {
             .collect();
         let stem = job::stem(&job.id, take.n);
         let prompt = prompts.first().map_or("", String::as_str);
+        // what is made under an R18 label is saved apart from the first
+        let r18 = self.in_zone(&job.id);
         // every step saves its picture; the last one's is the take's
         let count = 1 + steps.len();
         let prefixes: Vec<String> = (1..=count)
             .map(|k| {
                 if k == count {
-                    job::prefix(&stem)
+                    job::prefix(&stem, r18)
                 } else {
-                    job::midway_prefix(&stem, k)
+                    job::midway_prefix(&stem, k, r18)
                 }
             })
             .collect();
@@ -3864,28 +3868,31 @@ fn apart(told: Progress, stem: &str) -> (Progress, Vec<String>) {
 /// directory `output`, relative to that directory: the still or the video, and the pictures
 /// the steps of a still made on the way.
 fn saved(output: &Path, id: &str) -> Option<Made> {
-    let prefix = job::prefix("");
-    let dir = output.join(&prefix);
-    let mut names: Vec<String> = std::fs::read_dir(&dir)
+    // the directory and the name of each file
+    let mut names: Vec<(&str, String)> = job::SAVED_IN
         .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| job::saved_for(id, name))
+        .flat_map(|dir| {
+            std::fs::read_dir(output.join(dir))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(move |entry| (dir, entry.file_name().to_string_lossy().into_owned()))
+        })
+        .filter(|(_, name)| job::saved_for(id, name))
         .collect();
     names.sort();
-    let whole = |name: &String| {
-        std::fs::read(dir.join(name)).is_ok_and(|bytes| follow::whole(name, &bytes))
+    let whole = |(dir, name): &&(&str, String)| {
+        std::fs::read(output.join(dir).join(name)).is_ok_and(|bytes| follow::whole(name, &bytes))
     };
     let file = names
         .iter()
-        .filter(|name| job::made_for(id, name))
-        .find(|name| whole(name))
-        .map(|name| format!("{prefix}{name}"))?;
+        .filter(|(_, name)| job::made_for(id, name))
+        .find(whole)
+        .map(|(dir, name)| format!("{dir}/{name}"))?;
     let mut midway: Vec<String> = names
         .iter()
-        .filter(|name| whole(name))
-        .map(|name| format!("{prefix}{name}"))
+        .filter(whole)
+        .map(|(dir, name)| format!("{dir}/{name}"))
         .filter(|file| job::midway_step(id, file).is_some())
         .collect();
     midway.sort_by_key(|file| job::midway_step(id, file));

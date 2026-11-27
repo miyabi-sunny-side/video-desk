@@ -1128,12 +1128,18 @@ pub fn card(job: &Job) -> serde_json::Value {
     card
 }
 
+/// The directories of ComfyUI's output this desk has ComfyUI save in: [`prefix`] gives the
+/// first under a label that is not R18 and the second under an R18 label, and the versions
+/// before 0.1.70 gave the last under every label. What lies in any of them for a take is the
+/// take's.
+pub const SAVED_IN: [&str; 3] = ["tmp", "tmp-r18", "video/desk"];
+
 /// Where ComfyUI saves what a take makes, without the counter and the extension: `stem` is
-/// the take's [`stem`]. A still is saved beside the videos: one place holds what the desk had
-/// ComfyUI save.
+/// the take's [`stem`], and `r18` whether the take's job is under an R18 label as it is sent.
+/// A still is saved beside the videos.
 #[must_use]
-pub fn prefix(stem: &str) -> String {
-    format!("video/desk/{stem}")
+pub fn prefix(stem: &str, r18: bool) -> String {
+    format!("{}/{stem}", SAVED_IN[usize::from(r18)])
 }
 
 /// Whether `video` is a file this desk had ComfyUI save: only those are served and deleted.
@@ -1142,7 +1148,15 @@ pub fn owns(video: &str) -> bool {
     let inside = video
         .split('/')
         .all(|part| !part.is_empty() && part != "." && part != "..");
-    inside && !video.contains('\\') && video.starts_with("video/desk/")
+    inside && !video.contains('\\') && saved_name(video).is_some()
+}
+
+/// The name `file`, relative to ComfyUI's output directory, has in the one of [`SAVED_IN`]
+/// it lies in.
+fn saved_name(file: &str) -> Option<&str> {
+    SAVED_IN
+        .iter()
+        .find_map(|dir| file.strip_prefix(dir)?.strip_prefix('/'))
 }
 
 /// The name of the video the first take of a job has once it lies with its job, in the job's
@@ -1209,15 +1223,15 @@ pub fn made_for(stem: &str, file: &str) -> bool {
 /// What ComfyUI's files of the picture step `k` (from 1) of a still's take makes on the way
 /// begin with: they lie beside the take's still, and are saved for the take ([`saved_for`]).
 #[must_use]
-pub fn midway_prefix(stem: &str, k: usize) -> String {
-    prefix(&format!("{stem}{MIDWAY}{k}"))
+pub fn midway_prefix(stem: &str, k: usize, r18: bool) -> String {
+    prefix(&format!("{stem}{MIDWAY}{k}"), r18)
 }
 
 /// The step (from 1) that made `file`, relative to ComfyUI's output directory, on the way to
 /// the still of the take whose [`stem`] is `stem`. `None` for any other file.
 #[must_use]
 pub fn midway_step(stem: &str, file: &str) -> Option<usize> {
-    let name = file.strip_prefix(&prefix(""))?;
+    let name = saved_name(file)?;
     let rest = name.strip_prefix(stem)?.strip_prefix(MIDWAY)?;
     let (k, _) = rest.split_once('_')?;
     let number = k.parse::<usize>().ok()?;
@@ -1838,7 +1852,7 @@ mod tests {
     fn the_files_of_a_take_after_the_first_are_numbered() {
         assert_eq!(stem("j1", 1), "j1", "as before there were takes");
         assert_eq!(stem("j1", 2), "j1-t2");
-        assert_eq!(prefix(&stem("j1", 12)), "video/desk/j1-t12");
+        assert_eq!(prefix(&stem("j1", 12), false), "tmp/j1-t12");
         assert!(saved_for(&stem("j1", 2), "j1-t2_00001_.mp4"));
         assert!(
             !saved_for("j1", "j1-t2_00001_.mp4"),
@@ -2212,14 +2226,25 @@ mod tests {
 
     #[test]
     fn only_videos_saved_for_the_desk_are_its_own() {
-        assert_eq!(prefix("j1"), "video/desk/j1");
-        assert!(owns("video/desk/j1_00001_.mp4"));
+        assert_eq!(prefix("j1", false), "tmp/j1");
+        assert_eq!(prefix("j1", true), "tmp-r18/j1");
+        // and where the versions before 0.1.70 had every label's saved
+        for own in [
+            "tmp/j1_00001_.mp4",
+            "tmp-r18/j1_00001_.png",
+            "video/desk/j1_00001_.mp4",
+        ] {
+            assert!(owns(own), "{own}");
+        }
         for other in [
             "video/other/a.mp4",
             "video/desk/../../etc/passwd",
             "/video/desk/a.mp4",
             "video/desk//a.mp4",
             "video/desk/a\\b.mp4",
+            "tmp-r18x/a.png",
+            "tmp/../a.png",
+            "tmp",
             "",
         ] {
             assert!(!owns(other), "{other:?}");
@@ -2298,6 +2323,8 @@ mod tests {
     #[test]
     fn a_video_lies_in_comfyuis_output_or_with_its_job() {
         assert_eq!(place("video/desk/j1_00001_.mp4"), Some(Place::Output));
+        assert_eq!(place("tmp/j1_00001_.mp4"), Some(Place::Output));
+        assert_eq!(place("tmp-r18/j1_00001_.mp4"), Some(Place::Output));
         assert_eq!(place(KEPT), Some(Place::Kept));
         for other in ["", "video/other/a.mp4", "../video.mp4", "jobs/video.mp4"] {
             assert_eq!(place(other), None, "{other:?}");
@@ -2977,10 +3004,14 @@ mod tests {
 
     #[test]
     fn the_pictures_on_the_way_are_saved_and_kept_apart_from_the_still_of_a_take() {
-        assert_eq!(midway_prefix("j1", 2), "video/desk/j1_step2");
-        assert_eq!(midway_prefix("j1-t3", 1), "video/desk/j1-t3_step1");
-        assert_eq!(midway_step("j1", "video/desk/j1_step2_00001_.png"), Some(2));
+        assert_eq!(midway_prefix("j1", 2, false), "tmp/j1_step2");
+        assert_eq!(midway_prefix("j1-t3", 1, true), "tmp-r18/j1-t3_step1");
+        for dir in SAVED_IN {
+            let file = format!("{dir}/j1_step2_00001_.png");
+            assert_eq!(midway_step("j1", &file), Some(2), "{file}");
+        }
         for file in [
+            "tmp/x/j1_step1_00001_.png",
             "video/desk/j1_00001_.png",
             "video/desk/j1-t2_step1_00001_.png",
             "video/desk/j10_step1_00001_.png",

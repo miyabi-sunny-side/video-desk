@@ -62,7 +62,7 @@
               "waiting": 60,
               "writing": 60
             },
-            "video": "video/desk/id-4_00001_.mp4",
+            "video": "tmp/id-4_00001_.mp4",
             "waiting_for": []
           },
           {
@@ -88,7 +88,7 @@
               "waiting": 60,
               "writing": null
             },
-            "video": "video/desk/id-4-t2_00001_.mp4",
+            "video": "tmp/id-4-t2_00001_.mp4",
             "waiting_for": []
           },
           {
@@ -114,7 +114,7 @@
               "waiting": 60,
               "writing": null
             },
-            "video": "video/desk/id-4-t3_00001_.mp4",
+            "video": "tmp/id-4-t3_00001_.mp4",
             "waiting_for": []
           },
           {
@@ -140,7 +140,7 @@
               "waiting": 60,
               "writing": null
             },
-            "video": "video/desk/id-4-t4_00001_.mp4",
+            "video": "tmp/id-4-t4_00001_.mp4",
             "waiting_for": []
           }
         ],
@@ -151,7 +151,7 @@
           "writing": 60
         },
         "using": 1,
-        "video": "video/desk/id-4_00001_.mp4",
+        "video": "tmp/id-4_00001_.mp4",
         "waiting_for": [],
         "wording": "written"
       }

@@ -71,7 +71,7 @@
           "waiting": 60,
           "writing": 60
         },
-        "video": "video/desk/id-6_00001_.png",
+        "video": "tmp/id-6_00001_.png",
         "waiting_for": []
       },
       {
@@ -103,7 +103,7 @@
           "waiting": 60,
           "writing": null
         },
-        "video": "video/desk/id-6-t2_00001_.png",
+        "video": "tmp/id-6-t2_00001_.png",
         "waiting_for": []
       },
       {
@@ -135,7 +135,7 @@
           "waiting": 60,
           "writing": null
         },
-        "video": "video/desk/id-6-t3_00001_.png",
+        "video": "tmp/id-6-t3_00001_.png",
         "waiting_for": []
       },
       {
@@ -167,7 +167,7 @@
           "waiting": 60,
           "writing": null
         },
-        "video": "video/desk/id-6-t4_00001_.png",
+        "video": "tmp/id-6-t4_00001_.png",
         "waiting_for": []
       }
     ],
@@ -178,7 +178,7 @@
       "writing": null
     },
     "using": 4,
-    "video": "video/desk/id-6-t4_00001_.png",
+    "video": "tmp/id-6-t4_00001_.png",
     "waiting_for": [],
     "wording": "written"
   },

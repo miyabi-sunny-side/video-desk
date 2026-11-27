@@ -67,7 +67,9 @@ It has no authentication: run it on a home network you trust and do not publish 
   (`response_format`). It is used with llama.cpp's server and Gemma 4
 - Optional: gpu-switch, when ComfyUI shares its GPU with other work (0.1.4 or later holds the
   GPU for each video until it is kept; an older one is asked as before); depot-server, to pick
-  pictures from and to write joined videos to (0.1.1 or later, for the R18 labels)
+  pictures from and to write joined videos to (0.1.1 or later, for the R18 labels; 0.1.2 or
+  later keeps what R18 labels make in its zone while it is made, as
+  [Labels and the R18 zone](#labels-and-the-r18-zone) says)
 - Optional, to join videos: `ffmpeg` and `ffprobe` on the `PATH` of video-desk when it
   starts, with the `libx264` and `aac` encoders
 - To build: Rust 1.96 (selected by `rust-toolchain.toml` through `rustup`) and Node.js 24
@@ -426,10 +428,10 @@ Once the records have their new names, `formerly` may be left out.
    video-desk chooses and writes into the job's record first. Without reference
    pictures the first and last pictures go to `MiniMaxH3ImageToVideo`; with them
    `MiniMaxH3ReferenceToVideo` takes the references and the two ends are pinned to frame 0 and
-   frame -1 with `MiniMaxH3AddGuide`. The video is saved as `video/desk/<job>_00001_.mp4` in
-   ComfyUI's output directory, and that of a later take as `video/desk/<job>-t<n>_00001_.mp4`.
-   Under an R18 label it is taken out of there as soon as it is
-   made ([below](#labels-and-the-r18-zone)). The length goes to the model as a number of
+   frame -1 with `MiniMaxH3AddGuide`. The video is saved as `tmp/<job>_00001_.mp4` in
+   ComfyUI's output directory, and that of a later take as `tmp/<job>-t<n>_00001_.mp4`.
+   Under an R18 label it is saved in `tmp-r18/` instead, and taken out of there as soon as it
+   is made ([below](#labels-and-the-r18-zone)). The length goes to the model as a number of
    frames (["How long a video is"](#how-long-a-video-is)).
 6. **Done.** Once the take is kept (its record says `done` and its video lies where the record
    says), or once it has failed or was stopped, and what it left in ComfyUI is taken back out
@@ -787,8 +789,8 @@ follow, and each step takes eight pictures at most.
 
 In the graph the models are loaded once. Each step after the first takes the picture the
 one before it decoded, at the size it has, with the seed of the take, and saves its picture
-as `video/desk/<job>_step<k>_00001_.png` beside the still; under an R18 label these go into
-the zone with the still, and they go with their take.
+as `tmp/<job>_step<k>_00001_.png` beside the still (in `tmp-r18/` under an R18 label, where
+they go into the zone with the still), and they go with their take.
 
 **Templates.** A still that came out well can be kept as a template (調整テンプレート) of its
 label, to make the same change again from another picture. On the card of a still of one
@@ -877,9 +879,9 @@ sigmas (`ManualSigmas`) or in its steps (`BasicScheduler`). With a `pixel_head`,
 picture; without one `VAEDecode` does, and `SplitImageWithAlpha` takes away the alpha
 channel the VAE of this family adds. Either way the still is an opaque PNG.
 
-The still is saved as `video/desk/<job>_00001_.png` in ComfyUI's output
-directory, beside the videos, and under an R18 label it is taken out of there as a video
-is ([below](#labels-and-the-r18-zone)).
+The still is saved as `tmp/<job>_00001_.png` in ComfyUI's output
+directory, beside the videos, and under an R18 label in `tmp-r18/`, where it is taken out
+of as a video is ([below](#labels-and-the-r18-zone)).
 
 On the machine this was measured on (an RTX 5060 Ti with 16 GB, 62 GB of memory, no swap),
 at 2 megapixels and from a frame of a video: a `p-h3-image` model changes a picture in 22
@@ -1027,6 +1029,13 @@ A label marked R18 is a zone, for videos that must not turn up among the others:
   `still.png`, `still-2.png`, … for a still). The
   jobs of the other labels are in `jobs/<job>/`, and their videos and stills stay in
   ComfyUI's output directory.
+- While a take is made, ComfyUI saves what it makes in its output directory: in `tmp-r18/`
+  for a job under an R18 label, in `tmp/` for the others (the label the job is under when
+  the take is sent to ComfyUI decides). A depot-server that watches ComfyUI's output can
+  keep them apart: started with `--label tmp=<source>/tmp --zone tmp-r18=<source>/tmp-r18`
+  (0.1.2 or later), it puts what shows up in `tmp-r18/` under an R18 label from the start,
+  so that it is never listed among the other items, and what shows up in `tmp/` under the
+  label `tmp`. video-desk does not make or name these labels of the depot.
 - What video-desk put into ComfyUI for them is taken back when a take ends, whether it was
   made, failed or was stopped, and finished when video-desk starts again after it stopped on
   the way. The video is moved out of the output directory, where tools
@@ -1544,9 +1553,15 @@ around them.
   it lies in is not. After a power cut a job may be found one step behind: a job that had
   just been queued in ComfyUI is then queued again. Where ComfyUI runs on the same machine,
   it lost the first one with the power.
-- The video of a job under an R18 label is in ComfyUI's output directory while it is made
-  and for about a second after, until video-desk moves it. A tool that reads that directory
-  at that moment sees it, and may keep a copy or a thumbnail of its own.
+- The video of a job under an R18 label is in ComfyUI's output directory, in `tmp-r18/`,
+  while it is made and for about a second after, until video-desk moves it. A tool that
+  reads that directory at that moment and does not keep `tmp-r18/` apart sees it, and may
+  keep a copy or a thumbnail of its own.
+- A job put under an R18 label while a take of it is made has that take saved in `tmp/`, as
+  it was sent, until the take ends and is taken into the zone; a job taken out of an R18
+  label meanwhile has it saved in `tmp-r18/`.
+- What video-desk 0.1.69 and earlier had ComfyUI save lies in `video/desk/`, for every
+  label. It is served, deleted and taken into the zone as before, and is not moved.
 - Taking a job back out of ComfyUI needs ComfyUI to answer. When it does not, as for a job
   that was made earlier and is put under an R18 label while ComfyUI is not running, the
   pictures it uploaded stay in ComfyUI's input directory until video-desk starts again

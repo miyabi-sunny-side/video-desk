@@ -62,7 +62,7 @@
               "waiting": 60,
               "writing": 60
             },
-            "video": "video/desk/id-2_00001_.mp4",
+            "video": "tmp/id-2_00001_.mp4",
             "waiting_for": []
           },
           {
@@ -117,7 +117,7 @@
               "waiting": 60,
               "writing": null
             },
-            "video": "video/desk/id-2-t3_00001_.mp4",
+            "video": "tmp/id-2-t3_00001_.mp4",
             "waiting_for": []
           },
           {
@@ -143,7 +143,7 @@
               "waiting": 60,
               "writing": null
             },
-            "video": "video/desk/id-2-t4_00001_.mp4",
+            "video": "tmp/id-2-t4_00001_.mp4",
             "waiting_for": []
           },
           {
@@ -180,7 +180,7 @@
           "writing": null
         },
         "using": 3,
-        "video": "video/desk/id-2-t3_00001_.mp4",
+        "video": "tmp/id-2-t3_00001_.mp4",
         "waiting_for": [],
         "wording": "written"
       }

@@ -26,8 +26,8 @@
         "label": "id-5",
         "last_take": 1,
         "midway": [
-          "video/desk/id-6_step1_00001_.png",
-          "video/desk/id-6_step2_00001_.png"
+          "tmp/id-6_step1_00001_.png",
+          "tmp/id-6_step2_00001_.png"
         ],
         "model": null,
         "phase": "done",
@@ -85,8 +85,8 @@
               "vae": "image-a-vae.safetensors"
             },
             "midway": [
-              "video/desk/id-6_step1_00001_.png",
-              "video/desk/id-6_step2_00001_.png"
+              "tmp/id-6_step1_00001_.png",
+              "tmp/id-6_step2_00001_.png"
             ],
             "model": null,
             "n": 1,
@@ -102,7 +102,7 @@
               "waiting": 60,
               "writing": 60
             },
-            "video": "video/desk/id-6_00001_.png",
+            "video": "tmp/id-6_00001_.png",
             "waiting_for": []
           }
         ],
@@ -113,7 +113,7 @@
           "writing": 60
         },
         "using": 1,
-        "video": "video/desk/id-6_00001_.png",
+        "video": "tmp/id-6_00001_.png",
         "waiting_for": [],
         "wording": "written"
       }

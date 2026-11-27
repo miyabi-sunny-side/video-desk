@@ -85,7 +85,7 @@
               "waiting": 60,
               "writing": 60
             },
-            "video": "video/desk/id-2_00001_.png",
+            "video": "tmp/id-2_00001_.png",
             "waiting_for": []
           }
         ],
@@ -96,7 +96,7 @@
           "writing": 60
         },
         "using": 1,
-        "video": "video/desk/id-2_00001_.png",
+        "video": "tmp/id-2_00001_.png",
         "waiting_for": [],
         "wording": "written"
       }
