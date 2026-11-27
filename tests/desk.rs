@@ -735,6 +735,39 @@ fn probed(file: &std::path::Path) -> (f64, u64, u64) {
     )
 }
 
+/// What a log line tells after `said`, its message, leaving out the job it names: where the
+/// desk would tell a reason. The time before the message, and the id of the job (its date and
+/// time), hold numbers of their own.
+fn beyond(line: &str, said: &str) -> String {
+    let (_, after) = line.split_once(said).unwrap_or_default();
+    after
+        .split_whitespace()
+        .filter(|field| !field.starts_with("job="))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[test]
+fn a_reason_is_looked_for_beyond_the_time_and_the_job() {
+    let said = "the prompt could not be checked";
+    // the line that tells no reason holds 500 in its time and in the job's id
+    let quiet = format!(
+        "2026-11-27T05:50:06.500123Z  WARN video_desk::desk: {said} job=20261127-055006-2469"
+    );
+    assert!(quiet.contains("500"));
+    assert!(!beyond(&quiet, said).contains("500"), "{quiet}");
+    for told in [
+        format!(
+            "2026-11-27T05:51:16.123456Z  WARN video_desk::desk: {said}: HTTP 500 job=20261127-055116-2a4b"
+        ),
+        format!(
+            "2026-11-27T05:51:16.123456Z  WARN video_desk::desk: {said} job=20261127-055116-2a4b why=500"
+        ),
+    ] {
+        assert!(beyond(&told, said).contains("500"), "{told}");
+    }
+}
+
 /// Whether `name` is `<label>-<date>-<time>.mp4`.
 fn named_after(name: &str, label: &str) -> bool {
     name.strip_prefix(label)
@@ -4423,7 +4456,10 @@ async fn a_prompt_the_reader_cannot_read_is_used_as_it_was_written() {
         warned[0].contains("WARN") && warned[0].contains(&id),
         "{warned:?}"
     );
-    assert!(!warned[0].contains("500"), "why is not told: {warned:?}");
+    assert!(
+        !beyond(&warned[0], "the prompt could not be checked").contains("500"),
+        "why is not told: {warned:?}"
+    );
     rig.clear("llm_check_down");
 
     // nor a reply that is no reading
@@ -7565,8 +7601,7 @@ mod refs {
         let said = rig.logged(&id);
         assert!(
             said.iter().any(|line| line.contains("WARN")
-                && line.contains("reference pictures were not left in the depot")
-                && line.contains("500")),
+                && beyond(line, "reference pictures were not left in the depot").contains("500")),
             "{said:?}"
         );
         assert!(depot_items(&rig).is_empty());
