@@ -212,12 +212,42 @@
 
   /** Starts a screen. A browser that lets nothing play before the user did something leaves the whole stopped. */
   async function start(screen: HTMLVideoElement) {
+    screen.playbackRate = 1;
+    screen.muted = false;
     try {
       await screen.play();
     } catch (error) {
       if (error instanceof DOMException && error.name === "NotAllowedError") {
         playing = false;
       }
+    }
+  }
+
+  /** How long before the video on the stage ends the next one is set moving, in seconds: a browser shows the second picture of a video it sets moving later than that picture's time, by about this much. */
+  const LEAD = 0.055;
+  /** The screen behind the stage was set moving before the video on the stage ended. */
+  let launched = false;
+
+  /** Sets the next video moving, without its sound, a moment before the one on the stage ends: when it takes the stage it moves already. */
+  function launch() {
+    const back = 1 - front;
+    const part = line?.parts[index + 1];
+    const screen = screens[back];
+    if (
+      launched ||
+      !part ||
+      !screen ||
+      held[back] !== source(part.id) ||
+      screen.readyState < 2 ||
+      screen.seeking ||
+      screen.currentTime !== 0
+    ) {
+      return;
+    }
+    launched = true;
+    screen.playbackRate = 1;
+    if (screen.paused) {
+      screen.play().catch(() => {});
     }
   }
 
@@ -229,10 +259,29 @@
     if (!part || !screen) {
       return;
     }
+    launched = false;
     if (held[back] !== source(part.id)) {
       load(back, part.id);
     } else if (screen.currentTime !== 0) {
       screen.currentTime = 0;
+    }
+    if (playing) {
+      arm(screen);
+    } else {
+      screen.pause();
+    }
+  }
+
+  /**
+   * Sets the screen behind the stage playing, without its sound, at a rate of nothing: it
+   * stays on its first picture, and the browser has the file going. A video with sound
+   * otherwise takes some hundredths of a second more from being played to moving.
+   */
+  function arm(screen: HTMLVideoElement) {
+    screen.muted = true;
+    screen.playbackRate = 0;
+    if (screen.paused) {
+      screen.play().catch(() => {});
     }
   }
 
@@ -309,7 +358,7 @@
       held[back] === source(part.id) &&
       screen.readyState >= 2 &&
       !screen.seeking &&
-      screen.currentTime === 0;
+      (launched || screen.currentTime === 0);
     if (!ready) {
       // not read yet: the last picture stays on the stage until it is
       void show(part.start);
@@ -353,6 +402,8 @@
     time = part.start + Math.min(screen.currentTime, part.seconds);
     if (playing && screen.ended) {
       next();
+    } else if (playing && part.seconds - screen.currentTime <= LEAD) {
+      launch();
     }
   }
 
@@ -433,6 +484,10 @@
     if (playing) {
       playing = false;
       screens[front]?.pause();
+      if (!waiting) {
+        // the next video rests as well, at its beginning
+        ahead();
+      }
       return;
     }
     playing = true;
@@ -443,6 +498,7 @@
     const screen = screens[front];
     if (screen && !waiting && !screen.ended) {
       void start(screen);
+      ahead();
     }
   }
 

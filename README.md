@@ -1552,10 +1552,12 @@ around them.
 - The player on the page plays the videos' own files and not the joined one. It shows the
   order and the frame of the joined video, not its pictures as they are encoded
   anew. A video whose frame rate differs from the first one's plays at its own rate. Where
-  one video follows another its first picture is there at once, but the browser takes
-  about a tenth of a second to set a file with sound going: the first picture stands that
-  much longer, the sound has a gap as short, and the whole takes that much longer than
-  the joined video for each of its videos. A video without sound begins at once. A video
+  one video follows another, the next one is set moving without its sound a moment before
+  the one before it ends, since a browser takes a while to set a file with sound going: its
+  pictures follow at once, and its sound comes in when it takes the stage, a few hundredths
+  of a second into it. On a busy machine its first picture can stand a frame of the page
+  shorter or longer than in the joined video. The first video takes about a tenth of a
+  second to begin. A video
   that is not read yet when its turn comes is waited for on the last picture of the one
   before.
 - The player reads the length of every video when it opens, one after the other, and begins

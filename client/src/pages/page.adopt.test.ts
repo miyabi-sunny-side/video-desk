@@ -82,7 +82,10 @@ const kept = (id: string) =>
 async function played(): Promise<string[]> {
   await play();
   const seen: string[] = [];
-  const screens = () => [...player()!.querySelectorAll("video")];
+  // the screen in front plays; the other one may stand ready, playing at a rate of nothing
+  const screens = () => [
+    ...player()!.querySelectorAll<HTMLVideoElement>("video.front"),
+  ];
   for (let turn = 0; turn < 10; turn += 1) {
     await waitFor(() =>
       expect(

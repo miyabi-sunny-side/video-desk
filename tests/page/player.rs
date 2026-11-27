@@ -336,6 +336,70 @@ async fn the_videos_of_a_label_play_one_after_the_other(page: Arc<Page>, desk: A
     page.shot("preview-ended", true).await;
 }
 
+/// Makes a test video of a second at 24 pictures a second, with sound: its first picture is
+/// `first`, the others are `rest`.
+fn opening(desk: &Rig, name: &str, first: &str, rest: &str) {
+    let colour =
+        |c: &str, n: u32| format!("color=c={c}:s=160x96:r=24:d={:.6}", f64::from(n) / 24.0);
+    let made = std::process::Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-y"])
+        .args(["-f", "lavfi", "-i", &colour(first, 1)])
+        .args(["-f", "lavfi", "-i", &colour(rest, 23)])
+        .args([
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=44100:duration=1",
+        ])
+        .args(["-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v]"])
+        .args(["-map", "[v]", "-map", "2:a", "-c:a", "aac", "-shortest"])
+        .args(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
+        .arg(desk.path(name))
+        .status()
+        .unwrap();
+    assert!(made.success(), "the test video {name}");
+}
+
+async fn videos_with_sound_go_on_from_one_to_the_next_without_a_halt(
+    page: Arc<Page>,
+    desk: Arc<Rig>,
+) {
+    page.open(&desk.url("/")).await;
+    cards_are(&page, 3, true).await;
+    let lengths = lengths(&page).await;
+    page.js(NOTE, Value::Null).await;
+    play(&page, "未分類").await;
+    page.until(
+        "the player has played the videos",
+        "return window.notes.some((note) => note.state === 'ended');",
+        Value::Null,
+    )
+    .await;
+    let notes = page.js("return window.notes;", Value::Null).await;
+    let notes = notes.as_array().unwrap();
+    let at = |colour: &str| {
+        let note = notes.iter().find(|note| note["colour"] == colour);
+        number(&note.unwrap_or_else(|| panic!("{colour} was not shown"))["at"])
+    };
+    // the second picture of the next video follows its first as at a seam of the joined
+    // video: a picture is 0.042 seconds
+    for (first, second) in [("cyan", "lime"), ("yellow", "blue")] {
+        let stood = (at(second) - at(first)) / 1000.0;
+        assert!(
+            stood < 0.06,
+            "the first picture, {first}, stood for {stood} seconds"
+        );
+    }
+    // from the second picture of the first video to that of the third, the first two videos
+    // and their seams take as long as the two videos are: 0.03 seconds for each at most
+    let took = (at("blue") - at("red")) / 1000.0;
+    let two = lengths[0] + lengths[1];
+    assert!(
+        (took - two).abs() < 0.03 * 2.0,
+        "{took} seconds for videos of {two}"
+    );
+}
+
 async fn the_player_is_stopped_and_moved(page: Arc<Page>, desk: Arc<Rig>) {
     // the buttons, the keys and where the player stands are page.player.test.ts's (jsdom);
     // here, the picture the browser draws on the stage there
@@ -575,6 +639,25 @@ pub(super) const GROUPS: &[Group] = &[
         &[test!(
             "videos whose lengths do not add up evenly are found where they begin",
             videos_of_uneven_lengths_are_found_where_they_begin
+        )],
+    ),
+    (
+        set_up!(|desk| {
+            // a first picture of its own: the second one shows when the video moves
+            for (name, first, rest) in [
+                ("open-red.mp4", "magenta", "red"),
+                ("open-lime.mp4", "cyan", "lime"),
+                ("open-blue.mp4", "yellow", "blue"),
+            ] {
+                opening(&desk, name, first, rest);
+                desk.set("sample", name);
+                made(&desk, &[("instruction", &format!("{rest} の動画"))]).await;
+            }
+            desk.clear("sample");
+        }),
+        &[test!(
+            "videos with sound go on from one to the next without a halt",
+            videos_with_sound_go_on_from_one_to_the_next_without_a_halt
         )],
     ),
 ];
