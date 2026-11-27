@@ -101,6 +101,11 @@ pub enum Refusal {
     NotOneStep,
     /// The take is not one of the job's, or it has not made its still.
     NotMade,
+    /// The template would have more reference pictures than this, the most a still takes
+    /// beside the picture it changes.
+    TooManyRefs(usize),
+    /// The template has no reference picture of that file.
+    NoSuchPicture,
 }
 
 /// A prompt as it is kept: the line breaks a browser sends as the user typed them, without the
@@ -200,6 +205,21 @@ pub fn drawn(job: &Job, n: u32) -> Result<Drawn, Refusal> {
         },
         refs: job.pictures.refs.clone(),
     })
+}
+
+/// The name of a reference picture added to template `one`, a file of the kind `ext`: one it
+/// does not have, nor the small copy of, from a timestamp and some noise. A name taken from a
+/// picture added before and taken out again would have the page show the picture before.
+#[must_use]
+pub fn picture_file(one: &Template, ext: &str, stamp: &str, noise: u32) -> String {
+    let mut noise = noise;
+    loop {
+        let file = format!("ref-{}.{ext}", job::id(stamp, noise));
+        if !one.has(&file) && !one.has(&job::thumb(&file)) {
+            return file;
+        }
+        noise = noise.wrapping_add(1);
+    }
 }
 
 /// The most takes an order of templates asks for.
@@ -423,6 +443,53 @@ impl Templates {
             .position(|one| one.id == id)
             .ok_or(Refusal::NoSuchTemplate)?;
         Ok(self.0.remove(at))
+    }
+
+    fn get_mut(&mut self, id: &str) -> Result<&mut Template, Refusal> {
+        let found = self.0.iter_mut().find(|one| one.id == id);
+        found.ok_or(Refusal::NoSuchTemplate)
+    }
+
+    /// Adds `pictures` after the reference pictures of template `id`, which has at most `most`.
+    pub fn add_refs(
+        &mut self,
+        id: &str,
+        pictures: Vec<Picture>,
+        most: usize,
+    ) -> Result<Template, Refusal> {
+        let one = self.get_mut(id)?;
+        if one.refs.len() + pictures.len() > most {
+            return Err(Refusal::TooManyRefs(most));
+        }
+        one.refs.extend(pictures);
+        Ok(one.clone())
+    }
+
+    /// Takes the reference picture of `file` out of template `id`, and answers with it.
+    pub fn remove_ref(&mut self, id: &str, file: &str) -> Result<Picture, Refusal> {
+        let one = self.get_mut(id)?;
+        let at = one.refs.iter().position(|picture| picture.file == file);
+        Ok(one.refs.remove(at.ok_or(Refusal::NoSuchPicture)?))
+    }
+
+    /// Puts the reference pictures of template `id` in the order of `asked`, their files, as
+    /// [`Templates::arrange`] puts the templates.
+    pub fn arrange_refs(&mut self, id: &str, asked: &[String]) -> Result<Template, Refusal> {
+        let one = self.get_mut(id)?;
+        let current: Vec<&str> = one
+            .refs
+            .iter()
+            .map(|picture| picture.file.as_str())
+            .collect();
+        let settled = order::settled(&current, asked);
+        let mut left = std::mem::take(&mut one.refs);
+        for file in settled {
+            if let Some(at) = left.iter().position(|picture| picture.file == file) {
+                one.refs.push(left.remove(at));
+            }
+        }
+        one.refs.append(&mut left);
+        Ok(one.clone())
     }
 
     /// Puts the templates in the order of `asked`, their ids, as [`order::settled`] reads a
@@ -836,6 +903,95 @@ mod tests {
         assert_eq!(
             one.dir(Path::new("/s/phrases/l")),
             Path::new("/s/phrases/l/c")
+        );
+    }
+
+    fn picture(file: &str) -> Picture {
+        Picture {
+            file: file.into(),
+            width: 64,
+            height: 48,
+            name: None,
+            depot: None,
+        }
+    }
+
+    fn files(one: &Template) -> Vec<&str> {
+        one.refs
+            .iter()
+            .map(|picture| picture.file.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn pictures_are_added_to_a_template_removed_and_put_in_order() {
+        let mut templates = templates();
+        let added = templates
+            .add_refs("b", vec![picture("ref1.png"), picture("ref2.png")], 3)
+            .expect("room");
+        assert_eq!(files(&added), ["ref1.png", "ref2.png"]);
+        let added = templates
+            .add_refs("b", vec![picture("ref3.png")], 3)
+            .expect("room for one more");
+        assert_eq!(files(&added), ["ref1.png", "ref2.png", "ref3.png"]);
+        assert_eq!(
+            templates.add_refs("b", vec![picture("ref4.png")], 3),
+            Err(Refusal::TooManyRefs(3)),
+            "no more than the most beside the picture to change"
+        );
+        assert_eq!(
+            templates.add_refs("x", vec![picture("ref4.png")], 3),
+            Err(Refusal::NoSuchTemplate)
+        );
+
+        // an order that may be older than the pictures, as that of the templates
+        let arranged = templates
+            .arrange_refs(
+                "b",
+                &["ref3.png".into(), "gone.png".into(), "ref1.png".into()],
+            )
+            .expect("arranged");
+        assert_eq!(files(&arranged), ["ref3.png", "ref1.png", "ref2.png"]);
+        assert_eq!(
+            templates.arrange_refs("x", &[]),
+            Err(Refusal::NoSuchTemplate)
+        );
+
+        let removed = templates.remove_ref("b", "ref1.png").expect("removed");
+        assert_eq!(removed.file, "ref1.png");
+        assert_eq!(files(&templates.all()[1]), ["ref3.png", "ref2.png"]);
+        for (id, file) in [
+            ("b", "ref1.png"),
+            ("b", "ref2.thumb.jpg"),
+            ("x", "ref2.png"),
+        ] {
+            let refused = templates.remove_ref(id, file);
+            let why = if id == "x" {
+                Refusal::NoSuchTemplate
+            } else {
+                Refusal::NoSuchPicture
+            };
+            assert_eq!(refused, Err(why), "{id} {file}");
+        }
+        assert!(templates.all()[0].refs.is_empty(), "the other is untouched");
+    }
+
+    #[test]
+    fn a_picture_added_to_a_template_has_a_name_it_never_had() {
+        let mut one = templates().all()[0].clone();
+        one.refs = vec![picture("ref1.png")];
+        let file = picture_file(&one, "png", "20261128-020000", 0x1a2b);
+        assert_eq!(file, "ref-20261128-020000-1a2b.png");
+        one.refs.push(picture(&file));
+        assert_eq!(
+            picture_file(&one, "png", "20261128-020000", 0x1a2b),
+            "ref-20261128-020000-1a2c.png",
+            "one it has is passed over"
+        );
+        assert_eq!(
+            picture_file(&one, "webp", "20261128-020000", 0x1a2b),
+            "ref-20261128-020000-1a2c.webp",
+            "and one of another kind, whose small copy it has"
         );
     }
 

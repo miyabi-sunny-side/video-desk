@@ -55,8 +55,16 @@ pub fn app(desk: Arc<Desk>) -> Router {
             patch(change_template).delete(remove_template),
         )
         .route(
+            "/labels/{id}/templates/{template}/pictures",
+            post(add_template_pictures),
+        )
+        .route(
+            "/labels/{id}/templates/{template}/pictures/order",
+            put(arrange_template_pictures),
+        )
+        .route(
             "/labels/{id}/templates/{template}/pictures/{file}",
-            get(template_picture),
+            get(template_picture).delete(remove_template_picture),
         )
         .route("/jobs", get(jobs).post(order))
         .route("/jobs/{id}", patch(change_job).delete(delete))
@@ -229,6 +237,7 @@ fn unchanged(unchanged: Unchanged, named: bool) -> Response {
     let (status, error, message) = match unchanged {
         Unchanged::NoSuchJob => return not_found(),
         Unchanged::Template(refusal) => return untemplated(refusal),
+        Unchanged::Picture(refused) => return refusal(refused),
         Unchanged::Flow(untaken) => return unflowed(&untaken),
         Unchanged::NoSuchModel => {
             return problem(
@@ -326,6 +335,16 @@ fn untemplated(refusal: template::Refusal) -> Response {
             StatusCode::CONFLICT,
             "not_made",
             "a template is taken from a take that made its still".to_owned(),
+        ),
+        R::TooManyRefs(most) => (
+            StatusCode::BAD_REQUEST,
+            "too_many_refs",
+            format!("at most {most} reference pictures"),
+        ),
+        R::NoSuchPicture => (
+            StatusCode::NOT_FOUND,
+            "no_such_picture",
+            "the template has no such picture".to_owned(),
         ),
     };
     problem(status, error, message)
@@ -477,6 +496,75 @@ async fn arrange_templates(
     Json(new): Json<TemplateOrder>,
 ) -> Response {
     match desk.arrange_templates(&id, &new.templates) {
+        Ok(templates) => Json(shown_templates(&templates)).into_response(),
+        Err(refused) => unchanged(refused, true),
+    }
+}
+
+/// Adds reference pictures to a template: the `ref` parts of a form, each a file or a picture
+/// named as an order names it, and after a file the depot item it came from (`ref_depot`).
+async fn add_template_pictures(
+    State(desk): State<Arc<Desk>>,
+    Path((id, one)): Path<(String, String)>,
+    mut multipart: Multipart,
+) -> Response {
+    let invalid = |message: String| problem(StatusCode::BAD_REQUEST, "invalid", message);
+    let mut form = Form::default();
+    loop {
+        let part = match multipart.next_field().await {
+            Ok(Some(part)) => part,
+            Ok(None) => break,
+            Err(e) => return invalid(e.to_string()),
+        };
+        let name = part.name().unwrap_or("").to_owned();
+        if !matches!(name.as_str(), "ref" | "ref_depot") {
+            return invalid(format!("unknown field {name:?}: a template is given ref"));
+        }
+        let read = match part.file_name().map(str::to_owned) {
+            Some(handed) => match part.bytes().await {
+                Ok(bytes) => file_field(&mut form, &name, bytes.to_vec(), handed),
+                Err(e) => Err(e.to_string()),
+            },
+            None => match part.text().await {
+                Ok(value) => field(&mut form, &name, &value),
+                Err(e) => Err(e.to_string()),
+            },
+        };
+        if let Err(message) = read {
+            return invalid(message);
+        }
+    }
+    if form.refs.is_empty() {
+        return invalid("no ref: give the template a picture".to_owned());
+    }
+    match desk.add_template_pictures(&id, &one, form.refs).await {
+        Ok(templates) => (StatusCode::CREATED, Json(shown_templates(&templates))).into_response(),
+        Err(refused) => unchanged(refused, true),
+    }
+}
+
+async fn remove_template_picture(
+    State(desk): State<Arc<Desk>>,
+    Path((id, one, file)): Path<(String, String, String)>,
+) -> Response {
+    match desk.remove_template_picture(&id, &one, &file) {
+        Ok(templates) => Json(shown_templates(&templates)).into_response(),
+        Err(refused) => unchanged(refused, true),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PictureOrder {
+    refs: Vec<String>,
+}
+
+async fn arrange_template_pictures(
+    State(desk): State<Arc<Desk>>,
+    Path((id, one)): Path<(String, String)>,
+    Json(new): Json<PictureOrder>,
+) -> Response {
+    match desk.arrange_template_pictures(&id, &one, &new.refs) {
         Ok(templates) => Json(shown_templates(&templates)).into_response(),
         Err(refused) => unchanged(refused, true),
     }

@@ -1,6 +1,7 @@
 // What a label keeps of a still that came out well, to make it again from another picture: the
 // templates. Nothing here touches the page.
-import { Refused, type Job, type Take } from "./api";
+import { Refused, type Job, type Picture, type Take } from "./api";
+import type { Pick } from "./view";
 
 /** How many characters a name has at most, as the desk keeps it. */
 export const NAME_MAX = 24;
@@ -20,6 +21,25 @@ export function unsavable(job: Job, take: Take | undefined): string | null {
 export function firstName(words: string): string {
   const line = words.split(/\s+/).filter(Boolean).join(" ");
   return [...line].slice(0, NAME_MAX).join("");
+}
+
+/** How many more reference pictures a template with `refs` takes: a still takes `most` pictures (`max_still_pictures`), the one it changes among them. */
+export function pictureRoom(refs: readonly Picture[], most: number): number {
+  return Math.max(0, most - 1 - refs.length);
+}
+
+/** What pictures added to a template are sent as: a file as it is, an item of the depot by its name. A picture that is gone is not sent. */
+export function pictureSources(picks: readonly Pick[]): (File | string)[] {
+  return picks.flatMap((pick): (File | string)[] => {
+    switch (pick.kind) {
+      case "file":
+        return [pick.file];
+      case "depot":
+        return [`depot:${pick.source}/${pick.path}`];
+      case "gone":
+        return [];
+    }
+  });
 }
 
 /** Why a change to the templates was not made, as the page tells it. */
@@ -44,6 +64,13 @@ export function templateProblem(error: unknown): string {
     too_many_steps: "調整テンプレートが多すぎます",
     takes_out_of_range: "提示数が範囲の外です",
     base_missing: "コマを切り出せませんでした",
+    too_many_refs: "設定画はこれ以上足せません",
+    no_such_picture: "その設定画はもう在りません",
+    picture_unusable: "絵を読めません（PNG・JPEG・WebP の絵を選んでください）",
+    picture_gone: "その絵はもう在りません",
+    label_zoned: "R18 のラベルの絵です。このラベルでは使えません",
+    depot_unavailable:
+      "depot から絵を取れませんでした。少し待って、もう一度試してください",
   };
   return told[error.error] ?? error.message;
 }

@@ -3,7 +3,13 @@ import { describe, expect, it } from "vitest";
 
 import type { Job, Take } from "./api";
 import { Refused } from "./api";
-import { firstName, templateProblem, unsavable } from "./templates";
+import {
+  firstName,
+  pictureRoom,
+  pictureSources,
+  templateProblem,
+  unsavable,
+} from "./templates";
 
 const take = (phase: Take["phase"]) => ({ n: 1, phase }) as Take;
 const still = (fields: Partial<Job> = {}) =>
@@ -48,5 +54,31 @@ describe("a template", () => {
     expect(templateProblem(new Error("x"))).toBe(
       "できませんでした。もう一度試してください",
     );
+  });
+});
+
+describe("the reference pictures of a template", () => {
+  it("are as many as a still takes beside the picture it changes", () => {
+    const refs = (count: number) =>
+      Array.from({ length: count }, (_, n) => ({
+        file: `ref${n + 1}.png`,
+        width: 1,
+        height: 1,
+      }));
+    expect(pictureRoom(refs(0), 8)).toBe(7);
+    expect(pictureRoom(refs(5), 8)).toBe(2);
+    expect(pictureRoom(refs(7), 8)).toBe(0);
+    expect(pictureRoom(refs(9), 8)).toBe(0);
+  });
+
+  it("are sent as files, or named as the depot items they are", () => {
+    const file = new File(["png"], "hat.png", { type: "image/png" });
+    expect(
+      pictureSources([
+        { kind: "file", file, url: "blob:1" },
+        { kind: "depot", source: "comfyui", path: "video/desk/a b.png" },
+        { kind: "gone" },
+      ]),
+    ).toEqual([file, "depot:comfyui/video/desk/a b.png"]);
   });
 });

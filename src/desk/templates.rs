@@ -9,7 +9,7 @@ use super::{
     now, now_micros, stamp,
 };
 use crate::{
-    config::{ImageChoice, STILL_STEPS},
+    config::{ImageChoice, STILL_PICTURES, STILL_STEPS},
     job::{self, Job, Kind, Picture, Pictures, Slot, Step, Wording},
     label::{self, Shelf},
     model, picture,
@@ -195,6 +195,142 @@ impl Desk {
             _ => {}
         }
         Ok(self.told(&templates))
+    }
+
+    /// Adds the pictures of `sources` after the reference pictures of template `one` of label
+    /// `id`, read as an order reads its own: a picture of the zone is refused under an
+    /// ordinary label. With the picture it changes, a still takes [`STILL_PICTURES`].
+    pub async fn add_template_pictures(
+        &self,
+        id: &str,
+        one: &str,
+        sources: Vec<Source>,
+    ) -> Result<Vec<Told>, Unchanged> {
+        let most = STILL_PICTURES - 1;
+        let (r18, had) = {
+            let book = self.lock();
+            let templates = self.kept_templates(&book.shelf, id)?;
+            let template = templates
+                .get(one)
+                .ok_or(Unchanged::Template(template::Refusal::NoSuchTemplate))?;
+            (book.shelf.r18(id), template.refs.len())
+        };
+        if had + sources.len() > most {
+            return Err(Unchanged::Template(template::Refusal::TooManyRefs(most)));
+        }
+        let mut read = Vec::with_capacity(sources.len());
+        for (n, source) in sources.into_iter().enumerate() {
+            let slot = Slot::Reference(had + n + 1).name();
+            let (bytes, origin) = self
+                .bytes(source, r18)
+                .await
+                .map_err(|unread| Unchanged::Picture(unread.refusal(slot.clone())))?;
+            let seen = tokio::task::spawn_blocking(move || {
+                let kind = picture::inspect(&bytes)?;
+                let small = picture::jpeg(&bytes, picture::THUMB_EDGE)?;
+                Ok::<_, String>((bytes, small, kind))
+            })
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|seen| seen)
+            .map_err(|message| Unchanged::Picture(Refusal::Picture { slot, message }))?;
+            read.push((seen, origin));
+        }
+        let book = self.lock();
+        let mut templates = self.kept_templates(&book.shelf, id)?;
+        // read for an R18 label that is ordinary now, they may be of the zone: told so, and
+        // added again they are read as the label is
+        if r18 && !book.shelf.r18(id) {
+            let slot = Slot::Reference(had + 1).name();
+            return Err(Unchanged::Picture(Refusal::LabelZoned { slot }));
+        }
+        let r18 = book.shelf.r18(id);
+        // the template as it is now, with the pictures named so far: each is named apart from
+        // them
+        let mut named = templates
+            .get(one)
+            .cloned()
+            .ok_or(Unchanged::Template(template::Refusal::NoSuchTemplate))?;
+        let dir = named.dir(&self.templates_shelf(id, r18));
+        let (mut fresh, mut written) = (Vec::new(), Vec::new());
+        let wrote = std::fs::create_dir_all(&dir).and_then(|()| {
+            for ((bytes, small, kind), origin) in read {
+                let file = template::picture_file(&named, kind.ext, &stamp(), noise());
+                let thumb = job::thumb(&file);
+                written.push(dir.join(&file));
+                std::fs::write(dir.join(&file), bytes)?;
+                written.push(dir.join(&thumb));
+                std::fs::write(dir.join(&thumb), small)?;
+                let picture = Picture {
+                    file,
+                    width: kind.width,
+                    height: kind.height,
+                    name: origin.name,
+                    depot: origin.depot,
+                };
+                named.refs.push(picture.clone());
+                fresh.push(picture);
+            }
+            Ok(())
+        });
+        let kept = wrote
+            .map_err(|e| Unchanged::Storage(e.to_string()))
+            .and_then(|()| {
+                templates
+                    .add_refs(one, fresh, most)
+                    .map_err(Unchanged::Template)
+            })
+            .and_then(|_| self.keep_templates(id, r18, &templates));
+        if let Err(e) = kept {
+            for file in written {
+                let _ = std::fs::remove_file(file);
+            }
+            return Err(e);
+        }
+        Ok(self.told(&templates))
+    }
+
+    /// Takes the reference picture `file` out of template `one` of label `id`, and its file
+    /// and small copy after it.
+    pub fn remove_template_picture(
+        &self,
+        id: &str,
+        one: &str,
+        file: &str,
+    ) -> Result<Vec<Told>, Unchanged> {
+        let book = self.lock();
+        let mut templates = self.kept_templates(&book.shelf, id)?;
+        let removed = templates
+            .remove_ref(one, file)
+            .map_err(Unchanged::Template)?;
+        let r18 = book.shelf.r18(id);
+        self.keep_templates(id, r18, &templates)?;
+        let dir = templates
+            .get(one)
+            .map(|template| template.dir(&self.templates_shelf(id, r18)));
+        for file in [removed.file.clone(), job::thumb(&removed.file)] {
+            let gone = dir
+                .as_ref()
+                .map(|dir| std::fs::remove_file(dir.join(&file)));
+            if let Some(Err(e)) = gone.map(|gone| gone.or_else(not_there)) {
+                warn!(label = %id, "a picture taken out of a template is left: {e}");
+            }
+        }
+        Ok(self.told(&templates))
+    }
+
+    /// Puts the reference pictures of template `one` of label `id` in the order of `asked`,
+    /// their files ([`Templates::arrange_refs`]).
+    pub fn arrange_template_pictures(
+        &self,
+        id: &str,
+        one: &str,
+        asked: &[String],
+    ) -> Result<Vec<Told>, Unchanged> {
+        let ((), all) = self.change_templates(id, |templates| {
+            templates.arrange_refs(one, asked).map(|_| ())
+        })?;
+        Ok(all)
     }
 
     /// Puts the templates of label `id` in the order of `asked`, their ids

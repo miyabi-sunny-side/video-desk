@@ -541,7 +541,9 @@ async fn templates_fit(page: Arc<Page>, desk: Arc<Rig>) {
             )
             .await;
         let parts = parts.as_array().unwrap();
-        assert_eq!(parts.len(), 20 * (2 + 1 + 3 + 7), "{at}");
+        // the name, the prompt, the model, three buttons; and each of seven pictures with the
+        // button that moves it, the one that takes it out, and the one that adds more
+        assert_eq!(parts.len(), 20 * (2 + 1 + 3 + 7 * 3 + 1), "{at}");
         for found in parts {
             let found = [0, 1, 2, 3].map(|n| number(&found[n]));
             within(found, window[0], window[0] + window[2], &at);

@@ -18,11 +18,15 @@ import {
   click,
   closed,
   dialog,
+  drop,
   fill,
   focusOn,
+  paste,
   pickKind,
+  png,
   press,
   ready,
+  stockTab,
   tab,
   unfold,
 } from "../testing/page";
@@ -203,9 +207,12 @@ it("the window that tidies the templates changes them, puts them in order, and r
   const [white, lines, shadow] = desk.templates.get("default")!;
   const window = await tidy();
   // the picture of a template is its own, and a model no longer offered is told so
-  expect(within(window).getByRole("img").getAttribute("src")).toBe(
-    `/api/labels/default/templates/${lines.id}/pictures/ref1.thumb.jpg`,
-  );
+  expect(
+    within(window)
+      .getByRole("button", { name: "設定画 2" })
+      .querySelector("img")!
+      .getAttribute("src"),
+  ).toBe(`/api/labels/default/templates/${lines.id}/pictures/ref1.thumb.jpg`);
   const gone = within(window).getByRole<HTMLSelectElement>("combobox", {
     name: "3 番目のモデル",
   });
@@ -269,6 +276,164 @@ it("the window that tidies the templates changes them, puts them in order, and r
   await press("Escape");
   await closed(TIDY);
   await focusOn(() => screen.getByRole("button", { name: "メニュー" }));
+});
+
+/** The pictures of the template at `n` (from 1) in the window that tidies them, by the numbers the prompt calls them by. */
+const numbers = (window: HTMLElement, n = 1) =>
+  within(within(window).getByRole("list", { name: `${n} 番目の設定画` }))
+    .queryAllByRole("button", { name: /^設定画 \d+$/ })
+    .map((one) => one.getAttribute("aria-label"));
+/** The files of the pictures of template `id` of the default label, in their order. */
+const filesOf = (id: string) =>
+  desk.templates
+    .get("default")!
+    .find((one) => one.id === id)!
+    .refs.map((one) => one.file);
+/** What was sent as the pictures of the last request that added some. */
+const sentPictures = () =>
+  (
+    desk.asked.filter((one) => one.path.endsWith("/pictures")).at(-1)!
+      .body as FormData
+  )
+    .getAll("ref")
+    .map((one) => (typeof one === "string" ? one : one.name));
+
+it("the window that tidies the templates adds pictures to one from the picture window and from files, puts them in order and takes one out, each shown with the number the prompt calls it by", async () => {
+  desk.keeps("default", {
+    name: "線",
+    refs: [picture("ref1.png"), picture("ref2.png")],
+  });
+  await ready(desk);
+  const [lines] = desk.templates.get("default")!;
+  const window = await tidy();
+  expect(numbers(window)).toEqual(["設定画 2", "設定画 3"]);
+  const add = () =>
+    within(window).getByRole<HTMLButtonElement>("button", {
+      name: "1 番目に設定画を足す",
+    });
+
+  // from the depot, in the picture window
+  await click(add());
+  const picker = dialog("設定画を足す");
+  await click(stockTab(picker, "depot"));
+  await click(await within(picker).findByRole("button", { name: "執務室" }));
+  await click(within(picker).getByRole("button", { name: "1 枚を入れる" }));
+  await closed("設定画を足す");
+  await waitFor(() => expect(numbers(window)).toHaveLength(3));
+  const office = desk.pictures.find((one) => one.title === "執務室")!;
+  expect(sentPictures()).toEqual([`depot:${office.source}/${office.path}`]);
+  await focusOn(add);
+
+  // from files, through the picture window
+  await click(add());
+  await click(
+    within(dialog("設定画を足す")).getByRole("button", {
+      name: "ファイルから",
+    }),
+  );
+  const input =
+    screen.getByLabelText<HTMLInputElement>(
+      "調整テンプレートの設定画のファイル",
+    );
+  Object.defineProperty(input, "files", {
+    value: [png("hat.png"), png("scarf.png")],
+    configurable: true,
+  });
+  await fireEvent.change(input);
+  await closed("設定画を足す");
+  await waitFor(() => expect(numbers(window)).toHaveLength(5));
+  expect(sentPictures()).toEqual(["hat.png", "scarf.png"]);
+  expect(numbers(window)).toEqual([
+    "設定画 2",
+    "設定画 3",
+    "設定画 4",
+    "設定画 5",
+    "設定画 6",
+  ]);
+
+  // put in order with the arrow keys: the focus goes along
+  const [first, second, ...rest] = filesOf(lines.id);
+  within(window).getByRole("button", { name: "設定画 2" }).focus();
+  await press("ArrowRight");
+  await waitFor(() =>
+    expect(filesOf(lines.id)).toEqual([second, first, ...rest]),
+  );
+  await focusOn(() => within(window).getByRole("button", { name: "設定画 3" }));
+  expect(
+    within(window)
+      .getByRole("button", { name: "設定画 3" })
+      .querySelector("img")!
+      .getAttribute("src"),
+  ).toBe(
+    `/api/labels/default/templates/${lines.id}/pictures/${first.replace(".png", ".thumb.jpg")}`,
+  );
+
+  // taken out: the focus goes to the one that took its place, or to the button that adds
+  await click(within(window).getByRole("button", { name: "設定画 3を外す" }));
+  await waitFor(() => expect(numbers(window)).toHaveLength(4));
+  expect(filesOf(lines.id)).toEqual([second, ...rest]);
+  await focusOn(() =>
+    within(window).getByRole("button", { name: "設定画 3を外す" }),
+  );
+  await click(within(window).getByRole("button", { name: "設定画 5を外す" }));
+  await waitFor(() => expect(numbers(window)).toHaveLength(3));
+  await focusOn(add);
+  expect(changes("default").map(([method, path]) => [method, path])).toEqual([
+    ["POST", `${lines.id}/pictures`],
+    ["POST", `${lines.id}/pictures`],
+    ["PUT", `${lines.id}/pictures/order`],
+    ["DELETE", `${lines.id}/pictures/${first}`],
+    ["DELETE", `${lines.id}/pictures/${rest.at(-1)}`],
+  ]);
+});
+
+it("a template takes pictures up to the most a still takes, dropped or pasted, and its pictures are added, moved and taken out with the keyboard alone", async () => {
+  const six = Array.from({ length: 6 }, (_, n) => `ref${n + 1}.png`);
+  desk.keeps("default", { name: "線", refs: six.map(picture) });
+  await ready(desk);
+  const [lines] = desk.templates.get("default")!;
+  const window = await tidy();
+  const add = () =>
+    within(window).getByRole<HTMLButtonElement>("button", {
+      name: "1 番目に設定画を足す",
+    });
+  expect(add().disabled).toBe(false);
+  // two dropped where one more goes in: the first of them
+  drop(within(window).getByRole("list", { name: "1 番目の設定画" }), [
+    png("hat.png"),
+    png("scarf.png"),
+  ]);
+  await waitFor(() => expect(numbers(window)).toHaveLength(7));
+  expect(sentPictures()).toEqual(["hat.png"]);
+  expect(add().disabled).toBe(true);
+  expect(add().title).toContain("元画像と合わせて 8 枚まで");
+
+  // with the keyboard: a picture moved to the left, one taken out, and one pasted in
+  const hat = filesOf(lines.id)[6];
+  within(window).getByRole("button", { name: "設定画 8" }).focus();
+  await press("ArrowLeft");
+  await waitFor(() => expect(filesOf(lines.id)[5]).toBe(hat));
+  await focusOn(() => within(window).getByRole("button", { name: "設定画 7" }));
+  await press("Tab");
+  await focusOn(() =>
+    within(window).getByRole("button", { name: "設定画 7を外す" }),
+  );
+  await press("Enter");
+  await waitFor(() => expect(numbers(window)).toHaveLength(6));
+  expect(filesOf(lines.id)).not.toContain(hat);
+  await focusOn(() =>
+    within(window).getByRole("button", { name: "設定画 7を外す" }),
+  );
+  await press("Tab");
+  await focusOn(add);
+  expect(paste([png("cap.png")])).toBe(true);
+  await waitFor(() => expect(numbers(window)).toHaveLength(7));
+  expect(sentPictures()).toEqual(["cap.png"]);
+  await focusOn(() => within(window).getByRole("button", { name: "設定画 8" }));
+  expect(filesOf(lines.id)).toEqual([
+    ...six,
+    expect.stringMatching(/^ref-\d+\.png$/),
+  ]);
 });
 
 it("the window shows the templates of the open tab's label, and how one is kept where there are none", async () => {

@@ -456,6 +456,52 @@ export async function arrangeTemplates(
   return answer.templates;
 }
 
+/** Adds `pictures` after the reference pictures of a template: each a file, or a picture as an order names it (`depot:<source>/<path>`). Answers with all the templates of its label. */
+export async function addTemplatePictures(
+  label: string,
+  id: string,
+  pictures: (File | string)[],
+): Promise<Template[]> {
+  const form = new FormData();
+  for (const picture of pictures) {
+    form.append("ref", picture);
+  }
+  const answer = await taken<{ templates: Template[] }>(
+    await fetch(`/api/labels/${label}/templates/${id}/pictures`, {
+      method: "POST",
+      body: form,
+    }),
+  );
+  return answer.templates;
+}
+
+/** Takes the reference picture of `file` out of a template. */
+export async function removeTemplatePicture(
+  label: string,
+  id: string,
+  file: string,
+): Promise<Template[]> {
+  const answer = await send<{ templates: Template[] }>(
+    "DELETE",
+    `/api/labels/${label}/templates/${id}/pictures/${encodeURIComponent(file)}`,
+  );
+  return answer.templates;
+}
+
+/** Puts the reference pictures of a template in the order of `refs`, their files. */
+export async function arrangeTemplatePictures(
+  label: string,
+  id: string,
+  refs: string[],
+): Promise<Template[]> {
+  const answer = await send<{ templates: Template[] }>(
+    "PUT",
+    `/api/labels/${label}/templates/${id}/pictures/order`,
+    { refs },
+  );
+  return answer.templates;
+}
+
 /** The flow of templates a label keeps, without those removed since. */
 export async function fetchFlow(label: string): Promise<Flow> {
   return json<Flow>(await fetch(`/api/labels/${label}/flow`));

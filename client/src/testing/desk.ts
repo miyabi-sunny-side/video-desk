@@ -205,6 +205,9 @@ const ROUTES = [
   "PUT /api/labels/{}/templates/order",
   "PATCH /api/labels/{}/templates/{}",
   "DELETE /api/labels/{}/templates/{}",
+  "POST /api/labels/{}/templates/{}/pictures",
+  "PUT /api/labels/{}/templates/{}/pictures/order",
+  "DELETE /api/labels/{}/templates/{}/pictures/{}",
   "GET /api/labels/{}/flow",
   "PUT /api/labels/{}/flow",
   "GET /api/jobs",
@@ -349,6 +352,8 @@ export function fakeDesk(options: { info?: string } = {}) {
   /** The flow of templates each label keeps, by its id. */
   const flows = new Map<string, Flow>();
   let templatesMade = 0;
+  /** How many pictures were added to templates: each is named by its number. */
+  let picturesAdded = 0;
   /** Those who hold the queue, in the order they began to. */
   const holds: Hold[] = [];
   const held = new Map<string, (() => void)[]>();
@@ -807,6 +812,49 @@ export function fakeDesk(options: { info?: string } = {}) {
         1,
       );
       return templatesAnswer("template-removed", list);
+    },
+    "POST /api/labels/{}/templates/{}/pictures": (call) => {
+      const list = templatesOf(call);
+      const one = list.find((each) => each.id === call.parts[5]);
+      if (!one) {
+        strays.push(`no template ${call.parts[5]}`);
+        return answer(404);
+      }
+      for (const given of (call.body as FormData).getAll("ref")) {
+        picturesAdded += 1;
+        const depot = typeof given === "string" ? given.split("/").pop() : null;
+        one.refs.push({
+          file: `ref-${picturesAdded}.png`,
+          width: 80,
+          height: 40,
+          name: typeof given === "string" ? (depot ?? given) : given.name,
+        });
+      }
+      return templatesAnswer("template-pictures-added", list);
+    },
+    "PUT /api/labels/{}/templates/{}/pictures/order": (call) => {
+      const list = templatesOf(call);
+      const one = list.find((each) => each.id === call.parts[5]);
+      const { refs: files } = call.body as { refs: string[] };
+      if (one) {
+        const named = files
+          .map((file) => one.refs.find((each) => each.file === file))
+          .filter((each) => each !== undefined);
+        one.refs = [
+          ...named,
+          ...one.refs.filter((each) => !named.includes(each)),
+        ];
+      }
+      return templatesAnswer("template-pictures-arranged", list);
+    },
+    "DELETE /api/labels/{}/templates/{}/pictures/{}": (call) => {
+      const list = templatesOf(call);
+      const one = list.find((each) => each.id === call.parts[5]);
+      const file = decodeURIComponent(call.parts[7]);
+      if (one) {
+        one.refs = one.refs.filter((each) => each.file !== file);
+      }
+      return templatesAnswer("template-picture-removed", list);
     },
     "GET /api/labels/{}/flow": (call) => {
       const list = templatesOf(call);

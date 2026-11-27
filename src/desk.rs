@@ -553,6 +553,8 @@ pub enum Unchanged {
     Flow(crate::template::Untaken),
     /// The settings offer no image model by that name.
     NoSuchModel,
+    /// A picture added to a template could not be used, as that of an order is not.
+    Picture(Refusal),
     Storage(String),
 }
 

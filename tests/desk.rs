@@ -12905,6 +12905,188 @@ mod templates {
         );
     }
 
+    /// Posts `form` to `path`: what came back.
+    async fn given(rig: &Rig, path: &str, form: Form) -> (u16, Value) {
+        let response = rig
+            .http
+            .post(rig.url(path))
+            .multipart(form)
+            .send()
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        (status, response.json().await.unwrap_or(Value::Null))
+    }
+
+    /// The files of the reference pictures of the first template in `answer`.
+    fn ref_files(answer: &Value) -> Vec<String> {
+        let refs = answer["templates"][0]["refs"].as_array().unwrap().iter();
+        refs.map(|one| one["file"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// A label, a still under it and a template taken from the still: their ids, and where
+    /// the pictures of the template are asked for.
+    async fn a_template(rig: &Rig) -> (String, String, String, String) {
+        let label = rig.label("解説", false).await;
+        let job = a_still(rig, &label).await;
+        let white = add(rig, &label, &job, 1, "白い猫").await;
+        let path = format!("/api/labels/{label}/templates/{white}/pictures");
+        (label, job, white, path)
+    }
+
+    /// The files kept in `dir` under the state, in the order of their names.
+    fn kept_in(rig: &Rig, dir: &str) -> Vec<String> {
+        let mut kept = rig.files(dir);
+        kept.sort();
+        kept
+    }
+
+    #[tokio::test]
+    async fn pictures_are_added_to_a_template_put_in_order_and_taken_out() {
+        let rig = Rig::qwen().await;
+        let (label, job, white, path) = a_template(&rig).await;
+
+        // a file, a picture of a job and the still a job made, after the one it had
+        let form = Form::new()
+            .part("ref", file(png(30, 20), "hat.png"))
+            .text("ref", format!("job:{job}/base.png"))
+            .text("ref", format!("still:{job}"));
+        let (status, added) = given(&rig, &path, form).await;
+        assert_eq!(status, 201, "{added}");
+        let files = ref_files(&added);
+        assert_eq!(files.len(), 4, "{added}");
+        assert_eq!(files[0], "ref1.png");
+        let refs = &added["templates"][0]["refs"];
+        assert_eq!(
+            (&refs[1]["width"], &refs[1]["name"], &refs[2]["width"]),
+            (&json!(30), &json!("hat.png"), &json!(64))
+        );
+        let (status, _, bytes) = rig.fetched(&format!("{path}/{}", files[1])).await;
+        assert_eq!((status, bytes), (200, png(30, 20)));
+        for file in &files {
+            let thumb = format!("{path}/{}", file.replace(".png", ".thumb.jpg"));
+            assert_eq!(rig.fetched(&thumb).await.0, 200, "{thumb}");
+        }
+
+        let order = json!({"refs": [files[3], "gone.png", files[0]]});
+        let (status, arranged) = rig.send(Method::PUT, &format!("{path}/order"), order).await;
+        assert_eq!(status, 200, "{arranged}");
+        assert_eq!(
+            ref_files(&arranged),
+            [&*files[3], &*files[0], &*files[1], &*files[2]]
+        );
+
+        let (status, removed) = rig
+            .send(Method::DELETE, &format!("{path}/ref1.png"), Value::Null)
+            .await;
+        assert_eq!(status, 200, "{removed}");
+        assert_eq!(ref_files(&removed), [&*files[3], &*files[1], &*files[2]]);
+        assert_eq!(rig.fetched(&format!("{path}/ref1.png")).await.0, 404);
+        let on_disk = kept_in(&rig, &format!("state/phrases/{label}/{white}"));
+        assert_eq!(on_disk.len(), 6, "each with its small copy: {on_disk:?}");
+        assert!(!on_disk.iter().any(|file| file.starts_with("ref1.")));
+        // the same picture again is another file: never the name of one it had
+        let again = Form::new().text("ref", format!("job:{job}/ref1.png"));
+        let (status, again) = given(&rig, &path, again).await;
+        assert_eq!(status, 201, "{again}");
+        let back = ref_files(&again).pop().unwrap();
+        assert!(!files.contains(&back), "{back}");
+    }
+
+    #[tokio::test]
+    async fn pictures_a_template_cannot_take_are_refused_and_it_stays_as_it_was() {
+        let rig = Rig::qwen().await;
+        let (label, job, white, path) = a_template(&rig).await;
+        let night = rig.label("夜", true).await;
+        let zoned = a_still(&rig, &night).await;
+        let six = (0..6).fold(Form::new(), |form, _| {
+            form.text("ref", format!("still:{job}"))
+        });
+        let not_a_picture = Form::new().part("ref", file(b"not a picture".to_vec(), "a.png"));
+        let elsewhere = format!("/api/labels/{label}/templates/no-such/pictures");
+        let refused = [
+            (
+                Form::new().text("ref", format!("still:{job}")),
+                &path,
+                201,
+                None,
+            ),
+            (six, &path, 400, Some("too_many_refs")),
+            (not_a_picture, &path, 400, Some("picture_unusable")),
+            (
+                Form::new().text("ref", format!("job:{zoned}/ref1.png")),
+                &path,
+                400,
+                Some("label_zoned"),
+            ),
+            (
+                Form::new().text("ref", format!("still:{job}")),
+                &elsewhere,
+                404,
+                Some("no_such_template"),
+            ),
+            (Form::new(), &path, 400, Some("invalid")),
+            (Form::new().text("prompt", "x"), &path, 400, Some("invalid")),
+        ];
+        for (form, to, code, error) in refused {
+            let (status, answer) = given(&rig, to, form).await;
+            assert_eq!(
+                (status, answer["error"].as_str()),
+                (code, error),
+                "{answer}"
+            );
+        }
+        let (status, answer) = rig
+            .send(Method::DELETE, &format!("{path}/ref9.png"), Value::Null)
+            .await;
+        assert_eq!((status, &answer["error"]), (404, &json!("no_such_picture")));
+        assert_eq!(ref_files(&listed(&rig, &label).await).len(), 2);
+        let dir = format!("state/phrases/{label}/{white}");
+        assert_eq!(kept_in(&rig, &dir).len(), 4, "none left by those refused");
+    }
+
+    #[tokio::test]
+    async fn the_pictures_added_to_a_template_lie_in_the_zone_with_it() {
+        let rig = Rig::qwen().await;
+        let (label, _, white, path) = a_template(&rig).await;
+        let hat = Form::new().part("ref", file(png(30, 20), "hat.png"));
+        assert_eq!(given(&rig, &path, hat).await.0, 201);
+        let night = rig.label("夜", true).await;
+        let zoned = a_still(&rig, &night).await;
+        // under an R18 label a picture of the zone is its own, and the pictures lie in the zone
+        let moon = add(&rig, &night, &zoned, 1, "月").await;
+        let inside = format!("/api/labels/{night}/templates/{moon}/pictures");
+        let base = Form::new().text("ref", format!("job:{zoned}/base.png"));
+        let (status, answer) = given(&rig, &inside, base).await;
+        assert_eq!(status, 201, "{answer}");
+        let theirs = ref_files(&answer);
+        let zone = format!("state/r18/phrases/{night}/{moon}");
+        assert_eq!(rig.files(&zone).len(), 4);
+        assert!(!rig.path(&format!("state/phrases/{night}")).exists());
+        for logged in ["月", "白い猫", "hat.png"] {
+            assert!(rig.logged(logged).is_empty(), "{:?}", rig.logged(logged));
+        }
+
+        // made R18 and ordinary again, the pictures added go along with the template
+        let dir = format!("state/phrases/{label}/{white}");
+        let on_disk = kept_in(&rig, &dir);
+        let mine = ref_files(&listed(&rig, &label).await);
+        let label_path = format!("/api/labels/{label}");
+        for r18 in [true, false] {
+            let (status, _) = rig
+                .send(Method::PATCH, &label_path, json!({"r18": r18}))
+                .await;
+            assert_eq!(status, 200);
+            let zone = format!("state/r18/phrases/{label}/{white}");
+            let (there, not_there) = if r18 { (&zone, &dir) } else { (&dir, &zone) };
+            assert_eq!(kept_in(&rig, there), on_disk, "r18 {r18}");
+            assert!(!rig.path(not_there).exists(), "r18 {r18}");
+            assert_eq!(ref_files(&listed(&rig, &label).await), mine);
+        }
+        assert_eq!(ref_files(&listed(&rig, &night).await), theirs);
+    }
+
     /// Whether a file under the state of the rig holds `text`.
     fn holds(rig: &Rig, file: &str, text: &str) -> bool {
         std::fs::read_to_string(rig.path(file)).is_ok_and(|kept| kept.contains(text))
@@ -13193,6 +13375,9 @@ mod samples {
         "template-added",
         "template-added.changed",
         "template-changed",
+        "template-picture-removed",
+        "template-pictures-added",
+        "template-pictures-arranged",
         "template-removed",
         "templates",
         "templates-arranged",
@@ -13482,6 +13667,37 @@ mod samples {
         );
     }
 
+    /// The samples of the pictures added to template `one` (its path), put in order and taken
+    /// out.
+    async fn template_pictures(rig: &Rig, samples: &mut Samples, one: &str) {
+        let pictures = format!("{one}/pictures");
+        let hat = Sent::Form(Form::new().part("ref", file(png(30, 20), "hat.png")));
+        let given = samples
+            .ask(rig, "template-pictures-added", "POST", &pictures, hat)
+            .await;
+        let refs = given["templates"][0]["refs"].as_array().unwrap();
+        let added = refs[1]["file"].as_str().unwrap().to_owned();
+        let order = Sent::Json(json!({"refs": [added, "ref1.png"]}));
+        samples
+            .ask(
+                rig,
+                "template-pictures-arranged",
+                "PUT",
+                &format!("{pictures}/order"),
+                order,
+            )
+            .await;
+        samples
+            .ask(
+                rig,
+                "template-picture-removed",
+                "DELETE",
+                &format!("{pictures}/ref1.png"),
+                Sent::Nothing,
+            )
+            .await;
+    }
+
     #[tokio::test]
     async fn the_answers_about_the_desk_and_its_labels_are_the_samples() {
         let rig = Rig::set_up(Setup {
@@ -13574,6 +13790,7 @@ mod samples {
         };
         gone(job).await;
         gone(templates_ordered(&rig, &mut samples, &id, [&white, &lines]).await).await;
+        template_pictures(&rig, &mut samples, &one).await;
         samples
             .ask(&rig, "template-removed", "DELETE", &one, Sent::Nothing)
             .await;

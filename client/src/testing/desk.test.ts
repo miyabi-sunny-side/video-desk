@@ -271,6 +271,46 @@ const situations: Record<
       { method: "DELETE" },
     );
   },
+  "template-pictures-added": (desk) => {
+    desk.keeps(
+      "default",
+      { name: "線を細く", refs: [{ ...PICTURE }] },
+      { name: "白い猫", refs: [{ ...PICTURE }] },
+    );
+    const form = new FormData();
+    form.append("ref", new File(["png"], "hat.png", { type: "image/png" }));
+    const [lines] = desk.templates.get("default")!;
+    return desk.fetch(`/api/labels/default/templates/${lines.id}/pictures`, {
+      method: "POST",
+      body: form,
+    });
+  },
+  "template-pictures-arranged": (desk) => {
+    const hat = { file: "ref-2.png", width: 30, height: 20, name: "hat.png" };
+    desk.keeps(
+      "default",
+      { name: "線を細く", refs: [{ ...PICTURE }, hat] },
+      { name: "白い猫", refs: [{ ...PICTURE }] },
+    );
+    const [lines] = desk.templates.get("default")!;
+    return desk.fetch(
+      `/api/labels/default/templates/${lines.id}/pictures/order`,
+      { method: "PUT", body: JSON.stringify({ refs: [hat.file, "ref1.png"] }) },
+    );
+  },
+  "template-picture-removed": (desk) => {
+    const hat = { file: "ref-2.png", width: 30, height: 20, name: "hat.png" };
+    desk.keeps(
+      "default",
+      { name: "線を細く", refs: [hat, { ...PICTURE }] },
+      { name: "白い猫", refs: [{ ...PICTURE }] },
+    );
+    const [lines] = desk.templates.get("default")!;
+    return desk.fetch(
+      `/api/labels/default/templates/${lines.id}/pictures/ref1.png`,
+      { method: "DELETE" },
+    );
+  },
   flow: (desk) => desk.fetch("/api/labels/default/flow"),
   "flow-kept": (desk) => {
     desk.keeps("default", { name: "白い猫" }, { name: "線を細く" });

@@ -815,9 +815,14 @@ model and the prompt can be changed there before 保存. A template's prompt is 
 model is sent as it is: no LLM writes it again. 調整テンプレート in the menu of the header
 opens the window that tidies the templates of the open tab's label: rename one, give it
 another model or prompt, move it up or down, or delete it (asked to make sure: its prompt
-and pictures cannot be made again). A template whose model the settings no longer offer is
-kept, and says so. Each label keeps its own, and an R18 label's are listed under its tab
-alone.
+and pictures cannot be made again). Its reference pictures are shown with the numbers the
+prompt calls them by: add more (from the picture window, a file, a drop or a paste, up to
+`max_still_pictures` with the picture it changes), take one out with its ×, or drag one, or
+move it with the left and right arrow keys, to another place. The prompt is not rewritten
+when the numbers move: what calls a picture by its old number is yours to change. Under an
+ordinary label, a picture of the R18 zone is refused as it is in an order. A template whose
+model the settings no longer offer is kept, and says so. Each label keeps its own, and an
+R18 label's are listed under its tab alone.
 
 On the first start of this version, nothing is moved or rewritten: the phrases (頻出命令)
 an earlier version kept are read where they lie, as templates, each with its words as its
@@ -1338,6 +1343,9 @@ picture a still changes are not.
 | `DELETE /api/labels/{id}/templates/{template}` | Deletes a template and its pictures. Answers with `{"templates": […]}` |
 | `PUT /api/labels/{id}/templates/order` | Puts the templates in an order. JSON `{"templates": ["<id>", …]}`: an id that is not one of them is passed over, and those it leaves out follow in the order they had. Answers with `{"templates": […]}` |
 | `GET /api/labels/{id}/templates/{template}/pictures/{file}` | One of a template's reference pictures, or its small copy (`ref1.thumb.jpg`) |
+| `POST /api/labels/{id}/templates/{template}/pictures` | Adds reference pictures to a template, after its others (multipart form: `ref`, repeated, each a file or a picture named as `POST /api/jobs` names one, and `ref_depot` after a file). `201` with `{"templates": […]}`. Refused with `too_many_refs` beyond `max_still_pictures` less one, and as an order's pictures are (`picture_unusable`, `picture_gone`, `depot_unavailable`, `label_zoned`); `no_such_template` (`404`) |
+| `DELETE /api/labels/{id}/templates/{template}/pictures/{file}` | Takes a reference picture out of a template, with its small copy. Answers with `{"templates": […]}`; `no_such_picture` (`404`) |
+| `PUT /api/labels/{id}/templates/{template}/pictures/order` | Puts a template's reference pictures in an order. JSON `{"refs": ["<file>", …]}`, as the templates' order. Answers with `{"templates": […]}` |
 | `GET /api/labels/{id}/flow` | The label's flow of templates: `{"templates": ["<id>", …], "takes": <n>}`, without the templates deleted since; `{"templates": [], "takes": 1}` before one is kept |
 | `PUT /api/labels/{id}/flow` | Keeps the label's flow. JSON `{"templates", "takes"}`: an id that is not a template of the label is passed over, and the same one may come twice. Answers with the flow as it is kept. Refused with `too_many_steps` beyond `max_steps`, and `takes_out_of_range` outside 1 to `max_takes` |
 | `GET /api/jobs` | The jobs outside the R18 labels, newest first |
