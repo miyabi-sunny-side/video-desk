@@ -45,6 +45,19 @@
       {
         "asked_micros": 1800000000000000,
         "failure": null,
+        "image_model": {
+          "family": "minimax-h3-image",
+          "megapixels": 2.0,
+          "name": "画像 A",
+          "sampler": "euler",
+          "scheduler": "simple",
+          "sigmas": null,
+          "steps": 6,
+          "text_encoder": "te.safetensors",
+          "unet": "image-a.safetensors",
+          "vae": "image-a-vae.safetensors"
+        },
+        "model": null,
         "n": 1,
         "phase": "done",
         "phase_since_unix": 1800000000,
@@ -63,6 +76,19 @@
       {
         "asked_micros": 1800000000000000,
         "failure": null,
+        "image_model": {
+          "family": "minimax-h3-image",
+          "megapixels": 2.0,
+          "name": "画像 A",
+          "sampler": "euler",
+          "scheduler": "simple",
+          "sigmas": null,
+          "steps": 6,
+          "text_encoder": "te.safetensors",
+          "unet": "image-a.safetensors",
+          "vae": "image-a-vae.safetensors"
+        },
+        "model": null,
         "n": 2,
         "phase": "done",
         "phase_since_unix": 1800000000,
@@ -81,6 +107,19 @@
       {
         "asked_micros": 1800000000000000,
         "failure": null,
+        "image_model": {
+          "family": "minimax-h3-image",
+          "megapixels": 2.0,
+          "name": "画像 A",
+          "sampler": "euler",
+          "scheduler": "simple",
+          "sigmas": null,
+          "steps": 6,
+          "text_encoder": "te.safetensors",
+          "unet": "image-a.safetensors",
+          "vae": "image-a-vae.safetensors"
+        },
+        "model": null,
         "n": 3,
         "phase": "done",
         "phase_since_unix": 1800000000,
@@ -99,6 +138,19 @@
       {
         "asked_micros": 1800000000000000,
         "failure": null,
+        "image_model": {
+          "family": "minimax-h3-image",
+          "megapixels": 2.0,
+          "name": "画像 A",
+          "sampler": "euler",
+          "scheduler": "simple",
+          "sigmas": null,
+          "steps": 6,
+          "text_encoder": "te.safetensors",
+          "unet": "image-a.safetensors",
+          "vae": "image-a-vae.safetensors"
+        },
+        "model": null,
         "n": 4,
         "phase": "done",
         "phase_since_unix": 1800000000,

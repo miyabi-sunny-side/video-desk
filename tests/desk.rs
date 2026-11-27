@@ -6109,6 +6109,263 @@ mod takes {
         assert_eq!(rig.written_for(), before + 1, "asked once more");
     }
 
+    /// The file of the model a graph loads.
+    pub(super) fn unet_of(graph: &Value) -> String {
+        let nodes = graph.as_object().unwrap().values();
+        let mut loaders = nodes.filter(|node| node["class_type"] == "UNETLoader");
+        let unet = &loaders.next().expect("a model")["inputs"]["unet_name"];
+        unet.as_str().unwrap().to_owned()
+    }
+
+    /// The volume a video graph turns the sound to, in dB: 0 when it leaves it be.
+    pub(super) fn volume_of(graph: &Value) -> i64 {
+        let nodes = graph.as_object().unwrap().values();
+        let mut turned = nodes.filter(|node| node["class_type"] == "AudioAdjustVolume");
+        turned
+            .next()
+            .map_or(0, |node| node["inputs"]["volume"].as_i64().unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_take_is_made_with_the_model_it_is_added_with_and_the_others_keep_theirs() {
+        let rig = Rig::two().await;
+        let (a, b) = two_models(&rig).await;
+        let (a, b) = (&a, &b);
+        rig.set("hold", "");
+        let id = rig.ordered(words("猫が振り向く")).await;
+        rig.reaches(&id, "generating").await;
+        rig.posted("comfyui", "/prompt").await;
+        let path = format!("/api/jobs/{id}/takes");
+        let post = |body: Value| rig.send(reqwest::Method::POST, &path, body);
+        let (status, job) = post(json!({"model": "本体 B"})).await;
+        assert_eq!(status, 201, "{job}");
+        // a model on offer is written down with its volume; the job's stays its own
+        assert_eq!(job["takes"][1]["model"]["name"], "本体 B");
+        assert_eq!(job["takes"][1]["model"]["volume_db"], -6);
+        assert_eq!(job["takes"][0]["model"]["name"], "本体 A");
+        let (status, job) = post(json!({})).await;
+        assert_eq!(status, 201, "{job}");
+        assert_eq!(job["takes"][2]["model"]["name"], "本体 A", "the job's");
+        let (status, job) = post(json!({"retake": 2})).await;
+        assert_eq!(status, 201, "{job}");
+        let again = &job["takes"][3];
+        assert_eq!(again["model"]["name"], "本体 B", "that of take 2");
+        assert_eq!(again["seed"], job["takes"][1]["seed"]);
+        for (body, status, error) in [
+            (json!({"model": "本体 C"}), 400, "no_such_model"),
+            (
+                json!({"model": "model-a.safetensors"}),
+                400,
+                "no_such_model",
+            ),
+            (
+                json!({"models": ["本体 B", "本体 C"]}),
+                400,
+                "no_such_model",
+            ),
+            (json!({"retake": 1, "model": "本体 B"}), 400, "invalid"),
+            (
+                json!({"model": "本体 B", "models": ["本体 A"]}),
+                400,
+                "invalid",
+            ),
+            (json!({"models": []}), 400, "invalid"),
+        ] {
+            let (got, answer) = post(body.clone()).await;
+            assert_eq!((got, &answer["error"]), (status, &json!(error)), "{body}");
+        }
+        assert_eq!(rig.numbers(&id).await, [1, 2, 3, 4], "none added");
+        let kept = restart::record(&rig, &id);
+        assert_eq!(kept["takes"][1]["model"], *b, "with its values");
+        assert_eq!(kept["takes"][3]["model"], *b);
+        for n in [0, 2] {
+            assert!(kept["takes"][n].get("model").is_none(), "the job's: {kept}");
+        }
+
+        // made in the order they were asked for, the model let go of at each change
+        rig.clear("hold");
+        for n in 1..=4 {
+            rig.take_reaches(&id, n, "done").await;
+        }
+        let graphs: Vec<Value> = (1..=4).map(|n| rig.graphs(&id, n)[0].clone()).collect();
+        let made: Vec<(String, i64)> = (graphs.iter())
+            .map(|graph| (unet_of(graph), volume_of(graph)))
+            .collect();
+        let (with_a, with_b) = (
+            ("model-a.safetensors".to_owned(), 0),
+            ("model-b.safetensors".to_owned(), -6),
+        );
+        assert_eq!(made, [with_a.clone(), with_b.clone(), with_a, with_b]);
+        assert_eq!(graphs[1]["128"]["inputs"]["steps"], 20, "本体 B's steps");
+        assert_eq!(
+            graphs[3]["131"]["inputs"]["noise_seed"],
+            graphs[1]["131"]["inputs"]["noise_seed"]
+        );
+        assert_eq!(
+            rig.swaps(),
+            [
+                "model-a.safetensors",
+                "free",
+                "model-b.safetensors",
+                "free",
+                "model-a.safetensors",
+                "free",
+                "model-b.safetensors",
+            ]
+        );
+        assert_eq!(rig.most_held(), "1");
+
+        // the job shows the model of the take it shows, and its takes are worked as before
+        let job = rig.job(&id).await;
+        assert_eq!((&job["take"], &job["model"]), (&json!(1), a));
+        let (status, job) = rig.choose(&id, json!(2)).await;
+        assert_eq!(status, 200, "{job}");
+        assert_eq!((&job["take"], &job["model"]), (&json!(2), b));
+        let (status, _) = rig.delete_take(&id, "3").await;
+        assert_eq!(status, 204);
+        let (status, job) = rig.settle(&id, "4").await;
+        assert_eq!(status, 200, "{job}");
+        assert_eq!(rig.numbers(&id).await, [4]);
+        assert_eq!((&job["model"], &job["takes"][0]["model"]), (b, b));
+        let (status, video) = rig.bytes(&format!("/api/jobs/{id}/video")).await;
+        assert_eq!((status, video.is_empty()), (200, false));
+    }
+
+    /// The video models of [`Offer::Two`], 本体 A and 本体 B, as a job names them: without a
+    /// volume of 0.
+    async fn two_models(rig: &Rig) -> (Value, Value) {
+        let (_, info) = rig.get("/api/info").await;
+        let mut a = info["models"][0].clone();
+        let volume = a.as_object_mut().unwrap().remove("volume_db");
+        assert_eq!(volume, Some(json!(0)), "本体 A leaves the sound be");
+        (a, info["models"][1].clone())
+    }
+
+    #[tokio::test]
+    async fn an_order_is_made_with_a_take_for_each_model_it_names_and_the_job_with_the_first() {
+        let rig = Rig::two().await;
+        let (a, b) = two_models(&rig).await;
+        let both = |first: &str, second: &str| {
+            words("犬が走る")
+                .text("models", first.to_owned())
+                .text("models", second.to_owned())
+        };
+        let (status, refused) = rig.order(both("本体 B", "本体 C")).await;
+        assert_eq!((status, &refused["error"]), (400, &json!("no_such_model")));
+        let (status, refused) = rig
+            .order(with_model("犬が走る", "本体 A").text("models", "本体 B"))
+            .await;
+        assert_eq!((status, &refused["error"]), (400, &json!("invalid")));
+        assert!(rig.listed(None).await.is_empty(), "neither was taken");
+        let (status, job) = rig.order(both("本体 B", "本体 A")).await;
+        assert_eq!(status, 201, "{job}");
+        assert_eq!(job["model"], b);
+        let models: Vec<&Value> = (job["takes"].as_array().unwrap().iter())
+            .map(|take| &take["model"]["name"])
+            .collect();
+        assert_eq!(models, ["本体 B", "本体 A"]);
+        assert_ne!(job["takes"][0]["seed"], job["takes"][1]["seed"]);
+        let id = job["id"].as_str().unwrap();
+        let kept = restart::record(&rig, id);
+        assert_eq!((&kept["model"], kept["takes"][0].get("model")), (&b, None));
+        assert_eq!(kept["takes"][1]["model"], a);
+        rig.take_reaches(id, 2, "done").await;
+        let made = |n| unet_of(&rig.graphs(id, n)[0]);
+        assert_eq!(
+            (made(1), made(2)),
+            ("model-b.safetensors".into(), "model-a.safetensors".into())
+        );
+        assert_eq!(rig.written_for(), 1, "one prompt for both");
+    }
+
+    #[tokio::test]
+    async fn takes_of_three_image_models_added_at_once_are_sent_in_the_tags_of_each_and_made_once_through_a_kill()
+     {
+        let mut rig = Rig::qwen().await;
+        let form = still("猫に帽子をかぶせる")
+            .text("model", "画像 A")
+            .text(
+                "prompt",
+                "Give the cat in <Picture 1> the hat of <Picture 2>.",
+            )
+            .part("base", file(png(64, 36), "frame.png"))
+            .part("ref", file(png(80, 40), "hat.png"));
+        let id = rig.ordered(form).await;
+        rig.reaches(&id, "done").await;
+        let path = format!("/api/jobs/{id}/takes");
+        let (status, refused) = rig
+            .send(
+                reqwest::Method::POST,
+                &path,
+                json!({"models": ["画像 Q", "画像 B", "画像 Z"]}),
+            )
+            .await;
+        assert_eq!((status, &refused["error"]), (400, &json!("no_such_model")));
+        assert_eq!(rig.numbers(&id).await, [1], "none of them is added");
+
+        rig.set("hold", "");
+        let (status, job) = rig
+            .send(
+                reqwest::Method::POST,
+                &path,
+                json!({"models": ["画像 Q", "画像 B", "画像 Q 8"]}),
+            )
+            .await;
+        assert_eq!(status, 201, "{job}");
+        let names: Vec<&Value> = (job["takes"].as_array().unwrap().iter())
+            .map(|take| &take["image_model"]["name"])
+            .collect();
+        assert_eq!(names, ["画像 A", "画像 Q", "画像 B", "画像 Q 8"]);
+        let mut seeds: Vec<u64> = (job["takes"].as_array().unwrap().iter())
+            .map(|take| take["seed"].as_u64().unwrap())
+            .collect();
+        seeds.sort_unstable();
+        seeds.dedup();
+        assert_eq!(seeds.len(), 4, "a seed of its own for each");
+
+        // killed while the first of them is made: it goes on with its own model, and the others
+        // are made once each, with theirs
+        rig.take_reaches(&id, 2, "generating").await;
+        rig.queued_for(&id, 2).await;
+        rig.kill_server(KILL);
+        rig.start_server().await;
+        rig.clear("hold");
+        for n in 2..=4 {
+            rig.take_reaches(&id, n, "done").await;
+        }
+        let sent: Vec<(String, String)> = (1..=4)
+            .map(|n| {
+                let graphs = rig.graphs(&id, n);
+                assert_eq!(graphs.len(), 1, "take {n} is queued once");
+                let prompt = graphs[0]["133"]["inputs"]["prompt"].as_str().unwrap();
+                (unet_of(&graphs[0]), prompt.to_owned())
+            })
+            .collect();
+        let picture = "Give the cat in <Picture 1> the hat of <Picture 2>.".to_owned();
+        let image = "Give the cat in <image1> the hat of <image2>.".to_owned();
+        assert_eq!(
+            sent,
+            [
+                ("image-a.safetensors".into(), picture.clone()),
+                ("image-q.safetensors".into(), image.clone()),
+                ("image-b.safetensors".into(), picture.clone()),
+                ("image-q-full.safetensors".into(), image),
+            ]
+        );
+        let stems: Vec<String> = (1..=4).map(|n| stem(&id, n)).collect();
+        assert_eq!(
+            restart::queued_in_order(&rig),
+            stems,
+            "in the order asked for"
+        );
+        let job = rig.job(&id).await;
+        assert_eq!(
+            job["prompt"], picture,
+            "the job keeps the form of its own model"
+        );
+        assert_eq!(rig.most_held(), "1");
+    }
+
     #[tokio::test]
     async fn a_take_added_while_the_prompt_is_written_waits_for_it() {
         let rig = Rig::new().await;
@@ -8259,7 +8516,7 @@ mod restart {
     }
 
     /// The record of a job outside the zone, as it lies on the disk.
-    fn record(rig: &Rig, id: &str) -> Value {
+    pub(super) fn record(rig: &Rig, id: &str) -> Value {
         let file = rig.path(&format!("state/jobs/{id}/job.json"));
         serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap()
     }
@@ -9465,6 +9722,133 @@ mod restart {
         }
         let (seconds, ..) = probed(&rig.sent()[0]);
         assert!((seconds - 3.0).abs() < 0.2, "the three videos: {seconds}");
+    }
+
+    /// Writes the records of two jobs as v0.1.43 wrote them, with the files they made, and
+    /// answers with each one's id, record and text: a video of two takes, made with 本体 B at
+    /// -6 dB, and a still of 画像 Q.
+    fn records_before_takes_had_models(rig: &Rig) -> Vec<(&'static str, Value, String)> {
+        let b = json!({"name": "本体 B", "unet": "model-b.safetensors", "steps": 20,
+                       "sampler": "lcm", "scheduler": "beta", "volume_db": -6});
+        let q = json!({"name": "画像 Q", "family": "qwen-image-2.1", "unet": "image-q.safetensors",
+                       "text_encoder": "image-q-te.safetensors", "vae": "image-q-vae.safetensors",
+                       "sampler": "euler", "steps": null, "scheduler": null,
+                       "sigmas": [1.0, 0.9, 0.5, 0.0], "megapixels": 2.0,
+                       "pixel_head": "head.safetensors"});
+        let (video, still) = ("20261127-091500-1aaa", "20261127-091600-2bbb");
+        let take = |n: u64, phase: &str, file: Option<String>| {
+            json!({"n": n, "asked_micros": 1_795_000_000_000_000_u64 + n, "seed": 6 + n,
+                   "phase": phase, "phase_since_unix": 1_795_000_090_u64, "waiting_for": [],
+                   "failure": (phase == "failed").then(|| json!({"at": "comfyui", "message": "it broke"})),
+                   "video": file,
+                   "took": {"writing": 9.5, "waiting": 1.0, "swapping": null, "generating": 30.0},
+                   "prompt_id": format!("5b0c1f0e-2f7c-4a43-9f0e-7d1a2b3c4d{n:02}"), "sends": 1})
+        };
+        let written = |id: &str, kind: &str, takes: Vec<Value>| {
+            json!({"id": id, "created_unix": 1_795_000_000_u64,
+                   "created_micros": 1_795_000_000_000_000_u64, "instruction": "猫が振り向く",
+                   "raw": false, "seconds": if kind == "video" { 5 } else { 0 }, "shape": "wide",
+                   "pictures": {"first": null, "last": null, "base": null, "refs": []},
+                   "prompt": "A cat turns around.", "wording": "given", "gist": null,
+                   "label": "default", "place": if kind == "video" { 1 } else { 2 },
+                   "model": if kind == "video" { b.clone() } else { Value::Null },
+                   "kind": kind,
+                   "image_model": if kind == "video" { Value::Null } else { q.clone() },
+                   "takes": takes, "chosen": null, "last_take": 2})
+        };
+        let made = format!("video/desk/{video}_00001_.mp4");
+        let pictured = format!("video/desk/{still}_00001_.png");
+        let records = [
+            (
+                video,
+                written(
+                    video,
+                    "video",
+                    vec![take(1, "done", Some(made.clone())), take(2, "failed", None)],
+                ),
+            ),
+            (
+                still,
+                written(
+                    still,
+                    "still",
+                    vec![take(1, "done", Some(pictured.clone()))],
+                ),
+            ),
+        ];
+        std::fs::create_dir_all(rig.path("output/video/desk")).unwrap();
+        std::fs::copy(
+            format!("{SUPPORT}/sample.mp4"),
+            rig.path(&format!("output/{made}")),
+        )
+        .unwrap();
+        std::fs::write(rig.path(&format!("output/{pictured}")), png(64, 36)).unwrap();
+        records
+            .into_iter()
+            .map(|(id, job)| {
+                let dir = rig.path(&format!("state/jobs/{id}"));
+                std::fs::create_dir_all(&dir).unwrap();
+                let text = serde_json::to_string_pretty(&job).unwrap();
+                std::fs::write(dir.join("job.json"), &text).unwrap();
+                (id, job, text)
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn the_records_of_the_version_before_takes_had_models_are_read_and_written_back_as_they_were()
+     {
+        let mut rig = Rig::set_up(Setup {
+            offer: Offer::All,
+            ..Setup::default()
+        })
+        .await;
+        rig.stop_server();
+        let records = records_before_takes_had_models(&rig);
+        rig.start_server().await;
+
+        // read as they were, each take made with its job's model
+        for (id, job, text) in &records {
+            let shown = rig.job(id).await;
+            for take in shown["takes"].as_array().unwrap() {
+                assert_eq!(
+                    (&take["model"], &take["image_model"]),
+                    (&job["model"], &job["image_model"])
+                );
+            }
+            assert_eq!(
+                (&shown["model"], &shown["image_model"]),
+                (&job["model"], &job["image_model"])
+            );
+            let kept = std::fs::read_to_string(rig.path(&format!("state/jobs/{id}/job.json")));
+            assert_eq!(&kept.unwrap(), text, "left as it was written");
+        }
+        // written back when a take is added: with the job's model, and the rest as it was
+        let video = records[0].0;
+        rig.added(video).await;
+        rig.take_reaches(video, 3, "done").await;
+        let graph = &rig.graphs(video, 3)[0];
+        assert_eq!(
+            (takes::unet_of(graph), takes::volume_of(graph)),
+            ("model-b.safetensors".into(), -6)
+        );
+        let kept = record(&rig, video);
+        let earlier = &records[0].1;
+        for (key, value) in earlier.as_object().unwrap() {
+            match key.as_str() {
+                "last_take" => assert_eq!(kept[key], 3),
+                "takes" => {
+                    let takes = kept[key].as_array().unwrap();
+                    assert_eq!(
+                        takes[..2],
+                        value.as_array().unwrap()[..],
+                        "the two as they were"
+                    );
+                    assert!(takes[2].get("model").is_none(), "the job's: {}", takes[2]);
+                }
+                _ => assert_eq!(&kept[key], value, "{key}"),
+            }
+        }
     }
 
     /// One of the records [`earlier_records`] writes: its job's id, label and phase, the

@@ -84,6 +84,10 @@ export interface Take {
   stopping?: boolean;
   /** It was under way when it was deleted, and goes once it ends. */
   discard?: boolean;
+  /** The video model it is made with: the one it was added with, or the job's; `null` as for the job. */
+  model: Model | null;
+  /** The image model a still's take is made with, in the same way. */
+  image_model: ImageModel | null;
 }
 
 /** A job: what is made, once over, and its takes. Beside its own fields it has those of the take it shows (`take`), as a page that shows one making of a job reads them. */
@@ -118,11 +122,11 @@ export interface Job {
   took: Took;
   /** The id of the label the job is under. */
   label: string;
-  /** The video model it is made with; `null` for a job from before there was a choice, and for a still. */
+  /** The video model of the take it shows; `null` for a job from before there was a choice, and for a still. */
   model: Model | null;
   /** What it makes. A still has no length (`seconds` is 0), and `video` names its picture. */
   kind: Kind;
-  /** The image model a still is made with. */
+  /** The image model of the take a still shows. */
   image_model: ImageModel | null;
   /** Its takes, by their numbers. */
   takes: Take[];

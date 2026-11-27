@@ -2,7 +2,7 @@
 use crate::{
     depot,
     desk::{
-        self, Desk, Export, Missing, NewSeed, Order, Passage, Refusal, Source, Unchanged,
+        self, Desk, Export, Missing, NewSeed, NewTakes, Order, Passage, Refusal, Source, Unchanged,
         Undrafted, Unheld, Unlisted, Unstarted, Untranslated,
     },
     hold,
@@ -146,6 +146,11 @@ fn missing(missing: Missing, named: bool) -> Response {
             StatusCode::BAD_REQUEST,
             "not_made",
             "only a take that was made can be chosen",
+        ),
+        Missing::NoSuchModel => problem(
+            StatusCode::BAD_REQUEST,
+            "no_such_model",
+            "no model of that name is on offer",
         ),
         Missing::Storage(message) => problem(StatusCode::INTERNAL_SERVER_ERROR, "storage", message),
     }
@@ -456,16 +461,52 @@ async fn change_job(
     card(&changed).into_response()
 }
 
-/// What a take is added with: its seed, or the number of the take whose seed it is made with
-/// again, or neither for a fresh one.
+/// What takes are added with: a seed, or the number of the take that is made again, or
+/// neither for fresh seeds; and the model they are made with, or one take for each model of a
+/// list, or neither for one take made with the job's models.
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct NewTake {
     seed: Option<u64>,
     retake: Option<u32>,
+    model: Option<String>,
+    models: Option<Vec<String>>,
 }
 
-/// Adds a take to a job. The body, JSON, may be left out.
+impl NewTake {
+    /// The takes it asks for, or why it is not understood: it asks for a seed in two ways, or
+    /// for a model in two ways, or for another model for a take that is made again.
+    fn asked(self) -> Result<NewTakes, &'static str> {
+        let seed = match (self.seed, self.retake) {
+            (None, None) => NewSeed::Fresh,
+            (Some(seed), None) => NewSeed::Given(seed),
+            (None, Some(n)) => NewSeed::Of(n),
+            (Some(_), Some(_)) => {
+                return Err("a take is added with a seed or as another take again, not both");
+            }
+        };
+        let models = named(self.model, self.models)?;
+        if matches!(seed, NewSeed::Of(_)) && !models.is_empty() {
+            return Err("a take that is made again is made with the model of the take it was");
+        }
+        Ok(NewTakes { seed, models })
+    }
+}
+
+/// The names of the models `model`, one, or `models`, a list of them, name: a take is made
+/// with each, in their order. Neither: none.
+fn named(model: Option<String>, models: Option<Vec<String>>) -> Result<Vec<String>, &'static str> {
+    match (model, models) {
+        (Some(_), Some(_)) => Err("one model is named, or a list of them, not both"),
+        (None, Some(models)) if models.is_empty() => Err("a list of models names one at least"),
+        (None, Some(models)) => Ok(models),
+        (Some(model), None) => Ok(vec![model]),
+        (None, None) => Ok(Vec::new()),
+    }
+}
+
+/// Adds takes to a job: one, or one for each model a list names. The body, JSON, may be left
+/// out.
 async fn add_take(
     State(desk): State<Arc<Desk>>,
     Path(id): Path<String>,
@@ -479,28 +520,11 @@ async fn add_take(
             Err(e) => return problem(StatusCode::BAD_REQUEST, "invalid", e.to_string()),
         }
     };
-    let seed = match new {
-        NewTake {
-            seed: None,
-            retake: None,
-        } => NewSeed::Fresh,
-        NewTake {
-            seed: Some(seed),
-            retake: None,
-        } => NewSeed::Given(seed),
-        NewTake {
-            seed: None,
-            retake: Some(n),
-        } => NewSeed::Of(n),
-        NewTake {
-            seed: Some(_),
-            retake: Some(_),
-        } => {
-            let message = "a take is added with a seed or as another take again, not both";
-            return problem(StatusCode::BAD_REQUEST, "invalid", message);
-        }
+    let new = match new.asked() {
+        Ok(new) => new,
+        Err(message) => return problem(StatusCode::BAD_REQUEST, "invalid", message),
     };
-    match desk.add_take(&id, seed) {
+    match desk.add_takes(&id, &new) {
         Ok(job) => (StatusCode::CREATED, card(&job)).into_response(),
         Err(refused) => missing(refused, true),
     }
@@ -572,6 +596,8 @@ struct Form {
     refs: Vec<Source>,
     label: Option<String>,
     model: Option<String>,
+    /// The models of the takes it is ordered with, one for each: `models` is repeated.
+    models: Option<Vec<String>>,
     prompt: Option<String>,
     /// The slot of the file that was the part read just before: the depot item it came from
     /// may follow it.
@@ -652,6 +678,7 @@ fn field(form: &mut Form, name: &str, value: &str) -> Result<(), String> {
         "ref" => form.refs.push(Source::parse(value).ok_or_else(bad)?),
         "label" => form.label = Some(value.to_owned()),
         "model" => form.model = Some(value.to_owned()),
+        "models" => form.models.get_or_insert_default().push(value.to_owned()),
         "prompt" => form.prompt = Some(typed()),
         "first_depot" | "last_depot" | "base_depot" | "ref_depot" => {
             let slot = name.trim_end_matches("_depot");
@@ -737,6 +764,7 @@ async fn read_order(desk: &Desk, mut multipart: Multipart) -> Result<Order, Resp
         let value = part.text().await.map_err(|e| invalid(e.to_string()))?;
         field(&mut form, &name, &value).map_err(invalid)?;
     }
+    let models = named(form.model, form.models).map_err(|e| invalid(e.to_owned()))?;
     Ok(Order {
         kind: form.kind,
         instruction: form.instruction,
@@ -749,7 +777,7 @@ async fn read_order(desk: &Desk, mut multipart: Multipart) -> Result<Order, Resp
         base: form.base,
         refs: form.refs,
         label: form.label,
-        model: form.model,
+        models,
         prompt: form.prompt,
     })
 }
@@ -1388,6 +1416,71 @@ mod tests {
         ] {
             assert!(change(bad.clone()).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_takes_a_body_asks_for_are_read_and_bodies_that_ask_two_ways_are_refused() {
+        let asked = |body: serde_json::Value| {
+            serde_json::from_value::<NewTake>(body)
+                .map_err(|e| e.to_string())
+                .and_then(|new| new.asked().map_err(str::to_owned))
+        };
+        let names = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect();
+        for (body, seed, models) in [
+            (json!({}), NewSeed::Fresh, names(&[])),
+            (json!({"seed": 5}), NewSeed::Given(5), names(&[])),
+            (json!({"retake": 2}), NewSeed::Of(2), names(&[])),
+            (
+                json!({"model": "本体 B"}),
+                NewSeed::Fresh,
+                names(&["本体 B"]),
+            ),
+            (
+                json!({"models": ["本体 A", "本体 B", "本体 A"], "seed": 5}),
+                NewSeed::Given(5),
+                names(&["本体 A", "本体 B", "本体 A"]),
+            ),
+            (
+                json!({"model": "本体 B", "seed": 5}),
+                NewSeed::Given(5),
+                names(&["本体 B"]),
+            ),
+        ] {
+            assert_eq!(asked(body.clone()), Ok(NewTakes { seed, models }), "{body}");
+        }
+        for bad in [
+            json!({"seed": 5, "retake": 1}),
+            json!({"retake": 1, "model": "本体 B"}),
+            json!({"retake": 1, "models": ["本体 B"]}),
+            json!({"model": "本体 B", "models": ["本体 A"]}),
+            json!({"models": []}),
+            json!({"models": "本体 B"}),
+            json!({"model": 1}),
+            json!({"modle": "本体 B"}),
+        ] {
+            assert!(asked(bad.clone()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn an_order_names_one_model_or_one_for_each_of_its_takes() {
+        let mut form = Form::default();
+        for name in ["本体 A", "本体 B", "本体 A"] {
+            field(&mut form, "models", name).expect("models");
+        }
+        assert_eq!(
+            named(form.model.take(), form.models.take()),
+            Ok(vec!["本体 A".into(), "本体 B".into(), "本体 A".into()]),
+            "in the order given, as often as given"
+        );
+        field(&mut form, "model", "本体 B").expect("model");
+        assert_eq!(
+            named(form.model.clone(), form.models.clone()),
+            Ok(vec!["本体 B".into()])
+        );
+        field(&mut form, "models", "本体 A").expect("models");
+        assert!(named(form.model, form.models).is_err(), "not both");
+        assert_eq!(named(None, None), Ok(Vec::new()), "the one offered first");
     }
 
     #[test]

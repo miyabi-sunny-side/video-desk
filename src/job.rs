@@ -234,7 +234,22 @@ pub struct Take {
     /// What the worker still owes the take.
     #[serde(flatten)]
     pub owed: Owed,
+    /// The video model it is made with, as the settings had it when it was asked for; `None`:
+    /// that of its job ([`Job::made_with`]), as in the records from before a take had one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<Choice>,
+    /// The image model a still's take is made with, in the same way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_model: Option<ImageChoice>,
 }
+
+/// The models a take is made with, as [`Job::made_with`] answers: a video model, and for a
+/// still an image model.
+pub type Models<'a> = (Option<&'a Choice>, Option<&'a ImageChoice>);
+
+/// The models a take is added with, as the settings have them: a video model, or for a
+/// still an image model. Neither: those of its job.
+pub type Chosen = (Option<Choice>, Option<ImageChoice>);
 
 impl Take {
     pub fn enter(&mut self, phase: Phase, now_unix: u64) {
@@ -438,6 +453,8 @@ impl TryFrom<Record> for Job {
                 prompt_id: record.prompt_id,
                 sends: record.sends,
                 owed: record.owed,
+                model: None,
+                image_model: None,
             }],
         };
         let numbered = takes.iter().map(|take| take.n).max().unwrap_or(0);
@@ -543,7 +560,8 @@ impl Job {
         self.ready().is_none() && self.takes.iter().any(Take::waits)
     }
 
-    /// Adds a take, waiting in the queue, and answers with its number.
+    /// Adds a take, waiting in the queue, made with the job's models, and answers with its
+    /// number.
     pub fn add_take(&mut self, seed: u64, asked_micros: u64, now_unix: u64) -> u32 {
         self.last_take += 1;
         self.takes.push(Take {
@@ -559,8 +577,44 @@ impl Job {
             prompt_id: None,
             sends: 0,
             owed: Owed::default(),
+            model: None,
+            image_model: None,
         });
         self.last_take
+    }
+
+    /// Adds a take for each of `models`, last and in their order, all asked for at once, and
+    /// answers with their numbers. Each has `seed`, or without one a fresh one that no other
+    /// take of the job has, sought from what `fresh` gives.
+    pub fn add_takes(
+        &mut self,
+        models: Vec<Chosen>,
+        seed: Option<u64>,
+        mut fresh: impl FnMut() -> u64,
+        asked_micros: u64,
+        now_unix: u64,
+    ) -> Vec<u32> {
+        let mut added = Vec::with_capacity(models.len());
+        for (model, image_model) in models {
+            let seed = seed.unwrap_or_else(|| untaken(&self.seeds(), fresh()));
+            let n = self.add_take(seed, asked_micros, now_unix);
+            if let Some(take) = self.take_mut(n) {
+                take.model = model;
+                take.image_model = image_model;
+            }
+            added.push(n);
+        }
+        added
+    }
+
+    /// The models take `take` is made with: those it was added with, or where it has none,
+    /// those of the job.
+    #[must_use]
+    pub fn made_with<'a>(&'a self, take: &'a Take) -> Models<'a> {
+        (
+            take.model.as_ref().or(self.model.as_ref()),
+            take.image_model.as_ref().or(self.image_model.as_ref()),
+        )
     }
 
     /// Chooses the take that is the job's video, or, with `None`, none.
@@ -739,30 +793,52 @@ pub fn to_word(jobs: &[Job]) -> Option<&Job> {
         .map(|(_, job)| job)
 }
 
-/// A job as the API shows it: the job, its takes, the take in use (`using`), and, beside the
-/// job's own fields, those of the take it shows ([`Job::shown`]), under `take` its number. A
-/// page that knows one making to a job reads those as before.
+/// A job as the API shows it: the job, its takes, each with the models it is made with
+/// ([`Job::made_with`]), the take in use (`using`), and, beside the job's own fields, those of
+/// the take it shows ([`Job::shown`]), under `take` its number, its models among them. A page
+/// that knows one making to a job reads those as before.
 #[must_use]
 pub fn card(job: &Job) -> serde_json::Value {
     let mut card = serde_json::to_value(job).unwrap_or_default();
     let Some(fields) = card.as_object_mut() else {
         return card;
     };
-    fields.insert("using".into(), job.using().map(|take| take.n).into());
-    if let Some(serde_json::Value::Object(take)) =
-        job.shown().map(serde_json::to_value).and_then(Result::ok)
+    let models = |take: &Take| {
+        let (model, image_model) = job.made_with(take);
+        [
+            ("model", serde_json::to_value(model).unwrap_or_default()),
+            (
+                "image_model",
+                serde_json::to_value(image_model).unwrap_or_default(),
+            ),
+        ]
+    };
+    if let Some(takes) = fields
+        .get_mut("takes")
+        .and_then(serde_json::Value::as_array_mut)
     {
-        for (key, value) in take {
-            match key.as_str() {
-                "n" => {
-                    fields.insert("take".into(), value);
-                }
-                "asked_micros" => {}
-                _ => {
-                    fields.insert(key, value);
+        for (shown, take) in takes.iter_mut().zip(&job.takes) {
+            if let Some(shown) = shown.as_object_mut() {
+                shown.extend(models(take).map(|(key, value)| (key.to_owned(), value)));
+            }
+        }
+    }
+    fields.insert("using".into(), job.using().map(|take| take.n).into());
+    if let Some(shown) = job.shown() {
+        if let Ok(serde_json::Value::Object(take)) = serde_json::to_value(shown) {
+            for (key, value) in take {
+                match key.as_str() {
+                    "n" => {
+                        fields.insert("take".into(), value);
+                    }
+                    "asked_micros" => {}
+                    _ => {
+                        fields.insert(key, value);
+                    }
                 }
             }
         }
+        fields.extend(models(shown).map(|(key, value)| (key.to_owned(), value)));
     }
     card
 }
@@ -870,6 +946,8 @@ pub(crate) fn sample(id: &str, phase: Phase) -> Job {
             prompt_id: None,
             sends: 0,
             owed: Owed::default(),
+            model: None,
+            image_model: None,
         }],
         chosen: None,
         last_take: 1,
@@ -1928,5 +2006,236 @@ mod tests {
             phase_of(&with_takes("a", 1, &[Phase::Done]), 1),
             Phase::Done
         );
+    }
+
+    fn video_choice(name: &str, unet: &str, volume_db: i32) -> Choice {
+        Choice {
+            name: name.into(),
+            unet: unet.into(),
+            steps: 8,
+            sampler: "euler".into(),
+            scheduler: "simple".into(),
+            volume_db,
+        }
+    }
+
+    #[test]
+    fn a_take_is_made_with_the_models_it_was_added_with_or_else_with_its_jobs() {
+        let mut job = with_takes("a", 100, &[Phase::Done, Phase::Queued]);
+        job.model = Some(video_choice("本体 A", "model-a.safetensors", 0));
+        let b = video_choice("本体 B", "model-b.safetensors", -6);
+        job.take_mut(2).expect("a take").model = Some(b.clone());
+        let first = job.take(1).expect("a take");
+        assert_eq!(
+            job.made_with(first),
+            (job.model.as_ref(), None),
+            "the job's"
+        );
+        let second = job.take(2).expect("a take");
+        assert_eq!(job.made_with(second), (Some(&b), None), "its own");
+
+        let mut still = with_takes("b", 100, &[Phase::Done, Phase::Done]);
+        still.kind = Kind::Still;
+        still.image_model = Some(image_choice());
+        let mut q = image_choice();
+        q.name = "画像 Q".into();
+        q.family = crate::config::Family::QwenImage21;
+        still.take_mut(2).expect("a take").image_model = Some(q.clone());
+        let first = still.take(1).expect("a take");
+        assert_eq!(still.made_with(first), (None, still.image_model.as_ref()));
+        let second = still.take(2).expect("a take");
+        assert_eq!(still.made_with(second), (None, Some(&q)));
+
+        // a job from before there was a choice: neither, as before
+        let old = sample("c", Phase::Done);
+        assert_eq!(old.made_with(&old.takes[0]), (None, None));
+    }
+
+    #[test]
+    fn takes_added_at_once_go_last_in_their_order_with_their_models_and_seeds_of_their_own() {
+        let mut job = with_takes("a", 100, &[Phase::Done]);
+        job.model = Some(video_choice("本体 A", "model-a.safetensors", 0));
+        let b = video_choice("本体 B", "model-b.safetensors", -6);
+        let c = video_choice("本体 C", "model-c.safetensors", 0);
+        // fresh seeds that come up taken: 7 is take 1's, and 9 comes twice
+        let mut fresh = [7, 9, 9].into_iter();
+        let added = job.add_takes(
+            vec![
+                (None, None),
+                (Some(b.clone()), None),
+                (Some(c.clone()), None),
+            ],
+            None,
+            || fresh.next().expect("a seed"),
+            500,
+            60,
+        );
+        assert_eq!(added, [2, 3, 4]);
+        assert_eq!(job.last_take, 4);
+        let models: Vec<Option<&str>> = (job.takes.iter())
+            .map(|take| take.model.as_ref().map(|m| m.name.as_str()))
+            .collect();
+        assert_eq!(models, [None, None, Some("本体 B"), Some("本体 C")]);
+        assert_eq!(job.seeds(), [7, 8, 9, 10], "none taken twice");
+        for take in &job.takes[1..] {
+            assert_eq!(
+                (take.phase, take.asked_micros, take.phase_since_unix),
+                (Phase::Queued, 500, 60)
+            );
+        }
+
+        // a seed that is given goes to each of them, taken or not
+        let added = job.add_takes(
+            vec![(Some(b), None), (Some(c), None)],
+            Some(7),
+            || unreachable!("no fresh seed"),
+            600,
+            70,
+        );
+        assert_eq!(added, [5, 6]);
+        assert_eq!(&job.seeds()[4..], [7, 7]);
+    }
+
+    /// A job.json as v0.1.43 wrote it: takes without models of their own, the job's video
+    /// model with the volume it is made at.
+    fn before_takes_had_models() -> serde_json::Value {
+        serde_json::json!({
+            "id": "20261127-091500-1aaa", "created_unix": 1_795_000_000_u64,
+            "created_micros": 1_795_000_000_123_456_u64, "instruction": "猫が振り向く",
+            "raw": false, "seconds": 5, "shape": "wide",
+            "pictures": {"first": {"file": "first.png", "width": 64, "height": 36,
+                                   "name": "猫.png"},
+                         "last": null, "base": null, "refs": []},
+            "prompt": "A cat turns around.", "wording": "written", "gist": "猫が振り向きます。",
+            "label": "default", "place": 2,
+            "model": {"name": "本体 B", "unet": "model-b.safetensors", "steps": 20,
+                      "sampler": "lcm", "scheduler": "beta", "volume_db": -6},
+            "kind": "video", "image_model": null,
+            "takes": [
+                {"n": 1, "asked_micros": 1_795_000_000_123_456_u64, "seed": 3,
+                 "phase": "done", "phase_since_unix": 1_795_000_090_u64, "waiting_for": [],
+                 "failure": null, "video": "video/desk/20261127-091500-1aaa_00001_.mp4",
+                 "took": {"writing": 9.5, "waiting": 1.0, "swapping": 2.5, "generating": 30.0},
+                 "prompt_id": "5b0c1f0e-2f7c-4a43-9f0e-7d1a2b3c4d5e", "sends": 1},
+                {"n": 3, "asked_micros": 1_795_000_100_000_000_u64, "seed": 9_007_199_254_740_993_u64,
+                 "phase": "generating", "phase_since_unix": 1_795_000_120_u64,
+                 "waiting_for": [], "failure": null, "video": null,
+                 "took": {"writing": null, "waiting": 0.5, "swapping": null, "generating": null},
+                 "prompt_id": "6c1d2f0e-2f7c-4a43-9f0e-7d1a2b3c4d5e", "sends": 1,
+                 "stopping": true, "discard": true}
+            ],
+            "chosen": 1, "last_take": 3
+        })
+    }
+
+    #[test]
+    fn a_record_from_before_takes_had_models_is_made_with_its_jobs_and_written_as_it_was() {
+        let kept = before_takes_had_models();
+        let job: Job = serde_json::from_value(kept.clone()).expect("readable");
+        for take in &job.takes {
+            assert_eq!((&take.model, &take.image_model), (&None, &None));
+            let (model, image) = job.made_with(take);
+            assert_eq!(
+                model.map(|m| (m.name.as_str(), m.volume_db)),
+                Some(("本体 B", -6))
+            );
+            assert_eq!(image, None);
+        }
+        let again = serde_json::to_value(&job).expect("a job is JSON");
+        assert_eq!(again, kept, "written as it was");
+
+        // a still, of the third family, and its takes
+        let mut still = kept;
+        still["kind"] = "still".into();
+        still["model"] = serde_json::Value::Null;
+        still["seconds"] = 0.into();
+        still["image_model"] = serde_json::json!({
+            "name": "画像 Q", "family": "qwen-image-2.1", "unet": "image-q.safetensors",
+            "text_encoder": "image-q-te.safetensors", "vae": "image-q-vae.safetensors",
+            "sampler": "euler", "steps": null, "scheduler": null, "sigmas": [1.0, 0.5, 0.0],
+            "megapixels": 2.0, "pixel_head": "head.safetensors",
+            "loras": [{"file": "fast.safetensors", "strength": 1.0}]
+        });
+        let job: Job = serde_json::from_value(still.clone()).expect("readable");
+        let (_, image) = job.made_with(&job.takes[1]);
+        assert_eq!(image.map(|m| m.name.as_str()), Some("画像 Q"));
+        let again = serde_json::to_value(&job).expect("a job is JSON");
+        assert_eq!(again, still, "written as it was");
+    }
+
+    #[test]
+    fn a_take_added_with_a_model_writes_it_down_beside_the_jobs_and_is_read_back_as_it_was() {
+        let mut job: Job = serde_json::from_value(before_takes_had_models()).expect("readable");
+        let b = video_choice("本体 A", "model-a.safetensors", 3);
+        job.add_takes(
+            vec![(Some(b), None)],
+            Some(5),
+            || 0,
+            1_795_000_200_000_000,
+            200,
+        );
+        let kept = serde_json::to_value(&job).expect("a job is JSON");
+        assert_eq!(
+            kept["takes"][2]["model"],
+            serde_json::json!({
+                "name": "本体 A", "unet": "model-a.safetensors", "steps": 8,
+                "sampler": "euler", "scheduler": "simple", "volume_db": 3
+            }),
+            "with the volume it is made at"
+        );
+        assert!(kept["takes"][2].get("image_model").is_none(), "{kept}");
+        for n in [0, 1] {
+            assert_eq!(
+                kept["takes"][n],
+                before_takes_had_models()["takes"][n],
+                "the others as they were"
+            );
+        }
+        assert_eq!(
+            kept["model"],
+            before_takes_had_models()["model"],
+            "the job's too"
+        );
+        let read: Job = serde_json::from_value(kept).expect("readable");
+        assert_eq!(read, job);
+    }
+
+    #[test]
+    fn the_api_shows_each_take_with_its_models_and_the_job_with_those_of_the_take_it_shows() {
+        let mut job = with_takes("a", 100, &[Phase::Done, Phase::Done, Phase::Queued]);
+        let a = video_choice("本体 A", "model-a.safetensors", 0);
+        let b = video_choice("本体 B", "model-b.safetensors", -6);
+        job.model = Some(a.clone());
+        job.take_mut(2).expect("a take").model = Some(b.clone());
+        let a = serde_json::to_value(&a).expect("JSON");
+        let b = serde_json::to_value(&b).expect("JSON");
+        let shown = card(&job);
+        let models: Vec<&serde_json::Value> = (shown["takes"].as_array().expect("takes").iter())
+            .map(|take| &take["model"])
+            .collect();
+        assert_eq!(models, [&a, &b, &a], "the job's where a take has none");
+        for take in shown["takes"].as_array().expect("takes") {
+            assert_eq!(take["image_model"], serde_json::Value::Null, "{take}");
+        }
+        assert_eq!(shown["take"], 1);
+        assert_eq!(shown["model"], a, "that of the take it shows");
+        job.choose(Some(2)).expect("made");
+        let shown = card(&job);
+        assert_eq!(shown["take"], 2);
+        assert_eq!(shown["model"], b);
+        assert_eq!(shown["image_model"], serde_json::Value::Null);
+        assert_eq!(
+            serde_json::to_value(&job).expect("JSON")["model"],
+            a,
+            "the record keeps the job's"
+        );
+
+        let mut still = with_takes("b", 100, &[Phase::Done, Phase::Done]);
+        still.kind = Kind::Still;
+        still.image_model = Some(image_choice());
+        let shown = card(&still);
+        assert_eq!(shown["image_model"]["name"], "画像 B");
+        assert_eq!(shown["takes"][1]["image_model"]["name"], "画像 B");
+        assert_eq!(shown["takes"][1]["model"], serde_json::Value::Null);
     }
 }

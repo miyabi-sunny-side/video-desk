@@ -59,6 +59,25 @@
               "at": "comfyui",
               "message": "Node 'QwenImage21PixelDecode' not found. The custom node may not be installed."
             },
+            "image_model": {
+              "family": "qwen-image-2.1",
+              "megapixels": 2.0,
+              "name": "画像 Q",
+              "pixel_head": "head.safetensors",
+              "sampler": "euler",
+              "scheduler": null,
+              "sigmas": [
+                1.0,
+                0.9,
+                0.5,
+                0.0
+              ],
+              "steps": null,
+              "text_encoder": "image-q-te.safetensors",
+              "unet": "image-q.safetensors",
+              "vae": "image-q-vae.safetensors"
+            },
+            "model": null,
             "n": 1,
             "phase": "failed",
             "phase_since_unix": 1800000000,

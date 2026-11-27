@@ -45,6 +45,14 @@
               "at": "llm",
               "message": "the LLM answered HTTP 500 Internal Server Error: {\"error\": \"overloaded\"}"
             },
+            "image_model": null,
+            "model": {
+              "name": "本体 A",
+              "sampler": "euler",
+              "scheduler": "simple",
+              "steps": 8,
+              "unet": "model-a.safetensors"
+            },
             "n": 1,
             "phase": "failed",
             "phase_since_unix": 1800000000,
@@ -63,6 +71,14 @@
           {
             "asked_micros": 1800000000000000,
             "failure": null,
+            "image_model": null,
+            "model": {
+              "name": "本体 A",
+              "sampler": "euler",
+              "scheduler": "simple",
+              "steps": 8,
+              "unet": "model-a.safetensors"
+            },
             "n": 2,
             "phase": "done",
             "phase_since_unix": 1800000000,

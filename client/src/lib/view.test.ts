@@ -50,11 +50,22 @@ import {
 function job(patch: Partial<Job> = {}): Job {
   const made = flat(patch);
   const { take: n, seed, phase, phase_since_unix, waiting_for } = made;
-  const { failure, video, took } = made;
+  const { failure, video, took, model, image_model } = made;
   return {
     ...made,
     takes: patch.takes ?? [
-      { n, seed, phase, phase_since_unix, waiting_for, failure, video, took },
+      {
+        n,
+        seed,
+        phase,
+        phase_since_unix,
+        waiting_for,
+        failure,
+        video,
+        took,
+        model,
+        image_model,
+      },
     ],
   };
 }

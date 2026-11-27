@@ -423,10 +423,12 @@ Deleting a job removes its pictures and its video.
 ## Takes of a job
 
 A job holds one set of words, pictures and prompt. Each time it is made is a **take**: the
-same prompt, the same pictures and the same settings, with a seed of its own. A job is
-ordered with one take, and `POST /api/jobs/{id}/takes` adds another, to try the same video
-again and keep the best one. On the page, 作る on an unchanged form and the icon of a card add
-a take, and the card is where a take is adopted, adopted for good, made again, or deleted.
+same prompt, the same pictures and the same settings, with a seed of its own, and with the
+job's model or another one. A job is ordered with one take, or with one for each model it
+names, and `POST /api/jobs/{id}/takes` adds more, to try the same video again, or with other
+models, and keep the best one. On the page, 作る on an unchanged form and the icon of a card
+add a take, and the card is where a take is adopted, adopted for good, made again, or
+deleted.
 
 - **On the page.** Double-click the number of a take, or press Enter on it: a take that was
   made is adopted, and the others stay; a take that failed is made again, as a new take with
@@ -446,6 +448,19 @@ a take, and the card is where a take is adopted, adopted for good, made again, o
 - **Seeds.** A take is added with the seed it is given (`{"seed": n}`), or with that of take
   `n` of the job (`{"retake": n}`), whatever became of it, or a fresh one that no other take
   of the job has. A take made again goes last, under a new number.
+- **Models.** A take is made with the model of its job, the one the job was ordered with,
+  unless it is added with one of its own: `{"model": "<name>"}` names a video model for a
+  video and an image model for a still, as `GET /api/info` lists them, and
+  `{"models": ["<name>", …]}` adds one take for each, last and in their order, written down
+  together: all of them or none. A name that is not on offer adds none and answers `400` with
+  `no_such_model`. Either may come with a `seed`, which every take then has. The take keeps
+  the model as the settings have it when it is added, its steps and volume among them, and a
+  take made again (`{"retake": n}`) is made with the model of take `n`; naming a model beside
+  `retake` is `400`. An order names several models with `models` (below).
+- **One prompt.** The takes of a job share its prompt, whatever their models, so they show
+  the same thing made by each. The LLM writes it once, for the model the job was ordered
+  with, in that model's tags; a still's take of a model of the other family is sent the
+  prompt with its tags rewritten ([Making a still](#making-a-still)).
 - **The prompt.** A take added to a job whose prompt is written is made from it, and the LLM
   is not asked. A take added while the prompt is written waits for it with the others. When
   the LLM does not write it, every take that waited fails at `llm`; a take added after that
@@ -710,8 +725,10 @@ The LLM is told the name each picture has on the form, so 設定画 1 is `<Pictu
 same names. It writes the tags in the form of the model the order names. A prompt you write or
 change yourself may use either form: when a still is sent to ComfyUI, tags of the other
 form are rewritten into the form its model reads, so a prompt that was written for one
-model can be made with another, and the job shows the prompt as it was sent. The prompt
-of a video is not touched: a video counts its pictures in another way.
+model can be made with another. The job shows the prompt in the form of the model it was
+ordered with, as that model was sent it; a take of another model is sent it in the form of
+that model. The prompt of a video is not touched: a video counts its pictures in another
+way.
 
 **From a video.** With the form on 静止画, the scissors under a finished video put a frame
 into 元画像; write what to change and press 作る.
@@ -894,8 +911,8 @@ seconds (2.6 to 3.3) with a 22 GB model, whose memory was back after 1.7.
 
 A job that swaps models shows モデルを入れ替えています while ComfyUI lets go, and then
 生成中 with "モデルの読み込みを含む" in place of the usual time: the new model is loaded as
-part of generating. Jobs with different models in the queue are made in the order they were
-given, each swap as above.
+part of generating. Jobs and takes with different models in the queue are made in the order
+they were asked for, each swap as above: they are not gathered by model.
 
 Image models are part of this. For a still the select lists the image models, and is on
 the first of them. A video model makes way for an image model, an image
@@ -1202,7 +1219,7 @@ picture a still changes are not.
 | `PATCH /api/jobs/{id}` | Puts a job under another label, chooses the take it uses, or both. JSON `{"label": "<id>"}`, `{"chosen": <n>}`, or `{"chosen": null}` for none |
 | `POST /api/jobs/{id}/cancel` | Stops the takes of a job that wait or run |
 | `DELETE /api/jobs/{id}` | Deletes a job with its takes. `204` once it is gone; `202` with the job while a take of it, under way, is stopped: the job goes once that take ends |
-| `POST /api/jobs/{id}/takes` | Adds a take to a job, last. JSON `{"seed": <n>}`, `{"retake": <n>}` for the seed of take `n` (`404` when there is no such take), or no body for a fresh seed; `seed` and `retake` together are `400`. `201` with the job |
+| `POST /api/jobs/{id}/takes` | Adds a take to a job, last. JSON `{"seed": <n>}`, `{"retake": <n>}` for the seed and the model of take `n` (`404` when there is no such take), or no body for a fresh seed; `seed` and `retake` together are `400`. `{"model": "<name>"}` makes it with that model, and `{"models": ["<name>", …]}` adds one take for each, in their order, all of them or none (`400` with `no_such_model` for a name that is not on offer); either goes with `seed`, not with `retake` or with each other. `201` with the job |
 | `POST /api/jobs/{id}/takes/{n}/cancel` | Stops take `n`, when it waits or runs |
 | `DELETE /api/jobs/{id}/takes/{n}` | Deletes take `n`. The last one deletes the job. `204` once it is gone; `202` with the job while the take, under way, is stopped: it goes once it ends |
 | `POST /api/jobs/{id}/takes/{n}/settle` | Settles on take `n`, one that was made: it becomes the chosen one, and every other take is deleted as `DELETE` deletes it. `200` with the job |
@@ -1230,6 +1247,7 @@ Fields of `POST /api/jobs`:
 | `seed` | A number; left out for a fresh one |
 | `label` | The id of the label the job goes under; left out for `default` |
 | `model` | The name of the video model; left out for the one `GET /api/info` names in `default_model`. For a still, the name of an image model, or left out for `default_image_model` |
+| `models` (repeatable) | In place of `model`: a take for each model, in their order, with the job made with the first (`model` and `models` together are `invalid`). Each take has the `seed`, or without one a fresh one of its own |
 | `first`, `last`, `ref` (repeatable) | A file, or `job:<id>/<file>` for a picture of an earlier job, or `still:<id>` for the still of the take an earlier job uses, `still:<id>/<n>` for that of its take `n`, or `depot:<source>/<path>`. A still takes no `first` and no `last`. Under an ordinary label, a picture of a job of an R18 label or of video-desk's zone in the depot, named here or in a `_depot` field, is refused with `label_zoned` ([Labels and the R18 zone](#labels-and-the-r18-zone)) |
 | `base` | For a still: the picture it changes, given as the other pictures are. Left out, the still is made from the words alone |
 | `first_depot`, `last_depot`, `base_depot`, `ref_depot` | Right after a file in that slot (`ref_depot` after a `ref`): the depot item the file came from, as `<source>/<path>`. The job's picture keeps it as its `depot`, and the item is given the label in place of a copy. Anywhere else, or not of that form, it is `invalid` |
@@ -1263,7 +1281,7 @@ curl -s localhost:5018/api/jobs -F instruction='猫が振り向く' -F first=sti
 
 `POST /api/prompts` takes the same form and reads `instruction` (required), `kind`,
 `seconds`, `shape`, `seed`, `first`, `last`, `base` and `ref` from it, and for a still
-`model`: the prompt names the pictures by the tags that image model reads (those of the
+`model` (or the first of `models`): the prompt names the pictures by the tags that image model reads (those of the
 model offered first when none is named, or the name is not on offer). Of `label` and the
 `_depot` fields it reads only whether the pictures may be used: under an ordinary label, or
 a label that is not there, the pictures of the R18 zone are refused as for an order. The
@@ -1316,7 +1334,8 @@ are still to be left in the depot, and is left out once there are none.
 
 A job holds what is made: `instruction`, `pictures`, `prompt`, `model` and so on, and
 `takes`, each with its number `n`, `seed`, `phase`, `phase_since_unix`, `waiting_for`,
-`failure`, `video`, `took`, `prompt_id` and `sends`. `chosen` is the number of the take you
+`failure`, `video`, `took`, `prompt_id`, `sends`, and `model` and `image_model`, the models
+it is made with: those it was added with, or else the job's. `chosen` is the number of the take you
 chose, or `null`; `using` that of the take in use (`null` while none was made); and
 `last_take` the number the newest take was given. Beside its own fields, a job has the fields
 of one of its takes, the one `take` names: the take in use, or while none was made, the one
@@ -1340,10 +1359,11 @@ R18 zone named under an ordinary label is `label_zoned`.
 `wording` is `given` for a job that was ordered with a `prompt` beside its instruction, and
 `written` for every other one; a `given` job has its `prompt` from the start and no `gist`.
 A `written` job has its `prompt` once the LLM wrote it, and every take is made from it.
-A job names the model it is made with in `model`, as `GET /api/info` lists it, without
+A job names the model of the take it shows in `model`, as `GET /api/info` lists it, without
 `volume_db` where that is 0 (`null` for a job from before there was a choice, and for a
-still). `kind` is `video` or `still`. A still
-names its image model in `image_model`, has 0 `seconds`, and holds the picture it changes
+still), and so does each take; a job's record keeps the model it was ordered with, and a
+take's record a model only where it was added with one. `kind` is `video` or `still`. A still
+names its image model in `image_model` in the same way, has 0 `seconds`, and holds the picture it changes
 in `pictures.base`. A take's `took` holds the seconds each step took: `took.writing` how
 long the LLM wrote the prompt it waited for (`null` for a take that found it written), and
 `took.swapping`, `null` unless ComfyUI let go of another model for the take, set from the
@@ -1573,6 +1593,15 @@ around them.
 - The select is set when the page is opened. A page that stays open does not follow the
   model another page has used since.
 - The models on offer are read at start. To change them, change the file and restart.
+- Takes of several models are made in the order they were asked for, and ComfyUI loads a
+  model anew each time the next take has another one: with one take of each of three
+  models, three loads. A 22 GB video model took about three seconds to let go of, and its
+  loading is part of generating (["Choosing the video model"](#choosing-the-video-model)).
+- The takes of a job share one prompt, written for the model the job was ordered with. A
+  still's take of another family is sent it with its tags rewritten, but not written anew:
+  a `qwen-image-2.1` model is written for in words of its own (such as no tag for a single
+  picture, and no description of what a reference picture shows), and the other families
+  in theirs, so one family's take follows a prompt written for the other's.
 - The video model is loaded with `UNETLoader`. GGUF files, which need a different loader node,
   are not supported.
 - A prompt that comes with an order is used as it is. Background music is ruled out only

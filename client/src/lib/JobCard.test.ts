@@ -22,6 +22,8 @@ function take(n: number, phase: Phase): Take {
       swapping: null,
       generating: phase === "done" ? 60 : null,
     },
+    model: null,
+    image_model: null,
   };
 }
 

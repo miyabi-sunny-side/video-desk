@@ -42,6 +42,14 @@
           {
             "asked_micros": 1800000000000000,
             "failure": null,
+            "image_model": null,
+            "model": {
+              "name": "本体 A",
+              "sampler": "euler",
+              "scheduler": "simple",
+              "steps": 8,
+              "unet": "model-a.safetensors"
+            },
             "n": 1,
             "phase": "writing",
             "phase_since_unix": 1800000000,
@@ -60,6 +68,14 @@
           {
             "asked_micros": 1800000000000000,
             "failure": null,
+            "image_model": null,
+            "model": {
+              "name": "本体 A",
+              "sampler": "euler",
+              "scheduler": "simple",
+              "steps": 8,
+              "unet": "model-a.safetensors"
+            },
             "n": 2,
             "phase": "writing",
             "phase_since_unix": 1800000000,
@@ -78,6 +94,14 @@
           {
             "asked_micros": 1800000000000000,
             "failure": null,
+            "image_model": null,
+            "model": {
+              "name": "本体 A",
+              "sampler": "euler",
+              "scheduler": "simple",
+              "steps": 8,
+              "unet": "model-a.safetensors"
+            },
             "n": 3,
             "phase": "writing",
             "phase_since_unix": 1800000000,

@@ -40,6 +40,8 @@ function take(n: number, phase: Phase, patch: Partial<Take> = {}): Take {
       swapping: null,
       generating: phase === "done" ? 60 + n : null,
     },
+    model: null,
+    image_model: null,
     ...patch,
   };
 }

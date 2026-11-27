@@ -48,6 +48,14 @@
               "at": "comfyui",
               "message": "SamplerCustomAdvanced: CUDA out of memory"
             },
+            "image_model": null,
+            "model": {
+              "name": "本体 A",
+              "sampler": "euler",
+              "scheduler": "simple",
+              "steps": 8,
+              "unet": "model-a.safetensors"
+            },
             "n": 1,
             "phase": "failed",
             "phase_since_unix": 1800000000,

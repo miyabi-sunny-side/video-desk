@@ -288,9 +288,10 @@ pub struct Order {
     pub refs: Vec<Source>,
     /// The label the job goes under; the default label when none is named.
     pub label: Option<String>,
-    /// The name of the model it is made with, a video model or, for a still, an image
-    /// model; the one offered first when none is named.
-    pub model: Option<String>,
+    /// The names of the models it is made with, video models or, for a still, image models:
+    /// a take is made with each, in their order, and the job is made with the first. None: one
+    /// take, with the one offered first.
+    pub models: Vec<String>,
     /// The prompt for the model, to be used as it is; the LLM writes one when none comes.
     pub prompt: Option<String>,
 }
@@ -439,6 +440,8 @@ pub enum Missing {
     NoSuchTake,
     /// The take was not made: it is under way, failed or was stopped.
     NotMade,
+    /// A take is to be made with a model that is not on offer for its job.
+    NoSuchModel,
     Storage(String),
 }
 
@@ -460,6 +463,18 @@ pub enum NewSeed {
     Given(u64),
     /// That of take `n` of the job, whatever became of it: the take is made again.
     Of(u32),
+}
+
+/// The takes that are added to a job at once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewTakes {
+    /// The seed of each of them.
+    pub seed: NewSeed,
+    /// The names of the models they are made with, one take for each, in their order: models
+    /// on offer for the kind of the job, recorded with the take as the settings have them.
+    /// None: one take, made with the models of the job, or for a take that is made again
+    /// ([`NewSeed::Of`]) with those of that take.
+    pub models: Vec<String>,
 }
 
 /// What is left to remove of takes that went, once the book is let go: their job, as it is
@@ -1511,8 +1526,8 @@ impl Desk {
     /// Has the LLM write the prompt of an order without making it: nothing is kept, and no
     /// job is queued. The order's prompt is not looked at, of its label only whether it is
     /// R18 (one that is not there is not), for the pictures the order may use, and of its
-    /// model only the form of the tags an image model reads its pictures under: a name that
-    /// is not on offer is as good as none.
+    /// models only the form of the tags the first, an image model, reads its pictures under:
+    /// a name that is not on offer is as good as none.
     pub async fn draft(&self, order: Order) -> Result<Draft, Undrafted> {
         let instruction = order.instruction.trim().to_owned();
         if instruction.is_empty() {
@@ -1526,7 +1541,7 @@ impl Desk {
         let tags = match order.kind {
             Kind::Video => Tags::Picture,
             Kind::Still => {
-                let named = self.chosen(Kind::Still, order.model.as_deref());
+                let named = self.chosen(Kind::Still, order.models.first().map(String::as_str));
                 let offered = || self.chosen(Kind::Still, None);
                 let (_, image) = named.or_else(|_| offered()).map_err(Undrafted::Refused)?;
                 image.map_or(Tags::Picture, |choice| choice.family.tags())
@@ -1680,7 +1695,21 @@ impl Desk {
         let worded = Worded::of(&order.instruction, order.raw, order.prompt.as_deref())
             .ok_or(Refusal::InstructionEmpty)?;
         self.offers(&order)?;
-        let (model, image_model) = self.chosen(order.kind, order.model.as_deref())?;
+        // a take for each model it names: the job is made with the first
+        let names: Vec<Option<&str>> = if order.models.is_empty() {
+            vec![None]
+        } else {
+            order
+                .models
+                .iter()
+                .map(|name| Some(name.as_str()))
+                .collect()
+        };
+        let mut chosen = names
+            .into_iter()
+            .map(|name| self.chosen(order.kind, name))
+            .collect::<Result<Vec<_>, _>>()?;
+        let (model, image_model) = chosen.remove(0);
         let label = order.label.unwrap_or_else(label::default_id);
         let zoned = self
             .lock()
@@ -1758,7 +1787,9 @@ impl Desk {
             filing,
             zoned,
         };
-        job.add_take(order.seed.unwrap_or_else(fresh_seed), micros, now());
+        // the first take is made with the job's models, the others with their own
+        let takes = std::iter::once((None, None)).chain(chosen).collect();
+        job.add_takes(takes, order.seed, fresh_seed, micros, now());
         self.admit(&mut job)?;
         self.words.notify_one();
         self.wake.notify_one();
@@ -1766,32 +1797,49 @@ impl Desk {
         Ok(job)
     }
 
-    /// Adds a take to a job, last: its words, pictures and prompt with the seed `seed` says. A
-    /// job without a prompt has the LLM write one, once for all its takes. The take is written
-    /// down before this answers.
-    pub fn add_take(&self, id: &str, seed: NewSeed) -> Result<Job, Missing> {
+    /// Adds takes to a job, last and in their order: its words, pictures and prompt with the
+    /// seed and the models `new` says. A job without a prompt has the LLM write one, once for
+    /// all its takes. A model that is not on offer for the job adds none of them. The takes are
+    /// written down at once, before this answers: all of them, or none.
+    pub fn add_takes(&self, id: &str, new: &NewTakes) -> Result<Job, Missing> {
         let mut book = self.lock();
         let job = book
             .jobs
             .iter_mut()
             .find(|job| job.id == id)
             .ok_or(Missing::NoSuchJob)?;
-        let seed = match seed {
-            NewSeed::Fresh => job::untaken(&job.seeds(), fresh_seed()),
-            NewSeed::Given(seed) => seed,
-            NewSeed::Of(n) => job.take(n).ok_or(Missing::NoSuchTake)?.seed,
+        let (seed, again) = match new.seed {
+            NewSeed::Fresh => (None, None),
+            NewSeed::Given(seed) => (Some(seed), None),
+            NewSeed::Of(n) => {
+                let take = job.take(n).ok_or(Missing::NoSuchTake)?;
+                (Some(take.seed), Some(take))
+            }
         };
-        let n = job.add_take(seed, now_micros(), now());
-        // the LLM is writing the job's prompt: the take waits for it with the others
-        if job.ready().is_none()
-            && self.writes(id)
-            && let Some(take) = job.take_mut(n)
-        {
-            take.enter(Phase::Writing, now());
+        let models: Vec<job::Chosen> = if new.models.is_empty() {
+            // a take made again is made with what that take was made with
+            vec![again.map_or((None, None), |take| {
+                (take.model.clone(), take.image_model.clone())
+            })]
+        } else {
+            new.models
+                .iter()
+                .map(|name| self.chosen(job.kind, Some(name)))
+                .collect::<Result<_, _>>()
+                .map_err(|_| Missing::NoSuchModel)?
+        };
+        let before = job.clone();
+        let added = job.add_takes(models, seed, fresh_seed, now_micros(), now());
+        // the LLM is writing the job's prompt: the takes wait for it with the others
+        if job.ready().is_none() && self.writes(id) {
+            for n in added {
+                if let Some(take) = job.take_mut(n) {
+                    take.enter(Phase::Writing, now());
+                }
+            }
         }
         if let Err(e) = self.record(job) {
-            job.takes.retain(|take| take.n != n);
-            job.last_take -= 1;
+            *job = before;
             return Err(Missing::Storage(e.to_string()));
         }
         let added = job.clone();
@@ -3061,7 +3109,8 @@ impl Desk {
                 Ok((prompt, written.gist(&job.instruction)))
             }
             Kind::Still => {
-                let tags = self.tags(job);
+                // written once for all the takes: in the tags of the model of the job
+                let tags = self.tags(job.kind, job.image_model.as_ref());
                 let ask = depict::Ask {
                     instruction: &job.instruction,
                     shape: job.pictures.base.is_none().then_some(job.shape),
@@ -3078,19 +3127,20 @@ impl Desk {
         }
     }
 
-    /// The image model a still is made with: the one it was ordered with; a record without
-    /// one is made with the one offered first.
-    fn image_model(&self, job: &Job) -> Option<ImageChoice> {
+    /// The image model a still is made with: `chosen`, the one of its take or its job; a
+    /// record without one is made with the one offered first.
+    fn image_model(&self, chosen: Option<&ImageChoice>) -> Option<ImageChoice> {
         let first = || self.image_models().map(|(_, first)| first.clone());
-        job.image_model.clone().or_else(first)
+        chosen.cloned().or_else(first)
     }
 
-    /// The form of the tags the model of a job reads its pictures under.
-    fn tags(&self, job: &Job) -> Tags {
-        match job.kind {
+    /// The form of the tags the model of a job of `kind` reads its pictures under: for a still
+    /// `chosen`, the image model of a take or of its job ([`Self::image_model`]).
+    fn tags(&self, kind: Kind, chosen: Option<&ImageChoice>) -> Tags {
+        match kind {
             Kind::Video => Tags::Picture,
             Kind::Still => self
-                .image_model(job)
+                .image_model(chosen)
                 .map_or(Tags::Picture, |choice| choice.family.tags()),
         }
     }
@@ -3124,22 +3174,27 @@ impl Desk {
             .ready()
             .ok_or_else(|| failure(Stage::Llm)("the job has no prompt".into()))?
             .to_owned();
-        // an image model sees a picture only under a tag of its own form: a prompt that
-        // was written for a model of the other form says the same once its tags are
-        let prompt = match job.kind {
-            Kind::Video => prompt,
-            Kind::Still => self.tags(job).rewritten(&prompt),
+        // made with the models it was added with, or with those its job was ordered with; a
+        // record without one is never made again
+        let (video, image) = job.made_with(take);
+        // An image model sees a picture only under a tag of its own form: a prompt that was
+        // written for a model of the other form says the same once its tags are. The job keeps
+        // its prompt in the form of its own model, and each take is sent it in the form of its.
+        let (kept, prompt) = match job.kind {
+            Kind::Video => (prompt.clone(), prompt),
+            Kind::Still => (
+                self.tags(job.kind, job.image_model.as_ref())
+                    .rewritten(&prompt),
+                self.tags(job.kind, image).rewritten(&prompt),
+            ),
         };
-        self.update(&job.id, |job| job.prompt = Some(prompt.clone()));
+        self.update(&job.id, |job| job.prompt = Some(kept));
 
-        // made with the model it was ordered with; a record without one is never made again
         let comfyui = failure(Stage::Comfyui);
         let with = match job.kind {
-            Kind::Video => {
-                With::Video(job.model.clone().unwrap_or_else(|| self.models().1.clone()))
-            }
+            Kind::Video => With::Video(video.cloned().unwrap_or_else(|| self.models().1.clone())),
             Kind::Still => {
-                let choice = self.image_model(job);
+                let choice = self.image_model(image);
                 With::Still(choice.ok_or_else(|| comfyui("no image model is on offer".into()))?)
             }
         };
