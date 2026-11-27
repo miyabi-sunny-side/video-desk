@@ -8,8 +8,10 @@
 //! the shape that was asked for.
 //!
 //! A still of steps is one graph: the models are loaded once, and each step after the first
-//! changes the picture the step before it made, at the size it has, with the seed of the take.
-//! Every step saves its picture; the last one's is the still.
+//! changes the picture the step before it made, at the size it has. Each step is sampled from
+//! a noise of its own: the first with the seed of the take, each after it with one more.
+//! Every step saves its picture; the last one's is the still. Where a pixel head makes the
+//! pictures, the next step changes what the VAE makes of the step before instead.
 use crate::{
     config::{self, Family, ImageChoice},
     shot::Shape,
@@ -209,9 +211,31 @@ fn step_refs(
     taken
 }
 
+/// The seed of the noise of step `k` (from 1) of a take of `seed`: the take's for the first
+/// step, one on for each step after it. Sampled again and again from the same noise, a
+/// picture gathers grain and blotches; the take's seed alone decides them all, so a graph
+/// sent again is the same.
+fn step_seed(seed: u64, k: usize) -> u64 {
+    // a step count of a few at most: the cast keeps the value
+    (seed + (k as u64 - 1)) % crate::job::SEEDS
+}
+
+/// The noise step `k` of a take of `seed` is sampled from (`RandomNoise`).
+fn noise(g: &mut Map<String, Value>, seed: u64, k: usize) -> Value {
+    let id = of_step("131", k);
+    node(
+        g,
+        &id,
+        "RandomNoise",
+        json!({"noise_seed": step_seed(seed, k)}),
+    );
+    link(&id, 0)
+}
+
 /// The prompt and the pictures of step `k` as the model of the family takes them (`take`),
-/// and the sampler that makes its picture, with the take's `seed`. The steps after the first
-/// share what does not change from one to the next: the sigmas, the sampler and the noise.
+/// and the sampler that makes its picture, from a noise of its own ([`step_seed`] of the
+/// take's `seed`). The steps after the first share what does not change from one to the
+/// next: the sigmas and the sampler.
 fn sampler(g: &mut Map<String, Value>, choice: &ImageChoice, seed: u64, take: Value, k: usize) {
     let (taken, sampled) = (of_step(TAKE, k), of_step(SAMPLED, k));
     match choice.family {
@@ -232,7 +256,7 @@ fn sampler(g: &mut Map<String, Value>, choice: &ImageChoice, seed: u64, take: Va
                 "KSampler",
                 json!({
                     "model": link(UNET, 0),
-                    "seed": seed,
+                    "seed": step_seed(seed, k),
                     "steps": choice.steps.unwrap_or(1),
                     "cfg": 1.0,
                     "sampler_name": choice.sampler,
@@ -266,8 +290,8 @@ fn sampler(g: &mut Map<String, Value>, choice: &ImageChoice, seed: u64, take: Va
                     "KSamplerSelect",
                     json!({"sampler_name": choice.sampler}),
                 );
-                node(g, "131", "RandomNoise", json!({"noise_seed": seed}));
             }
+            let noise = noise(g, seed, k);
             node(
                 g,
                 &guider,
@@ -279,7 +303,7 @@ fn sampler(g: &mut Map<String, Value>, choice: &ImageChoice, seed: u64, take: Va
                 &sampled,
                 "SamplerCustomAdvanced",
                 json!({
-                    "noise": link("131", 0),
+                    "noise": noise,
                     "guider": link(&guider, 0),
                     "sampler": link("127", 0),
                     "sigmas": link("128", 0),
@@ -485,8 +509,8 @@ fn qwen_take(g: &mut Map<String, Value>, choice: &ImageChoice, still: &Still, cf
 /// scheduler. The picture is made of what was sampled by a pixel head, which reads it off
 /// the last layer of the model, or by the VAE.
 ///
-/// Each step after the first changes the picture the one before made: the node brings it to
-/// the size it is told, which is the size it has.
+/// Each step after the first changes the picture the one before made ([`handed_on`]): the
+/// node brings it to the size it is told, which is the size it has.
 fn qwen(g: &mut Map<String, Value>, choice: &ImageChoice, still: &Still) {
     const SIGMAS: &str = "128";
     let cfg = choice.cfg.unwrap_or(1.0);
@@ -517,7 +541,7 @@ fn qwen(g: &mut Map<String, Value>, choice: &ImageChoice, still: &Still) {
         "KSamplerSelect",
         json!({"sampler_name": choice.sampler}),
     );
-    node(g, "131", "RandomNoise", json!({"noise_seed": still.seed}));
+    noise(g, still.seed, 1);
     if let Some(head) = &choice.pixel_head {
         node(
             g,
@@ -529,6 +553,7 @@ fn qwen(g: &mut Map<String, Value>, choice: &ImageChoice, still: &Still) {
     let mut picture = qwen_step(g, choice, &model, cfg, &latent, 1, still.prefix);
     for (k, then) in still.then.iter().enumerate() {
         let k = k + 2;
+        noise(g, still.seed, k);
         let taken = of_step(TAKE, k);
         let mut take = json!({
             "clip": link(TEXT_ENCODER, 0),
@@ -536,7 +561,7 @@ fn qwen(g: &mut Map<String, Value>, choice: &ImageChoice, still: &Still) {
             "negative_prompt": g[TAKE]["inputs"]["negative_prompt"].clone(),
             "resolution": g[TAKE]["inputs"]["resolution"].clone(),
             "vae": link(VAE, 0),
-            "images.image_1": picture,
+            "images.image_1": handed_on(g, choice, k - 1, picture),
         });
         for (n, image) in then.refs.iter().enumerate() {
             let load = of_step(&format!("load_{}", n + 2), k);
@@ -546,6 +571,31 @@ fn qwen(g: &mut Map<String, Value>, choice: &ImageChoice, still: &Still) {
         node(g, &taken, "TextEncodeQwenImage21", take);
         picture = qwen_step(g, choice, &model, cfg, &link(&taken, 2), k, then.prefix);
     }
+}
+
+/// The picture of step `k` of a `qwen-image-2.1` still that the next step changes, given the
+/// one it saved (`saved`). Where a pixel head made that, the VAE decodes what was sampled
+/// once more for the next step: a picture of the pixel head, read again by the VAE, loses
+/// its fine lines and letters a little more at each step. The pixel head's is still the one
+/// that is saved.
+fn handed_on(g: &mut Map<String, Value>, choice: &ImageChoice, k: usize, saved: Value) -> Value {
+    if choice.pixel_head.is_none() {
+        return saved;
+    }
+    let (decoded, opaque) = (of_step("vae", k), of_step("opaque", k));
+    node(
+        g,
+        &decoded,
+        "VAEDecode",
+        json!({"samples": link(&of_step(SAMPLED, k), 0), "vae": link(VAE, 0)}),
+    );
+    node(
+        g,
+        &opaque,
+        "SplitImageWithAlpha",
+        json!({"image": link(&decoded, 0)}),
+    );
+    link(&opaque, 0)
 }
 
 /// Samples step `k` of a `qwen-image-2.1` still from what its conditioning (`TAKE` of the step)
@@ -578,7 +628,7 @@ fn qwen_step(
         &sampled,
         "SamplerCustomAdvanced",
         json!({
-            "noise": link("131", 0),
+            "noise": link(&of_step("131", k), 0),
             "guider": link(&guider, 0),
             "sampler": link("127", 0),
             "sigmas": link("128", 0),
@@ -1261,12 +1311,11 @@ mod tests {
                 for loader in ["UNETLoader", "CLIPLoader", "VAELoader"] {
                     assert_eq!(of_class(&g, loader).len(), 1, "{said}: one {loader}");
                 }
-                let seeded = of_class(&g, "KSampler").into_iter();
-                for seeded in seeded.chain(of_class(&g, "RandomNoise")) {
-                    let inputs = &g[seeded]["inputs"];
-                    let seed = inputs.get("seed").or_else(|| inputs.get("noise_seed"));
-                    assert_eq!(seed, Some(&json!(7)), "{said}: the take's seed");
+                // a noise of its own for each step: the take's seed, then one on for each
+                for (k, seed) in [(1, 7), (2, 8), (3, 9)] {
+                    assert_eq!(seed_of(&g, k), seed, "{said}: the seed of step {k}");
                 }
+                assert_eq!(graph(&choice, &first), g, "{said}: sent again, the same");
                 // one conditioning and one save for each step, in their order
                 let steps = [
                     step_of(&g, conditioning, "Step one.", "video/desk/j1_step1"),
@@ -1277,6 +1326,9 @@ mod tests {
                     assert!(reaches(&g, kept, made), "{said}: step {} saves", k + 1);
                     if let Some((later, _)) = steps.get(k + 1) {
                         assert!(!reaches(&g, kept, later), "{said}: step {} first", k + 1);
+                        if choice.pixel_head.is_some() {
+                            continue; // the VAE hands the next step its picture: below
+                        }
                         // the next step changes what this one made, at the size it has
                         assert_eq!(
                             g[*later]["inputs"]["images.image_1"],
@@ -1304,5 +1356,75 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The seed of the noise step `k` is sampled from.
+    fn seed_of(g: &Value, k: usize) -> u64 {
+        let sampler = &g[&of_step(SAMPLED, k)]["inputs"];
+        let seed = sampler.get("seed").unwrap_or_else(|| {
+            let noise = &g[to(&sampler["noise"])];
+            assert_eq!(noise["class_type"], "RandomNoise", "{noise}");
+            &noise["inputs"]["noise_seed"]
+        });
+        seed.as_u64().expect("a seed")
+    }
+
+    #[test]
+    fn the_step_after_the_largest_seed_goes_round_to_nought() {
+        for choice in [stepped(), along_sigmas(), turbo(), full()] {
+            let largest = Still {
+                seed: crate::job::SEEDS - 1,
+                then: &THEN[..1],
+                ..still(Some("frame.png"), &[])
+            };
+            let g = graph(&choice, &largest);
+            assert_eq!(seed_of(&g, 1), crate::job::SEEDS - 1, "{}", choice.name);
+            assert_eq!(seed_of(&g, 2), 0, "{}", choice.name);
+        }
+    }
+
+    #[test]
+    fn a_pixel_head_saves_each_step_and_the_vae_hands_its_picture_to_the_next() {
+        let first = Still {
+            prompt: "Step one.",
+            prefix: "video/desk/j1_step1",
+            then: &THEN,
+            ..still(Some("frame.png"), &[])
+        };
+        let g = graph(&turbo(), &first);
+        let taken = "TextEncodeQwenImage21";
+        let steps = [
+            step_of(&g, taken, "Step one.", "video/desk/j1_step1"),
+            step_of(&g, taken, "Step two.", "video/desk/j1_step2"),
+            step_of(&g, taken, "Step three.", "video/desk/j1"),
+        ];
+        for (k, (_, kept)) in steps.iter().enumerate() {
+            let (k, sampled) = (k + 1, of_step(SAMPLED, k + 1));
+            let saved = &g[to(&g[*kept]["inputs"]["images"])];
+            assert_eq!(saved["class_type"], "QwenImage21PixelDecode", "step {k}");
+            assert_eq!(saved["inputs"]["samples"], json!([sampled, 0]));
+            let Some((later, _)) = steps.get(k) else {
+                continue;
+            };
+            let handed = &g[*later]["inputs"]["images.image_1"];
+            assert_eq!(handed[1], 0, "step {k}");
+            let opaque = &g[to(handed)];
+            assert_eq!(opaque["class_type"], "SplitImageWithAlpha", "step {k}");
+            let decoded = &g[to(&opaque["inputs"]["image"])];
+            assert_eq!(
+                decoded["class_type"], "VAEDecode",
+                "the step after {k} changes what the VAE made of it"
+            );
+            assert_eq!(
+                decoded["inputs"],
+                json!({"samples": [sampled, 0], "vae": [VAE, 0]})
+            );
+        }
+        assert_eq!(
+            of_class(&g, "VAEDecode").len(),
+            2,
+            "none for the last step, which hands on nothing"
+        );
+        assert_eq!(of_class(&g, "SplitImageWithAlpha").len(), 2);
     }
 }

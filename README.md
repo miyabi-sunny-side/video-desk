@@ -788,7 +788,12 @@ order of one step does: the picture it changes is the first, its own reference p
 follow, and each step takes eight pictures at most.
 
 In the graph the models are loaded once. Each step after the first takes the picture the
-one before it decoded, at the size it has, with the seed of the take, and saves its picture
+one before it decoded, at the size it has, and each step is sampled from a noise of its own:
+the first with the seed of the take, each after it with one more (the same noise again and
+again grows grain and blotches). Where a pixel head makes the pictures, the next step takes
+what the VAE decodes of the one before, while the pixel head's picture is the one saved: read
+back by the VAE, a pixel head's picture loses its fine lines and letters faster. Each step
+saves its picture
 as `tmp/<job>_step<k>_00001_.png` beside the still (in `tmp-r18/` under an R18 label, where
 they go into the zone with the still), and they go with their take.
 
