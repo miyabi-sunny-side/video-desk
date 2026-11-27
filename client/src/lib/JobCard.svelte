@@ -174,11 +174,13 @@
       !several,
     ),
   );
-  /** The takes by their models, where they are of several: their names tell them apart. */
-  const groups = $derived(byModel(job));
-  /** The name of the model of a take, among takes of several models. */
+  /** The takes by their models, in the order the form offers them in: one group for a job of one model. */
+  const groups = $derived(byModel(job, info));
+  /** The name of the model of a take, among takes of several models: it tells them apart. */
   function modelName(take: Take): string | null {
-    return groups?.find((group) => group.takes.includes(take))?.name ?? null;
+    return groups.length > 1
+      ? (groups.find((group) => group.takes.includes(take))?.name ?? null)
+      : null;
   }
   /** Whether a take can be added with the model of `take`: the desk offers it still. */
   const offered = (take: Take) => onOffer(job, take, info);
@@ -351,7 +353,16 @@
     } else if (action === "retake") {
       onretake(take.n);
     } else {
-      onforget(take.n);
+      forget(take.n);
+    }
+  }
+
+  /** Deletes take `n` at once. The last take goes with its job, as a middle click on the row of a job of one take deletes it. */
+  function forget(n: number) {
+    if (job.takes.length === 1) {
+      ondiscard();
+    } else {
+      onforget(n);
     }
   }
 
@@ -467,7 +478,7 @@
   }
 
   /** The takes whose last frames can be laid side by side: those of a video that were made. */
-  const frames = $derived(lastFrames(job));
+  const frames = $derived(lastFrames(job, info));
   /** Two takes or more were made: their last frames can be compared. */
   const comparable = $derived(frames.length > 1);
   /** The last frames are laid side by side in the place of the player, unless a frame is being cut out of the take on show. */
@@ -1154,7 +1165,7 @@
           ondblclick={() => pressedTwice(take)}
           use:middleClick={() => {
             if (forgets(take)) {
-              onforget(take.n);
+              forget(take.n);
             }
           }}
           use:menuOpener={(pick) => openMenu(take.n, pick)}
@@ -1189,56 +1200,47 @@
         </label>
       {/snippet}
 
-      {#if several}
-        <!-- the takes, by their numbers: pressed, one is shown, and played; pressed twice,
-             it is adopted; its menu holds the rest. Under the operations, so that a take that
-             is added moves none of them. Takes of several models go by model: each model
-             is named before its first take, which it never wraps away from, and its takes
-             go on a line of their own while they fit. What the name says each take's name
-             says as well. At the right end of their row, where two or more were made, what
-             lays their last frames side by side. -->
-        <div class="takes-row">
-          <div
-            class="takes"
-            class:grouped={groups}
-            role="group"
-            aria-label="候補"
-          >
-            {#if groups}
-              {#each groups as group (group.key)}
-                {@const [first, ...rest] = group.takes}
-                <span class="group">
-                  <span class="lead">
-                    <span class="model" title={group.name} aria-hidden="true"
-                      >{group.name}</span
-                    >
-                    {@render pick(first)}
-                  </span>
-                  {#each rest as take (take.n)}
-                    {@render pick(take)}
-                  {/each}
-                </span>
-              {/each}
-            {:else}
-              {#each job.takes as take (take.n)}
+      <!-- the takes, however many: pressed, one is shown, and played; pressed twice, one that
+           was made is adopted, and one that failed or was stopped is made again; its menu holds
+           the rest. Under the operations, so that a take that is added moves none of them.
+           The takes go by model, in the order the form offers the models in: each model is
+           named before its first take, which it never wraps away from, and its takes go on a
+           line of their own while they fit. Among several models, what the name says each
+           take's name says as well. At the right end of their row, on a video, what lays
+           their last frames side by side: it keeps its place until two were made. -->
+      <div class="takes-row">
+        <div class="takes grouped" role="group" aria-label="候補">
+          {#each groups as group (group.key)}
+            {@const [first, ...rest] = group.takes}
+            <span class="group">
+              <span class="lead">
+                <span class="model" title={group.name} aria-hidden="true"
+                  >{group.name}</span
+                >
+                {@render pick(first)}
+              </span>
+              {#each rest as take (take.n)}
                 {@render pick(take)}
               {/each}
-            {/if}
-          </div>
-          {#if comparable}
-            <button
-              class="icon-btn frames-on"
-              type="button"
-              aria-label="最後のコマを並べる"
-              title="最後のコマを並べる"
-              aria-pressed={shelf.lastFrames}
-              onclick={toggleFrames}
-            >
-              <Icon name="layout-grid" />
-            </button>
-          {/if}
+            </span>
+          {/each}
         </div>
-      {/if}
+        {#if !still}
+          <button
+            class="icon-btn frames-on"
+            type="button"
+            aria-label="最後のコマを並べる"
+            title={comparable
+              ? "最後のコマを並べる"
+              : "最後のコマを並べる（出来た候補が 2 本で使えます）"}
+            aria-pressed={comparable && shelf.lastFrames}
+            disabled={!comparable}
+            onclick={toggleFrames}
+          >
+            <Icon name="layout-grid" />
+          </button>
+        {/if}
+      </div>
 
       {#if job.failure || job.prompt || job.gist || with_ || several}
         <details>

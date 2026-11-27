@@ -62,6 +62,7 @@ pub fn app(desk: Arc<Desk>) -> Router {
         .route("/jobs/{id}/takes/{n}", axum::routing::delete(delete_take))
         .route("/jobs/{id}/takes/{n}/cancel", post(cancel_take))
         .route("/jobs/{id}/takes/{n}/settle", post(settle))
+        .route("/jobs/{id}/takes/{n}/retake", post(retake))
         .route("/jobs/{id}/takes/{n}/video", get(take_video))
         .route("/jobs/{id}/takes/{n}/still", get(take_still))
         .route("/jobs/{id}/takes/{n}/midway/{k}", get(take_midway))
@@ -151,6 +152,11 @@ fn missing(missing: Missing, named: bool) -> Response {
             StatusCode::BAD_REQUEST,
             "not_made",
             "only a take that was made can be chosen",
+        ),
+        Missing::NotOver => problem(
+            StatusCode::CONFLICT,
+            "not_over",
+            "only a take that failed or was stopped, and has ended, is made again",
         ),
         Missing::NoSuchModel => problem(
             StatusCode::BAD_REQUEST,
@@ -586,34 +592,22 @@ async fn change_job(
     card(&changed).into_response()
 }
 
-/// What takes are added with: a seed, or the number of the take that is made again, or
-/// neither for fresh seeds; and the model they are made with, or one take for each model of a
-/// list, or neither for one take made with the job's models.
+/// What takes are added with: a seed, or none for fresh seeds; and the model they are made
+/// with, or one take for each model of a list, or neither for one take made with the job's
+/// models. A take that is made again is not added: it goes back in the queue ([`retake`]).
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct NewTake {
     seed: Option<u64>,
-    retake: Option<u32>,
     model: Option<String>,
     models: Option<Vec<String>>,
 }
 
 impl NewTake {
-    /// The takes it asks for, or why it is not understood: it asks for a seed in two ways, or
-    /// for a model in two ways, or for another model for a take that is made again.
+    /// The takes it asks for, or why it is not understood: it asks for a model in two ways.
     fn asked(self) -> Result<NewTakes, &'static str> {
-        let seed = match (self.seed, self.retake) {
-            (None, None) => NewSeed::Fresh,
-            (Some(seed), None) => NewSeed::Given(seed),
-            (None, Some(n)) => NewSeed::Of(n),
-            (Some(_), Some(_)) => {
-                return Err("a take is added with a seed or as another take again, not both");
-            }
-        };
+        let seed = self.seed.map_or(NewSeed::Fresh, NewSeed::Given);
         let models = named(self.model, self.models)?;
-        if matches!(seed, NewSeed::Of(_)) && !models.is_empty() {
-            return Err("a take that is made again is made with the model of the take it was");
-        }
         Ok(NewTakes { seed, models })
     }
 }
@@ -692,6 +686,18 @@ fn deleted(left: Option<Job>) -> Response {
     match left {
         None => StatusCode::NO_CONTENT.into_response(),
         Some(job) => (StatusCode::ACCEPTED, card(&job)).into_response(),
+    }
+}
+
+/// Puts take `n`, which failed or was stopped, back in the queue under its number, with its
+/// seed and its models.
+async fn retake(State(desk): State<Arc<Desk>>, Path((id, n)): Path<(String, String)>) -> Response {
+    let Some(n) = take_in(&n) else {
+        return no_such_take();
+    };
+    match desk.retake(&id, n) {
+        Ok(job) => card(&job).into_response(),
+        Err(refused) => missing(refused, true),
     }
 }
 
@@ -1641,7 +1647,6 @@ mod tests {
         for (body, seed, models) in [
             (json!({}), NewSeed::Fresh, names(&[])),
             (json!({"seed": 5}), NewSeed::Given(5), names(&[])),
-            (json!({"retake": 2}), NewSeed::Of(2), names(&[])),
             (
                 json!({"model": "本体 B"}),
                 NewSeed::Fresh,
@@ -1661,6 +1666,8 @@ mod tests {
             assert_eq!(asked(body.clone()), Ok(NewTakes { seed, models }), "{body}");
         }
         for bad in [
+            // a take is made again under its own number, not added
+            json!({"retake": 2}),
             json!({"seed": 5, "retake": 1}),
             json!({"retake": 1, "model": "本体 B"}),
             json!({"retake": 1, "models": ["本体 B"]}),

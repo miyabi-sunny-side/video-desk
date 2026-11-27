@@ -324,8 +324,9 @@ it("本採用 asks once: given up, nothing goes; gone on, the other takes go, an
   await fireEvent.click(
     within(settlingAsk()!).getByRole("button", { name: "本採用" }),
   );
-  await waitFor(() => expect(takeList(card())).toBeNull());
-  await focusOn(() => opener(card()));
+  const pills = () => within(takeList(card())!).getAllByRole("radio");
+  await waitFor(() => expect(pills()).toHaveLength(1));
+  await focusOn(() => takePill(card(), 2));
   expect(settles()).toEqual([`/api/jobs/${job.id}/takes/2/settle`]);
   // which takes go, and their files, is the desk's (tests/desk.rs)
   expect(kept(job.id)).toEqual([2]);
@@ -334,7 +335,7 @@ it("本採用 asks once: given up, nothing goes; gone on, the other takes go, an
   // two made, one waiting and one in the making: those go at once, this one once stopped
   desk.becomes(job.id, "settled-one-more");
   await idle();
-  await waitFor(() => expect(takeList(card())).not.toBeNull());
+  await waitFor(() => expect(pills().length).toBeGreaterThan(1));
   desk.becomes(job.id, "settled-two-making");
   await idle();
   await waitFor(() => expect(pillName(card(), 6)).toMatch(/^候補 6・生成中/));
@@ -363,7 +364,7 @@ it("本採用 asks once: given up, nothing goes; gone on, the other takes go, an
   // the take in the making has stopped, and gone
   desk.becomes(job.id, "settled-alone");
   await poll();
-  await waitFor(() => expect(takeList(card())).toBeNull());
+  await waitFor(() => expect(pills()).toHaveLength(1));
   expect(kept(job.id)).toEqual([2]);
 });
 

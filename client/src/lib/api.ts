@@ -515,9 +515,9 @@ export async function addTakes(id: string, models: string[]): Promise<Job> {
   return send<Job>("POST", `/api/jobs/${id}/takes`, { models });
 }
 
-/** Adds a take to a job with the seed of its take `n`: that take is made again, last. The desk reads the seed, every digit of it. Answers with the job. */
+/** Puts take `n` of a job, which failed or was stopped, back in the queue: it is made again under its number, with its seed and its models. Answers with the job. */
 export async function retake(id: string, n: number): Promise<Job> {
-  return send<Job>("POST", `/api/jobs/${id}/takes`, { retake: n });
+  return send<Job>("POST", `/api/jobs/${id}/takes/${n}/retake`);
 }
 
 /** Deletes a take of a job, and the job with its last take. Answers `null` once the take is gone, or the job while the take, under way, is stopped to go once it ends. */

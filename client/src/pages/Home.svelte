@@ -820,13 +820,12 @@
       ?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }
 
-  /** The takes that are being made again, by their jobs and seeds, until the desk answers: a press meanwhile makes none more. */
+  /** The takes that are being made again, by their jobs and numbers, until the desk answers: a press meanwhile sends none more. */
   const remaking = new Set<string>();
 
-  /** Gives a job another take with the seed of its take `n`, last: that take is made again. The take on show stays. */
+  /** Puts take `n` of a job, which failed or was stopped, back in the queue: it is made again under its number. The take on show stays. */
   async function makeAgain(job: Job, n: number) {
-    const seed = job.takes.find((take) => take.n === n)?.seed;
-    const key = `${job.id} ${seed}`;
+    const key = `${job.id} ${n}`;
     if (remaking.has(key)) {
       return;
     }

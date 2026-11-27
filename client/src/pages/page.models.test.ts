@@ -80,8 +80,8 @@ it("a take of another model, or of every model at once, goes on the same card, w
   await waitFor(() => expect(job.takes).toHaveLength(2));
   desk.becomes(job.id, "done-again");
   await after(() => expect(takeList(card())).not.toBeNull());
-  // takes of one model are not named
-  expect(named(card())).toEqual([]);
+  // takes of one model are named once, and their pills are not
+  expect(named(card())).toEqual(["本体 A"]);
   expect(pillName(card(), 2)).toBe("候補 2・出来た");
 
   // the menu of the models the desk offers, and all of them below a line
@@ -108,7 +108,7 @@ it("a take of another model, or of every model at once, goes on the same card, w
     [`POST /api/jobs/${job.id}/takes`, { models: ["本体 A", "本体 B"] }],
   ]);
 
-  // listed by model, each named once before its first take, in the order of the first takes
+  // listed by model, each named once before its first take, in the order of the models
   await waitFor(() => expect(shownOrder(card())).toEqual([1, 2, 4, 3, 5]));
   expect(named(card())).toEqual(["本体 A", "本体 B"]);
   for (const lead of card().querySelectorAll(".takes .lead")) {
@@ -135,6 +135,21 @@ it("a take of another model, or of every model at once, goes on the same card, w
   expect(card().querySelector(".made")?.textContent).toBe(
     "本体 B（20 step・lcm・beta・音量 -6 dB）",
   );
+});
+
+it("the takes go by the order the desk offers the models in, whichever take came first, and the arrows go so", async () => {
+  // 本体 A's take 3 and 本体 B's take 2: take 1, of 本体 A, went
+  const job = desk.has("順番の動画", "takes-models");
+  job.takes = job.takes.filter((take) => take.n !== 1);
+  await ready(desk);
+  const card = () => cardOf("順番の動画");
+  await waitFor(card);
+  await unfold(card());
+  expect(shownOrder(card())).toEqual([3, 2]);
+  expect(named(card())).toEqual(["本体 A", "本体 B"]);
+  await pressPick(card(), 3);
+  await press("ArrowRight");
+  expect(checked(card(), 2)).toBe(true);
 });
 
 it("a desk of one model offers no other model to make a take with", async () => {

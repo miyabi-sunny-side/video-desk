@@ -163,16 +163,19 @@ first and the videos follow below it.
   show among them. The icons keep their places whatever the job's takes are: one that cannot
   be used for the take on show is dimmed.
 - A job of several takes says in its row how many of them were made and how many there are
-  (`2/3`). Open, it lists its takes by their numbers under the icons; takes of different
-  models are listed by model, each model named before its first take, and the model that
-  made the first take first. Click a number, or move with the left and the right arrow, to
+  (`2/3`). Open, a job lists its takes by their numbers under the icons, one take as well;
+  they are listed by model, each model named before its first take, the models in the order
+  of モデル in the form (those no longer offered after them, by name), and each model's takes
+  by number. Deleting a take never moves the other models' takes ahead of its model's, so a
+  pointer left on a number deletes one take of that model after another. Click a number, or
+  move with the left and the right arrow, to
   see that take; a video plays from its start. The
   number in bold and in the accent colour is the adopted take (採用), the one the videos are joined with. Double-click
   a number, middle-click it, or open its menu, to adopt that take, make it again or delete it
   ([Takes of a job](#takes-of-a-job)). Saving a still, cutting a frame, 最後のコマを加工,
   続きを作成 and using a still next take the take on show.
-- Where two or more takes of a video were made, the grid at the right end of the numbers,
-  最後のコマを並べる ("lay the last frames side by side"), shows the last frame of each take
+- On a video, the grid at the right end of the numbers, 最後のコマを並べる ("lay the last
+  frames side by side"), works once two or more takes were made, and shows the last frame of each take
   that was made in the place of the video, whole, with its number on it (and its model, among
   takes of several models). Press a frame to see that take, double-click it or press Enter to
   adopt it, and right-click it for its menu, as on its number. Every open card shows its last
@@ -485,15 +488,16 @@ deleted.
 - **On the page.** 作る on a form that orders the same with another model, and the icons of
   the card, add takes of other models to the job, one model or every model at once; the card
   lists the takes by model. Double-click the number of a take, or press Enter on it: a take that was
-  made is adopted, and the others stay; a take that failed is made again, as a new take with
-  its seed and its model at the end of the numbers. The failed one stays until you delete it, and the take
-  on show does not change. Pressed again while that take is under way, nothing more is
-  added. Right-click a number, hold a finger on it, or press the menu key or Shift+F10, for
+  made is adopted, and the others stay; a take that failed or was stopped is made again: it
+  goes back to the end of the queue under its number, with its seed and its model, and its
+  mark turns to waiting. No take is added, and the take on show does not change. A take that
+  waits, is being made, or is being stopped is left as it is. Right-click a number, hold a finger on it, or press the menu key or Shift+F10, for
   its menu: 採用 ("adopt"); 本採用 ("adopt for good"), which deletes every other take after
-  asking once; 作り直す ("make again"), for a take that failed or was stopped; and, below a
-  line, 削除, which deletes that take without asking. Middle-click a number to delete that
-  take at once, as 削除 does. A job of one take has no numbers: middle-click its row, folded
-  or open, to delete the job at once, without the question its trash can asks. A take that
+  asking once, and has nothing to do for a job of one take; 作り直す ("make again"), which
+  does what a double click does to a take that failed or was stopped; and, below a line,
+  削除, which deletes that take without asking. Middle-click a number to delete that take at
+  once, as 削除 does; the last one goes with its job. Middle-click the row of a job of one
+  take, folded or open, to delete the job at once, without the question its trash can asks. A take that
   is being made when it is deleted is dimmed until it has stopped, and goes then; so does a
   job of one take, which is stopped first. A take whose model is no longer in the settings is
   seen, adopted and deleted as any other, but neither the icon that adds a take nor 作り直す
@@ -501,18 +505,24 @@ deleted.
 
 - **Numbers.** The takes of a job are numbered from 1. A number is given once: a take that
   is deleted leaves a gap.
-- **Seeds.** A take is added with the seed it is given (`{"seed": n}`), or with that of take
-  `n` of the job (`{"retake": n}`), whatever became of it, or a fresh one that no other take
-  of the job has. A take made again goes last, under a new number.
+- **Seeds.** A take is added with the seed it is given (`{"seed": n}`), or a fresh one that
+  no other take of the job has.
+- **Making a take again.** `POST /api/jobs/{id}/takes/{n}/retake` puts take `n`, one that
+  failed or was stopped, back in the queue as it is: its number, its seed and its model stay,
+  and it is made after the takes that were waiting already. What the making before left goes:
+  why it failed, how long it took, and what ComfyUI saved of it. A job whose prompt the LLM
+  did not write has it written again. A take that was made, waits, is being made or is being
+  stopped, or one of an R18 label whose leftovers in ComfyUI are not taken out yet, is refused
+  with `409` and `not_over`, and nothing changes. No take is added: a take
+  of the seed of another is added with `{"seed": n}`.
 - **Models.** A take is made with the model of its job, the one the job was ordered with,
   unless it is added with one of its own: `{"model": "<name>"}` names a video model for a
   video and an image model for a still, as `GET /api/info` lists them, and
   `{"models": ["<name>", …]}` adds one take for each, last and in their order, written down
   together: all of them or none. A name that is not on offer adds none and answers `400` with
   `no_such_model`. Either may come with a `seed`, which every take then has. The take keeps
-  the model as the settings have it when it is added, its steps and volume among them, and a
-  take made again (`{"retake": n}`) is made with the model of take `n`; naming a model beside
-  `retake` is `400`. An order names several models with `models` (below).
+  the model as the settings have it when it is added, its steps and volume among them, and is
+  made again with it. An order names several models with `models` (below).
 - **One prompt.** The takes of a job share its prompt, whatever their models, so they show
   the same thing made by each. The LLM writes it once, for the model the job was ordered
   with, in that model's tags. A still the LLM is shown pictures for is written once more
@@ -1278,7 +1288,8 @@ picture a still changes are not.
 | `PATCH /api/jobs/{id}` | Puts a job under another label, chooses the take it uses, or both. JSON `{"label": "<id>"}`, `{"chosen": <n>}`, or `{"chosen": null}` for none |
 | `POST /api/jobs/{id}/cancel` | Stops the takes of a job that wait or run |
 | `DELETE /api/jobs/{id}` | Deletes a job with its takes. `204` once it is gone; `202` with the job while a take of it, under way, is stopped: the job goes once that take ends |
-| `POST /api/jobs/{id}/takes` | Adds a take to a job, last. JSON `{"seed": <n>}`, `{"retake": <n>}` for the seed and the model of take `n` (`404` when there is no such take), or no body for a fresh seed; `seed` and `retake` together are `400`. `{"model": "<name>"}` makes it with that model, and `{"models": ["<name>", …]}` adds one take for each, in their order, all of them or none (`400` with `no_such_model` for a name that is not on offer); either goes with `seed`, not with `retake` or with each other. `201` with the job |
+| `POST /api/jobs/{id}/takes` | Adds a take to a job, last. JSON `{"seed": <n>}`, or no body for a fresh seed. `{"model": "<name>"}` makes it with that model, and `{"models": ["<name>", …]}` adds one take for each, in their order, all of them or none (`400` with `no_such_model` for a name that is not on offer); either goes with `seed`, not with each other. Any other field is `400`. `201` with the job |
+| `POST /api/jobs/{id}/takes/{n}/retake` | Makes take `n`, one that failed or was stopped, again: it goes back in the queue under its number, with its seed and its model. `409` with `not_over` for any other take, `404` when there is no such take. `200` with the job |
 | `POST /api/jobs/{id}/takes/{n}/cancel` | Stops take `n`, when it waits or runs |
 | `DELETE /api/jobs/{id}/takes/{n}` | Deletes take `n`. The last one deletes the job. `204` once it is gone; `202` with the job while the take, under way, is stopped: it goes once it ends |
 | `POST /api/jobs/{id}/takes/{n}/settle` | Settles on take `n`, one that was made: it becomes the chosen one, and every other take is deleted as `DELETE` deletes it. `200` with the job |

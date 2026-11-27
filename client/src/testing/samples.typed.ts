@@ -93,6 +93,7 @@ import orderedStill from "./samples/ordered.still.json";
 import refused from "./samples/refused.json";
 import refusedGone from "./samples/refused.gone.json";
 import refusedGoneFirst from "./samples/refused.gone-first.json";
+import retaken from "./samples/retaken.json";
 import settled from "./samples/settled.json";
 import takeAdded from "./samples/take-added.json";
 
@@ -174,6 +175,7 @@ export const checked = [
   jobsTakesOneLeft.body satisfies Read<Listing>,
   jobsTakesStopping.body satisfies Read<Listing>,
   jobsTakesUnadopted.body satisfies Read<Listing>,
+  retaken.body satisfies Read<Job>,
   settled.body satisfies Read<Job>,
   moved.body satisfies Read<Job>,
   jobsDone.body satisfies Read<Listing>,

@@ -216,11 +216,17 @@ it("the takes of a card are turned through and played, adopted by a double click
   await waitFor(focusKept);
   desk.leads("DELETE /api/jobs/{}/takes/{}", "jobs.takes-one-left");
   await dropTake(card(), 4);
-  // one take left: the card is as one of a single take, and the focus is on its row
-  await waitFor(() => expect(takeList(card())).toBeNull());
+  // one take left: its pill stays, and has the focus; the folded row counts nothing
+  await waitFor(() =>
+    expect(within(takeList(card())!).getAllByRole("radio")).toHaveLength(1),
+  );
   expect(within(card()).queryByRole("radio", { name: /^候補 4・/ })).toBeNull();
   expect(tallied(card())).toBeNull();
-  await waitFor(() => expect(document.activeElement).toBe(opener(card())));
+  await waitFor(() =>
+    expect(document.activeElement).toBe(
+      card().querySelector(".takes input:checked"),
+    ),
+  );
   await fireEvent.click(binsOf(card())[0]);
   expect(screen.getByRole("dialog", { name: "動画を消す" })).toBe(asking());
   await fireEvent.click(
@@ -346,8 +352,10 @@ it("a card is worked with the keyboard alone: given takes, turned and played, ad
     within(settlingAsk()!).getByRole("button", { name: "本採用" }),
   );
   await press("Enter");
-  await waitFor(() => expect(takeList(card())).toBeNull());
-  await waitFor(() => expect(document.activeElement).toBe(opener(card())));
+  await waitFor(() =>
+    expect(within(takeList(card())!).getAllByRole("radio")).toHaveLength(1),
+  );
+  await waitFor(() => expect(document.activeElement).toBe(takePill(card(), 2)));
   // the page settles on take 2; that the others go is tests/desk.rs's
   expect(
     desk.asked
@@ -357,26 +365,99 @@ it("a card is worked with the keyboard alone: given takes, turned and played, ad
   expect(desk.jobs[0].takes.map((take) => take.n)).toEqual([2]);
 });
 
-it("a failed take is made again by a double click or Enter, once while it is made again, and one that was stopped from its menu; a middle click deletes a take at once", async () => {
-  // four takes: one made, one ComfyUI could not make, one made, one in the making
+it("a card of one take lists its take under its model as a card of several does, and its pill deletes the job at once", async () => {
+  // made, in the making, failed and stopped: videos and stills
+  const states: [string, string, boolean][] = [
+    ["一本の動画", "done", true],
+    ["作っている一本", "generating", true],
+    ["失敗した一本", "failed-comfyui", true],
+    ["止めた一本", "cancelled", true],
+    ["一枚の静止画", "still", false],
+    ["失敗した一枚", "still-failed", false],
+  ];
+  const jobs = states.map(([words, state]) => desk.has(words, state));
+  /** The requests that deleted a job, by their paths. */
+  const gone = () =>
+    desk.asked
+      .filter((one) => one.method === "DELETE" && !one.path.includes("/takes/"))
+      .map((one) => one.path);
+  await ready(desk);
+  await waitFor(() => expect(cards()).toHaveLength(states.length));
+  for (const [words, , video] of states) {
+    const card = cardOf(words);
+    await unfold(card);
+    expect(within(takeList(card)!).getAllByRole("radio"), words).toHaveLength(
+      1,
+    );
+    const models = [...card.querySelectorAll(".takes .model")];
+    expect(models, words).toHaveLength(1);
+    expect(models[0].textContent, words).not.toBe("");
+    const lays = within(card).queryByRole("button", {
+      name: "最後のコマを並べる",
+    }) as HTMLButtonElement | null;
+    if (video) {
+      expect(lays?.disabled, words).toBe(true);
+      expect(lays?.getAttribute("title"), words).toBe(
+        "最後のコマを並べる（出来た候補が 2 本で使えます）",
+      );
+    } else {
+      expect(lays, words).toBeNull();
+    }
+  }
+  // 本採用 has no other take to delete: it stays, and says why
+  await menuOf(cardOf("一本の動画"), 1);
+  expect(takeItem("本採用").getAttribute("aria-disabled")).toBe("true");
+  expect(takeItem("本採用").textContent).toContain("ほかに候補がありません");
+  await press("Escape");
+
+  // the middle button on its pill, and 削除 from its menu: the job goes, without a question
+  expect(await wheel(pickOf(cardOf("一本の動画"), 1))).toBe(true);
+  await waitFor(() => expect(cards()).toHaveLength(states.length - 1));
+  await menuOf(cardOf("一枚の静止画"), 1);
+  await fireEvent.click(takeItem("削除"));
+  await waitFor(() => expect(cards()).toHaveLength(states.length - 2));
+  expect(asking()).toBeNull();
+  expect(gone()).toEqual([
+    `/api/jobs/${jobs[0].id}`,
+    `/api/jobs/${jobs[4].id}`,
+  ]);
+  expect(dropped()).toEqual([]);
+  await waitFor(focusKept);
+});
+
+it("a take that failed or was stopped is made again under its number by a double click, Enter or its menu, once while it is sent; a middle click deletes a take at once", async () => {
+  // four takes: one made, one ComfyUI could not make, one made, one in the making; and one
+  // more, waiting
   const job = desk.has("作り直す動画", "takes");
+  job.takes.push({ ...job.takes[3], n: 5, phase: "queued" });
+  job.last_take = 5;
   // one that failed, and one made
   const other = desk.has("もう一つの動画", "failed-again");
   // a still of six takes, the last two stopped
   const still = desk.has("止めた静止画", "still-takes-stopped");
-  // a seed for each take of its own, as the desk gives them: the samples have one for all
-  for (const one of [job, other, still]) {
-    for (const take of one.takes) {
-      take.seed = 100 + take.n;
-    }
-  }
-  /** What the page asked to make again of job `id`, and what it gave takes with. */
-  const added = (id: string) =>
+  // a job of one take that failed, and one of one take that was stopped
+  const failed = desk.has("一本の失敗", "failed");
+  const stopped = desk.has("一本の停止", "cancelled");
+  /** The takes the page asked to make again of job `id`, by their numbers. */
+  const retaken = (id: string) =>
     desk.asked
       .filter(
-        (one) => one.method === "POST" && one.path === `/api/jobs/${id}/takes`,
+        (one) =>
+          one.method === "POST" &&
+          one.path.startsWith(`/api/jobs/${id}/takes/`) &&
+          one.path.endsWith("/retake"),
       )
-      .map((one) => one.body);
+      .map((one) => Number(one.path.split("/")[5]));
+  /** The requests that added takes, to any job. */
+  const added = () =>
+    desk.asked.filter(
+      (one) => one.method === "POST" && one.path.endsWith("/takes"),
+    );
+  /** The numbers of the pills of a card. */
+  const numbers = (one: HTMLElement) =>
+    within(takeList(one)!)
+      .getAllByRole("radio")
+      .map((pill) => Number((pill as HTMLInputElement).value));
   await ready(desk);
   const card = () => cardOf("作り直す動画");
   await waitFor(card);
@@ -392,25 +473,26 @@ it("a failed take is made again by a double click or Enter, once while it is mad
     /^候補 4・生成中 .*（中クリックで削除・右クリックでメニュー）$/,
   );
 
-  // pressed twice, the failed take is made again with its seed, last; pressed twice more while
-  // that is sent, no other is
-  desk.hold("POST /api/jobs/{}/takes");
+  // pressed twice, the failed take goes back in the queue under its number; pressed twice more
+  // while that is sent, nothing more is
+  desk.hold("POST /api/jobs/{}/takes/{}/retake");
   await doubleClick(card(), 2);
   await doubleClick(card(), 2);
-  expect(added(job.id)).toEqual([{ retake: 2 }]);
-  desk.release("POST /api/jobs/{}/takes");
-  await waitFor(() => expect(pillName(card(), 5)).toBe("候補 5・順番待ち"));
-  // the take on show stays, with its failure
+  expect(retaken(job.id)).toEqual([2]);
+  desk.release("POST /api/jobs/{}/takes/{}/retake");
+  await waitFor(() => expect(pillName(card(), 2)).toBe("候補 2・順番待ち"));
+  expect(numbers(card())).toEqual([1, 2, 3, 4, 5]);
+  // the take on show stays
   expect(checked(card(), 2)).toBe(true);
-  expect(card().textContent).toContain("CUDA out of memory");
-  // a take of its seed is under way: pressed twice, and Enter, nothing; its menu says why
+  // it waits: pressed twice, and Enter, nothing; its menu says why
   await doubleClick(card(), 2);
   await press("Enter");
   await menuOf(card(), 2);
   expect(takeItem("作り直す").getAttribute("aria-disabled")).toBe("true");
-  expect(takeItem("作り直す").textContent).toContain("作り直しています");
+  expect(takeItem("作り直す").textContent).toContain("まだ出来ていません");
   await press("Escape");
-  expect(added(job.id)).toHaveLength(1);
+  expect(retaken(job.id)).toEqual([2]);
+  expect(added()).toEqual([]);
   expect(patches()).toEqual([]);
 
   // the middle button deletes a take at once, as 削除 does, and the page does not scroll by
@@ -440,27 +522,45 @@ it("a failed take is made again by a double click or Enter, once while it is mad
   await unfold(second());
   takePill(second(), 1).focus();
   await press("Enter");
-  await waitFor(() => expect(added(other.id)).toEqual([{ retake: 1 }]));
+  await waitFor(() => expect(retaken(other.id)).toEqual([1]));
+  await waitFor(() => expect(pillName(second(), 1)).toBe("候補 1・順番待ち"));
+  expect(numbers(second())).toEqual([1, 2]);
 
-  // a stopped take: pressed twice, and Enter, nothing; made again from its menu
+  // stopped takes: by a double click, and from the menu
   const third = () => cardOf("止めた静止画");
   await unfold(third());
   expect(pickOf(third(), 5).getAttribute("title")).toBe(
-    "候補 5・止めました（中クリックで削除・右クリックでメニュー）",
+    "候補 5・止めました（ダブルクリックで作り直す・中クリックで削除・右クリックでメニュー）",
   );
   await doubleClick(third(), 5);
-  await press("Enter");
-  expect(added(still.id)).toEqual([]);
-  await menuOf(third(), 5);
+  await waitFor(() => expect(retaken(still.id)).toEqual([5]));
+  await menuOf(third(), 6);
   await fireEvent.click(takeItem("作り直す"));
-  await waitFor(() => expect(added(still.id)).toEqual([{ retake: 5 }]));
+  await waitFor(() => expect(retaken(still.id)).toEqual([5, 6]));
   expect(takeMenu()).toBeNull();
+  await waitFor(() => expect(pillName(third(), 6)).toBe("候補 6・順番待ち"));
+  expect(numbers(third())).toEqual([1, 2, 3, 4, 5, 6]);
+
+  // a job of one take: its pill does the same
+  const alone = () => cardOf("一本の失敗");
+  await unfold(alone());
+  await doubleClick(alone(), 1);
+  await doubleClick(alone(), 1);
+  await waitFor(() => expect(pillName(alone(), 1)).toBe("候補 1・順番待ち"));
+  expect(retaken(failed.id)).toEqual([1]);
+  expect(numbers(alone())).toEqual([1]);
+  const halted = () => cardOf("一本の停止");
+  await unfold(halted());
+  takePill(halted(), 1).focus();
+  await press("Enter");
+  await waitFor(() => expect(retaken(stopped.id)).toEqual([1]));
+  expect(added()).toEqual([]);
   expect(patches()).toEqual([]);
 });
 
 it("the last frames of the takes that were made are laid side by side in the place of the player, and are pressed as the pills are", async () => {
   // one take made of two; three made of four; three made of two models
-  desk.has("一本だけ出来た動画", "failed-again");
+  const lonely = desk.has("一本だけ出来た動画", "failed-again");
   const job = desk.has("最後のコマを比べる動画", "takes-made");
   desk.has("二つのモデルの動画", "takes-models");
   await ready(desk);
@@ -477,9 +577,14 @@ it("the last frames of the takes that were made are laid side by side in the pla
   const player = () => card().querySelector("video[controls]");
   await waitFor(() => expect(cards()).toHaveLength(3));
 
-  // nothing to compare where one take was made
-  await unfold(cardOf("一本だけ出来た動画"));
-  expect(lays(cardOf("一本だけ出来た動画"))).toBeNull();
+  // nothing to compare where one take was made: it keeps its place, and says why
+  const alone = () => cardOf("一本だけ出来た動画");
+  await unfold(alone());
+  expect((lays(alone()) as HTMLButtonElement).disabled).toBe(true);
+  expect(lays(alone())!.getAttribute("title")).toBe(
+    "最後のコマを並べる（出来た候補が 2 本で使えます）",
+  );
+  expect(lays(alone())!.getAttribute("aria-pressed")).toBe("false");
   await unfold(card());
   expect(lays(card())!.getAttribute("aria-pressed")).toBe("false");
   expect(frames()).toBeNull();
@@ -562,4 +667,12 @@ it("the last frames of the takes that were made are laid side by side in the pla
   await waitFor(() => expect(frames()).toBeNull());
   expect(frames(models)).toBeNull();
   expect(player()).not.toBeNull();
+
+  // a second take made: it can be pressed
+  desk.becomes(lonely.id, "done-again");
+  await poll();
+  await waitFor(() =>
+    expect((lays(alone()) as HTMLButtonElement).disabled).toBe(false),
+  );
+  expect(lays(alone())!.getAttribute("title")).toBe("最後のコマを並べる");
 });

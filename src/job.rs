@@ -360,6 +360,9 @@ pub enum Untaken {
     NoSuchTake,
     /// The take was not made: it is under way, failed or was stopped.
     NotMade,
+    /// The take has not ended in failure or stopped: it was made, waits, is under way or is
+    /// being stopped, or still owes ComfyUI that what it left there is taken out.
+    NotOver,
 }
 
 /// The takes of a job that are let go ([`Job::forget`]).
@@ -840,6 +843,28 @@ impl Job {
             }
         }
         renamed
+    }
+
+    /// Puts take `n`, which failed or was stopped, back in the queue as it is: its number, its
+    /// seed and its models stay, and it waits behind the takes asked for before
+    /// `asked_micros`. Nothing of the making before is kept: why it failed, how long it took,
+    /// what ComfyUI queued it under and how often, and what its steps made on the way. Nothing
+    /// changes when this answers with why not.
+    pub fn retake(&mut self, n: u32, asked_micros: u64, now_unix: u64) -> Result<(), Untaken> {
+        let take = self.take_mut(n).ok_or(Untaken::NoSuchTake)?;
+        let ended = matches!(take.phase, Phase::Failed | Phase::Cancelled);
+        if !ended || take.owed.stopping || take.owed.leftovers {
+            return Err(Untaken::NotOver);
+        }
+        take.enter(Phase::Queued, now_unix);
+        take.asked_micros = asked_micros;
+        take.failure = None;
+        take.video = None;
+        take.took = Took::default();
+        take.prompt_id = None;
+        take.sends = 0;
+        take.midway.clear();
+        Ok(())
     }
 
     /// Chooses the take that is the job's video, or, with `None`, none.
@@ -1420,6 +1445,94 @@ mod tests {
         assert_eq!(picked(&jobs), Some(("a".into(), 2)));
         jobs[0].take_mut(2).expect("a take").phase = Phase::Failed;
         assert_eq!(picked(&jobs), Some(("a".into(), 3)));
+    }
+
+    #[test]
+    fn a_take_that_failed_or_was_stopped_is_made_again_as_it_was_behind_the_takes_that_wait() {
+        for ended in [Phase::Failed, Phase::Cancelled] {
+            let mut jobs = [
+                with_takes("a", 100, &[ended, Phase::Done]),
+                with_takes("b", 200, &[Phase::Queued]),
+            ];
+            worded(&mut jobs);
+            let job = &mut jobs[0];
+            let take = job.take_mut(1).expect("a take");
+            take.seed = (1 << 53) + 1;
+            take.failure = Some(Failure {
+                at: Stage::Comfyui,
+                message: "it broke".into(),
+            });
+            take.took.generating = Some(3.0);
+            take.prompt_id = Some("p".into());
+            take.sends = 2;
+            take.waiting_for = vec!["ComfyUI".into()];
+            take.midway = vec!["video/desk/a_step1_00001_.png".into()];
+            take.image_model = Some(image_choice());
+            let before = job.clone();
+            assert_eq!(job.retake(1, 300, 77), Ok(()), "{ended:?}");
+            let take = job.take(1).expect("the same take");
+            assert_eq!(
+                (
+                    take.n,
+                    take.seed,
+                    take.phase,
+                    take.asked_micros,
+                    take.phase_since_unix
+                ),
+                (1, (1 << 53) + 1, Phase::Queued, 300, 77)
+            );
+            assert_eq!(take.image_model, Some(image_choice()), "its own model");
+            assert_eq!(take.failure, None);
+            assert_eq!(take.took, Took::default());
+            assert_eq!((take.prompt_id.as_deref(), take.sends), (None, 0));
+            assert!(take.waiting_for.is_empty() && take.midway.is_empty());
+            assert_eq!(
+                (job.takes.len(), job.last_take),
+                (before.takes.len(), before.last_take)
+            );
+            assert_eq!(
+                picked(&jobs),
+                Some(("b".into(), 1)),
+                "behind the take that waited"
+            );
+            jobs[1].take_mut(1).expect("a take").phase = Phase::Done;
+            assert_eq!(picked(&jobs), Some(("a".into(), 1)));
+        }
+    }
+
+    #[test]
+    fn only_a_take_that_failed_or_was_stopped_and_is_not_being_stopped_is_made_again() {
+        let phases = [
+            Phase::Done,
+            Phase::Queued,
+            Phase::Writing,
+            Phase::Waiting,
+            Phase::Generating,
+        ];
+        for phase in phases {
+            let mut job = with_takes("a", 100, &[phase]);
+            let before = job.clone();
+            assert_eq!(job.retake(1, 300, 77), Err(Untaken::NotOver), "{phase:?}");
+            assert_eq!(job, before);
+        }
+        let mut job = with_takes("a", 100, &[Phase::Failed]);
+        assert_eq!(job.retake(2, 300, 77), Err(Untaken::NoSuchTake));
+        // stopped while it was under way, and not ended yet; or ended, owing ComfyUI what it left
+        for owed in [
+            Owed {
+                stopping: true,
+                ..Owed::default()
+            },
+            Owed {
+                leftovers: true,
+                ..Owed::default()
+            },
+        ] {
+            job.take_mut(1).expect("a take").owed = owed;
+            let before = job.clone();
+            assert_eq!(job.retake(1, 300, 77), Err(Untaken::NotOver), "{owed:?}");
+            assert_eq!(job, before);
+        }
     }
 
     #[test]

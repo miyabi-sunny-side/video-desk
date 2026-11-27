@@ -5575,73 +5575,221 @@ mod takes {
         assert_eq!(status, 404, "no such job");
     }
 
+    impl Rig {
+        /// Puts take `n` of a job back in the queue, to be made again.
+        pub(super) async fn retake(&self, id: &str, n: u64) -> (u16, Value) {
+            let path = format!("/api/jobs/{id}/takes/{n}/retake");
+            self.send(reqwest::Method::POST, &path, Value::Null).await
+        }
+
+        /// The stems of the takes ComfyUI was asked to queue, in their order.
+        pub(super) fn queued_stems(&self) -> Vec<String> {
+            let posts = self.posts("comfyui", "/prompt").into_iter();
+            posts
+                .filter_map(|body| {
+                    let nodes = body["prompt"].as_object()?.clone();
+                    let prefix = nodes
+                        .values()
+                        .find_map(|node| node["inputs"]["filename_prefix"].as_str())?;
+                    Some(prefix.trim_start_matches("video/desk/").to_owned())
+                })
+                .collect()
+        }
+    }
+
     #[tokio::test]
-    async fn a_take_is_made_again_with_the_seed_of_another_last_and_under_a_new_number() {
-        let rig = Rig::new().await;
-        // its prompt could not be written: the take made again has the LLM asked once more
-        rig.set("llm_down", "");
-        let unwritten = rig.ordered(words("猫が振り向く").text("seed", "5")).await;
-        let failed = rig.take_reaches(&unwritten, 1, "failed").await;
-        assert_eq!(failed["failure"]["at"], "llm", "{failed}");
-        rig.clear("llm_down");
-        // a seed that a double does not hold whole
+    async fn a_take_that_failed_is_made_again_under_its_number_with_its_seed_and_its_model() {
+        let rig = Rig::two().await;
+        let (_, b) = two_models(&rig).await;
+        // a job of one take, of a seed that a double does not hold whole
         let big: u64 = (1 << 53) + 1;
+        rig.set("comfy_error", "");
         let id = rig
             .ordered(words("犬が走る").text("seed", big.to_string()))
             .await;
-        rig.added(&id).await;
+        let failed = rig.take_reaches(&id, 1, "failed").await;
+        assert_eq!(failed["failure"]["at"], "comfyui", "{failed}");
+        // a take of a model of its own beside the job's
         let path = format!("/api/jobs/{id}/takes");
         let (status, job) = rig
-            .send(reqwest::Method::POST, &path, json!({"retake": 1}))
+            .send(reqwest::Method::POST, &path, json!({"model": "本体 B"}))
             .await;
         assert_eq!(status, 201, "{job}");
-        let takes = job["takes"].as_array().unwrap();
-        let numbers: Vec<&Value> = takes.iter().map(|take| &take["n"]).collect();
-        assert_eq!(numbers, [&json!(1), &json!(2), &json!(3)], "last");
-        assert_eq!(takes[2]["seed"].as_u64(), Some(big), "every digit of it");
-        // of take 2, whose seed is a fresh one
-        let (status, job) = rig
-            .send(reqwest::Method::POST, &path, json!({"retake": 2}))
-            .await;
-        assert_eq!(status, 201, "{job}");
-        assert_eq!(job["takes"][3]["n"], 4);
-        assert_eq!(job["takes"][3]["seed"], job["takes"][1]["seed"]);
-        rig.take_reaches(&id, 3, "done").await;
-        let graph = &rig.graphs(&id, 3)[0];
-        assert_eq!(graph["131"]["inputs"]["noise_seed"].as_u64(), Some(big));
-        // a take that is not there, and a seed besides
-        for (body, status, error) in [
-            (json!({"retake": 9}), 404, "no_such_take"),
-            (json!({"retake": 0}), 404, "no_such_take"),
-            (json!({"retake": 1, "seed": 5}), 400, "invalid"),
-            (json!({"retake": "1"}), 400, "invalid"),
-        ] {
-            let (got, answer) = rig.send(reqwest::Method::POST, &path, body.clone()).await;
-            assert_eq!((got, &answer["error"]), (status, &json!(error)), "{body}");
+        rig.take_reaches(&id, 2, "failed").await;
+        rig.clear("comfy_error");
+        let seed = job["takes"][1]["seed"].clone();
+        for n in [1, 2] {
+            let (status, job) = rig.retake(&id, n).await;
+            assert_eq!(status, 200, "{job}");
+            assert_eq!(rig.numbers(&id).await, [1, 2], "none added");
+            assert_eq!(job["last_take"], 2);
+            let take = &job["takes"][usize::try_from(n - 1).unwrap()];
+            assert!(take["failure"].is_null(), "{take}");
+            assert_ne!(take["phase"], "failed", "{take}");
         }
-        assert_eq!(rig.numbers(&id).await, [1, 2, 3, 4], "none added");
+        let first = rig.take_reaches(&id, 1, "done").await;
+        let second = rig.take_reaches(&id, 2, "done").await;
+        assert_eq!(first["seed"].as_u64(), Some(big), "every digit of it");
+        assert_eq!(second["seed"], seed);
+        assert_eq!(second["model"]["name"], "本体 B");
+        let graphs = rig.graphs(&id, 1);
+        assert_eq!(graphs.len(), 2, "once failed, once made");
+        assert_eq!(graphs[1]["131"]["inputs"]["noise_seed"].as_u64(), Some(big));
+        let graphs = rig.graphs(&id, 2);
+        assert_eq!(graphs[1]["131"]["inputs"]["noise_seed"], seed);
+        assert_eq!(
+            unet_of(&graphs[1]),
+            b["unet"].as_str().unwrap(),
+            "its own model"
+        );
+        assert_eq!(rig.numbers(&id).await, [1, 2]);
+    }
+
+    #[tokio::test]
+    async fn a_take_made_again_waits_behind_those_asked_for_before_and_only_one_that_ended_so() {
+        let rig = Rig::new().await;
+        rig.set("comfy_error", "");
+        let failed = rig.ordered(words("犬が走る")).await;
+        rig.take_reaches(&failed, 1, "failed").await;
+        rig.clear("comfy_error");
+        // a take under way, a take that waits behind it, and one that was made
+        rig.set("hold", "");
+        let id = rig.ordered(words("猫が振り向く")).await;
+        rig.queued_for(&id, 1).await;
+        let waiting = rig.added(&id).await;
+        let path = |n: u64| format!("/api/jobs/{id}/takes/{n}/retake");
+        for (n, phase) in [(1, "under way"), (waiting, "waits")] {
+            let before = restart::record(&rig, &id);
+            let (status, answer) = rig.send(reqwest::Method::POST, &path(n), Value::Null).await;
+            assert_eq!(
+                (status, &answer["error"]),
+                (409, &json!("not_over")),
+                "{phase}"
+            );
+            assert_eq!(restart::record(&rig, &id), before, "{phase}");
+        }
+        let (status, job) = rig.retake(&failed, 1).await;
+        assert_eq!(status, 200, "{job}");
+        rig.clear("hold");
+        rig.take_reaches(&failed, 1, "done").await;
+        assert_eq!(
+            rig.queued_stems(),
+            [
+                failed.clone(),
+                id.clone(),
+                stem(&id, waiting),
+                failed.clone()
+            ],
+            "behind the take that waited"
+        );
+        let (status, answer) = rig.retake(&id, 1).await;
+        assert_eq!(
+            (status, &answer["error"]),
+            (409, &json!("not_over")),
+            "made"
+        );
+        for (path, status, error) in [
+            (
+                format!("/api/jobs/{id}/takes/9/retake"),
+                404,
+                "no_such_take",
+            ),
+            (
+                format!("/api/jobs/{id}/takes/0/retake"),
+                404,
+                "no_such_take",
+            ),
+            (
+                "/api/jobs/20261125-000000-0000/takes/1/retake".to_owned(),
+                404,
+                "not_found",
+            ),
+        ] {
+            let (got, answer) = rig.send(reqwest::Method::POST, &path, Value::Null).await;
+            assert_eq!((got, &answer["error"]), (status, &json!(error)), "{path}");
+        }
+        // a take is no longer added as another made again
         let (status, answer) = rig
             .send(
                 reqwest::Method::POST,
-                "/api/jobs/20261125-000000-0000/takes",
+                &format!("/api/jobs/{id}/takes"),
                 json!({"retake": 1}),
             )
             .await;
-        assert_eq!((status, &answer["error"]), (404, &json!("not_found")));
+        assert_eq!((status, &answer["error"]), (400, &json!("invalid")));
+        assert_eq!(rig.numbers(&id).await, [1, 2], "none added");
+    }
 
+    #[tokio::test]
+    async fn a_take_that_was_stopped_is_made_again_and_one_being_stopped_is_not() {
+        let rig = Rig::new().await;
+        rig.set("hold", "");
+        let id = rig.ordered(words("猫が振り向く")).await;
+        rig.queued_for(&id, 1).await;
+        let waiting = rig.added(&id).await;
+        // stopped while it waited
+        let (status, _) = rig.cancel_take(&id, &waiting.to_string()).await;
+        assert_eq!(status, 200);
+        rig.take_reaches(&id, waiting, "cancelled").await;
+        // stopped while it was made: being stopped until ComfyUI lets it go
+        rig.set("comfy_stop_hold", "");
+        let (status, job) = rig.cancel_take(&id, "1").await;
+        assert_eq!(status, 200, "{job}");
+        rig.posted("comfyui", "/queue").await;
+        let before = restart::record(&rig, &id);
+        assert_eq!(before["takes"][0]["stopping"], true, "{before}");
+        let (status, answer) = rig.retake(&id, 1).await;
+        assert_eq!(
+            (status, &answer["error"]),
+            (409, &json!("not_over")),
+            "being stopped"
+        );
+        assert_eq!(restart::record(&rig, &id), before);
+        rig.clear("comfy_stop_hold");
+        rig.take_reaches(&id, 1, "cancelled").await;
+        rig.clear("hold");
+        for n in [waiting, 1] {
+            let (status, job) = rig.retake(&id, n).await;
+            assert_eq!(status, 200, "{job}");
+        }
+        rig.take_reaches(&id, waiting, "done").await;
+        rig.take_reaches(&id, 1, "done").await;
+        assert_eq!(rig.numbers(&id).await, [1, 2]);
+    }
+
+    #[tokio::test]
+    async fn a_take_whose_prompt_was_not_written_is_made_again_from_one_the_llm_writes_anew() {
+        let rig = Rig::new().await;
+        rig.set("llm_down", "");
+        let id = rig.ordered(words("猫が振り向く").text("seed", "5")).await;
+        let failed = rig.take_reaches(&id, 1, "failed").await;
+        assert_eq!(failed["failure"]["at"], "llm", "{failed}");
+        rig.clear("llm_down");
         let before = rig.written_for();
-        let (status, job) = rig
-            .send(
-                reqwest::Method::POST,
-                &format!("/api/jobs/{unwritten}/takes"),
-                json!({"retake": 1}),
-            )
-            .await;
-        assert_eq!(status, 201, "{job}");
-        let take = rig.take_reaches(&unwritten, 2, "done").await;
+        let (status, job) = rig.retake(&id, 1).await;
+        assert_eq!(status, 200, "{job}");
+        let take = rig.take_reaches(&id, 1, "done").await;
         assert_eq!(take["seed"], 5);
         assert!(take["took"]["writing"].as_f64().is_some(), "{take}");
         assert_eq!(rig.written_for(), before + 1, "asked once more");
+        assert_eq!(rig.numbers(&id).await, [1]);
+    }
+
+    #[tokio::test]
+    async fn a_take_made_again_is_made_once_after_a_kill_right_after_the_answer() {
+        let mut rig = Rig::new().await;
+        rig.set("comfy_error", "");
+        let id = rig.ordered(words("猫が振り向く")).await;
+        rig.take_reaches(&id, 1, "failed").await;
+        rig.clear("comfy_error");
+        let (status, job) = rig.retake(&id, 1).await;
+        assert_eq!(status, 200, "{job}");
+        rig.kill_server(KILL);
+        assert_ne!(restart::record(&rig, &id)["takes"][0]["phase"], "failed");
+        rig.start_server().await;
+        rig.take_reaches(&id, 1, "done").await;
+        assert_eq!(rig.graphs(&id, 1).len(), 2, "once failed, once made");
+        assert_eq!(rig.numbers(&id).await, [1]);
     }
 
     /// The file of the model a graph loads.
@@ -5681,11 +5829,9 @@ mod takes {
         let (status, job) = post(json!({})).await;
         assert_eq!(status, 201, "{job}");
         assert_eq!(job["takes"][2]["model"]["name"], "本体 A", "the job's");
-        let (status, job) = post(json!({"retake": 2})).await;
+        let (status, job) = post(json!({"model": "本体 B"})).await;
         assert_eq!(status, 201, "{job}");
-        let again = &job["takes"][3];
-        assert_eq!(again["model"]["name"], "本体 B", "that of take 2");
-        assert_eq!(again["seed"], job["takes"][1]["seed"]);
+        assert_eq!(job["takes"][3]["model"]["name"], "本体 B");
         for (body, status, error) in [
             (json!({"model": "本体 C"}), 400, "no_such_model"),
             (
@@ -5698,7 +5844,7 @@ mod takes {
                 400,
                 "no_such_model",
             ),
-            (json!({"retake": 1, "model": "本体 B"}), 400, "invalid"),
+            (json!({"retake": 1}), 400, "invalid"),
             (
                 json!({"model": "本体 B", "models": ["本体 A"]}),
                 400,
@@ -5732,10 +5878,6 @@ mod takes {
         );
         assert_eq!(made, [with_a.clone(), with_b.clone(), with_a, with_b]);
         assert_eq!(graphs[1]["128"]["inputs"]["steps"], 20, "本体 B's steps");
-        assert_eq!(
-            graphs[3]["131"]["inputs"]["noise_seed"],
-            graphs[1]["131"]["inputs"]["noise_seed"]
-        );
         assert_eq!(
             rig.swaps(),
             [
@@ -12762,6 +12904,7 @@ mod samples {
         "refused.gone-first",
         "refused.name-taken",
         "refused.phrase-taken",
+        "retaken",
         "settled",
         "settled.second",
         "settled.stopping",
@@ -13190,6 +13333,12 @@ mod samples {
         assert_eq!(rig.added(&id).await, 2, "another take");
         rig.take_reaches(&id, 2, "done").await;
         samples.list(&rig, "jobs.failed-again", &label).await;
+        // the take that failed is made again, under its number
+        let path = format!("/api/jobs/{id}/takes/1/retake");
+        samples
+            .ask(&rig, "retaken", "POST", &path, Sent::Nothing)
+            .await;
+        rig.take_reaches(&id, 1, "done").await;
         samples.compare();
     }
 
@@ -14105,6 +14254,33 @@ mod steps {
         assert!(record["takes"][0].get("midway").is_none(), "{record}");
         assert_eq!(saved_as(&rig.graph()), [format!("video/desk/{id}")]);
         assert_eq!(rig.saved(), [format!("{id}_00001_.png")]);
+    }
+
+    #[tokio::test]
+    async fn a_still_of_steps_made_again_leaves_nothing_of_the_making_before() {
+        let rig = Rig::stills().await;
+        rig.set("comfy_error", "");
+        let id = rig.ordered(three(true)).await;
+        rig.take_reaches(&id, 1, "failed").await;
+        rig.clear("comfy_error");
+        // what ComfyUI saved of the making that failed: the first step's picture, and a still
+        let left = [format!("{id}_step1_00009_.png"), format!("{id}_00009_.png")];
+        std::fs::create_dir_all(rig.path("output/video/desk")).unwrap();
+        for name in &left {
+            std::fs::write(rig.path(&format!("output/video/desk/{name}")), png(8, 8)).unwrap();
+        }
+        let (status, job) = rig.retake(&id, 1).await;
+        assert_eq!(status, 200, "{job}");
+        let take = rig.take_reaches(&id, 1, "done").await;
+        assert_eq!(
+            take["midway"],
+            json!([
+                format!("video/desk/{id}_step1_00001_.png"),
+                format!("video/desk/{id}_step2_00001_.png"),
+            ])
+        );
+        let saved = rig.saved();
+        assert!(left.iter().all(|name| !saved.contains(name)), "{saved:?}");
     }
 
     #[tokio::test]

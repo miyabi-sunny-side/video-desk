@@ -317,6 +317,13 @@ const situations: Record<
       body: JSON.stringify({ chosen: 2 }),
     });
   },
+  retaken: (desk) =>
+    desk.fetch(
+      `/api/jobs/${desk.has("一本目", "failed-again").id}/takes/1/retake`,
+      {
+        method: "POST",
+      },
+    ),
   "take-deleted": (desk) =>
     desk.fetch(`/api/jobs/${desk.has("一本目", "done-again").id}/takes/2`, {
       method: "DELETE",

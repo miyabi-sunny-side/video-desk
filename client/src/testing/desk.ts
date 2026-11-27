@@ -212,6 +212,7 @@ const ROUTES = [
   "POST /api/jobs/{}/takes",
   "DELETE /api/jobs/{}/takes/{}",
   "POST /api/jobs/{}/takes/{}/settle",
+  "POST /api/jobs/{}/takes/{}/retake",
   "GET /api/jobs/{}/pictures/{}",
   "GET /api/jobs/{}/takes/{}/still",
   "GET /api/jobs/{}/takes/{}/midway/{}",
@@ -807,8 +808,8 @@ export function fakeDesk(options: { info?: string } = {}) {
       return answer(status("cancelled"), one);
     }),
     "POST /api/jobs/{}/takes": withJob((one, { body }) => {
-      // the take the real desk added: the last of its answer, with the seed it was asked for
-      // (that of the take it makes again), and the model (a take for each of the models)
+      // the take the real desk added: the last of its answer, with the seed it was asked for,
+      // and the model (a take for each of the models)
       const added = kept("take-added").takes.at(-1)!;
       const asked = (body ?? {}) as {
         seed?: number;
@@ -816,8 +817,11 @@ export function fakeDesk(options: { info?: string } = {}) {
         model?: string;
         models?: string[];
       };
-      const again = one.takes.find((take) => take.n === asked.retake);
-      const seed = asked.retake === undefined ? asked.seed : again?.seed;
+      if (asked.retake !== undefined) {
+        strays.push("a take is made again under its own number, not added");
+        return answer(400);
+      }
+      const seed = asked.seed;
       const names = asked.models ?? (asked.model ? [asked.model] : [null]);
       const models = names.map((name) => name && modelNamed(one, name));
       if (models.includes(undefined)) {
@@ -829,9 +833,8 @@ export function fakeDesk(options: { info?: string } = {}) {
           ...added,
           n: one.last_take + 1,
           seed: seed ?? added.seed,
-          // a take made again is made with the models of the take it makes again
-          model: again?.model ?? one.model,
-          image_model: again?.image_model ?? one.image_model,
+          model: one.model,
+          image_model: one.image_model,
         });
         if (model && one.kind === "still") {
           take.image_model = model as ImageModel;
@@ -849,6 +852,28 @@ export function fakeDesk(options: { info?: string } = {}) {
         jobs.splice(jobs.indexOf(one), 1);
       }
       return answer(status("take-deleted"));
+    }),
+    "POST /api/jobs/{}/takes/{}/retake": withJob((one, { parts }) => {
+      // the take goes back in the queue as the real desk puts it: its number, seed and models
+      // stay, nothing of the making before does
+      const at = one.takes.findIndex((take) => take.n === Number(parts[5]));
+      const take = one.takes[at];
+      if (!take) {
+        return answer(404);
+      }
+      const ended = take.phase === "failed" || take.phase === "cancelled";
+      if (!ended || take.stopping) {
+        return answer(409);
+      }
+      const queued = kept("retaken").takes[0];
+      one.takes[at] = stamped({
+        ...queued,
+        n: take.n,
+        seed: take.seed,
+        model: take.model,
+        image_model: take.image_model,
+      });
+      return answer(status("retaken"), one);
     }),
     "POST /api/jobs/{}/takes/{}/settle": withJob((one) => {
       // the takes that go and the one the job then shows are the desk's rule: the state it

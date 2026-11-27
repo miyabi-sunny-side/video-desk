@@ -279,29 +279,40 @@ describe("takeMenu", () => {
     }
   });
 
-  it("does not make a take again while a take of its seed is under way: pressed in a row, it adds one", () => {
+  it("makes a take again whatever becomes of another take of its seed: it is made again itself", () => {
     const failed = take(2, "failed");
     for (const phase of [
       "queued",
       "writing",
       "waiting",
       "generating",
+      "done",
     ] as const) {
-      const again = take(3, phase, { seed: failed.seed });
-      const remade = job([take(1, "done"), failed, again]);
-      expect(shown(takeMenu(remade, failed))[2], phase).toBe(
-        "作り直す（作り直しています）",
-      );
+      const other = take(3, phase, { seed: failed.seed });
+      const both = job([take(1, "done"), failed, other]);
+      expect(shown(takeMenu(both, failed))[2], phase).toBe("作り直す");
     }
-    // the take of its seed ended: it is made again once more
-    for (const phase of ["done", "failed", "cancelled"] as const) {
-      const again = take(3, phase, { seed: failed.seed });
-      const ended = job([take(1, "done"), failed, again]);
-      expect(shown(takeMenu(ended, failed))[2], phase).toBe("作り直す");
+  });
+
+  it("cannot settle on the one take of a job: there is no other to delete", () => {
+    const one = take(1, "done");
+    expect(shown(takeMenu(job([one]), one))).toEqual([
+      "採用",
+      "本採用（ほかに候補がありません）",
+      "作り直す（出来ています）",
+      "---",
+      "削除",
+    ]);
+    for (const phase of ["failed", "cancelled"] as const) {
+      const ended = take(1, phase);
+      expect(shown(takeMenu(job([ended]), ended)), phase).toEqual([
+        "採用（出来ていません）",
+        "本採用（出来ていません）",
+        "作り直す",
+        "---",
+        "削除",
+      ]);
     }
-    // a take of another seed under way holds nothing back
-    const other = job([take(1, "done"), failed, take(3, "generating")]);
-    expect(shown(takeMenu(other, failed))[2]).toBe("作り直す");
   });
 
   it("does not make a take again whose model the desk no longer offers, and does all else to it", () => {
@@ -368,7 +379,7 @@ describe("takeMenu", () => {
 });
 
 describe("twice", () => {
-  it("adopts a take that was made, makes a failed take again, and does nothing to any other", () => {
+  it("adopts a take that was made, makes one that failed or was stopped again, and does nothing to any other", () => {
     const takes = [
       take(1, "done"),
       take(2, "failed"),
@@ -383,7 +394,7 @@ describe("twice", () => {
     expect(takes.map((one) => twice(all, one))).toEqual([
       "adopt",
       "retake",
-      null,
+      "retake",
       null,
       null,
       null,
@@ -395,21 +406,23 @@ describe("twice", () => {
     );
   });
 
-  it("does not make a failed take again while a take of its seed is under way", () => {
+  it("makes a failed take again while another take of its seed is under way, and the one take of a job", () => {
     const failed = take(2, "failed");
-    const remade = job([
-      take(1, "done"),
-      failed,
-      take(3, "queued", { seed: failed.seed }),
-    ]);
-    expect(twice(remade, failed)).toBeNull();
+    const other = take(3, "queued", { seed: failed.seed });
+    expect(twice(job([take(1, "done"), failed, other]), failed)).toBe("retake");
+    for (const phase of ["failed", "cancelled"] as const) {
+      const one = take(1, phase);
+      expect(twice(job([one]), one), phase).toBe("retake");
+    }
   });
 
-  it("does not make a failed take again whose model the desk no longer offers, and adopts one that was made", () => {
-    const failed = take(2, "failed");
-    const both = job([take(1, "done"), failed], { chosen: null, using: null });
-    expect(twice(both, failed, false)).toBeNull();
-    expect(twice(both, both.takes[0], false)).toBe("adopt");
+  it("does not make a take again whose model the desk no longer offers, and adopts one that was made", () => {
+    for (const phase of ["failed", "cancelled"] as const) {
+      const ended = take(2, phase);
+      const both = job([take(1, "done"), ended], { chosen: null, using: null });
+      expect(twice(both, ended, false), phase).toBeNull();
+      expect(twice(both, both.takes[0], false)).toBe("adopt");
+    }
   });
 });
 
@@ -428,15 +441,16 @@ describe("takeHint", () => {
     expect(takeHint(take(1, "done"))).toBe(
       "ダブルクリックで採用・中クリックで削除・右クリックでメニュー",
     );
-    expect(takeHint(take(2, "failed"))).toBe(
-      "ダブルクリックで作り直す・中クリックで削除・右クリックでメニュー",
-    );
+    for (const phase of ["failed", "cancelled"] as const) {
+      expect(takeHint(take(2, phase)), phase).toBe(
+        "ダブルクリックで作り直す・中クリックで削除・右クリックでメニュー",
+      );
+    }
     for (const phase of [
       "queued",
       "writing",
       "waiting",
       "generating",
-      "cancelled",
     ] as const) {
       expect(takeHint(take(3, phase)), phase).toBe(
         "中クリックで削除・右クリックでメニュー",
@@ -445,9 +459,11 @@ describe("takeHint", () => {
   });
 
   it("does not offer to make a failed take again whose model the desk no longer offers", () => {
-    expect(takeHint(take(2, "failed"), false)).toBe(
-      "中クリックで削除・右クリックでメニュー",
-    );
+    for (const phase of ["failed", "cancelled"] as const) {
+      expect(takeHint(take(2, phase), false), phase).toBe(
+        "中クリックで削除・右クリックでメニュー",
+      );
+    }
     expect(takeHint(take(1, "done"), false)).toBe(
       "ダブルクリックで採用・中クリックで削除・右クリックでメニュー",
     );
@@ -660,6 +676,9 @@ const INFO: Info = {
   version: "0.1.21",
 };
 
+/** The models offered in the other order: 本体 B first. */
+const B_FIRST: Info = { ...INFO, models: [...INFO.models].reverse() };
+
 describe("madeAs", () => {
   const draft: Draft = { ...emptyDraft(INFO), instruction: "猫が振り向く" };
   const video = job([take(1, "done", { model: MODEL_A })], { model: MODEL_A });
@@ -727,7 +746,8 @@ describe("onOffer", () => {
 
 describe("lastFrames", () => {
   it("are of the takes of a video that were made, in the order of their pills", () => {
-    const made = (one: Job) => lastFrames(one).map((t) => t.n);
+    const made = (one: Job, info = INFO) =>
+      lastFrames(one, info).map((t) => t.n);
     expect(
       made(
         job([
@@ -745,6 +765,7 @@ describe("lastFrames", () => {
     const a = (n: number) => take(n, "done", { model: MODEL_A });
     const b = (n: number) => take(n, "done", { model: MODEL_B });
     expect(made(job([a(1), b(2), a(3), b(4)]))).toEqual([1, 3, 2, 4]);
+    expect(made(job([a(1), b(2), a(3), b(4)]), B_FIRST)).toEqual([2, 4, 1, 3]);
     // a take that was made but holds no video has nothing to show
     expect(
       made(job([take(1, "done"), take(2, "done", { video: null })])),
@@ -753,7 +774,10 @@ describe("lastFrames", () => {
 
   it("are none of a still", () => {
     expect(
-      lastFrames(job([take(1, "done"), take(2, "done")], { kind: "still" })),
+      lastFrames(
+        job([take(1, "done"), take(2, "done")], { kind: "still" }),
+        INFO,
+      ),
     ).toEqual([]);
   });
 });
@@ -764,60 +788,82 @@ describe("byModel", () => {
   const b = (n: number, phase: Phase = "done") =>
     take(n, phase, { model: MODEL_B });
   /** The groups as the names and the numbers of their takes. */
-  const said = (one: Job) =>
-    byModel(one)?.map((group) => [group.name, group.takes.map((t) => t.n)]) ??
-    null;
+  const said = (one: Job, info = INFO) =>
+    byModel(one, info).map((group) => [
+      group.name,
+      group.takes.map((t) => t.n),
+    ]);
 
-  it("does not group the takes of one model, nor those of a job from before there was a choice", () => {
-    expect(byModel(job([a(1), a(2), a(3)]))).toBeNull();
-    expect(byModel(job([a(1)]))).toBeNull();
-    expect(byModel(job([take(1, "done"), take(2, "done")]))).toBeNull();
+  it("goes by the order the form offers the models in, and by number within a model", () => {
+    const all = job([a(1), b(2), b(3), a(4), a(5)]);
+    expect(said(all)).toEqual([
+      ["本体 A", [1, 4, 5]],
+      ["本体 B", [2, 3]],
+    ]);
+    // take 1 went: the groups stay where they were
+    expect(said(job([b(2), b(3), a(4), a(5)]))).toEqual([
+      ["本体 A", [4, 5]],
+      ["本体 B", [2, 3]],
+    ]);
+    expect(said(all, B_FIRST)).toEqual([
+      ["本体 B", [2, 3]],
+      ["本体 A", [1, 4, 5]],
+    ]);
+  });
+
+  it("puts the models no longer offered after those offered, by name and file, and takes without a record last", () => {
+    const gone = (n: number, name: string, unet: string) =>
+      take(n, "done", { model: { ...MODEL_A, name, unet } });
+    expect(
+      said(
+        job([
+          take(1, "done"),
+          gone(2, "本体 Z", "z.safetensors"),
+          b(3),
+          gone(4, "本体 C", "c.safetensors"),
+          gone(5, "本体 C", "c-0.safetensors"),
+          a(6),
+        ]),
+      ),
+    ).toEqual([
+      ["本体 A", [6]],
+      ["本体 B", [3]],
+      ["本体 C", [5]],
+      ["本体 C", [4]],
+      ["本体 Z", [2]],
+      ["モデルの記録なし", [1]],
+    ]);
+  });
+
+  it("is one group for a job of one model, and for one from before there was a choice", () => {
+    expect(said(job([a(1)]))).toEqual([["本体 A", [1]]]);
+    expect(said(job([a(1), a(2), a(3)]))).toEqual([["本体 A", [1, 2, 3]]]);
+    expect(said(job([take(1, "done"), take(2, "done")]))).toEqual([
+      ["モデルの記録なし", [1, 2]],
+    ]);
     // a model that only sounds louder is the same model
     const quiet = take(2, "done", { model: { ...MODEL_B, volume_db: 0 } });
-    expect(byModel(job([b(1), quiet]))).toBeNull();
-  });
-
-  it("groups the takes of each model, in the order of their first takes, each in the order of its numbers", () => {
-    expect(said(job([a(1), b(2), a(3), b(4), a(5)]))).toEqual([
-      ["本体 A", [1, 3, 5]],
-      ["本体 B", [2, 4]],
-    ]);
-    expect(said(job([b(1), a(2), b(3)]))).toEqual([
-      ["本体 B", [1, 3]],
-      ["本体 A", [2]],
-    ]);
-  });
-
-  it("orders the groups anew once takes were deleted, and stops grouping once one model is left", () => {
-    // take 1 went: 本体 B begins first
-    expect(said(job([b(2), a(3), b(4), a(5)]))).toEqual([
-      ["本体 B", [2, 4]],
-      ["本体 A", [3, 5]],
-    ]);
-    expect(byModel(job([a(3), a(5)]))).toBeNull();
+    expect(said(job([b(1), quiet]))).toEqual([["本体 B", [1, 2]]]);
   });
 
   it("tells models apart by their name and their file, and the models of a still by its image models", () => {
     const moved = take(2, "done", {
       model: { ...MODEL_A, unet: "a-2.safetensors" },
     });
-    expect(byModel(job([a(1), moved]))).toHaveLength(2);
+    expect(byModel(job([a(1), moved]), INFO)).toHaveLength(2);
     const stills = job(
       [
-        take(1, "done", { image_model: IMAGE_A }),
-        take(2, "done", { image_model: IMAGE_B }),
-        take(3, "done", { image_model: IMAGE_A }),
+        take(1, "done", { image_model: IMAGE_B }),
+        take(2, "done", { image_model: IMAGE_A }),
+        take(3, "done", { image_model: IMAGE_B }),
       ],
       { kind: "still" },
     );
-    expect(said(stills)).toEqual([
-      ["画像 A", [1, 3]],
-      ["画像 B", [2]],
-    ]);
-    // a take from before there was a choice, beside one added with a model
-    expect(said(job([take(1, "done"), b(2)]))).toEqual([
-      ["モデルの記録なし", [1]],
-      ["本体 B", [2]],
-    ]);
+    expect(said(stills, { ...INFO, image_models: [IMAGE_A, IMAGE_B] })).toEqual(
+      [
+        ["画像 A", [2]],
+        ["画像 B", [1, 3]],
+      ],
+    );
   });
 });

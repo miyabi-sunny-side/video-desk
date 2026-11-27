@@ -469,6 +469,8 @@ pub enum Missing {
     NoSuchTake,
     /// The take was not made: it is under way, failed or was stopped.
     NotMade,
+    /// A take is to be made again that has not failed or stopped ([`job::Untaken::NotOver`]).
+    NotOver,
     /// A take is to be made with a model that is not on offer for its job.
     NoSuchModel,
     Storage(String),
@@ -479,6 +481,7 @@ impl From<job::Untaken> for Missing {
         match untaken {
             job::Untaken::NoSuchTake => Self::NoSuchTake,
             job::Untaken::NotMade => Self::NotMade,
+            job::Untaken::NotOver => Self::NotOver,
         }
     }
 }
@@ -490,8 +493,6 @@ pub enum NewSeed {
     Fresh,
     /// This one, whichever take has it already.
     Given(u64),
-    /// That of take `n` of the job, whatever became of it: the take is made again.
-    Of(u32),
 }
 
 /// The takes that are added to a job at once.
@@ -501,8 +502,7 @@ pub struct NewTakes {
     pub seed: NewSeed,
     /// The names of the models they are made with, one take for each, in their order: models
     /// on offer for the kind of the job, recorded with the take as the settings have them.
-    /// None: one take, made with the models of the job, or for a take that is made again
-    /// ([`NewSeed::Of`]) with those of that take.
+    /// None: one take, made with the models of the job.
     pub models: Vec<String>,
 }
 
@@ -1799,19 +1799,12 @@ impl Desk {
             .iter_mut()
             .find(|job| job.id == id)
             .ok_or(Missing::NoSuchJob)?;
-        let (seed, again) = match new.seed {
-            NewSeed::Fresh => (None, None),
-            NewSeed::Given(seed) => (Some(seed), None),
-            NewSeed::Of(n) => {
-                let take = job.take(n).ok_or(Missing::NoSuchTake)?;
-                (Some(take.seed), Some(take))
-            }
+        let seed = match new.seed {
+            NewSeed::Fresh => None,
+            NewSeed::Given(seed) => Some(seed),
         };
         let models: Vec<job::Chosen> = if new.models.is_empty() {
-            // a take made again is made with what that take was made with
-            vec![again.map_or((None, None), |take| {
-                (take.model.clone(), take.image_model.clone())
-            })]
+            vec![(None, None)]
         } else {
             new.models
                 .iter()
@@ -1843,6 +1836,42 @@ impl Desk {
         self.words.notify_one();
         self.wake.notify_one();
         Ok(added)
+    }
+
+    /// Puts take `n` of a job, which failed or was stopped, back in the queue as it is
+    /// ([`Job::retake`]), behind the takes that wait. A job without a prompt has the LLM write
+    /// one again, as for a take that is added. What ComfyUI saved of its making before goes.
+    /// The take is written down before this answers: a server that stops makes it when it
+    /// starts again.
+    pub fn retake(&self, id: &str, n: u32) -> Result<Job, Missing> {
+        let mut book = self.lock();
+        let job = book
+            .jobs
+            .iter_mut()
+            .find(|job| job.id == id)
+            .ok_or(Missing::NoSuchJob)?;
+        let before = job.clone();
+        job.retake(n, now_micros(), now())?;
+        // the LLM is writing for the job: the take waits for its prompts with the others
+        if self.writes(id)
+            && let Some(take) = job.take(n)
+            && !job.ready_for(take)
+            && let Some(take) = job.take_mut(n)
+        {
+            take.enter(Phase::Writing, now());
+        }
+        if let Err(e) = self.record(job) {
+            *job = before;
+            return Err(Missing::Storage(e.to_string()));
+        }
+        // what the making before saved in ComfyUI's output directory, before it begins anew:
+        // a still's steps on the way, or what a take that stopped or failed left
+        self.sweep(&[job::stem(id, n)]);
+        let again = job.clone();
+        drop(book);
+        self.words.notify_one();
+        self.wake.notify_one();
+        Ok(again)
     }
 
     /// Whether the LLM is writing the prompt of job `id`.

@@ -1029,16 +1029,93 @@ async fn the_operations_of_the_foot_stay_where_they_are(page: Arc<Page>, desk: A
         )
         .await;
         click(&page, &item("削除"), Value::Null).await;
-        page.until(
-            "the takes are gone",
-            &format!("return desk.one('group', '候補', {LAST}) === null;"),
-            Value::Null,
-        )
-        .await;
+        let pills = format!("return {LAST}.querySelectorAll('.takes .pick').length;");
+        until_is(&page, "one take is left", &pills, Value::Null, json!(1)).await;
         stays(&page, &first, &format!("{words}: with one take")).await;
 
         pressed_again_and_again(&page, &desk, &words, &first).await;
     }
+}
+
+/// Where the pill of take 1 of the last card is: from its left edge, and from the top of its
+/// foot.
+const PILL_ONE: &str = "const card = desk.cards().at(-1); const left = card.getBoundingClientRect().left; \
+    const top = card.querySelector('.foot').getBoundingClientRect().top; \
+    const box = desk.pick(card, 1).getBoundingClientRect(); \
+    return `${(box.left - left).toFixed(1)} ${(box.top - top).toFixed(1)}`;";
+
+/// The words of a job of one take, which is given more.
+const ONE_MORE: &str = "一本から増える動画";
+
+async fn takes_added_to_a_card_of_one_move_nothing(page: Arc<Page>, desk: Arc<Rig>) {
+    // what the pills say is page.choose.test.ts's (jsdom); here, that a take of its model and
+    // then one of a model the form offers after it move neither the operations nor take 1
+    page.open(&desk.url("/")).await;
+    cards_are(&page, 1, true).await;
+    unfold(&page, 0).await;
+    let places = page.js(PLACES, Value::Null).await;
+    let pill = page.js(PILL_ONE, Value::Null).await;
+    let id = job(&desk, ONE_MORE).await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let path = format!("/api/jobs/{id}/takes");
+    for (n, model) in [(2, "本体 A"), (3, super::MODEL_B)] {
+        sent(&desk, reqwest::Method::POST, &path, json!({"model": model})).await;
+        takes_over(&desk, ONE_MORE, n).await;
+        until_is(
+            &page,
+            &format!("{n} takes"),
+            &format!("return {LAST}.querySelectorAll('.takes .pick').length;"),
+            Value::Null,
+            json!(n),
+        )
+        .await;
+        stays(&page, &places, &format!("{n} takes")).await;
+        assert_eq!(
+            page.js(PILL_ONE, Value::Null).await,
+            pill,
+            "take 1 stays where it is with {n} takes"
+        );
+    }
+}
+
+/// The numbers of the pills of the first card, as they stand.
+const PILLS: &str = "return [...desk.cards()[0].querySelectorAll('.takes .pick input')].map((pill) => Number(pill.value));";
+
+async fn a_pointer_left_on_take_one_deletes_its_models_takes_in_turn(
+    page: Arc<Page>,
+    desk: Arc<Rig>,
+) {
+    // what a middle click deletes is page.choose.test.ts's (jsdom); here, that the takes of a
+    // model go on standing where its first stood while they go, before those of the next
+    page.open(&desk.url("/")).await;
+    cards_are(&page, 1, true).await;
+    unfold(&page, 0).await;
+    assert_eq!(
+        page.js(PILLS, Value::Null).await,
+        json!([1, 4, 5, 2, 3]),
+        "本体 A's takes, then 本体 B's"
+    );
+    let (x, y) = aim(&page, &format!("desk.pick({FIRST}, 1)"), Value::Null).await;
+    page.mouse("moved", x, y, "none").await;
+    for left in [4, 3, 2] {
+        page.mouse("pressed", x, y, "middle").await;
+        page.mouse("released", x, y, "middle").await;
+        until_is(
+            &page,
+            &format!("{left} takes"),
+            &format!("return {FIRST}.querySelectorAll('.takes .pick').length;"),
+            Value::Null,
+            json!(left),
+        )
+        .await;
+    }
+    assert_eq!(
+        page.js(PILLS, Value::Null).await,
+        json!([2, 3]),
+        "本体 B's takes are left"
+    );
 }
 
 /// 同じ内容でもう一度作る pressed again and again without moving the pointer: a take each
@@ -1243,6 +1320,29 @@ pub(super) const GROUPS: &[Group] = &[
         &[test!(
             "the last frame is changed with phrases: twenty fit, and the still changes the last picture of the video",
             the_last_frame_is_changed_with_phrases
+        )],
+    ),
+    (
+        set_up!(|desk| {
+            made(&desk, &[("instruction", ONE_MORE)]).await;
+        }),
+        &[test!(
+            "a take of its model and one of a model after it, added to a card of one take, move neither the operations of its foot nor take 1",
+            takes_added_to_a_card_of_one_move_nothing
+        )],
+    ),
+    (
+        set_up!(|desk| {
+            let words = "二つのモデルの五本";
+            let mut fields = vec![("instruction", words)];
+            let models = ["本体 A", super::MODEL_B, super::MODEL_B, "本体 A", "本体 A"];
+            fields.extend(models.map(|model| ("models", model)));
+            made(&desk, &fields).await;
+            takes_over(&desk, words, 5).await;
+        }),
+        &[test!(
+            "a middle click three times with the pointer left on take 1 of 本体 A's takes 1, 4 and 5 and 本体 B's 2 and 3 leaves 2 and 3",
+            a_pointer_left_on_take_one_deletes_its_models_takes_in_turn
         )],
     ),
     (

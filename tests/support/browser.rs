@@ -310,6 +310,7 @@ impl Page {
         let held = match (kind, button) {
             ("mouseReleased", _) | (_, "none") => 0,
             (_, "right") => 2,
+            (_, "middle") => 4,
             _ => 1,
         };
         self.cdp(
