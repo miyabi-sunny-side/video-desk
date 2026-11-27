@@ -49,6 +49,9 @@ STAGES = {
     # past a failing one; the page tests among them, one after another in one browser
     "integration": (["cargo", "test", "--locked", "--no-fail-fast"], ["compile", "chrome"], CLIENT + RUST + BROWSER, False),
 }
+# What a stage that builds for the stages waiting for it does when none of them will run: the
+# tree passed them but for the version of video-desk, and Cargo.lock has to agree with it.
+LIGHT = {"compile": ["cargo", "metadata", "--locked", "--format-version", "1"]}
 # The environment a stage's tests read besides its files: `tests/desk.rs` runs the desk at the
 # tempo DESK_TEMPO names.
 ENVIRONMENT = {"integration": ["DESK_TEMPO"]}
@@ -80,6 +83,14 @@ def asked(name, environ):
     """What the stage `name` is asked to do: its command, and the values of the environment
     variables its tests read."""
     return STAGES[name][0] + [f"{key}={environ.get(key, '')}" for key in ENVIRONMENT.get(name, [])]
+
+
+def command(name, due):
+    """The command the stage `name` runs; `due(other)` tells whether the stage `other` will run.
+    A stage in LIGHT builds what the stages waiting for it use only when one of them will."""
+    if name in LIGHT and not any(due(other) for other, stage in STAGES.items() if name in stage[1]):
+        return LIGHT[name]
+    return STAGES[name][0]
 
 
 def digest(command, files):
@@ -170,17 +181,28 @@ def forget(name, now, root=ROOT):
     record(name, now, root).unlink(missing_ok=True)
 
 
+def hashed(name):
+    """The hash of what the stage `name` is asked and of the files it reads as they are now,
+    or None for a stage that is run each time."""
+    specs = STAGES[name][2]
+    return digest(asked(name, os.environ), read(specs, name in VERSIONED)) if specs is not None else None
+
+
 def run(name, force):
     """Runs a stage, unless it passed on the same files. Returns (name, result, seconds)."""
-    command, _, specs, _ = STAGES[name]
     began = time.monotonic()
-    now = digest(asked(name, os.environ), read(specs, name in VERSIONED)) if specs is not None else None
+    now = hashed(name)
     if now is not None and not force and remembered(name, now):
         return name, "same", time.monotonic() - began
     if now is not None:
         forget(name, now)
+
+    def due(other):
+        then = None if force else hashed(other)
+        return then is None or not remembered(other, then)
+
     with open(MEMO / f"{name}.log", "wb") as log:
-        code = subprocess.run(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=False).returncode
+        code = subprocess.run(command(name, due), cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=False).returncode
     if code == 0 and now is not None:
         remember(name, now)
     return name, "ok" if code == 0 else "FAILED", time.monotonic() - began

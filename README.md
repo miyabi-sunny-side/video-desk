@@ -1684,7 +1684,8 @@ passed in one worktree is not verified again in another, after a merge for one. 
 `build`, which make something in the checkout (`client/node_modules`, `client/dist/`), remember
 their last pass in that checkout alone (`target/verify/`). The version of video-desk (the
 `version` line of `Cargo.toml` and its entry in `Cargo.lock`) counts only for `build`, which
-writes it into the page, so after a version bump only `build` and `compile` run. Stages that do not wait for one
+writes it into the page, so after a version bump only `build` runs, and `compile` checks that
+`Cargo.lock` agrees with `Cargo.toml`. Stages that do not wait for one
 another run side by side. At the end it prints each stage's result and seconds, and the end of the log of a stage
 that failed; the whole log is `target/verify/<stage>.log`. `bin/verify --force` runs every stage
 again, except `deps`, which depends on `client/package.json` and its lock file alone, and
@@ -1700,7 +1701,7 @@ again, except `deps`, which depends on `client/package.json` and its lock file a
 | `build` | Vite builds the page into `client/dist/`, which the binary embeds | yes |
 | `fmt` | `cargo fmt --check` | yes |
 | `self` | the tests of `bin/verify` | yes |
-| `compile` | `cargo test --no-run` builds the binary and the tests; Cargo itself tells what is out of date, so it always runs | yes |
+| `compile` | `cargo test --no-run` builds the binary and the tests; Cargo itself tells what is out of date, so it always runs. When `clippy`, `unit-rust` and `integration` passed on the same files, it only checks that `Cargo.lock` agrees with `Cargo.toml` (`cargo metadata --locked`) | yes |
 | `clippy` | Clippy, with warnings as errors | yes |
 | `unit-rust` | the Rust unit tests | yes |
 | `chrome` | `bin/browser` fetches the browser the page tests drive, chrome-headless-shell and chromedriver of the version it pins, into `~/.cache/video-desk/browser/` once | no |

@@ -87,6 +87,19 @@ class Ready(unittest.TestCase):
         self.assertIn("integration", verify.ready(verify.STAGES, names, fetched, fetched))
 
 
+class Command(unittest.TestCase):
+    def test_compile_builds_the_tests_when_a_stage_that_runs_them_is_due(self):
+        for due in ("clippy", "unit-rust", "integration"):
+            with self.subTest(due=due):
+                self.assertEqual(verify.command("compile", lambda name: name == due), verify.STAGES["compile"][0])
+
+    def test_compile_checks_only_the_lock_file_when_none_of_them_is_due(self):
+        self.assertEqual(verify.command("compile", lambda name: False), verify.LIGHT["compile"])
+
+    def test_another_stage_runs_its_command_whatever_is_due(self):
+        self.assertEqual(verify.command("integration", lambda name: False), verify.STAGES["integration"][0])
+
+
 class Asked(unittest.TestCase):
     def test_the_environment_the_tests_of_a_stage_read_is_part_of_what_it_is_asked(self):
         self.assertNotEqual(verify.asked("integration", {"DESK_TEMPO": "1"}), verify.asked("integration", {}))
