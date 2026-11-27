@@ -43,6 +43,7 @@
     "layout-grid",
     "skip-forward",
     "bookmark",
+    "wand",
   ] as const;
 </script>
 
@@ -224,6 +225,16 @@
     <line x1="19" y1="5" x2="19" y2="19" />
   {:else if name === "bookmark"}
     <path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z" />
+  {:else if name === "wand"}
+    <path d="M15 4V2" />
+    <path d="M15 16v-2" />
+    <path d="M8 9h2" />
+    <path d="M20 9h2" />
+    <path d="M17.8 11.8 19 13" />
+    <path d="M15 9h.01" />
+    <path d="M17.8 6.2 19 5" />
+    <path d="m3 21 9-9" />
+    <path d="M12.2 6.2 11 5" />
   {/if}
 </svg>
 

@@ -375,7 +375,7 @@ async fn rows_of_a_still_fit(page: Arc<Page>, desk: Arc<Rig>) {
 }
 
 /// The phrases of the default label: twenty, some with long names, some named by long words.
-async fn twenty_phrases(desk: &Rig) {
+pub(super) async fn twenty_phrases(desk: &Rig) {
     for n in 1..=20 {
         let (name, text) = match n % 4 {
             0 => (

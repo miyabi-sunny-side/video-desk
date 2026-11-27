@@ -39,6 +39,7 @@
     onretake,
     onmove,
     onfollow,
+    onprocess,
   }: {
     /** The jobs of the open tab, in the order of its label: the first is joined first. */
     jobs: Job[];
@@ -83,6 +84,12 @@
     onmove: (job: Job) => void;
     /** The last frame of a job's video was cut out, to begin a video that goes on from it. */
     onfollow: (job: Job, file: File) => void;
+    /** A still that changes the last frame of a job's video with phrases, one step each, is ordered: answers why it was not taken, or `null`. Given where the desk makes stills. */
+    onprocess?: (
+      job: Job,
+      frame: File,
+      texts: string[],
+    ) => Promise<string | null>;
   } = $props();
 
   /** How far the pointer goes before a press on a grip is a drag. */
@@ -336,6 +343,8 @@
         onretake={(n) => onretake(job, n)}
         onmove={() => onmove(job)}
         onfollow={(file) => onfollow(job, file)}
+        onprocess={onprocess &&
+          ((frame, texts) => onprocess(job, frame, texts))}
       />
     {/each}
   </ul>

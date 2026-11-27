@@ -2,12 +2,13 @@
   import { tick } from "svelte";
   import type { HTMLButtonAttributes } from "svelte/elements";
 
-  import type { Info, Job, Kind, Take } from "./api";
+  import type { Info, Job, Kind, Phrase, Take } from "./api";
   import Icon from "./Icon.svelte";
   import Menu, { type MenuEntry } from "./Menu.svelte";
-  import { gripName } from "./order";
+  import { gripName, moved } from "./order";
+  import { phraseName } from "./phrases";
   import { menuOpener, middleClick } from "./press";
-  import { shelf } from "./shelf.svelte";
+  import { phrasesHere, shelf } from "./shelf.svelte";
   import {
     byModel,
     choices,
@@ -77,6 +78,7 @@
     onretake,
     onmove,
     onfollow,
+    onprocess,
   }: {
     job: Job;
     /** What the desk offers: the models a take can be added with. */
@@ -131,6 +133,8 @@
     onmove: () => void;
     /** The last frame of the take on show was cut out, to begin a video that goes on from it. */
     onfollow: (file: File) => void;
+    /** A still that changes the last frame of the take on show with phrases, one step each, is ordered: answers why it was not taken, or `null`. Given where the desk makes stills. */
+    onprocess?: (frame: File, texts: string[]) => Promise<string | null>;
   } = $props();
 
   /** The job was opened with its row. Every job begins folded, and is not opened by itself. */
@@ -147,6 +151,7 @@
     if (!open) {
       video?.pause();
       cutting = false;
+      processing = false;
       using = false;
       menu = null;
       models = null;
@@ -391,6 +396,7 @@
   async function toggleCut() {
     cutting = !cutting;
     if (cutting) {
+      processing = false;
       // where the last frames were laid side by side, the player comes back first
       await tick();
       show(frame);
@@ -415,21 +421,22 @@
     });
   }
 
-  /** Draws the picture `element` stands on as a PNG called `name`, at the size the video was made in, and hands it to `done`. */
+  /** Draws the picture `element` stands on as a PNG called `name`, at the size the video was made in: `null` where nothing could be drawn. */
   function drawn(
     element: HTMLVideoElement,
     name: string,
-    done: (file: File) => void,
-  ) {
+  ): Promise<File | null> {
     const canvas = document.createElement("canvas");
     canvas.width = element.videoWidth;
     canvas.height = element.videoHeight;
     canvas.getContext("2d")?.drawImage(element, 0, 0);
-    canvas.toBlob((blob) => {
-      if (blob) {
-        done(new File([blob], name, { type: "image/png" }));
-      }
-    }, "image/png");
+    return new Promise((resolve) =>
+      canvas.toBlob(
+        (blob) =>
+          resolve(blob ? new File([blob], name, { type: "image/png" }) : null),
+        "image/png",
+      ),
+    );
   }
 
   /** Cuts the frame on screen out as a PNG, at the size the video was made in. */
@@ -439,7 +446,10 @@
     }
     video.pause();
     await settled(video);
-    drawn(video, frameName(job.id, frame), (file) => onframe(to, file));
+    const file = await drawn(video, frameName(job.id, frame));
+    if (file) {
+      onframe(to, file);
+    }
   }
 
   /** The takes whose last frames can be laid side by side: those of a video that were made. */
@@ -477,17 +487,108 @@
     });
   }
 
-  /** Cuts the last frame of the take on show out, for a video that goes on from it: from its last frame among the others, or from the player. */
-  async function follow() {
+  /** Cuts the last frame of the take on show out: from its last frame among the others, or from the player. */
+  async function lastFrame(): Promise<File | null> {
     const source = grid ? tiles[at.n] : video;
     if (!source) {
-      return;
+      return null;
     }
     await measured(source);
     toEnd(source);
     await settled(source);
     const last = frameCount(source.duration, fps);
-    drawn(source, frameName(job.id, last), onfollow);
+    return drawn(source, frameName(job.id, last));
+  }
+
+  /** The last frame of the take on show begins a video that goes on from it. */
+  async function follow() {
+    const file = await lastFrame();
+    if (file) {
+      onfollow(file);
+    }
+  }
+
+  /** The panel under the video that changes its last frame with phrases is open. */
+  let processing = $state(false);
+  /** The phrases chosen in it, in the order they are made one after the other: the steps of the still. */
+  let picked = $state<Phrase[]>([]);
+  /** Its order is on its way. */
+  let sending = $state(false);
+  /** Why its order was not taken. */
+  let unsent = $state<string | null>(null);
+  let processBox = $state<HTMLElement | undefined>();
+  let processButton = $state<HTMLButtonElement | undefined>();
+  /** The phrases of the label of the open tab: the job's, which is listed under it. */
+  const phrases = $derived(phrasesHere());
+
+  /** Opens the panel, with nothing chosen, and puts the focus in it; or closes it. */
+  async function toggleProcess() {
+    processing = !processing;
+    if (!processing) {
+      return;
+    }
+    cutting = false;
+    picked = [];
+    unsent = null;
+    await tick();
+    (
+      processBox?.querySelector<HTMLElement>("button:enabled") ?? processBox
+    )?.focus();
+  }
+
+  /** A button of the panel's list of steps: `what` of the step at `n` (from 0). */
+  const stepButton = (n: number, what: "up" | "down" | "off") =>
+    processBox?.querySelector<HTMLButtonElement>(
+      `[data-step="${n}"][data-do="${what}"]`,
+    ) ?? null;
+
+  /** Puts the step at `n` one place up or down; the focus goes along with it. */
+  async function moveStep(n: number, by: -1 | 1) {
+    picked = moved(picked, n, n + by);
+    await tick();
+    const same = stepButton(n + by, by < 0 ? "up" : "down");
+    (same?.disabled
+      ? stepButton(n + by, by < 0 ? "down" : "up")
+      : same
+    )?.focus();
+  }
+
+  /** Takes the step at `n` off; the focus goes to the one that took its place, the one before it, or the first phrase. */
+  async function dropStep(n: number) {
+    picked = picked.filter((_, at) => at !== n);
+    await tick();
+    (
+      stepButton(n, "off") ??
+      stepButton(n - 1, "off") ??
+      processBox?.querySelector<HTMLElement>("button:enabled")
+    )?.focus();
+  }
+
+  /** Orders the still of the last frame of the take on show, with the chosen phrases as its steps. Taken, the panel closes and its button has the focus. */
+  async function process() {
+    if (!onprocess || picked.length === 0 || sending) {
+      return;
+    }
+    sending = true;
+    unsent = null;
+    try {
+      const frame = await lastFrame();
+      const why = frame
+        ? await onprocess(
+            frame,
+            picked.map((phrase) => phrase.text),
+          )
+        : "最後のコマを取り出せませんでした";
+      if (why === null) {
+        processing = false;
+        await tick();
+        processButton?.focus();
+      } else {
+        unsent = why;
+      }
+    } finally {
+      sending = false;
+    }
   }
 
   /** Lays the last frames side by side in the place of the player of every card, or gives the player its place back. */
@@ -778,6 +879,100 @@
     </div>
   {/if}
 
+  {#if processing && shown && atMade && !still && onprocess}
+    <!-- phrases alone: there is nowhere to write words -->
+    <div
+      class="process"
+      role="group"
+      aria-label="最後のコマを加工"
+      tabindex="-1"
+      bind:this={processBox}
+    >
+      {#if phrases.length === 0}
+        <p class="none">
+          このラベルには頻出命令がありません。静止画の頼む欄の行のメニューから登録できます。
+        </p>
+      {:else}
+        <span class="offered">
+          {#each phrases as phrase (phrase.id)}
+            <button
+              class="btn"
+              type="button"
+              title={phrase.text}
+              disabled={picked.length >= info.max_steps}
+              onclick={() => (picked = [...picked, phrase])}
+            >
+              {phraseName(phrase)}
+            </button>
+          {/each}
+        </span>
+        {#if picked.length > 0}
+          <ol class="picked" aria-label="加工の段">
+            {#each picked as phrase, n (n)}
+              <li>
+                <span class="n" aria-hidden="true">{n + 1}</span>
+                <span class="name" title={phrase.text}
+                  >{phraseName(phrase)}</span
+                >
+                <button
+                  class="icon-btn"
+                  type="button"
+                  data-step={n}
+                  data-do="up"
+                  aria-label={`${n + 1} 段目を上へ`}
+                  title="上へ"
+                  disabled={n === 0}
+                  onclick={() => void moveStep(n, -1)}
+                >
+                  <Icon name="chevron-up" />
+                </button>
+                <button
+                  class="icon-btn"
+                  type="button"
+                  data-step={n}
+                  data-do="down"
+                  aria-label={`${n + 1} 段目を下へ`}
+                  title="下へ"
+                  disabled={n === picked.length - 1}
+                  onclick={() => void moveStep(n, 1)}
+                >
+                  <Icon name="chevron-down" />
+                </button>
+                <button
+                  class="icon-btn"
+                  type="button"
+                  data-step={n}
+                  data-do="off"
+                  aria-label={`${n + 1} 段目を外す`}
+                  title="外す"
+                  onclick={() => void dropStep(n)}
+                >
+                  <Icon name="x" />
+                </button>
+              </li>
+            {/each}
+          </ol>
+        {/if}
+      {/if}
+      {#if unsent}
+        <p class="unsent" role="alert">
+          <Icon name="alert-triangle" />
+          <span>{unsent}</span>
+        </p>
+      {/if}
+      <span class="send">
+        <button
+          class="btn"
+          type="button"
+          disabled={picked.length === 0 || sending}
+          onclick={() => void process()}
+        >
+          作る
+        </button>
+      </span>
+    </div>
+  {/if}
+
   {#if shown}
     <div class="body">
       <div class="foot">
@@ -851,6 +1046,24 @@
               onclick={() => void toggleCut()}
             >
               <Icon name="scissors" />
+            </button>
+          {/if}
+          <!-- a still of the last frame of the take on show, changed with phrases: where the
+               desk makes stills -->
+          {#if !still && onprocess}
+            <button
+              class="icon-btn"
+              type="button"
+              aria-label="最後のコマを加工"
+              title={atMade
+                ? "最後のコマを加工（頻出命令で静止画にします）"
+                : "最後のコマを加工（出来た候補で使えます）"}
+              aria-expanded={processing}
+              disabled={!atMade}
+              bind:this={processButton}
+              onclick={() => void toggleProcess()}
+            >
+              <Icon name="wand" />
             </button>
           {/if}
           <!-- a video that goes on from the last frame of the take on show -->
@@ -1341,6 +1554,73 @@
 
     &:focus-visible
       outline-offset: -2px
+
+  // the phrases to choose from, the steps chosen, and 作る
+  .process
+    display: flex
+    flex-direction: column
+    grid-area: 3 / 2 / 4 / -1
+    gap: var(--sp-2)
+    padding: var(--sp-2) var(--sp-3)
+    border-bottom: 1px solid var(--c-border)
+
+    &:focus-visible
+      outline-offset: -2px
+
+    .none
+      color: var(--c-muted)
+      font-size: var(--fs-sm)
+
+    .offered
+      display: flex
+      flex-wrap: wrap
+      gap: var(--sp-1)
+
+      .btn
+        max-width: 100%
+        overflow-wrap: anywhere
+        text-align: left
+
+    .picked
+      display: flex
+      flex-direction: column
+      gap: var(--sp-1)
+      margin: 0
+      padding: 0
+      list-style: none
+      font-size: var(--fs-sm)
+
+      .n
+        min-width: 1.5em
+        color: var(--c-muted)
+        font-size: var(--fs-xs)
+        font-variant-numeric: tabular-nums
+        text-align: right
+
+      li
+        display: flex
+        align-items: center
+        gap: var(--sp-1)
+
+      .name
+        flex: 1 1 auto
+        min-width: 0
+        overflow-wrap: anywhere
+
+      .icon-btn:disabled
+        opacity: .5
+        cursor: default
+
+    .unsent
+      display: flex
+      align-items: flex-start
+      gap: var(--sp-1)
+      color: var(--c-danger)
+      font-size: var(--fs-sm)
+
+    .send
+      display: flex
+      justify-content: flex-end
 
   .cut
     display: flex

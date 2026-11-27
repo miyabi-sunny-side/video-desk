@@ -69,6 +69,7 @@
     draftModel,
     emptyDraft,
     followFrom,
+    frameOrder,
     formKind,
     goneAt,
     leftText,
@@ -867,6 +868,24 @@
     }
   }
 
+  /** Orders a still that changes the last frame of a job's video with phrases, one step each: under the job's label, made with the image model the form shows. The form stays as it is. Answers why it was not taken, or `null`. */
+  async function process(
+    job: Job,
+    frame: File,
+    texts: string[],
+  ): Promise<string | null> {
+    const model = draft?.imageModel || info?.default_image_model || "";
+    try {
+      const made = await postOrder(frameOrder(frame, texts, job.label, model));
+      void showJob(made, false);
+      return null;
+    } catch (error) {
+      return error instanceof Refused
+        ? refusalText(error.error, error.slot, error.message, "still")
+        : "送れませんでした。もう一度試してください";
+    }
+  }
+
   /** Orders what the form holds. */
   function submit() {
     if (draft) {
@@ -1572,6 +1591,7 @@
             onretake={(job, n) => void makeAgain(job, n)}
             onmove={askWhere}
             onfollow={(job, file) => void follow(job, file)}
+            onprocess={stills ? process : undefined}
           />
         {/if}
       {/if}

@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 
+import { moved } from "./order";
+
 import type { Job } from "./api";
 import {
   addRefs,
@@ -18,6 +20,7 @@ import {
   frameAt,
   frameCount,
   frameName,
+  frameOrder,
   frameTime,
   followFrom,
   lastFrameTime,
@@ -1509,5 +1512,46 @@ describe("slotId", () => {
     const chosenFor = { ref: 1 };
     expect(slotId(chosenFor, 1)).toBe("slot-more");
     expect(slotId(chosenFor, 3)).toBe("slot-ref-1");
+  });
+});
+
+describe("a still that changes the last frame of a video with phrases", () => {
+  const frame = new File(["png"], "job-1-024.png", { type: "image/png" });
+  /** The fields of the order, files by their names. */
+  const fields = (form: FormData) =>
+    [...form.entries()].map(([name, value]) => [
+      name,
+      value instanceof File ? value.name : value,
+    ]);
+
+  it("orders the frame as the picture to change, with one phrase as its words", () => {
+    expect(
+      fields(frameOrder(frame, ["背景を白にする"], "label-1", "画像 A")),
+    ).toEqual([
+      ["kind", "still"],
+      ["instruction", "背景を白にする"],
+      ["base", "job-1-024.png"],
+      ["label", "label-1"],
+      ["model", "画像 A"],
+    ]);
+  });
+
+  it("makes each phrase after the first a step, in the order they were chosen", () => {
+    const texts = ["背景を白にする", "線を太くする", "影を消す"];
+    expect(fields(frameOrder(frame, texts, "default", "画像 B"))).toEqual([
+      ["kind", "still"],
+      ["instruction", "背景を白にする"],
+      ["base", "job-1-024.png"],
+      ["step", "線を太くする"],
+      ["step", "影を消す"],
+      ["label", "default"],
+      ["model", "画像 B"],
+    ]);
+    // the last chosen put first
+    expect(
+      fields(frameOrder(frame, moved(texts, 2, 0), "default", "画像 B"))
+        .filter(([name]) => name === "instruction" || name === "step")
+        .map(([, text]) => text),
+    ).toEqual(["影を消す", "背景を白にする", "線を太くする"]);
   });
 });

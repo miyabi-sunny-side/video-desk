@@ -169,8 +169,8 @@ first and the videos follow below it.
   see that take; a video plays from its start. The
   number in bold is the adopted take (採用), the one the videos are joined with. Double-click
   a number, middle-click it, or open its menu, to adopt that take, make it again or delete it
-  ([Takes of a job](#takes-of-a-job)). Saving a still, cutting a frame, 続きを作成 and using a
-  still next take the take on show.
+  ([Takes of a job](#takes-of-a-job)). Saving a still, cutting a frame, 最後のコマを加工,
+  続きを作成 and using a still next take the take on show.
 - Where two or more takes of a video were made, the grid at the right end of the numbers,
   最後のコマを並べる ("lay the last frames side by side"), shows the last frame of each take
   that was made in the place of the video, whole, with its number on it (and its model, among
@@ -185,6 +185,14 @@ first and the videos follow below it.
   frame of the take on show into 開始画 and makes the form a video of the job's length, shape,
   model and reference pictures, with no words, 終了画 or seed yet: write what happens next
   and press 作る for a new job. It takes the place of what the form held, as the pencil does.
+- 最後のコマを加工 ("change the last frame"), the wand left of 続きを作成, opens a panel under
+  the video, where the desk makes stills. It lists the phrases of the video's label
+  ([Phrases](#making-a-still)), and has nowhere to write: press phrases in the order they
+  are to be made, take one off or move it up or down, and press 作る. The last frame of the
+  take on show becomes 元画像 of a still ordered with those phrases as its steps, under the
+  video's label and with the image model the form shows; the form keeps what it held. The
+  still is a new job, last in the list, and can be used next like any other. A label without
+  phrases says so in the panel.
 - The scissors of an open video cut a frame out of it. Stop the video where you want, step
   frame by frame with the two arrows, and press the slot the frame goes into: 開始画, 終了画
   or 設定画 while the form orders a video, 元画像 or 設定画 while it orders a still. The
