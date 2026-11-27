@@ -1,3 +1,4 @@
+// @vitest-environment node
 // The stand-in for the desk (desk.ts) against the samples of the real one: tests/desk.rs keeps
 // the samples to what the desk answers, and these keep the stand-in to the samples.
 import { describe, expect, it } from "vitest";

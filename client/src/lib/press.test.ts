@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 
 import { LONG_PRESS_SLOP, opensMenu, strayed } from "./press";

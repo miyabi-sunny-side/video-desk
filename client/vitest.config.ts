@@ -16,6 +16,9 @@ export default defineConfig({
     css: true,
     setupFiles: ["src/testing/setup.ts"],
     maxWorkers: 4,
+    // the libraries a test file loads (svelte, the testing library) in one bundle each, made
+    // once and kept in node_modules/.vite: each file loads a few modules, not hundreds
+    deps: { optimizer: { client: { enabled: true } } },
     // a small young generation: the page's tests leave much behind them, and a worker with
     // the default one held about a third more memory, in no less time
     execArgv: ["--max-semi-space-size=4"],
