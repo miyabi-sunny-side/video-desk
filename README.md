@@ -167,7 +167,7 @@ first and the videos follow below it.
   models are listed by model, each model named before its first take, and the model that
   made the first take first. Click a number, or move with the left and the right arrow, to
   see that take; a video plays from its start. The
-  number in bold is the adopted take (採用), the one the videos are joined with. Double-click
+  number in bold and in the accent colour is the adopted take (採用), the one the videos are joined with. Double-click
   a number, middle-click it, or open its menu, to adopt that take, make it again or delete it
   ([Takes of a job](#takes-of-a-job)). Saving a still, cutting a frame, 最後のコマを加工,
   続きを作成 and using a still next take the take on show.

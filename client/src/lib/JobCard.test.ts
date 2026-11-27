@@ -292,7 +292,7 @@ describe("the takes and the operations of an open card", () => {
     expect(container.querySelectorAll(".takes button")).toHaveLength(0);
   });
 
-  it("marks the adopted take by its number in bold alone, and no other; its name says so", async () => {
+  it("marks the adopted take by its number in bold and in the accent colour, and no other; its name says so", async () => {
     const one = job("video", "りんごが転がる", [
       take(1, "done"),
       take(2, "done"),

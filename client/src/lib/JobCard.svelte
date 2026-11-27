@@ -1844,9 +1844,11 @@
     &.danger
       color: var(--c-danger)
 
-  // the take that is adopted: its number in bold, by weight, not by colour; what it is called
-  // says so as well
+  // the take that is adopted: its number in bold and in the accent colour, the colour of the
+  // border of the take on show, whichever take that is; by weight as well as by colour, and
+  // what it is called says so too
   .adopted
+    color: var(--c-accent)
     font-weight: 700
 
   .body

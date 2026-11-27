@@ -399,6 +399,103 @@ async fn the_take_of_a_still_turned_to_shows_its_picture(page: Arc<Page>, desk: 
     .await;
 }
 
+/// The words of a video and of a still, each given three takes, of which the second is adopted.
+const ADOPTING: [&str; 2] = ["三本の候補の動画", "三本の候補の静止画"];
+
+/// The colour and the weight of the number of each of the three takes of the card ordered
+/// with `arguments[0]`, as a computed style says them.
+const NUMBERS: &str = "const card = desk.cardOf(arguments[0]); \
+    return [1, 2, 3].map((n) => { \
+      const style = getComputedStyle(desk.pick(card, n).querySelector('.n')); \
+      return [style.color, style.fontWeight]; });";
+
+/// Waits until the number of take `adopted` of the card ordered with `words` alone is bold
+/// and in the accent colour, and the others are in the colour of the words, in the look now.
+async fn adopted_is_marked(page: &Page, words: &str, adopted: usize, at: &str) {
+    let accent = page
+        .js("return desk.resolved('--c-accent');", Value::Null)
+        .await;
+    let ink = page
+        .js("return desk.resolved('--c-on-surface');", Value::Null)
+        .await;
+    assert_ne!(accent, ink, "accent and ink differ: {at}");
+    let marked: Vec<Value> = (1..=3)
+        .map(|n| {
+            if n == adopted {
+                json!([accent, "700"])
+            } else {
+                json!([ink, "400"])
+            }
+        })
+        .collect();
+    until_is(
+        page,
+        &format!("the number of take {adopted} alone is bold and in the accent colour: {at}"),
+        NUMBERS,
+        json!([words]),
+        json!(marked),
+    )
+    .await;
+}
+
+async fn the_adopted_number_is_in_the_accent_colour(page: Arc<Page>, desk: Arc<Rig>) {
+    // that the adopted number alone is bold, with no mark beside it, and named so, is
+    // JobCard.test.ts's (jsdom); here, the colours the browser resolves
+    page.open(&desk.url("/")).await;
+    cards_are(&page, 2, false).await;
+    for n in 0..2 {
+        unfold(&page, n).await;
+    }
+    let pick = |n: usize| format!("desk.pick(desk.cardOf(arguments[0]), {n})");
+    // open, the adopted take is on show (its pill has the accent border); then another is
+    for on_show in [2, 3] {
+        if on_show != 2 {
+            for words in ADOPTING {
+                click(&page, &pick(on_show), json!([words])).await;
+            }
+        }
+        for (theme, width) in [
+            ("dark", 1280),
+            ("dark", 400),
+            ("light", 1280),
+            ("light", 400),
+        ] {
+            page.look(theme, width, 800).await;
+            for words in ADOPTING {
+                let at = format!("{words}, take {on_show} on show, {theme}, {width}px");
+                adopted_is_marked(&page, words, 2, &at).await;
+            }
+            page.shot(&format!("adopted-{on_show}-on-show-{theme}-{width}"), true)
+                .await;
+        }
+    }
+    // adopted anew by a double click, the colour and the weight go with it; no pill moves
+    // within its card (the window may scroll to the pill pressed)
+    let pills = "const card = desk.cardOf(arguments[0]); const [x, y] = desk.box(card); \
+        return [1, 2, 3].map((n) => { const [left, top, width, height] = desk.box(desk.pick(card, n)); \
+        return [left - x, top - y, width, height]; });";
+    for words in ADOPTING {
+        let (x, y) = aim(&page, &pick(3), json!([words])).await;
+        let before = page.js(pills, json!([words])).await;
+        page.double(x, y).await;
+        shows(
+            &page,
+            "desk.one('radio', '候補 3・出来た・採用', desk.cardOf(arguments[0]))",
+            json!([words]),
+        )
+        .await;
+        for theme in ["light", "dark"] {
+            page.look(theme, 400, 800).await;
+            adopted_is_marked(&page, words, 3, &format!("{words}, adopted anew, {theme}")).await;
+        }
+        assert_eq!(
+            page.js(pills, json!([words])).await,
+            before,
+            "{words}: the pills stay"
+        );
+    }
+}
+
 async fn a_frame_is_cut_out_of_the_take_on_show(page: Arc<Page>, desk: Arc<Rig>) {
     // that the frame is drawn from the video of the take on show is page.takes.test.ts's
     // (jsdom); here, what the browser draws of that video, and of the frame cut out of it
@@ -992,6 +1089,26 @@ pub(super) const GROUPS: &[Group] = &[
         &[test!(
             "stills have takes as videos do: a press turns, a double click adopts; what is used next and what is saved is the take on show",
             the_take_of_a_still_turned_to_shows_its_picture
+        )],
+    ),
+    (
+        set_up!(|desk| {
+            let [video, still] = ADOPTING;
+            made(&desk, &[("instruction", video)]).await;
+            std::fs::write(desk.path("wide.png"), png(32, 18)).unwrap();
+            desk.set("sample_still", "wide.png");
+            made(&desk, &[("instruction", still), ("kind", "still")]).await;
+            for words in ADOPTING {
+                add_take(&desk, words, None).await;
+                add_take(&desk, words, None).await;
+                let id = job(&desk, words).await["id"].clone();
+                let path = format!("/api/jobs/{}", id.as_str().unwrap());
+                sent(&desk, reqwest::Method::PATCH, &path, json!({"chosen": 2})).await;
+            }
+        }),
+        &[test!(
+            "the number of the adopted take is bold and in the accent colour, on the cards of a video and of a still, whichever take is on show; adopted anew by a double click, the mark goes with it and no pill moves",
+            the_adopted_number_is_in_the_accent_colour
         )],
     ),
     (

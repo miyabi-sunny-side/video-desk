@@ -97,7 +97,7 @@ it("the takes of a card are turned through and played, adopted by a double click
   expect(pillName(card(), 2)).toBe("候補 2・ComfyUI で動画を作れませんでした");
   expect(pillName(card(), 3)).toBe("候補 3・出来た");
   expect(pillName(card(), 4)).toMatch(/^候補 4・生成中 \d:\d\d/);
-  // the adopted take: its number in bold, and nothing beside it
+  // the adopted take: its number in bold and in the accent colour, and nothing beside it
   expect(pickOf(card(), 1).querySelector(".n.adopted")?.textContent).toBe("1");
   expect(card().querySelectorAll(".takes .adopted")).toHaveLength(1);
   // the video on show is the adopted take's (what it shows decoded is tests/page.rs's)
