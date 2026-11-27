@@ -394,24 +394,32 @@ async fn videos_with_sound_go_on_from_one_to_the_next_without_a_halt(
         let note = notes.iter().find(|note| note["colour"] == colour);
         number(&note.unwrap_or_else(|| panic!("{colour} was not shown"))["at"])
     };
+    // the next video is set moving on a frame, so each seam may be a frame off (README,
+    // Limits), and a picture is seen on the frame after it shows. A busy machine draws longer
+    // frames; a halt at a seam is longer than the frames around it
+    let frame = frames(notes);
+    let seams = ["cyan", "yellow"].map(|first| frame(at(first) - 100.0, at(first)));
     // the second picture of the next video follows its first as at a seam of the joined
-    // video: a picture is 0.042 seconds
-    for (first, second) in [("cyan", "lime"), ("yellow", "blue")] {
-        let stood = (at(second) - at(first)) / 1000.0;
+    // video, a picture of 1/24 second, and at most a frame later for the frame the video was
+    // set moving on and one for the frame its second picture is drawn on. A note taken late
+    // lengthens the frame it ends as well
+    for ((first, second), seam) in [("cyan", "lime"), ("yellow", "blue")]
+        .into_iter()
+        .zip(seams)
+    {
+        let stood = at(second) - at(first);
+        let standing = frame(at(first), at(second));
         assert!(
-            stood < 0.06,
-            "the first picture, {first}, stood for {stood} seconds"
+            stood < 1000.0 / 24.0 + seam + standing,
+            "the first picture, {first}, stood for {stood} ms, with frames of {seam} ms at the \
+             seam and {standing} ms while it stood"
         );
     }
     // from the second picture of the first video to that of the third, the first two videos
-    // and their seams take as long as the two videos are, give or take frames of the page:
-    // the next video is set moving on a frame, so each seam may be a frame off (README,
-    // Limits), and each end is seen on the frame after it shows. A busy machine draws longer
-    // frames; a halt at a seam is longer than the frames around it
+    // and their seams take as long as the two videos are, give or take a frame at each seam
+    // and the frame each end is seen on
     let took = (at("blue") - at("red")) / 1000.0;
     let two = lengths[0] + lengths[1];
-    let frame = frames(notes);
-    let seams = ["cyan", "yellow"].map(|first| frame(at(first) - 100.0, at(first)));
     let ends = frame(at("red"), at("red")).max(frame(at("blue"), at("blue")));
     // and a few milliseconds a note is taken late within its frame
     let margin = (seams[0] + seams[1] + ends) / 1000.0 + 0.005;
