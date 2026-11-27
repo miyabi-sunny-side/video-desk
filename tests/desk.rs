@@ -8160,7 +8160,7 @@ mod renaming {
 /// The pictures an order names where they lie, an earlier job, its still or the depot: those
 /// of the zone go into orders, and into the prompts written for them, under R18 labels alone.
 mod named {
-    use super::refs::{asked, coloured, filed, sha8};
+    use super::refs::{asked, coloured, filed, in_depot, sha8};
     use super::*;
 
     /// What an answer says of a refusal: the status, the error and the slot.
@@ -8404,8 +8404,95 @@ mod named {
             assert_eq!(job["pictures"]["refs"][0]["depot"], copy.as_str(), "{job}");
         }
     }
-}
 
+    #[tokio::test]
+    async fn items_under_an_r18_label_of_the_depot_are_of_the_zone_wherever_they_lie() {
+        use super::zoning::{make_r18, sent_under, settled};
+        let rig = Rig::new().await;
+        // what the desk left under a label that became R18 afterwards, outside `r18/`
+        let (zone, left) = sent_under(&rig, "猫の部屋").await;
+        make_r18(&rig, &zone, true).await;
+        settled(&rig, &zone).await;
+        // and an item another program put there, under an R18 label of the depot
+        in_depot(
+            &rig,
+            &[
+                ("night.png", &["夜の棚"], 1, &coloured([0, 0, 90])),
+                ("office.png", &["机"], 2, &coloured([90, 90, 200])),
+            ],
+        );
+        let url = format!(
+            "http://127.0.0.1:{}/api/labels/%E5%A4%9C%E3%81%AE%E6%A3%9A",
+            rig.depot
+        );
+        let made = rig
+            .http
+            .put(url)
+            .json(&json!({"r18": true}))
+            .send()
+            .await
+            .unwrap();
+        assert!(made.status().is_success());
+        let open = rig.label("机の上", false).await;
+        let jobs = rig.files("state/jobs");
+        let before = asked(&rig).len();
+        let asked_llm = rig.posts("llm", "/v1/chat/completions").len();
+
+        for item in [left.as_str(), "threejs/night.png"] {
+            for label in [None, Some(open.as_str())] {
+                let named = words("猫が座る").text("ref", format!("depot:{item}"));
+                let came = words("猫が座る")
+                    .part("ref", file(coloured([200, 120, 30]), "猫.png"))
+                    .text("ref_depot", item.to_owned());
+                assert_eq!(said(rig.order(under(named, label)).await), zoned("ref1"));
+                assert_eq!(said(rig.order(under(came, label)).await), zoned("ref1"));
+            }
+        }
+        assert_eq!(rig.files("state/jobs"), jobs, "nothing kept");
+        let since = &asked(&rig)[before..];
+        assert!(
+            since
+                .iter()
+                .all(|call| call.starts_with("GET /api/items/") || call == "GET /api/labels"),
+            "the depot is asked what the item is, not for the picture, nor to label it: {since:?}"
+        );
+        assert_eq!(rig.posts("llm", "/v1/chat/completions").len(), asked_llm);
+
+        // under the R18 label, both; an item under no R18 label, under any label
+        for (item, label) in [
+            (left.as_str(), zone.as_str()),
+            ("threejs/night.png", zone.as_str()),
+            ("threejs/office.png", open.as_str()),
+        ] {
+            let id = rig
+                .ordered(
+                    words("猫が座る")
+                        .text("label", label.to_owned())
+                        .text("ref", format!("depot:{item}")),
+                )
+                .await;
+            let job = filed(&rig, &id).await;
+            assert_eq!(job["pictures"]["refs"][0]["depot"], item, "{job}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_depot_that_cannot_tell_what_an_item_is_has_the_picture_refused() {
+        let rig = Rig::new().await;
+        in_depot(&rig, &[("office.png", &[], 1, &coloured([90, 90, 200]))]);
+        rig.set("depot_down", "");
+        let came = words("猫が座る")
+            .part("ref", file(coloured([200, 120, 30]), "猫.png"))
+            .text("ref_depot", "threejs/office.png");
+        let (status, said) = rig.order(came).await;
+        assert_eq!(
+            (status, &said["error"], &said["slot"]),
+            (502, &json!("depot_unavailable"), &json!("ref1")),
+            "{said}"
+        );
+        assert!(rig.listed(None).await.is_empty());
+    }
+}
 mod restart {
     use super::*;
 

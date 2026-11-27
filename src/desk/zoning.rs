@@ -181,14 +181,9 @@ impl Desk {
 
     /// The depot's labels, as `GET /api/labels` answers.
     async fn depot_labels(&self, depot: &str) -> Result<Value, String> {
-        let mut url =
-            reqwest::Url::parse(depot).map_err(|e| format!("the depot's address: {e}"))?;
-        url.path_segments_mut()
-            .map_err(|()| "the depot's address cannot hold a path")?
-            .extend(["api", "labels"]);
         let response = self
             .http
-            .get(url)
+            .get(depot::labels_url(depot)?)
             .timeout(ASKING)
             .send()
             .await

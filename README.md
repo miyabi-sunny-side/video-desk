@@ -1030,7 +1030,11 @@ A label marked R18 is a zone, for videos that must not turn up among the others:
   video-desk put into the depot's zone (`depot:video-desk/r18/…`, also as the item a file
   came from, `ref_depot` and the like) is refused with `400` and `label_zoned`. A picture of a job that came from that item counts as well, also
   after the job is taken out of the R18 label. Nothing more of the picture is looked at: the
-  answer is the same whether the picture is there or not. Pictures are used as before within
+  answer is the same whether the picture is there or not. So is an item outside `r18/` that
+  carries an R18 label in the depot, of another source or one video-desk wrote before its
+  label was made R18: the order asks the depot for the item and its labels first, before the
+  picture, and a depot that does not answer has the order refused with `502` and
+  `depot_unavailable`. Pictures are used as before within
   the zone, among the other labels, and from those into the zone.
 - The log names a job of an R18 label by its id and does not say why it failed. The reason
   is on the job.
@@ -1298,7 +1302,7 @@ Fields of `POST /api/jobs`:
 | `label` | The id of the label the job goes under; left out for `default` |
 | `model` | The name of the video model; left out for the one `GET /api/info` names in `default_model`. For a still, the name of an image model, or left out for `default_image_model` |
 | `models` (repeatable) | In place of `model`: a take for each model, in their order, with the job made with the first (`model` and `models` together are `invalid`). Each take has the `seed`, or without one a fresh one of its own |
-| `first`, `last`, `ref` (repeatable) | A file, or `job:<id>/<file>` for a picture of an earlier job, or `still:<id>` for the still of the take an earlier job uses, `still:<id>/<n>` for that of its take `n`, or `depot:<source>/<path>`. A still takes no `first` and no `last`. Under an ordinary label, a picture of a job of an R18 label or of video-desk's zone in the depot, named here or in a `_depot` field, is refused with `label_zoned` ([Labels and the R18 zone](#labels-and-the-r18-zone)) |
+| `first`, `last`, `ref` (repeatable) | A file, or `job:<id>/<file>` for a picture of an earlier job, or `still:<id>` for the still of the take an earlier job uses, `still:<id>/<n>` for that of its take `n`, or `depot:<source>/<path>`. A still takes no `first` and no `last`. Under an ordinary label, a picture of a job of an R18 label or of the depot's zone (video-desk's `r18/`, or an item under an R18 label of the depot), named here or in a `_depot` field, is refused with `label_zoned` ([Labels and the R18 zone](#labels-and-the-r18-zone)) |
 | `base` | For a still: the picture it changes, given as the other pictures are. Left out, the still is made from the words alone |
 | `first_depot`, `last_depot`, `base_depot`, `ref_depot` | Right after a file in that slot (`ref_depot` after a `ref`): the depot item the file came from, as `<source>/<path>`. The job's picture keeps it as its `depot`, and the item is given the label in place of a copy. Anywhere else, or not of that form, it is `invalid` |
 | `step` (repeatable) | For a still: begins its next step, with what that step should do. The `instruction` and the `ref`s before the first `step` are the first step; each `ref` after a `step` is a reference picture of that step. A step without words is taken when it brings a picture (`step_empty` otherwise). The order is refused with `too_many_steps` beyond `max_steps`, with `too_many_refs` when a step brings more than `max_still_pictures` less one, with `steps_not_offered` for a video, and with `steps_worded` together with `prompt` or `raw` |
@@ -1598,12 +1602,10 @@ around them.
   old label.
 - A reference picture is told apart by its name as well as its content: the same picture
   handed in under another name is another item in the depot.
-- What an ordinary label may not take from the depot is told by the path video-desk puts
-  into the zone, `r18/` under the source `video-desk`. An item outside it that carries an
-  R18 label in the depot, of another source or one video-desk wrote before its label was
-  made R18, can still be named under an ordinary label (`depot:`, `ref_depot`): the picture
-  is used, and the item is given that label as well. Items under `r18/` stay refused to
-  ordinary labels after their depot label is made ordinary again.
+- Items under `r18/` stay refused to ordinary labels after their depot label is made
+  ordinary again. Whether another item is under an R18 label is asked of the depot when the
+  order is made: a picture whose item was put under one afterwards stays with the jobs that
+  already used it.
 - What ComfyUI holds is told from what video-desk sent it and from the ids ComfyUI shows of
   its work. A prompt of others goes unseen when its entry leaves the history before
   video-desk looks, as under an R18 label of a second desk, or when it reaches ComfyUI in the

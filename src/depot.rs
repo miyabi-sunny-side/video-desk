@@ -78,6 +78,15 @@ pub fn item_path(file: &str, r18: bool) -> String {
     }
 }
 
+/// The address of the list of the depot's labels (`GET`).
+pub fn labels_url(depot: &str) -> Result<Url, String> {
+    let mut url = Url::parse(depot).map_err(|e| format!("the depot's address: {e}"))?;
+    url.path_segments_mut()
+        .map_err(|()| "the depot's address cannot hold a path")?
+        .extend(["api", "labels"]);
+    Ok(url)
+}
+
 /// The address that makes sure of a label in the depot (`PUT`, with `{"r18": true}`).
 pub fn label_url(depot: &str, name: &str) -> Result<Url, String> {
     let mut url = Url::parse(depot).map_err(|e| format!("the depot's address: {e}"))?;
@@ -253,6 +262,19 @@ pub fn relabel(
         body["r18"] = true.into();
     }
     Some((from, body))
+}
+
+/// Whether the depot's item, as `GET /api/items/{source}/{path}` answered it (`item`), carries
+/// one of the labels that `GET /api/labels` answered (`labels`) are R18: then it is in the
+/// depot's zone wherever its file lies.
+#[must_use]
+pub fn under_r18_label(item: &serde_json::Value, labels: &serde_json::Value) -> bool {
+    item["labels"].as_array().is_some_and(|names| {
+        names
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .any(|name| zoned(labels, name) == Some(true))
+    })
 }
 
 /// An address of the depot as the browser that asked can open it. The depot answers with
@@ -630,6 +652,23 @@ mod tests {
         assert_eq!(reachable(here, Some("")), here);
         assert_eq!(reachable(here, Some("a b:1")), here, "no host name");
         assert_eq!(reachable("no address", Some("agent-hub")), "no address");
+    }
+
+    #[test]
+    fn an_item_under_an_r18_label_of_the_depot_is_in_its_zone() {
+        let labels = depot_with(&[("猫", false), ("夜", true)]);
+        let item = |labels: &[&str]| serde_json::json!({"source": "threejs", "path": "a.png", "labels": labels});
+        assert!(under_r18_label(&item(&["猫", "夜"]), &labels));
+        assert!(!under_r18_label(&item(&["猫"]), &labels));
+        assert!(!under_r18_label(&item(&[]), &labels));
+        assert!(
+            !under_r18_label(&item(&["知らない"]), &labels),
+            "a label it does not list"
+        );
+        assert!(
+            !under_r18_label(&serde_json::json!({}), &labels),
+            "no labels"
+        );
     }
 
     fn depot_with(labels: &[(&str, bool)]) -> serde_json::Value {

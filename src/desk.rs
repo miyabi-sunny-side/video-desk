@@ -200,27 +200,39 @@ impl Source {
 /// `in_zone` tells by the job's id, and the depot's items in the desk's zone: named as the
 /// picture, as the item a file came from, or as the item a job's picture came from, as
 /// `came_from` tells by the job's id and the picture's file, also once the job has left the
-/// zone. Pictures go on being used within the zone, among the others, and from the others
-/// into the zone.
+/// zone; and so are the depot's items under one of its R18 labels, wherever they lie, as
+/// `labelled` tells by the item. Pictures go on being used within the zone, among the others,
+/// and from the others into the zone.
 fn leaves_zone(
     source: &Source,
     r18: bool,
     in_zone: impl Fn(&str) -> bool,
     came_from: impl Fn(&str, &str) -> Option<String>,
+    labelled: impl Fn(&str) -> bool,
 ) -> bool {
-    let zoned_item = |item: Option<&str>| {
-        item.and_then(|item| item.split_once('/'))
-            .is_some_and(|(source, path)| depot::in_zone(source, path))
-    };
     if r18 {
         return false;
     }
     match source {
         // the job first: of a job in the zone, nothing more is looked at
-        Source::Job { id, file } => in_zone(id) || zoned_item(came_from(id, file).as_deref()),
+        Source::Job { id, .. } if in_zone(id) => true,
         Source::Still { id, .. } => in_zone(id),
-        Source::Depot { source, path } => depot::in_zone(source, path),
-        Source::Upload { depot, .. } => zoned_item(depot.as_deref()),
+        _ => depot_item(source, came_from).is_some_and(|item| {
+            let (source, path) = item.split_once('/').unwrap_or_default();
+            depot::in_zone(source, path) || labelled(&item)
+        }),
+    }
+}
+
+/// The item of the depot a picture of `source` is, or came from, as `<source>/<path>`: named
+/// as the picture, as the item a file came from, or as the item a job's picture came from, as
+/// `came_from` tells by the job's id and the picture's file.
+fn depot_item(source: &Source, came_from: impl Fn(&str, &str) -> Option<String>) -> Option<String> {
+    match source {
+        Source::Job { id, file } => came_from(id, file),
+        Source::Still { .. } => None,
+        Source::Depot { source, path } => Some(format!("{source}/{path}")),
+        Source::Upload { depot, .. } => depot.clone(),
     }
 }
 
@@ -1412,7 +1424,18 @@ impl Desk {
             let (_, picture) = all.iter().find(|(_, p)| p.file == file)?;
             picture.depot.clone()
         };
-        if leaves_zone(&source, r18, |id| self.in_zone(id), came_from) {
+        // an item of the depot outside the desk's zone may be in the depot's: asked first
+        let labelled = match depot_item(&source, came_from) {
+            Some(item)
+                if !r18
+                    && !leaves_zone(&source, r18, |id| self.in_zone(id), came_from, |_| false) =>
+            {
+                self.under_r18_label(&item).await?.then_some(item)
+            }
+            _ => None,
+        };
+        let labelled = |item: &str| labelled.as_deref() == Some(item);
+        if leaves_zone(&source, r18, |id| self.in_zone(id), came_from, labelled) {
             return Err(Unread::Zoned);
         }
         let gone = |what: &str| Unread::Gone(format!("that {what} is gone"));
@@ -1485,6 +1508,45 @@ impl Desk {
                 Ok((bytes, origin))
             }
         }
+    }
+
+    /// Whether the depot's item `item` (`<source>/<path>`) carries one of the depot's R18
+    /// labels. An item the depot does not have does not: what the order asks of it says so.
+    /// Without a depot, none does.
+    async fn under_r18_label(&self, item: &str) -> Result<bool, Unread> {
+        let Some(depot) = self.config.depot.as_deref() else {
+            return Ok(false);
+        };
+        let (source, path) = item.split_once('/').unwrap_or_default();
+        let unreached = |message: String| Unread::Unreached(message);
+        let ask = |url: reqwest::Url| async move {
+            let response = self
+                .http
+                .get(url)
+                .timeout(Duration::from_secs(30))
+                .send()
+                .await
+                .map_err(|e| unreached(format!("the depot did not answer: {e}")))?;
+            let status = response.status();
+            if status == reqwest::StatusCode::NOT_FOUND {
+                return Ok(None);
+            }
+            if !status.is_success() {
+                return Err(Unread::of_depot(status));
+            }
+            let answer: serde_json::Value = response
+                .json()
+                .await
+                .map_err(|e| unreached(format!("the depot did not answer: {e}")))?;
+            Ok(Some(answer))
+        };
+        let Some(answer) = ask(depot::item_url(depot, source, path).map_err(unreached)?).await?
+        else {
+            return Ok(false);
+        };
+        let labels = ask(depot::labels_url(depot).map_err(unreached)?).await?;
+        let labels = labels.unwrap_or_default();
+        Ok(depot::under_r18_label(&answer, &labels))
     }
 
     /// Keeps the picture of `source` for `slot` of a new job in `dir`, the job's under a label
@@ -3832,9 +3894,13 @@ mod tests {
         let came_from = |id: &str, file: &str| match (id, file) {
             (LEFT, "ref1.png") => Some("video-desk/r18/refs/猫-ba7816bf.png".to_owned()),
             (OPEN | LEFT, "ref2.png") => Some("threejs/office.png".to_owned()),
+            (OPEN, "ref3.png") => Some("threejs/night.png".to_owned()),
             _ => None,
         };
-        let leaves = |source: &Source, r18: bool| leaves_zone(source, r18, in_zone, came_from);
+        // an item of the depot outside its directory, under one of the depot's R18 labels
+        let labelled = |item: &str| item == "threejs/night.png";
+        let leaves =
+            |source: &Source, r18: bool| leaves_zone(source, r18, in_zone, came_from, labelled);
         let job = |id: &str, file: &str| Source::Job {
             id: id.into(),
             file: file.into(),
@@ -3863,6 +3929,12 @@ mod tests {
             },
             upload(Some("video-desk/r18/refs/猫-ba7816bf.png")),
             job(LEFT, "ref1.png"),
+            Source::Depot {
+                source: "threejs".into(),
+                path: "night.png".into(),
+            },
+            upload(Some("threejs/night.png")),
+            job(OPEN, "ref3.png"),
         ];
         let open = [
             job(OPEN, "ref2.png"),
