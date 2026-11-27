@@ -23,6 +23,7 @@ import {
   fill,
   focusOn,
   make,
+  made,
   opener,
   order,
   paste,
@@ -609,4 +610,55 @@ it("the windows of pictures and of deleting are opened, used and closed with the
   await press("Enter");
   await waitFor(() => expect(cards()).toHaveLength(0));
   await focusOn(words);
+});
+
+it("a label deleted from the menu of its tab, with the mouse or the keys, hands the focus on to the open tab", async () => {
+  await ready(desk);
+  for (const keys of [false, true]) {
+    await addLabel("棚", false);
+    await click(tab("未分類"));
+    await waitFor(() =>
+      expect(tab("未分類").getAttribute("aria-selected")).toBe("true"),
+    );
+    if (keys) {
+      tab("棚").focus();
+      await press("ContextMenu");
+      await waitFor(() => expect(screen.queryByRole("menu")).not.toBeNull());
+      const item = within(screen.getByRole("menu")).getByRole("menuitem", {
+        name: "消す",
+      });
+      item.focus();
+      await press("Enter");
+    } else {
+      await fireEvent.contextMenu(tab("棚"));
+      await waitFor(() => expect(screen.queryByRole("menu")).not.toBeNull());
+      await click(
+        within(screen.getByRole("menu")).getByRole("menuitem", {
+          name: "消す",
+        }),
+      );
+    }
+    await waitFor(() =>
+      expect(screen.queryByRole("tab", { name: "棚" })).toBeNull(),
+    );
+    await focusOn(() => tab("未分類"));
+  }
+});
+
+it("an export put away hands the focus on to the first job of the list, or to the words", async () => {
+  await ready(desk);
+  const job = await order(desk, "猫が窓の外を見る");
+  await made(desk, job.id);
+  desk.exported("default", "done");
+  // read now and then while nothing is under way
+  await vi.advanceTimersByTimeAsync(10 * 1500);
+  const put = () => screen.getByRole("group", { name: "depot への書き出し" });
+  await waitFor(() => expect(put()).toBeTruthy());
+  await click(within(put()).getByRole("button", { name: "閉じる" }));
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("group", { name: "depot への書き出し" }),
+    ).toBeNull(),
+  );
+  await focusOn(() => opener(cards()[0]));
 });

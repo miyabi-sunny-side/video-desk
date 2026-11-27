@@ -6,6 +6,8 @@
     removeLabel,
     type Label,
   } from "./api";
+  import { tick } from "svelte";
+  import { regain } from "./focus";
   import Icon from "./Icon.svelte";
   import {
     DEFAULT_LABEL,
@@ -181,6 +183,13 @@
     }
   }
 
+  /** Deletes a label straight from the menu of its tab. The focus that went with the tab goes on to the open tab. */
+  async function remove(label: Label) {
+    await straight(() => removeLabel(label.id));
+    await tick();
+    regain(tab(shelf.current));
+  }
+
   function items(label: Label): MenuItem[] {
     const unplayable = previewBlock(label);
     const list: MenuItem[] = [
@@ -218,7 +227,7 @@
           }
         : {
             text: "消す",
-            onselect: () => void straight(() => removeLabel(label.id)),
+            onselect: () => void remove(label),
           },
     );
     return list;

@@ -1231,6 +1231,9 @@
     outdate();
     exported = null;
     await load();
+    await tick();
+    // the line went with the button: the focus goes on to the first job, or the words
+    regain(besides("", 0));
   }
 
   /** The line about the export, and the reason behind a failure. */

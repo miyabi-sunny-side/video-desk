@@ -3,6 +3,7 @@
   import type { HTMLButtonAttributes } from "svelte/elements";
 
   import type { Info, Job, Kind, Phrase, Take } from "./api";
+  import { regain } from "./focus";
   import Icon from "./Icon.svelte";
   import Menu, { type MenuEntry } from "./Menu.svelte";
   import { gripName, moved } from "./order";
@@ -223,6 +224,19 @@
   let stillShape = $state<number | null>(null);
   /** There is no take to stop: the operation keeps its place, unseen. */
   const canStop = $derived(stoppable(job));
+  let stopper = $state<HTMLButtonElement>();
+
+  // The stop goes out of sight once nothing is left to stop, and the browser lets go of the
+  // focus it had: that goes on to the take on show, or the job's row.
+  $effect(() => {
+    if (!canStop && stopper && document.activeElement === stopper) {
+      const card = stopper.closest<HTMLElement>(`#job-${job.id}`);
+      regain(
+        card?.querySelector<HTMLElement>(".takes input:checked"),
+        card?.querySelector<HTMLElement>(":scope > .toggle"),
+      );
+    }
+  });
 
   /** What a take is called in the list of takes. */
   function nameOf(take: Take): string {
@@ -995,6 +1009,7 @@
           <button
             class="icon-btn"
             class:unseen={!canStop}
+            bind:this={stopper}
             type="button"
             aria-label="止める"
             title="止める"

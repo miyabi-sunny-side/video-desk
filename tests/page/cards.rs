@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use super::{
     Group, Instant, LOOKS_AT_800, Page, Rig, another_take, box_of, cards_are, click, click_at,
-    film, job, made, nothing_spills, number, ordered, pictured, play, sent, shows, takes_over,
-    unfold, until_is, wholly_in_sight,
+    film, gone, job, made, nothing_spills, number, ordered, pictured, play, sent, shows,
+    takes_over, unfold, until_is, wholly_in_sight,
 };
 
 /// The colour of the button called `name` on the first card, as a computed style says it.
@@ -675,7 +675,51 @@ async fn the_marks_of_the_kinds_fit(page: Arc<Page>, desk: Arc<Rig>) {
     }
 }
 
+/// The words of the job that is stopped in `the_focus_of_a_stop_that_goes_out_of_sight_stays_on_its_card`.
+const STOPPING: &str = "猫が毛糸を転がす";
+
+async fn the_focus_of_a_stop_that_goes_out_of_sight_stays_on_its_card(
+    page: Arc<Page>,
+    desk: Arc<Rig>,
+) {
+    // jsdom has no styles: that a button out of sight lets go of the focus is the engine's
+    page.open(&desk.url("/")).await;
+    cards_are(&page, 1, false).await;
+    unfold(&page, 0).await;
+    let stopper = "desk.cards()[0].querySelector('.actions [aria-label=\"止める\"]')";
+    shows(&page, stopper, Value::Null).await;
+    click(&page, stopper, Value::Null).await;
+    gone(&page, stopper, Value::Null).await;
+    let kept = format!(
+        "const card = desk.cards()[0], now = document.activeElement; \
+         return now !== document.body && now !== {stopper} && card.contains(now);"
+    );
+    page.until("the focus goes on to the card", &kept, Value::Null)
+        .await;
+    // and stays there once the page is drawn again
+    let drawn = format!(
+        "return new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => \
+           done((() => {{ {kept} }})()))));"
+    );
+    assert_eq!(
+        page.js(&drawn, Value::Null).await,
+        json!(true),
+        "the focus stays on the card"
+    );
+}
+
 pub(super) const GROUPS: &[Group] = &[
+    (
+        set_up!(|desk| {
+            desk.set("hold", "");
+            ordered(&desk, &[("instruction", STOPPING)]).await;
+            stands(&desk, STOPPING, "generating").await;
+        }),
+        &[test!(
+            "the focus of a stop that goes out of sight stays on its card",
+            the_focus_of_a_stop_that_goes_out_of_sight_stays_on_its_card
+        )],
+    ),
     (
         set_up!(|desk| {
             made(&desk, &[("instruction", "猫が窓の外を見る")]).await;

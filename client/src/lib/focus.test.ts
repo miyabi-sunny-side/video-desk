@@ -48,6 +48,17 @@ describe("regain", () => {
     expect(document.activeElement).toBe(put);
   });
 
+  it("takes the focus from what is not shown any more, though it still has it", () => {
+    const hidden = button("hidden");
+    const here = button("here");
+    hidden.focus();
+    hidden.style.visibility = "hidden";
+
+    regain(here);
+
+    expect(document.activeElement).toBe(here);
+  });
+
   it("leaves the focus lost where there is no place to put it", () => {
     const gone = button("gone");
     gone.focus();
