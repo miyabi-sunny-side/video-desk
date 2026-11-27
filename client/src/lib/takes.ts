@@ -27,12 +27,14 @@ export function addsTo(
 }
 
 /**
- * Whether a job put back into the form is what the form orders: of its kind. The model is
- * the take's: the form, with another model, gives the job a take of that model. Else the
- * form, ordered as it is, orders another job.
+ * Whether a job put back into the form is what the form orders: of its kind, with a prompt
+ * the LLM wrote. The model is the take's: the form, with another model, gives the job a take
+ * of that model. A job made with a prompt it was ordered with, or with its words as the
+ * prompt, is not: the form holds its words alone, which the LLM writes a new prompt from.
+ * Else the form, ordered as it is, orders another job.
  */
 export function madeAs(job: Job, draft: Draft): boolean {
-  return job.kind === draft.kind;
+  return job.kind === draft.kind && job.wording !== "given" && !job.raw;
 }
 
 /** The model a take of `job` is made with: a video's video model, a still's image model. `null` for a job from before there was a choice. */

@@ -18,7 +18,6 @@ import {
   click,
   closed,
   dialog,
-  editing,
   fill,
   fire,
   made,
@@ -31,7 +30,6 @@ import {
   png,
   poll,
   press,
-  prompt,
   ready,
   send,
   slot,
@@ -41,7 +39,6 @@ import {
   takePill,
   unfold,
   words,
-  writings,
 } from "../testing/page";
 
 let desk: Desk;
@@ -324,12 +321,17 @@ it("a frame of a finished video becomes the first or the last picture of the nex
   ).toEqual([`${first.id}-003.png`, `${first.id}-024.png`]);
 });
 
-it("a job is put back into the form to be changed, with its prompt if wanted", async () => {
+it("a job is put back into the form by its words, with its pictures", async () => {
   await ready(desk);
+  // the words are all there is to write: no prompt beside them
+  expect(screen.queryByRole("switch")).toBeNull();
+  expect(screen.queryByRole("textbox", { name: /prompt/ })).toBeNull();
   await fill(words(), "猫が振り向く");
   await fireEvent.click(within(slot("終了画")).getByRole("button"));
   await fireEvent.click(await screen.findByRole("button", { name: "執務室" }));
   const job = await send(desk);
+  // the desk has the LLM write the prompt: none goes with the order
+  expect(orders(desk)[0].has("prompt")).toBe(false);
   await made(desk, job.id);
   const card = () => cards()[0];
 
@@ -346,98 +348,66 @@ it("a job is put back into the form to be changed, with its prompt if wanted", a
   expect(
     within(slot("終了画")).getByRole("button", { name: "終了画を替える" }),
   ).toBeTruthy();
-
-  // with its prompt: the words stay the words, and the prompt is there to be changed
-  expect(editing().checked).toBe(false);
+  // its prompt is in its details, to be read
   await fireEvent.click(within(card()).getByText("詳しく"));
-  await fireEvent.click(
-    within(card()).getByRole("button", { name: "この prompt を直して作る" }),
+  expect(card().querySelector("pre")?.textContent).toMatch(
+    /^A video of: 猫が振り向く/,
   );
-  await waitFor(() => expect(editing().checked).toBe(true));
-  expect((words() as HTMLTextAreaElement).value).toBe("猫が振り向く");
-  expect(prompt().value).toMatch(/^A video of: 猫が振り向く/);
-  await waitFor(() => expect(document.activeElement).toBe(prompt()));
-  const changed = `${prompt().value}\nmusic: a slow piano`;
-  await fill(prompt(), changed);
-  await press("Enter", { ctrlKey: true });
-  await waitFor(() => expect(desk.jobs).toHaveLength(2));
-  const again = desk.jobs[1];
-  // the prompt goes with the order: the LLM is not asked for one (how the desk makes the
-  // video with it is the desk's)
-  expect(orders(desk)[1].get("prompt")).toBe(changed);
+  expect(within(card()).queryByRole("button", { name: /prompt/ })).toBeNull();
+});
+
+it("a job made with a prompt of its own is put back by its words, which make a new job, and made once more with that prompt", async () => {
+  // ordered through the API with a prompt beside its words, and with words that were the prompt
+  const prompt = "A cat turns around twice.\nmusic: a slow piano";
+  const given = desk.has("猫が二度振り向く", "done", {
+    wording: "given",
+    prompt,
+  });
+  const raw = "A cat sleeps on a sofa.";
+  desk.has(raw, "done", { raw: true, prompt: raw });
+  await ready(desk);
+  await waitFor(() => expect(cards()).toHaveLength(2));
+  const card = () => cardOf("猫が二度振り向く");
+  await unfold(card());
+  await fireEvent.click(within(card()).getByText("詳しく"));
+  expect(card().querySelector("pre")?.textContent).toBe(prompt);
+
+  // put back, the form holds its words alone; made, they are a new job the LLM writes for
+  await click(pencil(card()));
+  await waitFor(() =>
+    expect((words() as HTMLTextAreaElement).value).toBe("猫が二度振り向く"),
+  );
+  await fireEvent.click(make());
+  await waitFor(() => expect(desk.jobs).toHaveLength(3));
+  expect(orders(desk)).toHaveLength(1);
+  expect(orders(desk)[0].get("instruction")).toBe("猫が二度振り向く");
+  expect(orders(desk)[0].has("prompt")).toBe(false);
   expect(
-    writings(desk),
-    "the LLM is not asked for a prompt that came along",
-  ).toHaveLength(0);
-  await made(desk, again.id);
-  expect(cards()).toHaveLength(2);
-  const second = () => cards()[1];
-  expect(second().querySelector("video")).not.toBeNull();
-  expect(text(second().querySelector(".words")!)).toBe("猫が振り向く");
+    desk.asked.filter((one) => one.path === `/api/jobs/${given.id}/takes`),
+    "no take of the job that came with its prompt",
+  ).toEqual([]);
+  // so are the words of a job that were its prompt
+  await unfold(cardOf(raw));
+  await click(pencil(cardOf(raw)));
+  await waitFor(() => expect((words() as HTMLTextAreaElement).value).toBe(raw));
+  await fireEvent.click(make());
+  await waitFor(() => expect(orders(desk)).toHaveLength(2));
+  expect(orders(desk)[1].get("instruction")).toBe(raw);
+  expect(orders(desk)[1].has("prompt")).toBe(false);
 
-  // made once more, it is made with the prompt it was ordered with
-  await unfold(second());
+  // made once more, the job that came with its prompt gets another take: the desk makes it
+  // with that prompt
   await fireEvent.click(
-    within(second()).getByRole("button", { name: "同じ内容でもう一度作る" }),
+    within(card()).getByRole("button", { name: "同じ内容でもう一度作る" }),
   );
-  await waitFor(() => expect(desk.jobs[1].takes).toHaveLength(2));
-  // the take is asked of the job, which has its prompt: none is sent with it
-  const taken = desk.asked.filter(
-    (one) =>
-      one.method === "POST" && one.path === `/api/jobs/${again.id}/takes`,
-  );
-  expect(taken).toHaveLength(1);
-  expect(JSON.stringify(taken[0].body ?? null)).not.toContain("piano");
-  desk.becomes(again.id, "done-again");
-  await poll();
-  await waitFor(() =>
-    expect(takePill(second(), 2).getAttribute("aria-label")).toMatch(
-      /^候補 2・出来た/,
+  await waitFor(() => expect(given.takes).toHaveLength(2));
+  expect(
+    desk.asked.filter(
+      (one) =>
+        one.method === "POST" && one.path === `/api/jobs/${given.id}/takes`,
     ),
-  );
-  expect(cards()).toHaveLength(2);
-  expect(writings(desk)).toHaveLength(0);
-
-  // put back by its words, a job that was ordered with a prompt brings that along too
-  await fill(prompt(), "");
-  await click(pencil(second()));
-  await waitFor(() => expect(prompt().value).toBe(changed));
-  expect((words() as HTMLTextAreaElement).value).toBe("猫が振り向く");
-  await waitFor(() => expect(document.activeElement).toBe(words()));
-  // and a job the LLM wrote for comes back without one
-  await click(pencil(card()));
-  await waitFor(() => expect(editing().checked).toBe(false));
-  expect(screen.queryByRole("textbox", { name: "動画の prompt" })).toBeNull();
-
-  // a prompt the user wrote, which is on no job, is not replaced without a question
-  await fireEvent.click(screen.getByText("prompt を直してから作る"));
-  await fill(prompt(), "A prompt written by hand.");
-  await click(pencil(second()));
-  const question = () =>
-    screen.queryByRole("dialog", { name: "prompt を置き換える" });
-  await waitFor(() => expect(question()).not.toBeNull());
-  // Enter presses what has the focus in the window: やめる
-  await waitFor(() =>
-    expect(document.activeElement).toBe(
-      within(question()!).getByRole("button", { name: "やめる" }),
-    ),
-  );
-  await press("Enter");
-  await waitFor(() => expect(question()).toBeNull());
-  await waitFor(() => expect(document.activeElement).toBe(pencil(second())));
-  expect(prompt().value).toBe("A prompt written by hand.");
-  await click(pencil(second()));
-  await waitFor(() => expect(question()).not.toBeNull());
-  await fireEvent.click(
-    within(question()!).getByRole("button", { name: "置き換える" }),
-  );
-  await waitFor(() => expect(question()).toBeNull());
-  await waitFor(() => expect(prompt().value).toBe(changed));
-  await waitFor(() => expect(document.activeElement).toBe(words()));
-  // put there by the page, it is replaced as it was before: it is still on its job
-  await click(pencil(card()));
-  await waitFor(() => expect(editing().checked).toBe(false));
-  expect(screen.queryByRole("dialog")).toBeNull();
+  ).toHaveLength(1);
+  expect(orders(desk)).toHaveLength(2);
 });
 
 it("a video is made with the model chosen in the form, which keeps it, and a page opened anew is on the one the desk offers first", async () => {
@@ -585,21 +555,13 @@ it("a video is made once more with its own model, and put back into the form wit
     expect((words() as HTMLTextAreaElement).value).toBe("一本目"),
   );
   expect(model().value).toBe("本体 B");
-  await pick(model(), "本体 A");
-  await fireEvent.click(within(card()).getByText("詳しく"));
-  await fireEvent.click(
-    within(card()).getByRole("button", { name: "この prompt を直して作る" }),
-  );
-  await waitFor(() => expect(model().value).toBe("本体 B"));
 });
 
 it("the form is worked with the keyboard alone", async () => {
   await ready(desk);
   words().focus();
   await fill(words(), "猫");
-  // past the switch, which is left off: the words alone are ordered
-  await press("Tab");
-  expect(document.activeElement).toBe(editing());
+  // from the words on to the pictures
   await press("Tab");
   expect(document.activeElement).toBe(
     within(slot("開始画")).getByRole("button"),

@@ -19,7 +19,6 @@ import {
   click,
   dialog,
   drawn,
-  editing,
   fill,
   focusOn,
   grip,
@@ -29,15 +28,11 @@ import {
   order,
   orders,
   press,
-  prompt,
   ready,
   slot,
-  switchEditing,
   tab,
   unfold,
   words,
-  write,
-  writer,
 } from "../testing/page";
 
 let desk: Desk;
@@ -82,12 +77,6 @@ const items = () =>
     .getAllByRole("menuitem")
     .map((item) => item.textContent?.trim());
 const item = (name: RegExp) => within(menu()!).getByRole("menuitem", { name });
-
-/** What the forms say of how what they asked for goes, or of what went wrong: `null` for nothing. */
-const formSays = (role: "status" | "alert") =>
-  [...document.querySelectorAll<HTMLElement>("form")].flatMap((one) =>
-    within(one).queryAllByRole(role),
-  )[0] ?? null;
 
 it("a label is a tab: its videos are listed under it and new ones go into it", async () => {
   await ready(desk);
@@ -186,52 +175,6 @@ it("what is written under an R18 tab does not show under the other tabs", async 
   await addLabel("解説", false);
   await waitFor(() => expect(selected("解説")).toBe("true"));
   expect(words()).toHaveProperty("value", "猫が窓の外を見る");
-});
-
-it("a prompt written under an R18 tab does not show under the other tabs", async () => {
-  await ready(desk);
-  await addLabel("別室", true);
-  await fill(words(), "犬が庭を走る");
-  await switchEditing();
-  await write();
-  await waitFor(() =>
-    expect(prompt().value).toMatch(/^A video of: 犬が庭を走る/),
-  );
-  await fireEvent.click(screen.getByText("書かれた手順を日本語で読む"));
-  expect(drawn(screen.getByText("「犬が庭を走る」の動画です。"))).toBe(true);
-
-  // the other side has its own switch, and its own prompt
-  await click(tab("未分類"));
-  await waitFor(() => expect(editing().checked).toBe(false));
-  expect(screen.queryByRole("textbox", { name: "動画の prompt" })).toBeNull();
-  expect(screen.queryAllByText(/犬が庭を走る/)).toHaveLength(0);
-  await switchEditing();
-  expect(prompt().value).toBe("");
-  expect(screen.queryByText("書かれた手順を日本語で読む")).toBeNull();
-  await click(tab("別室 R18"));
-  await waitFor(() =>
-    expect(prompt().value).toMatch(/^A video of: 犬が庭を走る/),
-  );
-
-  // a prompt that is still being written when the tab is left arrives nowhere
-  desk.hold("POST /api/prompts");
-  await fill(prompt(), "");
-  await write();
-  await waitFor(() =>
-    expect(formSays("status")?.textContent).toBe("prompt を書いています"),
-  );
-  await click(tab("未分類"));
-  await waitFor(() => expect(formSays("status")).toBeNull());
-  expect(drawn(writer())).toBe(true);
-  desk.release("POST /api/prompts");
-  await fill(words(), "猫が窓の外を見る");
-  await write();
-  await waitFor(() =>
-    expect(prompt().value).toMatch(/^A video of: 猫が窓の外を見る/),
-  );
-  await click(tab("別室 R18"));
-  await waitFor(() => expect(prompt().value).toBe(""));
-  expect(formSays("alert")).toBeNull();
 });
 
 it("a change that fails after its tab was left is still said", async () => {

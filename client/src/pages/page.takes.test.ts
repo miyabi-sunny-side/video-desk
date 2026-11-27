@@ -47,7 +47,6 @@ import {
   tallied,
   unfold,
   words,
-  writings,
 } from "../testing/page";
 
 let desk: Desk;
@@ -142,7 +141,6 @@ it("作る pressed again on the same form gives its job another take; a change m
     { model: "本体 A" },
     { model: "本体 A" },
   ]);
-  expect(writings(desk)).toHaveLength(0);
 
   // the seed is the take's: a take of that seed
   await fireEvent.click(screen.getByText("詳しい設定"));
@@ -158,7 +156,6 @@ it("作る pressed again on the same form gives its job another take; a change m
   expect(takesAsked(job.id)[3]).toEqual({ model: "本体 B" });
   expect(cards()).toHaveLength(1);
   expect(orders(desk)).toHaveLength(1);
-  expect(writings(desk)).toHaveLength(0);
 
   // one letter more: another job
   await fill(words(), "同じ内容の動画。");
@@ -215,7 +212,6 @@ it("同じ内容でもう一度作る adds takes to its card as fast as it is pr
   // takes of the job, and no other order: its prompt is not written again (tests/desk.rs)
   expect(takesAsked(first.id)).toHaveLength(4);
   expect(orders(desk)).toHaveLength(2);
-  expect(writings(desk)).toHaveLength(0);
   await waitFor(() => expect(radios(cardOf("一枚目の動画"))).toHaveLength(5));
 
   // a job whose prompt is being written says so once, whatever its takes
@@ -249,7 +245,6 @@ it("同じ内容でもう一度作る adds takes to its card as fast as it is pr
   );
   expect(takesAsked(writing.id)).toHaveLength(2);
   expect(orders(desk)).toHaveLength(3);
-  expect(writings(desk)).toHaveLength(0);
 });
 
 it("a job put back into the form, ordered unchanged, gets another take; a job that is gone does not hold an order up", async () => {
@@ -266,7 +261,6 @@ it("a job put back into the form, ordered unchanged, gets another take; a job th
   await after(() => expect(tallied(cardOf("直す元の動画"))).toBe("2/2"));
   expect(cards()).toHaveLength(1);
   expect(orders(desk)).toHaveLength(1);
-  expect(writings(desk)).toHaveLength(0);
   // changed, it is another job
   await fill(words(), "直した動画");
   await fireEvent.click(make());
@@ -306,7 +300,6 @@ it("stills have takes as videos do: a press turns, a double click adopts; what i
   expect(cards()).toHaveLength(1);
   // one order, and a take of its job: the desk writes the prompt of a still once
   expect(orders(desk)).toHaveLength(1);
-  expect(writings(desk)).toHaveLength(0);
   await fireEvent.click(screen.getByText("詳しい設定"));
   await fill(seedBox(), "77");
   await fireEvent.click(make());
@@ -324,7 +317,6 @@ it("stills have takes as videos do: a press turns, a double click adopts; what i
   await waitFor(() => expect(takesAsked(job.id)).toHaveLength(3));
   expect(cards()).toHaveLength(1);
   expect(orders(desk)).toHaveLength(1);
-  expect(writings(desk)).toHaveLength(0);
   // the third take was asked with its seed; the fourth with none; each of the image model of
   // the form, or of the take on show
   expect(takesAsked(job.id)).toEqual([

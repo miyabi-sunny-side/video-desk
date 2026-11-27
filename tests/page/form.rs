@@ -1,12 +1,11 @@
-//! The form: the words, the pictures, the prompt and the window that translates it, and the
-//! page as a whole.
+//! The form: the words and the pictures, and the page as a whole.
 use serde_json::{Value, json};
 use std::sync::Arc;
 
 use super::{
     Group, Hand, LOOKS, MARK_SHOWS, MODEL_B, Page, Rig, box_of, cards_are, choose, click, fill,
     job, long_words, made, nothing_spills, number, play, press, shows, unfold, until_is,
-    wholly_in_sight, within,
+    wholly_in_sight,
 };
 
 /// The cards of an empty desk become one: the words are ordered with the form.
@@ -504,91 +503,6 @@ async fn a_frame_becomes_a_picture_of_the_next_video(page: Arc<Page>, desk: Arc<
     assert_ne!(pictures[0], pictures[1], "the frames differ");
 }
 
-/// Writes the prompt of the words `words` with the switch on: the LLM writes it.
-async fn prompt_written(page: &Page, words: &str) {
-    fill(page, "desk.words()", words).await;
-    click(page, "desk.text('prompt を直してから作る')", Value::Null).await;
-    click(page, "desk.one('button', 'prompt を書かせる')", Value::Null).await;
-    page.until(
-        "the prompt is written",
-        "return desk.prompt()?.value.includes('Timeline:');",
-        Value::Null,
-    )
-    .await;
-}
-
-/// The window that translates a passage of the prompt anew, and what it holds.
-const RETRANSLATE: &str = "desk.dialog('訳し直す')";
-const TO_ENGLISH: &str = "desk.one('button', '英語にする', desk.dialog('訳し直す'))";
-const REPLACE: &str = "desk.one('button', '置き換える', desk.dialog('訳し直す'))";
-
-async fn a_replaced_passage_is_undone_and_done_again(page: Arc<Page>, desk: Arc<Rig>) {
-    // what the window does is page.translate.test.ts's (jsdom): here, that the replacement is
-    // undone and done again as typing is, by the browser's own editing
-    page.open(&desk.url("/")).await;
-    prompt_written(&page, "猫が振り向く").await;
-    let written = page.js("return desk.prompt().value;", Value::Null).await;
-    let written = written.as_str().unwrap().to_owned();
-    page.js(
-        "const box = desk.prompt(); const at = box.value.indexOf('It begins. Slowly.'); \
-         box.focus(); box.setSelectionRange(at, at + 'It begins. Slowly.'.length);",
-        Value::Null,
-    )
-    .await;
-    page.key("Shift").await;
-    click(&page, "desk.one('button', '訳し直す')", Value::Null).await;
-    page.until(
-        "the passage is read",
-        &format!(
-            "return desk.one('textbox', '日本語の訳', {RETRANSLATE})?.value.startsWith('訳: ');"
-        ),
-        Value::Null,
-    )
-    .await;
-    fill(
-        &page,
-        &format!("desk.one('textbox', '日本語の訳', {RETRANSLATE})"),
-        "猫がゆっくり振り向く。",
-    )
-    .await;
-    click(&page, TO_ENGLISH, Value::Null).await;
-    page.until(
-        "the new English is there",
-        &format!("return document.activeElement === {REPLACE};"),
-        Value::Null,
-    )
-    .await;
-    click(&page, REPLACE, Value::Null).await;
-    let replaced = written.replace("It begins. Slowly.", "EN: 猫がゆっくり振り向く。");
-    let value = "return document.activeElement === desk.prompt() && desk.prompt().value;";
-    until_is(
-        &page,
-        "the passage is replaced",
-        value,
-        Value::Null,
-        json!(replaced),
-    )
-    .await;
-    page.key("Control+z").await;
-    until_is(
-        &page,
-        "the replacement is undone",
-        value,
-        Value::Null,
-        json!(written),
-    )
-    .await;
-    page.key("Control+Shift+z").await;
-    until_is(
-        &page,
-        "the replacement is done again",
-        value,
-        Value::Null,
-        json!(replaced),
-    )
-    .await;
-}
-
 /// Where the words of the form begin and end once the page has come to rest: top and bottom.
 async fn words_at_rest(page: &Page) -> (f64, f64) {
     let found = page
@@ -673,153 +587,14 @@ async fn one_row(page: &Page, width: u32, at: &str) -> ([f64; 4], [f64; 4]) {
     (select, button)
 }
 
-async fn the_prompt_and_its_window_fit(page: Arc<Page>, desk: Arc<Rig>) {
-    // what the prompt and the window say is page.prompt.test.ts's and page.translate.test.ts's
-    // (jsdom); here, that each stage fits in every look
-    let long = "キーボードを打っていた彼女が、足先で床を軽く蹴って椅子ごと20cmほど下がり、もう一度蹴って椅子を回してこちらへ向き直り、控えめに微笑んで「お疲れ様です」と言う";
+async fn the_form_fits(page: Arc<Page>, desk: Arc<Rig>) {
+    // the model and the main button stand in one row in every look
     page.open(&desk.url("/")).await;
     choose(&page, "desk.one('combobox', 'モデル')", MODEL_B).await;
-    let mut before = Vec::new();
     for (theme, width) in LOOKS {
         page.look(theme, width, 800).await;
-        before.push(one_row(&page, width, &format!("{theme}, {width}px")).await);
+        one_row(&page, width, &format!("{theme}, {width}px")).await;
         page.shot(&format!("form-{theme}-{width}"), true).await;
-    }
-
-    // the switch on, a long prompt written, and what the LLM left out told
-    desk.set("llm_forgets", "控えめに微笑んで");
-    desk.set("llm_deaf", "");
-    page.look("light", 1280, 800).await;
-    prompt_written(&page, &long.repeat(2)).await;
-    click(
-        &page,
-        "desk.text('書かれた手順を日本語で読む')",
-        Value::Null,
-    )
-    .await;
-    click(&page, "desk.text('8 秒')", Value::Null).await;
-    for (n, (theme, width)) in LOOKS.into_iter().enumerate() {
-        let at = format!("{theme}, {width}px, a prompt written");
-        page.look(theme, width, 800).await;
-        nothing_spills(&page, &at).await;
-        for button in ["prompt を書かせる", "訳し直す"] {
-            let found = box_of(&page, "desk.one('button', arguments[0])", json!([button])).await;
-            within(found, 0.0, f64::from(width), &format!("{at}: {button}"));
-        }
-        // the model and the main button are where they were, one row further down
-        let (select, button) = one_row(&page, width, &at).await;
-        let now = [select[0], select[2], button[0], button[2]];
-        let then = [
-            before[n].0[0],
-            before[n].0[2],
-            before[n].1[0],
-            before[n].1[2],
-        ];
-        assert!(
-            now.iter().zip(then).all(|(a, b)| (a - b).abs() < 0.01),
-            "{at}: the model and the button stand as they stood: {now:?} {then:?}"
-        );
-        page.shot(&format!("prompt-{theme}-{width}"), true).await;
-    }
-    the_window_over_the_prompt_fits(&page, long).await;
-    the_question_and_the_card_fit(&page).await;
-}
-
-/// The window over the prompt: a long passage read, and written anew, then replaced.
-async fn the_window_over_the_prompt_fits(page: &Page, long: &str) {
-    page.look("light", 1280, 800).await;
-    page.js("desk.prompt().focus();", Value::Null).await;
-    page.key("Control+Home").await;
-    for _ in 0..3 {
-        page.key("ArrowRight").await;
-    }
-    click(page, "desk.one('button', '訳し直す')", Value::Null).await;
-    let japanese = format!("desk.one('textbox', '日本語の訳', {RETRANSLATE})");
-    page.until(
-        "the passage is read",
-        &format!("return {japanese}?.value.startsWith('訳: ');"),
-        Value::Null,
-    )
-    .await;
-    fill(page, &japanese, long).await;
-    click(page, TO_ENGLISH, Value::Null).await;
-    page.until(
-        "the new English is there",
-        &format!("return document.activeElement === {REPLACE};"),
-        Value::Null,
-    )
-    .await;
-    for (theme, width) in LOOKS {
-        let at = format!("{theme}, {width}px, the window");
-        page.look(theme, width, 800).await;
-        nothing_spills(page, &at).await;
-        let frame = box_of(page, RETRANSLATE, Value::Null).await;
-        within(frame, 0.0, f64::from(width), &at);
-        assert!(
-            frame[1] >= 0.0 && frame[1] + frame[3] <= 800.0,
-            "{at}: {frame:?} in the window"
-        );
-        for button in [TO_ENGLISH, REPLACE] {
-            let found = box_of(page, button, Value::Null).await;
-            within(
-                found,
-                frame[0],
-                frame[0] + frame[2],
-                &format!("{at}: {button}"),
-            );
-        }
-        page.shot(&format!("retranslate-{theme}-{width}"), false)
-            .await;
-    }
-    click(page, REPLACE, Value::Null).await;
-    page.until(
-        "the window is gone",
-        &format!("return {RETRANSLATE} === null;"),
-        Value::Null,
-    )
-    .await;
-    for (theme, width) in LOOKS {
-        page.look(theme, width, 800).await;
-        nothing_spills(page, &format!("{theme}, {width}px, replaced")).await;
-    }
-}
-
-/// The question before a changed prompt is written over, and the card of the job made of it.
-async fn the_question_and_the_card_fit(page: &Page) {
-    click(page, "desk.one('button', 'prompt を書かせる')", Value::Null).await;
-    shows(page, "desk.dialog('prompt を書き直す')", Value::Null).await;
-    for (theme, width) in LOOKS {
-        page.look(theme, width, 800).await;
-        nothing_spills(page, &format!("{theme}, {width}px, the question")).await;
-        page.shot(&format!("prompt-rewrite-{theme}-{width}"), false)
-            .await;
-    }
-    page.key("Escape").await;
-
-    // made: the card of a job that came with its prompt fits as the others do
-    click(page, "desk.make()", Value::Null).await;
-    page.until(
-        "the video is made",
-        "return desk.cards().at(-1)?.dataset.phase === 'done';",
-        Value::Null,
-    )
-    .await;
-    let last = page
-        .js("return desk.cards().length - 1;", Value::Null)
-        .await;
-    let last = usize::try_from(last.as_u64().unwrap()).unwrap();
-    unfold(page, last).await;
-    click(
-        page,
-        "desk.text('詳しく', desk.cards().at(-1))",
-        Value::Null,
-    )
-    .await;
-    for (theme, width) in LOOKS {
-        page.look(theme, width, 800).await;
-        nothing_spills(page, &format!("{theme}, {width}px, made")).await;
-        page.shot(&format!("prompt-made-{theme}-{width}"), true)
-            .await;
     }
 }
 
@@ -844,22 +619,16 @@ pub(super) const GROUPS: &[Group] = &[
                 made(&desk, &[("instruction", words)]).await;
             }
         }),
-        &[
-            test!(
-                "a selected passage of the prompt is translated, written anew from its Japanese, and replaced",
-                a_replaced_passage_is_undone_and_done_again
-            ),
-            test!(
-                "on a low window the words of the form come into sight and keep their height",
-                on_a_low_window_the_words_come_into_sight
-            ),
-        ],
+        &[test!(
+            "on a low window the words of the form come into sight and keep their height",
+            on_a_low_window_the_words_come_into_sight
+        )],
     ),
     (
         set_up!(|_desk| {}),
         &[test!(
-            "the prompt and the window that translates it fit",
-            the_prompt_and_its_window_fit
+            "the model and the main button of the form stand in one row",
+            the_form_fits
         )],
     ),
     (

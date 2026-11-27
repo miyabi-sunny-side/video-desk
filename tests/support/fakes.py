@@ -69,15 +69,11 @@ gpu-switch (SWITCH_PORT), as gpu-switch 0.1.4 answers, with leases: a request wi
   and the number of takes the desk's records under DIR/state/jobs say are done ("done").
 LLM (LLM_PORT)
   llm_reply     the content of the next replies (absent: the parts of a prompt, with the request
-                in the scene and handed whole to the first step; for a passage to translate,
-                the passage after "訳: " or "EN: "; for a still, the parts of its prompt,
-                with the request handed whole to the first part)
+                in the scene and handed whole to the first step; for a still, the parts of its
+                prompt, with the request handed whole to the first part)
   llm_forgets   a part of the request that is handed to no step, until the LLM is told so
-  llm_loses     a part of a passage that its translation does not keep, until the LLM is told so
   llm_deaf      while present, being told changes nothing
   llm_down      while present, answers 500
-  llm_once      the next request is answered, and the LLM is down from then on (the flag is
-                removed, and llm_down is set)
   An answer is cut off where the room the request gives it (max_tokens, a letter for a
   token) ends, as the real one's is: what is left is no JSON.
   llm_hold      while present, a request is not answered
@@ -703,16 +699,12 @@ class Llm(Base):
             content = [{"type": "text", "text": content}]
         texts = [part["text"] for part in content if part["type"] == "text"]
         images = [part["image_url"]["url"][:23] for part in content if part["type"] == "image_url"]
-        passage = next((text.split("\n", 1)[1] for text in texts if text.startswith("The passage:")), None)
         asked = (data.get("response_format") or {}).get("json_schema", {}).get("name")
         # the real one writes the keys of its answer in the order the schema names them
         schema = (data.get("response_format") or {}).get("json_schema", {}).get("schema") or {}
         order = list(schema.get("properties", {})) + list(schema.get("properties", {}).get("parts", {}).get("items", {}).get("properties", {}))
         noted = {"texts": texts, "images": images, "seed": data.get("seed"), "model": data.get("model"), "asked": asked, "order": order,
                  "system": data["messages"][0]["content"].split(".")[0]}
-        if passage is not None:
-            # which way a passage goes is told by what the LLM is told about its job
-            noted["to"] = "ja" if "into Japanese" in data["messages"][0]["content"].split(".")[0] else "en"
         note(self.service, "POST", self.path, noted)
         while flag("llm_hold"):
             time.sleep(0.05)
@@ -724,11 +716,6 @@ class Llm(Base):
             reply = checked(texts[0])
         elif flag("llm_reply"):
             reply = open(path("llm_reply")).read()
-        elif passage is not None:
-            told = any(text.startswith("Your last answer did not keep") for text in texts) and not flag("llm_deaf")
-            if flag("llm_loses") and not told:
-                passage = passage.replace(open(path("llm_loses")).read(), "")
-            reply = json.dumps({"text": ("訳: " if noted["to"] == "ja" else "EN: ") + passage}, ensure_ascii=False)
         elif asked == "still_prompt":
             request = next(text for text in texts if text.startswith("The request:")).split("\n", 1)[1]
             told = any(text.startswith("Your last answer left") for text in texts) and not flag("llm_deaf")
@@ -754,9 +741,6 @@ class Llm(Base):
                      {"words": words[-1] if len(words) > 1 else "", "does": "It happens.", "how": "", "seconds": 3, "back": ""}]
             reply = json.dumps({"pictures": shows, "setting": [], "scene": f"A video of: {request}", "steps": steps,
                                 "camera": "A static camera.", "keeps": "Everything else.", "sounds": "A soft thud. No speech."}, ensure_ascii=False)
-        if flag("llm_once"):
-            os.remove(path("llm_once"))
-            open(path("llm_down"), "w").close()
         room = data.get("max_tokens") or len(reply)
         self.answer({"choices": [{"message": {"content": reply[:room]}, "finish_reason": "stop" if len(reply) <= room else "length"}]})
 

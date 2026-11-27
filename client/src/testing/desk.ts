@@ -208,8 +208,6 @@ const ROUTES = [
   "POST /api/jobs/{}/takes/{}/settle",
   "GET /api/jobs/{}/pictures/{}",
   "GET /api/jobs/{}/takes/{}/still",
-  "POST /api/prompts",
-  "POST /api/translate",
   "GET /api/depot/pictures",
   "GET /api/hold",
   "PUT /api/hold",
@@ -750,27 +748,6 @@ export function fakeDesk(options: { info?: string } = {}) {
     }),
     "GET /api/jobs/{}/pictures/{}": () => png(status("picture")),
     "GET /api/jobs/{}/takes/{}/still": () => png(status("still")),
-    "POST /api/prompts": ({ body }) => {
-      const form = body as FormData;
-      const words = String(form.get("instruction") ?? "");
-      // the prompt of a still, or of a video
-      const name = form.get("kind") === "still" ? "prompt.still" : "prompt";
-      const written = sample(name).body;
-      return answer(
-        status(name),
-        strings(written, (text) => text.replaceAll(WORDS, words)),
-      );
-    },
-    "POST /api/translate": ({ body }) => {
-      // the samples had the words of the samples read into Japanese, and written into
-      // English: the passage given takes their place
-      const { text, to } = body as { text: string; to: string };
-      const name = to === "en" ? "translation.en" : "translation";
-      return answer(
-        status(name),
-        strings(sample(name).body, (one) => one.replaceAll(WORDS, text)),
-      );
-    },
     "GET /api/depot/pictures": ({ query }) => {
       // the whole depot, or what it holds under the name of one label
       const label = query.get("label");

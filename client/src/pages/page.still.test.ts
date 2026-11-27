@@ -13,7 +13,6 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Job } from "../lib/api";
 import { fakeDesk, type Desk } from "../testing/desk";
 import {
-  OUTDATED,
   cardOf,
   cards,
   chooseFiles,
@@ -25,6 +24,7 @@ import {
   model,
   opener,
   orderStill,
+  pencil,
   pickKind,
   pictureInto,
   png,
@@ -35,14 +35,11 @@ import {
   shown,
   slot,
   standing,
-  stillPrompt,
   stillWords,
-  switchEditing,
   tab,
   takePill,
   unfold,
   words,
-  write,
 } from "../testing/page";
 
 let desk: Desk;
@@ -718,64 +715,11 @@ it("a still is made by a model of the third family, which reads its pictures und
   const kept = desk.jobs[0].prompt!;
   expect(card.querySelector("pre")?.textContent).toBe(kept);
 
-  // put back with its prompt to be changed: the model, and the prompt the desk wrote
+  // put back by its words, with its model
   await chooseModel("画像 A");
-  await fireEvent.click(
-    within(card).getByRole("button", { name: "この prompt を直して作る" }),
-  );
+  await fireEvent.click(pencil(card));
   await waitFor(() => expect(model().value).toBe("画像 Q"));
   expect(stillWords().value).toBe("猫に帽子をかぶせる");
-  expect(stillPrompt().value).toBe(kept);
-});
-
-it("a prompt written for one image model is made by another: its tags are rewritten for it", async () => {
-  await ready(desk);
-  await pickKind("静止画");
-  await fill(stillWords(), "猫の毛を白くする");
-  await pictureInto("元画像", "元画像を選ぶ");
-  await chooseModel("画像 A");
-  await switchEditing();
-  await write();
-  await waitFor(() =>
-    expect(stillPrompt().value).toMatch(/^Make it: 猫の毛を白くする\./),
-  );
-  const written = stillPrompt().value;
-  const asked = () => desk.asked.filter((one) => one.path === "/api/prompts");
-  expect((asked()[0].body as FormData).get("model")).toBe("画像 A");
-
-  // another model is chosen: the prompt stays as the user sees it, and nothing asks to
-  // write it anew
-  await chooseModel("画像 Q");
-  expect(stillPrompt().value).toBe(written);
-  expect(screen.queryByText(OUTDATED)).toBeNull();
-  const job = await send(desk);
-  const card = await made(job, "still");
-  await unfold(card);
-  expect(picture(card)).toBeTruthy();
-  // the prompt goes as it stands, for the model chosen; the desk sends ComfyUI the tags the
-  // model reads (tests/desk.rs), and the card shows the prompt the desk kept
-  expect(sent().get("prompt")).toBe(written);
-  expect(sent().get("model")).toBe("画像 Q");
-  await fireEvent.click(within(card).getByText("詳しく"));
-  expect(card.querySelector("pre")?.textContent).toBe(desk.jobs[0].prompt);
-  expect(asked(), "the LLM wrote once").toHaveLength(1);
-
-  // written for the model of the third family: the page asks for it by its name
-  await write();
-  await waitFor(() => expect(asked()).toHaveLength(2));
-  expect((asked()[1].body as FormData).get("model")).toBe("画像 Q");
-  await waitFor(() =>
-    expect(stillPrompt().value).toMatch(/^Make it: 猫の毛を白くする\./),
-  );
-  // the same prompt, with a model of the other form: a take of that model on the same
-  // card, which the desk makes from the job's prompt in the tags of its model
-  // (tests/desk.rs)
-  expect(stillPrompt().value).toBe(written);
-  await chooseModel("画像 B");
-  await fireEvent.click(make());
-  await waitFor(() => expect(takesOf(job.id)).toEqual([{ model: "画像 B" }]));
-  expect(cards()).toHaveLength(1);
-  expect(asked(), "the LLM was asked to write twice").toHaveLength(2);
 });
 
 it("a ComfyUI that lacks the pixel head says so on the card", async () => {

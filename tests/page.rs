@@ -505,14 +505,6 @@ async fn until_is(page: &Page, what: &str, script: &str, args: Value, expected: 
     }
 }
 
-/// Opens the page anew, of no state: what the form held and the folded cards are forgotten.
-async fn reopen(page: &Page, desk: &Rig) {
-    page.open(&desk.url("/healthz")).await;
-    page.js("localStorage.clear(); sessionStorage.clear();", Value::Null)
-        .await;
-    page.open(&desk.url("/")).await;
-}
-
 /// Waits until there are `n` cards, each holding its video when `videos`.
 async fn cards_are(page: &Page, n: usize, videos: bool) {
     let script = if videos {

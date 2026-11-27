@@ -20,14 +20,12 @@ import {
   closed,
   dialog,
   fill,
-  japanese,
   made,
   make,
   order,
   orders,
   png,
   press,
-  prompt,
   ready,
   shown,
   slot,
@@ -83,99 +81,6 @@ async function openRefs() {
   await click(within(empty).getAllByRole("button")[0]);
   return dialog("設定画を選ぶ");
 }
-
-/** Selects `part` of the prompt as a mouse would: the page learns of it as of a selection made by hand. */
-async function select(part: string) {
-  const box = prompt();
-  const at = box.value.indexOf(part);
-  box.focus();
-  box.setSelectionRange(at, at + part.length);
-  await fireEvent.select(box);
-}
-
-/**
- * Opens the window that translates `passage` anew, in front of the video of card `n`, and
- * works it: closed once, then the passage is replaced by the English of `said`. Returns what
- * took the place of the passage.
- */
-async function translateOver(
-  passage: string,
-  n: number,
-  said: string,
-): Promise<string> {
-  for (const end of ["閉じる", "置き換える"]) {
-    await select(passage);
-    await click(screen.getByRole("button", { name: "訳し直す" }));
-    await waitFor(() => expect(japanese().value).toBe(`訳: ${passage}`));
-    // in front of the videos and the header, whatever lies behind it
-    expect(inFrontOfAll(dialog("訳し直す"), [video(n)])).toBe(true);
-    await click(japanese());
-    await fill(japanese(), said);
-    expect(japanese().value).toBe(said);
-    await click(
-      within(dialog("訳し直す")).getByRole("button", { name: "英語にする" }),
-    );
-    await waitFor(() =>
-      expect(
-        within(dialog("訳し直す")).getByRole("status", { name: "新しい英文" })
-          .textContent,
-      ).toBe(`EN: ${said}`),
-    );
-    // closed by its cross, or replaced
-    await click(within(dialog("訳し直す")).getByRole("button", { name: end }));
-    await closed("訳し直す");
-  }
-  const replaced = `EN: ${said}`;
-  expect(prompt().value).toContain(replaced);
-  expect(prompt().value).not.toContain(passage);
-  return replaced;
-}
-
-it("the window that translates anew opens in front of the videos; what lies around it is not pressed", async () => {
-  for (const text of ["一本目の動画", "二本目の動画", "三本目の動画"]) {
-    desk.has(text);
-  }
-  await ready(desk);
-  await waitFor(() => expect(cards()).toHaveLength(3));
-  for (const card of cards()) {
-    await unfold(card);
-  }
-  await fill(words(), "猫が振り向く");
-  await fireEvent.click(screen.getByText("prompt を直してから作る"));
-  await click(screen.getByRole("button", { name: "prompt を書かせる" }));
-  await waitFor(() => expect(prompt().value).toMatch(/It begins\. Slowly\./));
-
-  // one video behind it, then another one
-  const passage = await translateOver(
-    "It begins. Slowly.",
-    0,
-    "猫がゆっくり振り向く。",
-  );
-  const after = await translateOver(passage, 1, "猫が二度振り向く。");
-
-  // around it the scrim takes the press: the header, the list and the form behind it do not move
-  const around = [
-    screen.getByRole("button", { name: "ラベルを足す" }),
-    video(1),
-    make(),
-  ];
-  for (const target of around) {
-    await select(after);
-    await click(screen.getByRole("button", { name: "訳し直す" }));
-    await waitFor(() => expect(japanese().value).toBe(`訳: ${after}`));
-    const scrim = dialog("訳し直す")
-      .closest(".layer")!
-      .querySelector<HTMLElement>(":scope > .scrim")!;
-    expect(inFront(scrim, target)).toBe(true);
-    await fireEvent.click(scrim);
-    await closed("訳し直す");
-    expect(screen.queryByRole("dialog")).toBeNull();
-  }
-  expect(video(1).paused).toBe(true);
-  expect(cards()).toHaveLength(3);
-  // nothing was ordered
-  expect(orders(desk)).toHaveLength(0);
-});
 
 it("every other window opens in front of the videos, and closes on Escape", async () => {
   desk.label("解説");

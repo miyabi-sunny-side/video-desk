@@ -321,9 +321,7 @@ window.desk = (() => {
       canvas.getContext("2d").drawImage(source, 0, 0);
       return middle(canvas);
     },
-    prompt: () => one("textbox", "動画の prompt"),
     stillWords: () => one("textbox", "どんな絵にするか"),
-    stillPrompt: () => one("textbox", "静止画の prompt"),
     /** The pill of take `n` of an open card: what turns the card to it. */
     pill: (card, n) => one("radio", new RegExp(`^候補 ${n}・`), card),
     /** The pill of take `n` as it is pressed: the radio within it lets presses through. */

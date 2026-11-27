@@ -23,6 +23,5 @@ pub mod rewrite;
 pub mod shot;
 pub mod still;
 pub mod tags;
-pub mod translate;
 
 pub use http::app;

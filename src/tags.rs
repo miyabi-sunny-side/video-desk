@@ -70,18 +70,6 @@ impl Tags {
         }
         out
     }
-
-    /// The form of the first tag in `text`; `None` when it names no picture.
-    #[must_use]
-    pub fn of(text: &str) -> Option<Self> {
-        text.char_indices()
-            .filter(|(_, letter)| *letter == '<')
-            .find_map(|(at, _)| {
-                FORMS
-                    .into_iter()
-                    .find(|form| form.read(&text[at..]).is_some())
-            })
-    }
 }
 
 /// The tag, of either form, that `text` begins with: `<Picture 12>`, `<image3>`.
@@ -151,16 +139,6 @@ mod tests {
         let plain = "A cat < a dog > a bird.";
         assert_eq!(Tags::Image.rewritten(plain), plain);
         assert_eq!(Tags::Picture.rewritten(""), "");
-    }
-
-    #[test]
-    fn the_form_of_a_text_is_the_one_of_its_first_tag() {
-        assert_eq!(
-            Tags::of("The cat of <image1> and <Picture 2>."),
-            Some(Tags::Image)
-        );
-        assert_eq!(Tags::of("< <Picture 3>"), Some(Tags::Picture));
-        assert_eq!(Tags::of("No picture is named: <image>."), None);
     }
 
     #[test]

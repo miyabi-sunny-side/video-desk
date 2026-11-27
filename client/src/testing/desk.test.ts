@@ -213,43 +213,6 @@ const situations: Record<
     form.set("prompt", "A cat sleeps.");
     return desk.fetch("/api/jobs", { method: "POST", body: form });
   },
-  "prompt.refused": (desk) => {
-    desk.fails("POST /api/prompts", sample("prompt.refused"));
-    return desk.fetch("/api/prompts", { method: "POST", body: new FormData() });
-  },
-  "prompt.unavailable": (desk) => {
-    // the LLM does not answer
-    desk.fails("POST /api/prompts", sample("prompt.unavailable"));
-    const form = new FormData();
-    form.set("instruction", "一本目");
-    return desk.fetch("/api/prompts", { method: "POST", body: form });
-  },
-  "prompt.left-out": (desk) => {
-    // the LLM hands a part of the words to no step
-    desk.answers("POST /api/prompts", sample("prompt.left-out"));
-    const form = new FormData();
-    form.set("instruction", "一本目");
-    return desk.fetch("/api/prompts", { method: "POST", body: form });
-  },
-  "prompt.still-differs": (desk) => {
-    // the reader finds the prompt of a still with pictures saying another thing than the words
-    desk.answers("POST /api/prompts", sample("prompt.still-differs"));
-    const form = new FormData();
-    form.set("kind", "still");
-    form.set("instruction", "一本目");
-    form.set("base", new File(["x"], "frame.png", { type: "image/png" }));
-    return desk.fetch("/api/prompts", { method: "POST", body: form });
-  },
-  "prompt.still-qwen": (desk) => {
-    // a model of the third family reads its pictures under its own tags
-    desk.answers("POST /api/prompts", sample("prompt.still-qwen"));
-    const form = new FormData();
-    form.set("kind", "still");
-    form.set("instruction", "一本目");
-    form.set("model", "画像 Q");
-    form.set("base", new File(["x"], "frame.png", { type: "image/png" }));
-    return desk.fetch("/api/prompts", { method: "POST", body: form });
-  },
   "take-added": (desk) =>
     desk.fetch(`/api/jobs/${desk.has("一本目").id}/takes`, { method: "POST" }),
   // a take of the other video model, added to a job of the first
@@ -374,48 +337,6 @@ const situations: Record<
     return desk.fetch(`/api/jobs/${desk.has("一本目").id}`, {
       method: "PATCH",
       body: JSON.stringify({ label: label.id }),
-    });
-  },
-  prompt: (desk) => {
-    const form = new FormData();
-    form.set("instruction", "一本目");
-    return desk.fetch("/api/prompts", { method: "POST", body: form });
-  },
-  "prompt.still": (desk) => {
-    const form = new FormData();
-    form.set("kind", "still");
-    form.set("instruction", "一本目");
-    return desk.fetch("/api/prompts", { method: "POST", body: form });
-  },
-  translation: (desk) =>
-    desk.fetch("/api/translate", {
-      method: "POST",
-      body: JSON.stringify({ text: "It begins.", to: "ja", context: "" }),
-    }),
-  "translation.en": (desk) =>
-    desk.fetch("/api/translate", {
-      method: "POST",
-      body: JSON.stringify({ text: "一本目", to: "en", context: "" }),
-    }),
-  "translation.lost": (desk) => {
-    desk.answers("POST /api/translate", sample("translation.lost"));
-    return desk.fetch("/api/translate", {
-      method: "POST",
-      body: JSON.stringify({ text: "一本目", to: "en", context: "" }),
-    });
-  },
-  "translation.failed": (desk) => {
-    desk.fails("POST /api/translate", sample("translation.failed"));
-    return desk.fetch("/api/translate", {
-      method: "POST",
-      body: JSON.stringify({ text: "一本目", to: "ja", context: "" }),
-    });
-  },
-  "translation.too-long": (desk) => {
-    desk.fails("POST /api/translate", sample("translation.too-long"));
-    return desk.fetch("/api/translate", {
-      method: "POST",
-      body: JSON.stringify({ text: "一本目", to: "ja", context: "" }),
     });
   },
   picture: (desk) =>

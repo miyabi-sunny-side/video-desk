@@ -28,31 +28,11 @@ export interface Wanted {
   depot: string | null;
 }
 
-/** What the LLM said about the prompt it wrote for the form. */
-export interface Wrote {
-  /** The steps of the instruction, said back in the user's language. */
-  gist: string;
-  /** The parts of the instruction that reached no step. */
-  leftOut: string[];
-  /** Where the prompt of a still with pictures differs from the instruction, as the LLM found it reading the prompt again. */
-  differs: string[];
-  /** What it was written from ({@link writtenFrom}). */
-  from: string;
-}
-
 /** What the form holds. */
 export interface Draft {
   /** What is ordered: a video, or a still. */
   kind: Kind;
   instruction: string;
-  /** The video is made with the prompt of the form as it is; the LLM is not asked when it is ordered. */
-  edit: boolean;
-  /** The prompt for the video model, as the form shows it to be changed. */
-  prompt: string;
-  /** The prompt as the page last put it there, written by the LLM or taken from a job: what differs from it, the user wrote. */
-  filled: string;
-  /** What the LLM said about the prompt it last wrote for this form. */
-  wrote: Wrote | null;
   seconds: number;
   shape: Shape;
   /** Empty for a fresh seed. */
@@ -130,10 +110,6 @@ export function emptyDraft(info: Info): Draft {
   return {
     kind: "video",
     instruction: "",
-    edit: false,
-    prompt: "",
-    filled: "",
-    wrote: null,
     seconds: info.default_seconds,
     shape: "wide",
     seed: "",
@@ -145,9 +121,9 @@ export function emptyDraft(info: Info): Draft {
   };
 }
 
-/** Whether a draft holds nothing the user wrote or picked: no words, prompt, seed or picture. */
+/** Whether a draft holds nothing the user wrote or picked: no words, seed or picture. */
 export function untouched(draft: Draft): boolean {
-  const written = [draft.instruction, draft.prompt, draft.seed].some(
+  const written = [draft.instruction, draft.seed].some(
     (text) => text.trim() !== "",
   );
   const picked = draft.first || draft.last || draft.refs.length > 0;
@@ -245,36 +221,22 @@ export function madeWith(job: Job, seed = true): string {
     .join("・");
 }
 
-/** The prompt a job was ordered with: the one that came beside its words, or the words themselves. `null` when the LLM wrote it. */
-function ownPrompt(job: Job): string | null {
-  if (job.raw) {
-    return job.instruction;
-  }
-  return job.wording === "given" ? job.prompt : null;
-}
-
 /**
  * A new draft from a job: its words and settings. Its pictures come as copies the page
- * fetches ({@link wanted}). With `words` "prompt" the prompt the job was made with comes
- * along to be changed; a prompt the job was ordered with comes along either way. `model`
- * and `imageModel`: the ones the form shows, for a job whose own is not on offer, or that
- * is of the other kind.
+ * fetches ({@link wanted}). The words are the ones the job was ordered with, whatever
+ * prompt it was made with: ordered, they have the LLM write a new one. `model` and
+ * `imageModel`: the ones the form shows, for a job whose own is not on offer, or that is of
+ * the other kind.
  */
 export function draftFrom(
   job: Job,
-  words: "instruction" | "prompt",
   info: Info,
   model: string,
   imageModel: string = info.default_image_model ?? "",
 ): Draft {
-  const prompt = ownPrompt(job) ?? (words === "prompt" ? job.prompt : null);
   return {
     kind: job.kind,
-    instruction: job.raw ? "" : job.instruction,
-    edit: prompt !== null,
-    prompt: prompt ?? "",
-    filled: prompt ?? "",
-    wrote: null,
+    instruction: job.instruction,
     // a still has no length: the form keeps one that is on offer
     seconds: job.kind === "still" ? info.default_seconds : job.seconds,
     shape: job.shape,
@@ -380,7 +342,7 @@ export function pickThumb(pick: Shown): string {
   }
 }
 
-/** What a picture is sent as. A picture that is gone is never sent ({@link lost}): it stands for itself. */
+/** What a picture is sent as. A picture that is gone is never sent ({@link unready}): it stands for itself. */
 function pickValue(pick: Pick): File | string {
   switch (pick.kind) {
     case "file":
@@ -444,45 +406,6 @@ function formOf(fields: [string, File | string][]): FormData {
   return form;
 }
 
-/** The body of `POST /api/prompts`: the order as the LLM is told it, under `label`, which says whether the pictures of an R18 label may be used. A still names its image model: the prompt names the pictures by the tags that model reads. */
-export function promptForm(draft: Draft, label: string): FormData {
-  const form = formOf([...told(draft), ["label", label]]);
-  if (draft.kind === "still" && draft.imageModel !== "") {
-    form.set("model", draft.imageModel);
-  }
-  return form;
-}
-
-/** What a prompt is written from: the LLM writes another one when this is another. */
-export function writtenFrom(draft: Draft): string {
-  const still = draft.kind === "still";
-  const slots = (["first", "last"] as const)
-    .filter((place) => fieldOf(place, draft.kind) !== null)
-    .map((place) => draft[place]);
-  const pictures = [...slots, ...draft.refs].map((pick) =>
-    pick?.kind === "file" ? pick.url : pick,
-  );
-  return JSON.stringify([
-    draft.kind,
-    draft.instruction.trim(),
-    // a still has no length, and the shape of the picture it changes
-    still ? null : draft.seconds,
-    still && draft.first ? null : draft.shape,
-    draft.seed.trim(),
-    pictures,
-  ]);
-}
-
-/** Whether the order was changed since the LLM wrote its prompt: the prompt does not follow such a change by itself. */
-export function outdated(draft: Draft): boolean {
-  return draft.wrote !== null && draft.wrote.from !== writtenFrom(draft);
-}
-
-/** Whether another prompt in its place would take words the user wrote: the prompt is not as the page put it there. */
-export function overwrites(draft: Draft): boolean {
-  return draft.prompt.trim() !== "" && draft.prompt !== draft.filled;
-}
-
 /** The slot, as the server names it, of the first picture of the form that is gone and would be sent. `null` when none is. */
 function goneSlot(draft: Draft): string | null {
   for (const place of ["first", "last"] as const) {
@@ -493,12 +416,6 @@ function goneSlot(draft: Draft): string | null {
   }
   const n = draft.refs.findIndex((pick) => pick.kind === "gone");
   return n < 0 ? null : `ref${n + 1}`;
-}
-
-/** Why nothing can be sent from the form, neither an order nor the asking for a prompt: a picture in it is gone. */
-export function lost(draft: Draft): string | null {
-  const slot = goneSlot(draft);
-  return slot === null ? null : goneText(slot);
 }
 
 /** The place of the form that holds the picture of `slot`, as the server names it: a still sends the picture a video begins with as the one it changes. `null` for a slot the form does not have. */
@@ -515,12 +432,9 @@ export function goneAt(slot: string | null): Target | null {
 
 /** Why the form cannot be ordered as it is, where the page knows before the server is asked. */
 export function unready(draft: Draft, info: Info): string | null {
-  const gone = lost(draft);
+  const gone = goneSlot(draft);
   if (gone !== null) {
-    return gone;
-  }
-  if (draft.edit && draft.prompt.trim() === "") {
-    return "prompt が空です。書くか、「prompt を書かせる」で書かせてください";
+    return goneText(gone);
   }
   // the reference pictures stay in the form when what is ordered is changed, and a
   // picture to change takes the place of one: more may be there than this order takes
@@ -536,7 +450,7 @@ export function unready(draft: Draft, info: Info): string | null {
   return null;
 }
 
-/** The fields of an order of `draft` under `label`. With a prompt of its own, the prompt goes along as it is. */
+/** The fields of an order of `draft` under `label`. */
 function ordered(
   draft: Draft,
   label: string,
@@ -546,7 +460,6 @@ function ordered(
     ...told(draft, value),
     ["label", label],
     ["model", draft.kind === "still" ? draft.imageModel : draft.model],
-    ...(draft.edit ? [["prompt", draft.prompt] as [string, string]] : []),
   ];
 }
 

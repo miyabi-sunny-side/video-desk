@@ -5,8 +5,7 @@ use std::sync::Arc;
 
 use super::{
     Group, IMAGE_B, IMAGE_Q, IMAGE_Q_FULL, LOOKS, LOOKS_AT_800, Page, Rig, box_of, cards_are,
-    choose, click, fill, in_sight, made, nothing_spills, number, png, shows, unfold, until_is,
-    within,
+    choose, click, fill, in_sight, made, nothing_spills, number, png, shows, unfold, within,
 };
 
 /// Chooses between a video and a still with the mouse: its name is what is pressed.
@@ -43,12 +42,6 @@ async fn picture_into(page: &Page, name: &str, title: &str) {
         json!([title]),
     )
     .await;
-}
-
-/// Has the LLM write the prompt of the form, with the switch on.
-async fn write_prompt(page: &Page) {
-    click(page, "desk.text('prompt を直してから作る')", Value::Null).await;
-    click(page, "desk.one('button', 'prompt を書かせる')", Value::Null).await;
 }
 
 /// Where the model and the main button of the form stand: in one row within the window
@@ -110,38 +103,6 @@ async fn a_frame_becomes_the_picture_a_still_changes(page: Arc<Page>, desk: Arc<
     .await;
     in_sight(&page, "desk.stillWords()", Value::Null).await;
     page.shot("still-from-frame-dark", true).await;
-}
-
-/// A reply of the reader of a prompt: the light is kept where the words replace the background.
-const LIGHT_KEPT: &str = r#"{"orders":[{"words":"","by":[1],"back":"","same":"yes","note":""},{"words":"","by":[3],"back":"","same":"yes","note":""}],"stays":[{"thing":"the light","fate":"gone with the background","note":"背景を替えるのに、光を残すと書いています。"}]}"#;
-
-async fn where_the_prompt_of_a_still_differs_it_wraps(page: Arc<Page>, desk: Arc<Rig>) {
-    // what it says, and what the card says, is page.prompt.test.ts's (jsdom): here, that it
-    // wraps where the window is narrow, in either theme
-    page.open(&desk.url("/")).await;
-    pick_kind(&page, "静止画").await;
-    fill(&page, "desk.stillWords()", "背景を浜辺にする").await;
-    picture_into(&page, "元画像", "元画像を選ぶ").await;
-    desk.set("llm_check", &format!("{LIGHT_KEPT}\n{LIGHT_KEPT}\n"));
-    write_prompt(&page).await;
-    let differs = "desk.all('status').find((one) => one.textContent.includes('prompt が指示と食い違う所')) ?? null";
-    shows(&page, differs, Value::Null).await;
-    for theme in ["dark", "light"] {
-        for width in [400, 320] {
-            page.look(theme, width, 800).await;
-            shows(&page, differs, Value::Null).await;
-            until_is(
-                &page,
-                &format!("nothing spills sideways ({theme}, {width}px)"),
-                "return desk.spill();",
-                Value::Null,
-                json!(0),
-            )
-            .await;
-            page.shot(&format!("still-differs-{theme}-{width}"), true)
-                .await;
-        }
-    }
 }
 
 /// The buttons in what `target` finds lie within the window `width` wide.
@@ -223,39 +184,11 @@ async fn stills_fit(page: Arc<Page>, desk: Arc<Rig>) {
         nothing_spills(&page, &at).await;
         page.shot(&format!("stills-{theme}-{width}"), true).await;
     }
-
-    // the prompt of a still, written into the form: one column, or two
-    page.look("light", 1280, 800).await;
-    pick_kind(&page, "静止画").await;
-    write_prompt(&page).await;
-    page.until(
-        "the prompt of the still is written",
-        "return desk.stillPrompt()?.value.startsWith('<Picture 1> shows');",
-        Value::Null,
-    )
-    .await;
-    for (theme, width) in LOOKS_AT_800 {
-        let at = format!("{theme}, {width}px, the prompt");
-        page.look(theme, width, 800).await;
-        nothing_spills(&page, &at).await;
-        page.shot(&format!("still-prompt-{theme}-{width}"), true)
-            .await;
-        let form = box_of(&page, "document.querySelector('form.order')", Value::Null).await;
-        let list = box_of(&page, "document.querySelector('.shelf')", Value::Null).await;
-        if width >= 800 {
-            assert!(form[0] > list[0] + list[2] - 1.0, "{at}: {form:?} {list:?}");
-        } else {
-            assert!(
-                form[1] + form[3] <= list[1] + 1.0,
-                "{at}: {form:?} {list:?}"
-            );
-        }
-    }
 }
 
 async fn stills_of_the_third_family_fit(page: Arc<Page>, desk: Arc<Rig>) {
-    // what the card and the prompt say is page.still.test.ts's and page.prompt.test.ts's
-    // (jsdom): here, that each stage fits in every look
+    // what the card says is page.still.test.ts's (jsdom): here, that each stage fits in every
+    // look
     page.open(&desk.url("/")).await;
     pick_kind(&page, "静止画").await;
     fill(
@@ -309,22 +242,6 @@ async fn stills_of_the_third_family_fit(page: Arc<Page>, desk: Arc<Rig>) {
         page.shot(&format!("stills-third-{theme}-{width}"), true)
             .await;
     }
-
-    // the prompt of a still of the family, written into the form
-    page.look("light", 1280, 800).await;
-    write_prompt(&page).await;
-    page.until(
-        "the prompt of the still is written",
-        "return desk.stillPrompt()?.value.startsWith('<image1> shows');",
-        Value::Null,
-    )
-    .await;
-    for (theme, width) in LOOKS {
-        page.look(theme, width, 800).await;
-        nothing_spills(&page, &format!("{theme}, {width}px, the prompt")).await;
-        page.shot(&format!("still-third-prompt-{theme}-{width}"), true)
-            .await;
-    }
 }
 
 pub(super) const GROUPS: &[Group] = &[
@@ -332,16 +249,10 @@ pub(super) const GROUPS: &[Group] = &[
         set_up!(|desk| {
             made(&desk, &[("instruction", "一本目")]).await;
         }),
-        &[
-            test!(
-                "a frame of a video becomes the picture a still changes",
-                a_frame_becomes_the_picture_a_still_changes
-            ),
-            test!(
-                "where the prompt of a still differs from the words, it is said under the prompt and on the card",
-                where_the_prompt_of_a_still_differs_it_wraps
-            ),
-        ],
+        &[test!(
+            "a frame of a video becomes the picture a still changes",
+            a_frame_becomes_the_picture_a_still_changes
+        )],
     ),
     (
         set_up!(|_desk| {}),

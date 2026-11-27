@@ -9,8 +9,6 @@ import type {
   Job,
   Label,
   Listing,
-  Translation,
-  Written,
 } from "../lib/api";
 import cancelled from "./samples/cancelled.json";
 import chosen from "./samples/chosen.json";
@@ -91,23 +89,11 @@ import order from "./samples/order.json";
 import ordered from "./samples/ordered.json";
 import orderedRaw from "./samples/ordered.raw.json";
 import orderedStill from "./samples/ordered.still.json";
-import prompt from "./samples/prompt.json";
-import promptLeftOut from "./samples/prompt.left-out.json";
-import promptRefused from "./samples/prompt.refused.json";
-import promptStill from "./samples/prompt.still.json";
-import promptStillDiffers from "./samples/prompt.still-differs.json";
-import promptStillQwen from "./samples/prompt.still-qwen.json";
-import promptUnavailable from "./samples/prompt.unavailable.json";
 import refused from "./samples/refused.json";
 import refusedGone from "./samples/refused.gone.json";
 import refusedGoneFirst from "./samples/refused.gone-first.json";
 import settled from "./samples/settled.json";
 import takeAdded from "./samples/take-added.json";
-import translation from "./samples/translation.json";
-import translationEn from "./samples/translation.en.json";
-import translationFailed from "./samples/translation.failed.json";
-import translationLost from "./samples/translation.lost.json";
-import translationTooLong from "./samples/translation.too-long.json";
 
 /** `T` as a JSON file is read: a string where `T` names one of some strings. */
 type Read<T> = T extends string
@@ -211,22 +197,6 @@ export const checked = [
   jobsStillAgain.body satisfies Read<Listing>,
   jobsStillFailed.body satisfies Read<Listing>,
   jobsSwapping.body satisfies Read<Listing>,
-  prompt.body satisfies Read<Written>,
-  promptStill.body satisfies Read<Written>,
-  promptLeftOut.body satisfies Read<Written>,
-  promptStillDiffers.body satisfies Read<Written>,
-  promptStillQwen.body satisfies Read<Written>,
-  promptRefused.body satisfies Read<{
-    error: string;
-    message: string;
-    slot: string | null;
-  }>,
-  promptUnavailable.body satisfies Read<{ error: string; message: string }>,
-  translation.body satisfies Read<Translation>,
-  translationEn.body satisfies Read<Translation>,
-  translationLost.body satisfies Read<Translation>,
-  translationFailed.body satisfies Read<{ error: string; message: string }>,
-  translationTooLong.body satisfies Read<{ error: string; message: string }>,
   hold.body satisfies Read<Holding>,
   holdAgent.body satisfies Read<Holding>,
   holdPlaced.body satisfies Read<Holding>,

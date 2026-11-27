@@ -2,14 +2,13 @@
 use crate::{
     depot,
     desk::{
-        self, Desk, Export, Missing, NewSeed, NewTakes, Order, Passage, Refusal, Source, Unchanged,
-        Undrafted, Unheld, Unlisted, Unstarted, Untranslated,
+        self, Desk, Export, Missing, NewSeed, NewTakes, Order, Refusal, Source, Unchanged, Unheld,
+        Unlisted, Unstarted,
     },
     hold,
     job::{self, Job, Kind},
     label::{self, Label},
     shot::Shape,
-    translate,
 };
 use axum::{
     Json, Router,
@@ -59,8 +58,6 @@ pub fn app(desk: Arc<Desk>) -> Router {
         .route("/jobs/{id}/takes/{n}/video", get(take_video))
         .route("/jobs/{id}/takes/{n}/still", get(take_still))
         .route("/jobs/{id}/pictures/{file}", get(picture))
-        .route("/prompts", post(write_prompt))
-        .route("/translate", post(translate_passage))
         .route("/depot/pictures", get(depot_pictures))
         .route("/depot/thumb/{source}/{*path}", get(depot_thumb))
         .route("/hold", get(standing).put(hold_queue).delete(resume_queue))
@@ -790,64 +787,6 @@ async fn order(State(desk): State<Arc<Desk>>, multipart: Multipart) -> Response 
     match desk.order(order).await {
         Ok(job) => (StatusCode::CREATED, card(&job)).into_response(),
         Err(refused) => refusal(refused),
-    }
-}
-
-/// The answer when the LLM did not do what it was asked for.
-fn llm_unavailable(message: String) -> Response {
-    problem(StatusCode::BAD_GATEWAY, "llm_unavailable", message)
-}
-
-/// Writes the prompt of an order and makes no video: the form is the one of an order.
-async fn write_prompt(State(desk): State<Arc<Desk>>, multipart: Multipart) -> Response {
-    let order = match read_order(&desk, multipart).await {
-        Ok(order) => order,
-        Err(invalid) => return invalid,
-    };
-    match desk.draft(order).await {
-        Ok(draft) => Json(draft).into_response(),
-        Err(Undrafted::Refused(refused)) => refusal(refused),
-        Err(Undrafted::Llm(message)) => llm_unavailable(message),
-    }
-}
-
-/// A passage of a prompt, and the language it is translated into.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ToTranslate {
-    text: String,
-    to: translate::To,
-    /// The prompt the passage stands in.
-    #[serde(default)]
-    context: String,
-    /// The English passage a translation into English takes the place of.
-    #[serde(default)]
-    replaces: String,
-}
-
-async fn translate_passage(
-    State(desk): State<Arc<Desk>>,
-    Json(asked): Json<ToTranslate>,
-) -> Response {
-    let passage = Passage {
-        text: asked.text,
-        to: asked.to,
-        context: asked.context,
-        replaces: asked.replaces,
-    };
-    match desk.translate(&passage).await {
-        Ok(translated) => Json(translated).into_response(),
-        Err(Untranslated::Empty) => problem(
-            StatusCode::BAD_REQUEST,
-            "text_empty",
-            "give the passage to translate",
-        ),
-        Err(Untranslated::TooLong) => problem(
-            StatusCode::BAD_REQUEST,
-            "text_too_long",
-            format!("a passage has at most {} letters", translate::LONGEST),
-        ),
-        Err(Untranslated::Llm(message)) => llm_unavailable(message),
     }
 }
 

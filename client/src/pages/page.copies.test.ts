@@ -25,15 +25,12 @@ import {
   pencil,
   pictureInto,
   poll,
-  prompt,
   ready,
   slot,
-  switchEditing,
   tab,
   takePill,
   unfold,
   words,
-  writer,
 } from "../testing/page";
 
 let desk: Desk;
@@ -85,12 +82,6 @@ async function made(text: string, state = "done") {
   );
   return job;
 }
-
-/** The asking for a prompt the page sent to the desk, as the forms they were sent as. */
-const askings = () =>
-  desk.asked
-    .filter((one) => one.method === "POST" && one.path === "/api/prompts")
-    .map((one) => one.body as FormData);
 
 /** What the order `form` names as the picture of `field`: a file by its name, or what it says. */
 function named(form: FormData, field: string): string[] {
@@ -166,18 +157,6 @@ it("a job put back into the form, ordered with other words and deleted, leaves t
   for (const name of ["開始画", "終了画", "設定画 1"]) {
     expect(within(third).getByAltText(name)).toBeTruthy();
   }
-
-  // the prompt is written from them as well
-  await switchEditing();
-  await fireEvent.click(writer());
-  await waitFor(() =>
-    expect(prompt().value).toMatch(/A video of: 言葉を替えた三本目/),
-  );
-  const asked = askings().at(-1)!;
-  expect(named(asked, "first")).toEqual(["file picture.png"]);
-  expect(named(asked, "last")).toEqual(["file picture.png"]);
-  expect(named(asked, "ref")).toEqual(["file office.png"]);
-  quiet();
 });
 
 it("a job put back into the form and deleted before anything is ordered leaves the form its pictures", async () => {
@@ -209,14 +188,13 @@ it("a job put back into the form with its pictures and ordered unchanged gets an
   );
   expect(cards()).toHaveLength(1);
   expect(card.isConnected).toBe(true);
-  // another take of the job: neither another order nor a prompt is asked for
+  // another take of the job, and no other order
   expect(
     desk.asked.filter((one) => one.method === "POST").map((one) => one.path),
   ).toEqual([
     ...orders(desk).map(() => "/api/jobs"),
     `/api/jobs/${job.id}/takes`,
   ]);
-  expect(askings()).toHaveLength(0);
 });
 
 it("a still used next stays in the form when its take is deleted", async () => {
@@ -292,19 +270,10 @@ it("a picture the depot no longer has says so in its slot, stops the order, and 
   expect(problem()?.textContent).toBe(said);
   expect(cards()).toHaveLength(0);
 
-  // nothing is sent while it is there: neither the order nor the asking for a prompt
+  // nothing is sent while it is there
   await fireEvent.click(make());
   expect(problem()?.textContent).toBe(said);
-  await switchEditing();
-  await fireEvent.click(writer());
-  await waitFor(() =>
-    expect(
-      screen.getAllByRole("alert").map((one) => one.textContent?.trim()),
-    ).toEqual([said]),
-  );
   expect(orders(desk), "the order went once").toHaveLength(1);
-  expect(askings(), "the LLM is not asked").toHaveLength(0);
-  await switchEditing();
 
   // chosen again, from a file: the order is made
   desk.mends("POST /api/jobs");
@@ -366,7 +335,7 @@ it("under an R18 label a job put back into the form and deleted leaves the form 
   expect(named(sent, "ref")).toEqual(["file picture.png"]);
 });
 
-it("under an R18 tab a picture of the label in the depot's zone is ordered, put back with the pencil and written a prompt for", async () => {
+it("under an R18 tab a picture of the label in the depot's zone is ordered, put back with the pencil and ordered again", async () => {
   await ready(desk);
   await addLabel("別室", true);
   await waitFor(() =>
@@ -408,23 +377,19 @@ it("under an R18 tab a picture of the label in the depot's zone is ordered, put 
     expect.stringMatching(/^depot:video-desk\/r18\/refs\//),
   ]);
 
-  // put back with the pencil, and a prompt written from it
+  // put back with the pencil, and ordered with other words
   const second = cardOf("別室の二本目");
   await unfold(second);
   await fireEvent.click(pencil(second));
   await waitFor(() => expect(shown("設定画")).toMatch(/^blob:/));
-  await switchEditing();
-  await fireEvent.click(writer());
-  await waitFor(() =>
-    expect(prompt().value).toMatch(/A video of: 別室の二本目/),
-  );
-  const asked = askings().at(-1)!;
-  expect(asked.get("label")).toBe(zone);
+  await order(desk, "別室の三本目");
+  const again = orders(desk).at(-1)!;
+  expect(again.get("label")).toBe(zone);
   // the copy is named after the depot's item, as the desk named its picture
-  expect(named(asked, "ref")).toEqual([
+  expect(named(again, "ref")).toEqual([
     `file ${zoned[0].path.split("/").at(-1)}`,
   ]);
-  expect(asked.get("ref_depot")).toMatch(/^video-desk\/r18\/refs\//);
+  expect(again.get("ref_depot")).toMatch(/^video-desk\/r18\/refs\//);
   quiet();
 });
 

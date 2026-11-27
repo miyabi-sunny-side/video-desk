@@ -63,7 +63,8 @@
     onagain: (job: Job, model: string | null) => void;
     /** The job gets a take of each of the models named. */
     onwith: (job: Job, models: string[]) => void;
-    onedit: (job: Job, words: "instruction" | "prompt") => void;
+    /** A job's words are put back into the form. */
+    onedit: (job: Job) => void;
     /** Every take of a job that is not over is stopped. */
     oncancel: (job: Job) => void;
     /** A job is to be deleted, with every take of it: asked first. */
@@ -322,7 +323,7 @@
         onuse={(to, n) => onuse(job, to, n)}
         onagain={(model) => onagain(job, model)}
         onwith={(models) => onwith(job, models)}
-        onedit={(words) => onedit(job, words)}
+        onedit={() => onedit(job)}
         oncancel={() => oncancel(job)}
         ondelete={() => ondelete(job)}
         ondiscard={() => ondiscard(job)}

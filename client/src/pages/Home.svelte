@@ -22,7 +22,6 @@
     retake,
     settleOn,
     startExport,
-    writePrompt,
     type Export,
     type Job,
     type Kind,
@@ -45,7 +44,6 @@
   import Picker from "../lib/Picker.svelte";
   import { closesStage, sequence, sources, taken } from "../lib/preview";
   import Preview from "../lib/Preview.svelte";
-  import PromptEditor from "../lib/PromptEditor.svelte";
   import { refreshHold, refreshLabels, shelf } from "../lib/shelf.svelte";
   import Slot from "../lib/Slot.svelte";
   import { heard } from "../lib/stale";
@@ -66,12 +64,8 @@
     formKind,
     goneAt,
     leftText,
-    lost,
     orderForm,
-    outdated,
-    overwrites,
     placeName,
-    promptForm,
     refsRoom,
     refusalText,
     sameness,
@@ -82,7 +76,6 @@
     unready,
     untouched,
     wanted,
-    writtenFrom,
     type Draft,
     type Pick,
     type Pictures,
@@ -172,21 +165,6 @@
   /** The job the form was last ordered as, or put back from: while the form orders the same, 作る gives it another take. Forgotten when the page is read anew. */
   let last: Last | null = null;
   let problem = $state<string | null>(null);
-  /** The LLM is writing the prompt of the form, and what breaks that off. */
-  let writing = $state(false);
-  let writer: AbortController | null = null;
-  /** Why no prompt was written. */
-  let writeProblem = $state<{ text: string; reason: string | null } | null>(
-    null,
-  );
-  /** What the user is asked before something takes the place of a prompt they wrote: the question, and what a yes does. */
-  let question = $state<{
-    title: string;
-    text: string;
-    yes: string;
-    run: () => void;
-  } | null>(null);
-  let editor = $state<PromptEditor | undefined>();
   let now = $state(Date.now() / 1000);
   /** The slot a picture is being chosen for. */
   let choosing = $state<Target | null>(null);
@@ -261,8 +239,6 @@
         draft.model = model;
         draft.imageModel = imageModel;
         problem = null;
-        // a prompt that is being written is for the form that was put aside
-        leaveWriting();
       }
       formOf = { id, r18: label.r18 };
     });
@@ -342,17 +318,13 @@
     }
   });
 
-  /** Whether reading the page anew loses nothing of the user's: the form holds no words or pictures, no window or menu is open, nothing is sent or written, played or held. */
+  /** Whether reading the page anew loses nothing of the user's: the form holds no words or pictures, no window or menu is open, nothing is sent, played or held. */
   function quiet(): boolean {
     const open = document.querySelector(
       '[role="dialog"], [role="menu"], .held',
     );
     return (
-      (!draft || untouched(draft)) &&
-      !sending &&
-      !writing &&
-      !previewing &&
-      open === null
+      (!draft || untouched(draft)) && !sending && !previewing && open === null
     );
   }
 
@@ -696,113 +668,6 @@
     }
   }
 
-  /** Gives up what is under way about the prompt of the form: the form is another one now. */
-  function leaveWriting() {
-    writer?.abort();
-    writeProblem = null;
-    question = null;
-  }
-
-  /** Asks before the prompt the user wrote is replaced. */
-  function ask(asked: NonNullable<typeof question>) {
-    question = asked;
-  }
-
-  /** Closes the question. The window gives the focus back to what asked it. */
-  function closeQuestion() {
-    question = null;
-  }
-
-  function answerYes() {
-    const run = question?.run;
-    closeQuestion();
-    run?.();
-  }
-
-  /** Has the LLM write the prompt of the form. Asks first when that would take the place of words the user wrote. */
-  function askWrite() {
-    if (draft && overwrites(draft)) {
-      ask({
-        title: "prompt を書き直す",
-        text: "今の prompt は、新しく書かれた文に置き換わります。",
-        yes: "書き直す",
-        run: () => void write(),
-      });
-    } else {
-      void write();
-    }
-  }
-
-  /** Has the LLM write the prompt of the form, and puts it where it is changed. No video is made. */
-  async function write() {
-    if (!draft || writing) {
-      return;
-    }
-    // the form it is written for: by the time it arrives, another may be shown
-    const target = draft;
-    const gone = lost(target);
-    if (gone !== null) {
-      writeProblem = { text: gone, reason: null };
-      return;
-    }
-    const from = writtenFrom(target);
-    const mine = new AbortController();
-    writer = mine;
-    writing = true;
-    writeProblem = null;
-    // what an order lacked may be just what is being written
-    problem = null;
-    try {
-      const written = await writePrompt(
-        promptForm(target, shelf.current),
-        mine.signal,
-      );
-      if (target === draft) {
-        target.prompt = written.prompt;
-        target.filled = written.prompt;
-        target.wrote = {
-          gist: written.gist,
-          leftOut: written.left_out,
-          differs: written.differs,
-          from,
-        };
-        // on into the prompt, unless the user has gone on with something else meanwhile
-        if (editor?.awaited()) {
-          await tick();
-          editor.focus();
-        }
-      }
-    } catch (error) {
-      if (!mine.signal.aborted) {
-        if (error instanceof Refused && error.error === "llm_unavailable") {
-          writeProblem = {
-            text: "prompt を書けませんでした",
-            reason: error.message,
-          };
-        } else {
-          if (error instanceof Refused && error.error === "picture_gone") {
-            goneFrom(target, error.slot);
-          }
-          writeProblem = {
-            text:
-              error instanceof Refused
-                ? refusalText(
-                    error.error,
-                    error.slot,
-                    error.message,
-                    target.kind,
-                  )
-                : "送れませんでした。もう一度試してください",
-            reason: null,
-          };
-        }
-      }
-    } finally {
-      writing = false;
-      writer = null;
-    }
-  }
-
   /** One press of 作る: the form as it was when it was pressed. */
   interface Press {
     draft: Draft;
@@ -812,7 +677,6 @@
     seed: string;
     /** The model a take of it is added with: the form's, whichever model the job has. */
     model: string;
-    prompt: string;
   }
 
   /** Orders what the form holds. Each press is sent after the one before it has its answer: a press that orders what the one before it did gives that job another take. */
@@ -828,7 +692,6 @@
       order: sameness(ordered, label),
       seed: ordered.seed.trim(),
       model: draftModel(ordered),
-      prompt: ordered.prompt,
     };
     pending += 1;
     line = line.then(() => place(press)).finally(() => (pending -= 1));
@@ -857,8 +720,6 @@
       const added = job !== null;
       job ??= await postOrder(press.form);
       last = { id: job.id, order: press.order };
-      // the prompt is on the job now: nothing of it is lost when the form gets another
-      press.draft.filled = press.prompt;
       void showJob(job, added);
     } catch (error) {
       if (error instanceof Refused && error.error === "picture_gone") {
@@ -946,12 +807,9 @@
     }
   }
 
-  /** The form is ordered with its prompt, and that prompt is still being written. */
-  const unwritten = $derived(writing && (draft?.edit ?? false));
-
-  /** Orders what the form holds, unless it is being sent, or waits for its prompt. */
+  /** Orders what the form holds. */
   function submit() {
-    if (draft && !unwritten) {
+    if (draft) {
       order(draft);
     }
   }
@@ -986,59 +844,44 @@
     return { first, last, refs };
   }
 
-  /** Puts a job back into the form to be changed, with copies of its pictures: the form holds them once the job is deleted. Asks first when that would take the place of a prompt the user wrote. */
-  function edit(job: Job, from: "instruction" | "prompt") {
+  /** Puts a job's words back into the form to be changed, with copies of its pictures: the form holds them once the job is deleted. */
+  async function edit(job: Job) {
     if (!info || !draft) {
       return;
     }
     const mine = ++editing;
     const side = formOf?.r18;
-    // fetched at once, while the question is still to be answered
-    const copies = copiesOf(job);
-    const next = draftFrom(job, from, info, draft.model, draft.imageModel);
+    const next = draftFrom(job, info, draft.model, draft.imageModel);
     // the words and the pictures go in together: an order without the pictures is never made
-    const fill = async () => {
-      const got = await copies;
-      if (mine !== editing) {
-        return;
-      }
-      const slot = (one: Got | null) => (one === null ? null : held(one));
-      const filled = {
-        ...next,
-        first: slot(got.first),
-        last: slot(got.last),
-        refs: got.refs.map(held),
-      };
-      if (formOf?.r18 === side) {
-        putBack(filled, from, job);
-        return;
-      }
-      // the form of the other side of the zone came meanwhile: the job goes into the form of
-      // its own side, which comes back with its tabs
-      if (shelved) {
-        [shelved.first, shelved.last, ...shelved.refs].forEach(release);
-      }
-      filled.kind = info ? formKind(filled.kind, info) : filled.kind;
-      shelved = filled;
-    };
-    if (overwrites(draft) && next.prompt !== draft.prompt) {
-      ask({
-        title: "prompt を置き換える",
-        text: `今の prompt は、この${job.kind === "still" ? "静止画" : "動画"}の内容に置き換わります。`,
-        yes: "置き換える",
-        run: () => void fill(),
-      });
-    } else {
-      void fill();
+    const got = await copiesOf(job);
+    if (mine !== editing) {
+      return;
     }
+    const slot = (one: Got | null) => (one === null ? null : held(one));
+    const filled = {
+      ...next,
+      first: slot(got.first),
+      last: slot(got.last),
+      refs: got.refs.map(held),
+    };
+    if (formOf?.r18 === side) {
+      putBack(filled, job);
+      return;
+    }
+    // the form of the other side of the zone came meanwhile: the job goes into the form of
+    // its own side, which comes back with its tabs
+    if (shelved) {
+      [shelved.first, shelved.last, ...shelved.refs].forEach(release);
+    }
+    filled.kind = info ? formKind(filled.kind, info) : filled.kind;
+    shelved = filled;
   }
 
-  /** Makes `next` the form, and brings what is to be changed into sight. As it is, the form orders `job` again: 作る gives it another take. */
-  function putBack(next: Draft, from: "instruction" | "prompt", job: Job) {
+  /** Makes `next` the form, and brings its words into sight. As it is, the form orders `job` again: 作る gives it another take. */
+  function putBack(next: Draft, job: Job) {
     if (draft) {
       [draft.first, draft.last, ...draft.refs].forEach(release);
     }
-    leaveWriting();
     // a still that is put back on a desk that offers none any more is worded as a video
     next.kind = info ? formKind(next.kind, info) : next.kind;
     draft = next;
@@ -1046,12 +889,7 @@
       ? { id: job.id, order: sameness(next, shelf.current) }
       : null;
     problem = null;
-    // to the prompt when that is what was asked for, or all the job has
-    const toPrompt =
-      next.edit && (from === "prompt" || next.instruction === "");
-    void showForm().then(() =>
-      toPrompt ? editor?.focus() : words?.focus({ preventScroll: true }),
-    );
+    void showForm().then(() => words?.focus({ preventScroll: true }));
   }
 
   /** The new orders that are still to be kept, by label: until the server has one, what it answers for the label is the order that was. */
@@ -1365,35 +1203,6 @@
           : "どんな動画にしますか（日本語で書けます）"}
         {onkeydown}></textarea>
 
-      <label class="switch">
-        <input
-          type="checkbox"
-          role="switch"
-          bind:checked={draft.edit}
-          onchange={() => (problem = null)}
-        />
-        <span class="track" aria-hidden="true"></span>
-        <span>prompt を直してから作る</span>
-      </label>
-      {#if draft.edit}
-        <!-- made anew with the form: the caret, and a window open over the prompt, belong to
-             the form they were opened for -->
-        {#key draft}
-          <PromptEditor
-            bind:this={editor}
-            bind:value={draft.prompt}
-            wrote={draft.wrote}
-            {still}
-            {writing}
-            problem={writeProblem}
-            outdated={outdated(draft)}
-            onwrite={askWrite}
-            onstop={() => writer?.abort()}
-            {onkeydown}
-          />
-        {/key}
-      {/if}
-
       <div class="slots">
         <!-- one place for the two kinds: what a video begins with is what a still changes -->
         <Slot
@@ -1499,9 +1308,7 @@
               {/if}
             </label>
           {/if}
-          <button class="btn primary" type="submit" disabled={unwritten}>
-            作る
-          </button>
+          <button class="btn primary" type="submit">作る</button>
         </div>
       </div>
 
@@ -1708,20 +1515,6 @@
   </Modal>
 {/if}
 
-{#if question}
-  <Modal title={question.title} onclose={closeQuestion}>
-    <p class="confirm">{question.text}</p>
-    <div class="actions">
-      <button class="btn" type="button" data-autofocus onclick={closeQuestion}>
-        やめる
-      </button>
-      <button class="btn danger" type="button" onclick={answerYes}>
-        {question.yes}
-      </button>
-    </div>
-  </Modal>
-{/if}
-
 {#if moving}
   {@const job = moving}
   <Modal title="ラベルを移す" onclose={closeMove}>
@@ -1854,54 +1647,6 @@
 
     &::placeholder
       color: var(--c-muted)
-
-  // What chooses between the two ways to a video stands right under the words: off, the
-  // words are all there is to write; on, the prompt shows below to be written and changed.
-  .switch
-    display: flex
-    align-items: center
-    gap: var(--sp-2)
-    width: fit-content
-    max-width: 100%
-    font-size: var(--fs-sm)
-    cursor: pointer
-
-    input
-      position: absolute
-      opacity: 0
-      pointer-events: none
-
-    .track
-      flex-shrink: 0
-      position: relative
-      width: 36px
-      height: 20px
-      border: 1px solid var(--c-border)
-      border-radius: var(--radius-full)
-      background: var(--c-surface-raised)
-
-      &::after
-        content: ""
-        position: absolute
-        top: 3px
-        left: 3px
-        width: 12px
-        height: 12px
-        border-radius: var(--radius-full)
-        background: var(--c-muted)
-        transition: transform 120ms
-
-    input:checked + .track
-      border-color: var(--c-accent)
-      background: var(--c-accent-subtle)
-
-      &::after
-        background: var(--c-accent)
-        transform: translateX(16px)
-
-    input:focus-visible + .track
-      outline: 2px solid var(--c-accent)
-      outline-offset: 2px
 
   .slots
     display: grid

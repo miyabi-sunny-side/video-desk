@@ -4,13 +4,8 @@ use std::sync::Arc;
 
 use super::{
     Group, LOOKS_AT_800, Page, Rig, add_take, box_of, cards_are, choose, click, fill, in_sight,
-    label, made, nothing_spills, png, press, reopen, shows, unfold, until_is, within,
+    label, made, nothing_spills, png, press, shows, unfold, until_is, within,
 };
-
-/// The window that translates a passage of the prompt anew.
-const RETRANSLATE: &str = "desk.dialog('訳し直す')";
-/// Its field of the Japanese.
-const JAPANESE: &str = "desk.one('textbox', '日本語の訳', desk.dialog('訳し直す'))";
 
 /// What the mouse would press on each field and button of the window `dialog` finds (near
 /// its left end, at its middle and near its right end), where that is not the window: none,
@@ -37,18 +32,6 @@ const BEHIND: &str = "const [x, y, width, height] = desk.box(eval(arguments[0]))
       return vx < x + width * 0.9 && vx + vw > x + width * 0.1 && middle >= vy && middle <= vy + vh; \
     });";
 
-/// Selects `part` of the prompt as a mouse would: the page learns of it as it does of a
-/// selection made by hand.
-async fn select(page: &Page, part: &str) {
-    page.js(
-        "const box = desk.one('textbox', '動画の prompt'); const at = box.value.indexOf(arguments[0]); \
-         box.focus(); box.setSelectionRange(at, at + arguments[0].length);",
-        json!([part]),
-    )
-    .await;
-    page.key("Shift").await;
-}
-
 /// Turns the wheel beside the open window until the video of card `n` lies behind what
 /// `target` finds.
 async fn video_behind(page: &Page, n: usize, target: &str, height: f64) {
@@ -74,179 +57,6 @@ async fn video_behind(page: &Page, n: usize, target: &str, height: f64) {
         json!(n),
     )
     .await;
-}
-
-/// Opens the window that translates `passage` anew, and waits until its field shows.
-async fn translate_anew(page: &Page, passage: &str) {
-    select(page, passage).await;
-    click(page, "desk.one('button', '訳し直す')", Value::Null).await;
-    page.until(
-        "the field of the Japanese shows",
-        &format!("return desk.shows({JAPANESE});"),
-        Value::Null,
-    )
-    .await;
-}
-
-async fn the_window_that_translates_anew_opens_in_front_of_the_videos(
-    page: Arc<Page>,
-    desk: Arc<Rig>,
-) {
-    page.look("light", 1280, 800).await;
-    page.open(&desk.url("/")).await;
-    page.until(
-        "the cards hold their videos",
-        "return desk.cards().filter((card) => card.querySelector('video')).length === 3;",
-        Value::Null,
-    )
-    .await;
-    // the videos open, and a prompt written by the LLM to be changed before the next one
-    for n in 0..3 {
-        unfold(&page, n).await;
-    }
-    fill(&page, "desk.words()", "猫が振り向く").await;
-    click(&page, "desk.text('prompt を直してから作る')", Value::Null).await;
-    click(
-        &page,
-        "desk.one('button', 'prompt を書かせる')",
-        Value::Null,
-    )
-    .await;
-    page.until(
-        "the prompt is written",
-        "return /It begins\\. Slowly\\./.test(desk.one('textbox', '動画の prompt')?.value);",
-        Value::Null,
-    )
-    .await;
-
-    // what the window does, and that it is in the top layer in front of the videos and the
-    // header, is page.windows.test.ts's (jsdom); here, that nothing lies over its parts with a
-    // video behind it, then another one the list is scrolled to
-    let passage = "It begins. Slowly.";
-    for (n, theme) in [(0, "dark"), (1, "light")] {
-        page.look(theme, 1280, 800).await;
-        translate_anew(&page, passage).await;
-        video_behind(&page, n, JAPANESE, 800.0).await;
-        assert_eq!(
-            page.js(UNDER, json!([RETRANSLATE])).await,
-            json!([]),
-            "the {theme}"
-        );
-        nothing_spills(&page, theme).await;
-        page.shot(&format!("retranslate-over-videos-{theme}-1280"), false)
-            .await;
-        click(
-            &page,
-            &format!("desk.one('button', '閉じる', {RETRANSLATE})"),
-            Value::Null,
-        )
-        .await;
-        page.until(
-            "the window is gone",
-            &format!("return {RETRANSLATE} === null;"),
-            Value::Null,
-        )
-        .await;
-    }
-
-    // around it the scrim is what a press lands on: beside the window, not on the header, the
-    // list or the form behind it
-    for target in [
-        "desk.one('button', 'ラベルを足す')",
-        "desk.cards()[1].querySelector('video')",
-        "desk.make()",
-    ] {
-        translate_anew(&page, passage).await;
-        let at = box_of(&page, target, Value::Null).await;
-        let frame = box_of(&page, RETRANSLATE, Value::Null).await;
-        // the left end of the video, the middle of the rest: beside the window
-        let x = if target.contains("video") {
-            at[0] + 16.0
-        } else {
-            at[0] + at[2] / 2.0
-        };
-        let y = at[1] + at[3] / 2.0;
-        assert!(
-            x < frame[0] || x > frame[0] + frame[2],
-            "{target} at {x} is beside {frame:?}"
-        );
-        assert_eq!(
-            page.js(
-                &format!("return {target}.contains(document.elementFromPoint(arguments[0], arguments[1]));"),
-                json!([x, y]),
-            )
-            .await,
-            json!(false),
-            "{target} is not what a press at {x}, {y} lands on"
-        );
-        page.mouse("moved", x, y, "none").await;
-        page.mouse("pressed", x, y, "left").await;
-        page.mouse("released", x, y, "left").await;
-        page.until(
-            "the window is gone",
-            &format!("return {RETRANSLATE} === null;"),
-            Value::Null,
-        )
-        .await;
-    }
-}
-
-async fn the_window_that_translates_anew_opens_in_front_of_the_videos_at_a_width(
-    page: Arc<Page>,
-    desk: Arc<Rig>,
-) {
-    // on a window split into halves the videos are smaller: the list is long enough for the
-    // second and the third to be scrolled behind the window. What the window does with what is
-    // written in it is page.translate.test.ts's (jsdom)
-    let passage = "It begins. Slowly.";
-    for width in [900, 800, 400, 320] {
-        page.look("dark", width, 800).await;
-        reopen(&page, &desk).await;
-        cards_are(&page, 4, true).await;
-        for n in 0..4 {
-            unfold(&page, n).await;
-        }
-        fill(&page, "desk.words()", "猫が振り向く").await;
-        click(&page, "desk.text('prompt を直してから作る')", Value::Null).await;
-        click(
-            &page,
-            "desk.one('button', 'prompt を書かせる')",
-            Value::Null,
-        )
-        .await;
-        page.until(
-            "the prompt is written",
-            "return /It begins\\. Slowly\\./.test(desk.prompt()?.value);",
-            Value::Null,
-        )
-        .await;
-        for (n, theme) in [(1, "dark"), (2, "light")] {
-            let at = format!("{theme}, {width}px");
-            page.look(theme, width, 800).await;
-            translate_anew(&page, passage).await;
-            video_behind(&page, n, JAPANESE, 800.0).await;
-            assert_eq!(
-                page.js(UNDER, json!([RETRANSLATE])).await,
-                json!([]),
-                "{at}"
-            );
-            nothing_spills(&page, &at).await;
-            page.shot(&format!("retranslate-over-videos-{theme}-{width}"), false)
-                .await;
-            click(
-                &page,
-                &format!("desk.one('button', '閉じる', {RETRANSLATE})"),
-                Value::Null,
-            )
-            .await;
-            page.until(
-                "the window is gone",
-                &format!("return {RETRANSLATE} === null;"),
-                Value::Null,
-            )
-            .await;
-        }
-    }
 }
 
 async fn every_other_window_opens_in_front_of_the_videos(page: Arc<Page>, desk: Arc<Rig>) {
@@ -582,17 +392,6 @@ async fn a_picture_the_depot_no_longer_has_is_said_in_its_slot(page: Arc<Page>, 
 pub(super) const GROUPS: &[Group] = &[
     (
         set_up!(|desk| {
-            for words in ["一本目の動画", "二本目の動画", "三本目の動画"] {
-                made(&desk, &[("instruction", words)]).await;
-            }
-        }),
-        &[test!(
-            "the window that translates anew opens in front of the videos; what lies around it is not pressed",
-            the_window_that_translates_anew_opens_in_front_of_the_videos
-        )],
-    ),
-    (
-        set_up!(|desk| {
             label(&desk, "解説", false).await;
             for words in [
                 "一本目の動画",
@@ -605,10 +404,6 @@ pub(super) const GROUPS: &[Group] = &[
             add_take(&desk, "二本目の動画", None).await;
         }),
         &[
-            test!(
-                "the window that translates anew opens in front of the videos at a width",
-                the_window_that_translates_anew_opens_in_front_of_the_videos_at_a_width
-            ),
             test!(
                 "every other window opens in front of the videos, and closes on Escape",
                 every_other_window_opens_in_front_of_the_videos

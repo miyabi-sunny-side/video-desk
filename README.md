@@ -10,11 +10,6 @@ page turns that into a video and plays it:
 3. ComfyUI generates the video. The page shows where the job stands and plays the result.
 4. With nothing left to make, the GPU is given back.
 
-You can also have the prompt written first, without a video. The page shows it to be changed,
-translates a passage of it back into Japanese, writes that passage anew from what you correct
-there, and then makes the video from the prompt as it stands
-(["Changing the prompt before the video is made"](#changing-the-prompt-before-the-video-is-made)).
-
 With image models in the settings the form also orders **stills**: one picture, made from
 your words alone or by changing a picture you hand in, such as a frame of a video the page
 made. A still can be changed again, and it can become the first picture, the last picture
@@ -148,15 +143,6 @@ first and the videos follow below it.
   1 秒 is for a pose that is held a moment longer, or for a short bridge between a first and a
   last picture; it lasts a little less than a second
   (["How long a video is"](#how-long-a-video-is)).
-- The switch under your words, prompt を直してから作る ("change the prompt, then make"), opens
-  a second box for the prompt itself. prompt を書かせる has the LLM write the prompt into it
-  and makes no video. Change it as you like: 作る makes the video from what the box holds.
-  You can also write the whole prompt there yourself and leave your words out, which is the
-  way to still make a video while the LLM is down. With the switch off, the box is not used.
-- 訳し直す ("translate anew"), beside the prompt, takes what you selected in it, or the
-  sentence the caret is in, and shows it in Japanese. Correct the Japanese to what you
-  meant, press 英語にする, and 置き換える puts the new English in the place of the passage
-  (["Translating a passage anew"](#translating-a-passage-anew)).
 - Each job is one row at first: a small picture of what it made, an icon of what it makes (a
   strip of film for a video, a picture for a still), and its state and your words, cut to a
   line. The icon is there before anything is made as well, and in a window narrower than
@@ -165,10 +151,12 @@ first and the videos follow below it.
   page or the tab folds them all. An open job shows all of your words, your steps said back in
   your language while it is made, the video and the icons.
 - 詳しく opens the written prompt, the seed and the model the take on show was made with, how
-  long it took and, for a failure, the reason; この prompt を直して作る there puts that prompt into the prompt box, beside the
-  job's words. The icons add a take to the job with the model of the take on show, put the
-  job back into the form to change it, and delete it with all its takes (the red trash can at
-  the right end, which asks first); while a take is made, a square at the left end stops it.
+  long it took and, for a failure, the reason. The icons add a take to the job with the model
+  of the take on show, put the job's words and pictures back into the form to change them,
+  and delete it with all its takes (the red trash can at the right end, which asks first);
+  while a take is made, a square at the left end stops it. A job ordered through the API
+  with a prompt of its own goes back into the form by its words alone: made from there, they
+  are a new job whose prompt the LLM writes.
   Where the settings offer more than one model for what the job makes, the stack of layers
   right of the icon that adds a take opens a menu of those models: one adds a take of it, and
   全部のモデルで作る ("make with every model") adds a take of each, the model of the take on
@@ -378,9 +366,9 @@ switch for stills, and an order for one is refused.
    Words of yours that the LLM copied to no step are named to it and it is asked again, up to
    three times. What is still missing after that is told on the job ("prompt に入らなかった
    部分"), and the video is made all the same. The steps said back are what the page shows
-   while the video is made. A job that was ordered with its prompt skips this step: the
-   prompt is used as it came, and nothing is added to it
-   (["Changing the prompt before the video is made"](#changing-the-prompt-before-the-video-is-made)).
+   while the video is made. A job that was ordered with its prompt through the API skips
+   this step: the prompt is used as it came, and nothing is added to it
+   ([`prompt`](#http-api)).
    The prompt is written as soon as the job is ordered, while the GPU makes other videos: the
    LLM writes one prompt at a time, in the order the jobs were ordered, and a job's prompt is
    written once for all its [takes](#takes-of-a-job).
@@ -646,62 +634,6 @@ The endpoint keeps no sessions: every request is answered on its own, whatever s
 carries. An agent that is connected goes on calling the tools after the desk is restarted or
 updated, without connecting again. It offers no event stream (`GET /mcp` answers 405).
 
-## Changing the prompt before the video is made
-
-There are two ways from your words to a video, chosen by the switch under them.
-
-- **Off: the words alone.** 作る hands your words to the LLM, and the video is made from the
-  prompt it writes. You see that prompt on the job.
-- **On: the prompt first.** A second box holds the prompt. prompt を書かせる sends your words,
-  the length, the shape and the pictures to the LLM as an order would, and puts the prompt
-  it writes into the box. No job is made, the GPU is not asked for, and nothing is kept on
-  disk. Under the box the page tells which of your words reached no step and, for a still
-  with pictures, where the prompt still differs from them (["Making a still"](#making-a-still));
-  behind 書かれた手順を日本語で読む it says your steps back in your language. 作る then makes
-  the video from the box as it stands. The LLM is not asked again, and nothing is added: neither the
-  line that rules background music out, nor a sentence for a reference picture the prompt
-  does not name.
-
-The prompt does not follow what you change afterwards. Its timeline is written for the
-length that was chosen then. After another length, other pictures or other words the page
-says so, and writing the prompt anew brings them in. While the prompt is being written,
-やめる breaks it off.
-
-What you wrote into the prompt box is not replaced without a question: neither by a prompt
-written anew, nor by a job that is put back into the form. The page does not ask when the
-box holds what the LLM wrote, what a job brought, or what a video was just ordered with:
-that is still to be had.
-
-A job that was ordered with a prompt keeps your words as its instruction and the prompt
-beside them. The pencil on its card puts both back into the form, and ordering it once more
-unchanged adds a take to it, made from the same prompt.
-
-### Translating a passage anew
-
-The LLM carries your words over into English, and a nuance can get lost on the way. 訳し直す
-is for checking a passage of the prompt and saying it again:
-
-1. Put the caret into the prompt, or select a part of it. With a selection, the passage is
-   what is selected. With the caret alone it is the sentence the caret is in. In a line of
-   the timeline it is the whole step of that line without its time (`- [0s-2.5s]`), and in
-   a line such as `- Camera: …` the sentence without the name of the line. On an empty line
-   and on a heading (`Timeline:`) there is nothing to translate. The button can be pressed
-   while the focus is in the prompt, or went from the prompt straight to the button.
-2. 訳し直す opens a window with the passage and its Japanese translation. The translation is
-   literal: it shows what the English says, not what it should have said.
-3. Where that is not what you meant, write what you meant into the Japanese. 英語にする (or
-   Ctrl+Enter) has it translated into English. The LLM is given the rest of the prompt and
-   the passage that is replaced along with it, so that it calls people and things what the
-   prompt calls them.
-4. 置き換える puts the English in the place of the passage. What stands around it, such as
-   the time at the start of the line, stays, and Ctrl+Z in the prompt undoes it. Closing the
-   window (Esc, the cross, or a click beside it) changes nothing.
-
-Spoken words, which stand in quotes in their original language, and the tags of the
-pictures (`<Picture 1>`, or `<image1>` in a prompt for a `qwen-image-2.1` model) are not
-translated. A translation that did not keep one
-of them is asked for once more; when it is still missing then, the window says which.
-
 ## Making a still
 
 Where the settings name image models, the form begins with a choice: 動画 or 静止画. For a
@@ -794,9 +726,9 @@ kinds of fault are acted on:
 
 On a fault, the LLM writes its answer once more, told where, and that answer is used if it
 has fewer faults and leaves no more of your words out. A fault still found is told on the
-job and under the prompt box ("prompt が指示と食い違う所: …"); the still is made all the same.
+job ("prompt が指示と食い違う所: …"); the still is made all the same.
 This costs one more request to the LLM, and two more on a fault. A reading the LLM does not
-answer leaves the prompt as it was written, and a prompt you bring or change yourself is
+answer leaves the prompt as it was written, and a prompt you bring yourself is
 used as it is.
 
 These two forms were chosen by making the same orders in several forms with the
@@ -804,11 +736,6 @@ These two forms were chosen by making the same orders in several forms with the
 for "two eggs"; told as a narration of the finished picture, both dropped things that were
 to stay. From words alone it was the other way round: with details the LLM added, a
 watercolour came out as a photograph and three apples as two.
-
-The switch prompt を直してから作る, the prompt box and 訳し直す work for a still as they do
-for a video (["Changing the prompt before the video is made"](#changing-the-prompt-before-the-video-is-made)).
-A prompt that was written for a video is not rewritten when the form is switched to a
-still, or the other way round: the page says that the order has changed since.
 
 **The graph.** The pictures are uploaded and one of three graphs is queued, by the family of
 the model. For `minimax-h3-image`: `MiniMaxH3ImageConditioning`, sampled by `KSampler` at
@@ -987,8 +914,8 @@ A label marked R18 is a zone, for videos that must not turn up among the others:
   it still owes under `r18/owed/` in the state directory (prompt ids, file names and the
   names of its uploaded pictures, nothing of what it shows), and it is done in the same way.
   ["Limits"](#limits) says what this does not reach.
-- On the page, what you write into the form under an R18 tab stays with the R18 tabs, the
-  prompt box included: under the other tabs the form holds what you wrote there. A job or a
+- On the page, what you write into the form under an R18 tab stays with the R18 tabs: under
+  the other tabs the form holds what you wrote there. A job or a
   still sent to the form goes into the form of the tab it was sent from, also when another
   tab is opened before its pictures arrive.
 - The reference pictures of its jobs go into the depot's zone, under `r18/refs/`
@@ -997,13 +924,10 @@ A label marked R18 is a zone, for videos that must not turn up among the others:
 - **Its pictures go into orders under R18 labels only.** An order under an ordinary label, or
   under none, that names a picture of one of its jobs (`job:`, `still:`) or an item
   video-desk put into the depot's zone (`depot:video-desk/r18/…`, also as the item a file
-  came from, `ref_depot` and the like) is refused with `400` and `label_zoned`, and so is
-  writing a prompt for it. A picture of a job that came from that item counts as well, also
+  came from, `ref_depot` and the like) is refused with `400` and `label_zoned`. A picture of a job that came from that item counts as well, also
   after the job is taken out of the R18 label. Nothing more of the picture is looked at: the
   answer is the same whether the picture is there or not. Pictures are used as before within
   the zone, among the other labels, and from those into the zone.
-- Writing a prompt for the form and translating a passage keep nothing: the words go to the
-  LLM and come back to the page, and neither a file nor a job is made.
 - The log names a job of an R18 label by its id and does not say why it failed. The reason
   is on the job.
 
@@ -1229,8 +1153,6 @@ picture a still changes are not.
 | `GET /api/jobs` | The jobs outside the R18 labels, newest first |
 | `GET /api/jobs?label={id}` | The jobs under one label, R18 or not, in the order of the label, with `videos` as above. `404` for a label that does not exist |
 | `POST /api/jobs` | Orders a video, or a still (multipart form, below). `201` with the job |
-| `POST /api/prompts` | Has the LLM write the prompt of an order, and makes no job (the same form). `200` with `{"prompt", "gist", "left_out", "differs"}` |
-| `POST /api/translate` | Translates a passage of a prompt into Japanese or into English. JSON `{"text", "to", "context", "replaces"}`. `200` with `{"text", "lost"}` |
 | `PATCH /api/jobs/{id}` | Puts a job under another label, chooses the take it uses, or both. JSON `{"label": "<id>"}`, `{"chosen": <n>}`, or `{"chosen": null}` for none |
 | `POST /api/jobs/{id}/cancel` | Stops the takes of a job that wait or run |
 | `DELETE /api/jobs/{id}` | Deletes a job with its takes. `204` once it is gone; `202` with the job while a take of it, under way, is stopped: the job goes once that take ends |
@@ -1292,44 +1214,6 @@ curl -s localhost:5018/api/jobs -F kind=still -F instruction='猫の毛を白く
 # answers {"id":"20261125-153012-2abc","kind":"still",…}; once it is done:
 curl -s -o white-cat.png localhost:5018/api/jobs/20261125-153012-2abc/still
 curl -s localhost:5018/api/jobs -F instruction='猫が振り向く' -F first=still:20261125-153012-2abc
-```
-
-`POST /api/prompts` takes the same form and reads `instruction` (required), `kind`,
-`seconds`, `shape`, `seed`, `first`, `last`, `base` and `ref` from it, and for a still
-`model` (or the first of `models`): the prompt names the pictures by the tags that image model reads (those of the
-model offered first when none is named, or the name is not on offer). Of `label` and the
-`_depot` fields it reads only whether the pictures may be used: under an ordinary label, or
-a label that is not there, the pictures of the R18 zone are refused as for an order. The
-other fields are not looked at. It
-answers with the `prompt` a job of that order would be made from, with `gist`, the steps
-said back in the language of the instruction, with `left_out`, the parts of the
-instruction that reached no step, and with `differs`, where the LLM, reading the prompt of a
-still with pictures once more, still finds it to differ from the instruction (empty for a
-video and for a still from words alone). An order that would be refused is refused in the same
-way, and `502` with `llm_unavailable` says that the LLM did not write the prompt. To make
-the video from it, send it back as `prompt`:
-
-```sh
-curl -s localhost:5018/api/prompts -F instruction='猫が窓の外を見て、こちらへ振り向く'
-# answers {"prompt":"A cat sits on a windowsill …\n\nTimeline:\n- [0s-2.5s] …",
-#   "gist":"猫が窓の外を見ます。こちらへ振り向きます。","left_out":[],"differs":[]}
-curl -s localhost:5018/api/jobs -F instruction='猫が窓の外を見て、こちらへ振り向く' \
-  -F prompt='A cat sits on a windowsill and looks out. Then it turns its head to the camera.'
-```
-
-`POST /api/translate` takes `text`, the passage (at most 2000 letters), and `to`: `ja` to
-read an English passage in Japanese, `en` to write English from Japanese. Two more are
-optional and help the LLM to keep to the names the prompt uses: `context`, the prompt the
-passage stands in (one of more than 12000 letters is left out), and, for `en`, `replaces`,
-the English passage the translation takes the place of. The answer holds the translation
-in `text` and, in `lost`, the spoken words and picture tags of the passage that it did not
-keep. A passage that is empty or too long answers `400` with `text_empty` or
-`text_too_long`, and an LLM that did not translate it `502` with `llm_unavailable`.
-
-```sh
-curl -s localhost:5018/api/translate -H 'Content-Type: application/json' \
-  -d '{"text": "The cat turns its head toward the camera.", "to": "ja"}'
-# answers {"text":"猫がカメラの方へ頭を向けます。","lost":[]}
 ```
 
 Labels, and a job under one of them:
@@ -1622,27 +1506,9 @@ around them.
 - A prompt that comes with an order is used as it is. Background music is ruled out only
   when the prompt says so (`non_diegetic_music: N/A`), and the model ignores a reference
   picture whose tag (`<Picture 1>`) the prompt does not hold.
-- Writing a prompt for the form, and translating a passage, ask the LLM at once, also
-  while it writes for a job; how the two are served is up to the LLM's server. A request
-  may take up to three minutes, a prompt up to three requests and a translation up to two.
-- A passage of more than 2000 letters is not translated: the window says so. Select a
-  shorter one. The answer is given room for two tokens for each letter of the passage; an
-  LLM whose context is smaller than a long passage, the prompt around it and that room
-  fails to translate it.
-- The prompt box, and what the LLM said about the prompt it wrote for it, are held by the
-  page alone: reloading the page empties them. A prompt that is being written when you
-  change between an R18 tab and another one is given up.
-- The sentences of a prompt are told apart by their marks: `.`, `!` and `?` before a space,
-  and 。！？. An abbreviation such as "e.g." ends a sentence there, and a line without marks
-  is one sentence. Select the passage where that is not the one you want.
-- The check on a translation sees whether the spoken words and the picture tags are still
-  there, not whether the rest is translated well: that is what the Japanese is shown for.
-  Everything in quotes is taken for spoken words, so a word that is quoted for emphasis is
-  carried over untranslated.
-- Undoing a replacement with Ctrl+Z was checked in Chromium only.
 - Pasting a picture while the window of a slot is open was checked in Chromium only.
-- A written prompt never asks for background music. To have some, put the job's prompt back
-  into the form (この prompt を直して作る) and describe the music after `non_diegetic_music:`.
+- A written prompt never asks for background music. To have some, order through the API with
+  a prompt of your own (`prompt`) that describes the music after `non_diegetic_music:`.
 - The check on left-out words sees which of your words the LLM copied to a step, not whether it
   translated them well: read the steps said back on the job to check that.
 - A video of 1 秒 lasts 0.92 seconds, and the next length that can be offered, 2 秒, lasts

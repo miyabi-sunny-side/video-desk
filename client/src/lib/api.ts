@@ -317,14 +317,12 @@ async function send<T>(
   method: string,
   url: string,
   body?: unknown,
-  signal?: AbortSignal,
 ): Promise<T> {
   return taken<T>(
     await fetch(url, {
       method,
       headers: body === undefined ? {} : { "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal,
     }),
   );
 }
@@ -398,49 +396,6 @@ export async function fetchPicture(
 
 export async function postOrder(form: FormData): Promise<Job> {
   return taken<Job>(await fetch("/api/jobs", { method: "POST", body: form }));
-}
-
-/** A prompt the LLM wrote for an order, without a video being made. */
-export interface Written {
-  prompt: string;
-  /** The steps of the instruction, said back in the user's language. */
-  gist: string;
-  /** The parts of the instruction that reached no step. */
-  left_out: string[];
-  /** Where the prompt of a still with pictures differs from the instruction. Empty for a video. */
-  differs: string[];
-}
-
-/** Has the LLM write the prompt of an order. `form` is the order (`promptForm`). */
-export async function writePrompt(
-  form: FormData,
-  signal: AbortSignal,
-): Promise<Written> {
-  return taken<Written>(
-    await fetch("/api/prompts", { method: "POST", body: form, signal }),
-  );
-}
-
-/** A passage in the other language. */
-export interface Translation {
-  text: string;
-  /** The spoken words and picture tags of the passage that the translation did not keep. */
-  lost: string[];
-}
-
-/** Has the LLM translate a passage of a prompt, into Japanese or into English. */
-export async function translate(
-  asked: {
-    text: string;
-    to: "ja" | "en";
-    /** The prompt the passage stands in. */
-    context: string;
-    /** The English passage a translation into English takes the place of. */
-    replaces?: string;
-  },
-  signal: AbortSignal,
-): Promise<Translation> {
-  return send<Translation>("POST", "/api/translate", asked, signal);
 }
 
 /** Adds a take to a job: with `seed`, written in digits, or a fresh one; with the model named `model` (one the desk offers for the job's kind), or the job's. Answers with the job. */

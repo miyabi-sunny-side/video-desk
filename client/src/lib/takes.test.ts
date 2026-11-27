@@ -682,6 +682,11 @@ describe("madeAs", () => {
     const still = job([take(1, "done")], { kind: "still" });
     expect(madeAs(still, draft)).toBe(false);
   });
+
+  it("is not so for a job made with a prompt the LLM did not write: the form orders its words, for the LLM to write one", () => {
+    expect(madeAs({ ...video, wording: "given" }, draft)).toBe(false);
+    expect(madeAs({ ...video, raw: true }, draft)).toBe(false);
+  });
 });
 
 describe("onOffer", () => {

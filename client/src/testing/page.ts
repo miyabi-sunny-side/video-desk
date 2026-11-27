@@ -161,25 +161,6 @@ export const orders = (desk: Desk) =>
   desk.asked
     .filter((one) => one.method === "POST" && one.path === "/api/jobs")
     .map((one) => one.body as FormData);
-/** The requests that had a prompt written, each the form it was. */
-export const writings = (desk: Desk) =>
-  desk.asked
-    .filter((one) => one.method === "POST" && one.path === "/api/prompts")
-    .map((one) => one.body as FormData);
-/** What the page asked the desk to translate, each request as it was sent. */
-export const translations = (desk: Desk) =>
-  desk.asked
-    .filter((one) => one.method === "POST" && one.path === "/api/translate")
-    .map(
-      (one) =>
-        one.body as {
-          text: string;
-          to: string;
-          context: string;
-          replaces?: string;
-        },
-    );
-
 /** The cards of the list, in their order: none while it is not there. */
 export function cards(): HTMLElement[] {
   const list = screen.queryByRole("list", { name: "作った動画" });
@@ -524,21 +505,6 @@ export async function press(
   }
 }
 
-/** The switch under the words: on, the form is made with its prompt as it stands. */
-export const editing = () =>
-  screen.getByRole<HTMLInputElement>("switch", {
-    name: "prompt を直してから作る",
-  });
-/** Switches it with the mouse: its words are what is pressed. */
-export const switchEditing = () =>
-  fireEvent.click(screen.getByText("prompt を直してから作る"));
-/** Where the prompt of a video is written and changed, while the switch is on. */
-export const prompt = () =>
-  screen.getByRole<HTMLTextAreaElement>("textbox", { name: "動画の prompt" });
-/** What has the LLM write the prompt of the form. */
-export const writer = () =>
-  screen.getByRole("button", { name: "prompt を書かせる" });
-
 /** Chooses what the form makes with the mouse: its name is what is pressed. */
 export const pickKind = (name: "動画" | "静止画") =>
   fireEvent.click(
@@ -551,9 +517,6 @@ export const stillWords = () =>
   screen.getByRole<HTMLTextAreaElement>("textbox", {
     name: "どんな絵にするか",
   });
-/** Where the prompt of a still is written and changed, while the switch is on. */
-export const stillPrompt = () =>
-  screen.getByRole<HTMLTextAreaElement>("textbox", { name: "静止画の prompt" });
 /** The select of the form that names the model. */
 export const model = () =>
   screen.getByRole<HTMLSelectElement>("combobox", { name: "モデル" });
@@ -602,39 +565,6 @@ export const closed = (name: string) =>
 /** A tab of the window a reference picture is chosen in: 同ラベル, 別ラベル or depot. */
 export const stockTab = (picker: HTMLElement, name: string) =>
   within(picker).getByRole("tab", { name });
-
-/** The words that say the prompt was written from another order. */
-export const OUTDATED = "指示や絵を変えた分は、書かせ直すと prompt に入ります";
-/** Has the LLM write the prompt of the form, once its button is there. */
-export const write = async () =>
-  fireEvent.click(
-    await screen.findByRole("button", { name: "prompt を書かせる" }),
-  );
-
-/** Selects `part` of `box` as a mouse does: the page learns of it as it does of a selection made by hand. */
-export async function select(box: HTMLTextAreaElement, part: string) {
-  const at = box.value.indexOf(part);
-  box.focus();
-  box.setSelectionRange(at, at + part.length);
-  await fireEvent.keyUp(box, { key: "Shift" });
-}
-/** What opens the window that translates a passage of the prompt anew. */
-export const again = () =>
-  screen.getByRole<HTMLButtonElement>("button", { name: "訳し直す" });
-/** That window, and what it holds. */
-export const retranslate = () => dialog("訳し直す");
-export const japanese = () =>
-  within(retranslate()).getByRole<HTMLTextAreaElement>("textbox", {
-    name: "日本語の訳",
-  });
-export const toEnglish = () =>
-  within(retranslate()).getByRole<HTMLButtonElement>("button", {
-    name: "英語にする",
-  });
-export const replace = () =>
-  within(retranslate()).getByRole<HTMLButtonElement>("button", {
-    name: "置き換える",
-  });
 
 /** The takes of an open card; `null` where it lists none. */
 export const takeList = (card: HTMLElement) =>

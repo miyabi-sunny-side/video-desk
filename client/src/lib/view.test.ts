@@ -12,7 +12,6 @@ import {
   goneAt,
   imageModelFor,
   images,
-  lost,
   stillName,
   wanted,
   refsRoom,
@@ -24,11 +23,7 @@ import {
   madeWith,
   modelFor,
   orderForm,
-  overwrites,
-  promptForm,
-  outdated,
   unready,
-  writtenFrom,
   pickThumb,
   pictureName,
   placeName,
@@ -509,7 +504,7 @@ describe("when", () => {
 });
 
 describe("drafts", () => {
-  it("are untouched while they hold no words, prompt, seed or picture of the user's", () => {
+  it("are untouched while they hold no words, seed or picture of the user's", () => {
     const empty = emptyDraft(INFO);
     expect(untouched(empty)).toBe(true);
     expect(
@@ -518,7 +513,6 @@ describe("drafts", () => {
         kind: "still",
         seconds: 8,
         shape: "tall",
-        edit: true,
       }),
       "what is chosen from a list is not written",
     ).toBe(true);
@@ -526,7 +520,6 @@ describe("drafts", () => {
     const picture: Pick = { kind: "depot", source: "comfyui", path: "a.png" };
     for (const touched of [
       { instruction: "猫" },
-      { prompt: "A cat." },
       { seed: "42" },
       { first: picture },
       { last: picture },
@@ -542,10 +535,6 @@ describe("drafts", () => {
     expect(emptyDraft(INFO)).toEqual({
       kind: "video",
       instruction: "",
-      edit: false,
-      prompt: "",
-      filled: "",
-      wrote: null,
       seconds: 5,
       shape: "wide",
       seed: "",
@@ -558,9 +547,7 @@ describe("drafts", () => {
   });
 
   it("take over the model of a job, as far as it is still on offer", () => {
-    expect(draftFrom(job(), "instruction", INFO, "本体 B").model).toBe(
-      "本体 A",
-    );
+    expect(draftFrom(job(), INFO, "本体 B").model).toBe("本体 A");
     expect(modelFor(job({ model: MODEL_B }), INFO, "本体 A")).toBe("本体 B");
     // renamed since the job was made: a model is its file
     const renamed = { ...MODEL_A, name: "旧い名前" };
@@ -599,13 +586,9 @@ describe("drafts", () => {
         refs: [{ file: "ref1.jpg", width: 1, height: 1 }],
       },
     });
-    expect(draftFrom(made, "instruction", INFO, "本体 B")).toEqual({
+    expect(draftFrom(made, INFO, "本体 B")).toEqual({
       kind: "video",
       instruction: "猫が振り向く",
-      edit: false,
-      prompt: "",
-      filled: "",
-      wrote: null,
       seconds: 8,
       shape: "tall",
       seed: "",
@@ -618,117 +601,21 @@ describe("drafts", () => {
     });
   });
 
-  it("can take over the written prompt beside the words, to be changed", () => {
-    const draft = draftFrom(job(), "prompt", INFO, "本体 B");
-    expect(draft.instruction).toBe("猫が振り向く");
-    expect(draft.prompt).toBe("A cat turns.");
-    expect(draft.filled, "nothing the user wrote").toBe("A cat turns.");
-    expect(draft.edit).toBe(true);
-    // a job that never got as far as a prompt has only its words
-    const unwritten = draftFrom(
-      job({ prompt: null }),
-      "prompt",
-      INFO,
-      "本体 B",
-    );
-    expect(unwritten.instruction).toBe("猫が振り向く");
-    expect(unwritten.prompt).toBe("");
-    expect(unwritten.edit).toBe(false);
-  });
-
-  it("take over the prompt a job came with, whichever way the job is put back", () => {
+  it("take over the words alone of a job that came with its prompt, or whose words were its prompt", () => {
     const given = job({ wording: "given", prompt: "A cat turns its head." });
-    for (const words of ["instruction", "prompt"] as const) {
-      const draft = draftFrom(given, words, INFO, "本体 B");
-      expect(draft.instruction).toBe("猫が振り向く");
-      expect(draft.prompt).toBe("A cat turns its head.");
-      expect(draft.edit).toBe(true);
-    }
-  });
-
-  it("put the words of a job that were its prompt where the prompt is written", () => {
+    expect(
+      draftFrom(given, INFO, "本体 B"),
+      "as a job whose prompt the LLM wrote",
+    ).toEqual(draftFrom(job(), INFO, "本体 B"));
     const raw = job({ raw: true, instruction: "A cat turns.", prompt: null });
-    for (const words of ["instruction", "prompt"] as const) {
-      const draft = draftFrom(raw, words, INFO, "本体 B");
-      expect(draft.instruction).toBe("");
-      expect(draft.prompt).toBe("A cat turns.");
-      expect(draft.edit).toBe(true);
-    }
-  });
-});
-
-describe("what the LLM wrote for the form", () => {
-  const wrote = (draft: Draft) => ({
-    gist: "",
-    leftOut: [],
-    differs: [],
-    from: writtenFrom(draft),
-  });
-
-  it("is outdated once the order it was written from is another", () => {
-    const file = new File(["x"], "a.png");
-    const draft: Draft = {
-      ...emptyDraft(INFO),
-      instruction: "猫が振り向く",
-      edit: true,
-      first: { kind: "file", file, url: "blob:1" },
-    };
-    expect(outdated(draft), "nothing was written").toBe(false);
-    draft.prompt = "A cat turns.";
-    draft.wrote = wrote(draft);
-    expect(outdated(draft)).toBe(false);
-    // what the LLM is not told changes nothing
-    expect(
-      outdated({ ...draft, prompt: "A cat turns twice.", model: "本体 A" }),
-    ).toBe(false);
-    expect(outdated({ ...draft, instruction: " 猫が振り向く\n" })).toBe(false);
-    for (const change of [
-      { instruction: "猫が二度振り向く" },
-      { seconds: 8 },
-      { shape: "tall" as const },
-      { seed: "7" },
-      { first: null },
-      { first: { kind: "file" as const, file, url: "blob:2" } },
-      { last: { kind: "file" as const, file, url: "blob:3" } },
-      { first: { kind: "gone" as const } },
-      { refs: [{ kind: "depot" as const, source: "a", path: "b.png" }] },
-    ]) {
-      expect(outdated({ ...draft, ...change }), JSON.stringify(change)).toBe(
-        true,
-      );
-    }
-  });
-
-  it("is replaced without a question unless words the user wrote would go", () => {
-    const draft: Draft = { ...emptyDraft(INFO), edit: true };
-    expect(overwrites(draft), "an empty prompt").toBe(false);
-    expect(overwrites({ ...draft, prompt: "  \n" })).toBe(false);
-    expect(overwrites({ ...draft, prompt: "A cat turns." })).toBe(true);
-    // as the page put it there: written by the LLM, or taken from a job
-    const filled = { ...draft, prompt: "A cat turns.", filled: "A cat turns." };
-    expect(overwrites(filled)).toBe(false);
-    expect(overwrites({ ...filled, prompt: "A cat turns twice." })).toBe(true);
-    expect(
-      overwrites(draftFrom(job(), "prompt", INFO, "本体 B")),
-      "the prompt of a job is still on the job",
-    ).toBe(false);
+    expect(draftFrom(raw, INFO, "本体 B")).toEqual({
+      ...draftFrom(job(), INFO, "本体 B"),
+      instruction: "A cat turns.",
+    });
   });
 });
 
 describe("unready", () => {
-  it("names what an order with a prompt of its own still lacks", () => {
-    const draft: Draft = { ...emptyDraft(INFO), instruction: "猫が振り向く" };
-    expect(unready(draft, INFO)).toBeNull();
-    expect(
-      unready({ ...draft, edit: true, prompt: "A cat turns." }, INFO),
-    ).toBeNull();
-    expect(unready({ ...draft, edit: true, prompt: " \n" }, INFO)).toBe(
-      "prompt が空です。書くか、「prompt を書かせる」で書かせてください",
-    );
-    // without a prompt of its own the server says what is missing
-    expect(unready({ ...draft, instruction: "" }, INFO)).toBeNull();
-  });
-
   it("says how many reference pictures are too many for what is ordered", () => {
     const picture: Pick = { kind: "depot", source: "comfyui", path: "a.png" };
     const refs = (n: number) => Array.from({ length: n }, () => picture);
@@ -768,10 +655,6 @@ describe("unready", () => {
       unready({ ...still, last: gone }, INFO),
       "what a still does not send",
     ).toBeNull();
-    // the prompt is written from the same pictures: the same check, without the prompt's
-    expect(lost({ ...draft, edit: true, first: gone })).toBe(said("開始画"));
-    expect(lost({ ...draft, edit: true, prompt: "" })).toBeNull();
-    expect(lost({ ...still, last: gone })).toBeNull();
   });
 });
 
@@ -909,15 +792,12 @@ describe("sameness", () => {
     // the model is the take's: another one makes another take of the same job
     expect(draft.model).toBe("本体 B");
     expect(sameness({ ...draft, model: "本体 A" }, "default")).toBe(same);
-    // a prompt that does not go with the order
-    expect(sameness({ ...draft, prompt: "A cat." }, "default")).toBe(same);
   });
 
   it("is another once anything else the order carries is changed, or its label", () => {
     const changes: Partial<Draft>[] = [
       { instruction: "猫が振り向く。" },
       { kind: "still" },
-      { edit: true, prompt: "A cat." },
       { seconds: 3 },
       { shape: "tall" },
       // the same file, chosen once more
@@ -935,10 +815,6 @@ describe("sameness", () => {
       ).not.toBe(same);
     }
     expect(sameness(draft, "other")).not.toBe(same);
-    const edited: Draft = { ...draft, edit: true, prompt: "A cat." };
-    expect(sameness({ ...edited, prompt: "A dog." }, "default")).not.toBe(
-      sameness(edited, "default"),
-    );
   });
 
   it("leaves out what a still is not made with", () => {
@@ -982,10 +858,6 @@ describe("orderForm", () => {
     kind: "video",
     imageModel: "",
     instruction: "猫が振り向く",
-    edit: false,
-    prompt: "A cat turns its head.",
-    filled: "",
-    wrote: null,
     seconds: 8,
     shape: "square",
     seed: " 7 ",
@@ -1038,15 +910,6 @@ describe("orderForm", () => {
       ["ref", "file:b.png"],
       ["ref_depot", "video-desk/refs/b.png"],
     ]);
-    // the prompt is written from the same pictures
-    expect(
-      fields(promptForm(draft, "default")).filter(([name]) =>
-        (name as string).endsWith("_depot"),
-      ),
-    ).toEqual([
-      ["last_depot", "threejs/end.png"],
-      ["ref_depot", "video-desk/refs/b.png"],
-    ]);
     // a still sends the picture a video begins with as the one it changes
     const changed = orderForm(
       { ...draft, kind: "still", first: draft.last, imageModel: "画像 B" },
@@ -1060,20 +923,6 @@ describe("orderForm", () => {
     ]);
   });
 
-  it("carries the prompt only when the order is made with a prompt of its own", () => {
-    expect(orderForm(draft, "default").has("prompt")).toBe(false);
-    const form = orderForm({ ...draft, edit: true }, "default");
-    expect(form.get("prompt")).toBe("A cat turns its head.");
-    expect(form.get("instruction")).toBe("猫が振り向く");
-    // the words may be missing: the server takes the prompt for them
-    const alone = orderForm(
-      { ...draft, edit: true, instruction: "" },
-      "default",
-    );
-    expect(alone.get("instruction")).toBe("");
-    expect(alone.get("prompt")).toBe("A cat turns its head.");
-  });
-
   it("leaves out what was not given", () => {
     const form = orderForm(emptyDraft(INFO), "default");
     expect(form.has("raw")).toBe(false);
@@ -1081,29 +930,6 @@ describe("orderForm", () => {
     expect(form.has("seed")).toBe(false);
     expect(form.has("first")).toBe(false);
     expect(form.getAll("ref")).toEqual([]);
-  });
-
-  it("asks for a prompt with what the LLM is told and the label it is under, and no more", () => {
-    const form = promptForm({ ...draft, edit: true }, "20261125-101500-2abc");
-    expect([...form.keys()].sort()).toEqual([
-      "first",
-      "instruction",
-      "label",
-      "last",
-      "last_depot",
-      "ref",
-      "ref",
-      "ref_depot",
-      "seconds",
-      "seed",
-      "shape",
-    ]);
-    expect(form.get("instruction")).toBe("猫が振り向く");
-    expect(form.get("seconds")).toBe("8");
-    expect(form.get("seed")).toBe("7");
-    expect(form.getAll("ref")).toHaveLength(2);
-    // a picture of an R18 label is used under one alone: the desk tells by the label
-    expect(form.get("label")).toBe("20261125-101500-2abc");
   });
 });
 
@@ -1276,17 +1102,6 @@ describe("stills", () => {
         ["model", "画像 B"],
       ],
     );
-    expect(
-      fields(promptForm({ ...draft, edit: true, prompt: "A cat." }, "x")),
-    ).toEqual([
-      ["kind", "still"],
-      ["instruction", "猫の毛を白くする"],
-      ["seed", "7"],
-      ["base", "file:frame.png"],
-      ["ref", "file:20261124-153012-2abc-2.png"],
-      ["label", "x"],
-      ["model", "画像 B"],
-    ]);
   });
 
   it("leave the order of a video as it was", () => {
@@ -1321,23 +1136,8 @@ describe("stills", () => {
     expect(still.map(([name]) => name)).not.toContain("last");
   });
 
-  it("outdate a prompt that was written for a video, and the other way round", () => {
-    const draft = { ...emptyDraft(INFO), instruction: "猫" };
-    expect(writtenFrom({ ...draft, kind: "still" })).not.toBe(
-      writtenFrom(draft),
-    );
-    const changing = { ...draft, kind: "still" as const, first: base };
-    expect(writtenFrom(changing)).not.toBe(
-      writtenFrom({ ...changing, first: null }),
-    );
-    // what belongs to a video alone does not count
-    expect(writtenFrom({ ...changing, seconds: 8, last: base })).toBe(
-      writtenFrom(changing),
-    );
-  });
-
   it("come back into the form as a still, with the picture they changed where a video begins", () => {
-    const draft = draftFrom(still(), "instruction", INFO, "本体 A", "画像 A");
+    const draft = draftFrom(still(), INFO, "本体 A", "画像 A");
     expect(draft.kind).toBe("still");
     expect(draft.instruction).toBe("猫の毛を白くする");
     // its pictures come as copies (wanted): the picture it changed where a video begins
@@ -1345,11 +1145,8 @@ describe("stills", () => {
     expect(draft.imageModel).toBe("画像 B");
     expect(draft.model, "the video model the form shows").toBe("本体 A");
     expect(draft.seconds, "a length that is on offer").toBe(5);
-    expect(draft.edit).toBe(false);
-    const changed = draftFrom(still(), "prompt", INFO, "本体 A", "画像 A");
-    expect(changed.prompt).toBe("Change the fur of the cat to white.");
     // a video keeps the image model the form shows
-    const video = draftFrom(job(), "instruction", INFO, "本体 B", "画像 A");
+    const video = draftFrom(job(), INFO, "本体 B", "画像 A");
     expect(video.kind).toBe("video");
     expect(video.imageModel).toBe("画像 A");
     expect(video.first).toBeNull();
@@ -1386,29 +1183,6 @@ describe("stills", () => {
     expect(
       madeWith(still({ image_model: { ...IMAGE_Q, cfg: 1, loras: [] } })),
     ).toBe("seed 42・画像 Q（3 step・euler・2MP・PixelHead）");
-  });
-
-  it("have their prompt written for the image model of the form", () => {
-    const draft = { ...emptyDraft(INFO), kind: "still" as const };
-    const asked = (form: FormData) => form.get("model");
-    expect(
-      asked(
-        promptForm(
-          { ...draft, instruction: "猫", imageModel: "画像 Q" },
-          "default",
-        ),
-      ),
-      "the tags of a prompt have the form its model reads",
-    ).toBe("画像 Q");
-    expect(
-      asked(
-        promptForm({ ...draft, kind: "video", instruction: "猫" }, "default"),
-      ),
-      "a video is written the same for every model",
-    ).toBeNull();
-    // another model reads the same prompt: the desk rewrites its tags when it is ordered
-    const wrote = writtenFrom({ ...draft, imageModel: "画像 Q" });
-    expect(writtenFrom({ ...draft, imageModel: "画像 B" })).toBe(wrote);
   });
 
   it("take as many reference pictures as their model has room for", () => {

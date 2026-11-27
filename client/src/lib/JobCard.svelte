@@ -107,8 +107,8 @@
     onagain: (model: string | null) => void;
     /** Make the same thing with the models named: the job gets a take of each. */
     onwith: (models: string[]) => void;
-    /** Put the job's words (or its written prompt) back into the form. */
-    onedit: (words: "instruction" | "prompt") => void;
+    /** Put the job's words back into the form. */
+    onedit: () => void;
     /** Stop every take of the job that is not over. */
     oncancel: () => void;
     /** Delete the job, with every take of it: asked first. */
@@ -746,7 +746,7 @@
             type="button"
             aria-label="直して作る"
             title="直して作る"
-            onclick={() => onedit("instruction")}
+            onclick={onedit}
           >
             <Icon name="pencil" />
           </button>
@@ -864,19 +864,8 @@
           {:else if tookLine(at)}
             <p class="lines meta">{tookLine(at)}</p>
           {/if}
-          {#if with_ || job.prompt}
-            <div class="detail-foot">
-              <span class="meta made">{with_}</span>
-              {#if job.prompt}
-                <button
-                  class="btn"
-                  type="button"
-                  onclick={() => onedit("prompt")}
-                >
-                  この prompt を直して作る
-                </button>
-              {/if}
-            </div>
+          {#if with_}
+            <p class="lines meta made">{with_}</p>
           {/if}
         </details>
       {/if}
@@ -1425,13 +1414,5 @@
     overflow-wrap: anywhere
 
   .lines
-    margin-top: var(--sp-2)
-
-  .detail-foot
-    display: flex
-    flex-wrap: wrap
-    align-items: center
-    justify-content: space-between
-    gap: var(--sp-2)
     margin-top: var(--sp-2)
 </style>
