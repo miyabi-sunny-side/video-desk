@@ -13,7 +13,7 @@
     "format": "prettier --plugin=prettier-plugin-svelte --write \"src/**/*.{svelte,ts,css}\" \"*.{js,ts,html}\"",
     "format:check": "prettier --plugin=prettier-plugin-svelte --check \"src/**/*.{svelte,ts,css}\" \"*.{js,ts,html}\"",
     "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings --incremental",
-    "test": "vitest run",
+    "test": "NODE_OPTIONS=--max-semi-space-size=4 vitest run",
     "lint:design": "designmd lint ../DESIGN.md"
   },
   "devDependencies": {
