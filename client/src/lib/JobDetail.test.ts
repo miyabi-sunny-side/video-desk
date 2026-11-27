@@ -1,0 +1,302 @@
+import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { Info, Job, Kind, Phase, Take } from "./api";
+import Icon from "./Icon.svelte";
+import JobDetail from "./JobDetail.svelte";
+import JobRow from "./JobRow.svelte";
+
+const NOW = 2000;
+
+function take(n: number, phase: Phase, patch: Partial<Take> = {}): Take {
+  return {
+    n,
+    seed: 100 + n,
+    phase,
+    phase_since_unix: 1000,
+    waiting_for: [],
+    failure: phase === "failed" ? { at: "comfyui", message: "HTTP 500" } : null,
+    video: phase === "done" ? `video/desk/j1-t${n}_00001_.mp4` : null,
+    took: {
+      writing: null,
+      waiting: null,
+      swapping: null,
+      generating: phase === "done" ? 60 : null,
+    },
+    model: null,
+    image_model: null,
+    ...patch,
+  };
+}
+
+function job(
+  kind: Kind,
+  instruction: string,
+  takes: Take[],
+  patch: Partial<Job> = {},
+): Job {
+  const shown = takes.find((one) => one.phase === "done") ?? takes[0];
+  return {
+    id: "j1",
+    created_unix: 1000,
+    instruction,
+    raw: false,
+    seconds: kind === "still" ? 0 : 5,
+    shape: "wide",
+    seed: shown.seed,
+    pictures: { first: null, last: null, base: null, refs: [] },
+    phase: shown.phase,
+    phase_since_unix: shown.phase_since_unix,
+    waiting_for: shown.waiting_for,
+    failure: shown.failure,
+    prompt: null,
+    wording: "written",
+    gist: null,
+    video: shown.video,
+    took: shown.took,
+    label: "default",
+    model: shown.model,
+    kind,
+    image_model: shown.image_model,
+    takes,
+    chosen: null,
+    using: takes.find((one) => one.phase === "done")?.n ?? null,
+    take: shown.n,
+    last_take: Math.max(...takes.map((one) => one.n)),
+    ...patch,
+  };
+}
+
+const MODEL = {
+  name: "本体 A",
+  unet: "model-a.safetensors",
+  steps: 8,
+  sampler: "euler",
+  scheduler: "simple",
+};
+
+const INFO: Info = {
+  seconds: [3, 5],
+  default_seconds: 5,
+  max_refs: 9,
+  fps: 24,
+  depot: true,
+  ffmpeg: true,
+  models: [MODEL],
+  default_model: "本体 A",
+  image_models: [],
+  default_image_model: null,
+  max_still_pictures: 8,
+  max_steps: 8,
+  max_takes: 8,
+  video_megapixels: 0.4,
+  upscale: true,
+  version: "0.0.0",
+};
+
+const TWO: Info = {
+  ...INFO,
+  models: [MODEL, { ...MODEL, name: "本体 B", unet: "model-b.safetensors" }],
+};
+
+function renderRow(
+  one: Job,
+  props: Partial<Parameters<typeof JobRow>[1]> = {},
+) {
+  return render(JobRow, {
+    props: {
+      job: one,
+      now: NOW,
+      usual: () => null,
+      number: null,
+      grip: {},
+      onselect: () => {},
+      ondiscard: () => {},
+      ...props,
+    },
+  });
+}
+
+function renderDetail(
+  one: Job,
+  info: Info = INFO,
+  props: Partial<Parameters<typeof JobDetail>[1]> = {},
+) {
+  return render(JobDetail, {
+    props: {
+      job: one,
+      info,
+      now: NOW,
+      usual: () => null,
+      fps: 24,
+      ordering: "video",
+      onclose: () => {},
+      onframe: () => {},
+      oncorrect: () => {},
+      onuse: () => {},
+      onuseas: () => {},
+      onagain: () => {},
+      onwith: () => {},
+      onrefine: () => {},
+      onupscale: () => {},
+      onmilestone: () => {},
+      onedit: () => {},
+      oncancel: () => {},
+      ondelete: () => {},
+      ondiscard: () => {},
+      onforget: () => {},
+      onsettle: () => {},
+      onchoose: () => {},
+      onretake: () => {},
+      onmove: () => {},
+      onfollow: () => {},
+      onordered: () => {},
+      ...props,
+    },
+  });
+}
+
+function drawn(name: string): string {
+  const { container, unmount } = render(Icon, { props: { name } });
+  const svg = container.querySelector("svg")!.outerHTML;
+  unmount();
+  return svg;
+}
+
+describe("JobRow (compact shelf item)", () => {
+  afterEach(cleanup);
+
+  it("shows film or image kind icon across all phases and hides drag grip by default", () => {
+    const film = drawn("film");
+    const image = drawn("image");
+    for (const kind of ["video", "still"] as const) {
+      const { container, unmount } = renderRow(
+        job(kind, "りんごが転がる", [take(1, "done")]),
+      );
+      expect(container.querySelector(".rail")).toBeNull();
+      const mark = container.querySelector(".kind svg");
+      expect(mark?.outerHTML, kind).toBe(kind === "video" ? film : image);
+      unmount();
+    }
+  });
+
+  it("shows the left drag grip only when reordering mode is active", () => {
+    const { container } = renderRow(job("video", "一本目", [take(1, "done")]), {
+      reordering: true,
+      number: 1,
+    });
+    expect(container.querySelector(".rail .grip")).not.toBeNull();
+    expect(
+      screen.getByRole("button", { name: "1 本目。順番を入れ替える" }),
+    ).toBeTruthy();
+  });
+
+  it("names the row with kind, status, words, and tally", () => {
+    renderRow(
+      job("video", "三本の動画", [
+        take(1, "done"),
+        take(2, "done"),
+        take(3, "failed"),
+      ]),
+    );
+    expect(
+      screen.getByRole("button", {
+        name: "動画 三本の動画 候補 3 本・出来た 2 本",
+      }),
+    ).toBeTruthy();
+  });
+
+  it("shows milestone star when pinned", () => {
+    const { container } = renderRow(
+      job("video", "確定カット", [take(1, "done")], { milestone: true }),
+    );
+    expect(container.querySelector(".star-mark")).not.toBeNull();
+  });
+});
+
+describe("JobDetail (focused selection stage)", () => {
+  afterEach(cleanup);
+
+  it("renders 1-tap next-stage actions for draft video takes including refine and 2x upscale", async () => {
+    const onrefine = vi.fn();
+    const onupscale = vi.fn();
+    const onmilestone = vi.fn();
+    const draft = job(
+      "video",
+      "下書き動画",
+      [take(1, "done", { model: MODEL, sample_steps: 2 })],
+      { model: MODEL },
+    );
+    renderDetail(draft, INFO, { onrefine, onupscale, onmilestone });
+
+    await fireEvent.click(screen.getByRole("button", { name: "清書" }));
+    expect(onrefine).toHaveBeenCalledWith(1);
+
+    await fireEvent.click(screen.getByRole("button", { name: "2 倍化" }));
+    expect(onupscale).toHaveBeenCalledWith(1);
+
+    await fireEvent.click(
+      screen.getByRole("button", { name: "マイルストーン" }),
+    );
+    // Unadopted take gets adopted atomically when pinned as milestone
+    expect(onmilestone).toHaveBeenCalledWith(true, 1);
+  });
+
+  it("hides refine on full-step takes and hides 2x upscale when upscaling is disabled", () => {
+    const full = job("video", "本番動画", [take(1, "done", { model: MODEL })], {
+      model: MODEL,
+    });
+    renderDetail(full, { ...INFO, upscale: false });
+    expect(screen.queryByRole("button", { name: "清書" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "2 倍化" })).toBeNull();
+  });
+
+  it("keeps utility actions in the foot and marks adopted take in bold accent", () => {
+    const one = job(
+      "video",
+      "りんごが転がる",
+      [take(1, "done"), take(2, "done"), take(3, "failed")],
+      { chosen: 2, using: 2 },
+    );
+    const { container } = renderDetail(one, TWO);
+    const bins = screen.getAllByRole("button", { name: "消す" });
+    expect(bins).toHaveLength(1);
+    expect(container.querySelector(".foot .actions")?.lastElementChild).toBe(
+      bins[0],
+    );
+    const numbers = Array.from(
+      container.querySelectorAll<HTMLElement>(".takes .pill .n"),
+    );
+    expect(numbers.map((n) => n.classList.contains("adopted"))).toEqual([
+      false,
+      true,
+      false,
+    ]);
+    expect(
+      screen.getByRole("radio", { name: "候補 2・出来た・採用" }),
+    ).toBeTruthy();
+  });
+
+  it("plays video without loop and restarts from 0 when clicking the active ended take pill", async () => {
+    const { container } = renderDetail(
+      job("video", "りんごが転がる", [take(1, "done"), take(2, "done")]),
+    );
+    const video = container.querySelector("video")!;
+    expect(video.hasAttribute("controls")).toBe(true);
+    expect(video.loop).toBe(false);
+    const onShow = screen.getByRole("radio", { name: "候補 1・出来た・採用" });
+    Object.defineProperty(video, "paused", {
+      value: true,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(video, "currentTime", {
+      value: 5,
+      configurable: true,
+      writable: true,
+    });
+    await fireEvent(video, new Event("ended"));
+    await fireEvent.click(onShow);
+    expect(video.currentTime).toBe(0);
+  });
+});

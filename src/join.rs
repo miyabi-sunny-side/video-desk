@@ -65,15 +65,25 @@ pub const PROBE: [&str; 8] = [
 
 /// The videos of `label` that are joined, in the order they are joined: of each video job,
 /// the take in use ([`Job::using`]), in the order of the label ([`order::arranged`]), which is
-/// the order the page lists them in. `jobs` is oldest first, as the desk keeps them. A job
-/// none of whose takes was made has no part in it, and one with several takes has one.
+/// the order the page lists them in. When at least one finished video job under `label` is
+/// marked as a milestone, only finished milestone videos are joined. `jobs` is oldest first, as
+/// the desk keeps them. A job none of whose takes was made has no part in it, and one with
+/// several takes has one.
 #[must_use]
 pub fn sequence<'a>(jobs: &'a [Job], label: &str) -> Vec<(&'a Job, &'a Take)> {
-    order::arranged(jobs, label)
+    let videos: Vec<(&'a Job, &'a Take)> = order::arranged(jobs, label)
         .into_iter()
         .filter(|job| job.kind == Kind::Video)
         .filter_map(|job| Some((job, job.using()?)))
-        .collect()
+        .collect();
+    if videos.iter().any(|(job, _)| job.milestone) {
+        videos
+            .into_iter()
+            .filter(|(job, _)| job.milestone)
+            .collect()
+    } else {
+        videos
+    }
 }
 
 /// Reads the answer of `ffprobe` to [`PROBE`].
@@ -637,5 +647,29 @@ mod tests {
         );
         assert_eq!(complaint("前置き\n動画が無い".as_bytes(), 5), "動画が無い");
         assert_eq!(complaint(b"", 5), "");
+    }
+
+    #[test]
+    fn milestone_videos_take_precedence_over_unmarked_drafts_in_the_same_label() {
+        let mut draft = made("draft", 10, "study");
+        let mut cut1 = made("cut1", 20, "study");
+        cut1.milestone = true;
+        let mut keyframe = made("keyframe", 25, "study");
+        keyframe.kind = Kind::Still;
+        keyframe.milestone = true;
+        let mut cut2 = made("cut2", 30, "study");
+        cut2.milestone = true;
+
+        // When milestone videos exist, only milestone videos are joined.
+        let jobs = [draft.clone(), cut1, keyframe.clone(), cut2];
+        assert_eq!(ids(&sequence(&jobs, "study")), ["cut1", "cut2"]);
+
+        // A milestone still alone does not hide non-milestone videos.
+        draft.milestone = false;
+        let other = made("other", 40, "study");
+        assert_eq!(
+            ids(&sequence(&[draft, keyframe, other], "study")),
+            ["draft", "other"]
+        );
     }
 }

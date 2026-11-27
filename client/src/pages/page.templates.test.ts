@@ -17,6 +17,7 @@ import {
   cards,
   click,
   closed,
+  detail,
   dialog,
   drop,
   fill,
@@ -92,8 +93,8 @@ it("a still's card keeps the take on show as a template where it changed a pictu
   desk.has("猫が歩く");
   await listing(5);
   const button = async (job: Job) => {
-    await unfold(cardFor(job));
-    return saveOf(cardFor(job));
+    const panel = await unfold(cardFor(job));
+    return saveOf(panel);
   };
   expect((await button(made)).hasAttribute("disabled")).toBe(false);
   for (const [job, why] of [
@@ -106,8 +107,7 @@ it("a still's card keeps the take on show as a template where it changed a pictu
     expect(one.title).toBe(`${SAVE}（${why}）`);
   }
   // a video has neither this nor the panel that changed its last frame with phrases
-  await unfold(cardOf("猫が歩く"));
-  const video = cardOf("猫が歩く");
+  const video = await unfold(cardOf("猫が歩く"));
   expect(within(video).queryByRole("button", { name: SAVE })).toBeNull();
   expect(
     within(video).queryByRole("button", { name: /最後のコマを加工/ }),
@@ -122,7 +122,7 @@ it("the window that keeps a take starts with its words, model, prompt and pictur
   await listing(1);
   const card = cardOf("背景を白にして猫を少し大きくする");
   await unfold(card);
-  await click(saveOf(card));
+  await click(saveOf(detail()));
   const window = dialog(SAVE);
   const name = within(window).getByRole<HTMLInputElement>("textbox", {
     name: "名前",
@@ -156,7 +156,7 @@ it("the window that keeps a take starts with its words, model, prompt and pictur
   await fill(name, "白い背景");
   await click(within(window).getByRole("button", { name: "保存" }));
   await closed(SAVE);
-  await focusOn(() => saveOf(cardOf("背景を白にして猫を少し大きくする")));
+  await focusOn(() => saveOf(detail()));
   // what was not changed is the desk's to take from the take
   expect(changes("default").at(-1)).toEqual([
     "POST",
@@ -165,7 +165,7 @@ it("the window that keeps a take starts with its words, model, prompt and pictur
   ]);
 
   // a prompt and a model changed in the window are sent
-  await click(saveOf(card));
+  await click(saveOf(detail()));
   const again = dialog(SAVE);
   await fill(within(again).getByRole("textbox", { name: "名前" }), "灰色");
   await fill(
@@ -500,7 +500,7 @@ it("a take is kept and the templates are tidied with the keyboard alone", async 
   const job = changed("猫を白くする");
   await listing(1);
   await unfold(cardOf("猫を白くする"));
-  saveOf(cardOf("猫を白くする")).focus();
+  saveOf(detail()).focus();
   await press("Enter");
   const window = dialog(SAVE);
   const name = within(window).getByRole("textbox", { name: "名前" });
@@ -511,7 +511,7 @@ it("a take is kept and the templates are tidied with the keyboard alone", async 
   await focusOn(() => within(window).getByRole("button", { name: "保存" }));
   await press("Enter");
   await closed(SAVE);
-  await focusOn(() => saveOf(cardOf("猫を白くする")));
+  await focusOn(() => saveOf(detail()));
   expect(changes("default")).toEqual([
     ["POST", "", { job: job.id, take: 1, name: "猫を白くする" }],
   ]);

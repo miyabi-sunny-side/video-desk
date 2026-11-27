@@ -219,6 +219,8 @@ const ROUTES = [
   "DELETE /api/jobs/{}/takes/{}",
   "POST /api/jobs/{}/takes/{}/settle",
   "POST /api/jobs/{}/takes/{}/retake",
+  "POST /api/jobs/{}/takes/{}/refine",
+  "POST /api/jobs/{}/takes/{}/upscale",
   "GET /api/jobs/{}/pictures/{}",
   "GET /api/jobs/{}/takes/{}/still",
   "GET /api/jobs/{}/takes/{}/midway/{}",
@@ -246,6 +248,7 @@ const ORDERED = [
   "image_model",
   "wording",
   "steps",
+  "milestone",
 ];
 
 /** The words the jobs of the samples were ordered with. */
@@ -518,11 +521,15 @@ export function fakeDesk(options: { info?: string } = {}) {
     return { ...one, jobs: under.length, videos: listed(under).length };
   }
 
-  /** The ids of the finished videos among `under`: what an export of their label joins. */
+  /** The ids of the finished videos among `under`: what an export of their label joins. When any finished video is a milestone, only milestone videos are joined. */
   function listed(under: Job[]): string[] {
-    return under
-      .filter((job) => job.kind === "video" && job.using !== null)
-      .map((job) => job.id);
+    const finishedVideos = under.filter(
+      (job) => job.kind === "video" && job.using !== null,
+    );
+    const milestones = finishedVideos.filter((job) => job.milestone);
+    return (milestones.length > 0 ? milestones : finishedVideos).map(
+      (job) => job.id,
+    );
   }
 
   function answer(status: number, body?: unknown): Response {
@@ -910,16 +917,62 @@ export function fakeDesk(options: { info?: string } = {}) {
         one.shape = form.get("shape") as Shape;
       }
       const template = structuredClone(one);
+      const multiModels = form.getAll("models").map(String);
+      const firstModelName =
+        multiModels[0] ?? (form.get("model") as string | null);
       if (still) {
         one.image_model =
-          info.image_models.find((model) => model.name === form.get("model")) ??
+          info.image_models.find((model) => model.name === firstModelName) ??
           one.image_model;
       } else {
         one.model =
-          info.models.find((model) => model.name === form.get("model")) ??
+          info.models.find((model) => model.name === firstModelName) ??
           one.model;
       }
       ownModels(one.takes, template, one);
+      const stepsStr = form.get("steps");
+      const mpStr = form.get("megapixels");
+      const sampleSteps =
+        !still && typeof stepsStr === "string" && stepsStr.trim() !== ""
+          ? Number(stepsStr)
+          : undefined;
+      const megapixels =
+        !still && typeof mpStr === "string" && mpStr.trim() !== ""
+          ? Number(mpStr)
+          : undefined;
+      if (sampleSteps !== undefined) {
+        one.takes[0].sample_steps = sampleSteps;
+        (one as unknown as Record<string, unknown>).sample_steps = sampleSteps;
+      }
+      if (megapixels !== undefined) {
+        one.takes[0].megapixels = megapixels;
+        (one as unknown as Record<string, unknown>).megapixels = megapixels;
+      }
+      if (multiModels.length > 1) {
+        const added = kept("take-added").takes.at(-1)!;
+        for (const name of multiModels.slice(1)) {
+          const model = modelNamed(one, name);
+          const take: Take = stamped({
+            ...added,
+            n: one.last_take + 1,
+            model: one.model,
+            image_model: one.image_model,
+          });
+          if (model && still) {
+            take.image_model = model as ImageModel;
+          } else if (model) {
+            take.model = model as Model;
+          }
+          if (sampleSteps !== undefined) {
+            take.sample_steps = sampleSteps;
+          }
+          if (megapixels !== undefined) {
+            take.megapixels = megapixels;
+          }
+          one.takes.push(take);
+          one.last_take = take.n;
+        }
+      }
       // an empty prompt is none: the LLM writes one
       if (prompt.trim() !== "" && !raw) {
         one.prompt = prompt;
@@ -934,9 +987,14 @@ export function fakeDesk(options: { info?: string } = {}) {
       return answer(status(ordered), one);
     },
     "PATCH /api/jobs/{}": withJob((one, { body }) => {
-      const { label: under, chosen } = body as {
+      const {
+        label: under,
+        chosen,
+        milestone,
+      } = body as {
         label?: string;
         chosen?: number;
+        milestone?: boolean;
       };
       if (chosen !== undefined) {
         // which take the job then shows is the desk's rule: the state it answered with
@@ -945,7 +1003,20 @@ export function fakeDesk(options: { info?: string } = {}) {
       if (under !== undefined) {
         one.label = under;
       }
-      return answer(status(chosen === undefined ? "moved" : "chosen"), one);
+      if (milestone !== undefined) {
+        if (milestone) {
+          one.milestone = true;
+        } else {
+          delete one.milestone;
+        }
+      }
+      const sampleName =
+        chosen !== undefined
+          ? "chosen"
+          : milestone !== undefined
+            ? "milestone"
+            : "moved";
+      return answer(status(sampleName), one);
     }),
     "DELETE /api/jobs/{}": withJob((one) => {
       jobs.splice(jobs.indexOf(one), 1);
@@ -964,6 +1035,8 @@ export function fakeDesk(options: { info?: string } = {}) {
         retake?: number;
         model?: string;
         models?: string[];
+        steps?: number;
+        megapixels?: number;
       };
       if (asked.retake !== undefined) {
         strays.push("a take is made again under its own number, not added");
@@ -977,7 +1050,7 @@ export function fakeDesk(options: { info?: string } = {}) {
         return answer(400);
       }
       for (const model of models) {
-        const take = stamped({
+        const take: Take = stamped({
           ...added,
           n: one.last_take + 1,
           seed: seed ?? added.seed,
@@ -988,6 +1061,12 @@ export function fakeDesk(options: { info?: string } = {}) {
           take.image_model = model as ImageModel;
         } else if (model) {
           take.model = model as Model;
+        }
+        if (asked.steps !== undefined && one.kind === "video") {
+          take.sample_steps = asked.steps;
+        }
+        if (asked.megapixels !== undefined && one.kind === "video") {
+          take.megapixels = asked.megapixels;
         }
         one.takes.push(take);
         one.last_take = take.n;
@@ -1022,6 +1101,48 @@ export function fakeDesk(options: { info?: string } = {}) {
         image_model: take.image_model,
       });
       return answer(status("retaken"), one);
+    }),
+    "POST /api/jobs/{}/takes/{}/refine": withJob((one, { parts, body }) => {
+      const source = one.takes.find((take) => take.n === Number(parts[5]));
+      if (!source) {
+        return answer(404);
+      }
+      const req = (body ?? {}) as { steps?: number };
+      const added = kept("refined").takes.at(-1)!;
+      const take: Take = stamped({
+        ...added,
+        n: one.last_take + 1,
+        seed: source.seed,
+        model: source.model,
+        image_model: source.image_model,
+      });
+      if (req.steps !== undefined) {
+        take.sample_steps = req.steps;
+      }
+      if (source.megapixels !== undefined) {
+        take.megapixels = source.megapixels;
+      }
+      one.takes.push(take);
+      one.last_take = take.n;
+      return answer(status("refined"), one);
+    }),
+    "POST /api/jobs/{}/takes/{}/upscale": withJob((one, { parts }) => {
+      const source = one.takes.find((take) => take.n === Number(parts[5]));
+      if (!source) {
+        return answer(404);
+      }
+      const added = kept("upscaled").takes.at(-1)!;
+      const take: Take = stamped({
+        ...added,
+        n: one.last_take + 1,
+        seed: source.seed,
+        model: source.model,
+        image_model: source.image_model,
+        upscaled_from: source.n,
+      });
+      one.takes.push(take);
+      one.last_take = take.n;
+      return answer(status("upscaled"), one);
     }),
     "POST /api/jobs/{}/takes/{}/settle": withJob((one) => {
       // the takes that go and the one the job then shows are the desk's rule: the state it

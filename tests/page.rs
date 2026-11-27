@@ -532,14 +532,65 @@ async fn cards_are(page: &Page, n: usize, videos: bool) {
     .await;
 }
 
-/// Opens the `n`th card (from 0) with its row, unless it is open: every card begins folded.
+/// Selects only `label` among the model checkboxes in the creation workbench.
+async fn choose_model(page: &Page, label: &str) {
+    page.until(
+        &format!("model {label} can be chosen"),
+        "return desk.chooseModel(arguments[0]);",
+        json!([label]),
+    )
+    .await;
+}
+
+/// Switches to the creation workbench when detail or mobile list pane is active.
+async fn to_workbench(page: &Page) {
+    page.js("desk.toWorkbench();", Value::Null).await;
+    page.until(
+        "the creation workbench shows",
+        "return desk.shows(desk.words()) || desk.shows(desk.stillWords());",
+        Value::Null,
+    )
+    .await;
+}
+
+/// Ensures the job list shelf is visible (clicks the mobile `一覧` tab on viewports < 800px).
+async fn to_list(page: &Page) {
+    page.js("desk.toList();", Value::Null).await;
+    page.until(
+        "the shelf shows",
+        "const shelf = document.querySelector('.desk > .shelf'); return desk.shows(shelf);",
+        Value::Null,
+    )
+    .await;
+}
+
+/// Enables explicit reorder mode so left-edge drag grips appear.
+async fn enable_reorder(page: &Page) {
+    to_list(page).await;
+    let pressed = "return desk.reorderBtn()?.getAttribute('aria-pressed') === 'true';";
+    if page.js(pressed, Value::Null).await != json!(true) {
+        click(page, "desk.reorderBtn()", Value::Null).await;
+    }
+    page.until("reorder mode is enabled", pressed, Value::Null)
+        .await;
+}
+
+/// Selects the `n`th card (from 0) to open it in the focused detail stage.
 async fn unfold(page: &Page, n: usize) {
-    let open =
-        "return desk.opener(desk.cards()[arguments[0]])?.getAttribute('aria-expanded') === 'true';";
-    if page.js(open, json!([n])).await != json!(true) {
+    to_list(page).await;
+    let id = page
+        .until(
+            &format!("card {n} is listed"),
+            "const card = desk.cards()[arguments[0]]; return card ? card.id.slice(4) : null;",
+            json!([n]),
+        )
+        .await;
+    let open = "const detail = desk.detail(); \
+         return detail && desk.shows(detail) && detail.dataset.job === arguments[0];";
+    if page.js(open, json!([id])).await != json!(true) {
         click(page, "desk.opener(desk.cards()[arguments[0]])", json!([n])).await;
     }
-    page.until(&format!("card {n} is open"), open, json!([n]))
+    page.until(&format!("card {n} detail stage is open"), open, json!([id]))
         .await;
 }
 
@@ -750,9 +801,9 @@ async fn pictured(page: &Page) {
     .await;
 }
 
-/// The colour (of the test videos, or black) the middle of the video of the `n`th card shows,
-/// as the browser decodes the picture it stands on; null until it has one.
-const CARD_COLOUR: &str = "const video = desk.cards()[arguments[0]]?.querySelector('video'); \
+/// The colour (of the test videos, or black) the middle of the video in the open detail stage
+/// shows, as the browser decodes the picture it stands on; null until it has one.
+const CARD_COLOUR: &str = "const video = desk.detail()?.querySelector('video[controls]'); \
     return video && video.readyState >= 2 ? desk.nearest(desk.drawn(video)) : null;";
 
 // ---- running them ----

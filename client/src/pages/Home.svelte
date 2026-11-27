@@ -19,14 +19,18 @@
     moveJob,
     postOrder,
     putOrder,
+    refineTake,
     retake,
+    setMilestone,
     settleOn,
     startExport,
+    upscaleTake,
     type Export,
     type Info,
     type Job,
     type Kind,
     type Shape,
+    type TakeOptions,
   } from "../lib/api";
   import { browser } from "../lib/browser";
   import {
@@ -38,6 +42,7 @@
   } from "../lib/export";
   import { regain } from "../lib/focus";
   import Icon from "../lib/Icon.svelte";
+  import JobDetail from "../lib/JobDetail.svelte";
   import JobList from "../lib/JobList.svelte";
   import { keeper } from "../lib/keep";
   import { labelProblem, zoneLine } from "../lib/labels";
@@ -46,12 +51,12 @@
   import { closesStage, sequence, sources, taken } from "../lib/preview";
   import Preview from "../lib/Preview.svelte";
   import {
+    askPreview,
     refreshHold,
     refreshLabels,
     refreshTemplates,
     shelf,
   } from "../lib/shelf.svelte";
-  import TemplateWindow from "../lib/TemplateWindow.svelte";
   import Slot from "../lib/Slot.svelte";
   import { heard } from "../lib/stale";
   import { refRow, sentAt } from "../lib/steps";
@@ -65,10 +70,11 @@
     takeFile,
     type Last,
   } from "../lib/takes";
+  import TemplateWindow from "../lib/TemplateWindow.svelte";
   import {
     addRefs,
     draftFrom,
-    draftModel,
+    draftModels,
     emptyDraft,
     followFrom,
     formKind,
@@ -86,6 +92,7 @@
     unfinished,
     unready,
     untouched,
+    usual,
     wanted,
     type Draft,
     type Pick,
@@ -94,12 +101,25 @@
     type Target,
     type Wanted,
   } from "../lib/view";
+  import {
+    adjacentJobId,
+    allModelsSelected,
+    filterJobs,
+    nextReviewId,
+    normalizeModels,
+    QUALITY_PRESETS,
+    qualityParams,
+    submitLabel,
+    toggleAllModels,
+    toggleModel,
+    viewCounts,
+    type ListView,
+    type MobilePane,
+    type StageMode,
+  } from "../lib/workbench";
 
-  /** How often the list is read while a video is in the making. */
   const POLL_MS = 1500;
-  /** Where the page notes the version it was read anew for: it is read anew once for one. */
   const RELOADED = "video-desk:reloaded-for";
-  /** Every how many polls it is read while nothing is under way. */
   const IDLE_EVERY = 4;
 
   const SHAPES: { value: Shape; label: string }[] = [
@@ -109,90 +129,94 @@
   ];
 
   const info = $derived(shelf.info);
-  /** The jobs under the open tab, in the order of its label. `null` until they are read: another tab's are never shown in their place. */
   let jobs = $state<Job[] | null>(null);
-  /** The ids of the jobs an export of the open tab's label joins, in the order it joins them. */
   let videos = $state<string[]>([]);
   let list = $state<JobList | undefined>();
-  /** The ids of the videos an export of the open tab's label joins, as they are played one after the other. */
   const played = $derived(sequence(jobs ?? [], videos));
-  /** The videos of the open tab are being played one after the other: the stage is where the form was. */
   const previewing = $derived(shelf.preview === shelf.current && jobs !== null);
   let player = $state<Preview | undefined>();
-  /** What holds the stage on the page. */
   let screen = $state<HTMLElement | undefined>();
-  /** The id of the video on the stage. */
   let onStage = $state<string | null>(null);
-  /** What holds the list. */
   let shelfBox = $state<HTMLElement | undefined>();
-  /** How much of the window the stage takes from the list below it, in px. */
   let stuck = $state(0);
-  /** Why the videos on the stage cannot be written to the depot now. */
+
+  // Master-detail, triage filter, explicit reorder mode, and mobile pane state.
+  let listView = $state<ListView>("all");
+  let reordering = $state(false);
+  let selectedId = $state<string | null>(null);
+  let stageMode = $state<StageMode>("create");
+  let mobilePane = $state<MobilePane>("create");
+
+  const counts = $derived(viewCounts(jobs ?? []));
+  const visibleJobs = $derived(filterJobs(jobs ?? [], listView));
+  const selectedJob = $derived(
+    (jobs ?? []).find((one) => one.id === selectedId) ?? null,
+  );
+  const showingDetail = $derived(
+    !previewing && stageMode === "detail" && selectedJob !== null,
+  );
+  const prevJobId = $derived(adjacentJobId(visibleJobs, selectedId, -1));
+  const nextJobId = $derived(adjacentJobId(visibleJobs, selectedId, 1));
+  const reviewNextId = $derived(nextReviewId(jobs ?? [], selectedId));
+  const canReorder = $derived(listView !== "inbox" && visibleJobs.length >= 2);
+
   const exportBlocked = $derived.by(() => {
     const label = shelf.labels?.find((label) => label.id === shelf.current);
     return label
       ? exportBlock(info, { ...label, videos: played.length })
       : null;
   });
-  /** The label of the open tab, as the labels were read last. */
   const opened = $derived(
     shelf.labels?.find((label) => label.id === shelf.current) ?? null,
   );
-  /** Where making the depot's label R18 stands, for the open tab's label made R18. */
   const zoning = $derived(opened ? zoneLine(opened) : null);
-  /** Why the depot did not do what the open tab's label owes it, told under the line. */
   const zoningReason = $derived(
     opened?.depot_mark
       ? opened.depot_mark.failure
       : opened?.depot_rename?.failure,
   );
-  /** The new order of the list was not kept. */
   let orderProblem = $state<string | null>(null);
-  /** The version of video-desk that answers, when it is another than the page was built for and the page was not read anew: it holds something of the user's. */
   let newer = $state<string | null>(null);
   let failed = $state(false);
-  /** The last export of the open tab's label: its videos, joined and written to the depot. */
   let exported = $state<Export | null>(null);
-  /** Why an export did not begin. */
   let exportProblem = $state<string | null>(null);
   let draft = $state<Draft | null>(null);
-  /** The desk makes stills: its settings name an image model. */
   const stills = $derived((info?.image_models.length ?? 0) > 0);
-  /** The form orders a still. */
   const still = $derived(stills && draft?.kind === "still");
-  /** What the form orders: its places, and where a picture of a job can be sent, follow it. */
   const ordering = $derived<Kind>(still ? "still" : "video");
-  /** The models the form offers for what it orders. */
   const offered = $derived(
     (still ? info?.image_models : info?.models)?.map((model) => model.name) ??
       [],
   );
-  /** What the form held on the other side: the R18 tabs and the others each keep their own, so that words and pictures written for an R18 label never show under another tab. */
+  const checkedModels = $derived(
+    draft
+      ? normalizeModels(
+          draftModels(draft),
+          offered,
+          still
+            ? (info?.default_image_model ?? undefined)
+            : info?.default_model,
+        )
+      : [],
+  );
+  const allChecked = $derived(allModelsSelected(checkedModels, offered));
+  const hasDraftInput = $derived(draft !== null && !untouched(draft));
+
   let shelved: Draft | null = null;
-  /** The tab the form was last shown under, and whether its label was R18. */
   let formOf: { id: string; r18: boolean } | null = null;
-  /** Counts the readings of the list, and names the newest one whose answer was shown. */
   let reading = 0;
   let shown = 0;
-  /** How many presses of 作る are still to reach the server: they are sent one after the other. */
   let pending = $state(0);
   const sending = $derived(pending > 0);
-  /** Where the presses of 作る wait for the ones before them. */
   let line: Promise<void> = Promise.resolve();
-  /** The job the form was last ordered as, or put back from: while the form orders the same, 作る gives it another take. Forgotten when the page is read anew. */
   let last: Last | null = null;
   let problem = $state<string | null>(null);
   let now = $state(Date.now() / 1000);
-  /** The slot a picture is being chosen for. */
   let choosing = $state<Target | null>(null);
-  /** The slot a picture was last chosen for: its button has the focus again when the picture went in, from the window or from a file. */
   let chosenFor: Target | null = null;
   let pickerOpen = $state(false);
-  /** The job that is to be deleted, with every take of it. */
   let deleting = $state<Job | null>(null);
-  /** The take that is to be settled on, every other take of its job deleted. */
   let settlingOn = $state<{ job: Job; n: number } | null>(null);
-  /** The job that is being put under another label. */
   let moving = $state<Job | null>(null);
   let moveProblem = $state<string | null>(null);
   const others = $derived(
@@ -200,9 +224,8 @@
   );
   let fileInput = $state<HTMLInputElement | undefined>();
   let words = $state<HTMLTextAreaElement | undefined>();
-  /** The setting of a video, above its words: none while a still is ordered. */
   let setting = $state<HTMLTextAreaElement | undefined>();
-  let form = $state<HTMLFormElement | undefined>();
+  let stageBox = $state<HTMLElement | undefined>();
 
   async function load() {
     const mine = ++reading;
@@ -216,8 +239,6 @@
         fetchExport(label),
         refreshHold(),
       ]);
-      // not shown: the answer for a tab that was left in the meantime, one that is older
-      // than what is on screen, and one from before a new order of the list was kept
       if (
         label === shelf.current &&
         mine > shown &&
@@ -236,13 +257,41 @@
     }
   }
 
-  /** The list was changed here: answers that are still on their way show it as it was. */
   function outdate() {
     shown = reading;
   }
 
-  // The form follows the tab between labels of one kind. Between an R18 label and another
-  // one it is put aside, and what was put aside on that side comes back.
+  // Keep selectedId consistent if a job disappears on another client or after deletion.
+  $effect(() => {
+    if (jobs !== null && selectedId !== null && selectedJob === null) {
+      untrack(() => {
+        selectedId = null;
+        if (stageMode === "detail") {
+          stageMode = "create";
+        }
+      });
+    }
+  });
+
+  $effect(() => {
+    if (problem !== null) {
+      void tick().then(() =>
+        document
+          .querySelector(".problem")
+          ?.scrollIntoView({ block: "nearest" }),
+      );
+    }
+  });
+
+  $effect(() => {
+    if (!canReorder && reordering) {
+      untrack(() => {
+        reordering = false;
+      });
+    }
+  });
+
+  // Preserve form separately across R18 vs non-R18 tabs.
   $effect(() => {
     const id = shelf.current;
     const label = shelf.labels?.find((label) => label.id === id);
@@ -251,24 +300,29 @@
     }
     untrack(() => {
       if (info && formOf && formOf.id !== id && formOf.r18 !== label.r18) {
-        // the models are no part of what was written: they go along to the other side
         const model = draft?.model ?? info.default_model;
+        const models = draft?.models ?? [model];
         const imageModel = draft?.imageModel ?? info.default_image_model ?? "";
+        const imageModels =
+          draft?.imageModels ?? (imageModel ? [imageModel] : []);
+        const quality = draft?.quality ?? "full";
         [draft, shelved] = [shelved ?? emptyDraft(info), draft];
         draft.model = model;
+        draft.models = [...models];
         draft.imageModel = imageModel;
+        draft.imageModels = [...imageModels];
+        draft.quality = quality;
         problem = null;
       }
       formOf = { id, r18: label.r18 };
     });
   });
 
-  // Another tab: its jobs are read, and the ones on screen go at once.
+  // Reset tab-scoped state when switching labels.
   $effect(() => {
     void shelf.current;
     untrack(() => {
       outdate();
-      // the stage shows the videos of the tab it was opened under, and of no other
       if (shelf.preview !== shelf.current) {
         leavePreview();
       }
@@ -278,12 +332,14 @@
       exportProblem = null;
       orderProblem = null;
       failed = false;
+      selectedId = null;
+      stageMode = "create";
+      reordering = false;
+      listView = "all";
       void load();
     });
   });
 
-  // Another tab, on a desk that makes stills: the templates its label keeps are read, and
-  // those of the tab before go at once.
   $effect(() => {
     void shelf.current;
     if (stills) {
@@ -291,20 +347,17 @@
     }
   });
 
-  // The videos begin to play one after the other: the ones in the list fall silent, and
-  // the stage comes into sight.
   $effect(() => {
     if (previewing) {
       untrack(() => {
         document
-          .querySelectorAll<HTMLVideoElement>("#panel .jobs video")
+          .querySelectorAll<HTMLVideoElement>("#panel video")
           .forEach((video) => video.pause());
         void tick().then(() => screen?.scrollIntoView({ block: "nearest" }));
       });
     }
   });
 
-  // A stage that stays in sight above the list takes that much of the window from it.
   $effect(() => {
     const stage = screen;
     const lane = shelfBox;
@@ -329,15 +382,12 @@
     };
   });
 
-  // Nothing is left to play: the stage closes.
   $effect(() => {
     if (previewing && played.length === 0) {
       untrack(leavePreview);
     }
   });
 
-  // The video on the stage is kept in sight in the list, where the stage stays in sight
-  // with it: also when the stage takes more or less of the window than it did.
   $effect(() => {
     const id = onStage;
     void stuck;
@@ -346,7 +396,6 @@
     }
   });
 
-  /** Whether reading the page anew loses nothing of the user's: the form holds no words or pictures, no window or menu is open, nothing is sent, played or held. */
   function quiet(): boolean {
     const open = document.querySelector(
       '[role="dialog"], [role="menu"], .held',
@@ -356,14 +405,11 @@
     );
   }
 
-  /** Reads the page anew for `version`, and notes that it did: it is not read anew for it again by itself. */
   function readAnew(version: string) {
     sessionStorage.setItem(RELOADED, version);
     browser.reload();
   }
 
-  // The server was updated while the page stayed open: the page reads itself anew, unless it
-  // would lose something of the user's, when it offers that instead.
   $effect(() => {
     hearVersion((version) => {
       const reloaded = sessionStorage.getItem(RELOADED);
@@ -385,7 +431,6 @@
       if (document.hidden) {
         return;
       }
-      // the depot is being asked to make a label R18, or to rename one: what it answers is read soon
       const asking = shelf.labels?.some(
         (label) =>
           (label.depot_mark !== null && label.depot_mark.failure === null) ||
@@ -401,7 +446,6 @@
         void load();
       }
     }, POLL_MS);
-    // back in sight: what another page did to the list meanwhile is read at once
     const seen = () => {
       if (!document.hidden) {
         void load();
@@ -420,13 +464,11 @@
     }
   }
 
-  /** Lets go of every picture a form holds, in every row. */
   function releaseAll(form: Draft) {
     [form.first, form.last, ...form.refs].forEach(release);
     form.steps.forEach((step) => step.refs.forEach(release));
   }
 
-  /** The reference pictures of row `row` of a form: the form's own for the first, those of a step after it, which the row at the end becomes once it gets one. */
   function refsOf(into: Draft, row = 0): Pick[] {
     if (row === 0) {
       return into.refs;
@@ -437,7 +479,6 @@
     return into.steps[row - 1].refs;
   }
 
-  /** Puts `pick` in the slot of `target` of the form, or of `into`, a form the page may no longer show. */
   function put(target: Target, pick: Pick | null, into: Draft | null = draft) {
     if (!into) {
       return;
@@ -463,10 +504,8 @@
     return { kind: "file", file, url: URL.createObjectURL(file) };
   }
 
-  /** A copy of a picture of a job, with the depot item the picture came from; or a picture that could not be had. */
   type Got = { file: File; depot: string | null } | "gone";
 
-  /** What the form holds of a picture it fetched a copy of: the copy, or a picture that is gone. */
   function held(got: Got): Pick {
     if (got === "gone") {
       return { kind: "gone" };
@@ -478,10 +517,8 @@
       : { kind: "file", file, url };
   }
 
-  /** The server said the picture of `slot` is gone: the slot of `into` that held it says so, to choose another. */
   function goneFrom(into: Draft, slot: string | null) {
     const target = goneAt(slot);
-    // a picture that was taken off meanwhile is not put back as one that is gone
     const holds =
       typeof target === "string"
         ? into[target] !== null
@@ -493,7 +530,6 @@
     }
   }
 
-  /** Puts reference pictures after the ones already there, in row `row` of a still: as many as one video, or the row, takes. */
   function addMany(picks: Pick[], row = 0) {
     if (!draft || !info || picks.length === 0) {
       return;
@@ -509,7 +545,6 @@
     problem = left.length > 0 ? leftText(left.length, most) : null;
   }
 
-  /** How many pictures the slot takes at once: every free place for a new reference picture, else one. */
   function room(target: Target | null): number {
     if (!draft || !info || target === null || typeof target === "string") {
       return 1;
@@ -519,10 +554,8 @@
     return target.ref < held ? 1 : refsRoom(draft, info, row) - held;
   }
 
-  /** Opens the file dialog for the slot being chosen for. */
   function openFiles() {
     if (fileInput) {
-      // set here and not in the markup: the dialog opens before the markup would follow
       fileInput.multiple = room(choosing) > 1;
       fileInput.click();
     }
@@ -538,7 +571,6 @@
     }
   }
 
-  /** The user turns from the depot to files: the pictures marked so far go in first. */
   function filesInstead(marked: Pick[]) {
     pickerOpen = false;
     if (draft && info && room(choosing) > 1 && typeof choosing === "object") {
@@ -564,7 +596,6 @@
     choosing = null;
   }
 
-  /** Pictures pasted while the window is open go in as files chosen from it would: after the pictures marked so far. */
   function pastedInto(marked: Pick[], files: File[]) {
     chosen([...marked, ...files.map(fromFile)]);
   }
@@ -578,12 +609,10 @@
     regain(slotButton(chosenFor));
   }
 
-  /** What chooses the picture of the slot of `target`, as the form stands now. */
   function slotButton(target: Target | null): HTMLElement | null {
     if (target === null || !draft) {
       return null;
     }
-    // a row of a still: its button, or once it takes no more, its last picture
     if (typeof target === "object" && target.row !== undefined) {
       const add = document.getElementById(`row-${target.row}-add`);
       const held = refsOf(draft, target.row).length;
@@ -598,33 +627,74 @@
     );
   }
 
-  /** Changes what the slot of `target` holds, by `how`. The focus that went with the slot's button is put on the slot again, or on the picture that took its place. */
   async function change(target: Target, how: () => void) {
     how();
     await tick();
     regain(slotButton(target));
   }
 
-  /** Takes the picture of `target` off. */
   const clear = (target: Target) => change(target, () => put(target, null));
-
-  /** Puts the first of the files dropped or pasted onto the slot of `target` in it. */
   const putFile = (target: Target, files: File[]) =>
     change(target, () => put(target, fromFile(files[0])));
 
-  /** The form is back where the stage was. */
+  function setModels(next: string[]) {
+    if (!draft) {
+      return;
+    }
+    if (still) {
+      draft.imageModels = next;
+      draft.imageModel = next[0] ?? "";
+    } else {
+      draft.models = next;
+      draft.model = next[0] ?? info?.default_model ?? "";
+    }
+  }
+
+  function onToggleModel(name: string) {
+    setModels(toggleModel(checkedModels, name, offered));
+  }
+
+  function onToggleAllModels() {
+    setModels(
+      toggleAllModels(
+        checkedModels,
+        offered,
+        still ? (info?.default_image_model ?? undefined) : info?.default_model,
+      ),
+    );
+  }
+
+  /** Clears words, seed and pictures from the creation workbench while keeping settings. */
+  function clearDraft() {
+    if (!draft || !info) {
+      return;
+    }
+    releaseAll(draft);
+    draft = {
+      ...draft,
+      setting: "",
+      instruction: "",
+      seed: "",
+      first: null,
+      last: null,
+      refs: [],
+      steps: [],
+    };
+    last = null;
+    problem = null;
+    void tick().then(() => words?.focus());
+  }
+
   function leavePreview() {
     shelf.preview = null;
     onStage = null;
   }
 
-  /** Closes the stage. The focus goes to the tab it was opened from. */
   function closePreview() {
     leavePreview();
     document.getElementById(`tab-${shelf.current}`)?.focus();
   }
 
-  /** Escape closes the stage wherever the focus is on the page. A window or a menu over the page, or a card in hand, gives way first. */
   function closeOnEscape(event: KeyboardEvent) {
     if (!previewing) {
       return;
@@ -638,7 +708,6 @@
     }
   }
 
-  /** From the stage on to the depot: the stage closes, and the page shows how the writing goes. */
   async function exportPlayed() {
     const label = shelf.current;
     closePreview();
@@ -647,7 +716,6 @@
     document.querySelector(".export")?.scrollIntoView({ block: "nearest" });
   }
 
-  /** Scrolls the list so far that the card of job `id` is in sight. Not under a drag, and not where the stage would go out of sight with it. */
   function keepInSight(id: string) {
     const card = document.getElementById(`job-${id}`);
     if (
@@ -669,26 +737,26 @@
     }
   }
 
-  /** Brings the words of the form into sight where they are not: under the list on a narrow window the form may be far up, and a form taller than the window may be scrolled in itself. The stage gives way to the form first. */
+  /** Brings the creation workbench into view (leaving detail or preview). */
   async function showForm() {
     leavePreview();
+    stageMode = "create";
+    mobilePane = "create";
     await tick();
-    if (!form || !words) {
+    if (!stageBox || !words) {
       return;
     }
-    form.scrollTop = 0;
+    stageBox.scrollTop = 0;
     const header = document.querySelector("header")?.getBoundingClientRect();
     const top = (header?.bottom ?? 0) + 16;
-    // the words of a video are its setting and its timeline below it
     const box = () => {
       const timeline = words!.getBoundingClientRect();
       const above = setting?.getBoundingClientRect() ?? timeline;
       return { top: above.top, bottom: timeline.bottom };
     };
-    // a form that scrolls in itself brings them into sight first, below the pictures
     const within = scrollToShow(box(), top, window.innerHeight);
-    if (within !== 0 && form.scrollHeight > form.clientHeight) {
-      form.scrollTop += within;
+    if (within !== 0 && stageBox.scrollHeight > stageBox.clientHeight) {
+      stageBox.scrollTop += within;
     }
     const by = scrollToShow(box(), top, window.innerHeight);
     if (by !== 0) {
@@ -696,28 +764,103 @@
     }
   }
 
-  /** Puts a picture where it is used next: where the order begins from or where a video ends, in the shape of the job it comes from, or after the reference pictures. The form goes on ordering what it orders. */
+  function selectJob(job: Job) {
+    leavePreview();
+    selectedId = job.id;
+    stageMode = "detail";
+    if (mobilePane === "create") {
+      mobilePane = listView === "milestones" ? "milestones" : "list";
+    }
+    void tick().then(() => {
+      if (stageBox) {
+        stageBox.scrollTop = 0;
+      }
+    });
+  }
+
+  function selectJobById(id: string | null) {
+    if (!id) {
+      return;
+    }
+    const found = (jobs ?? []).find((one) => one.id === id);
+    if (found) {
+      selectJob(found);
+    }
+  }
+
+  function closeDetail() {
+    const id = selectedId;
+    stageMode = "create";
+    void tick().then(() => {
+      const row = id
+        ? document
+            .getElementById(`job-${id}`)
+            ?.querySelector<HTMLElement>(":scope > .toggle")
+        : null;
+      regain(row ?? words ?? null);
+    });
+  }
+
+  function switchMobilePane(pane: MobilePane) {
+    mobilePane = pane;
+    if (pane === "create") {
+      leavePreview();
+      stageMode = "create";
+    } else if (pane === "milestones") {
+      listView = "milestones";
+      stageMode = "create";
+    } else {
+      if (listView === "milestones") {
+        listView = "all";
+      }
+      stageMode = "create";
+    }
+  }
+
+  function switchListView(view: ListView) {
+    listView = view;
+    if (view === "inbox") {
+      reordering = false;
+    }
+    if (view === "milestones") {
+      mobilePane = "milestones";
+    } else if (mobilePane === "milestones") {
+      mobilePane = "list";
+    }
+  }
+
   function use(job: Job, to: Place, pick: Pick) {
     if (!draft) {
       return;
     }
     problem = null;
     if (to === "ref") {
-      // a still takes it into the last row that says something
       addMany([pick], draft.kind === "still" ? refRow(draft) : 0);
     } else {
       put(to, pick);
       draft.shape = job.shape;
     }
-    void showForm();
+    void showForm().then(() => {
+      if (!document.activeElement || document.activeElement === document.body) {
+        words?.focus({ preventScroll: true });
+      }
+    });
   }
 
-  /** A frame cut out of a job's video becomes a picture of the next order. */
   function useFrame(job: Job, to: Place, file: File) {
     use(job, to, fromFile(file));
   }
 
-  /** The still take `n` of a job made becomes a picture of the next order: a copy of it, which the form holds once that take is deleted. */
+  /** 1-tap: send captured video frame to Still workbench as base image. */
+  function correctFrame(job: Job, file: File) {
+    if (!draft || !stills) {
+      return;
+    }
+    draft.kind = "still";
+    use(job, "first", fromFile(file));
+    void tick().then(() => words?.focus({ preventScroll: true }));
+  }
+
   async function useStill(job: Job, to: Place, n: number) {
     const side = formOf?.r18;
     const file = await fetchPicture(takeFile(job, n), stillName(job.id, n));
@@ -726,8 +869,6 @@
       use(job, to, pick);
       return;
     }
-    // the form of the other side of the zone came meanwhile: the copy goes into the form of
-    // its own side, which comes back with its tabs
     const into = shelved;
     if (!into || !info) {
       release(pick);
@@ -747,61 +888,84 @@
     }
   }
 
-  /** One press of 作る: the form as it was when it was pressed. */
+  /** 1-tap: load finished still into a chosen target kind & slot (e.g. still->video first/last or next still step). */
+  async function useStillAs(job: Job, kind: Kind, to: Place, n: number) {
+    if (!draft) {
+      return;
+    }
+    const file = await fetchPicture(takeFile(job, n), stillName(job.id, n));
+    const pick: Pick = file ? fromFile(file) : { kind: "gone" };
+    draft.kind = info ? formKind(kind, info) : kind;
+    use(job, to, pick);
+    void tick().then(() => words?.focus({ preventScroll: true }));
+  }
+
   interface Press {
     draft: Draft;
     form: FormData;
-    /** What it orders ({@link sameness}). */
     order: string;
     seed: string;
-    /** The model a take of it is added with: the form's, whichever model the job has. */
-    model: string;
+    models: string[];
+    options: TakeOptions;
   }
 
-  /** Orders what the form holds. Each press is sent after the one before it has its answer: a press that orders what the one before it did gives that job another take. */
   function order(ordered: Draft) {
     problem = info ? unready(ordered, info) : null;
     if (problem !== null) {
       return;
     }
     const label = shelf.current;
+    const options =
+      ordered.kind === "video"
+        ? qualityParams(ordered.quality ?? "full", info)
+        : {};
     const press: Press = {
       draft: ordered,
-      form: orderForm(ordered, label),
+      form: orderForm(ordered, label, info),
       order: sameness(ordered, label),
       seed: ordered.seed.trim(),
-      model: draftModel(ordered),
+      models: draftModels(ordered),
+      options,
     };
     pending += 1;
     line = line.then(() => place(press)).finally(() => (pending -= 1));
   }
 
-  /** Sends one press of 作る: another take of the job it orders again, of the model of the form, or a new job. */
   async function place(press: Press) {
     try {
       const to = addsTo(last, press.order, jobs);
-      // a seed the server does not read goes with a new order, which says why
       const seeded = press.seed === "" || /^\d+$/.test(press.seed);
-      let job =
-        to !== null && seeded
-          ? await addTake(
-              to,
-              press.seed || undefined,
-              press.model || undefined,
-            ).catch((error: unknown) => {
-              // the job went meanwhile: the press makes a new one
-              if (error instanceof Refused && error.error === "not_found") {
-                return null;
-              }
-              throw error;
-            })
-          : null;
+      const hasOpts =
+        press.options.steps !== undefined ||
+        press.options.megapixels !== undefined;
+      const opts = hasOpts ? press.options : undefined;
+      let job: Job | null = null;
+      if (to !== null && seeded) {
+        const ask =
+          press.models.length > 1 && press.seed === ""
+            ? addTakes(to, press.models, opts)
+            : press.models.length <= 1
+              ? addTake(
+                  to,
+                  press.seed || undefined,
+                  press.models[0] || undefined,
+                  opts,
+                )
+              : null;
+        if (ask !== null) {
+          job = await ask.catch((error: unknown) => {
+            if (error instanceof Refused && error.error === "not_found") {
+              return null;
+            }
+            throw error;
+          });
+        }
+      }
       const added = job !== null;
       job ??= await postOrder(press.form);
       last = { id: job.id, order: press.order };
       void showJob(job, added);
     } catch (error) {
-      // the desk numbers the rows of a still it is sent; the form, every row
       const slot = !(error instanceof Refused)
         ? null
         : press.draft.kind === "still"
@@ -817,14 +981,15 @@
     }
   }
 
-  /** Shows a job as an answer has it: in its place, or last when it is new, and brings it into sight. */
   async function showJob(job: Job, known: boolean) {
     if (job.label !== shelf.current) {
       return;
     }
     outdate();
+    if (!known && listView !== "all") {
+      listView = "all";
+    }
     const listed = jobs ?? [];
-    // a new job goes last: it is joined after the others
     jobs = known ? replaced(listed, job) : [...listed, job];
     await tick();
     document
@@ -832,10 +997,8 @@
       ?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }
 
-  /** The takes that are being made again, by their jobs and numbers, until the desk answers: a press meanwhile sends none more. */
   const remaking = new Set<string>();
 
-  /** Puts take `n` of a job, which failed or was stopped, back in the queue: it is made again under its number. The take on show stays. */
   async function makeAgain(job: Job, n: number) {
     const key = `${job.id} ${n}`;
     if (remaking.has(key)) {
@@ -849,7 +1012,6 @@
         jobs = replaced(jobs ?? [], fresh);
       }
     } catch {
-      // the job or the take went meanwhile: the list says how it stands
       outdate();
       await load();
     } finally {
@@ -857,7 +1019,6 @@
     }
   }
 
-  /** Lists a still the window of post-processing ordered, last, where it went: the focus stays where it is. */
   function ordered(job: Job) {
     if (job.label === shelf.current) {
       outdate();
@@ -865,12 +1026,10 @@
     }
   }
 
-  /** Gives a job another take, with a fresh seed: of the model named, or of the job's own (`null`). Each press is one take, sent at once. */
   function again(job: Job, model: string | null) {
     return added(addTake(job.id, undefined, model ?? undefined));
   }
 
-  /** Gives a job a take of each of the models named, with fresh seeds, in one request: all of them, or none. */
   function makeWith(job: Job, models: string[]) {
     return added(
       models.length === 1
@@ -879,7 +1038,29 @@
     );
   }
 
-  /** Shows the job a request gave takes, as it answers it. */
+  function refine(job: Job, n: number) {
+    return added(refineTake(job.id, n));
+  }
+
+  function upscale(job: Job, n: number) {
+    return added(upscaleTake(job.id, n));
+  }
+
+  async function toggleJobMilestone(job: Job, next: boolean, chosen?: number) {
+    try {
+      const fresh = await setMilestone(job.id, next, chosen);
+      if (fresh.label === shelf.current) {
+        outdate();
+        jobs = replaced(jobs ?? [], fresh);
+        // Recompute export video list (milestone videos supersede non-milestone ones)
+        void load();
+      }
+    } catch {
+      outdate();
+      await load();
+    }
+  }
+
   async function added(asked: Promise<Job>) {
     try {
       const fresh = await asked;
@@ -888,13 +1069,11 @@
         jobs = replaced(jobs ?? [], fresh);
       }
     } catch {
-      // the job went meanwhile, or was not changed: the list says how it stands
       outdate();
       await load();
     }
   }
 
-  /** Orders what the form holds. */
   function submit() {
     if (draft) {
       order(draft);
@@ -913,16 +1092,13 @@
     }
   }
 
-  /** Counts the presses of the pencils: the copies of the last one pressed are the ones that go into the form. */
   let editing = 0;
 
-  /** A copy of a picture of a job, or a picture that could not be had. */
   async function copyOf(want: Wanted): Promise<Got> {
     const file = await fetchPicture(want.url, want.name);
     return file ? { file, depot: want.depot } : "gone";
   }
 
-  /** Copies of the pictures of a job, in the slots they go in. */
   async function copiesOf(job: Job): Promise<Pictures<Got>> {
     const wants = wanted(job);
     const [first, last, refs, steps] = await Promise.all([
@@ -936,12 +1112,6 @@
     return { first, last, refs, steps };
   }
 
-  /**
-   * Makes `next` the form, with its pictures there: `again` is the job the form then orders
-   * again as it is. Where the form of the other side of the zone came meanwhile (`side` is
-   * the side it was asked under), `next` goes into the form of its own side, which comes back
-   * with its tabs. Where another job was put in since (press `mine`), nothing.
-   */
   function fillIn(
     next: Draft,
     mine: number,
@@ -963,7 +1133,6 @@
     shelved = next;
   }
 
-  /** Puts a job's words back into the form to be changed, with copies of its pictures: the form holds them once the job is deleted. */
   async function edit(job: Job) {
     if (!info || !draft) {
       return;
@@ -971,7 +1140,6 @@
     const mine = ++editing;
     const side = formOf?.r18;
     const next = draftFrom(job, info, draft.model, draft.imageModel);
-    // the words and the pictures go in together: an order without the pictures is never made
     const got = await copiesOf(job);
     const slot = (one: Got | null) => (one === null ? null : held(one));
     fillIn(
@@ -991,7 +1159,6 @@
     );
   }
 
-  /** Has the form order a video that goes on from the last frame of a job's video, `frame`: of the job's length, shape and model, with copies of its reference pictures, and no words yet. It takes the place of what the form held, as the pencil does. */
   async function follow(job: Job, frame: File) {
     if (!info || !draft) {
       return;
@@ -1008,12 +1175,10 @@
     );
   }
 
-  /** Makes `next` the form, and brings its words into sight. As it is, the form orders `again` once more, if it names a job: 作る gives it another take. */
   function putBack(next: Draft, again: Job | null) {
     if (draft) {
       releaseAll(draft);
     }
-    // a still that is put back on a desk that offers none any more is worded as a video
     next.kind = info ? formKind(next.kind, info) : next.kind;
     draft = next;
     last =
@@ -1024,18 +1189,15 @@
     void showForm().then(() => words?.focus({ preventScroll: true }));
   }
 
-  /** The new orders that are still to be kept, by label: until the server has one, what it answers for the label is the order that was. */
   const orders = keeper<{ ids: string[]; moved: string }>(
     (label, order) => putOrder(label, order.ids),
     async (label, order, kept) => {
       if (!kept) {
-        // said under whichever tab is open by now: the order goes back without a word otherwise
         orderProblem = "順番を保存できませんでした。もう一度入れ替えてください";
       }
       if (label !== shelf.current) {
         return;
       }
-      // the order the server has: the new one, or the one that was
       outdate();
       await load();
       if (!kept) {
@@ -1045,44 +1207,53 @@
     },
   );
 
-  /** Puts the jobs of the open tab in another order, at once on the page and then on the server. `moved`: the job that changed its place. */
-  function arrange(ids: string[], moved: string) {
-    const known = new Map((jobs ?? []).map((job) => [job.id, job]));
+  /** Merges a reordered subset (e.g. milestones) back into the full label order. */
+  function arrange(subsetIds: string[], moved: string) {
+    const all = jobs ?? [];
+    let fullIds: string[];
+    if (subsetIds.length === all.length) {
+      fullIds = subsetIds;
+    } else {
+      const subsetSet = new Set(subsetIds);
+      let k = 0;
+      fullIds = all.map((job) =>
+        subsetSet.has(job.id) ? subsetIds[k++] : job.id,
+      );
+    }
+    const known = new Map(all.map((job) => [job.id, job]));
     outdate();
-    jobs = ids.flatMap((id) => known.get(id) ?? []);
-    videos = ids.filter((id) => videos.includes(id));
+    jobs = fullIds.flatMap((id) => known.get(id) ?? []);
+    videos = fullIds.filter((id) => videos.includes(id));
     orderProblem = null;
-    orders.put(shelf.current, { ids, moved });
+    orders.put(shelf.current, { ids: fullIds, moved });
   }
 
-  /** Stops every take of a job that is not over. */
   async function cancel(job: Job) {
     await cancelJob(job.id).catch(() => undefined);
     outdate();
     await load();
   }
 
-  /** Asks before a job is deleted. */
   function askDelete(job: Job) {
     deleting = job;
   }
 
-  /** Closes the question about deleting. The window gives the focus back to what asked it. */
   function keep() {
     deleting = null;
   }
 
-  /** Where the focus goes once job `id`, at place `at` of the list, changed or went: to the take on show in its card, or its row, or to the row of the job that took its place, or to the words of the form when no job is left. */
   function inPlaceOf(id: string, at: number): HTMLElement | null {
+    const detail = document.querySelector<HTMLElement>(
+      `.detail[data-job="${id}"]`,
+    );
     const card = document.getElementById(`job-${id}`);
     return (
-      card?.querySelector<HTMLElement>(".takes input:checked") ??
+      detail?.querySelector<HTMLElement>(".takes input:checked") ??
       card?.querySelector<HTMLElement>(":scope > .toggle") ??
       besides(id, at)
     );
   }
 
-  /** The row that takes the place of job `id`, at place `at` of the list, as it goes: the next one, or the one before the last, or the words of the form when no other job is left. A job that stays until its take in the making has stopped is passed over. */
   function besides(id: string, at: number): HTMLElement | null {
     const rows = Array.from(
       document.querySelectorAll<HTMLElement>("#panel .jobs > li > .toggle"),
@@ -1090,16 +1261,17 @@
     return rows[Math.min(at, rows.length - 1)] ?? words ?? null;
   }
 
-  /**
-   * Deletes a job with every take of it: once `asked`, or at once. The focus goes on to the job
-   * that takes its place in the list, also while the job stays until its take in the making has
-   * stopped: from what asked, and from the job; where it is on anything else, it stays there.
-   */
   async function remove(job: Job, asked = true) {
     deleting = null;
     const at = (jobs ?? []).findIndex((one) => one.id === job.id);
     const card = document.getElementById(`job-${job.id}`);
-    const from = asked || (card?.contains(document.activeElement) ?? false);
+    const inDetail = selectedId === job.id && showingDetail;
+    const from =
+      asked || inDetail || (card?.contains(document.activeElement) ?? false);
+    if (selectedId === job.id) {
+      selectedId = null;
+      stageMode = "create";
+    }
     await deleteJob(job.id).catch(() => undefined);
     outdate();
     await load();
@@ -1112,7 +1284,6 @@
     }
   }
 
-  /** Deletes take `n` of a job at once, and the job with its last take. Where the focus went with the take, it goes on to the take on show, or the job's row, or the job that takes its place. */
   async function forgetTake(job: Job, n: number) {
     const at = (jobs ?? []).findIndex((one) => one.id === job.id);
     await deleteTake(job.id, n).catch(() => undefined);
@@ -1122,17 +1293,14 @@
     regain(inPlaceOf(job.id, at));
   }
 
-  /** Asks before take `n` of a job is settled on. */
   function askSettle(job: Job, n: number) {
     settlingOn = { job, n };
   }
 
-  /** Closes the question about settling. The window gives the focus back to what asked it. */
   function keepTakes() {
     settlingOn = null;
   }
 
-  /** Settles on take `n` of a job: every other take of it goes. The focus stays on the take, or goes on to the job's row once its takes are no longer listed. */
   async function settle(job: Job, n: number) {
     settlingOn = null;
     const at = (jobs ?? []).findIndex((one) => one.id === job.id);
@@ -1143,9 +1311,7 @@
     regain(inPlaceOf(job.id, at));
   }
 
-  /** The jobs the server answered a take that was adopted with, by their ids, until the page takes them. */
   const adopted = new Map<string, Job>();
-  /** The takes that are to be adopted, by the jobs' ids: sent one at a time, so that the take asked for last is the one that stays. */
   const choices = keeper<number>(
     async (id, n) => {
       adopted.set(id, await chooseTake(id, n));
@@ -1164,7 +1330,6 @@
     },
   );
 
-  /** Adopts take `n`: it is the job's video for now, and the other takes stay. */
   function useTake(job: Job, n: number) {
     choices.put(job.id, n);
   }
@@ -1191,15 +1356,17 @@
     }
     const at = (jobs ?? []).findIndex((other) => other.id === job.id);
     moving = null;
+    if (selectedId === job.id) {
+      selectedId = null;
+      stageMode = "create";
+    }
     outdate();
     jobs = (jobs ?? []).filter((other) => other.id !== job.id);
-    // what opened the window went with the job: the job that takes its place has the focus
     await tick();
     regain(inPlaceOf(job.id, at));
     await load();
   }
 
-  /** Begins to write a label's videos to the depot. One that is under way already is shown as it stands. */
   async function begin(label: string) {
     exportProblem = null;
     try {
@@ -1207,7 +1374,6 @@
       if (label === shelf.current) {
         outdate();
         exported = started;
-        // the tab may have been opened for this: its list is read now, not at the next poll
         void load();
       }
     } catch (error) {
@@ -1222,7 +1388,6 @@
     }
   }
 
-  /** Puts away what the page says about an export that has ended. */
   async function putAway() {
     if (exportProblem !== null) {
       exportProblem = null;
@@ -1233,11 +1398,9 @@
     exported = null;
     await load();
     await tick();
-    // the line went with the button: the focus goes on to the first job, or the words
     regain(besides("", 0));
   }
 
-  /** The line about the export, and the reason behind a failure. */
   const exportShown = $derived.by(
     (): { line: ExportLine; reason: string | null } | null => {
       if (exportProblem !== null) {
@@ -1252,7 +1415,6 @@
     },
   );
 
-  /** What a reference picture does, told on hover. */
   const refHint = $derived(
     still
       ? "人物や物の見た目を伝えます。言葉では「2 枚目の絵」のように指せます"
@@ -1282,9 +1444,47 @@
   {/if}
 {/snippet}
 
+<!-- Mobile-only sticky 3-tab navigation (hidden at >= 800px via CSS or during preview) -->
+{#if draft && info && !previewing}
+  <nav class="mobile-nav" aria-label="画面切り替え">
+    <button
+      class="mobile-tab"
+      type="button"
+      aria-current={mobilePane === "create" ? "page" : undefined}
+      onclick={() => switchMobilePane("create")}
+    >
+      作成
+    </button>
+    <button
+      class="mobile-tab"
+      type="button"
+      aria-current={mobilePane === "list" ? "page" : undefined}
+      onclick={() => switchMobilePane("list")}
+    >
+      <span>一覧</span>
+      {#if counts.inbox > 0}
+        <span class="nav-count">{counts.inbox}</span>
+      {/if}
+    </button>
+    <button
+      class="mobile-tab"
+      type="button"
+      aria-current={mobilePane === "milestones" ? "page" : undefined}
+      onclick={() => switchMobilePane("milestones")}
+    >
+      <span>マイルストーン</span>
+      {#if counts.milestones > 0}
+        <span class="nav-count">{counts.milestones}</span>
+      {/if}
+    </button>
+  </nav>
+{/if}
+
 <div
   class="content desk"
   class:previewing
+  class:in-detail={showingDetail}
+  data-mobile={mobilePane}
   style:--stuck={`${stuck}px`}
   id="panel"
   role="tabpanel"
@@ -1294,202 +1494,294 @@
   {#if !draft || !info}
     {@render unread()}
   {:else}
-    {#if previewing}
-      <div class="screen" bind:this={screen}>
-        <Preview
-          bind:this={player}
-          bind:current={onStage}
-          videos={played}
-          sources={sources(jobs ?? [])}
-          blocked={exportBlocked}
-          onexport={() => void exportPlayed()}
-          onclose={closePreview}
-        />
-      </div>
-    {/if}
-
-    <form class="order" hidden={previewing} bind:this={form} {onsubmit}>
-      <!-- one place for the two kinds: what a video begins with is what a still changes. The
-           pictures come first in both, before the words of a video and the rows of a still -->
-      {#snippet slotsOf(draft: Draft, info: Info)}
-        <div class="slots">
-          <!-- one place for the two kinds: what a video begins with is what a still changes -->
-          <Slot
-            id={slotId("first", draft.refs.length)}
-            label={placeName("first", ordering)}
-            hint={still
-              ? "この絵を直します。無ければ、言葉だけから絵を作ります"
-              : "動画の最初のコマになります"}
-            pick={draft.first}
-            onchoose={() => choose("first")}
-            onfiles={(files) => void putFile("first", files)}
-            onclear={() => void clear("first")}
+    <div class="stage" bind:this={stageBox}>
+      {#if previewing}
+        <div class="screen" bind:this={screen}>
+          <Preview
+            bind:this={player}
+            bind:current={onStage}
+            videos={played}
+            sources={sources(jobs ?? [])}
+            blocked={exportBlocked}
+            onexport={() => void exportPlayed()}
+            onclose={closePreview}
           />
-          {#if !still}
-            <Slot
-              id={slotId("last", draft.refs.length)}
-              label={placeName("last", ordering)}
-              hint="動画の最後のコマになります"
-              pick={draft.last}
-              onchoose={() => choose("last")}
-              onfiles={(files) => void putFile("last", files)}
-              onclear={() => void clear("last")}
-            />
-          {/if}
-          {#each still ? [] : draft.refs as pick, n (n)}
-            <Slot
-              id={slotId({ ref: n }, draft.refs.length)}
-              label={draft.refs.length > 1 ? `設定画 ${n + 1}` : "設定画"}
-              hint={refHint}
-              {pick}
-              onchoose={() => choose({ ref: n })}
-              onfiles={(files) => void putFile({ ref: n }, files)}
-              onclear={() => void clear({ ref: n })}
-            />
-          {/each}
-          {#if !still && draft.refs.length < refsRoom(draft, info)}
-            <Slot
-              id={slotId({ ref: draft.refs.length }, draft.refs.length)}
-              label="設定画"
-              hint={refHint}
-              pick={null}
-              onchoose={() => choose({ ref: draft?.refs.length ?? 0 })}
-              onfiles={(files) =>
-                void change({ ref: draft?.refs.length ?? 0 }, () =>
-                  addMany(files.map(fromFile)),
-                )}
-              onclear={() => undefined}
-              many
-            />
-          {/if}
         </div>
-      {/snippet}
-      {#if stills}
-        <fieldset class="kind">
-          <legend>作る物</legend>
-          {#each [["video", "動画"], ["still", "静止画"]] as [value, name] (value)}
-            <label>
-              <input
-                type="radio"
-                name="kind"
-                {value}
-                bind:group={draft.kind}
-                onchange={() => (problem = null)}
-              />
-              <span>{name}</span>
-            </label>
-          {/each}
-        </fieldset>
-      {/if}
-      {@render slotsOf(draft, info)}
-      {#if still}
-        <!-- a still is ordered row by row: one thing to do in each, with its pictures -->
-        <Steps
-          bind:draft
-          {info}
-          bind:first={words}
-          onchoose={(row) => choose({ ref: refsOf(draft!, row).length, row })}
-          onfiles={(row, files) =>
-            void change({ ref: 0, row }, () =>
-              addMany(files.map(fromFile), row),
-            )}
-          onclear={(row, n) => put({ ref: n, row }, null)}
-          {onkeydown}
-        />
       {:else}
-        <!-- a video is ordered in two parts: what stays the whole video, then what happens in
-             its order, so that no word of the one becomes a moment of the other -->
-        <textarea
-          bind:this={setting}
-          bind:value={draft.setting}
-          rows="2"
-          aria-label="設定"
-          placeholder="設定：場所・見た目・カメラなど、動画の間ずっと変わらない事（なくても作れます）"
-          {onkeydown}></textarea>
-        <textarea
-          bind:this={words}
-          bind:value={draft.instruction}
-          rows="4"
-          aria-label="タイムライン"
-          placeholder="タイムライン：起きる事を順に（動き・セリフ。日本語で書けます）"
-          {onkeydown}></textarea>
-      {/if}
-
-      <div class="options">
-        {#if !still}
-          <fieldset>
-            <legend>長さ</legend>
-            {#each info.seconds as seconds (seconds)}
-              <label>
-                <input
-                  type="radio"
-                  name="seconds"
-                  value={seconds}
-                  bind:group={draft.seconds}
-                />
-                <span>{seconds} 秒</span>
-              </label>
-            {/each}
-          </fieldset>
+        {#if selectedJob}
+          <div class="stage-tabs" role="group" aria-label="作業エリア">
+            <button
+              class="stage-tab"
+              type="button"
+              aria-pressed={stageMode === "create"}
+              onclick={() => (stageMode = "create")}
+            >
+              作成窓口
+            </button>
+            <button
+              class="stage-tab"
+              type="button"
+              aria-pressed={stageMode === "detail"}
+              onclick={() => (stageMode = "detail")}
+            >
+              選別・詳細
+            </button>
+          </div>
         {/if}
-        <!-- a still has the shape of the picture it changes -->
-        {#if !(still && draft.first)}
-          <fieldset>
-            <legend>向き</legend>
-            {#each SHAPES as shape (shape.value)}
-              <label>
-                <input
-                  type="radio"
-                  name="shape"
-                  value={shape.value}
-                  bind:group={draft.shape}
-                />
-                <span>{shape.label}</span>
-              </label>
-            {/each}
-          </fieldset>
-        {/if}
-        <div class="go">
-          {#if offered.length > 1}
-            <label class="model">
-              <span>モデル</span>
-              {#if still}
-                <select bind:value={draft.imageModel}>
-                  {#each offered as name (name)}
-                    <option value={name}>{name}</option>
-                  {/each}
-                </select>
-              {:else}
-                <select bind:value={draft.model}>
-                  {#each offered as name (name)}
-                    <option value={name}>{name}</option>
-                  {/each}
-                </select>
-              {/if}
-            </label>
-          {/if}
-          <button class="btn primary" type="submit">作る</button>
-        </div>
-      </div>
 
-      <details class="more">
-        <summary>詳しい設定</summary>
-        <label class="seed">
-          seed
-          <input
-            type="text"
-            inputmode="numeric"
-            pattern="[0-9]*"
-            placeholder="毎回変える"
-            bind:value={draft.seed}
+        {#if showingDetail && selectedJob}
+          <JobDetail
+            job={selectedJob}
+            {info}
+            {now}
+            fps={info.fps}
+            usual={(made) => usual(jobs ?? [], selectedJob, made)}
+            {ordering}
+            hasPrev={prevJobId !== null}
+            hasNext={nextJobId !== null}
+            hasNextReview={reviewNextId !== null}
+            onprev={() => selectJobById(prevJobId)}
+            onnext={() => selectJobById(nextJobId)}
+            onnextreview={() => selectJobById(reviewNextId)}
+            onclose={closeDetail}
+            onframe={(to, file) => useFrame(selectedJob, to, file)}
+            oncorrect={(file) => correctFrame(selectedJob, file)}
+            onuse={(to, n) => void useStill(selectedJob, to, n)}
+            onuseas={(kind, to, n) => void useStillAs(selectedJob, kind, to, n)}
+            onagain={(model) => void again(selectedJob, model)}
+            onwith={(models) => void makeWith(selectedJob, models)}
+            onrefine={(n) => void refine(selectedJob, n)}
+            onupscale={(n) => void upscale(selectedJob, n)}
+            onmilestone={(next, chosen) =>
+              void toggleJobMilestone(selectedJob, next, chosen)}
+            onedit={() => void edit(selectedJob)}
+            oncancel={() => void cancel(selectedJob)}
+            ondelete={() => askDelete(selectedJob)}
+            ondiscard={() => void remove(selectedJob, false)}
+            onforget={(n) => void forgetTake(selectedJob, n)}
+            onsettle={(n) => askSettle(selectedJob, n)}
+            onchoose={(n) => useTake(selectedJob, n)}
+            onretake={(n) => void makeAgain(selectedJob, n)}
+            onmove={() => askWhere(selectedJob)}
+            onfollow={(file) => void follow(selectedJob, file)}
+            onordered={ordered}
           />
-        </label>
-      </details>
+        {/if}
 
-      {#if problem}
-        <p class="problem" role="alert">{problem}</p>
+        <form class="order" hidden={showingDetail} {onsubmit}>
+          {#snippet slotsOf(draft: Draft, info: Info)}
+            <div class="slots">
+              <Slot
+                id={slotId("first", draft.refs.length)}
+                label={placeName("first", ordering)}
+                hint={still
+                  ? "この絵を直します。無ければ、言葉だけから絵を作ります"
+                  : "動画の最初のコマになります"}
+                pick={draft.first}
+                onchoose={() => choose("first")}
+                onfiles={(files) => void putFile("first", files)}
+                onclear={() => void clear("first")}
+              />
+              {#if !still}
+                <Slot
+                  id={slotId("last", draft.refs.length)}
+                  label={placeName("last", ordering)}
+                  hint="動画の最後のコマになります"
+                  pick={draft.last}
+                  onchoose={() => choose("last")}
+                  onfiles={(files) => void putFile("last", files)}
+                  onclear={() => void clear("last")}
+                />
+              {/if}
+              {#each still ? [] : draft.refs as pick, n (n)}
+                <Slot
+                  id={slotId({ ref: n }, draft.refs.length)}
+                  label={draft.refs.length > 1 ? `設定画 ${n + 1}` : "設定画"}
+                  hint={refHint}
+                  {pick}
+                  onchoose={() => choose({ ref: n })}
+                  onfiles={(files) => void putFile({ ref: n }, files)}
+                  onclear={() => void clear({ ref: n })}
+                />
+              {/each}
+              {#if !still && draft.refs.length < refsRoom(draft, info)}
+                <Slot
+                  id={slotId({ ref: draft.refs.length }, draft.refs.length)}
+                  label="設定画"
+                  hint={refHint}
+                  pick={null}
+                  onchoose={() => choose({ ref: draft?.refs.length ?? 0 })}
+                  onfiles={(files) =>
+                    void change({ ref: draft?.refs.length ?? 0 }, () =>
+                      addMany(files.map(fromFile)),
+                    )}
+                  onclear={() => undefined}
+                  many
+                />
+              {/if}
+            </div>
+          {/snippet}
+
+          <div class="order-top">
+            {#if stills}
+              <fieldset class="kind">
+                <legend>作る物</legend>
+                {#each [["video", "動画"], ["still", "静止画"]] as [value, name] (value)}
+                  <label>
+                    <input
+                      type="radio"
+                      name="kind"
+                      {value}
+                      bind:group={draft.kind}
+                      onchange={() => (problem = null)}
+                    />
+                    <span>{name}</span>
+                  </label>
+                {/each}
+              </fieldset>
+            {/if}
+            {#if hasDraftInput}
+              <button class="btn clear-btn" type="button" onclick={clearDraft}>
+                クリア
+              </button>
+            {/if}
+          </div>
+
+          {@render slotsOf(draft, info)}
+
+          {#if problem}
+            <p class="problem" role="alert">{problem}</p>
+          {/if}
+
+          {#if still}
+            <Steps
+              bind:draft
+              {info}
+              bind:first={words}
+              onchoose={(row) =>
+                choose({ ref: refsOf(draft!, row).length, row })}
+              onfiles={(row, files) =>
+                void change({ ref: 0, row }, () =>
+                  addMany(files.map(fromFile), row),
+                )}
+              onclear={(row, n) => put({ ref: n, row }, null)}
+              {onkeydown}
+            />
+          {:else}
+            <textarea
+              bind:this={setting}
+              bind:value={draft.setting}
+              rows="2"
+              aria-label="設定"
+              placeholder="設定：場所・見た目・カメラなど（省略可）"
+              {onkeydown}></textarea>
+            <textarea
+              bind:this={words}
+              bind:value={draft.instruction}
+              rows="3"
+              aria-label="タイムライン"
+              placeholder="タイムライン：起きる事を順に（動き・セリフ。日本語で書けます）"
+              {onkeydown}></textarea>
+          {/if}
+
+          <div class="options">
+            {#if !still}
+              <fieldset>
+                <legend>長さ</legend>
+                {#each info.seconds as seconds (seconds)}
+                  <label>
+                    <input
+                      type="radio"
+                      name="seconds"
+                      value={seconds}
+                      bind:group={draft.seconds}
+                    />
+                    <span>{seconds} 秒</span>
+                  </label>
+                {/each}
+              </fieldset>
+            {/if}
+            {#if !(still && draft.first)}
+              <fieldset>
+                <legend>向き</legend>
+                {#each SHAPES as shape (shape.value)}
+                  <label>
+                    <input
+                      type="radio"
+                      name="shape"
+                      value={shape.value}
+                      bind:group={draft.shape}
+                    />
+                    <span>{shape.label}</span>
+                  </label>
+                {/each}
+              </fieldset>
+            {/if}
+            {#if !still}
+              <fieldset class="quality">
+                <legend>品質</legend>
+                {#each QUALITY_PRESETS as preset (preset.value)}
+                  <label title={preset.hint}>
+                    <input
+                      type="radio"
+                      name="quality"
+                      value={preset.value}
+                      bind:group={draft.quality}
+                    />
+                    <span>{preset.label}</span>
+                  </label>
+                {/each}
+              </fieldset>
+            {/if}
+          </div>
+
+          <div class="submit-row">
+            {#if offered.length > 1}
+              <fieldset class="models">
+                <legend>モデル</legend>
+                {#each offered as name (name)}
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={checkedModels.includes(name)}
+                      onchange={() => onToggleModel(name)}
+                    />
+                    <span>{name}</span>
+                  </label>
+                {/each}
+                <button
+                  class="all-models"
+                  type="button"
+                  aria-pressed={allChecked}
+                  onclick={onToggleAllModels}
+                >
+                  すべて
+                </button>
+              </fieldset>
+            {/if}
+            <div class="go">
+              <button class="btn primary" type="submit">
+                {submitLabel(checkedModels.length)}
+              </button>
+            </div>
+          </div>
+
+          <details class="more">
+            <summary>詳しい設定</summary>
+            <label class="seed">
+              seed
+              <input
+                type="text"
+                inputmode="numeric"
+                pattern="[0-9]*"
+                placeholder="毎回変える"
+                bind:value={draft.seed}
+              />
+            </label>
+          </details>
+        </form>
       {/if}
-    </form>
+    </div>
 
     <input
       class="file"
@@ -1516,6 +1808,73 @@
       {:else}
         {#if failed}
           <p class="stale" role="status">最新の状態を読み込めていません</p>
+        {/if}
+
+        {#if jobs.length > 0}
+          <div class="shelf-bar">
+            <div class="filters" role="group" aria-label="絞り込み">
+              <button
+                class="filter-btn"
+                type="button"
+                aria-pressed={listView === "all"}
+                onclick={() => switchListView("all")}
+              >
+                <span>すべて</span>
+                <span class="filter-count">{counts.all}</span>
+              </button>
+              <button
+                class="filter-btn"
+                type="button"
+                aria-pressed={listView === "inbox"}
+                onclick={() => switchListView("inbox")}
+              >
+                <span>選別待ち</span>
+                {#if counts.inbox > 0}
+                  <span class="filter-count accent">{counts.inbox}</span>
+                {:else}
+                  <span class="filter-count">0</span>
+                {/if}
+              </button>
+              <button
+                class="filter-btn"
+                type="button"
+                aria-pressed={listView === "milestones"}
+                onclick={() => switchListView("milestones")}
+              >
+                <Icon name="star-filled" />
+                <span>マイルストーン</span>
+                <span class="filter-count">{counts.milestones}</span>
+              </button>
+            </div>
+            <div class="shelf-tools">
+              {#if played.length > 0 && !previewing}
+                <button
+                  class="icon-btn"
+                  type="button"
+                  aria-label="つないで再生"
+                  title="つないで再生"
+                  onclick={() => askPreview(shelf.current)}
+                >
+                  <Icon name="play" />
+                </button>
+              {/if}
+              <button
+                class="icon-btn reorder-btn"
+                type="button"
+                aria-label="並び替え"
+                title={canReorder
+                  ? reordering
+                    ? "並び替えを終わる"
+                    : "順番を並び替える"
+                  : "順番を並び替える（2 本以上で有効）"}
+                aria-pressed={reordering}
+                disabled={!canReorder}
+                onclick={() => (reordering = !reordering)}
+              >
+                <Icon name="arrow-up-down" />
+              </button>
+            </div>
+          </div>
         {/if}
 
         {#if zoning}
@@ -1590,33 +1949,27 @@
           <p class="problem list-problem" role="alert">{orderProblem}</p>
         {/if}
 
-        {#if jobs.length > 0}
+        {#if visibleJobs.length > 0}
           <JobList
             bind:this={list}
-            {jobs}
+            jobs={visibleJobs}
+            allJobs={jobs}
             {videos}
-            {info}
             {now}
+            {reordering}
+            selectedId={showingDetail ? selectedId : null}
             playing={previewing ? onStage : null}
+            onselect={selectJob}
             onfrom={previewing ? (job) => player?.from(job.id) : undefined}
             onarrange={arrange}
-            {ordering}
-            onframe={useFrame}
-            onuse={useStill}
-            onagain={(job, model) => void again(job, model)}
-            onwith={(job, models) => void makeWith(job, models)}
-            onedit={edit}
-            oncancel={(job) => void cancel(job)}
-            ondelete={askDelete}
             ondiscard={(job) => void remove(job, false)}
-            onforget={(job, n) => void forgetTake(job, n)}
-            onsettle={askSettle}
-            onchoose={useTake}
-            onretake={(job, n) => void makeAgain(job, n)}
-            onmove={askWhere}
-            onfollow={(job, file) => void follow(job, file)}
-            onordered={ordered}
           />
+        {:else if jobs.length > 0}
+          <p class="empty-filter">
+            {listView === "inbox"
+              ? "選別待ちはありません"
+              : "マイルストーンはまだありません"}
+          </p>
         {/if}
       {/if}
     </div>
@@ -1727,13 +2080,82 @@
   .move-problem
     margin-top: var(--sp-3)
 
-  // One column on a narrow window: the form, then the videos. Two halves of the whole window
-  // from 800px: the videos on the left, and the form on the right, where it stays in sight
-  // while the videos scroll.
+  // Sticky mobile 3-tab bar right under the app header (hidden on desktop >= 800px)
+  .mobile-nav
+    position: sticky
+    top: var(--header-h)
+    z-index: 8
+    display: grid
+    grid-template-columns: repeat(3, minmax(0, 1fr))
+    border-bottom: 1px solid var(--c-border)
+    background: var(--c-wash-raised)
+
+  .mobile-tab
+    display: inline-flex
+    align-items: center
+    justify-content: center
+    gap: var(--sp-1)
+    height: 40px
+    padding: 0 var(--sp-2)
+    border: none
+    border-bottom: 2px solid transparent
+    background: transparent
+    color: var(--c-muted)
+    font-size: var(--fs-sm)
+    font-weight: 500
+    cursor: pointer
+    white-space: nowrap
+
+    &[aria-current="page"]
+      border-bottom-color: var(--c-accent)
+      color: var(--c-on-surface)
+
+    &:hover
+      background: var(--c-hover-1)
+
+  .nav-count
+    padding: 0 6px
+    border-radius: var(--radius-full)
+    background: var(--c-accent-subtle)
+    color: var(--c-accent)
+    font-size: var(--fs-xs)
+    font-variant-numeric: tabular-nums
+    line-height: 1.5
+
+  @media (min-width: 800px)
+    .mobile-nav
+      display: none
+
   .desk
     display: grid
     grid-template-columns: minmax(0, 1fr)
-    gap: var(--sp-5)
+    gap: var(--sp-4)
+
+  // Narrow viewport: show only the active pane so there is zero scrolling between list & workbench
+  // (during previewing, keep the playlist shelf below the sticky player so clips can be tapped)
+  @media (max-width: 799.98px)
+    .desk[data-mobile="create"]:not(.previewing)
+      .shelf
+        display: none
+
+    .desk[data-mobile="list"]:not(.in-detail):not(.previewing),
+    .desk[data-mobile="milestones"]:not(.in-detail):not(.previewing)
+      .stage
+        display: none
+
+    .desk.in-detail
+      .shelf
+        display: none
+
+  @media (max-width: 799.98px) and (min-height: 640px)
+    .desk.previewing > .stage
+      display: contents
+
+    .desk.previewing .screen
+      position: sticky
+      top: var(--header-h)
+      z-index: 5
+      background: var(--c-surface)
 
   .shelf
     display: flex
@@ -1741,49 +2163,140 @@
     gap: var(--sp-3)
     min-width: 0
 
-  .order
+  .stage
     display: flex
     flex-direction: column
     gap: var(--sp-3)
     min-width: 0
 
-    // a form that scrolls in itself keeps its parts as tall as they are
+  .stage-tabs
+    display: flex
+    gap: var(--sp-2)
+
+  @media (max-width: 799.98px)
+    .stage-tabs
+      display: none
+
+  .stage-tab
+    padding: var(--sp-1) var(--sp-3)
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-full)
+    background: var(--c-surface-raised)
+    color: var(--c-muted)
+    font-size: var(--fs-sm)
+    font-weight: 500
+    cursor: pointer
+
+    &:hover
+      background: var(--c-hover-1)
+
+    &[aria-pressed="true"]
+      border-color: var(--c-accent)
+      background: var(--c-accent-subtle)
+      color: var(--c-on-surface)
+
+  .shelf-bar
+    display: flex
+    flex-wrap: wrap
+    align-items: center
+    gap: var(--sp-2)
+
+  .filters
+    display: flex
+    flex-wrap: wrap
+    gap: var(--sp-1)
+    min-width: 0
+
+  .filter-btn
+    display: inline-flex
+    align-items: center
+    gap: var(--sp-1)
+    min-height: 32px
+    padding: var(--sp-1) var(--sp-2)
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-full)
+    background: var(--c-surface-raised)
+    color: var(--c-muted)
+    font-size: var(--fs-xs)
+    font-weight: 500
+    cursor: pointer
+    white-space: nowrap
+
+    &:hover
+      background: var(--c-hover-1)
+
+    &[aria-pressed="true"]
+      border-color: var(--c-accent)
+      background: var(--c-accent-subtle)
+      color: var(--c-on-surface)
+
+  .filter-count
+    font-variant-numeric: tabular-nums
+    color: var(--c-muted)
+
+    &.accent
+      color: var(--c-accent)
+      font-weight: 700
+
+  .shelf-tools
+    display: flex
+    align-items: center
+    gap: var(--sp-1)
+    margin-left: auto
+
+  .reorder-btn
+    &[aria-pressed="true"]
+      background: var(--c-accent-subtle)
+      color: var(--c-accent)
+
+    &:disabled
+      opacity: 0.4
+      cursor: default
+
+      &:hover
+        background: transparent
+
+  .empty-filter
+    margin: var(--sp-4) 0
+    color: var(--c-muted)
+    font-size: var(--fs-sm)
+    text-align: center
+
+  .order
+    display: flex
+    flex-direction: column
+    gap: var(--sp-2)
+    min-width: 0
+
     > *
       flex-shrink: 0
 
-    // it gives way to the stage while the videos are played one after the other
     &[hidden]
       display: none
 
-  // Where the videos are played one after the other. --room is the most the picture is
-  // high: the list stays in sight below it on a narrow window.
+  .order-top
+    display: flex
+    align-items: center
+    gap: var(--sp-2)
+
+  .clear-btn
+    margin-left: auto
+    padding: var(--sp-1) var(--sp-3)
+    font-size: var(--fs-xs)
+    color: var(--c-muted)
+
   .screen
     min-width: 0
     scroll-margin-top: calc(var(--header-h) + var(--sp-4))
     --room: 50dvh
 
-  // On a narrow window that is high enough the stage stays under the header, and the list
-  // scrolls below it.
-  @media (max-width: 799.98px) and (min-height: 640px)
-    .screen
-      position: sticky
-      top: var(--header-h)
-      z-index: 2
-
   @media (min-width: 800px)
     .desk
       grid-template-columns: minmax(0, 1fr) minmax(0, 1fr)
       align-items: start
+      gap: var(--sp-5)
       max-width: none
 
-    .screen
-      grid-column: 2
-      grid-row: 1
-      position: sticky
-      top: calc(var(--header-h) + var(--sp-5))
-      --room: max(160px, calc(100dvh - var(--header-h) - 2 * var(--sp-5) - 140px))
-
-      // what is said before anything is read
       > :global(.state), > :global(.state-wrap)
         grid-column: 1 / -1
 
@@ -1791,28 +2304,29 @@
       grid-column: 1
       grid-row: 1
 
-    .order
+    .stage
       grid-column: 2
       grid-row: 1
       position: sticky
-      // a form taller than the window scrolls by itself; the 4px around it keep the outline
-      // of what is focused at its edges from being cut off
       top: calc(var(--header-h) + var(--sp-5) - 4px)
       max-height: calc(100dvh - var(--header-h) - 2 * var(--sp-5) + 8px)
       margin: -4px
       padding: 4px
       overflow-y: auto
 
+    .screen
+      --room: max(160px, calc(100dvh - var(--header-h) - 2 * var(--sp-5) - 140px))
+
   textarea
     width: 100%
-    padding: var(--sp-3)
+    padding: var(--sp-2) var(--sp-3)
     border: 1px solid var(--c-border)
     border-radius: var(--radius-md)
     background: var(--c-surface-raised)
     color: var(--c-on-surface)
     font: inherit
     font-size: var(--fs-lg)
-    line-height: 1.6
+    line-height: 1.5
     resize: vertical
 
     &::placeholder
@@ -1827,10 +2341,11 @@
     display: flex
     flex-wrap: wrap
     align-items: center
-    gap: var(--sp-2) var(--sp-4)
+    gap: var(--sp-2) var(--sp-3)
 
   fieldset
     display: flex
+    flex-wrap: wrap
     align-items: center
     gap: var(--sp-1)
     min-width: 0
@@ -1845,8 +2360,6 @@
     color: var(--c-muted)
     font-size: var(--fs-sm)
 
-  // What the form orders, a video or a still, stands above everything it changes below.
-  // The two names say what is chosen between: the name of the group is for screen readers.
   .kind
     align-self: flex-start
 
@@ -1869,11 +2382,11 @@
 
     span
       display: block
-      padding: var(--sp-1) var(--sp-3)
+      padding: 3px var(--sp-3)
       border: 1px solid var(--c-border)
       border-radius: var(--radius-full)
       font-size: var(--fs-sm)
-      line-height: 1.6
+      line-height: 1.45
       white-space: nowrap
 
     &:hover span
@@ -1887,41 +2400,47 @@
       outline: 2px solid var(--c-accent)
       outline-offset: 2px
 
-  // What makes the video: the model, when there is a choice, and the button. They stay
-  // together at the right, on a row of their own when the row is full.
+  .submit-row
+    display: flex
+    flex-wrap: wrap
+    align-items: center
+    gap: var(--sp-3)
+
+  .models
+    flex: 1 1 auto
+    min-width: 0
+
+    label span
+      max-width: 16em
+      overflow: hidden
+      text-overflow: ellipsis
+
+  .all-models
+    padding: var(--sp-1) var(--sp-3)
+    border: 1px dashed var(--c-border)
+    border-radius: var(--radius-full)
+    background: transparent
+    color: var(--c-muted)
+    font-size: var(--fs-sm)
+    line-height: 1.6
+    cursor: pointer
+    white-space: nowrap
+
+    &:hover
+      background: var(--c-hover-1)
+      color: var(--c-on-surface)
+
+    &[aria-pressed="true"]
+      border-style: solid
+      border-color: var(--c-accent)
+      background: var(--c-accent-subtle)
+      color: var(--c-accent)
+
   .go
     display: flex
     align-items: center
-    gap: var(--sp-4)
-    min-width: 0
-    max-width: 100%
+    gap: var(--sp-3)
     margin-left: auto
-
-  // The model's name comes from the settings, so it is a select, which cuts a name that
-  // is too long for the row.
-  .model
-    display: flex
-    align-items: center
-    gap: var(--sp-2)
-    min-width: 0
-
-    span
-      flex-shrink: 0
-      color: var(--c-muted)
-      font-size: var(--fs-sm)
-
-    select
-      min-width: 0
-      max-width: 100%
-      padding: var(--sp-1) var(--sp-2)
-      border: 1px solid var(--c-border)
-      border-radius: var(--radius-sm)
-      background: var(--c-surface-raised)
-      color: var(--c-on-surface)
-      font: inherit
-      font-size: var(--fs-sm)
-      line-height: 1.6
-      text-overflow: ellipsis
 
   .primary
     flex-shrink: 0
@@ -1968,7 +2487,6 @@
     color: var(--c-danger)
     font-size: var(--fs-sm)
 
-  // Told where the list is being read, however far down that is.
   .list-problem
     position: sticky
     top: calc(var(--header-h) + var(--sp-2) + var(--stuck, 0px))
@@ -1986,7 +2504,6 @@
     color: var(--c-muted)
     font-size: var(--fs-sm)
 
-  // Another version of video-desk answers than the page was built for: there only while it does.
   .newer
     display: flex
     flex-wrap: wrap
@@ -2002,14 +2519,11 @@
     p
       margin: 0
 
-  // What became of writing the label's videos to the depot, and of making the depot's label R18
-  // with the label: there only while there is something to tell.
   .export, .zoning
     display: flex
     flex-wrap: wrap
     align-items: center
     gap: 0 var(--sp-2)
-    // brought into sight under the header
     scroll-margin-top: calc(var(--header-h) + var(--sp-3))
     padding: var(--sp-1) var(--sp-1) var(--sp-1) var(--sp-3)
     border: 1px solid var(--c-border)
@@ -2049,7 +2563,6 @@
     &.danger
       color: var(--c-danger)
 
-  // the sign stays beside the words, which wrap beside it
   .zoning .export-line
     flex-wrap: nowrap
 

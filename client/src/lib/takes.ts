@@ -3,6 +3,7 @@
 // page or the server.
 import type { ImageModel, Info, Job, Kind, Model, Take } from "./api";
 import { clock, finished, kindName, type Draft } from "./view";
+import { takeBadges } from "./workbench";
 
 /** The job the form was last ordered as, and what the form ordered then ({@link sameness}). */
 export interface Last {
@@ -300,9 +301,15 @@ export function settling(job: Job, n: number): { title: string; text: string } {
   };
 }
 
-/** What the details of a card say of a take: the name of its model among takes of several models, its seed, and how long it took to make. */
+/** What the details of a card say of a take: the name of its model among takes of several models, any draft/upscale badges, its seed, and how long it took to make. */
 export function takeLine(take: Take, model: string | null = null): string {
-  return [`候補 ${take.n}`, model, `seed ${take.seed}`, tookLine(take)]
+  return [
+    `候補 ${take.n}`,
+    model,
+    ...takeBadges(take),
+    `seed ${take.seed}`,
+    tookLine(take),
+  ]
     .filter((part) => part)
     .join("・");
 }

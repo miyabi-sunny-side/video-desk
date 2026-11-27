@@ -28,6 +28,7 @@ window.desk = (() => {
     heading: "h1, h2, h3, h4, h5, h6",
     navigation: "nav",
     main: "main",
+    region: "section[aria-label], section[aria-labelledby]",
     status: "output",
     form: "form[aria-label], form[aria-labelledby]",
   };
@@ -272,7 +273,64 @@ window.desk = (() => {
     // the timeline of a video, and the setting above it
     words: () => one("textbox", "タイムライン"),
     setting: () => one("textbox", "設定"),
-    make: () => one("button", "作る"),
+    make: () => one("button", /^(作る|\d+ モデルで作る)$/),
+    /** The checkbox group of the form that names the models. */
+    model: () => one("group", "モデル"),
+    /** Selects only `label` among the model checkboxes of the form. */
+    chooseModel(label) {
+      const group = one("group", "モデル");
+      if (!group) {
+        return false;
+      }
+      const boxes = all("checkbox", undefined, group);
+      const target = boxes.find((box) => name(box) === label);
+      if (!target) {
+        return false;
+      }
+      if (!target.checked) {
+        target.click();
+      }
+      for (const other of boxes) {
+        if (other !== target && other.checked) {
+          other.click();
+        }
+      }
+      return true;
+    },
+    /** The focused detail stage on the right pane; null while showing the workbench. */
+    detail: () => one("region", "仕事の詳細"),
+    /** A button of the mobile 3-tab navigation bar (hidden at >= 800px). */
+    mobileTab: (label) =>
+      one("button", new RegExp(`^${label}`), one("navigation", "画面切り替え")),
+    /** Switches back to the creation workbench (desktop stage tab or mobile 作成 tab). */
+    toWorkbench() {
+      const nav = one("navigation", "画面切り替え");
+      if (nav && nav.checkVisibility()) {
+        const tab = one("button", /^作成/, nav);
+        if (tab && tab.getAttribute("aria-current") !== "page") {
+          tab.click();
+        }
+        return;
+      }
+      const tab = one("button", "作成窓口");
+      if (tab && tab.getAttribute("aria-pressed") !== "true") {
+        tab.click();
+      }
+    },
+    /** Switches to the job list on mobile viewports (< 800px). */
+    toList() {
+      const nav = one("navigation", "画面切り替え");
+      if (nav && nav.checkVisibility()) {
+        const back = one("button", "一覧へ戻る") ?? one("button", "作成窓口へ戻る");
+        if (back && back.checkVisibility()) {
+          back.click();
+        }
+        const tab = one("button", /^一覧/, nav);
+        if (tab && tab.getAttribute("aria-current") !== "page") {
+          tab.click();
+        }
+      }
+    },
     cards,
     /** What the cards say, in their order: the words each was ordered with. */
     listed: () =>
@@ -282,10 +340,12 @@ window.desk = (() => {
       cards().find(
         (card) => card.querySelector(".words")?.textContent === text,
       ) ?? null,
-    /** The row of a card: pressed, it opens the card or folds it. */
+    /** The row of a card: pressed, it selects the job into the detail stage. */
     opener: (card) => card?.querySelector(":scope > .toggle") ?? null,
-    /** The grip of the `n`th card (from 0): what its job is taken by to be put at another place. */
+    /** The grip of the `n`th card (from 0): present only while 並び替え mode is enabled. */
     grip: (n) => one("button", /順番を入れ替える$/, cards()[n]),
+    /** The toggle button that enables/disables explicit reorder mode. */
+    reorderBtn: () => one("button", "並び替え"),
     slot: (name) => one("group", name),
     /** A tab by its whole name: an R18 label's ends in "R18". */
     tab: (name) => one("tab", name),
@@ -349,9 +409,11 @@ window.desk = (() => {
           return { x, y, width, height, right: x + width, middle: y + height / 2 };
         };
         const words = card.querySelector(".words").getBoundingClientRect();
+        const whole = card.getBoundingClientRect();
         return {
           text: card.querySelector(".words").textContent,
-          height: card.getBoundingClientRect().height,
+          height: whole.height,
+          left: whole.x,
           rail: part(".rail"),
           thumb: part(".thumb"),
           mark: part(".kind svg"),
@@ -360,14 +422,16 @@ window.desk = (() => {
           words: { x: words.x, width: words.width },
         };
       }),
-    /** Where the list and the form (or the stage) lie: the left and the right column, or one above the other. */
+    /** Where the list and the stage (workbench / detail / preview) lie. */
     columns() {
       const whole = document.querySelector(".desk");
       const style = getComputedStyle(whole);
-      const right = document.querySelector(
-        ".desk > .screen, .desk > .order:not([hidden])",
-      );
+      const right = document.querySelector(".desk > .stage");
+      const shelf = document.querySelector(".desk > .shelf");
       const place = (element) => {
+        if (!element || !element.checkVisibility()) {
+          return null;
+        }
         const { x, y, width, height } = element.getBoundingClientRect();
         return { x, y, width, height };
       };
@@ -376,7 +440,7 @@ window.desk = (() => {
         gap: parseFloat(style.columnGap),
         padding: [parseFloat(style.paddingLeft), parseFloat(style.paddingRight)],
         desk: place(whole),
-        shelf: place(document.querySelector(".desk > .shelf")),
+        shelf: place(shelf),
         right: place(right),
         window: innerWidth,
       };

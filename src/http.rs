@@ -76,6 +76,8 @@ pub fn app(desk: Arc<Desk>) -> Router {
         .route("/jobs/{id}/takes/{n}/cancel", post(cancel_take))
         .route("/jobs/{id}/takes/{n}/settle", post(settle))
         .route("/jobs/{id}/takes/{n}/retake", post(retake))
+        .route("/jobs/{id}/takes/{n}/refine", post(refine_take))
+        .route("/jobs/{id}/takes/{n}/upscale", post(upscale_take))
         .route("/jobs/{id}/takes/{n}/video", get(take_video))
         .route("/jobs/{id}/takes/{n}/still", get(take_still))
         .route("/jobs/{id}/takes/{n}/midway/{k}", get(take_midway))
@@ -181,6 +183,31 @@ fn missing(missing: Missing, named: bool) -> Response {
             "models_of_templates",
             "each step of a still of templates is made with the model of its template",
         ),
+        Missing::NotVideo => problem(
+            StatusCode::BAD_REQUEST,
+            "not_video",
+            "only a video supports this option",
+        ),
+        Missing::NotRefinable => problem(
+            StatusCode::CONFLICT,
+            "not_refinable",
+            "this take cannot be refined or upscaled further",
+        ),
+        Missing::UpscaleNotOffered => problem(
+            StatusCode::BAD_REQUEST,
+            "upscale_not_offered",
+            "video upscaling is not set in the settings",
+        ),
+        Missing::SampleStepsOutOfRange(most) => problem(
+            StatusCode::BAD_REQUEST,
+            "steps_out_of_range",
+            format!("steps is a whole number from 1 to {most}"),
+        ),
+        Missing::MegapixelsOutOfRange => problem(
+            StatusCode::BAD_REQUEST,
+            "megapixels_out_of_range",
+            "megapixels is outside 0.1 to 2.0",
+        ),
         Missing::Storage(message) => problem(StatusCode::INTERNAL_SERVER_ERROR, "storage", message),
     }
 }
@@ -209,10 +236,12 @@ async fn info(State(desk): State<Arc<Desk>>) -> Json<Value> {
         "max_takes": template::TAKES,
         "seconds": video.seconds,
         "default_seconds": video.default_seconds,
+        "video_megapixels": video.megapixels,
         "max_refs": video.max_refs,
         "fps": crate::shot::FPS,
         "depot": desk.config.depot.is_some(),
         "ffmpeg": desk.joins(),
+        "upscale": desk.config.upscale.is_some(),
         "version": VERSION,
     }))
 }
@@ -754,6 +783,8 @@ struct JobChange {
     /// The number of the take that is its video, or `null` for none.
     #[serde(default)]
     chosen: Chosen,
+    /// Whether the job is pinned as a milestone asset of its label.
+    milestone: Option<bool>,
 }
 
 /// What a change says of the take a job uses.
@@ -782,8 +813,9 @@ async fn change_job(
     };
     // The take is chosen first, where it is looked for and written down in one go: one that
     // cannot be chosen, also one deleted a moment ago, is refused before the job is moved,
-    // and a move that is refused takes the choice back.
-    let before = job.chosen;
+    // and a move that is refused takes earlier changes back.
+    let before_chosen = job.chosen;
+    let before_milestone = job.milestone;
     let mut changed = job;
     if let Chosen::Take(chosen) = change.chosen {
         match desk.choose(&id, chosen) {
@@ -791,12 +823,26 @@ async fn change_job(
             Err(refused) => return missing(refused, false),
         }
     }
+    if let Some(milestone) = change.milestone {
+        match desk.set_milestone(&id, milestone) {
+            Ok(job) => changed = job,
+            Err(refused) => {
+                if matches!(change.chosen, Chosen::Take(_)) {
+                    let _ = desk.choose(&id, before_chosen);
+                }
+                return missing(refused, false);
+            }
+        }
+    }
     if let Some(label) = &change.label {
         match desk.relabel(&id, label) {
             Ok(job) => changed = job,
             Err(refused) => {
+                if change.milestone.is_some() {
+                    let _ = desk.set_milestone(&id, before_milestone);
+                }
                 if matches!(change.chosen, Chosen::Take(_)) {
-                    let _ = desk.choose(&id, before);
+                    let _ = desk.choose(&id, before_chosen);
                 }
                 return unchanged(refused, false);
             }
@@ -814,6 +860,8 @@ struct NewTake {
     seed: Option<u64>,
     model: Option<String>,
     models: Option<Vec<String>>,
+    steps: Option<u32>,
+    megapixels: Option<f64>,
 }
 
 impl NewTake {
@@ -821,7 +869,12 @@ impl NewTake {
     fn asked(self) -> Result<NewTakes, &'static str> {
         let seed = self.seed.map_or(NewSeed::Fresh, NewSeed::Given);
         let models = named(self.model, self.models)?;
-        Ok(NewTakes { seed, models })
+        Ok(NewTakes {
+            seed,
+            models,
+            sample_steps: self.steps,
+            megapixels: self.megapixels,
+        })
     }
 }
 
@@ -925,6 +978,50 @@ async fn settle(State(desk): State<Arc<Desk>>, Path((id, n)): Path<(String, Stri
     }
 }
 
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RefineRequest {
+    steps: Option<u32>,
+}
+
+/// Adds a refined take with the same seed, model and resolution as finished video take `n`,
+/// sampled at the model's full default steps (or `steps` when given).
+async fn refine_take(
+    State(desk): State<Arc<Desk>>,
+    Path((id, n)): Path<(String, String)>,
+    body: axum::body::Bytes,
+) -> Response {
+    let Some(n) = take_in(&n) else {
+        return no_such_take();
+    };
+    let req = if body.iter().all(u8::is_ascii_whitespace) {
+        RefineRequest::default()
+    } else {
+        match serde_json::from_slice::<Option<RefineRequest>>(&body) {
+            Ok(req) => req.unwrap_or_default(),
+            Err(e) => return problem(StatusCode::BAD_REQUEST, "invalid", e.to_string()),
+        }
+    };
+    match desk.refine(&id, n, req.steps) {
+        Ok(job) => (StatusCode::CREATED, card(&job)).into_response(),
+        Err(refused) => missing(refused, true),
+    }
+}
+
+/// Adds a 2x `SeedVR2` upscaled take from finished video take `n`.
+async fn upscale_take(
+    State(desk): State<Arc<Desk>>,
+    Path((id, n)): Path<(String, String)>,
+) -> Response {
+    let Some(n) = take_in(&n) else {
+        return no_such_take();
+    };
+    match desk.upscale(&id, n) {
+        Ok(job) => (StatusCode::CREATED, card(&job)).into_response(),
+        Err(refused) => missing(refused, true),
+    }
+}
+
 /// What a multipart form has been read into so far.
 #[derive(Default)]
 struct Form {
@@ -951,6 +1048,8 @@ struct Form {
     /// `templates` is repeated.
     templates: Vec<String>,
     takes: Option<u32>,
+    sample_steps: Option<u32>,
+    megapixels: Option<f64>,
     /// The slot of the file that was the part read just before: the depot item it came from
     /// may follow it.
     just_filed: Option<&'static str>,
@@ -1033,7 +1132,7 @@ fn field(form: &mut Form, name: &str, value: &str) -> Result<(), String> {
         "raw" => form.raw = matches!(value, "true" | "1" | "on"),
         "seconds" => form.seconds = Some(value.parse().map_err(|_| bad())?),
         "shape" => form.shape = Shape::parse(value).ok_or_else(bad)?,
-        "seed" if value.trim().is_empty() => {}
+        "seed" | "steps" | "megapixels" if value.trim().is_empty() => {}
         "seed" => form.seed = Some(value.trim().parse().map_err(|_| bad())?),
         "first" => form.first = Some(Source::parse(value).ok_or_else(bad)?),
         "last" => form.last = Some(Source::parse(value).ok_or_else(bad)?),
@@ -1049,6 +1148,8 @@ fn field(form: &mut Form, name: &str, value: &str) -> Result<(), String> {
         "prompt" => form.prompt = Some(typed()),
         "templates" => form.templates.push(value.to_owned()),
         "takes" => form.takes = Some(value.trim().parse().map_err(|_| bad())?),
+        "steps" => form.sample_steps = Some(value.trim().parse().map_err(|_| bad())?),
+        "megapixels" => form.megapixels = Some(value.trim().parse().map_err(|_| bad())?),
         "first_depot" | "last_depot" | "base_depot" | "ref_depot" => {
             let slot = name.trim_end_matches("_depot");
             came_from(form, filed, slot, value)?;
@@ -1132,6 +1233,21 @@ fn refusal(refusal: Refusal) -> Response {
             None,
         ),
         Refusal::Templates(why) => return untemplated_order(why),
+        Refusal::SampleStepsOutOfRange(most) => (
+            "steps_out_of_range",
+            format!("steps is a whole number from 1 to {most}"),
+            None,
+        ),
+        Refusal::MegapixelsOutOfRange => (
+            "megapixels_out_of_range",
+            "megapixels is outside 0.1 to 2.0".to_owned(),
+            None,
+        ),
+        Refusal::VideoOptionsNotOffered => (
+            "video_options_not_offered",
+            "steps and megapixels are offered for videos only".to_owned(),
+            None,
+        ),
         Refusal::Storage(message) => {
             return problem(StatusCode::INTERNAL_SERVER_ERROR, "storage", message);
         }
@@ -1220,6 +1336,8 @@ async fn read_order(desk: &Desk, mut multipart: Multipart) -> Result<Order, Resp
         steps: form.steps,
         templates: form.templates,
         takes: form.takes,
+        sample_steps: form.sample_steps,
+        megapixels: form.megapixels,
     })
 }
 
@@ -1935,8 +2053,26 @@ mod tests {
                 names(&["本体 B"]),
             ),
         ] {
-            assert_eq!(asked(body.clone()), Ok(NewTakes { seed, models }), "{body}");
+            assert_eq!(
+                asked(body.clone()),
+                Ok(NewTakes {
+                    seed,
+                    models,
+                    sample_steps: None,
+                    megapixels: None,
+                }),
+                "{body}"
+            );
         }
+        assert_eq!(
+            asked(json!({"steps": 2, "megapixels": 0.2})),
+            Ok(NewTakes {
+                seed: NewSeed::Fresh,
+                models: Vec::new(),
+                sample_steps: Some(2),
+                megapixels: Some(0.2),
+            })
+        );
         for bad in [
             // a take is made again under its own number, not added
             json!({"retake": 2}),

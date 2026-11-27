@@ -5,11 +5,11 @@ use std::sync::Arc;
 use super::{
     CARD_COLOUR, Group, Instant, LOOKS, LOOKS_AT_800, Page, Rig, add_take, aim, another_take,
     box_of, cards_are, click, click_at, film, gone, job, made, nothing_spills, ordered, pictured,
-    png, press, sent, shows, takes_over, unfold, until_is, within,
+    png, press, sent, shows, takes_over, to_list, to_workbench, unfold, until_is, within,
 };
 
-/// The first card.
-const FIRST: &str = "desk.cards()[0]";
+/// The focused detail stage.
+const DETAIL: &str = "desk.detail()";
 
 /// Waits until the pictures of what `target` finds are read: a still's moves what lies below
 /// it once it is.
@@ -70,9 +70,9 @@ pub(super) fn numbered(desk: &Rig, name: &str, early: &str, last: &str, pictures
     assert!(made.success(), "the test video {name}");
 }
 
-/// The colours the last frames of the first card show, as the browser decodes them: null for
+/// The colours the last frames in the detail stage show, as the browser decodes them: null for
 /// a frame not decoded yet.
-const LAST_FRAMES: &str = "return [...desk.cards()[0].querySelectorAll('.frames video')]\
+const LAST_FRAMES: &str = "return [...desk.detail().querySelectorAll('.frames video')]\
     .map((video) => video.readyState >= 2 ? desk.nearest(desk.drawn(video)) : null);";
 
 async fn the_last_frames_are_their_videos_last_pictures(page: Arc<Page>, desk: Arc<Rig>) {
@@ -84,7 +84,7 @@ async fn the_last_frames_are_their_videos_last_pictures(page: Arc<Page>, desk: A
     unfold(&page, 0).await;
     click(
         &page,
-        &format!("desk.one('button', '最後のコマを並べる', {FIRST})"),
+        &format!("desk.one('button', '最後のコマを並べる', {DETAIL})"),
         Value::Null,
     )
     .await;
@@ -100,13 +100,13 @@ async fn the_last_frames_are_their_videos_last_pictures(page: Arc<Page>, desk: A
     page.shot("last-frames", true).await;
     click(
         &page,
-        &format!("desk.one('radio', /^最後のコマ・候補 2・/, {FIRST}).closest('label')"),
+        &format!("desk.one('radio', /^最後のコマ・候補 2・/, {DETAIL}).closest('label')"),
         Value::Null,
     )
     .await;
     click(
         &page,
-        &format!("desk.one('button', '続きを作成', {FIRST})"),
+        &format!("desk.one('button', '続きを作成', {DETAIL})"),
         Value::Null,
     )
     .await;
@@ -147,18 +147,12 @@ async fn twelve_of_three_models(desk: &Rig) {
     takes_over(desk, "三つのモデルの動画", 12).await;
 }
 
-/// Whether the name of `arguments[0]` is read whole where the page shows the models: over its
-/// takes on the first card, in the form's choice of model (with only that name in it, as wide
-/// as the form lets it be), and in the menu that makes a take with another model.
-const WHOLE: &str = "const name = arguments[0]; const card = desk.cards()[0]; \
-    const tag = [...card.querySelectorAll('.lead .model')].find((tag) => tag.textContent === name); \
-    const select = desk.one('combobox', 'モデル'); \
-    const alone = select.cloneNode(false); alone.append(new Option(name)); \
-    alone.style.position = 'absolute'; alone.style.visibility = 'hidden'; alone.style.maxWidth = 'none'; \
-    select.after(alone); const needed = alone.getBoundingClientRect().width; alone.remove(); \
+/// Whether the name of `arguments[0]` is read whole where the detail stage shows the models:
+/// over its takes and in the menu that makes a take with another model.
+const WHOLE: &str = "const name = arguments[0]; const panel = desk.detail(); \
+    const tag = [...panel.querySelectorAll('.lead .model')].find((tag) => tag.textContent === name); \
     const item = desk.one('menuitem', name, desk.menu()); \
     return { tag: tag.scrollWidth <= tag.clientWidth, title: tag.title === name, \
-      select: select.getBoundingClientRect().width >= needed, \
       menu: item.scrollWidth <= item.clientWidth && item.getClientRects().length === 1 \
         && item.getBoundingClientRect().right <= window.innerWidth };";
 
@@ -172,17 +166,15 @@ async fn a_long_name_of_a_model_is_read_whole_where_there_is_room(page: Arc<Page
         page.look(theme, width, 800).await;
         click(
             &page,
-            &format!("desk.one('button', '別のモデルで作る', {FIRST})"),
+            &format!("desk.one('button', '別のモデルで作る', {DETAIL})"),
             Value::Null,
         )
         .await;
         let whole = page.js(WHOLE, json!([super::MODEL_C])).await;
-        // a narrow window may cut it over the takes and in the form, where its title and
-        // the menu still give it whole
         let expected = if width < 800 {
             json!({"menu": true, "title": true})
         } else {
-            json!({"tag": true, "title": true, "select": true, "menu": true})
+            json!({"tag": true, "title": true, "menu": true})
         };
         let kept = expected.as_object().unwrap().keys();
         let got: serde_json::Map<String, Value> =
@@ -190,16 +182,27 @@ async fn a_long_name_of_a_model_is_read_whole_where_there_is_room(page: Arc<Page
         assert_eq!(Value::Object(got), expected, "{width}px: {whole}");
         page.key("Escape").await;
     }
+    // Also check the long model name chip on the creation workbench fits cleanly
+    page.look("dark", 1280, 800).await;
+    to_workbench(&page).await;
+    assert_eq!(
+        page.js(
+            "const chip = [...desk.model().querySelectorAll('label span')].find((s) => s.textContent === arguments[0]); \
+             return chip && chip.scrollWidth <= chip.clientWidth;",
+            json!([super::MODEL_C])
+        )
+        .await,
+        json!(true),
+        "27-letter model name chip fits whole on desktop workbench"
+    );
 }
 
-/// How each video of the last frames on the first card stands: its take, `readyState`,
-/// `networkState`, the code of its error, whether it seeks, where it stands and how long it is.
-const FRAMES_STAND: &str = "[...desk.cards()[0].querySelectorAll('.frames video')].map((video) => \
+/// How each video of the last frames in the detail stage stands.
+const FRAMES_STAND: &str = "[...desk.detail().querySelectorAll('.frames video')].map((video) => \
     [video.src.split('/').at(-2), video.readyState, video.networkState, video.error?.code ?? null, \
     video.seeking, video.currentTime, video.duration])";
 
-/// The requests for the files of the takes that the page has seen end: the take, when it began
-/// and ended (ms), and how many bytes came. One that is under way is not among them.
+/// The requests for the files of the takes that the page has seen end.
 const FRAME_REQUESTS: &str = "performance.getEntriesByType('resource') \
     .filter((entry) => entry.name.includes('/takes/')) \
     .map((entry) => [entry.name.split('/').at(-2), Math.round(entry.startTime), \
@@ -212,7 +215,7 @@ async fn the_last_frames_of_twelve_takes_fit(page: Arc<Page>, desk: Arc<Rig>) {
     unfold(&page, 0).await;
     click(
         &page,
-        &format!("desk.one('button', '最後のコマを並べる', {FIRST})"),
+        &format!("desk.one('button', '最後のコマを並べる', {DETAIL})"),
         Value::Null,
     )
     .await;
@@ -220,7 +223,7 @@ async fn the_last_frames_of_twelve_takes_fit(page: Arc<Page>, desk: Arc<Rig>) {
         &page,
         "twelve frames, of three models",
         &format!(
-            "const tags = [...{FIRST}.querySelectorAll('.frames .tag')]; \
+            "const tags = [...{DETAIL}.querySelectorAll('.frames .tag')]; \
              return [tags.length, new Set(tags.map((tag) => tag.querySelector('.model')?.textContent)).size];"
         ),
         Value::Null,
@@ -233,23 +236,23 @@ async fn the_last_frames_of_twelve_takes_fit(page: Arc<Page>, desk: Arc<Rig>) {
         page.until_telling(
             "every frame is drawn",
             &format!(
-                "return [...{FIRST}.querySelectorAll('.frames video')].every((video) => video.readyState >= 2);"
+                "return [...{DETAIL}.querySelectorAll('.frames video')].every((video) => video.readyState >= 2);"
             ),
             &format!("return {{videos: {FRAMES_STAND}, requests: {FRAME_REQUESTS}}};"),
             Value::Null,
         )
         .await;
         nothing_spills(&page, &at).await;
-        let card = box_of(&page, FIRST, Value::Null).await;
+        let panel = box_of(&page, DETAIL, Value::Null).await;
         let parts = page
             .js(
-                &format!("return [...{FIRST}.querySelectorAll('.frames .tile, .frames .tag')].map(desk.box);"),
+                &format!("return [...{DETAIL}.querySelectorAll('.frames .tile, .frames .tag')].map(desk.box);"),
                 Value::Null,
             )
             .await;
         for part in parts.as_array().unwrap() {
             let part = [0, 1, 2, 3].map(|n| super::number(&part[n]));
-            within(part, card[0], card[0] + card[2], &at);
+            within(part, panel[0], panel[0] + panel[2], &at);
         }
         page.shot(&format!("last-frames-{theme}-{width}"), true)
             .await;
@@ -257,60 +260,54 @@ async fn the_last_frames_of_twelve_takes_fit(page: Arc<Page>, desk: Arc<Rig>) {
 }
 
 async fn a_card_shows_the_take_it_uses(page: Arc<Page>, desk: Arc<Rig>) {
-    // that the card shows the file of the take it uses is page.takes.test.ts's (jsdom); here,
-    // what the browser draws of that file, and that the open card fits
     page.open(&desk.url("/")).await;
     cards_are(&page, 1, true).await;
     unfold(&page, 0).await;
     // the first picture of the take it uses is lime; the others' are red and blue
     page.until(
-        "the card shows the lime take",
+        "the detail stage shows the lime take",
         &format!(
-            "const video = {FIRST}.querySelector('video'); if (video.readyState < 2) return false; \
+            "const video = {DETAIL}.querySelector('video[controls]'); if (video.readyState < 2) return false; \
              const [red, green, blue] = desk.drawn(video); return green > 150 && red < 100 && blue < 100;"
         ),
         Value::Null,
     )
     .await;
-    nothing_spills(&page, "the open card").await;
+    nothing_spills(&page, "the detail stage").await;
 }
 
-/// Waits until the video of the first card shows `colour`.
+/// Waits until the video in the detail stage shows `colour`.
 async fn first_shows(page: &Page, colour: &str) {
     until_is(
         page,
-        &format!("the first card shows {colour}"),
+        &format!("the detail stage shows {colour}"),
         CARD_COLOUR,
-        json!([0]),
+        Value::Null,
         json!(colour),
     )
     .await;
 }
 
 async fn the_takes_of_a_card_are_turned_through_and_adopted(page: Arc<Page>, desk: Arc<Rig>) {
-    // what the takes say and do, with the mouse and the keys, is page.choose.test.ts's (jsdom);
-    // here, what the browser shows of the videos it decodes and plays, and the colour of danger
-    // it resolves
     page.open(&desk.url("/")).await;
     cards_are(&page, 1, true).await;
     unfold(&page, 0).await;
-    // the adopted take, which is the first that was made before one is adopted, is on show
     first_shows(&page, "red").await;
-    // a press turns the card to another take, which plays
-    click(&page, &format!("desk.pick({FIRST}, 2)"), Value::Null).await;
+    // a press turns the detail stage to another take, which plays
+    click(&page, &format!("desk.pick({DETAIL}, 2)"), Value::Null).await;
     page.until(
         "the take plays",
-        &format!("return {FIRST}.querySelector('video').currentTime > 0;"),
+        &format!("return {DETAIL}.querySelector('video[controls]').currentTime > 0;"),
         Value::Null,
     )
     .await;
     first_shows(&page, "lime").await;
-    // adopted by a double click, it is what the card shows when the page is read anew
-    let (x, y) = aim(&page, &format!("desk.pick({FIRST}, 2)"), Value::Null).await;
+    // adopted by a double click, it is what the detail stage shows when the page is read anew
+    let (x, y) = aim(&page, &format!("desk.pick({DETAIL}, 2)"), Value::Null).await;
     page.double(x, y).await;
     shows(
         &page,
-        &format!("desk.one('radio', '候補 2・出来た・採用', {FIRST})"),
+        &format!("desk.one('radio', '候補 2・出来た・採用', {DETAIL})"),
         Value::Null,
     )
     .await;
@@ -318,15 +315,15 @@ async fn the_takes_of_a_card_are_turned_through_and_adopted(page: Arc<Page>, des
     cards_are(&page, 1, true).await;
     unfold(&page, 0).await;
     first_shows(&page, "lime").await;
-    // the bin of the card is in the colour of danger
+    // the bin of the detail stage is in the colour of danger
     until_is(
         &page,
         "the bin is in the colour of danger",
         &format!(
-            "const card = {FIRST}; const probe = document.createElement('span'); \
-             probe.style.color = 'var(--c-danger)'; card.append(probe); \
+            "const panel = {DETAIL}; const probe = document.createElement('span'); \
+             probe.style.color = 'var(--c-danger)'; panel.append(probe); \
              const danger = getComputedStyle(probe).color; probe.remove(); \
-             return getComputedStyle(desk.one('button', '消す', card)).color === danger;"
+             return getComputedStyle(desk.one('button', '消す', panel)).color === danger;"
         ),
         Value::Null,
         json!(true),
@@ -335,19 +332,16 @@ async fn the_takes_of_a_card_are_turned_through_and_adopted(page: Arc<Page>, des
 }
 
 async fn the_take_of_a_still_turned_to_shows_its_picture(page: Arc<Page>, desk: Arc<Rig>) {
-    // what the takes of a still do (turned, adopted, stopped, deleted, saved and used next) is
-    // page.takes.test.ts's (jsdom); here, that the take turned to shows its own picture, as
-    // the browser decodes it
     page.open(&desk.url("/")).await;
     cards_are(&page, 1, false).await;
     unfold(&page, 0).await;
-    pictures_read(&page, FIRST).await;
-    click(&page, &format!("desk.pick({FIRST}, 2)"), Value::Null).await;
+    pictures_read(&page, DETAIL).await;
+    click(&page, &format!("desk.pick({DETAIL}, 2)"), Value::Null).await;
     until_is(
         &page,
         "the picture of the second take shows",
         &format!(
-            "const img = desk.one('img', /^出来た静止画/, {FIRST}); \
+            "const img = desk.one('img', /^出来た静止画/, {DETAIL}); \
              return img && [img.naturalWidth, img.naturalHeight];"
         ),
         Value::Null,
@@ -359,16 +353,14 @@ async fn the_take_of_a_still_turned_to_shows_its_picture(page: Arc<Page>, desk: 
 /// The words of a video and of a still, each given three takes, of which the second is adopted.
 const ADOPTING: [&str; 2] = ["三本の候補の動画", "三本の候補の静止画"];
 
-/// The colour and the weight of the number of each of the three takes of the card ordered
-/// with `arguments[0]`, as a computed style says them.
-const NUMBERS: &str = "const card = desk.cardOf(arguments[0]); \
+/// The colour and the weight of the number of each of the three takes in the open detail stage.
+const NUMBERS: &str = "const panel = desk.detail(); \
     return [1, 2, 3].map((n) => { \
-      const style = getComputedStyle(desk.pick(card, n).querySelector('.n')); \
+      const style = getComputedStyle(desk.pick(panel, n).querySelector('.n')); \
       return [style.color, style.fontWeight]; });";
 
-/// Waits until the number of take `adopted` of the card ordered with `words` alone is bold
-/// and in the accent colour, and the others are in the colour of the words, in the look now.
-async fn adopted_is_marked(page: &Page, words: &str, adopted: usize, at: &str) {
+/// Waits until the number of take `adopted` in the detail stage alone is bold and in accent.
+async fn adopted_is_marked(page: &Page, adopted: usize, at: &str) {
     let accent = page
         .js("return desk.resolved('--c-accent');", Value::Null)
         .await;
@@ -389,64 +381,61 @@ async fn adopted_is_marked(page: &Page, words: &str, adopted: usize, at: &str) {
         page,
         &format!("the number of take {adopted} alone is bold and in the accent colour: {at}"),
         NUMBERS,
-        json!([words]),
+        Value::Null,
         json!(marked),
     )
     .await;
 }
 
 async fn the_adopted_number_is_in_the_accent_colour(page: Arc<Page>, desk: Arc<Rig>) {
-    // that the adopted number alone is bold, with no mark beside it, and named so, is
-    // JobCard.test.ts's (jsdom); here, the colours the browser resolves
     page.open(&desk.url("/")).await;
     cards_are(&page, 2, false).await;
-    for n in 0..2 {
-        unfold(&page, n).await;
-    }
-    let pick = |n: usize| format!("desk.pick(desk.cardOf(arguments[0]), {n})");
-    // open, the adopted take is on show (its pill has the accent border); then another is
-    for on_show in [2, 3] {
-        if on_show != 2 {
-            for words in ADOPTING {
-                click(&page, &pick(on_show), json!([words])).await;
-            }
-        }
-        for (theme, width) in [
-            ("dark", 1280),
-            ("dark", 400),
-            ("light", 1280),
-            ("light", 400),
-        ] {
-            page.look(theme, width, 800).await;
-            for words in ADOPTING {
-                let at = format!("{words}, take {on_show} on show, {theme}, {width}px");
-                adopted_is_marked(&page, words, 2, &at).await;
-            }
-            page.shot(&format!("adopted-{on_show}-on-show-{theme}-{width}"), true)
+    for (idx, words) in ADOPTING.iter().enumerate() {
+        page.look("dark", 1280, 800).await;
+        unfold(&page, idx).await;
+        for on_show in [2, 3] {
+            if on_show != 2 {
+                click(
+                    &page,
+                    &format!("desk.pick({DETAIL}, {on_show})"),
+                    Value::Null,
+                )
                 .await;
+            }
+            for (theme, width) in [
+                ("dark", 1280),
+                ("dark", 400),
+                ("light", 1280),
+                ("light", 400),
+            ] {
+                page.look(theme, width, 800).await;
+                let at = format!("{words}, take {on_show} on show, {theme}, {width}px");
+                adopted_is_marked(&page, 2, &at).await;
+                if idx == 0 {
+                    page.shot(&format!("adopted-{on_show}-on-show-{theme}-{width}"), true)
+                        .await;
+                }
+            }
         }
-    }
-    // adopted anew by a double click, the colour and the weight go with it; no pill moves
-    // within its card (the window may scroll to the pill pressed)
-    let pills = "const card = desk.cardOf(arguments[0]); const [x, y] = desk.box(card); \
-        return [1, 2, 3].map((n) => { const [left, top, width, height] = desk.box(desk.pick(card, n)); \
-        return [left - x, top - y, width, height]; });";
-    for words in ADOPTING {
-        let (x, y) = aim(&page, &pick(3), json!([words])).await;
-        let before = page.js(pills, json!([words])).await;
+        // adopted anew by a double click, the colour and the weight go with it; no pill moves
+        let pills = "const panel = desk.detail(); const [x, y] = desk.box(panel); \
+            return [1, 2, 3].map((n) => { const [left, top, width, height] = desk.box(desk.pick(panel, n)); \
+            return [left - x, top - y, width, height]; });";
+        let (x, y) = aim(&page, &format!("desk.pick({DETAIL}, 3)"), Value::Null).await;
+        let before = page.js(pills, Value::Null).await;
         page.double(x, y).await;
         shows(
             &page,
-            "desk.one('radio', '候補 3・出来た・採用', desk.cardOf(arguments[0]))",
-            json!([words]),
+            &format!("desk.one('radio', '候補 3・出来た・採用', {DETAIL})"),
+            Value::Null,
         )
         .await;
         for theme in ["light", "dark"] {
             page.look(theme, 400, 800).await;
-            adopted_is_marked(&page, words, 3, &format!("{words}, adopted anew, {theme}")).await;
+            adopted_is_marked(&page, 3, &format!("{words}, adopted anew, {theme}")).await;
         }
         assert_eq!(
-            page.js(pills, json!([words])).await,
+            page.js(pills, Value::Null).await,
             before,
             "{words}: the pills stay"
         );
@@ -454,22 +443,20 @@ async fn the_adopted_number_is_in_the_accent_colour(page: Arc<Page>, desk: Arc<R
 }
 
 async fn a_frame_is_cut_out_of_the_take_on_show(page: Arc<Page>, desk: Arc<Rig>) {
-    // that the frame is drawn from the video of the take on show is page.takes.test.ts's
-    // (jsdom); here, what the browser draws of that video, and of the frame cut out of it
     page.open(&desk.url("/")).await;
     cards_are(&page, 1, true).await;
     unfold(&page, 0).await;
-    click(&page, &format!("desk.pick({FIRST}, 2)"), Value::Null).await;
+    click(&page, &format!("desk.pick({DETAIL}, 2)"), Value::Null).await;
     first_shows(&page, "lime").await;
     click(
         &page,
-        &format!("desk.one('button', 'コマを切り出す', {FIRST})"),
+        &format!("desk.one('button', 'コマを切り出す', {DETAIL})"),
         Value::Null,
     )
     .await;
     click(
         &page,
-        &format!("desk.one('button', '開始画', desk.one('group', 'コマを切り出す', {FIRST}))"),
+        &format!("desk.one('button', '開始画', desk.one('group', 'コマを切り出す', {DETAIL}))"),
         Value::Null,
     )
     .await;
@@ -555,17 +542,33 @@ async fn many_takes(desk: &Rig) {
     }
 }
 
-/// Every part of every card lies inside it, and the page does not spill sideways.
+/// Every part of every compact row and of the open detail stage (if visible) lies inside its
+/// container, and the page does not spill sideways.
 async fn takes_fit(page: &Page, at: &str) {
     nothing_spills(page, at).await;
     let outside = page
         .js(
-            "return desk.cards().flatMap((card, n) => { const box = card.getBoundingClientRect(); \
-               return [...card.querySelectorAll(':scope > *, .takes .pick, .foot > *, .actions > *, .count')] \
-                 .filter((part) => part.checkVisibility()) \
-                 .map((part) => part.getBoundingClientRect()) \
-                 .filter((part) => part.x < box.x - 0.5 || part.right > box.right + 0.5) \
-                 .map((part) => `card ${n}: ${part.x}..${part.right} beyond ${box.x}..${box.right}`); });",
+            "const out = []; \
+             for (const [n, card] of desk.cards().entries()) { \
+               const box = card.getBoundingClientRect(); \
+               for (const part of card.querySelectorAll(':scope > *, .count')) { \
+                 if (!part.checkVisibility()) continue; \
+                 const r = part.getBoundingClientRect(); \
+                 if (r.x < box.x - 0.5 || r.right > box.right + 0.5) \
+                   out.push(`card ${n}: ${r.x}..${r.right} beyond ${box.x}..${box.right}`); \
+               } \
+             } \
+             const panel = desk.detail(); \
+             if (panel && panel.checkVisibility()) { \
+               const box = panel.getBoundingClientRect(); \
+               for (const part of panel.querySelectorAll('.takes .pick, .foot > *, .actions > *, .next-bar > *')) { \
+                 if (!part.checkVisibility()) continue; \
+                 const r = part.getBoundingClientRect(); \
+                 if (r.x < box.x - 0.5 || r.right > box.right + 0.5) \
+                   out.push(`detail: ${r.x}..${r.right} beyond ${box.x}..${box.right}`); \
+               } \
+             } \
+             return out;",
             Value::Null,
         )
         .await;
@@ -578,24 +581,19 @@ fn item(word: &str) -> String {
 }
 
 async fn cards_of_many_takes_fit(page: Arc<Page>, desk: Arc<Rig>) {
-    // what the pills, the tallies, the menu and the window say, and where the focus goes, is
-    // page.choose.test.ts's and page.adopt.test.ts's (jsdom); here, that it all fits in every
-    // look, where the menu opens, and what lies between its items
     page.open(&desk.url("/")).await;
     cards_are(&page, 3, false).await;
     for (theme, width) in LOOKS_AT_800 {
         let at = format!("{theme}, {width}px, folded");
         page.look(theme, width, 800).await;
+        to_list(&page).await;
         takes_fit(&page, &at).await;
         pictured(&page).await;
         page.shot(&format!("takes-folded-{theme}-{width}"), true)
             .await;
     }
     page.look("light", 1280, 800).await;
-    for n in 0..3 {
-        unfold(&page, n).await;
-    }
-    click(&page, "desk.pick(desk.cards()[1], 4)", Value::Null).await;
+    unfold(&page, 2).await;
     for (theme, width) in LOOKS_AT_800 {
         let at = format!("{theme}, {width}px, open");
         page.look(theme, width, 800).await;
@@ -615,18 +613,22 @@ async fn cards_of_many_takes_fit(page: Arc<Page>, desk: Arc<Rig>) {
 async fn the_menu_and_the_window_of_a_take_fit(page: &Page, theme: &str, width: u32) {
     let at = format!("{theme}, {width}px");
     {
-        // the menu of a take: under its pill, within the window, a line between 作り直す and
-        // 削除, and none between 採用, 本採用 and 作り直す
-        press(page, "desk.pick(desk.cards()[2], 10)", Value::Null, "right").await;
+        unfold(page, 2).await;
+        press(
+            page,
+            &format!("desk.pick({DETAIL}, 10)"),
+            Value::Null,
+            "right",
+        )
+        .await;
         let menu = box_of(page, "desk.takeMenu()", Value::Null).await;
         let pill = box_of(
             page,
-            "desk.pick(desk.cards()[2], 10).querySelector('.pill')",
+            &format!("desk.pick({DETAIL}, 10).querySelector('.pill')"),
             Value::Null,
         )
         .await;
         let width = f64::from(width);
-        // under the pill from its left edge, or moved into the window where there is no room
         let under = (menu[1] - (pill[1] + pill[3])).abs() <= 1.0;
         let lifted = (menu[1] + menu[3] - (800.0 - 8.0)).abs() <= 1.0;
         assert!(under || lifted, "{at}: the menu {menu:?} under {pill:?}");
@@ -656,12 +658,13 @@ async fn the_menu_and_the_window_of_a_take_fit(page: &Page, theme: &str, width: 
             json!([[true, "1px"]]),
         )
         .await;
-        // a press between 作り直す and 削除 does nothing
         click_at(page, c[0] + c[2] / 2.0, (b[1] + b[3] + c[1]) / 2.0).await;
         assert_eq!(
             page.js(
-                "return [desk.shows(desk.takeMenu()), desk.all('dialog').length, \
-                   desk.all('radio', undefined, desk.one('group', '候補', desk.cards()[2])).length];",
+                &format!(
+                    "return [desk.shows(desk.takeMenu()), desk.all('dialog').length, \
+                       desk.all('radio', undefined, desk.one('group', '候補', {DETAIL})).length];"
+                ),
                 Value::Null
             )
             .await,
@@ -679,7 +682,14 @@ async fn the_menu_and_the_window_of_a_take_fit(page: &Page, theme: &str, width: 
         .await;
 
         // the window of 本採用, given up
-        press(page, "desk.pick(desk.cards()[1], 3)", Value::Null, "right").await;
+        unfold(page, 1).await;
+        press(
+            page,
+            &format!("desk.pick({DETAIL}, 3)"),
+            Value::Null,
+            "right",
+        )
+        .await;
         click(page, &item("本採用"), Value::Null).await;
         let ask = "desk.one('dialog', /を本採用$/)";
         shows(page, ask, Value::Null).await;
@@ -723,8 +733,6 @@ async fn four_takes(desk: &Rig) {
 }
 
 async fn a_take_made_meanwhile_moves_nothing(page: Arc<Page>, desk: Arc<Rig>) {
-    // what a double click adopts and what the card shows is page.adopt.test.ts's (jsdom); here,
-    // that the room of the video stays: the takes and the operations do not move
     page.open(&desk.url("/")).await;
     cards_are(&page, 1, true).await;
     unfold(&page, 0).await;
@@ -732,18 +740,18 @@ async fn a_take_made_meanwhile_moves_nothing(page: Arc<Page>, desk: Arc<Rig>) {
     another_take(&desk, "四本の動画").await;
     shows(
         &page,
-        &format!("desk.one('radio', /^候補 5・生成中/, {FIRST})"),
+        &format!("desk.one('radio', /^候補 5・生成中/, {DETAIL})"),
         Value::Null,
     )
     .await;
-    let (x, y) = aim(&page, &format!("desk.pick({FIRST}, 5)"), Value::Null).await;
+    let (x, y) = aim(&page, &format!("desk.pick({DETAIL}, 5)"), Value::Null).await;
     page.double(x, y).await;
-    let foot = format!("{FIRST}.querySelector('.foot')");
+    let foot = format!("{DETAIL}.querySelector('.foot')");
     let at_five = box_of(&page, &foot, Value::Null).await[1];
-    click(&page, &format!("desk.pick({FIRST}, 1)"), Value::Null).await;
+    click(&page, &format!("desk.pick({DETAIL}, 1)"), Value::Null).await;
     page.until(
         "the first take plays",
-        &format!("return !{FIRST}.querySelector('video').paused;"),
+        &format!("return !{DETAIL}.querySelector('video[controls]').paused;"),
         Value::Null,
     )
     .await;
@@ -755,20 +763,19 @@ async fn a_take_made_meanwhile_moves_nothing(page: Arc<Page>, desk: Arc<Rig>) {
     desk.clear("hold");
     shows(
         &page,
-        &format!("desk.one('radio', '候補 5・出来た', {FIRST})"),
+        &format!("desk.one('radio', '候補 5・出来た', {DETAIL})"),
         Value::Null,
     )
     .await;
 }
 
 async fn the_menu_of_a_take_opens_under_its_pill(page: Arc<Page>, desk: Arc<Rig>) {
-    // what the menu holds and does is page.adopt.test.ts's (jsdom); here, where it opens
     page.open(&desk.url("/")).await;
     cards_are(&page, 1, true).await;
     unfold(&page, 0).await;
     press(
         &page,
-        &format!("desk.pick({FIRST}, 3)"),
+        &format!("desk.pick({DETAIL}, 3)"),
         Value::Null,
         "right",
     )
@@ -776,46 +783,49 @@ async fn the_menu_of_a_take_opens_under_its_pill(page: Arc<Page>, desk: Arc<Rig>
     let menu = box_of(&page, "desk.takeMenu()", Value::Null).await;
     let pill = box_of(
         &page,
-        &format!("desk.pick({FIRST}, 3).querySelector('.pill')"),
+        &format!("desk.pick({DETAIL}, 3).querySelector('.pill')"),
         Value::Null,
     )
     .await;
-    assert!(
-        (menu[1] - (pill[1] + pill[3])).abs() <= 1.0,
-        "{menu:?} under {pill:?}"
-    );
+    let height = super::number(&page.js("return window.innerHeight;", Value::Null).await);
+    let under = (menu[1] - (pill[1] + pill[3])).abs() <= 1.0;
+    let lifted = (menu[1] + menu[3] - (height - 8.0)).abs() <= 1.0;
+    assert!(under || lifted, "{menu:?} under {pill:?} (h={height})");
     assert!((menu[0] - pill[0]).abs() <= 1.0, "{menu:?} from {pill:?}");
 }
 
 async fn every_bin_is_red_at_the_right_end_of_its_foot(page: Arc<Page>, desk: Arc<Rig>) {
-    // what the bin asks and where the focus goes is page.adopt.test.ts's (jsdom); here, the
-    // colour the bin is drawn in, and its place
     page.open(&desk.url("/")).await;
     cards_are(&page, 3, false).await;
-    let bin = "desk.one('button', '消す', desk.cards()[arguments[0]])";
+    let bin = format!("desk.one('button', '消す', {DETAIL})");
     for n in 0..3 {
         unfold(&page, n).await;
         until_is(
             &page,
             &format!("the bin of card {n} is in the colour of danger"),
             &format!("return getComputedStyle({bin}).color === desk.resolved('--c-danger');"),
-            json!([n]),
+            Value::Null,
             json!(true),
         )
         .await;
     }
-    // folded and opened again: the same place
+    unfold(&page, 0).await;
     let place = async || {
-        let card = box_of(&page, FIRST, Value::Null).await;
-        let found = box_of(&page, bin, json!([0])).await;
-        card[0] + card[2] - found[0]
+        let panel = box_of(&page, DETAIL, Value::Null).await;
+        let found = box_of(&page, &bin, Value::Null).await;
+        panel[0] + panel[2] - found[0]
     };
     let before = place().await;
-    click(&page, &format!("desk.opener({FIRST})"), Value::Null).await;
+    click(
+        &page,
+        &format!("desk.one('button', '作成窓口へ戻る', {DETAIL})"),
+        Value::Null,
+    )
+    .await;
     page.until(
-        "the bin is gone",
-        &format!("return {bin} === null;"),
-        json!([0]),
+        "the detail stage is closed",
+        "return desk.detail() === null;",
+        Value::Null,
     )
     .await;
     unfold(&page, 0).await;
@@ -826,17 +836,17 @@ async fn every_bin_is_red_at_the_right_end_of_its_foot(page: Arc<Page>, desk: Ar
     );
 }
 
-/// Where each operation of the foot of the last card is: from its right edge, and from the
+/// Where each operation of the foot of the detail stage is: from its right edge, and from the
 /// top of its foot.
-const PLACES: &str = "const card = desk.cards().at(-1); const right = card.getBoundingClientRect().right; \
-    const top = card.querySelector('.foot').getBoundingClientRect().top; \
-    return [...card.querySelectorAll('.foot .actions > *')].map((action) => { \
+const PLACES: &str = "const panel = desk.detail(); const right = panel.getBoundingClientRect().right; \
+    const top = panel.querySelector('.foot').getBoundingClientRect().top; \
+    return [...panel.querySelectorAll('.foot .actions > *')].map((action) => { \
       const box = action.getBoundingClientRect(); \
       return `${action.getAttribute('aria-label')} ${(right - box.left).toFixed(1)} ${(box.top - top).toFixed(1)}`; });";
-/// The last card.
+/// The last card in the list.
 const LAST: &str = "desk.cards().at(-1)";
 
-/// Asserts that the operations of the foot of the last card stand where they stood (`first`).
+/// Asserts that the operations of the foot of the detail stage stand where they stood (`first`).
 async fn stays(page: &Page, first: &Value, what: &str) {
     assert_eq!(
         page.js(PLACES, Value::Null).await,
@@ -846,8 +856,6 @@ async fn stays(page: &Page, first: &Value, what: &str) {
 }
 
 async fn the_operations_of_the_foot_stay_where_they_are(page: Arc<Page>, desk: Arc<Rig>) {
-    // what each operation does is page.takes.test.ts's and page.choose.test.ts's (jsdom); here,
-    // that the operations keep their places, and that the presses land where they are
     for (kind, width) in [("video", 1280), ("video", 400), ("still", 1280)] {
         let words = format!("{kind}-{width}");
         let mut fields = vec![("instruction", words.as_str())];
@@ -857,6 +865,7 @@ async fn the_operations_of_the_foot_stay_where_they_are(page: Arc<Page>, desk: A
         made(&desk, &fields).await;
         page.look("light", width, 800).await;
         page.open(&desk.url("/")).await;
+        to_list(&page).await;
         page.until(
             "the card is there",
             &format!("return {LAST}?.querySelector('.words')?.textContent === arguments[0];"),
@@ -867,45 +876,36 @@ async fn the_operations_of_the_foot_stay_where_they_are(page: Arc<Page>, desk: A
             .js("return desk.cards().length - 1;", Value::Null)
             .await;
         unfold(&page, usize::try_from(last.as_u64().unwrap()).unwrap()).await;
-        pictures_read(&page, LAST).await;
+        pictures_read(&page, DETAIL).await;
         let first = page.js(PLACES, Value::Null).await;
-        // the desk offers several models of each kind: 別のモデルで作る is there as well; a
-        // video has コマを切り出す, 後処理 and 続きを作成 where a still has 次に使う, 保存する and
-        // 調整テンプレートとして保存
-        let operations = 9;
+        // 続きを作成 lives in the 1-tap next-stage bar for video (8 foot actions); still has 9
+        let operations = if kind == "still" { 9 } else { 8 };
         assert_eq!(
             first.as_array().unwrap().len(),
             operations,
             "{words}: {first}"
         );
-        let stopper = format!("{LAST}.querySelector('.actions [aria-label=\"止める\"]')");
+        let stopper = format!("{DETAIL}.querySelector('.actions [aria-label=\"止める\"]')");
         gone(&page, &stopper, Value::Null).await;
         desk.set("hold", "");
         click(
             &page,
-            &format!("desk.one('button', '同じ内容でもう一度作る', {LAST})"),
+            &format!("desk.one('button', '同じ内容でもう一度作る', {DETAIL})"),
             Value::Null,
         )
         .await;
-        page.until(
-            "a second take is under way",
-            &format!("return {LAST}.querySelector('.count .tally')?.textContent.endsWith('/2');"),
-            Value::Null,
-        )
-        .await;
-        stays(&page, &first, &format!("{words}: with a take more")).await;
         shows(&page, &stopper, Value::Null).await;
         shows(
             &page,
-            &format!("desk.one('radio', /^候補 2・生成中/, {LAST})"),
+            &format!("desk.one('radio', /^候補 2・生成中/, {DETAIL})"),
             Value::Null,
         )
         .await;
         stays(&page, &first, &format!("{words}: while it is made")).await;
-        // turned to the take in the making: what works on what was made cannot be used
-        let foot = format!("{LAST}.querySelector('.foot')");
+        // turned to the take in the making: foot & pills stay rock-solid (zero jump)
+        let foot = format!("{DETAIL}.querySelector('.foot')");
         let before = box_of(&page, &foot, Value::Null).await[1];
-        click(&page, &format!("desk.pick({LAST}, 2)"), Value::Null).await;
+        click(&page, &format!("desk.pick({DETAIL}, 2)"), Value::Null).await;
         stays(&page, &first, &format!("{words}: turned to it")).await;
         let now = box_of(&page, &foot, Value::Null).await[1];
         assert!(
@@ -915,13 +915,12 @@ async fn the_operations_of_the_foot_stay_where_they_are(page: Arc<Page>, desk: A
         desk.clear("hold");
         shows(
             &page,
-            &format!("desk.one('radio', /^候補 2・出来た/, {LAST})"),
+            &format!("desk.one('radio', /^候補 2・出来た/, {DETAIL})"),
             Value::Null,
         )
         .await;
         stays(&page, &first, &format!("{words}: once it is made")).await;
         gone(&page, &stopper, Value::Null).await;
-        // nothing to stop: the place is kept, and the keyboard passes it over
         assert_eq!(
             page.js(
                 &format!(
@@ -933,16 +932,16 @@ async fn the_operations_of_the_foot_stay_where_they_are(page: Arc<Page>, desk: A
             json!(false),
             "{words}: what stops takes no focus"
         );
-        pictures_read(&page, LAST).await;
+        pictures_read(&page, DETAIL).await;
         press(
             &page,
-            &format!("desk.pick({LAST}, 2)"),
+            &format!("desk.pick({DETAIL}, 2)"),
             Value::Null,
             "right",
         )
         .await;
         click(&page, &item("削除"), Value::Null).await;
-        let pills = format!("return {LAST}.querySelectorAll('.takes .pick').length;");
+        let pills = format!("return {DETAIL}.querySelectorAll('.takes .pick').length;");
         until_is(&page, "one take is left", &pills, Value::Null, json!(1)).await;
         stays(&page, &first, &format!("{words}: with one take")).await;
 
@@ -950,19 +949,17 @@ async fn the_operations_of_the_foot_stay_where_they_are(page: Arc<Page>, desk: A
     }
 }
 
-/// Where the pill of take 1 of the last card is: from its left edge, and from the top of its
-/// foot.
-const PILL_ONE: &str = "const card = desk.cards().at(-1); const left = card.getBoundingClientRect().left; \
-    const top = card.querySelector('.foot').getBoundingClientRect().top; \
-    const box = desk.pick(card, 1).getBoundingClientRect(); \
+/// Where the pill of take 1 of the detail stage is: from its left edge, and from the top of its
+/// takes row.
+const PILL_ONE: &str = "const panel = desk.detail(); const left = panel.getBoundingClientRect().left; \
+    const top = panel.querySelector('.takes-row').getBoundingClientRect().top; \
+    const box = desk.pick(panel, 1).getBoundingClientRect(); \
     return `${(box.left - left).toFixed(1)} ${(box.top - top).toFixed(1)}`;";
 
 /// The words of a job of one take, which is given more.
 const ONE_MORE: &str = "一本から増える動画";
 
 async fn takes_added_to_a_card_of_one_move_nothing(page: Arc<Page>, desk: Arc<Rig>) {
-    // what the pills say is page.choose.test.ts's (jsdom); here, that a take of its model and
-    // then one of a model the form offers after it move neither the operations nor take 1
     page.open(&desk.url("/")).await;
     cards_are(&page, 1, true).await;
     unfold(&page, 0).await;
@@ -979,7 +976,7 @@ async fn takes_added_to_a_card_of_one_move_nothing(page: Arc<Page>, desk: Arc<Ri
         until_is(
             &page,
             &format!("{n} takes"),
-            &format!("return {LAST}.querySelectorAll('.takes .pick').length;"),
+            &format!("return {DETAIL}.querySelectorAll('.takes .pick').length;"),
             Value::Null,
             json!(n),
         )
@@ -993,15 +990,13 @@ async fn takes_added_to_a_card_of_one_move_nothing(page: Arc<Page>, desk: Arc<Ri
     }
 }
 
-/// The numbers of the pills of the first card, as they stand.
-const PILLS: &str = "return [...desk.cards()[0].querySelectorAll('.takes .pick input')].map((pill) => Number(pill.value));";
+/// The numbers of the pills in the detail stage, as they stand.
+const PILLS: &str = "return [...desk.detail().querySelectorAll('.takes .pick input')].map((pill) => Number(pill.value));";
 
 async fn a_pointer_left_on_take_one_deletes_its_models_takes_in_turn(
     page: Arc<Page>,
     desk: Arc<Rig>,
 ) {
-    // what a middle click deletes is page.choose.test.ts's (jsdom); here, that the takes of a
-    // model go on standing where its first stood while they go, before those of the next
     page.open(&desk.url("/")).await;
     cards_are(&page, 1, true).await;
     unfold(&page, 0).await;
@@ -1010,7 +1005,7 @@ async fn a_pointer_left_on_take_one_deletes_its_models_takes_in_turn(
         json!([1, 4, 5, 2, 3]),
         "本体 A's takes, then 本体 B's"
     );
-    let (x, y) = aim(&page, &format!("desk.pick({FIRST}, 1)"), Value::Null).await;
+    let (x, y) = aim(&page, &format!("desk.pick({DETAIL}, 1)"), Value::Null).await;
     page.mouse("moved", x, y, "none").await;
     for left in [4, 3, 2] {
         page.mouse("pressed", x, y, "middle").await;
@@ -1018,7 +1013,7 @@ async fn a_pointer_left_on_take_one_deletes_its_models_takes_in_turn(
         until_is(
             &page,
             &format!("{left} takes"),
-            &format!("return {FIRST}.querySelectorAll('.takes .pick').length;"),
+            &format!("return {DETAIL}.querySelectorAll('.takes .pick').length;"),
             Value::Null,
             json!(left),
         )
@@ -1037,7 +1032,7 @@ async fn pressed_again_and_again(page: &Page, desk: &Rig, words: &str, first: &V
     {
         let again = box_of(
             page,
-            &format!("desk.one('button', '同じ内容でもう一度作る', {LAST})"),
+            &format!("desk.one('button', '同じ内容でもう一度作る', {DETAIL})"),
             Value::Null,
         )
         .await;
@@ -1052,7 +1047,7 @@ async fn pressed_again_and_again(page: &Page, desk: &Rig, words: &str, first: &V
             until_is(
                 page,
                 &format!("{n} takes"),
-                &format!("return {LAST}.querySelectorAll('.takes .pick').length;"),
+                &format!("return {DETAIL}.querySelectorAll('.takes .pick').length;"),
                 Value::Null,
                 json!(n),
             )

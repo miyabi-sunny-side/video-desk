@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::{
     Group, Page, Rig, box_of, choose, click, gone, jobs, made, nothing_spills, number, shows,
-    unfold, within,
+    to_list, unfold, within,
 };
 
 /// The words of the video whose frames are post-processed.
@@ -12,9 +12,12 @@ const WORDS: &str = "番号を焼き込んだ動画";
 const WINDOW: &str = "desk.dialog('後処理')";
 /// The card of the video.
 const CARD: &str = "desk.cardOf('番号を焼き込んだ動画')";
+/// The open detail stage of the video.
+const DETAIL: &str = "desk.detail()";
 
 /// Where the video's card is among the cards, once it is listed.
 async fn place(page: &Page) -> usize {
+    to_list(page).await;
     let at = page
         .until(
             "the video is listed",
@@ -25,14 +28,14 @@ async fn place(page: &Page) -> usize {
     usize::try_from(at.as_u64().unwrap()).unwrap()
 }
 
-/// Opens the window of the video's card, chooses the first template of the label in its first
+/// Opens the window of the video's detail stage, chooses the first template of the label in its first
 /// row where none is chosen yet, and registers the frame on show. Answers with the name of the
 /// picture the still was ordered of, and what the window said of the frame.
 async fn registered(page: &Page, desk: &Rig) -> (String, String) {
     let before = jobs(desk, "default").await.len();
     click(
         page,
-        &format!("desk.one('button', '後処理', {CARD})"),
+        &format!("desk.one('button', '後処理', {DETAIL})"),
         Value::Null,
     )
     .await;
@@ -107,7 +110,7 @@ async fn the_frame_the_player_stands_on_is_registered(page: Arc<Page>, desk: Arc
     page.until(
         "the player stands on the 13th picture",
         &format!(
-            "const video = {CARD}.querySelector('video[controls]'); \
+            "const video = {DETAIL}.querySelector('video[controls]'); \
              if (video.readyState < 2) return false; \
              if (Math.abs(video.currentTime - 12.5 / 24) > 0.001) {{ video.pause(); video.currentTime = 12.5 / 24; return false; }} \
              return !video.seeking;"
@@ -125,14 +128,14 @@ async fn the_frame_the_player_stands_on_is_registered(page: Arc<Page>, desk: Arc
     // played to its end, it stands on its last picture
     page.js(
         &format!(
-            "const video = {CARD}.querySelector('video[controls]'); video.muted = true; video.currentTime = 0; video.play();"
+            "const video = {DETAIL}.querySelector('video[controls]'); video.muted = true; video.currentTime = 0; video.play();"
         ),
         Value::Null,
     )
     .await;
     page.until(
         "the video was played to its end",
-        &format!("return {CARD}.querySelector('video[controls]').ended;"),
+        &format!("return {DETAIL}.querySelector('video[controls]').ended;"),
         Value::Null,
     )
     .await;
@@ -159,7 +162,7 @@ async fn the_window_fits(page: Arc<Page>, desk: Arc<Rig>) {
         unfold(&page, place(&page).await).await;
         click(
             &page,
-            &format!("desk.one('button', '後処理', {CARD})"),
+            &format!("desk.one('button', '後処理', {DETAIL})"),
             Value::Null,
         )
         .await;

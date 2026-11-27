@@ -293,6 +293,15 @@ pub struct Take {
     /// [`Self::video`] does: in ComfyUI's output directory, or with the job ([`kept_midway`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub midway: Vec<String>,
+    /// Sampling steps overriding the video model's default (`None`: the model's own steps).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_steps: Option<u32>,
+    /// Frame size in megapixels overriding `video.megapixels` (`None`: the settings default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub megapixels: Option<f64>,
+    /// The take number this take was 2x-upscaled from with `SeedVR2` (`None`: generated anew).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upscaled_from: Option<u32>,
 }
 
 /// The models a take is made with, as [`Job::made_with`] answers: a video model, and for a
@@ -392,6 +401,7 @@ pub struct Forgotten {
     pub stopping: Vec<u32>,
 }
 
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "Record")]
 pub struct Job {
@@ -463,6 +473,9 @@ pub struct Job {
     /// the steps, and no other. Empty for the jobs of words.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub templates: Vec<String>,
+    /// Pinned as a confirmed milestone asset (keyframe still or final video cut) of its label.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub milestone: bool,
     /// The job's files are in the R18 place. Not written down: it is where the job was found.
     #[serde(skip)]
     pub zoned: bool,
@@ -516,6 +529,8 @@ struct Record {
     filing: Vec<String>,
     #[serde(default)]
     templates: Vec<String>,
+    #[serde(default)]
+    milestone: bool,
     // the take of a record from before there were takes
     #[serde(default)]
     seed: Option<u64>,
@@ -564,6 +579,9 @@ impl TryFrom<Record> for Job {
                 model: None,
                 image_model: None,
                 midway: Vec::new(),
+                sample_steps: None,
+                megapixels: None,
+                upscaled_from: None,
             }],
         };
         let numbered = takes.iter().map(|take| take.n).max().unwrap_or(0);
@@ -594,6 +612,7 @@ impl TryFrom<Record> for Job {
             others: record.others,
             takes,
             templates: record.templates,
+            milestone: record.milestone,
             zoned: false,
         })
     }
@@ -737,9 +756,13 @@ impl Job {
         (written && shows && its != own).then_some(its)
     }
 
-    /// Whether `take` has the prompts it is made from ([`Self::prompts_for`]).
+    /// Whether `take` has the prompts it is made from ([`Self::prompts_for`]). An upscale take
+    /// needs no prompt of its own.
     #[must_use]
     pub fn ready_for(&self, take: &Take) -> bool {
+        if take.upscaled_from.is_some() {
+            return true;
+        }
         self.ready().is_some()
             && self
                 .told_in(take)
@@ -811,6 +834,9 @@ impl Job {
             model: None,
             image_model: None,
             midway: Vec::new(),
+            sample_steps: None,
+            megapixels: None,
+            upscaled_from: None,
         });
         self.last_take
     }
@@ -1379,6 +1405,9 @@ pub(crate) fn sample(id: &str, phase: Phase) -> Job {
             model: None,
             image_model: None,
             midway: Vec::new(),
+            sample_steps: None,
+            megapixels: None,
+            upscaled_from: None,
         }],
         steps: Vec::new(),
         chosen: None,
@@ -1387,6 +1416,7 @@ pub(crate) fn sample(id: &str, phase: Phase) -> Job {
         filing: Vec::new(),
         others: Vec::new(),
         templates: Vec::new(),
+        milestone: false,
         zoned: false,
     }
 }
@@ -3186,5 +3216,28 @@ mod tests {
         ] {
             assert_eq!(place(name), None, "{name}");
         }
+    }
+
+    #[test]
+    fn milestone_and_take_options_omit_defaults_and_keep_backward_compatibility() {
+        let job = sample("j1", Phase::Done);
+        let json = serde_json::to_value(&job).expect("json");
+        assert!(json.get("milestone").is_none(), "false omitted");
+        assert!(json["takes"][0].get("sample_steps").is_none());
+        assert!(json["takes"][0].get("megapixels").is_none());
+        assert!(json["takes"][0].get("upscaled_from").is_none());
+        let read: Job = serde_json::from_value(json).expect("old record");
+        assert!(!read.milestone);
+        assert_eq!(read.takes[0].sample_steps, None);
+        assert_eq!(read.takes[0].megapixels, None);
+        assert_eq!(read.takes[0].upscaled_from, None);
+
+        let mut upscale_job = sample("j2", Phase::Queued);
+        upscale_job.prompt = None;
+        upscale_job.takes[0].upscaled_from = Some(1);
+        assert!(
+            upscale_job.ready_for(&upscale_job.takes[0]),
+            "upscale takes do not wait for an LLM prompt"
+        );
     }
 }

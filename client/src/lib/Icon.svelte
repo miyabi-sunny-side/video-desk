@@ -19,6 +19,11 @@
     "book",
     "search",
     "star",
+    "star-filled",
+    "check",
+    "sparkles",
+    "maximize-2",
+    "arrow-up-down",
     "external-link",
     "alert-triangle",
     "plus",
@@ -125,11 +130,31 @@
   {:else if name === "search"}
     <circle cx="11" cy="11" r="8" />
     <line x1="21" y1="21" x2="16.65" y2="16.65" />
-  {:else if name === "star"}
+  {:else if name === "star" || name === "star-filled"}
     <polygon
       points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"
-      fill="none"
+      fill={name === "star-filled" ? "currentColor" : "none"}
     />
+  {:else if name === "check"}
+    <polyline points="20 6 9 17 4 12" />
+  {:else if name === "sparkles"}
+    <path
+      d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"
+    />
+    <path d="M20 3v4" />
+    <path d="M22 5h-4" />
+    <path d="M4 17v2" />
+    <path d="M5 18H3" />
+  {:else if name === "maximize-2"}
+    <polyline points="15 3 21 3 21 9" />
+    <polyline points="9 21 3 21 3 15" />
+    <line x1="21" y1="3" x2="14" y2="10" />
+    <line x1="3" y1="21" x2="10" y2="14" />
+  {:else if name === "arrow-up-down"}
+    <path d="m21 16-4 4-4-4" />
+    <path d="M17 20V4" />
+    <path d="m3 8 4-4 4 4" />
+    <path d="M7 4v16" />
   {:else if name === "external-link"}
     <path d="M15 3h6v6" />
     <path d="M10 14 21 3" />

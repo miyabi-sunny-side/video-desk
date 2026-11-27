@@ -445,7 +445,9 @@ impl Desk {
             && order.refs.is_empty()
             && order.models.is_empty()
             && order.first.is_none()
-            && order.last.is_none();
+            && order.last.is_none()
+            && order.sample_steps.is_none()
+            && order.megapixels.is_none();
         if !alone {
             return Err(Refusal::Templates(Templated::Alone));
         }
@@ -501,6 +503,7 @@ impl Desk {
             filing: Vec::new(),
             others: Vec::new(),
             templates: order.templates,
+            milestone: false,
             zoned,
         };
         let more = vec![(None, None); takes as usize - 1];

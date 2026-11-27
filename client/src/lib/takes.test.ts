@@ -674,6 +674,8 @@ const INFO: Info = {
   max_still_pictures: 8,
   max_steps: 8,
   max_takes: 8,
+  video_megapixels: 0.4,
+  upscale: false,
   version: "0.1.21",
 };
 

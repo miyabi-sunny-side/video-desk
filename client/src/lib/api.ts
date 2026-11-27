@@ -94,6 +94,12 @@ export interface Take {
   midway?: string[];
   /** For a still, the prompt of its first step it is sent, in the tags of its image model; absent before it is written. */
   prompt?: string;
+  /** Video sampling steps override when different from the model default (e.g. 2 or 4 for fast drafts). */
+  sample_steps?: number;
+  /** Video megapixels override when different from the desk default (e.g. 0.2 or 0.1 for rapid drafts). */
+  megapixels?: number;
+  /** Source take number when this take is a 2x SeedVR2 upscale of an earlier take. */
+  upscaled_from?: number;
 }
 
 /** A step of a still after its first: it changes the picture the step before it made. */
@@ -164,6 +170,8 @@ export interface Job {
   take: number;
   /** The number the newest take was given. */
   last_take: number;
+  /** Pinned to the label's Milestone shelf. Absent when false. */
+  milestone?: boolean;
 }
 
 /** A tab the jobs are sorted under. The jobs of an R18 label are listed only under its name. */
@@ -240,6 +248,10 @@ export interface Info {
   max_steps: number;
   /** How many takes a still of templates may be ordered in. */
   max_takes: number;
+  /** Default resolution of generated videos, in megapixels. */
+  video_megapixels: number;
+  /** Whether 2x SeedVR2 video upscaling is configured on this desk. */
+  upscale: boolean;
   /** The version of video-desk that answers. */
   version: string;
 }
@@ -571,11 +583,18 @@ export async function postOrder(form: FormData): Promise<Job> {
   return taken<Job>(await fetch("/api/jobs", { method: "POST", body: form }));
 }
 
+/** Optional sampling overrides for added video takes. */
+export interface TakeOptions {
+  steps?: number;
+  megapixels?: number;
+}
+
 /** Adds a take to a job: with `seed`, written in digits, or a fresh one; with the model named `model` (one the desk offers for the job's kind), or the job's. Answers with the job. */
 export async function addTake(
   id: string,
   seed?: string,
   model?: string,
+  options?: TakeOptions,
 ): Promise<Job> {
   if (seed !== undefined && !/^\d+$/.test(seed)) {
     throw new Refused("invalid", `seed: "${seed}" is not understood`, null);
@@ -584,6 +603,8 @@ export async function addTake(
   const fields = [
     seed !== undefined && `"seed":${seed}`,
     model !== undefined && `"model":${JSON.stringify(model)}`,
+    options?.steps !== undefined && `"steps":${options.steps}`,
+    options?.megapixels !== undefined && `"megapixels":${options.megapixels}`,
   ].filter((field) => field);
   return taken<Job>(
     await fetch(`/api/jobs/${id}/takes`, {
@@ -596,13 +617,54 @@ export async function addTake(
 }
 
 /** Adds a take to a job for each of the models named, last and in their order, with seeds of their own: all of them, or none. Answers with the job. */
-export async function addTakes(id: string, models: string[]): Promise<Job> {
-  return send<Job>("POST", `/api/jobs/${id}/takes`, { models });
+export async function addTakes(
+  id: string,
+  models: string[],
+  options?: TakeOptions,
+): Promise<Job> {
+  return send<Job>("POST", `/api/jobs/${id}/takes`, {
+    models,
+    ...(options?.steps !== undefined ? { steps: options.steps } : {}),
+    ...(options?.megapixels !== undefined
+      ? { megapixels: options.megapixels }
+      : {}),
+  });
 }
 
 /** Puts take `n` of a job, which failed or was stopped, back in the queue: it is made again under its number, with its seed and its models. Answers with the job. */
 export async function retake(id: string, n: number): Promise<Job> {
   return send<Job>("POST", `/api/jobs/${id}/takes/${n}/retake`);
+}
+
+/** Adds a refined take with the exact same seed, model and resolution as finished draft take `n`, at the model's full default step count (or `steps`). */
+export async function refineTake(
+  id: string,
+  n: number,
+  steps?: number,
+): Promise<Job> {
+  return send<Job>(
+    "POST",
+    `/api/jobs/${id}/takes/${n}/refine`,
+    steps === undefined ? undefined : { steps },
+  );
+}
+
+/** Adds a 2x SeedVR2 AI-upscaled take from finished video take `n`. */
+export async function upscaleTake(id: string, n: number): Promise<Job> {
+  return send<Job>("POST", `/api/jobs/${id}/takes/${n}/upscale`);
+}
+
+/** Pins or unpins a job on the label's Milestone shelf, optionally adopting take `chosen` atomically. */
+export async function setMilestone(
+  id: string,
+  milestone: boolean,
+  chosen?: number,
+): Promise<Job> {
+  return send<Job>(
+    "PATCH",
+    `/api/jobs/${id}`,
+    chosen === undefined ? { milestone } : { milestone, chosen },
+  );
 }
 
 /** Deletes a take of a job, and the job with its last take. Answers `null` once the take is gone, or the job while the take, under way, is stopped to go once it ends. */

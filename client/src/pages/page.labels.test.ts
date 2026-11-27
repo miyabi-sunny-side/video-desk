@@ -17,8 +17,10 @@ import {
   addLabel,
   cards,
   click,
+  detail,
   dialog,
   drawn,
+  enableReorder,
   fill,
   focusOn,
   grip,
@@ -85,7 +87,7 @@ it("a label is a tab: its videos are listed under it and new ones go into it", a
   // every video has the label icon; with one label it says there is nowhere to move to yet
   await unfold(cards().at(-1)!);
   await fireEvent.click(
-    within(cards().at(-1)!).getByRole("button", { name: "ラベルを移す" }),
+    within(detail()).getByRole("button", { name: "ラベルを移す" }),
   );
   const nowhere = dialog("ラベルを移す");
   expect(nowhere.textContent).toContain("移す先のラベルがまだありません");
@@ -187,6 +189,7 @@ it("a change that fails after its tab was left is still said", async () => {
   const route = "PUT /api/labels/default/order";
   desk.hold(route);
   desk.fails(route);
+  await enableReorder();
   grip(1).focus();
   await press("ArrowUp");
   await click(tab("解説"));
@@ -293,9 +296,7 @@ it("the menu of a tab renames the label, makes it R18 or not, and deletes it", a
 
   // emptied, it is deleted, and the default label takes its place
   await unfold(cards().at(-1)!);
-  await fireEvent.click(
-    within(cards().at(-1)!).getByRole("button", { name: "消す" }),
-  );
+  await fireEvent.click(within(detail()).getByRole("button", { name: "消す" }));
   await fireEvent.click(
     within(dialog("動画を消す")).getByRole("button", { name: "消す" }),
   );

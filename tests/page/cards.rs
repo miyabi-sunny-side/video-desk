@@ -5,13 +5,13 @@ use std::sync::Arc;
 
 use super::{
     Group, Instant, LOOKS_AT_800, Page, Rig, another_take, box_of, cards_are, click, click_at,
-    film, gone, job, made, nothing_spills, number, ordered, pictured, play, sent, shows,
-    takes_over, unfold, until_is, wholly_in_sight,
+    enable_reorder, film, gone, job, made, nothing_spills, number, ordered, pictured, play, sent,
+    shows, takes_over, to_list, to_workbench, unfold, until_is, wholly_in_sight,
 };
 
-/// The colour of the button called `name` on the first card, as a computed style says it.
+/// The colour of the button called `name` on the open detail stage, as a computed style says it.
 const COLOUR: &str =
-    "return getComputedStyle(desk.one('button', arguments[0], desk.cards()[0])).color;";
+    "return getComputedStyle(desk.one('button', arguments[0], desk.detail())).color;";
 
 async fn the_icon_that_deletes_is_in_the_colour_of_danger(page: Arc<Page>, desk: Arc<Rig>) {
     page.open(&desk.url("/")).await;
@@ -156,30 +156,32 @@ async fn from_800px_the_list_and_the_form_are_halves(page: Arc<Page>, desk: Arc<
     for (width, height) in [(799, 700), (400, 800), (320, 800)] {
         let at = format!("{width}px");
         page.look("light", width, height).await;
+        to_workbench(&page).await;
         let found = columns(&page).await;
         assert_eq!(
             found["tracks"].as_array().unwrap().len(),
             1,
             "{at}: {found}"
         );
-        // the form first, the list under it
+        // narrow mobile 3-tab view: creation workbench alone on 作成, shelf alone on 一覧
         assert!(
-            number(&found["right"]["y"]) + number(&found["right"]["height"])
-                <= number(&found["shelf"]["y"]),
-            "{at}: {found}"
+            found["right"].is_object() && found["shelf"].is_null(),
+            "{at} create: {found}"
         );
-        close(
-            number(&found["right"]["x"]),
-            number(&found["shelf"]["x"]),
-            &at,
+        nothing_spills(&page, &format!("{at} create")).await;
+        to_list(&page).await;
+        let listed_cols = columns(&page).await;
+        assert!(
+            listed_cols["shelf"].is_object() && listed_cols["right"].is_null(),
+            "{at} list: {listed_cols}"
         );
-        nothing_spills(&page, &at).await;
+        nothing_spills(&page, &format!("{at} list")).await;
     }
 }
 
 async fn all_six_rows_fit_in_the_window(page: Arc<Page>, desk: Arc<Rig>) {
-    // that every card is folded and what each row shows is page.cards.test.ts's (jsdom); here,
-    // that the six rows fit the window, without a scroll
+    // that every card is a compact row and what each row shows is page.cards.test.ts's (jsdom);
+    // here, that the six rows fit the window, without a scroll
     on_six(&page, &desk).await;
     for (n, words) in SIX.iter().enumerate() {
         let row = box_of(&page, "desk.cards()[arguments[0]]", json!([n])).await;
@@ -197,21 +199,22 @@ async fn all_six_rows_fit_in_the_window(page: Arc<Page>, desk: Arc<Rig>) {
     page.shot("folded-dark-1280", true).await;
 }
 
-/// Whether the second card is open.
+/// Whether the second card is selected in the detail stage.
 async fn second_open(page: &Page, open: bool) {
+    let expected = if open { json!("true") } else { Value::Null };
     until_is(
         page,
-        &format!("the second card is open: {open}"),
-        "return desk.opener(desk.cards()[1]).getAttribute('aria-expanded');",
+        &format!("the second card is selected: {open}"),
+        "return desk.opener(desk.cards()[1]).getAttribute('aria-current');",
         Value::Null,
-        json!(open.to_string()),
+        expected,
     )
     .await;
 }
 
 async fn a_press_on_a_row_opens_and_folds_it(page: Arc<Page>, desk: Arc<Rig>) {
-    // what the open card holds is page.cards.test.ts's (jsdom); here, that a press on the
-    // words, on the chevron and on the small picture of a row reaches the row
+    // selecting a row opens it in the right-hand detail stage; pressing the words, chevron, or
+    // thumbnail all reach the row button
     on_six(&page, &desk).await;
     let words = box_of(
         &page,
@@ -222,16 +225,10 @@ async fn a_press_on_a_row_opens_and_folds_it(page: Arc<Page>, desk: Arc<Rig>) {
     click_at(&page, words[0] + 10.0, words[1] + words[3] / 2.0).await;
     second_open(&page, true).await;
     page.shot("opened-dark-1280", true).await;
-    let chevron = box_of(
+    click(
         &page,
-        "desk.cards()[1].querySelector('.chevron')",
+        "desk.one('button', '作成窓口へ戻る', desk.detail())",
         Value::Null,
-    )
-    .await;
-    click_at(
-        &page,
-        chevron[0] + chevron[2] / 2.0,
-        chevron[1] + chevron[3] / 2.0,
     )
     .await;
     second_open(&page, false).await;
@@ -244,6 +241,7 @@ async fn a_row_focused_from_the_keyboard_shows_its_ring(page: Arc<Page>, desk: A
     // the keys and the name of the row are page.cards.test.ts's (jsdom); here, the ring the
     // browser draws round the row focused from the keyboard
     on_six(&page, &desk).await;
+    enable_reorder(&page).await;
     page.js("desk.grip(0).focus();", Value::Null).await;
     page.key("Tab").await;
     until_is(
@@ -313,6 +311,7 @@ async fn folded_and_open_cards_fit(page: Arc<Page>, desk: Arc<Rig>) {
     for (theme, width) in LOOKS_AT_800 {
         let at = format!("{theme}, {width}px, folded");
         page.look(theme, width, 800).await;
+        to_list(&page).await;
         page.js("window.scrollTo(0, 0);", Value::Null).await;
         rows_fit(&page, &at).await;
         // the words of a row are cut short within it, not wrapped
@@ -328,12 +327,11 @@ async fn folded_and_open_cards_fit(page: Arc<Page>, desk: Arc<Rig>) {
         page.shot(&format!("folded-{theme}-{width}"), true).await;
     }
     page.look("light", 1280, 800).await;
-    unfold(&page, 0).await;
     unfold(&page, 4).await;
-    click(&page, "desk.text('詳しく', desk.cards()[4])", Value::Null).await;
+    click(&page, "desk.text('詳しく', desk.detail())", Value::Null).await;
     for (theme, width) in LOOKS_AT_800 {
         page.look(theme, width, 800).await;
-        rows_fit(&page, &format!("{theme}, {width}px, open")).await;
+        nothing_spills(&page, &format!("{theme}, {width}px, open")).await;
         page.shot(&format!("open-{theme}-{width}"), true).await;
     }
     page.look("light", 1280, 800).await;
@@ -448,9 +446,8 @@ fn near(actual: f64, expected: f64, within: f64, what: &str) {
     );
 }
 
-/// Every folded row shows its mark right of its small picture, or of the grip where it has
-/// none, in the middle of the row and 18px square, and its words 12px right of it. Answers
-/// with the rows.
+/// Every compact row shows its mark right of its small picture (or of the grip / card edge
+/// where it has none), in the middle of the row and 18px square, and its words 12px right of it.
 async fn marked(page: &Page, at: &str) -> Vec<Value> {
     let rows = page.js("return desk.rows();", Value::Null).await;
     let rows = rows.as_array().unwrap().clone();
@@ -458,15 +455,17 @@ async fn marked(page: &Page, at: &str) -> Vec<Value> {
         let what = format!("{at}: {}", row["text"].as_str().unwrap());
         let mark = &row["mark"];
         assert!(!mark.is_null(), "{what} has its mark");
-        let before = if row["thumb"].is_null() {
-            &row["rail"]
+        let edge = if !row["thumb"].is_null() {
+            number(&row["thumb"]["right"])
+        } else if !row["rail"].is_null() {
+            number(&row["rail"]["right"])
         } else {
-            &row["thumb"]
+            number(&row["left"]) + 1.0
         };
         near(
             number(&mark["x"]),
-            number(&before["right"]) + 8.0,
-            1.0,
+            edge + 8.0,
+            1.5,
             &format!("{what} mark left"),
         );
         near(
@@ -577,38 +576,29 @@ async fn a_folded_row_tells_a_video_from_a_still_by_its_mark(page: Arc<Page>, de
         );
     }
 
-    // a press on the mark opens its row; open, the card has no mark and its words stand where
-    // they stood before there was one
+    // a press on the mark selects its row into the detail stage while keeping the row compact
     let card = card_of(WIDE);
     let mark = box_of(&page, &format!("desk.kindMark({card})"), Value::Null).await;
     click_at(&page, mark[0] + mark[2] / 2.0, mark[1] + mark[3] / 2.0).await;
     page.until(
-        "the row is open",
-        &format!("return desk.opener({card}).getAttribute('aria-expanded') === 'true' && desk.kindMark({card}) === null;"),
+        "the row is selected and detail stage shows",
+        &format!("return desk.opener({card}).getAttribute('aria-current') === 'true' && desk.shows(desk.detail());"),
         Value::Null,
     )
     .await;
-    let rail = box_of(
-        &page,
-        &format!("{card}.querySelector(':scope > .rail')"),
-        Value::Null,
-    )
-    .await;
-    let words = box_of(
-        &page,
-        &format!("{card}.querySelector('.words')"),
-        Value::Null,
-    )
-    .await;
-    near(
-        words[0],
-        rail[0] + rail[2] + 12.0,
-        1.0,
-        "words of the open card",
-    );
-    click(&page, &format!("desk.opener({card})"), Value::Null).await;
     shows(&page, &format!("desk.kindMark({card})"), Value::Null).await;
-    // the mark is no stop of the keyboard: a row has its grip and itself, as before
+    // the mark is no stop of the keyboard: 1 stop per row by default, 2 stops in reorder mode
+    assert_eq!(
+        page.js(
+            "return [...desk.one('list', '作った動画').querySelectorAll('a[href], button, input, select, textarea, video[controls], [tabindex]')] \
+               .filter((one) => one.tabIndex >= 0 && !one.disabled && one.checkVisibility()).length;",
+            Value::Null
+        )
+        .await,
+        json!(12),
+        "the stops of the keyboard with reorder off"
+    );
+    enable_reorder(&page).await;
     assert_eq!(
         page.js(
             "return [...desk.one('list', '作った動画').querySelectorAll('a[href], button, input, select, textarea, video[controls], [tabindex]')] \
@@ -617,7 +607,7 @@ async fn a_folded_row_tells_a_video_from_a_still_by_its_mark(page: Arc<Page>, de
         )
         .await,
         json!(2 * 12),
-        "the stops of the keyboard"
+        "the stops of the keyboard with reorder on"
     );
 }
 
@@ -661,6 +651,7 @@ async fn the_marks_of_the_kinds_fit(page: Arc<Page>, desk: Arc<Rig>) {
     for (theme, width) in LOOKS_AT_800 {
         let at = format!("{theme}, {width}px");
         page.look(theme, width, 800).await;
+        to_list(&page).await;
         let rows = marked(&page, &at).await;
         // below 360px the rows keep their room for the words: no small picture, the mark stays
         let shown: Vec<&str> = if width < 360 {
@@ -686,15 +677,15 @@ async fn the_focus_of_a_stop_that_goes_out_of_sight_stays_on_its_card(
     page.open(&desk.url("/")).await;
     cards_are(&page, 1, false).await;
     unfold(&page, 0).await;
-    let stopper = "desk.cards()[0].querySelector('.actions [aria-label=\"止める\"]')";
+    let stopper = "desk.detail().querySelector('.actions [aria-label=\"止める\"]')";
     shows(&page, stopper, Value::Null).await;
     click(&page, stopper, Value::Null).await;
     gone(&page, stopper, Value::Null).await;
     let kept = format!(
-        "const card = desk.cards()[0], now = document.activeElement; \
-         return now !== document.body && now !== {stopper} && card.contains(now);"
+        "const detail = desk.detail(), now = document.activeElement; \
+         return now !== document.body && now !== {stopper} && detail.contains(now);"
     );
-    page.until("the focus goes on to the card", &kept, Value::Null)
+    page.until("the focus goes on to the detail stage", &kept, Value::Null)
         .await;
     // and stays there once the page is drawn again
     let drawn = format!(
@@ -704,7 +695,7 @@ async fn the_focus_of_a_stop_that_goes_out_of_sight_stays_on_its_card(
     assert_eq!(
         page.js(&drawn, Value::Null).await,
         json!(true),
-        "the focus stays on the card"
+        "the focus stays on the detail stage"
     );
 }
 

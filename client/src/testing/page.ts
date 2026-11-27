@@ -185,24 +185,44 @@ export function cardOf(text: string): HTMLElement {
 /** What the status line of a card says. */
 export const standing = (card: HTMLElement) =>
   within(card).getByRole("status").textContent?.trim();
-/** The row of a card: pressed, it opens the card or folds it. */
+/** The row of a card: pressed, it selects the job and opens its detail stage. */
 export const opener = (card: HTMLElement) =>
   card.querySelector<HTMLElement>(":scope > .toggle")!;
-/** Opens a card with its row, unless it is open: every card begins folded. */
-export async function unfold(card: HTMLElement) {
-  if (opener(card).getAttribute("aria-expanded") !== "true") {
+/** The focused detail stage on the right pane; throws if closed. */
+export const detail = () => screen.getByRole("region", { name: "仕事の詳細" });
+/** The focused detail stage on the right pane, or `null` while showing the creation workbench. */
+export const queryDetail = () =>
+  screen.queryByRole("region", { name: "仕事の詳細" });
+/** Selects a job card to open it in the focused detail stage, and returns the detail element. */
+export async function unfold(card: HTMLElement): Promise<HTMLElement> {
+  if (opener(card).getAttribute("aria-current") !== "true") {
     await fireEvent.click(opener(card));
   }
-  if (opener(card).getAttribute("aria-expanded") !== "true") {
-    throw new Error("the card did not open");
+  const stage = detail();
+  if (stage.getAttribute("data-job") !== card.id.slice("job-".length)) {
+    throw new Error("the detail stage did not open for the card");
+  }
+  return stage;
+}
+/** Switches the right stage back to the creation workbench when detail is open. */
+export async function toWorkbench() {
+  if (queryDetail() !== null) {
+    await fireEvent.click(screen.getByRole("button", { name: "作成窓口" }));
+  }
+}
+/** Enables explicit reorder mode so left-edge drag grips appear. */
+export async function enableReorder() {
+  const btn = screen.getByRole("button", { name: "並び替え" });
+  if (btn.getAttribute("aria-pressed") !== "true") {
+    await fireEvent.click(btn);
   }
 }
 /** The grip of the `n`th card (from 0): what its job is taken by to be put at another place. */
 export const grip = (n: number) =>
   within(cards()[n]).getByRole("button", { name: /順番を入れ替える$/ });
-/** The pill of take `n` of an open card: what turns the card to it. */
-export const takePill = (card: HTMLElement, n: number) =>
-  within(card).getByRole("radio", { name: new RegExp(`^候補 ${n}・`) });
+/** The pill of take `n` of the open detail stage: what turns it to take `n`. */
+export const takePill = (panel: HTMLElement, n: number) =>
+  within(panel).getByRole("radio", { name: new RegExp(`^候補 ${n}・`) });
 
 export const slot = (name: string) => screen.getByRole("group", { name });
 /** A tab by its whole name: an R18 label's ends in "R18". */
@@ -552,12 +572,32 @@ export async function refsInto(n: number, files: File[]) {
     expect(screen.queryByRole("dialog", { name: "設定画を選ぶ" })).toBeNull(),
   );
 }
-/** The select of the form that names the model. */
-export const model = () =>
-  screen.getByRole<HTMLSelectElement>("combobox", { name: "モデル" });
-/** Chooses the model called `name`, as picking it in the select does. */
-export const chooseModel = (name: string) =>
-  fireEvent.change(model(), { target: { value: name } });
+/** The checkbox group of the form that names the models. */
+export const model = () => screen.getByRole("group", { name: "モデル" });
+/** All model names offered by the checkbox group, in order. */
+export const offeredModels = () =>
+  within(model())
+    .getAllByRole<HTMLInputElement>("checkbox")
+    .map((box) => box.closest("label")?.textContent?.trim() ?? "");
+/** The currently checked model names in the checkbox group, in order. */
+export const checkedModels = () =>
+  within(model())
+    .getAllByRole<HTMLInputElement>("checkbox")
+    .filter((box) => box.checked)
+    .map((box) => box.closest("label")?.textContent?.trim() ?? "");
+/** Selects only the model called `name` among the model checkboxes. */
+export async function chooseModel(name: string) {
+  const box = model();
+  const target = within(box).getByRole<HTMLInputElement>("checkbox", { name });
+  if (!target.checked) {
+    await fireEvent.click(target);
+  }
+  for (const other of within(box).getAllByRole<HTMLInputElement>("checkbox")) {
+    if (other !== target && other.checked) {
+      await fireEvent.click(other);
+    }
+  }
+}
 
 /** Puts `file` into the (first) slot called `name`, through the window called `title`. */
 export async function pictureInto(name: string, title: string, file = png()) {
@@ -678,9 +718,9 @@ export const pillName = (card: HTMLElement, n: number) =>
 /** Whether the open card is turned to take `n`: its radio is checked. */
 export const checked = (card: HTMLElement, n: number) =>
   (takePill(card, n) as HTMLInputElement).checked;
-/** Whether each card is open, in their order. */
+/** Whether each card is selected in the detail stage, in their order. */
 export const opened = () =>
-  cards().map((card) => opener(card).getAttribute("aria-expanded") === "true");
+  cards().map((card) => opener(card).getAttribute("aria-current") === "true");
 /** Waits until what `element` finds has the focus. */
 export const focusOn = (element: () => Element) =>
   waitFor(() => expect(document.activeElement).toBe(element()));

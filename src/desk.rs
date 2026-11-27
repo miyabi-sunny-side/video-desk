@@ -21,7 +21,7 @@ use leasing::Asking;
 use crate::{
     check,
     comfy::{Comfy, Progress, Unsent, Work},
-    config::{Choice, Config, ImageChoice, STILL_PICTURES, STILL_STEPS},
+    config::{Choice, Config, ImageChoice, STILL_PICTURES, STILL_STEPS, Upscale},
     depict, depot,
     follow::{self, Moving, Next, Shown, Stall},
     gpu::{Leasing, Switch},
@@ -36,6 +36,7 @@ use crate::{
     shot::{self, Shape, Shot},
     still::{self, Still, Then},
     tags::Tags,
+    upscale,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -119,11 +120,12 @@ impl Owing {
     }
 }
 
-/// The names the pictures of `job` are uploaded to ComfyUI under, read from the job's
-/// directory `dir`.
+/// The names the pictures of `job` (and any uploaded source videos for upscale takes) are
+/// uploaded to ComfyUI under, read from the job's directory `dir`.
 fn upload_names(dir: &Path, job: &Job) -> Vec<String> {
     let read = |file: &str| std::fs::read(dir.join(file)).ok();
-    job.every_picture()
+    let mut names: Vec<String> = job
+        .every_picture()
         .into_iter()
         .filter_map(|(_, kept)| {
             Some(picture::upload_name(
@@ -131,7 +133,13 @@ fn upload_names(dir: &Path, job: &Job) -> Vec<String> {
                 picture::ext(&kept.file),
             ))
         })
-        .collect()
+        .collect();
+    for take in &job.takes {
+        if take.upscaled_from.is_some() {
+            names.push(upscale::upload_name(&job.id, take.n));
+        }
+    }
+    names
 }
 
 /// The files a take made: its video or still, and the pictures its steps made on the way.
@@ -293,8 +301,13 @@ impl Unread {
     }
 }
 
+/// Maximum custom sampling steps allowed for a video take.
+pub const MAX_SAMPLE_STEPS: u32 = 50;
+/// Range of frame sizes allowed for a video take, in megapixels.
+pub const VIDEO_MEGAPIXELS: std::ops::RangeInclusive<f64> = 0.1..=2.0;
+
 /// What the page asks for.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Order {
     /// What is made: a video, or a still.
     pub kind: Kind,
@@ -327,6 +340,10 @@ pub struct Order {
     pub templates: Vec<String>,
     /// How many takes an order of templates is made in: one when it does not say.
     pub takes: Option<u32>,
+    /// For a video, custom sampling steps overriding each model's default.
+    pub sample_steps: Option<u32>,
+    /// For a video, custom frame size in megapixels overriding `video.megapixels`.
+    pub megapixels: Option<f64>,
 }
 
 /// A step of a still after the first, as it is ordered.
@@ -494,6 +511,12 @@ pub enum Refusal {
     },
     /// An order of templates that cannot be made.
     Templates(Templated),
+    /// Video sampling steps outside `1..=MAX_SAMPLE_STEPS`.
+    SampleStepsOutOfRange(u32),
+    /// Video megapixels outside 0.1..=2.0.
+    MegapixelsOutOfRange,
+    /// Video-only options (`steps`, `megapixels`) passed on a still order.
+    VideoOptionsNotOffered,
     Storage(String),
 }
 
@@ -527,6 +550,16 @@ pub enum Missing {
     NoSuchModel,
     /// A take is to be made with another model than the steps of a still of templates have.
     ModelsOfTemplates,
+    /// An operation or option for videos alone was asked on a still.
+    NotVideo,
+    /// A take cannot be refined or upscaled (for example, it is already an upscale).
+    NotRefinable,
+    /// Video upscaling is not enabled in the settings.
+    UpscaleNotOffered,
+    /// Custom video sampling steps outside `1..=MAX_SAMPLE_STEPS`.
+    SampleStepsOutOfRange(u32),
+    /// Custom video megapixels outside 0.1..=2.0.
+    MegapixelsOutOfRange,
     Storage(String),
 }
 
@@ -550,7 +583,7 @@ pub enum NewSeed {
 }
 
 /// The takes that are added to a job at once.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct NewTakes {
     /// The seed of each of them.
     pub seed: NewSeed,
@@ -558,6 +591,10 @@ pub struct NewTakes {
     /// on offer for the kind of the job, recorded with the take as the settings have them.
     /// None: one take, made with the models of the job.
     pub models: Vec<String>,
+    /// For a video, custom sampling steps overriding each model's default.
+    pub sample_steps: Option<u32>,
+    /// For a video, custom frame size in megapixels overriding `video.megapixels`.
+    pub megapixels: Option<f64>,
 }
 
 /// What is left to remove of takes that went, once the book is let go: their job, as it is
@@ -1086,10 +1123,12 @@ impl Desk {
         Some((choices, first))
     }
 
-    /// How many models the settings offer, video models and image models together.
+    /// How many models the settings offer, video models, image models and upscaler together.
     fn on_offer(&self) -> usize {
         let images = self.config.image.as_ref();
-        self.config.model.choices.len() + images.map_or(0, |image| image.choices.len())
+        self.config.model.choices.len()
+            + images.map_or(0, |image| image.choices.len())
+            + usize::from(self.config.upscale.is_some())
     }
 
     /// Notes what the desk knows about the model in ComfyUI's memory.
@@ -1731,8 +1770,21 @@ impl Desk {
                 if order.refs.len() > self.config.video.max_refs {
                     return Err(Refusal::TooManyRefs(self.config.video.max_refs));
                 }
+                if let Some(steps) = order.sample_steps
+                    && !(1..=MAX_SAMPLE_STEPS).contains(&steps)
+                {
+                    return Err(Refusal::SampleStepsOutOfRange(MAX_SAMPLE_STEPS));
+                }
+                if let Some(mp) = order.megapixels
+                    && (!mp.is_finite() || !VIDEO_MEGAPIXELS.contains(&mp))
+                {
+                    return Err(Refusal::MegapixelsOutOfRange);
+                }
             }
             Kind::Still => {
+                if order.sample_steps.is_some() || order.megapixels.is_some() {
+                    return Err(Refusal::VideoOptionsNotOffered);
+                }
                 if self.config.image.is_none() {
                     return Err(Refusal::StillsNotOffered);
                 }
@@ -1787,6 +1839,7 @@ impl Desk {
     }
 
     /// Takes an order of words: keeps its pictures and puts the job at the end of the queue.
+    #[allow(clippy::too_many_lines)]
     async fn order_words(&self, order: Order) -> Result<Job, Refusal> {
         let worded = Worded::of_order(&order)?;
         self.offers(&order)?;
@@ -1874,6 +1927,7 @@ impl Desk {
             filing: Vec::new(),
             others: Vec::new(),
             templates: Vec::new(),
+            milestone: false,
             zoned,
         };
         // its reference pictures go to the depot once: its takes have the same pictures
@@ -1882,12 +1936,38 @@ impl Desk {
         }
         // the first take is made with the job's models, the others with their own
         let takes = std::iter::once((None, None)).chain(chosen).collect();
-        job.add_takes(takes, order.seed, fresh_seed, micros, now());
+        let added = job.add_takes(takes, order.seed, fresh_seed, micros, now());
+        if order.kind == Kind::Video {
+            self.apply_video_options(&mut job, &added, order.sample_steps, order.megapixels);
+        }
         self.admit(&mut job)?;
         self.words.notify_one();
         self.wake.notify_one();
         self.filings.notify_one();
         Ok(job)
+    }
+
+    /// Normalizes and writes video sampling options (`sample_steps`, `megapixels`) onto the
+    /// added takes of `job`: values matching each take's defaults are stored as `None`.
+    fn apply_video_options(
+        &self,
+        job: &mut Job,
+        added: &[u32],
+        sample_steps: Option<u32>,
+        megapixels: Option<f64>,
+    ) {
+        let mp = megapixels.filter(|&v| (v - self.config.video.megapixels).abs() >= 1e-6);
+        let fallback_steps = self.models().1.steps;
+        for &n in added {
+            let default_steps = job
+                .take(n)
+                .and_then(|take| job.made_with(take).0)
+                .map_or(fallback_steps, |choice| choice.steps);
+            if let Some(take) = job.take_mut(n) {
+                take.sample_steps = sample_steps.filter(|&s| s != default_steps);
+                take.megapixels = mp;
+            }
+        }
     }
 
     /// Adds takes to a job, last and in their order: its words, pictures and prompt with the
@@ -1901,6 +1981,21 @@ impl Desk {
             .iter_mut()
             .find(|job| job.id == id)
             .ok_or(Missing::NoSuchJob)?;
+        if new.sample_steps.is_some() || new.megapixels.is_some() {
+            if job.kind != Kind::Video {
+                return Err(Missing::NotVideo);
+            }
+            if let Some(steps) = new.sample_steps
+                && !(1..=MAX_SAMPLE_STEPS).contains(&steps)
+            {
+                return Err(Missing::SampleStepsOutOfRange(MAX_SAMPLE_STEPS));
+            }
+            if let Some(mp) = new.megapixels
+                && (!mp.is_finite() || !VIDEO_MEGAPIXELS.contains(&mp))
+            {
+                return Err(Missing::MegapixelsOutOfRange);
+            }
+        }
         let seed = match new.seed {
             NewSeed::Fresh => None,
             NewSeed::Given(seed) => Some(seed),
@@ -1920,6 +2015,9 @@ impl Desk {
         };
         let before = job.clone();
         let added = job.add_takes(models, seed, fresh_seed, now_micros(), now());
+        if job.kind == Kind::Video {
+            self.apply_video_options(job, &added, new.sample_steps, new.megapixels);
+        }
         // the LLM is writing for the job: the takes that wait for its prompts wait with the
         // others
         if self.writes(id) {
@@ -2221,7 +2319,11 @@ impl Desk {
                 if whole {
                     upload_names(&dir, job)
                 } else {
-                    Vec::new()
+                    takes
+                        .iter()
+                        .filter(|take| take.upscaled_from.is_some())
+                        .map(|take| upscale::upload_name(&id, take.n))
+                        .collect()
                 }
             };
             let owing = Owing::of(job, &went, uploads);
@@ -2418,6 +2520,142 @@ impl Desk {
         Ok(job.clone())
     }
 
+    /// Marks or unmarks a job as a milestone asset of its label. For a video job, exports of
+    /// its label are stopped when the milestone flag changes, as the joined video list may
+    /// change.
+    pub fn set_milestone(&self, id: &str, milestone: bool) -> Result<Job, Missing> {
+        let mut book = self.lock();
+        let job = book
+            .jobs
+            .iter_mut()
+            .find(|job| job.id == id)
+            .ok_or(Missing::NoSuchJob)?;
+        let before = job.milestone;
+        let label = job.label.clone();
+        let is_video = job.kind == Kind::Video;
+        job.milestone = milestone;
+        if let Err(e) = self.record(job) {
+            job.milestone = before;
+            return Err(Missing::Storage(e.to_string()));
+        }
+        if is_video && before != milestone {
+            self.stop_exports(|order| order.label == label);
+        }
+        Ok(job.clone())
+    }
+
+    /// Adds a refined take from finished video take `n`: keeps the same seed, video model and
+    /// megapixels, and uses `steps` (or the model's full default steps when `None`).
+    pub fn refine(&self, id: &str, n: u32, steps: Option<u32>) -> Result<Job, Missing> {
+        if let Some(s) = steps
+            && !(1..=MAX_SAMPLE_STEPS).contains(&s)
+        {
+            return Err(Missing::SampleStepsOutOfRange(MAX_SAMPLE_STEPS));
+        }
+        let mut book = self.lock();
+        let job = book
+            .jobs
+            .iter_mut()
+            .find(|job| job.id == id)
+            .ok_or(Missing::NoSuchJob)?;
+        if job.kind != Kind::Video {
+            return Err(Missing::NotVideo);
+        }
+        let source = job.take(n).ok_or(Missing::NoSuchTake)?;
+        if source.phase != Phase::Done || source.video.is_none() {
+            return Err(Missing::NotMade);
+        }
+        if source.upscaled_from.is_some() {
+            return Err(Missing::NotRefinable);
+        }
+        let seed = source.seed;
+        let megapixels = source.megapixels;
+        let model_name = job.made_with(source).0.map(|choice| choice.name.as_str());
+        let (resolved, _) = self
+            .chosen(Kind::Video, model_name)
+            .map_err(|_| Missing::NoSuchModel)?;
+        let default_steps = resolved
+            .as_ref()
+            .map_or(self.models().1.steps, |choice| choice.steps);
+        let target_steps = steps.filter(|&s| s != default_steps);
+        if target_steps == source.sample_steps {
+            return Err(Missing::NotRefinable);
+        }
+        let before = job.clone();
+        let added = job.add_takes(
+            vec![(resolved, None)],
+            Some(seed),
+            fresh_seed,
+            now_micros(),
+            now(),
+        );
+        if let Some(&new_n) = added.first()
+            && let Some(take) = job.take_mut(new_n)
+        {
+            take.sample_steps = target_steps;
+            take.megapixels = megapixels;
+        }
+        if let Err(e) = self.record(job) {
+            *job = before;
+            return Err(Missing::Storage(e.to_string()));
+        }
+        let updated = job.clone();
+        drop(book);
+        self.words.notify_one();
+        self.wake.notify_one();
+        Ok(updated)
+    }
+
+    /// Adds a 2x `SeedVR2` upscaled take from finished video take `n`.
+    pub fn upscale(&self, id: &str, n: u32) -> Result<Job, Missing> {
+        if self.config.upscale.is_none() {
+            return Err(Missing::UpscaleNotOffered);
+        }
+        let mut book = self.lock();
+        let job = book
+            .jobs
+            .iter_mut()
+            .find(|job| job.id == id)
+            .ok_or(Missing::NoSuchJob)?;
+        if job.kind != Kind::Video {
+            return Err(Missing::NotVideo);
+        }
+        let source = job.take(n).ok_or(Missing::NoSuchTake)?;
+        if source.phase != Phase::Done || source.video.is_none() {
+            return Err(Missing::NotMade);
+        }
+        if source.upscaled_from.is_some() {
+            return Err(Missing::NotRefinable);
+        }
+        let seed = source.seed;
+        let model = source.model.clone();
+        let sample_steps = source.sample_steps;
+        let megapixels = source.megapixels;
+        let before = job.clone();
+        let added = job.add_takes(
+            vec![(model, None)],
+            Some(seed),
+            fresh_seed,
+            now_micros(),
+            now(),
+        );
+        if let Some(&new_n) = added.first()
+            && let Some(take) = job.take_mut(new_n)
+        {
+            take.sample_steps = sample_steps;
+            take.megapixels = megapixels;
+            take.upscaled_from = Some(n);
+        }
+        if let Err(e) = self.record(job) {
+            *job = before;
+            return Err(Missing::Storage(e.to_string()));
+        }
+        let updated = job.clone();
+        drop(book);
+        self.wake.notify_one();
+        Ok(updated)
+    }
+
     /// Takes the next take: the one a stopped server left under way, which goes on from where
     /// it was, or, unless the queue is held, the next one from the queue whose job has its
     /// prompt.
@@ -2464,12 +2702,18 @@ impl Desk {
         }
     }
 
-    /// The names a job's pictures are uploaded to ComfyUI under: they come from what is in them.
+    /// The names a job's pictures (and any uploaded source videos for upscale takes) are
+    /// uploaded to ComfyUI under.
     fn uploads_of(&self, job: &Job) -> Vec<String> {
         let mut names = Vec::new();
         for (_, kept) in job.every_picture() {
             if let Ok(bytes) = self.read(&job.id, &kept.file) {
                 names.push(picture::upload_name(&bytes, picture::ext(&kept.file)));
+            }
+        }
+        for take in &job.takes {
+            if take.upscaled_from.is_some() {
+                names.push(upscale::upload_name(&job.id, take.n));
             }
         }
         names
@@ -3488,6 +3732,31 @@ impl Desk {
         Ok(names)
     }
 
+    /// Uploads the finished source video of take `src_n` to ComfyUI for upscaling take `take_n`.
+    async fn hand_over_video(
+        &self,
+        job: &Job,
+        take_n: u32,
+        src_n: u32,
+        ran: &Mutex<Ran>,
+    ) -> Result<String, String> {
+        let path = self
+            .made(&job.id, Some(src_n), Kind::Video)
+            .ok_or_else(|| format!("source take {src_n} has no video"))?;
+        let bytes = std::fs::read(&path).map_err(|e| format!("source take {src_n}: {e}"))?;
+        let name = upscale::upload_name(&job.id, take_n);
+        {
+            let mut guard = ran
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.began = true;
+            if !guard.uploads.contains(&name) {
+                guard.uploads.push(name.clone());
+            }
+        }
+        self.comfy.upload(&name, bytes).await
+    }
+
     /// Makes one take, a video or a still, and answers with its file, relative to ComfyUI's
     /// output directory. A take a stopped server left under way goes on from where its record
     /// says it was: one that was queued is followed.
@@ -3500,49 +3769,53 @@ impl Desk {
     /// with the next part.
     #[allow(clippy::too_many_lines)] // one part after the other
     async fn make(&self, job: &Job, take: &Take, ran: &Mutex<Ran>) -> Result<Made, Failure> {
-        let prompts = job.prompts_for(take);
-        if prompts.is_empty() {
-            return Err(failure(Stage::Llm)("the job has no prompt".into()));
-        }
-        // made with the models it was added with, or with those its job was ordered with; a
-        // record without one is never made again
+        let upscaling = take.upscaled_from.is_some();
         let (video, _) = job.made_with(take);
         let models = job.step_models(Some(take));
-        // An image model sees a picture only under a tag of its own form. A take is sent the
-        // prompts written in its form, or the job's in the form of its: those say the same once
-        // their tags are where the LLM was told the same in either form. The job keeps its
-        // prompts in the form of its own model, each step in that of the model it has.
-        let (kept, prompts): (Vec<String>, Vec<String>) = match job.kind {
-            Kind::Video => (
-                prompts.iter().map(|p| (*p).to_owned()).collect(),
-                prompts.iter().map(|p| (*p).to_owned()).collect(),
-            ),
-            Kind::Still => {
-                let form = |prompt: &str, model: Option<&&ImageChoice>| {
-                    self.tags(job.kind, model.copied()).rewritten(prompt)
-                };
-                let own = job.step_models(None);
-                (
-                    (job.prompts().iter().enumerate())
-                        .map(|(k, p)| form(p, own.get(k).and_then(Option::as_ref)))
-                        .collect(),
-                    (prompts.iter().enumerate())
-                        .map(|(k, p)| form(p, models.get(k).and_then(Option::as_ref)))
-                        .collect(),
-                )
+        let prompts: Vec<String> = if upscaling {
+            Vec::new()
+        } else {
+            let prompts = job.prompts_for(take);
+            if prompts.is_empty() {
+                return Err(failure(Stage::Llm)("the job has no prompt".into()));
             }
+            // An image model sees a picture only under a tag of its own form. A take is sent the
+            // prompts written in its form, or the job's in the form of its: those say the same once
+            // their tags are where the LLM was told the same in either form. The job keeps its
+            // prompts in the form of its own model, each step in that of the model it has.
+            let (kept, prompts): (Vec<String>, Vec<String>) = match job.kind {
+                Kind::Video => (
+                    prompts.iter().map(|p| (*p).to_owned()).collect(),
+                    prompts.iter().map(|p| (*p).to_owned()).collect(),
+                ),
+                Kind::Still => {
+                    let form = |prompt: &str, model: Option<&&ImageChoice>| {
+                        self.tags(job.kind, model.copied()).rewritten(prompt)
+                    };
+                    let own = job.step_models(None);
+                    (
+                        (job.prompts().iter().enumerate())
+                            .map(|(k, p)| form(p, own.get(k).and_then(Option::as_ref)))
+                            .collect(),
+                        (prompts.iter().enumerate())
+                            .map(|(k, p)| form(p, models.get(k).and_then(Option::as_ref)))
+                            .collect(),
+                    )
+                }
+            };
+            self.update(&job.id, |job| {
+                let mut kept = kept.into_iter();
+                job.prompt = kept.next();
+                for (step, prompt) in job.steps.iter_mut().zip(kept) {
+                    step.prompt = Some(prompt);
+                }
+            });
+            prompts
         };
-        self.update(&job.id, |job| {
-            let mut kept = kept.into_iter();
-            job.prompt = kept.next();
-            for (step, prompt) in job.steps.iter_mut().zip(kept) {
-                step.prompt = Some(prompt);
-            }
-        });
 
         let comfyui = failure(Stage::Comfyui);
         let parts = job.parts(take);
-        let count = prompts.len();
+        let count = if upscaling { 1 } else { prompts.len() };
         // what the parts made before the server stopped
         let mut midway = take.midway.clone();
         // a take names a prompt from the moment it may have been queued: one a stopped server
@@ -3553,14 +3826,25 @@ impl Desk {
             if part.to <= midway.len() {
                 continue;
             }
-            let with = match job.kind {
-                Kind::Video => {
-                    With::Video(video.cloned().unwrap_or_else(|| self.models().1.clone()))
-                }
-                Kind::Still => {
-                    let model = models.get(part.from - 1).copied().flatten();
-                    let choice = self.image_model(model);
-                    With::Still(choice.ok_or_else(|| comfyui("no image model is on offer".into()))?)
+            let with = if upscaling {
+                let upscale = self
+                    .config
+                    .upscale
+                    .clone()
+                    .ok_or_else(|| comfyui("video upscaling is not set".into()))?;
+                With::Upscale(upscale)
+            } else {
+                match job.kind {
+                    Kind::Video => {
+                        With::Video(video.cloned().unwrap_or_else(|| self.models().1.clone()))
+                    }
+                    Kind::Still => {
+                        let model = models.get(part.from - 1).copied().flatten();
+                        let choice = self.image_model(model);
+                        With::Still(
+                            choice.ok_or_else(|| comfyui("no image model is on offer".into()))?,
+                        )
+                    }
                 }
             };
             let piece = Piece {
@@ -3657,8 +3941,24 @@ impl Desk {
     ) -> Result<String, Failure> {
         let comfyui = failure(Stage::Comfyui);
         let with = &piece.with;
-        let names = self.hand_over(job, ran).await.map_err(&comfyui)?;
-        let graph = self.graph(job, take, prompts, names, piece);
+        let graph = match with {
+            With::Upscale(upscale) => {
+                let src_n = take
+                    .upscaled_from
+                    .ok_or_else(|| comfyui("upscale take has no source".into()))?;
+                let video = self
+                    .hand_over_video(job, take.n, src_n, ran)
+                    .await
+                    .map_err(&comfyui)?;
+                let stem = job::stem(&job.id, take.n);
+                let prefix = job::prefix(&stem, self.in_zone(&job.id));
+                upscale::graph(upscale, &video, take.seed, &prefix)
+            }
+            With::Video(_) | With::Still(_) => {
+                let names = self.hand_over(job, ran).await.map_err(&comfyui)?;
+                self.graph(job, take, prompts, names, piece)
+            }
+        };
         // from here on ComfyUI holds this model, or is about to, and the prompt is the desk's
         self.holds(Held::Unet(with.unet().to_owned()));
         self.note_queued(id);
@@ -3761,21 +4061,27 @@ impl Desk {
             (prompt, handed, &steps[from - 2])
         };
         match &piece.with {
-            With::Video(choice) => shot::graph(
-                &self.config.model,
-                choice,
-                &Shot {
-                    prompt,
-                    seed: take.seed,
-                    seconds: job.seconds,
-                    shape: job.shape,
-                    megapixels: self.config.video.megapixels,
-                    first: first.as_deref(),
-                    last: last.as_deref(),
-                    refs,
-                    prefix,
-                },
-            ),
+            With::Video(choice) => {
+                let mut effective = choice.clone();
+                if let Some(steps) = take.sample_steps {
+                    effective.steps = steps;
+                }
+                shot::graph(
+                    &self.config.model,
+                    &effective,
+                    &Shot {
+                        prompt,
+                        seed: take.seed,
+                        seconds: job.seconds,
+                        shape: job.shape,
+                        megapixels: take.megapixels.unwrap_or(self.config.video.megapixels),
+                        first: first.as_deref(),
+                        last: last.as_deref(),
+                        refs,
+                        prefix,
+                    },
+                )
+            }
             With::Still(choice) => still::graph(
                 choice,
                 &Still {
@@ -3789,6 +4095,7 @@ impl Desk {
                     then: &then,
                 },
             ),
+            With::Upscale(_) => unreachable!("upscale graphs are built in Desk::queue"),
         }
     }
 
@@ -4140,6 +4447,7 @@ fn in_steps(failure: Failure, part: Part, parts: usize) -> Failure {
 enum With {
     Video(Choice),
     Still(ImageChoice),
+    Upscale(Upscale),
 }
 
 impl With {
@@ -4148,6 +4456,7 @@ impl With {
         match self {
             Self::Video(choice) => &choice.unet,
             Self::Still(choice) => &choice.unet,
+            Self::Upscale(upscale) => &upscale.unet,
         }
     }
 }

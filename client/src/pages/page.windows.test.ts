@@ -18,6 +18,7 @@ import {
   chooseFiles,
   click,
   closed,
+  detail,
   dialog,
   fill,
   made,
@@ -32,6 +33,7 @@ import {
   stockTab,
   tab,
   takePill,
+  toWorkbench,
   unfold,
   words,
 } from "../testing/page";
@@ -89,36 +91,15 @@ it("every other window opens in front of the videos, and closes on Escape", asyn
   desk.has("三本目の動画");
   await ready(desk);
   await waitFor(() => expect(cards()).toHaveLength(3));
-  for (const card of cards()) {
-    await unfold(card);
-  }
 
-  const second = () => cards()[1];
   const first = () => within(slot("開始画")).getAllByRole("button")[0];
   const add = () => screen.getByRole("button", { name: "ラベルを足す" });
-  const move = () =>
-    within(second()).getByRole("button", { name: "ラベルを移す" });
-  const remove = () => within(second()).getByRole("button", { name: "消す" });
   const menuButton = () => screen.getByRole("button", { name: "メニュー" });
-  // `back` is where the focus goes when the window is closed: what opened it
-  const windows: {
-    name: string;
-    open: () => Promise<void>;
-    back: () => HTMLElement;
-  }[] = [
+
+  // Workbench windows
+  for (const { name, open, back } of [
     { name: "開始画を選ぶ", open: () => click(first()), back: first },
     { name: "ラベルを足す", open: () => click(add()), back: add },
-    { name: "ラベルを移す", open: () => click(move()), back: move },
-    { name: "動画を消す", open: () => click(remove()), back: remove },
-    {
-      name: "候補 2 を本採用",
-      open: async () => {
-        await fireEvent.contextMenu(takePill(second(), 2).closest("label")!);
-        const menu = await screen.findByRole("menu", { name: "候補 2" });
-        await click(within(menu).getByRole("menuitem", { name: /^本採用/ }));
-      },
-      back: () => takePill(second(), 2),
-    },
     {
       name: "テーマ設定",
       open: async () => {
@@ -127,8 +108,33 @@ it("every other window opens in front of the videos, and closes on Escape", asyn
       },
       back: menuButton,
     },
-  ];
-  for (const { name, open, back } of windows) {
+  ]) {
+    await open();
+    const window = await screen.findByRole("dialog", { name });
+    expect(inFrontOfAll(window, [video(1)]), name).toBe(true);
+    await press("Escape");
+    await closed(name);
+    await waitFor(() => expect(document.activeElement, name).toBe(back()));
+  }
+
+  // Detail stage windows for the second job
+  await unfold(cards()[1]);
+  const move = () =>
+    within(detail()).getByRole("button", { name: "ラベルを移す" });
+  const remove = () => within(detail()).getByRole("button", { name: "消す" });
+  for (const { name, open, back } of [
+    { name: "ラベルを移す", open: () => click(move()), back: move },
+    { name: "動画を消す", open: () => click(remove()), back: remove },
+    {
+      name: "候補 2 を本採用",
+      open: async () => {
+        await fireEvent.contextMenu(takePill(detail(), 2).closest("label")!);
+        const menu = await screen.findByRole("menu", { name: "候補 2" });
+        await click(within(menu).getByRole("menuitem", { name: /^本採用/ }));
+      },
+      back: () => takePill(detail(), 2),
+    },
+  ]) {
     await open();
     const window = await screen.findByRole("dialog", { name });
     expect(inFrontOfAll(window, [video(1)]), name).toBe(true);
@@ -138,10 +144,11 @@ it("every other window opens in front of the videos, and closes on Escape", asyn
   }
   expect(cards()).toHaveLength(3);
   expect(
-    within(within(second()).getByRole("group", { name: "候補" })).getAllByRole(
+    within(within(detail()).getByRole("group", { name: "候補" })).getAllByRole(
       "radio",
     ),
   ).toHaveLength(2);
+  await toWorkbench();
 });
 
 it("the window of a reference picture opens on the pictures of the open label, in three tabs", async () => {

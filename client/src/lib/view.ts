@@ -1,5 +1,10 @@
 import type { Info, Job, Kind, Picture, Shape, Stage, Take } from "./api";
 import { blank, rowsOf, says, sent, sentAt, type DraftStep } from "./steps";
+import {
+  qualityParams,
+  qualityPresetFrom,
+  type QualityPreset,
+} from "./workbench";
 
 /**
  * A picture chosen for a slot: a file the page holds, one in the depot, or one that is gone.
@@ -42,10 +47,16 @@ export interface Draft {
   shape: Shape;
   /** Empty for a fresh seed. */
   seed: string;
-  /** The name of the video model. */
+  /** The primary name of the video model (first checked model). */
   model: string;
-  /** The name of the image model a still is made with. Empty where none is on offer. */
+  /** The checked video models in offered order. Falls back to `[model]` when omitted. */
+  models?: string[];
+  /** The primary name of the image model a still is made with (first checked model). Empty where none is on offer. */
   imageModel: string;
+  /** The checked image models in offered order. Falls back to `[imageModel]` when omitted. */
+  imageModels?: string[];
+  /** Video speed/quality preset (defaults to `"full"`). */
+  quality?: QualityPreset;
   /** The picture the order begins from: the first frame of a video, and the picture a still changes. Both kinds share it. */
   first: Pick | null;
   /** The last frame of a video. A still leaves it out. */
@@ -114,6 +125,7 @@ export function destinations(kind: Kind): Place[] {
 }
 
 export function emptyDraft(info: Info): Draft {
+  const imageModel = info.default_image_model ?? "";
   return {
     kind: "video",
     setting: "",
@@ -122,7 +134,10 @@ export function emptyDraft(info: Info): Draft {
     shape: "wide",
     seed: "",
     model: info.default_model,
-    imageModel: info.default_image_model ?? "",
+    models: [info.default_model],
+    imageModel,
+    imageModels: imageModel ? [imageModel] : [],
+    quality: "full",
     first: null,
     last: null,
     refs: [],
@@ -244,6 +259,9 @@ export function draftFrom(
   model: string,
   imageModel: string = info.default_image_model ?? "",
 ): Draft {
+  const pickedModel = modelFor(job, info, model);
+  const pickedImageModel = imageModelFor(job, info, imageModel);
+  const shownTake = job.takes.find((take) => take.n === job.take);
   return {
     kind: job.kind,
     // a video from before the setting has all of its words in its timeline
@@ -253,8 +271,11 @@ export function draftFrom(
     seconds: job.kind === "still" ? info.default_seconds : job.seconds,
     shape: job.shape,
     seed: "",
-    model: modelFor(job, info, model),
-    imageModel: imageModelFor(job, info, imageModel),
+    model: pickedModel,
+    models: [pickedModel],
+    imageModel: pickedImageModel,
+    imageModels: pickedImageModel ? [pickedImageModel] : [],
+    quality: job.kind === "video" ? qualityPresetFrom(shownTake) : "full",
     first: null,
     last: null,
     refs: [],
@@ -541,43 +562,84 @@ export function unready(draft: Draft, info: Info): string | null {
   return null;
 }
 
+/** The checked models of `draft` for its current kind. */
+export function draftModels(draft: Draft): string[] {
+  if (draft.kind === "still") {
+    if (draft.imageModels && draft.imageModels.length > 0) {
+      return draft.imageModels;
+    }
+    return draft.imageModel ? [draft.imageModel] : [];
+  }
+  if (draft.models && draft.models.length > 0) {
+    return draft.models;
+  }
+  return draft.model ? [draft.model] : [];
+}
+
 /** The fields of an order of `draft` under `label`. */
 function ordered(
   draft: Draft,
   label: string,
   value?: (pick: Pick) => File | string,
+  info?: Info | null,
 ): [string, File | string][] {
-  return [
+  const fields: [string, File | string][] = [
     ...told(draft, value),
     ["label", label],
-    ["model", draft.kind === "still" ? draft.imageModel : draft.model],
   ];
+  const models = draftModels(draft);
+  if (models.length > 1) {
+    for (const name of models) {
+      fields.push(["models", name]);
+    }
+  } else {
+    fields.push(["model", models[0] ?? ""]);
+  }
+  if (draft.kind === "video" && draft.quality && draft.quality !== "full") {
+    const q = qualityParams(draft.quality, info);
+    if (q.steps !== undefined) {
+      fields.push(["steps", String(q.steps)]);
+    }
+    if (q.megapixels !== undefined) {
+      fields.push(["megapixels", String(q.megapixels)]);
+    }
+  }
+  return fields;
 }
 
 /** The body of `POST /api/jobs`, for a job under `label`. */
-export function orderForm(draft: Draft, label: string): FormData {
-  return formOf(ordered(draft, label));
+export function orderForm(
+  draft: Draft,
+  label: string,
+  info?: Info | null,
+): FormData {
+  return formOf(ordered(draft, label, undefined, info));
 }
 
 /**
  * What an order of `draft` under `label` makes: two drafts that order the same make the
- * same job, which another order of it gives another take. The seed and the model are the
- * take's, and no part of it: another model makes a take of that model. A file is the one
- * that was chosen: chosen again, it is another.
+ * same job, which another order of it gives another take. The seed, the model(s) and the
+ * draft quality overrides are the take's, and no part of it: another model or quality makes
+ * a take on the same job. A file is the one that was chosen: chosen again, it is another.
  */
 export function sameness(draft: Draft, label: string): string {
   const named = (pick: Pick) =>
     pick.kind === "file" ? `file:${pick.url}` : pickValue(pick);
   return JSON.stringify(
     ordered(draft, label, named).filter(
-      ([name]) => name !== "seed" && name !== "model",
+      ([name]) =>
+        name !== "seed" &&
+        name !== "model" &&
+        name !== "models" &&
+        name !== "steps" &&
+        name !== "megapixels",
     ),
   );
 }
 
 /** The model a take of `draft` is added with, by its name: the video model, or the image model of a still. */
 export function draftModel(draft: Draft): string {
-  return draft.kind === "still" ? draft.imageModel : draft.model;
+  return draftModels(draft)[0] ?? "";
 }
 
 /**
@@ -799,6 +861,12 @@ export function refusalText(
       return `depot から${slotName(slot)}を取れませんでした。少し待って、もう一度試してください`;
     case "label_zoned":
       return `${slotName(slot)}は R18 のラベルの絵です。このラベルでは使えません`;
+    case "not_refinable":
+      return "この候補は清書できません（標準ステップ数より少ない下書きの完成動画で使えます）";
+    case "upscale_not_offered":
+      return "この受付では 2 倍高解像度化の設定がありません";
+    case "not_upscalable":
+      return "この候補は 2 倍高解像度化できません";
     default:
       return message;
   }

@@ -3,19 +3,9 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 use super::{
-    Group, Hand, Instant, MARK_SHOWS, Page, Rig, box_of, cards_are, in_sight, kept, listed, made,
-    number, ordered, shows, unfold, wholly_in_sight,
+    Group, Hand, Instant, MARK_SHOWS, Page, Rig, box_of, cards_are, enable_reorder, in_sight, kept,
+    listed, made, number, ordered, shows, to_list, unfold, wholly_in_sight,
 };
-
-/// Whether the video of the `n`th card has its controls: an open card's has.
-async fn controls(page: &Page, n: usize) -> bool {
-    page.js(
-        "return desk.cards()[arguments[0]].querySelector('video').hasAttribute('controls');",
-        json!([n]),
-    )
-    .await
-        == json!(true)
-}
 
 async fn the_videos_are_put_in_another_order_with_the_mouse(page: Arc<Page>, desk: Arc<Rig>) {
     page.open(&desk.url("/")).await;
@@ -26,29 +16,30 @@ async fn the_videos_are_put_in_another_order_with_the_mouse(page: Arc<Page>, des
         Value::Null,
     )
     .await;
-    // which is joined first can be read off the grips
+    // grips are hidden by default to prevent accidental drag grabs
+    assert_eq!(
+        page.js("return desk.grip(0);", Value::Null).await,
+        Value::Null,
+        "grips hidden before enabling reorder mode"
+    );
+    enable_reorder(&page).await;
+    // which is joined first can be read off the grips once reorder mode is on
     let grips =
         "return [0, 1, 2].map((n) => [desk.name(desk.grip(n)), desk.grip(n).textContent.trim()]);";
     let said = [1, 2, 3].map(|n| json!([format!("{n} 本目。順番を入れ替える"), n.to_string()]));
     assert_eq!(page.js(grips, Value::Null).await, json!(said), "the grips");
 
-    // the third is taken by its grip and dropped before the first; the first, open, is a
-    // row while it is held
+    // select the first card in the right-hand detail stage, then drag the third before it;
+    // list rows remain compact 64px rows throughout
     unfold(&page, 0).await;
     page.until(
-        "the open card's video has its controls",
-        "return desk.cards()[0].querySelector('video').hasAttribute('controls');",
+        "the detail stage video has its controls",
+        "return desk.detail().querySelector('video').hasAttribute('controls');",
         Value::Null,
     )
     .await;
     let mut hand = Hand::new(&page);
     hand.take(2, 400.0, 12.0).await;
-    page.until(
-        "the open card is a row while one is held",
-        "return !desk.cards()[0].querySelector('video').hasAttribute('controls');",
-        Value::Null,
-    )
-    .await;
     let tallest = page
         .js(
             "return Math.max(...desk.cards().map((row) => row.getBoundingClientRect().height));",
@@ -104,8 +95,15 @@ async fn the_videos_are_put_in_another_order_with_the_mouse(page: Arc<Page>, des
         Value::Null,
     )
     .await;
-    assert!(controls(&page, 1).await, "the open card is open again");
-    assert!(!controls(&page, 0).await, "the card dropped is folded");
+    assert_eq!(
+        page.js(
+            "return desk.opener(desk.cards()[1]).getAttribute('aria-current');",
+            Value::Null
+        )
+        .await,
+        json!("true"),
+        "the selected card stays selected"
+    );
     assert_eq!(
         kept(&desk).await,
         ["三本目", "一本目", "二本目"],
@@ -145,6 +143,7 @@ async fn more_drags_and_a_new_video(page: &Page, desk: &Rig) {
 
     page.open(&desk.url("/")).await;
     listed(page, "the order stays", &["一本目", "三本目", "二本目"]).await;
+    enable_reorder(page).await;
     // a new video goes last
     made(desk, &[("instruction", "四本目")]).await;
     listed(
@@ -185,6 +184,7 @@ async fn a_drag_given_up_or_not_kept_leaves_the_order(page: Arc<Page>, desk: Arc
     // (jsdom); here, the drags of the mouse, and that the alert comes into sight
     page.open(&desk.url("/")).await;
     cards_are(&page, 2, true).await;
+    enable_reorder(&page).await;
     let mut hand = Hand::new(&page);
     // Escape gives the drag up
     hand.take(1, 400.0, 12.0).await;
@@ -260,6 +260,7 @@ async fn a_card_held_at_the_edge_scrolls_the_list_as_far_as_it_reaches(
 ) {
     page.open(&desk.url("/")).await;
     cards_are(&page, 14, false).await;
+    enable_reorder(&page).await;
     let header = box_of(&page, "document.querySelector('header')", Value::Null).await;
     let made: Vec<String> = (1..=14).map(|n| format!("{n} 本目")).collect();
     let made: Vec<&str> = made.iter().map(String::as_str).collect();
@@ -302,7 +303,14 @@ async fn a_card_is_taken_by_its_grip_with_a_finger(page: Arc<Page>, desk: Arc<Ri
     page.look("light", 400, 800).await;
     page.touches(true).await;
     page.open(&desk.url("/")).await;
+    to_list(&page).await;
     cards_are(&page, 2, true).await;
+    assert_eq!(
+        page.js("return desk.grip(1);", Value::Null).await,
+        Value::Null,
+        "mobile list hides drag grips by default so scrolling never grabs a row"
+    );
+    enable_reorder(&page).await;
     page.js(
         "window.scrollBy(0, desk.grip(1).getBoundingClientRect().top - 400);",
         Value::Null,
@@ -343,6 +351,7 @@ async fn folded_rows_are_put_in_another_order_with_the_mouse(page: Arc<Page>, de
     page.look("light", 1280, 800).await;
     page.open(&desk.url("/")).await;
     cards_are(&page, 6, false).await;
+    enable_reorder(&page).await;
     let mut hand = Hand::new(&page);
     hand.take(0, 400.0, 12.0).await;
     hand.over(2, false).await;

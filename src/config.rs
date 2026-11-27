@@ -24,6 +24,35 @@ pub struct Config {
     /// The image models a still is made with. Without them the desk makes videos only.
     #[serde(default)]
     pub image: Option<Image>,
+    /// The `SeedVR2` upscaler for finished videos. Without it the desk offers no 2x upscaling.
+    #[serde(default)]
+    pub upscale: Option<Upscale>,
+}
+
+/// The `SeedVR2` video upscaler model and its defaults.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Upscale {
+    pub unet: String,
+    pub vae: String,
+    #[serde(default = "upscale_multiplier")]
+    pub multiplier: f64,
+    #[serde(default = "upscale_color_correction")]
+    pub color_correction: String,
+    #[serde(default = "upscale_temporal_overlap")]
+    pub temporal_overlap: u32,
+}
+
+const fn upscale_multiplier() -> f64 {
+    2.0
+}
+
+fn upscale_color_correction() -> String {
+    "lab".to_owned()
+}
+
+const fn upscale_temporal_overlap() -> u32 {
+    4
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -754,6 +783,29 @@ pub fn parse(yaml: &str, home: Option<&str>) -> Result<Config, String> {
             "video.max_refs: {} is more than {MAX_REFS}",
             video.max_refs
         ));
+    }
+    if let Some(upscale) = &config.upscale {
+        for (key, value) in [
+            ("unet", &upscale.unet),
+            ("vae", &upscale.vae),
+            ("color_correction", &upscale.color_correction),
+        ] {
+            if value.is_empty() {
+                return Err(format!("upscale.{key} is empty"));
+            }
+        }
+        if !upscale.multiplier.is_finite() || !(1.0..=4.0).contains(&upscale.multiplier) {
+            return Err(format!(
+                "upscale.multiplier: {} is outside 1.0 to 4.0",
+                upscale.multiplier
+            ));
+        }
+        if upscale.temporal_overlap > 16 {
+            return Err(format!(
+                "upscale.temporal_overlap: {} is more than 16",
+                upscale.temporal_overlap
+            ));
+        }
     }
     Ok(config)
 }
@@ -1558,5 +1610,35 @@ mod tests {
             turbo.get("cfg").is_none() && turbo.get("loras").is_none(),
             "{turbo}"
         );
+    }
+
+    #[test]
+    fn upscale_settings_are_read_with_defaults_and_validated() {
+        let yaml = format!(
+            "{SAMPLE}upscale:\n  unet: seedvr2_3b_int8_convrot.safetensors\n  vae: seedvr2_ema_vae_fp16.safetensors\n"
+        );
+        let config = parse(&yaml, Some("/h")).expect("valid");
+        assert_eq!(
+            config.upscale,
+            Some(Upscale {
+                unet: "seedvr2_3b_int8_convrot.safetensors".into(),
+                vae: "seedvr2_ema_vae_fp16.safetensors".into(),
+                multiplier: 2.0,
+                color_correction: "lab".into(),
+                temporal_overlap: 4,
+            })
+        );
+        for bad in [
+            format!("{SAMPLE}upscale:\n  unet: \"\"\n  vae: v.safetensors\n"),
+            format!("{SAMPLE}upscale:\n  unet: u.safetensors\n  vae: \"\"\n"),
+            format!(
+                "{SAMPLE}upscale:\n  unet: u.safetensors\n  vae: v.safetensors\n  multiplier: 0.5\n"
+            ),
+            format!(
+                "{SAMPLE}upscale:\n  unet: u.safetensors\n  vae: v.safetensors\n  temporal_overlap: 32\n"
+            ),
+        ] {
+            assert!(parse(&bad, Some("/h")).is_err(), "{bad}");
+        }
     }
 }

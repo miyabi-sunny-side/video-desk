@@ -18,6 +18,7 @@ import {
   cards,
   click,
   drawn,
+  enableReorder,
   films,
   focusOn,
   grip,
@@ -128,12 +129,13 @@ it("the videos to be joined carry no mark between them, folded, open and playing
   /** The names of the buttons on the page that say something of stopping. */
   const stopping = () =>
     screen
-      .queryAllByRole("button", { name: /止/ })
+      .queryAllByRole("button", { name: /停止|止める/ })
       .map(
         (one) =>
           one.getAttribute("aria-label") ?? one.textContent?.trim() ?? "",
       );
-  // folded: the grip, the row and its chevron, and nothing between the videos
+  // in reorder mode, grips show sequence numbers; no buttons among the row marks until previewing
+  await enableReorder();
   for (const n of [0, 1, 2]) {
     expect(grip(n).getAttribute("aria-label")).toBe(
       `${n + 1} 本目。順番を入れ替える`,

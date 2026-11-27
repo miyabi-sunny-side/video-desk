@@ -234,8 +234,8 @@ it("the pencil puts every row back, and the rows wait while the form orders a vi
     await fill(rowWords(n), "");
   }
   const card = document.getElementById(`job-${job.id}`)!;
-  await unfold(card);
-  await fireEvent.click(pencil(card));
+  const panel = await unfold(card);
+  await fireEvent.click(pencil(panel));
   await waitFor(() =>
     expect(rowTexts()).toEqual([
       "猫の毛を白くする",
@@ -295,12 +295,12 @@ it("the card of a still of steps shows every step, and the pictures its take mad
   const card = document.getElementById(`job-${job.id}`)!;
   const words = () => card.querySelector(".words")!;
   expect(words().textContent).toMatch(/^猫の毛を白くする\s*（ほか 2 段）$/);
-  await unfold(card);
+  const panel = await unfold(card);
   expect(
-    [...card.querySelectorAll(".steps li")].map((one) => one.textContent),
+    [...panel.querySelectorAll(".steps li")].map((one) => one.textContent),
   ).toEqual(["猫の毛を白くする", "帽子をかぶせる", "背景を夜にする"]);
-  await fireEvent.click(within(card).getByText("詳しく"));
-  const pictures = within(card).getAllByRole("img", {
+  await fireEvent.click(within(panel).getByText("詳しく"));
+  const pictures = within(panel).getAllByRole("img", {
     name: /行目で出来た絵$/,
   });
   expect(pictures.map((one) => one.getAttribute("alt"))).toEqual([
@@ -311,5 +311,5 @@ it("the card of a still of steps shows every step, and the pictures its take mad
     `/api/jobs/${job.id}/takes/1/midway/2`,
   );
   expect(pictures[1].closest("a")?.getAttribute("target")).toBe("_blank");
-  expect(card.querySelectorAll("pre")).toHaveLength(3);
+  expect(panel.querySelectorAll("pre")).toHaveLength(3);
 });

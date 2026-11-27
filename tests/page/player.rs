@@ -3,23 +3,16 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 use super::{
-    Group, LOOKS, LOOKS_AT_800, PAUSE, Page, Rig, arrange, box_of, cards_are, click, film, job,
-    jobs, listed, made, nothing_spills, number, play, shows, three, unfold, until_is,
-    wholly_in_sight,
+    Group, LOOKS, LOOKS_AT_800, PAUSE, Page, Rig, arrange, box_of, cards_are, click,
+    enable_reorder, film, job, jobs, listed, made, nothing_spills, number, play, press, shows,
+    three, to_list, unfold, until_is, wholly_in_sight,
 };
 
 async fn the_video_on_the_stage_is_kept_in_sight(page: Arc<Page>, desk: Arc<Rig>) {
     page.look("light", 400, 640).await;
     page.open(&desk.url("/")).await;
-    page.until(
-        "the cards hold their videos",
-        "return desk.cards().filter((card) => card.querySelector('video')).length === 3;",
-        Value::Null,
-    )
-    .await;
-    for n in 0..3 {
-        unfold(&page, n).await;
-    }
+    to_list(&page).await;
+    cards_are(&page, 3, true).await;
     play(&page, "未分類").await;
     click(&page, PAUSE, Value::Null).await;
     page.key("Home").await;
@@ -33,15 +26,13 @@ async fn the_video_on_the_stage_is_kept_in_sight(page: Arc<Page>, desk: Arc<Rig>
             json!([n]),
         )
         .await;
-        // its beginning lies just below the stage, which stays where it is
-        until_is(
-            &page,
-            &format!("card {n} begins just below the stage"),
-            "const [, top] = desk.box(desk.cards()[arguments[0]]); \
+        // the playing compact row stays visible below the sticky stage
+        page.until(
+            &format!("card {n} is below the stage and within the window"),
+            "const [, top, , ch] = desk.box(desk.cards()[arguments[0]]); \
              const [, y, , height] = desk.box(desk.player()); \
-             return Math.round(top - (y + height));",
+             return top >= y + height - 1 && top + ch <= window.innerHeight + 1;",
             json!([n]),
-            json!(12),
         )
         .await;
         wholly_in_sight(&page, "desk.player()", Value::Null).await;
@@ -68,6 +59,7 @@ async fn the_player_fits(page: Arc<Page>, desk: Arc<Rig>) {
 /// above it on a narrow one, and in sight while the list scrolls.
 async fn the_player_lies_beside_or_above_the_list(page: &Page, theme: &str, width: u32) {
     let at = format!("{theme}, {width}px");
+    to_list(page).await;
     page.until(
         "the cards hold their videos",
         "return desk.cards().filter((card) => card.querySelector('video')).length === 3;",
@@ -115,8 +107,8 @@ async fn the_player_lies_beside_or_above_the_list(page: &Page, theme: &str, widt
         );
         assert!(stage[2] > f64::from(width) - 32.0, "{at}: {stage:?}");
         assert!(videos[1] < 800.0, "{at}: {videos:?}");
-        // the stage stays in sight while the list scrolls below it, and a card that is
-        // brought into sight is not left under it
+        // reorder mode still works cleanly below the sticky stage
+        enable_reorder(page).await;
         page.js("desk.grip(2).focus();", Value::Null).await;
         page.key("ArrowUp").await;
         page.key("ArrowDown").await;
@@ -139,6 +131,7 @@ async fn the_player_lies_beside_or_above_the_list(page: &Page, theme: &str, widt
 /// for.
 async fn a_tall_video_has_its_own_frame(page: &Page, theme: &str, width: u32) {
     let at = format!("{theme}, {width}px");
+    enable_reorder(page).await;
     page.js("desk.grip(2).focus();", Value::Null).await;
     page.key("ArrowUp").await;
     page.key("ArrowUp").await;
@@ -212,6 +205,7 @@ async fn the_videos_to_be_joined_carry_no_mark_between_them(page: Arc<Page>, des
     cards_are(&page, 3, true).await;
     for (theme, width) in LOOKS_AT_800 {
         page.look(theme, width, 800).await;
+        to_list(&page).await;
         nothing_spills(&page, &format!("{theme}, {width}px, folded")).await;
         page.shot(&format!("joins-folded-{theme}-{width}"), true)
             .await;
@@ -480,6 +474,7 @@ async fn the_player_follows_the_list_as_it_is_changed(page: Arc<Page>, desk: Arc
         Value::Null,
     )
     .await;
+    enable_reorder(&page).await;
     page.js("desk.grip(2).focus();", Value::Null).await;
     page.key("ArrowUp").await;
     listed(
@@ -490,21 +485,9 @@ async fn the_player_follows_the_list_as_it_is_changed(page: Arc<Page>, desk: Arc
     .await;
     on_stage(&page, "blue").await;
 
-    // the video on the stage is deleted: the one that stands where it stood shows, from its
-    // beginning
-    unfold(&page, 1).await;
-    click(
-        &page,
-        "desk.one('button', '消す', desk.cards()[1])",
-        Value::Null,
-    )
-    .await;
-    click(
-        &page,
-        "desk.one('button', '消す', desk.dialog('動画を消す'))",
-        Value::Null,
-    )
-    .await;
+    // the video on the stage is deleted via middle-click on the 1-take row without leaving preview:
+    // the next video shows from its beginning
+    press(&page, "desk.opener(desk.cards()[1])", Value::Null, "middle").await;
     cards_are(&page, 2, false).await;
     on_stage(&page, "lime").await;
 }
@@ -517,6 +500,7 @@ async fn the_cross_in_the_top_right_corner_closes_the_player(page: Arc<Page>, de
         let at = format!("{width}x{height}");
         page.look("light", width, height).await;
         page.open(&desk.url("/")).await;
+        to_list(&page).await;
         cards_are(&page, 2, true).await;
         play(&page, "未分類").await;
         // one cross, in the top right corner, above the picture

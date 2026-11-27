@@ -44,6 +44,8 @@ struct Setup {
     /// How long ComfyUI may not move on with a take before it is started anew; the default of
     /// the settings when `None`.
     stall: Option<u32>,
+    /// Whether the `SeedVR2` video upscaler is configured.
+    upscale: bool,
 }
 
 /// The models the desk under test offers.
@@ -74,6 +76,7 @@ impl Default for Setup {
             ffmpeg: Ffmpeg::Real,
             offer: Offer::One,
             stall: None,
+            upscale: false,
         }
     }
 }
@@ -231,8 +234,13 @@ impl Rig {
         } else {
             String::new()
         };
+        let upscale = if setup.upscale || setup.offer == Offer::All {
+            "upscale:\n  unet: seedvr2_3b_int8_convrot.safetensors\n  vae: seedvr2_ema_vae_fp16.safetensors\n"
+        } else {
+            ""
+        };
         let yaml = format!(
-            "comfyui: http://127.0.0.1:{comfy}\noutput_dir: {output}\n{gpu}llm:\n  url: http://127.0.0.1:{llm}/v1\n{depot}model:\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n{video}{stills}",
+            "comfyui: http://127.0.0.1:{comfy}\noutput_dir: {output}\n{gpu}llm:\n  url: http://127.0.0.1:{llm}/v1\n{depot}model:\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n{video}{stills}{upscale}",
             video = if matches!(setup.offer, Offer::Two | Offer::All) {
                 TWO
             } else {
@@ -1699,8 +1707,9 @@ async fn the_page_is_told_what_can_be_ordered() {
     assert_eq!(
         info,
         json!({
-            "seconds": [1, 3, 5, 8], "default_seconds": 5, "max_refs": 9, "fps": 24,
-            "depot": true, "ffmpeg": true,
+            "seconds": [1, 3, 5, 8], "default_seconds": 5, "video_megapixels": 0.4,
+            "max_refs": 9, "fps": 24,
+            "depot": true, "ffmpeg": true, "upscale": false,
             "models": [{"name": "unet", "unet": "unet.safetensors", "steps": 8, "sampler": "euler", "scheduler": "simple", "volume_db": 0}],
             "default_model": "unet",
             "image_models": [], "default_image_model": null, "max_still_pictures": 8,
@@ -13566,6 +13575,7 @@ mod samples {
         "labels.zone-refused",
         "labels.zoning",
         "midway",
+        "milestone",
         "moved",
         "order",
         "ordered",
@@ -13573,6 +13583,7 @@ mod samples {
         "ordered.still",
         "ordered.templates",
         "picture",
+        "refined",
         "refused",
         "refused.export-running",
         "refused.gone",
@@ -13599,6 +13610,7 @@ mod samples {
         "template-removed",
         "templates",
         "templates-arranged",
+        "upscaled",
     ];
 
     /// The words every job of the samples is ordered with: the page's stand-in puts its own
@@ -14012,10 +14024,54 @@ mod samples {
         samples
             .ask(&rig, "template-removed", "DELETE", &one, Sent::Nothing)
             .await;
+        // refine, upscale and milestone samples on a 2-step draft video
+        let draft_id = redesign_samples(&rig, &mut samples, &id).await;
+        gone(draft_id).await;
         samples
             .ask(&rig, "label-removed", "DELETE", &path, Sent::Nothing)
             .await;
         samples.compare();
+    }
+
+    async fn redesign_samples(rig: &Rig, samples: &mut Samples, label: &str) -> String {
+        let draft_id = rig
+            .ordered(
+                words(WORDS)
+                    .text("label", label.to_owned())
+                    .text("steps", "2"),
+            )
+            .await;
+        rig.reaches(&draft_id, "done").await;
+        samples
+            .ask(
+                rig,
+                "milestone",
+                "PATCH",
+                &format!("/api/jobs/{draft_id}"),
+                Sent::Json(json!({"milestone": true})),
+            )
+            .await;
+        samples
+            .ask(
+                rig,
+                "refined",
+                "POST",
+                &format!("/api/jobs/{draft_id}/takes/1/refine"),
+                Sent::Nothing,
+            )
+            .await;
+        rig.take_reaches(&draft_id, 2, "done").await;
+        samples
+            .ask(
+                rig,
+                "upscaled",
+                "POST",
+                &format!("/api/jobs/{draft_id}/takes/2/upscale"),
+                Sent::Nothing,
+            )
+            .await;
+        rig.take_reaches(&draft_id, 3, "done").await;
+        draft_id
     }
 
     #[tokio::test]
@@ -15751,5 +15807,193 @@ mod template_orders {
         }
         assert!(graphs(&rig).is_empty());
         assert_eq!(rig.files("state/jobs").len(), 0, "nothing is kept");
+    }
+}
+
+mod redesign {
+    use super::*;
+    use reqwest::Method;
+
+    #[tokio::test]
+    async fn draft_steps_low_res_same_seed_refine_and_seedvr2_upscale_work_end_to_end() {
+        let rig = Rig::set_up(Setup {
+            offer: Offer::All,
+            ..Setup::default()
+        })
+        .await;
+        let (_, info) = rig.get("/api/info").await;
+        assert_eq!(info["upscale"], true);
+        assert_eq!(info["video_megapixels"], 0.4);
+
+        // Order a 2-step, 0.2 MP draft take.
+        let id = rig
+            .ordered(
+                words("猫が走る")
+                    .text("steps", "2")
+                    .text("megapixels", "0.2"),
+            )
+            .await;
+        let job = rig.reaches(&id, "done").await;
+        let seed = job["takes"][0]["seed"].as_u64().unwrap();
+        assert_eq!(job["takes"][0]["sample_steps"], 2);
+        assert_eq!(job["takes"][0]["megapixels"], 0.2);
+
+        let draft_graph = rig.posts("comfyui", "/prompt")[0]["prompt"].clone();
+        assert_eq!(draft_graph["128"]["inputs"]["steps"], 2);
+        assert_eq!(draft_graph["115"]["inputs"]["megapixels"], 0.2);
+
+        // Refine take 1: same seed, same megapixels, full model default steps (8).
+        let (status, refined) = rig
+            .send(
+                Method::POST,
+                &format!("/api/jobs/{id}/takes/1/refine"),
+                Value::Null,
+            )
+            .await;
+        assert_eq!(status, 201, "{refined}");
+        let take2 = rig.take_reaches(&id, 2, "done").await;
+        assert_eq!(take2["seed"].as_u64(), Some(seed));
+        assert!(take2.get("sample_steps").is_none(), "default steps omitted");
+        assert_eq!(take2["megapixels"], 0.2);
+
+        let refine_graph = rig.posts("comfyui", "/prompt")[1]["prompt"].clone();
+        assert_eq!(refine_graph["131"]["inputs"]["noise_seed"], seed);
+        assert_eq!(refine_graph["128"]["inputs"]["steps"], 8);
+        assert_eq!(refine_graph["115"]["inputs"]["megapixels"], 0.2);
+
+        // Refining an already full-step take without specifying higher steps is rejected (409).
+        let (status, refused) = rig
+            .send(
+                Method::POST,
+                &format!("/api/jobs/{id}/takes/2/refine"),
+                Value::Null,
+            )
+            .await;
+        assert_eq!(status, 409, "{refused}");
+        assert_eq!(refused["error"], "not_refinable");
+
+        // Upscale take 2 with SeedVR2: unloads video model first, uploads source mp4, runs SeedVR2 graph.
+        let (status, upscaled) = rig
+            .send(
+                Method::POST,
+                &format!("/api/jobs/{id}/takes/2/upscale"),
+                Value::Null,
+            )
+            .await;
+        assert_eq!(status, 201, "{upscaled}");
+        let take3 = rig.take_reaches(&id, 3, "done").await;
+        assert_eq!(take3["upscaled_from"], 2);
+        assert_eq!(take3["seed"].as_u64(), Some(seed));
+
+        let up_graph = rig.posts("comfyui", "/prompt")[2]["prompt"].clone();
+        assert_eq!(up_graph["1"]["class_type"], "LoadVideo");
+        assert_eq!(
+            up_graph["1"]["inputs"]["file"],
+            format!("vd-up-{id}-t3.mp4")
+        );
+        assert_eq!(
+            up_graph["8"]["inputs"]["unet_name"],
+            "seedvr2_3b_int8_convrot.safetensors"
+        );
+        assert_eq!(up_graph["92"]["class_type"], "SaveVideo");
+        // Model swapping ensured ComfyUI never held video + SeedVR2 simultaneously.
+        assert_eq!(
+            std::fs::read_to_string(rig.path("most_held"))
+                .unwrap()
+                .trim(),
+            "1",
+            "video model was unloaded before SeedVR2 loaded"
+        );
+    }
+
+    #[tokio::test]
+    async fn r18_upscale_keeps_output_in_zone_and_blanks_uploaded_source_video() {
+        let rig = Rig::set_up(Setup {
+            offer: Offer::All,
+            ..Setup::default()
+        })
+        .await;
+        let zone = rig.label("zone", true).await;
+        let id = rig.ordered(words("猫").text("label", zone.clone())).await;
+        rig.reaches(&id, "done").await;
+        let (status, _) = rig
+            .send(
+                Method::POST,
+                &format!("/api/jobs/{id}/takes/1/upscale"),
+                Value::Null,
+            )
+            .await;
+        assert_eq!(status, 201);
+        let take2 = rig.take_reaches(&id, 2, "done").await;
+        assert_eq!(take2["video"], "video-2.mp4");
+        assert!(
+            rig.path(&format!("state/r18/jobs/{id}/video-2.mp4"))
+                .is_file()
+        );
+
+        // Wait until R18 cleanup blanks the uploaded mp4 in ComfyUI input.
+        let uploaded = rig.path(&format!("input/vd-up-{id}-t2.mp4"));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Ok(bytes) = std::fs::read(&uploaded)
+                && bytes.starts_with(b"\x89PNG")
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "uploaded video was not blanked");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn milestone_flag_filters_label_videos_and_survives_restart() {
+        let mut rig = Rig::set_up(Setup {
+            offer: Offer::All,
+            ..Setup::default()
+        })
+        .await;
+        let draft = rig.ordered(words("下書き")).await;
+        rig.reaches(&draft, "done").await;
+        let cut = rig.ordered(words("本番カット")).await;
+        rig.reaches(&cut, "done").await;
+        let key = rig.ordered(still("キーフレーム")).await;
+        rig.reaches(&key, "done").await;
+
+        // Before any milestone video: both videos are in `videos`.
+        let (_, listed) = rig.get("/api/jobs?label=default").await;
+        assert_eq!(listed["videos"], json!([draft, cut]));
+
+        // Marking a still as milestone does NOT hide videos.
+        let (status, patched) = rig
+            .send(
+                Method::PATCH,
+                &format!("/api/jobs/{key}"),
+                json!({"milestone": true}),
+            )
+            .await;
+        assert_eq!(status, 200);
+        assert_eq!(patched["milestone"], true);
+        let (_, listed) = rig.get("/api/jobs?label=default").await;
+        assert_eq!(listed["videos"], json!([draft, cut]));
+
+        // Marking `cut` as milestone filters `videos` to ONLY milestone videos.
+        let (status, patched) = rig
+            .send(
+                Method::PATCH,
+                &format!("/api/jobs/{cut}"),
+                json!({"chosen": 1, "milestone": true}),
+            )
+            .await;
+        assert_eq!(status, 200);
+        assert_eq!(patched["milestone"], true);
+        assert_eq!(patched["chosen"], 1);
+        let (_, listed) = rig.get("/api/jobs?label=default").await;
+        assert_eq!(listed["videos"], json!([cut]));
+
+        // Survives server restart.
+        rig.kill_server(KILL);
+        rig.start_server().await;
+        let (_, listed) = rig.get("/api/jobs?label=default").await;
+        assert_eq!(listed["videos"], json!([cut]));
     }
 }

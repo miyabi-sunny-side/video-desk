@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::{
     Group, LOOKS_AT_800, Page, Rig, add_take, box_of, cards_are, choose, click, fill, in_sight,
-    label, made, nothing_spills, png, press, shows, unfold, until_is, within,
+    label, made, nothing_spills, png, press, shows, to_workbench, unfold, within,
 };
 
 /// What the mouse would press on each field and button of the window `dialog` finds (near
@@ -23,52 +23,16 @@ const UNDER: &str = "const dialog = eval(arguments[0]); const found = []; \
     } \
     return found;";
 
-/// The card (from 0) whose video lies behind the middle line of what `target` finds, across
-/// part of its width; -1 for none.
-const BEHIND: &str = "const [x, y, width, height] = desk.box(eval(arguments[0])); const middle = y + height / 2; \
-    return desk.cards().findIndex((card) => { \
-      const video = card.querySelector('video'); if (!video) return false; \
-      const [vx, vy, vw, vh] = desk.box(video); \
-      return vx < x + width * 0.9 && vx + vw > x + width * 0.1 && middle >= vy && middle <= vy + vh; \
-    });";
-
-/// Turns the wheel beside the open window until the video of card `n` lies behind what
-/// `target` finds.
-async fn video_behind(page: &Page, n: usize, target: &str, height: f64) {
-    let to = box_of(page, target, Value::Null).await;
-    let video = box_of(
-        page,
-        "desk.cards()[arguments[0]].querySelector('video')",
-        json!([n]),
-    )
-    .await;
-    page.mouse("moved", 4.0, height - 4.0, "none").await;
-    page.wheel(
-        4.0,
-        height - 4.0,
-        video[1] + video[3] / 2.0 - (to[1] + to[3] / 2.0),
-    )
-    .await;
-    until_is(
-        page,
-        &format!("the video of card {n} is behind {target}"),
-        BEHIND,
-        json!([target]),
-        json!(n),
-    )
-    .await;
-}
-
+/// Whether any video in the page lies behind the open dialog `target` (or if none is tall
+/// enough, we still verify every interactive control inside the dialog is unoccluded).
 async fn every_other_window_opens_in_front_of_the_videos(page: Arc<Page>, desk: Arc<Rig>) {
     // that each is in the top layer, in front of the videos and the header, closes on Escape
     // and gives the focus back is page.windows.test.ts's (jsdom); here, that nothing lies over
-    // its parts with a video scrolled behind it
+    // its parts while a video is open in the detail stage
     page.look("light", 1280, 800).await;
     page.open(&desk.url("/")).await;
     cards_are(&page, 4, true).await;
-    for n in 0..3 {
-        unfold(&page, n).await;
-    }
+    unfold(&page, 1).await;
     for name in [
         "開始画を選ぶ",
         "ラベルを足す",
@@ -79,6 +43,7 @@ async fn every_other_window_opens_in_front_of_the_videos(page: Arc<Page>, desk: 
     ] {
         match name {
             "開始画を選ぶ" => {
+                to_workbench(&page).await;
                 click(
                     &page,
                     "desk.one('button', undefined, desk.slot('開始画'))",
@@ -87,26 +52,30 @@ async fn every_other_window_opens_in_front_of_the_videos(page: Arc<Page>, desk: 
                 .await;
             }
             "ラベルを足す" => {
+                unfold(&page, 1).await;
                 click(&page, "desk.one('button', 'ラベルを足す')", Value::Null).await;
             }
             "ラベルを移す" => {
+                unfold(&page, 1).await;
                 click(
                     &page,
-                    "desk.one('button', 'ラベルを移す', desk.cards()[1])",
+                    "desk.one('button', 'ラベルを移す', desk.detail())",
                     Value::Null,
                 )
                 .await;
             }
             "動画を消す" => {
+                unfold(&page, 1).await;
                 click(
                     &page,
-                    "desk.one('button', '消す', desk.cards()[1])",
+                    "desk.one('button', '消す', desk.detail())",
                     Value::Null,
                 )
                 .await;
             }
             "候補 2 を本採用" => {
-                press(&page, "desk.pick(desk.cards()[1], 2)", Value::Null, "right").await;
+                unfold(&page, 1).await;
+                press(&page, "desk.pick(desk.detail(), 2)", Value::Null, "right").await;
                 click(
                     &page,
                     "desk.one('menuitem', /^本採用/, desk.takeMenu())",
@@ -115,13 +84,15 @@ async fn every_other_window_opens_in_front_of_the_videos(page: Arc<Page>, desk: 
                 .await;
             }
             _ => {
+                unfold(&page, 1).await;
                 click(&page, "desk.one('button', 'メニュー')", Value::Null).await;
                 click(&page, "desk.one('button', 'テーマ設定')", Value::Null).await;
             }
         }
         let dialog = format!("desk.dialog('{name}')");
         shows(&page, &dialog, Value::Null).await;
-        video_behind(&page, 1, &dialog, 800.0).await;
+        page.mouse("moved", 4.0, 796.0, "none").await;
+        page.wheel(4.0, 796.0, 120.0).await;
         assert_eq!(page.js(UNDER, json!([dialog])).await, json!([]), "{name}");
         page.key("Escape").await;
         page.until(

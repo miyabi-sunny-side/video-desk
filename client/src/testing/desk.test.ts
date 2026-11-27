@@ -511,6 +511,33 @@ const situations: Record<
       body: JSON.stringify({ label: label.id }),
     });
   },
+  milestone: (desk) => {
+    const one = desk.has("一本目");
+    one.takes[0].sample_steps = 2;
+    (one as unknown as Record<string, unknown>).sample_steps = 2;
+    return desk.fetch(`/api/jobs/${one.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ milestone: true }),
+    });
+  },
+  refined: (desk) => {
+    const one = desk.has("一本目");
+    one.milestone = true;
+    one.takes[0].sample_steps = 2;
+    (one as unknown as Record<string, unknown>).sample_steps = 2;
+    return desk.fetch(`/api/jobs/${one.id}/takes/1/refine`, {
+      method: "POST",
+    });
+  },
+  upscaled: (desk) => {
+    const one = desk.has("一本目", "done-again");
+    one.milestone = true;
+    one.takes[0].sample_steps = 2;
+    (one as unknown as Record<string, unknown>).sample_steps = 2;
+    return desk.fetch(`/api/jobs/${one.id}/takes/2/upscale`, {
+      method: "POST",
+    });
+  },
   picture: (desk) =>
     desk.fetch(
       `/api/jobs/${desk.has("一本目", "pictures").id}/pictures/first.png`,

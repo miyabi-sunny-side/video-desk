@@ -203,6 +203,8 @@ const INFO = {
   max_still_pictures: 8,
   max_steps: 8,
   max_takes: 8,
+  video_megapixels: 0.4,
+  upscale: false,
   version: "0.1.20",
 };
 /** A desk whose settings name no image model. */
@@ -597,7 +599,10 @@ describe("drafts", () => {
       shape: "wide",
       seed: "",
       model: "本体 B",
+      models: ["本体 B"],
       imageModel: "画像 B",
+      imageModels: ["画像 B"],
+      quality: "full",
       first: null,
       last: null,
       refs: [],
@@ -653,7 +658,10 @@ describe("drafts", () => {
       shape: "tall",
       seed: "",
       model: "本体 A",
+      models: ["本体 A"],
       imageModel: "画像 B",
+      imageModels: ["画像 B"],
+      quality: "full",
       // the form holds copies of its own (copiesOf): the job may be deleted meanwhile
       first: null,
       last: null,
@@ -768,7 +776,10 @@ describe("a video that goes on from where a job's video ends", () => {
       shape: "tall",
       seed: "",
       model: "本体 B",
+      models: ["本体 B"],
       imageModel: "画像 A",
+      imageModels: ["画像 A"],
+      quality: "full",
       // the last frame goes where it begins, and the reference pictures come as copies
       // (wanted), as the pencil brings them
       first: null,

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::{
     Group, LOOKS_AT_800, PAUSE, Page, Rig, box_of, click, in_sight, label, made, nothing_spills,
-    number, open_desk, play, press, sent, shows, within,
+    number, open_desk, play, press, sent, shows, to_list, within,
 };
 
 /// What the page says, under the open tab, about making the depot's label R18 with its label.
@@ -35,6 +35,7 @@ async fn a_depot_that_does_not_make_the_label_r18_is_told(page: Arc<Page>, desk:
     for (theme, width) in LOOKS_AT_800 {
         let at = format!("{theme}, {width}px");
         page.look(theme, width, 800).await;
+        to_list(&page).await;
         nothing_spills(&page, &at).await;
         let row = box_of(&page, ZONING, Value::Null).await;
         within(row, 0.0, f64::from(width), &at);
@@ -73,6 +74,7 @@ async fn a_depot_that_does_not_rename_its_label_is_told(page: Arc<Page>, desk: A
     ] {
         let at = format!("{theme}, {width}px");
         page.look(theme, width, 800).await;
+        to_list(&page).await;
         nothing_spills(&page, &at).await;
         let row = box_of(&page, ZONING, Value::Null).await;
         within(row, 0.0, f64::from(width), &at);

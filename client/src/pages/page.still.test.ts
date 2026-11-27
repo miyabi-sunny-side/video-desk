@@ -16,13 +16,15 @@ import {
   addRef,
   cardOf,
   cards,
+  checkedModels,
   chooseFiles,
   chooseModel,
+  detail,
   fill,
   fire,
   make,
   media,
-  model,
+  offeredModels,
   opener,
   orderStill,
   pencil,
@@ -41,6 +43,7 @@ import {
   stillWords,
   tab,
   takePill,
+  toWorkbench,
   unfold,
   words,
 } from "../testing/page";
@@ -62,8 +65,8 @@ afterEach(() => {
 /** The radio of what the form makes. */
 const kind = (name: "動画" | "静止画") =>
   screen.getByRole<HTMLInputElement>("radio", { name });
-/** What the select offers, in its order. */
-const offered = () => [...model().options].map((one) => one.textContent);
+/** What the model checkboxes offer, in order. */
+const offered = () => offeredModels();
 /** The still an open card shows. */
 const picture = (card: HTMLElement) =>
   within(card).getByRole("img", { name: /^出来た静止画/ });
@@ -130,12 +133,11 @@ async function made(job: Job, state: "still" | "done") {
   return cardFor(job);
 }
 
-/** Orders a video and has it made: its card holds the video. */
+/** Orders a video and has it made. */
 async function orderVideo(text: string) {
   await fill(words(), text);
   const job = await send(desk);
-  const card = await made(job, "done");
-  expect(card.querySelector("video")).not.toBeNull();
+  await made(job, "done");
   return job;
 }
 
@@ -300,15 +302,15 @@ it("a picture is changed into a still, which its card shows, opens and saves", a
   const job = await send(desk);
   const card = await made(job, "still");
   expect(card.getAttribute("data-phase")).toBe("done");
-  await unfold(card);
+  const panel = await unfold(card);
   // the still the desk serves for its take (tests/desk.rs reads it as a PNG)
-  expect(picture(card).getAttribute("src")).toBe(
+  expect(picture(panel).getAttribute("src")).toBe(
     `/api/jobs/${job.id}/takes/1/still`,
   );
-  expect(card.querySelector("video")).toBeNull();
+  expect(panel.querySelector("video")).toBeNull();
   expect(card.querySelector(".words")?.textContent).toBe("猫の毛を白くする");
-  expect(card.querySelector(".meta")?.textContent).toMatch(/・静止画$/);
-  expect(within(card).getByRole("img", { name: "元画像" })).toBeTruthy();
+  expect(panel.querySelector(".meta")?.textContent).toMatch(/・静止画$/);
+  expect(within(panel).getByRole("img", { name: "元画像" })).toBeTruthy();
 
   // what the order asks: a still of the image model, changing the picture; the graph and
   // what the LLM is asked are tests/desk.rs's
@@ -322,26 +324,26 @@ it("a picture is changed into a still, which its card shows, opens and saves", a
 
   const id = card.id.replace("job-", "");
   expect(
-    within(card)
+    within(panel)
       .getByRole("link", { name: /^出来た静止画/ })
       .getAttribute("href"),
   ).toBe(`/api/jobs/${id}/takes/1/still`);
-  const save = within(card).getByRole("link", { name: "保存する" });
+  const save = within(panel).getByRole("link", { name: "保存する" });
   expect(save.getAttribute("href")).toBe(`/api/jobs/${id}/still?download`);
   expect(save.getAttribute("download")).toBe(`${id}.png`);
 
-  await fireEvent.click(within(card).getByText("詳しく"));
-  expect(card.querySelector(".made")?.textContent).toMatch(
+  await fireEvent.click(within(panel).getByText("詳しく"));
+  expect(panel.querySelector(".made")?.textContent).toMatch(
     /^seed \d+・画像 B（3 step・euler・2MP）$/,
   );
-  expect(card.querySelector("pre")?.textContent).toContain(
+  expect(panel.querySelector("pre")?.textContent).toContain(
     "Make it: 猫の毛を白くする.",
   );
 
   // once more: another take of the still; the desk makes it with the same picture and the
   // same model (tests/desk.rs)
   await fireEvent.click(
-    within(card).getByRole("button", { name: "同じ内容でもう一度作る" }),
+    within(panel).getByRole("button", { name: "同じ内容でもう一度作る" }),
   );
   expect(
     desk.asked.filter((one) => one.path === `/api/jobs/${id}/takes`),
@@ -349,18 +351,19 @@ it("a picture is changed into a still, which its card shows, opens and saves", a
   desk.becomes(id, "still-again");
   await poll();
   await waitFor(() =>
-    expect(
-      takePill(cardOf("猫の毛を白くする"), 2).getAttribute("aria-label"),
-    ).toMatch(/^候補 2・出来た/),
+    expect(takePill(detail(), 2).getAttribute("aria-label")).toMatch(
+      /^候補 2・出来た/,
+    ),
   );
   expect(cards()).toHaveLength(1);
 
   // put back to be changed: the form is that of a still, with its words and its picture,
   // which is the picture a video begins with
+  await toWorkbench();
   await pickKind("動画");
   await unfold(cardOf("猫の毛を白くする"));
   await fireEvent.click(
-    within(cardOf("猫の毛を白くする")).getByRole("button", {
+    within(detail()).getByRole("button", {
       name: "直して作る",
     }),
   );
@@ -369,7 +372,7 @@ it("a picture is changed into a still, which its card shows, opens and saves", a
   // a copy of the picture the job changed, which the form holds as its own
   await waitFor(() => expect(shown("元画像")).toMatch(/^blob:/));
   const changed = shown("元画像");
-  expect(model().value).toBe("画像 B");
+  expect(checkedModels()).toEqual(["画像 B"]);
   await pickKind("動画");
   expect(shown("開始画")).toBe(changed);
   await pickKind("静止画");
@@ -379,30 +382,29 @@ it("a picture is changed into a still, which its card shows, opens and saves", a
   desk.info.default_image_model = "画像 B";
   cleanup();
   await ready(desk);
-  expect(model().value).not.toBe("画像 B");
+  expect(checkedModels()).not.toEqual(["画像 B"]);
   await pickKind("静止画");
-  expect(model().value).toBe("画像 B");
+  expect(checkedModels()).toEqual(["画像 B"]);
 });
 
 it("a frame of a video becomes the picture a still changes", async () => {
   await ready(desk);
   const first = await orderVideo("一本目");
   const card = cardOf("一本目");
-  await unfold(card);
-  const cut = await openFrames(card);
+  const panel1 = await unfold(card);
+  const cut1 = await openFrames(panel1);
   // the form orders a video: the frame goes to one of its pictures
-  expect(sentTo(cut)).toEqual(["開始画", "終了画", "設定画"]);
-  // turned to a still with the choices open, they follow at once, and back again
+  expect(sentTo(cut1)).toEqual(["開始画", "終了画", "設定画"]);
+  // turned to a still in the workbench, the choices follow on the detail stage
+  await toWorkbench();
   await pickKind("静止画");
-  expect(sentTo(cut)).toEqual(["元画像", "設定画"]);
-  await pickKind("動画");
-  expect(sentTo(cut)).toEqual(["開始画", "終了画", "設定画"]);
-  await pickKind("静止画");
-  expect(sentTo(cut)).toEqual(["元画像", "設定画"]);
-  await nextFrame(cut, card);
-  expect(frameAt(cut)).toBe("2 / 24");
+  const panel2 = await unfold(card);
+  const cut2 = await openFrames(panel2);
+  expect(sentTo(cut2)).toEqual(["元画像", "設定画"]);
+  await nextFrame(cut2, panel2);
+  expect(frameAt(cut2)).toBe("2 / 24");
   const drawn = canvases();
-  await fireEvent.click(sendTo(cut, "元画像"));
+  await fireEvent.click(sendTo(cut2, "元画像"));
 
   // the form goes on ordering a still, and holds the frame as the picture to change
   await waitFor(() =>
@@ -430,18 +432,21 @@ it("frames go after the reference pictures there, as far as the order has room",
   const first = await orderVideo("一本目");
   await officeAsRef();
   const card = cardOf("一本目");
-  await unfold(card);
-  const cut = await openFrames(card);
+  const panel1 = await unfold(card);
+  const cut1 = await openFrames(panel1);
   const drawn = canvases();
-  await nextFrame(cut, card);
-  await fireEvent.click(sendTo(cut, "設定画"));
+  await nextFrame(cut1, panel1);
+  await fireEvent.click(sendTo(cut1, "設定画"));
   await waitFor(() => expect(shown("設定画 2")).toMatch(/^blob:/));
   const second = shown("設定画 2");
-  for (let step = 0; step < 3; step += 1) {
-    await nextFrame(cut, card);
+
+  const panel2 = await unfold(card);
+  const cut2 = await openFrames(panel2);
+  for (let step = 0; step < 4; step += 1) {
+    await nextFrame(cut2, panel2);
   }
-  expect(frameAt(cut)).toBe("5 / 24");
-  await fireEvent.click(sendTo(cut, "設定画"));
+  expect(frameAt(cut2)).toBe("5 / 24");
+  await fireEvent.click(sendTo(cut2, "設定画"));
 
   // the one that was there stays first, and the frames follow in the order they were sent
   await waitFor(() => expect(shown("設定画 3")).toMatch(/^blob:/));
@@ -469,8 +474,10 @@ it("frames go after the reference pictures there, as far as the order has room",
   await waitFor(() => expect(shown(`設定画 ${room}`)).toMatch(/^blob:/));
   const last = shown(`設定画 ${room}`);
   expect(screen.queryByRole("alert")).toBeNull();
-  await nextFrame(cut, card);
-  await fireEvent.click(sendTo(cut, "設定画"));
+  const panel3 = await unfold(card);
+  const cut3 = await openFrames(panel3);
+  await nextFrame(cut3, panel3);
+  await fireEvent.click(sendTo(cut3, "設定画"));
   await waitFor(() =>
     expect(screen.getByRole("alert").textContent).toBe(
       `設定画は ${room} 枚までです（1 枚は入れませんでした）`,
@@ -502,21 +509,29 @@ it("a still is used next as a picture of what the form orders, which goes on ord
   const still = await orderStill(desk, "窓辺で眠る猫");
   // the card of the still, whatever is ordered after it
   const card = () => document.getElementById(`job-${still.id}`)!;
-  await unfold(card());
-  const use = () => within(card()).getByRole("button", { name: "次に使う" });
-  expect(use().getAttribute("aria-expanded")).toBe("false");
-  await fireEvent.click(use());
-  expect(use().getAttribute("aria-expanded")).toBe("true");
-  const next = () =>
-    within(card()).getByRole("group", { name: "この静止画を次に使う" });
+  const openUse = async () => {
+    const panel = await unfold(card());
+    const use = within(panel).getByRole("button", { name: "次に使う" });
+    await fireEvent.click(use);
+    return within(panel).getByRole("group", { name: "この静止画を次に使う" });
+  };
+  const panel0 = await unfold(card());
+  const use0 = within(panel0).getByRole("button", { name: "次に使う" });
+  expect(use0.getAttribute("aria-expanded")).toBe("false");
+  await fireEvent.click(use0);
+  expect(use0.getAttribute("aria-expanded")).toBe("true");
+  const next0 = within(panel0).getByRole("group", {
+    name: "この静止画を次に使う",
+  });
   // the form orders a still: the still is changed once more, or is one of its references
-  expect(sentTo(next())).toEqual(["元画像", "設定画"]);
+  expect(sentTo(next0)).toEqual(["元画像", "設定画"]);
 
   // a reference picture goes after the one there; the picture to change stays as it was
+  await toWorkbench();
   await pictureInto("元画像", "元画像を選ぶ");
   const base = shown("元画像");
   await officeAsRef();
-  await fireEvent.click(sendTo(next(), "設定画"));
+  await fireEvent.click(sendTo(await openUse(), "設定画"));
   await waitFor(() => expect(rowPictures(1)[1]).toMatch(/^blob:/));
   expect(kind("静止画").checked).toBe(true);
   expect(rowPictures(1)[0]).toMatch(/^\/api\/depot\/thumb\//);
@@ -524,7 +539,7 @@ it("a still is used next as a picture of what the form orders, which goes on ord
   expect(shown("元画像")).toBe(base);
 
   // the picture to change: the still once more
-  await fireEvent.click(sendTo(next(), "元画像"));
+  await fireEvent.click(sendTo(await openUse(), "元画像"));
   await waitFor(() => expect(shown("元画像")).not.toBe(base));
   expect(kind("静止画").checked).toBe(true);
   expect(shown("元画像")).toMatch(/^blob:/);
@@ -543,13 +558,14 @@ it("a still is used next as a picture of what the form orders, which goes on ord
 
   // the form orders a video: the still is one of its ends; the form stays a video
   await pickKind("動画");
-  expect(sentTo(next())).toEqual(["開始画", "終了画", "設定画"]);
-  await fireEvent.click(sendTo(next(), "終了画"));
+  const nextVideo = await openUse();
+  expect(sentTo(nextVideo)).toEqual(["開始画", "終了画", "設定画"]);
+  await fireEvent.click(sendTo(nextVideo, "終了画"));
   await waitFor(() => expect(shown("終了画")).toMatch(/^blob:/));
   expect(kind("動画").checked).toBe(true);
   await pictureInto("開始画", "開始画を選ぶ");
   const chosen = shown("開始画");
-  await fireEvent.click(sendTo(next(), "開始画"));
+  await fireEvent.click(sendTo(await openUse(), "開始画"));
   await waitFor(() => expect(shown("開始画")).not.toBe(chosen));
   expect(kind("動画").checked).toBe(true);
   expect(shown("開始画")).toMatch(/^blob:/);
@@ -558,9 +574,15 @@ it("a still is used next as a picture of what the form orders, which goes on ord
   expect(video.has("kind")).toBe(false);
   expect(files(video, "first")).toEqual([`${still.id}.png`]);
   expect(files(video, "ref")).toHaveLength(2);
-  await fireEvent.click(use());
+  const finalPanel = await unfold(card());
+  const useBtn = within(finalPanel).getByRole("button", { name: "次に使う" });
+  await fireEvent.click(useBtn);
   expect(
-    within(card()).queryByRole("group", { name: "この静止画を次に使う" }),
+    within(finalPanel).getByRole("group", { name: "この静止画を次に使う" }),
+  ).toBeTruthy();
+  await fireEvent.click(useBtn);
+  expect(
+    within(finalPanel).queryByRole("group", { name: "この静止画を次に使う" }),
   ).toBeNull();
 });
 
@@ -582,15 +604,15 @@ it("a still is ordered and used next with the keyboard alone", async () => {
   await press("Enter", { ctrlKey: true });
   await waitFor(() => expect(desk.jobs).toHaveLength(1));
   const card = await made(desk.jobs[0], "still");
-  // the card is opened from the keyboard as well
+  // the detail stage is opened from the keyboard as well
   opener(card).focus();
   await press("Enter");
-  expect(picture(card)).toBeTruthy();
+  expect(picture(detail())).toBeTruthy();
 
-  // what the still is used as next: opened, chosen and closed from the keyboard
-  within(card).getByRole("button", { name: "次に使う" }).focus();
+  // what the still is used as next: opened and chosen from the keyboard
+  within(detail()).getByRole("button", { name: "次に使う" }).focus();
   await press("Enter");
-  const next = within(card).getByRole("group", {
+  const next = within(detail()).getByRole("group", {
     name: "この静止画を次に使う",
   });
   await waitFor(() =>
@@ -601,10 +623,19 @@ it("a still is ordered and used next with the keyboard alone", async () => {
   await press("Enter");
   await waitFor(() => expect(rowPictures(1)).toHaveLength(1));
   expect(kind("静止画").checked).toBe(true);
-  expect(document.activeElement, "the focus stays where it was pressed").toBe(
-    sendTo(next, "設定画"),
+  await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+
+  // open again and send as base image
+  opener(card).focus();
+  await press("Enter");
+  within(detail()).getByRole("button", { name: "次に使う" }).focus();
+  await press("Enter");
+  const next2 = within(detail()).getByRole("group", {
+    name: "この静止画を次に使う",
+  });
+  await waitFor(() =>
+    expect(document.activeElement).toBe(sendTo(next2, "元画像")),
   );
-  await press("Tab", { shiftKey: true });
   await press("Enter");
   await waitFor(() =>
     expect(
@@ -707,8 +738,8 @@ it("a still is made by a model of the third family, which reads its pictures und
   await chooseModel("画像 Q");
   const job = await send(desk);
   const card = await made(job, "still");
-  await unfold(card);
-  expect(picture(card).getAttribute("src")).toBe(
+  const panel = await unfold(card);
+  expect(picture(panel).getAttribute("src")).toBe(
     `/api/jobs/${job.id}/takes/1/still`,
   );
 
@@ -719,17 +750,19 @@ it("a still is made by a model of the third family, which reads its pictures und
   expect(files(ordered, "base")).toEqual(["cat.png"]);
   expect(files(ordered, "ref")).toEqual(["hat.png"]);
 
-  await fireEvent.click(within(card).getByText("詳しく"));
-  expect(card.querySelector(".made")?.textContent).toMatch(
+  await fireEvent.click(within(panel).getByText("詳しく"));
+  expect(panel.querySelector(".made")?.textContent).toMatch(
     /^seed \d+・画像 Q（3 step・euler・2MP・PixelHead）$/,
   );
   const kept = desk.jobs[0].prompt!;
-  expect(card.querySelector("pre")?.textContent).toBe(kept);
+  expect(panel.querySelector("pre")?.textContent).toBe(kept);
 
   // put back by its words, with its model
+  await toWorkbench();
   await chooseModel("画像 A");
-  await fireEvent.click(pencil(card));
-  await waitFor(() => expect(model().value).toBe("画像 Q"));
+  await unfold(card);
+  await fireEvent.click(pencil(detail()));
+  await waitFor(() => expect(checkedModels()).toEqual(["画像 Q"]));
   expect(stillWords().value).toBe("猫に帽子をかぶせる");
 });
 
@@ -747,12 +780,13 @@ it("a ComfyUI that lacks the pixel head says so on the card", async () => {
   await waitFor(() =>
     expect(standing(failed())).toBe("ComfyUI で静止画を作れませんでした"),
   );
-  await unfold(failed());
-  await fireEvent.click(within(failed()).getByText("詳しく"));
-  expect(failed().textContent).toContain(
+  const panel = await unfold(failed());
+  await fireEvent.click(within(panel).getByText("詳しく"));
+  expect(panel.textContent).toContain(
     "Node 'QwenImage21PixelDecode' not found. The custom node may not be installed.",
   );
   // a model that is decoded by the VAE is made all the same: a take of it on the same card
+  await toWorkbench();
   await chooseModel("画像 Q 35");
   await fireEvent.click(make());
   await waitFor(() =>

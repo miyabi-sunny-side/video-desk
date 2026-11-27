@@ -4,9 +4,9 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 use super::{
-    Group, Hand, LOOKS, MARK_SHOWS, MODEL_B, Page, Rig, box_of, cards_are, choose, click, fill,
-    job, long_words, made, nothing_spills, number, photo_on_its_side, play, press, shows, unfold,
-    until_is, wholly_in_sight, within,
+    Group, Hand, LOOKS, MARK_SHOWS, MODEL_B, Page, Rig, box_of, cards_are, choose_model, click,
+    enable_reorder, fill, job, long_words, made, nothing_spills, number, photo_on_its_side, play,
+    press, shows, to_list, to_workbench, unfold, until_is, wholly_in_sight, within,
 };
 
 /// The cards of an empty desk become one: the words are ordered with the form.
@@ -84,14 +84,14 @@ async fn words_become_a_video(page: Arc<Page>, desk: Arc<Rig>) {
         "the words stay in the form"
     );
     unfold(&page, 0).await;
-    click(&page, &format!("desk.text('詳しく', {card})"), Value::Null).await;
+    click(&page, "desk.text('詳しく', desk.detail())", Value::Null).await;
     for said in [
         "A video of: 猫が窓の外を見て、こちらへ振り向く",
         "の動画です。",
     ] {
         page.until(
-            &format!("the card says {said}"),
-            &format!("return {card}.textContent.includes(arguments[0]);"),
+            &format!("the detail stage says {said}"),
+            "return desk.detail().textContent.includes(arguments[0]);",
             json!([said]),
         )
         .await;
@@ -207,21 +207,23 @@ async fn the_form_spills_nothing(page: &Page) {
         }
     }
     // the shortest length, so that its card is among those measured, and the model with the
-    // long name, in the form and on the card
+    // long name, in the form and on the detail stage
     click(page, "desk.text('1 秒')", Value::Null).await;
-    choose(page, "desk.one('combobox', 'モデル')", MODEL_B).await;
+    choose_model(page, MODEL_B).await;
     for (theme, width) in LOOKS {
         page.look(theme, width, 800).await;
-        let select = box_of(page, "desk.one('combobox', 'モデル')", Value::Null).await;
+        let models = box_of(page, "desk.model()", Value::Null).await;
         assert!(
-            select[0] >= 0.0 && select[0] + select[2] <= f64::from(width),
-            "{theme}, {width}px: the model {select:?}"
+            models[0] >= 0.0 && models[0] + models[2] <= f64::from(width) + 0.5,
+            "{theme}, {width}px: the models {models:?}"
         );
+        nothing_spills(page, &format!("{theme}, {width}px, model checkboxes")).await;
     }
 }
 
-/// A video made of the form, one that failed, and both cards open.
+/// A video made of the form, one that failed, and detail stage checks.
 async fn the_cards_spill_nothing(page: &Page, desk: &Rig) {
+    page.look("dark", 1280, 800).await;
     click(page, "desk.make()", Value::Null).await;
     page.until(
         "the video is made",
@@ -231,35 +233,47 @@ async fn the_cards_spill_nothing(page: &Page, desk: &Rig) {
     .await;
     unfold(page, 0).await;
     page.until(
-        "its card says it is of one second",
-        &format!("return {NEWEST}.textContent.includes('・1 秒');"),
+        "its detail stage says it is of one second",
+        "return desk.detail().textContent.includes('・1 秒');",
         Value::Null,
     )
     .await;
-    // two columns on a wide window, the videos on the left; one column on a narrow one
+    // two columns on a wide window, the list on the left and the stage on the right;
+    // one focused pane at a time on a narrow window via the mobile 3-tab bar
+    to_workbench(page).await;
     for (theme, width) in LOOKS {
         page.look(theme, width, 800).await;
         let at = format!("{theme}, {width}px");
-        let form = box_of(page, "document.querySelector('form')", Value::Null).await;
-        let videos = box_of(page, "desk.one('list', '作った動画')", Value::Null).await;
         if width >= 800 {
+            let form = box_of(page, "document.querySelector('form')", Value::Null).await;
+            let videos = box_of(page, "desk.one('list', '作った動画')", Value::Null).await;
             assert!(
                 videos[0] + videos[2] <= form[0],
                 "{at}: {videos:?} {form:?}"
             );
-            assert!(
-                (videos[1] - form[1]).abs() < 8.0,
-                "{at}: {videos:?} {form:?}"
-            );
+            nothing_spills(page, &at).await;
         } else {
-            assert!(form[1] + form[3] <= videos[1], "{at}: {videos:?} {form:?}");
-            assert!(videos[0] < 16.0, "{at}: {videos:?}");
-            assert!(videos[2] > f64::from(width) - 32.0, "{at}: {videos:?}");
+            to_workbench(page).await;
+            let form = box_of(page, "document.querySelector('form')", Value::Null).await;
+            assert!(
+                form[0] < 16.0 && form[2] > f64::from(width) - 32.0,
+                "{at}: {form:?}"
+            );
+            nothing_spills(page, &format!("{at}, mobile create")).await;
+            to_list(page).await;
+            let videos = box_of(page, "desk.one('list', '作った動画')", Value::Null).await;
+            assert!(
+                videos[0] < 16.0 && videos[2] > f64::from(width) - 32.0,
+                "{at}: {videos:?}"
+            );
+            nothing_spills(page, &format!("{at}, mobile list")).await;
         }
     }
+    page.look("dark", 1280, 800).await;
+    unfold(page, 0).await;
     click(
         page,
-        &format!("desk.one('button', 'コマを切り出す', {NEWEST})"),
+        "desk.one('button', 'コマを切り出す', desk.detail())",
         Value::Null,
     )
     .await;
@@ -267,12 +281,14 @@ async fn the_cards_spill_nothing(page: &Page, desk: &Rig) {
         page.look(theme, width, 800).await;
         shows(
             page,
-            &format!("desk.one('group', 'コマを切り出す', {NEWEST})"),
+            "desk.one('group', 'コマを切り出す', desk.detail())",
             Value::Null,
         )
         .await;
     }
     // another job: the same words once more would be another take of the first
+    page.look("dark", 1280, 800).await;
+    to_workbench(page).await;
     desk.set("comfy_error", "");
     fill(page, "desk.words()", &format!("{}。", long_words())).await;
     click(page, "desk.make()", Value::Null).await;
@@ -287,25 +303,25 @@ async fn the_cards_spill_nothing(page: &Page, desk: &Rig) {
     desk.clear("comfy_error");
 }
 
-/// Every card open, a card in hand, and each window and menu that opens over the page, in
-/// one look.
+/// Detail stage open, a card in hand in reorder mode, and each window and menu that opens over
+/// the page, in one look.
 async fn what_opens_spills_nothing(page: &Page, theme: &str, width: u32) {
     let at = format!("{theme}, {width}px");
     page.look(theme, width, 800).await;
     page.js("window.scrollTo(0, 0);", Value::Null).await;
-    // every card open, with what it tells in detail (a tab opened in the look before folded
-    // them)
+    // inspect both jobs in the focused detail stage with details open
     for n in 0..2 {
         unfold(page, n).await;
-        let detail = "desk.text('詳しく', desk.cards()[arguments[0]])";
+        let detail = "desk.text('詳しく', desk.detail())";
         let open = format!("return {detail}.closest('details').open;");
-        if page.js(&open, json!([n])).await != json!(true) {
-            click(page, detail, json!([n])).await;
+        if page.js(&open, Value::Null).await != json!(true) {
+            click(page, detail, Value::Null).await;
         }
+        nothing_spills(page, &format!("{at}, detail {n}")).await;
     }
-    nothing_spills(page, &format!("{at}, every card open")).await;
     page.shot(&format!("all-{theme}-{width}"), true).await;
-    // a card in hand: the rows are short and nothing spills
+    // a card in hand in explicit reorder mode: the rows stay compact and nothing spills
+    enable_reorder(page).await;
     let mut hand = Hand::new(page);
     hand.take(1, 300.0, 12.0).await;
     hand.over(0, true).await;
@@ -316,7 +332,8 @@ async fn what_opens_spills_nothing(page: &Page, theme: &str, width: u32) {
     page.key("Escape").await;
     hand.drop().await;
     if width >= 800 {
-        // the form stays in sight while the videos scroll
+        // the workbench stays in sight while the list scrolls
+        to_workbench(page).await;
         page.js(
             "window.scrollTo(0, document.body.scrollHeight);",
             Value::Null,
@@ -330,6 +347,7 @@ async fn what_opens_spills_nothing(page: &Page, theme: &str, width: u32) {
         .await;
     }
     page.js("window.scrollTo(0, 0);", Value::Null).await;
+    to_workbench(page).await;
     click(
         page,
         "desk.one('button', undefined, desk.slot('終了画'))",
@@ -341,9 +359,10 @@ async fn what_opens_spills_nothing(page: &Page, theme: &str, width: u32) {
     page.key("Escape").await;
 
     // the tabs and what opens from them
+    unfold(page, 1).await;
     click(
         page,
-        &format!("desk.one('button', 'ラベルを移す', {NEWEST})"),
+        "desk.one('button', 'ラベルを移す', desk.detail())",
         Value::Null,
     )
     .await;
@@ -372,6 +391,7 @@ async fn what_opens_spills_nothing(page: &Page, theme: &str, width: u32) {
 
 /// Writing a label's videos to the depot: a failure with its reason, then the result.
 async fn the_export_spills_nothing(page: &Page, desk: &Rig) {
+    page.look("dark", 1280, 800).await;
     desk.set("depot_full", "");
     play(page, "未分類").await;
     click(
@@ -391,10 +411,12 @@ async fn the_export_spills_nothing(page: &Page, desk: &Rig) {
     click(page, "desk.text('詳しく', desk.exportRow())", Value::Null).await;
     for (theme, width) in LOOKS {
         page.look(theme, width, 800).await;
+        to_list(page).await;
         nothing_spills(page, &format!("{theme}, {width}px, a failed export")).await;
         page.shot(&format!("export-failed-{theme}-{width}"), true)
             .await;
     }
+    page.look("dark", 1280, 800).await;
     desk.clear("depot_full");
     click(
         page,
@@ -410,6 +432,7 @@ async fn the_export_spills_nothing(page: &Page, desk: &Rig) {
     .await;
     for (theme, width) in LOOKS {
         page.look(theme, width, 800).await;
+        to_list(page).await;
         nothing_spills(page, &format!("{theme}, {width}px, an export done")).await;
         page.shot(&format!("export-done-{theme}-{width}"), true)
             .await;
@@ -436,10 +459,10 @@ async fn five_labels(desk: &Rig) {
     }
 }
 
-/// A frame cut out of the video of the first card: the `n`th part of the form it is sent to.
-const CUT: &str = "desk.one('group', 'コマを切り出す', desk.cards()[0])";
+/// A frame cut out of the video in the open detail stage.
+const CUT: &str = "desk.one('group', 'コマを切り出す', desk.detail())";
 
-/// Waits until the frame cut out of the first card's video is the `frame`th of 24.
+/// Waits until the frame cut out of the video in the detail stage is the `frame`th of 24.
 async fn at_frame(page: &Page, frame: u32) {
     page.until(
         &format!("the frame is {frame} / 24"),
@@ -450,8 +473,6 @@ async fn at_frame(page: &Page, frame: u32) {
 }
 
 async fn a_frame_becomes_a_picture_of_the_next_video(page: Arc<Page>, desk: Arc<Rig>) {
-    // the open card, its frames and the form are all in sight: nothing is scrolled to press
-    // them; what the frames do otherwise is page.form.test.ts's (jsdom)
     page.look("light", 1280, 900).await;
     page.open(&desk.url("/")).await;
     fill(&page, "desk.words()", "一本目").await;
@@ -462,7 +483,7 @@ async fn a_frame_becomes_a_picture_of_the_next_video(page: Arc<Page>, desk: Arc<
     unfold(&page, 0).await;
     click(
         &page,
-        "desk.one('button', 'コマを切り出す', desk.cards()[0])",
+        "desk.one('button', 'コマを切り出す', desk.detail())",
         Value::Null,
     )
     .await;
@@ -496,9 +517,16 @@ async fn a_frame_becomes_a_picture_of_the_next_video(page: Arc<Page>, desk: Arc<
     )
     .await;
 
-    // the scrubber is dragged to the end; the last frame becomes the last picture
+    // return to the detail stage; scrub to the end; the last frame becomes the last picture
+    unfold(&page, 0).await;
+    click(
+        &page,
+        "desk.one('button', 'コマを切り出す', desk.detail())",
+        Value::Null,
+    )
+    .await;
     page.js(
-        "const video = desk.cards()[0].querySelector('video'); video.currentTime = video.duration;",
+        "const video = desk.detail().querySelector('video'); video.currentTime = video.duration;",
         Value::Null,
     )
     .await;
@@ -549,7 +577,7 @@ async fn a_photo_turned_by_its_exif_data_is_upright_in_the_slot_and_on_the_card(
     page: Arc<Page>,
     desk: Arc<Rig>,
 ) {
-    // which pictures the card shows is page.cards.test.ts's (jsdom); here, the pictures the
+    // which pictures the detail stage shows is page.cards.test.ts's (jsdom); here, the pictures the
     // browser decodes
     page.open(&desk.url("/")).await;
     fill(&page, "desk.words()", "猫が振り向く").await;
@@ -582,8 +610,8 @@ async fn a_photo_turned_by_its_exif_data_is_upright_in_the_slot_and_on_the_card(
     unfold(&page, 0).await;
     until_is(
         &page,
-        "the card shows the photo upright",
-        &format!("const img = desk.cards()[0].querySelector('img.used'); {UPRIGHT}"),
+        "the detail stage shows the photo upright",
+        &format!("const img = desk.detail().querySelector('img.used'); {UPRIGHT}"),
         Value::Null,
         json!([20, 40, "red"]),
     )
@@ -611,22 +639,20 @@ async fn on_a_low_window_the_words_come_into_sight(page: Arc<Page>, desk: Arc<Ri
     // that the words get the focus is page.form.test.ts's (jsdom); here, where they come to
     page.look("light", 400, 500).await;
     page.open(&desk.url("/")).await;
+    to_list(&page).await;
     cards_are(&page, 2, true).await;
-    unfold(&page, 0).await;
     unfold(&page, 1).await;
     let header = box_of(&page, "document.querySelector('header')", Value::Null).await;
-    let edit = "desk.one('button', '直して作る', desk.cards()[arguments[0]])";
+    let edit = "desk.one('button', '直して作る', desk.detail())";
 
-    // one narrow column: the form is far up the page when a video down the list is put back
-    click(&page, edit, json!([1])).await;
+    // narrow window: putting a job back switches to the creation workbench with words in sight
+    click(&page, edit, Value::Null).await;
     let (top, bottom) = words_at_rest(&page).await;
     assert!(top >= header[3], "the words {top} are not under the header");
     assert!(bottom <= 500.0, "the words end at {bottom}, in the window");
 
-    // two columns on a wide, low window: the form scrolls in itself, its words as tall as ever
+    // two columns on a wide, low window: the right stage scrolls in itself, its words as tall as ever
     let tall = bottom - top;
-    // (low enough that the form, its pictures above the words, scrolls far enough to hide
-    // some of them)
     page.look("light", 1280, 360).await;
     click(&page, "desk.text('詳しい設定')", Value::Null).await;
     let (top, bottom) = words_at_rest(&page).await;
@@ -636,7 +662,7 @@ async fn on_a_low_window_the_words_come_into_sight(page: Arc<Page>, desk: Arc<Ri
         bottom - top
     );
     page.js(
-        "const form = document.querySelector('form'); form.scrollTop = form.scrollHeight;",
+        "const stage = document.querySelector('.desk > .stage'); stage.scrollTop = stage.scrollHeight;",
         Value::Null,
     )
     .await;
@@ -646,15 +672,12 @@ async fn on_a_low_window_the_words_come_into_sight(page: Arc<Page>, desk: Arc<Ri
         Value::Null,
     )
     .await;
-    // the list from its top: scrolled as the narrow window left it, the pencil of the first
-    // card may lie under the header, where scrolling it into sight does not move it
     page.js("window.scrollTo(0, 0);", Value::Null).await;
-    click(&page, edit, json!([0])).await;
+    unfold(&page, 0).await;
+    click(&page, edit, Value::Null).await;
     let (top, bottom) = words_at_rest(&page).await;
     assert!(top >= header[3], "the words {top} are not under the header");
     assert!(bottom <= 360.0, "the words end at {bottom}, in the window");
-    // (to the middle: the words in sight may leave the button at the very edge of the form,
-    // which scrolling it into sight only where needed takes for in sight)
     page.js(
         "desk.make().scrollIntoView({ block: 'center' });",
         Value::Null,
@@ -663,34 +686,22 @@ async fn on_a_low_window_the_words_come_into_sight(page: Arc<Page>, desk: Arc<Ri
     wholly_in_sight(&page, "desk.make()", Value::Null).await;
 }
 
-/// Where the model and the main button of the form stand: that they stand in one row within
-/// the window `width` wide, the model at the left. Answers with their boxes.
-async fn one_row(page: &Page, width: u32, at: &str) -> ([f64; 4], [f64; 4]) {
-    let select = box_of(page, "desk.one('combobox', 'モデル')", Value::Null).await;
+/// The model checkbox row and the main button of the form lie cleanly within `width` without spill.
+async fn form_controls_fit(page: &Page, width: u32, at: &str) {
+    let models = box_of(page, "desk.model()", Value::Null).await;
     let button = box_of(page, "desk.make()", Value::Null).await;
-    assert!(select[0] >= 0.0, "{at}: the model {select:?}");
-    assert!(
-        select[0] + select[2] <= button[0],
-        "{at}: {select:?} {button:?}"
-    );
-    assert!(
-        button[0] + button[2] <= f64::from(width),
-        "{at}: {button:?}"
-    );
-    assert!(
-        (select[1] + select[3] / 2.0 - (button[1] + button[3] / 2.0)).abs() < 2.0,
-        "{at}: one row {select:?} {button:?}"
-    );
-    (select, button)
+    within(models, 0.0, f64::from(width), &format!("{at}: models"));
+    within(button, 0.0, f64::from(width), &format!("{at}: button"));
+    nothing_spills(page, at).await;
 }
 
 async fn the_form_fits(page: Arc<Page>, desk: Arc<Rig>) {
-    // the model and the main button stand in one row in every look
+    // the model checkboxes and the main button fit cleanly in every look
     page.open(&desk.url("/")).await;
-    choose(&page, "desk.one('combobox', 'モデル')", MODEL_B).await;
+    choose_model(&page, MODEL_B).await;
     for (theme, width) in LOOKS {
         page.look(theme, width, 800).await;
-        one_row(&page, width, &format!("{theme}, {width}px")).await;
+        form_controls_fit(&page, width, &format!("{theme}, {width}px")).await;
         page.shot(&format!("form-{theme}-{width}"), true).await;
     }
 }

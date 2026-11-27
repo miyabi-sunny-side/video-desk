@@ -14,9 +14,12 @@ import { fakeDesk, type Desk } from "../testing/desk";
 import {
   cardOf,
   cards,
+  checkedModels,
   chooseFiles,
+  chooseModel,
   click,
   closed,
+  detail,
   dialog,
   fill,
   fire,
@@ -24,6 +27,7 @@ import {
   make,
   media,
   model,
+  offeredModels,
   order,
   orders,
   pencil,
@@ -39,6 +43,7 @@ import {
   stockTab,
   tab,
   takePill,
+  toWorkbench,
   unfold,
   setting,
   words,
@@ -127,12 +132,13 @@ it("pictures are chosen from files and from the depot, and go with the order", a
 
   await made(desk, job.id);
   const card = cardOf("彼女が振り向く");
-  await unfold(card);
-  expect(within(card).getByAltText("開始画")).toBeTruthy();
-  expect(within(card).getByAltText("設定画 1")).toBeTruthy();
-  expect(card.textContent).toContain("8 秒");
+  const panel = await unfold(card);
+  expect(within(panel).getByAltText("開始画")).toBeTruthy();
+  expect(within(panel).getByAltText("設定画 1")).toBeTruthy();
+  expect(panel.textContent).toContain("8 秒");
 
   // A picture is taken off again with its own button.
+  await toWorkbench();
   await fireEvent.click(
     within(slot("開始画")).getByRole("button", { name: "開始画を外す" }),
   );
@@ -223,13 +229,13 @@ it("several reference pictures go in at once, from the depot and from files", as
   );
   await made(desk, job.id);
   const card = cardOf("彼女が執務室で振り向く");
-  await unfold(card);
+  const panel = await unfold(card);
   for (let n = 1; n <= most; n += 1) {
-    expect(within(card).getByAltText(`設定画 ${n}`)).toBeTruthy();
+    expect(within(panel).getByAltText(`設定画 ${n}`)).toBeTruthy();
   }
-  // the card shows the prompt the desk wrote
-  await fireEvent.click(within(card).getByText("詳しく"));
-  expect(card.textContent).toContain(desk.jobs[0].prompt);
+  // the detail stage shows the prompt the desk wrote
+  await fireEvent.click(within(panel).getByText("詳しく"));
+  expect(panel.textContent).toContain(desk.jobs[0].prompt);
 });
 
 it("a frame of a finished video becomes the first or the last picture of the next one", async () => {
@@ -240,18 +246,22 @@ it("a frame of a finished video becomes the first or the last picture of the nex
   await fireEvent.click(screen.getByText("横", { exact: true }));
 
   const card = cardOf("一本目");
-  await unfold(card);
+  const panel = await unfold(card);
   // what the browser learns of the video: a second of 24 frames, 160 by 96
-  const video = card.querySelector("video")!;
-  media(video, {
-    duration: 1,
-    currentTime: 0,
-    readyState: 4,
-    seeking: false,
-    videoWidth: 160,
-    videoHeight: 96,
-  });
-  fire(video, "durationchange");
+  const prepVideo = (container: HTMLElement) => {
+    const video = container.querySelector("video")!;
+    media(video, {
+      duration: 1,
+      currentTime: 0,
+      readyState: 4,
+      seeking: false,
+      videoWidth: 160,
+      videoHeight: 96,
+    });
+    fire(video, "durationchange");
+    return video;
+  };
+  const video = prepVideo(panel);
   // the size each frame is drawn at, when it is cut out
   const drawn: number[][] = [];
   const toBlob = HTMLCanvasElement.prototype.toBlob;
@@ -269,9 +279,10 @@ it("a frame of a finished video becomes the first or the last picture of the nex
   };
 
   await fireEvent.click(
-    within(card).getByRole("button", { name: "コマを切り出す" }),
+    within(panel).getByRole("button", { name: "コマを切り出す" }),
   );
-  const cut = () => within(card).getByRole("group", { name: "コマを切り出す" });
+  const cut = () =>
+    within(detail()).getByRole("group", { name: "コマを切り出す" });
   const at = () => within(cut()).getByRole("status", { name: "コマ" });
   await waitFor(() => expect(at().textContent).toBe("1 / 24"));
   expect(
@@ -293,9 +304,14 @@ it("a frame of a finished video becomes the first or the last picture of the nex
   // The next video takes the shape of the one the frame came from.
   expect(radio("縦").checked).toBe(true);
 
-  // The scrubber is dragged to the end; the last frame becomes the last picture.
-  video.currentTime = video.duration;
-  await fireEvent(video, new Event("timeupdate"));
+  // Return to the detail stage; scrubber dragged to the end becomes the last picture.
+  const panel2 = await unfold(card);
+  const video2 = prepVideo(panel2);
+  await fireEvent.click(
+    within(panel2).getByRole("button", { name: "コマを切り出す" }),
+  );
+  video2.currentTime = video2.duration;
+  await fireEvent(video2, new Event("timeupdate"));
   expect(at().textContent).toBe("24 / 24");
   expect(
     within(cut()).getByRole<HTMLButtonElement>("button", { name: "次のコマ" })
@@ -338,9 +354,9 @@ it("続きを作成 makes the form a video that begins with the last frame of th
   await fill(screen.getByRole("textbox", { name: "seed" }), "77");
 
   const card = () => cardOf("絵のある動画");
-  await unfold(card());
+  const panel = await unfold(card());
   // the player knows its length: a second of 24 frames
-  const video = card().querySelector<HTMLVideoElement>("video[controls]")!;
+  const video = panel.querySelector<HTMLVideoElement>("video[controls]")!;
   media(video, {
     duration: 1,
     currentTime: 0,
@@ -350,7 +366,7 @@ it("続きを作成 makes the form a video that begins with the last frame of th
     videoHeight: 96,
   });
   fire(video, "durationchange");
-  await click(within(card()).getByRole("button", { name: "続きを作成" }));
+  await click(within(panel).getByRole("button", { name: "続きを作成" }));
   await waitFor(() =>
     expect(
       within(slot("開始画")).getByRole("button", { name: "開始画を替える" }),
@@ -389,13 +405,13 @@ it("続きを作成 makes the form a video that begins with the last frame of th
   expect(sent.has("prompt")).toBe(false);
   expect(desk.asked.filter((one) => one.path.endsWith("/takes"))).toEqual([]);
 
-  // a take on show that made nothing has no last frame
+  // a take on show that made nothing disables 続きを作成 while keeping the bar stable
   const other = cardOf("候補のある動画");
-  await unfold(other);
-  await click(takePill(other, 2));
+  const otherPanel = await unfold(other);
+  await click(takePill(otherPanel, 2));
   await waitFor(() =>
     expect(
-      within(other).getByRole<HTMLButtonElement>("button", {
+      within(detail()).getByRole<HTMLButtonElement>("button", {
         name: "続きを作成",
       }).disabled,
     ).toBe(true),
@@ -433,20 +449,22 @@ it("a video is ordered with a setting above its timeline, both or either alone, 
   await pickKind("動画");
   expect([value(setting()), value(words())]).toEqual([scene, "書きかけ"]);
 
-  // the card shows both; the pencil puts each back in its own box
+  // the detail stage shows both; the pencil puts each back in its own box
   await made(desk, both.id);
   const card = () =>
     cards().find((one) => one.textContent?.includes("猫が振り向く"))!;
-  await unfold(card());
-  expect(within(card()).getByText("設定").parentElement?.textContent).toBe(
+  const panel = await unfold(card());
+  expect(within(panel).getByText("設定").parentElement?.textContent).toBe(
     `設定${scene}`,
   );
   expect(
-    within(card()).getByText("タイムライン").parentElement?.textContent,
+    within(panel).getByText("タイムライン").parentElement?.textContent,
   ).toBe("タイムライン猫が振り向く");
+  await toWorkbench();
   await fill(setting(), "");
   await fill(words(), "");
-  await click(pencil(card()));
+  await unfold(card());
+  await click(pencil(detail()));
   await waitFor(() => expect(value(words())).toBe("猫が振り向く"));
   expect(value(setting())).toBe(scene);
 
@@ -455,7 +473,7 @@ it("a video is ordered with a setting above its timeline, both or either alone, 
   await poll();
   const earlier = cardOf("前の版の動画");
   await unfold(earlier);
-  await click(pencil(earlier));
+  await click(pencil(detail()));
   await waitFor(() => expect(value(words())).toBe("前の版の動画"));
   expect(value(setting())).toBe("");
 });
@@ -479,7 +497,7 @@ it("a job is put back into the form by its words, with its pictures", async () =
     within(slot("終了画")).getByRole("button", { name: "終了画を外す" }),
   );
   await unfold(card());
-  await click(pencil(card()));
+  await click(pencil(detail()));
   await waitFor(() =>
     expect((words() as HTMLTextAreaElement).value).toBe("猫が振り向く"),
   );
@@ -488,11 +506,12 @@ it("a job is put back into the form by its words, with its pictures", async () =
     within(slot("終了画")).getByRole("button", { name: "終了画を替える" }),
   ).toBeTruthy();
   // its prompt is in its details, to be read
-  await fireEvent.click(within(card()).getByText("詳しく"));
-  expect(card().querySelector("pre")?.textContent).toMatch(
+  const panel = await unfold(card());
+  await fireEvent.click(within(panel).getByText("詳しく"));
+  expect(panel.querySelector("pre")?.textContent).toMatch(
     /^A video of: 猫が振り向く/,
   );
-  expect(within(card()).queryByRole("button", { name: /prompt/ })).toBeNull();
+  expect(within(panel).queryByRole("button", { name: /prompt/ })).toBeNull();
 });
 
 it("a job made with a prompt of its own is put back by its words, which make a new job, and made once more with that prompt", async () => {
@@ -507,12 +526,12 @@ it("a job made with a prompt of its own is put back by its words, which make a n
   await ready(desk);
   await waitFor(() => expect(cards()).toHaveLength(2));
   const card = () => cardOf("猫が二度振り向く");
-  await unfold(card());
-  await fireEvent.click(within(card()).getByText("詳しく"));
-  expect(card().querySelector("pre")?.textContent).toBe(prompt);
+  const panel = await unfold(card());
+  await fireEvent.click(within(panel).getByText("詳しく"));
+  expect(panel.querySelector("pre")?.textContent).toBe(prompt);
 
   // put back, the form holds its words alone; made, they are a new job the LLM writes for
-  await click(pencil(card()));
+  await click(pencil(panel));
   await waitFor(() =>
     expect((words() as HTMLTextAreaElement).value).toBe("猫が二度振り向く"),
   );
@@ -527,7 +546,7 @@ it("a job made with a prompt of its own is put back by its words, which make a n
   ).toEqual([]);
   // so are the words of a job that were its prompt
   await unfold(cardOf(raw));
-  await click(pencil(cardOf(raw)));
+  await click(pencil(detail()));
   await waitFor(() => expect((words() as HTMLTextAreaElement).value).toBe(raw));
   await fireEvent.click(make());
   await waitFor(() => expect(orders(desk)).toHaveLength(2));
@@ -536,8 +555,9 @@ it("a job made with a prompt of its own is put back by its words, which make a n
 
   // made once more, the job that came with its prompt gets another take: the desk makes it
   // with that prompt
+  await unfold(card());
   await fireEvent.click(
-    within(card()).getByRole("button", { name: "同じ内容でもう一度作る" }),
+    within(detail()).getByRole("button", { name: "同じ内容でもう一度作る" }),
   );
   await waitFor(() => expect(given.takes).toHaveLength(2));
   expect(
@@ -551,8 +571,8 @@ it("a job made with a prompt of its own is put back by its words, which make a n
 
 it("a video is made with the model chosen in the form, which keeps it, and a page opened anew is on the one the desk offers first", async () => {
   await ready(desk);
-  expect([...model().options].map(text)).toEqual(["本体 A", "本体 B"]);
-  await pick(model(), "本体 A");
+  expect(offeredModels()).toEqual(["本体 A", "本体 B"]);
+  await chooseModel("本体 A");
   const first = await order(desk, "一本目");
   // the order names its model: what ComfyUI is asked to load for it is the desk's
   expect(orders(desk)[0].get("model")).toBe("本体 A");
@@ -560,9 +580,11 @@ it("a video is made with the model chosen in the form, which keeps it, and a pag
 
   // another model: ComfyUI lets go of the one it holds first, and the card says so
   await fill(words(), "二本目");
-  model().focus();
-  await press("ArrowDown");
-  expect(model().value).toBe("本体 B");
+  within(model()).getByRole("checkbox", { name: "本体 B" }).focus();
+  await press(" ");
+  within(model()).getByRole("checkbox", { name: "本体 A" }).focus();
+  await press(" ");
+  expect(checkedModels()).toEqual(["本体 B"]);
   words().focus();
   await press("Enter", { ctrlKey: true });
   await waitFor(() => expect(desk.jobs).toHaveLength(2));
@@ -584,19 +606,19 @@ it("a video is made with the model chosen in the form, which keeps it, and a pag
   await order(desk, "三本目");
   const waiting = () => cardOf("三本目");
   await waitFor(() => expect(standing(waiting())).toBe("順番待ち"));
-  await unfold(waiting());
-  await fireEvent.click(within(waiting()).getByText("詳しく"));
-  // 本体 B makes its videos quieter: the card says by how much
-  expect(text(waiting().querySelector(".made")!)).toBe(
+  const waitPanel = await unfold(waiting());
+  await fireEvent.click(within(waitPanel).getByText("詳しく"));
+  // 本体 B makes its videos quieter: the detail says by how much
+  expect(text(waitPanel.querySelector(".made")!)).toBe(
     "本体 B（20 step・lcm・beta・音量 -6 dB）",
   );
   await fireEvent.click(
-    within(waiting()).getByRole("button", { name: "止める" }),
+    within(waitPanel).getByRole("button", { name: "止める" }),
   );
   await waitFor(() => expect(standing(waiting())).toBe("止めました"));
-  await unfold(cardOf("間の一本"));
+  const midPanel = await unfold(cardOf("間の一本"));
   await fireEvent.click(
-    within(cardOf("間の一本")).getByRole("button", { name: "止める" }),
+    within(midPanel).getByRole("button", { name: "止める" }),
   );
   await waitFor(() => expect(standing(cardOf("間の一本"))).toBe("止めました"));
   desk.becomes(second.id, "generating-swapped");
@@ -608,24 +630,25 @@ it("a video is made with the model chosen in the form, which keeps it, and a pag
   );
   await made(desk, second.id);
   const card = cardOf("二本目");
-  expect(card.querySelector("video")).not.toBeNull();
-  await unfold(card);
-  await fireEvent.click(within(card).getByText("詳しく"));
-  expect(text(card.querySelector(".made")!)).toMatch(
+  const donePanel = await unfold(card);
+  expect(donePanel.querySelector("video")).not.toBeNull();
+  await fireEvent.click(within(donePanel).getByText("詳しく"));
+  expect(text(donePanel.querySelector(".made")!)).toMatch(
     /^seed \d+・本体 B（20 step・lcm・beta・音量 -6 dB）$/,
   );
 
   // the form keeps what was chosen, and a page that is opened anew is on the model the desk
   // offers first (the first of its settings, tests/desk.rs), whichever that is
-  expect(model().value).toBe("本体 B");
+  await toWorkbench();
+  expect(checkedModels()).toEqual(["本体 B"]);
   desk.info.default_model = "本体 B";
   cleanup();
   await ready(desk);
-  expect(model().value).toBe("本体 B");
+  expect(checkedModels()).toEqual(["本体 B"]);
   await waitFor(() => expect(cards()).toHaveLength(4));
 
   // the choice goes along to an R18 tab, whose form is otherwise its own
-  await pick(model(), "本体 A");
+  await chooseModel("本体 A");
   await fill(words(), "こちらの文");
   await fireEvent.click(screen.getByRole("button", { name: "ラベルを足す" }));
   const adding = screen.getByRole("dialog", { name: "ラベルを足す" });
@@ -642,20 +665,20 @@ it("a video is made with the model chosen in the form, which keeps it, and a pag
     expect(tab("別室 R18").getAttribute("aria-selected")).toBe("true"),
   );
   await waitFor(() => expect((words() as HTMLTextAreaElement).value).toBe(""));
-  expect(model().value).toBe("本体 A");
-  await pick(model(), "本体 B");
+  expect(checkedModels()).toEqual(["本体 A"]);
+  await chooseModel("本体 B");
   await fireEvent.click(tab("未分類"));
   await waitFor(() =>
     expect((words() as HTMLTextAreaElement).value).toBe("こちらの文"),
   );
-  expect(model().value).toBe("本体 B");
+  expect(checkedModels()).toEqual(["本体 B"]);
 });
 
 it("a video is made once more with its own model, and put back into the form with it", async () => {
   await ready(desk);
-  await pick(model(), "本体 B");
+  await chooseModel("本体 B");
   const first = await order(desk, "一本目");
-  await pick(model(), "本体 A");
+  await chooseModel("本体 A");
   const second = await order(desk, "二本目");
   // each order names its model: what ComfyUI loads for it is the desk's
   expect(orders(desk).map((one) => one.get("model"))).toEqual([
@@ -669,7 +692,7 @@ it("a video is made once more with its own model, and put back into the form wit
   const card = () => cards()[0];
   await unfold(card());
   await fireEvent.click(
-    within(card()).getByRole("button", { name: "同じ内容でもう一度作る" }),
+    within(detail()).getByRole("button", { name: "同じ内容でもう一度作る" }),
   );
   await waitFor(() => expect(desk.jobs[0].takes).toHaveLength(2));
   const taken = desk.asked.filter(
@@ -680,25 +703,27 @@ it("a video is made once more with its own model, and put back into the form wit
   desk.becomes(first.id, "done-again");
   await poll();
   await waitFor(() =>
-    expect(takePill(card(), 2).getAttribute("aria-label")).toMatch(
+    expect(takePill(detail(), 2).getAttribute("aria-label")).toMatch(
       /^候補 2・出来た/,
     ),
   );
   expect(cards()).toHaveLength(2);
-  expect(model().value).toBe("本体 A");
+  await toWorkbench();
+  expect(checkedModels()).toEqual(["本体 A"]);
 
   // changed and made: the form takes the model of the video along with its words
   await fill(words(), "");
-  await click(pencil(card()));
+  await unfold(card());
+  await click(pencil(detail()));
   await waitFor(() =>
     expect((words() as HTMLTextAreaElement).value).toBe("一本目"),
   );
-  expect(model().value).toBe("本体 B");
+  expect(checkedModels()).toEqual(["本体 B"]);
 });
 
 it("the form is worked with the keyboard alone", async () => {
   await ready(desk);
-  // from the pictures on to the setting, the timeline, and on to the length
+  // from the pictures on to the setting, the timeline, length, shape, quality, and models
   within(slot("開始画")).getByRole("button").focus();
   await press("Tab");
   await press("Tab");
@@ -711,20 +736,24 @@ it("the form is worked with the keyboard alone", async () => {
   expect(document.activeElement).toBe(radio("5 秒"));
   await press("ArrowLeft");
   expect(radio("3 秒").checked).toBe(true);
-  await press("Tab");
-  await press("Tab");
-  // the model: the arrows go through the ones on offer
-  expect(document.activeElement).toBe(model());
-  await press("ArrowUp");
-  await press("ArrowDown");
-  expect(model().value).toBe("本体 B");
-  await press("Tab");
+  await press("Tab"); // 向き
+  await press("Tab"); // 品質
+  expect(document.activeElement).toBe(radio("本番"));
+  await press("Tab"); // 本体 A checkbox
+  await press("Tab"); // 本体 B checkbox
+  await press(" "); // check 本体 B
+  await press("Tab", { shiftKey: true }); // back to 本体 A
+  await press(" "); // uncheck 本体 A
+  expect(checkedModels()).toEqual(["本体 B"]);
+  await press("Tab"); // 本体 B
+  await press("Tab"); // すべて
+  await press("Tab"); // 作る
   expect(document.activeElement).toBe(make());
   await press("Enter");
   await waitFor(() => expect(desk.jobs).toHaveLength(1));
   // the order names the model: what ComfyUI loads for it is the desk's
   expect(orders(desk)[0].get("model")).toBe("本体 B");
   await made(desk, desk.jobs[0].id);
-  await unfold(cards()[0]);
-  expect(cards()[0].textContent).toContain("3 秒");
+  const panel = await unfold(cards()[0]);
+  expect(panel.textContent).toContain("3 秒");
 });
