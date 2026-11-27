@@ -1663,7 +1663,7 @@ around them.
 ## Verify changes
 
 `bin/verify` checks the working tree before a commit; GitHub Actions does not run it. It needs
-`python3`, and the integration and end-to-end stages need `ffmpeg` and `ffprobe` as well.
+`python3`, and the integration stage needs `ffmpeg` and `ffprobe` as well.
 
 ```sh
 bin/verify quick   # while you work: every stage but those of the real binary and the browser
@@ -1677,8 +1677,8 @@ alone, `bin/verify` ends in about a second. The version of video-desk (the `vers
 page, so after a version bump only `build` and `compile` run. Stages that do not wait for one
 another run side by side. At the end it prints each stage's result and seconds, and the end of the log of a stage
 that failed; the whole log is `target/verify/<stage>.log`. `bin/verify --force` runs every stage
-again, except `deps` and `browser`, which depend on `client/package.json` and its lock file
-alone, and `chrome`, which depends on the version `bin/browser` pins.
+again, except `deps`, which depends on `client/package.json` and its lock file alone, and
+`chrome`, which depends on the version `bin/browser` pins.
 
 | Stage | What it checks | In `quick` |
 |---|---|---|
@@ -1694,9 +1694,7 @@ alone, and `chrome`, which depends on the version `bin/browser` pins.
 | `clippy` | Clippy, with warnings as errors | yes |
 | `unit-rust` | the Rust unit tests | yes |
 | `chrome` | `bin/browser` fetches the browser the page tests drive, chrome-headless-shell and chromedriver of the version it pins, into `~/.cache/video-desk/browser/` once | no |
-| `integration` | `cargo test`: every Rust test, among them those that run the real binary, and the page tests of `tests/page.rs` in that browser, one after another | no |
-| `browser` | installs Chromium for Playwright | no |
-| `e2e` | Playwright drives the page of the real binary in Chromium | no |
+| `integration` | `cargo test`: every Rust test, among them those that run the real binary, and the page tests (`tests/page.rs`) in that browser, one after another | no |
 
 The page's tests in jsdom (`client/src/pages/page.*.test.ts`) open the whole page against a
 desk in memory (`client/src/testing/desk.ts`), which answers with copies of samples of the real
@@ -1711,24 +1709,19 @@ SAMPLES=write cargo test --test desk samples::
 git diff client/src/testing/samples
 ```
 
-The integration and end-to-end tests start the real binary with stand-ins for ComfyUI,
-gpu-switch, the LLM and the depot (`tests/support/fakes.py`), so they need neither a GPU nor
-those services. They start the binary and the stand-ins with `DESK_TEMPO=10`: the desk looks
-again ten times as often at what it waits for, and so do the stand-ins and, in the end-to-end
-run, the page; how long anything may take is not changed.
+The integration tests start the real binary with stand-ins for ComfyUI, gpu-switch, the LLM
+and the depot (`tests/support/fakes.py`), so they need neither a GPU nor those services. They
+start the binary and the stand-ins with `DESK_TEMPO=10`: the desk looks again ten times as often
+at what it waits for, and so do the stand-ins and, in the page tests, the page; how long anything
+may take is not changed.
 
-The end-to-end tests run side by side in `E2E_WORKERS` browsers (one when it is unset).
-`bin/verify` sets it from the memory the system can spare (one below 3.3 GiB, two below 4 GiB,
-four from 4 GiB on): with their desks and stand-ins, four browsers take up to about 1.9 GiB and
-two about 1.3 GiB (the summed PSS of all their processes at its peak, on Linux), which leaves
-2 GiB to the rest of the machine. These amounts are with the small young generation that
-`bin/verify` gives Playwright's node processes (`NODE_OPTIONS=--max-semi-space-size=2`, unless
-`NODE_OPTIONS` names one).
-`E2E_WORKERS=1 bin/verify` runs them one by one. Each browser has a desk of its own on 5 ports
-(the desk and its stand-ins), from port 5290 for the first and 20 ports further for each next
-one. `E2E_PORT` moves them, so that two copies of the repository can run the tests at once when
-their `E2E_PORT` lie 20 times the browsers apart. When something else holds one of these ports as a run begins, the run stops before
-its first test and the error names the port.
+The page tests are only what needs a browser's engine: where things lie and how big they are,
+what is over what, the colours the theme resolves to, decoded videos, scrolling, and the mouse
+and the finger dragged over the page. They drive one browser through chromedriver and run one
+after another, in groups: each group starts a desk with stand-ins of its own on free ports, and
+lays out what its tests begin with through the desk's API. The tests of each part of the page
+lie in `tests/page/<part>.rs`, with the groups they run in; what the page tests find and measure
+on the page is `tests/support/page.js`.
 
 To run some tests alone:
 
@@ -1739,8 +1732,6 @@ cargo test --test desk -- --skip restart::     # the others
 cargo test --test page -- "title"              # the page tests whose title has these words
 SHOTS=/tmp/shots cargo test --test page        # and pictures of the page for a person to look at
 npm --prefix client test -- page.order         # the page's tests in jsdom of one file
-npm --prefix client run test:e2e -- -g "title" # the end-to-end tests whose title has these words
-E2E_WORKERS=4 npm --prefix client run test:e2e # every end-to-end test, in four browsers
 ```
 
 ## License

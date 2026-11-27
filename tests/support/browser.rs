@@ -396,6 +396,12 @@ impl Page {
     /// anything), as a network that drops them does; none, when `patterns` is empty.
     pub async fn block(&self, patterns: &[&str]) {
         self.cdp("Network.enable", json!({})).await;
+        // what the browser keeps of an answer would be read without a request
+        self.cdp(
+            "Network.setCacheDisabled",
+            json!({"cacheDisabled": !patterns.is_empty()}),
+        )
+        .await;
         self.cdp("Network.setBlockedURLs", json!({"urls": patterns}))
             .await;
     }

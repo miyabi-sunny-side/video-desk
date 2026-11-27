@@ -15,16 +15,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 MEMO = ROOT / "target" / "verify"
 
-# What a stage reads, as git pathspecs from the repository root. A pathspec that leaves files
-# out (":!") leaves them out of the whole list it is in, whatever else the list names.
+# What a stage reads, as git pathspecs from the repository root.
 LOCK = ["client/package.json", "client/package-lock.json"]
-# What the page is built from: `client/` without its browser tests.
-CLIENT = ["client", ":!client/e2e", ":!client/playwright.config.ts", "Cargo.toml"]
-# What the formatter and the type check read: the page, and the Playwright config, which their
-# globs (`*.ts`) take in.
-TOOLED = ["client", ":!client/e2e", "Cargo.toml"]
+# What the page is built from, and what the formatter and the type check read.
+CLIENT = ["client", "Cargo.toml"]
 RUST = ["src", "tests", "build.rs", "Cargo.toml", "Cargo.lock", "clippy.toml", "rust-toolchain.toml"]
-WHOLE = ["client"] + RUST
 # What fetches the browser the page tests (tests/page.rs) drive, and pins its version.
 BROWSER = ["bin/browser"]
 
@@ -33,8 +28,8 @@ CLIPPY = ["cargo", "clippy", "--all-targets", "--all-features", "--", "-D", "war
 # name: (command, the stages it waits for, what it reads, whether `quick` runs it)
 STAGES = {
     "deps": (NPM + ["ci"], [], LOCK, True),
-    "format": (NPM + ["run", "format:check"], ["deps"], TOOLED, True),
-    "check": (NPM + ["run", "check"], ["deps"], TOOLED, True),
+    "format": (NPM + ["run", "format:check"], ["deps"], CLIENT, True),
+    "check": (NPM + ["run", "check"], ["deps"], CLIENT, True),
     "unit-client": (NPM + ["test"], ["deps"], CLIENT, True),
     "design": (NPM + ["run", "lint:design"], ["deps"], LOCK + ["DESIGN.md"], True),
     "build": (NPM + ["run", "build"], ["deps"], CLIENT, True),
@@ -48,8 +43,6 @@ STAGES = {
     # every Rust test (`--test` would leave out a file it does not name, and the doc tests), on
     # past a failing one; the page tests among them, one after another in one browser
     "integration": (["cargo", "test", "--locked", "--no-fail-fast"], ["compile", "chrome"], CLIENT + RUST + BROWSER, False),
-    "browser": (["npx", "--prefix", "client", "playwright", "install", "chromium"], ["deps"], LOCK, False),
-    "e2e": (NPM + ["run", "test:e2e"], ["compile", "browser", "integration"], WHOLE, False),
 }
 # The environment a stage's tests read besides its files: `tests/desk.rs` runs the desk at the
 # tempo DESK_TEMPO names.
@@ -61,7 +54,7 @@ VERSIONED = {"build"}
 MANIFESTS = {"Cargo.toml", "Cargo.lock"}
 # What `--force` does not run again: what these install changes with the lock file, or with
 # the version bin/browser pins, alone.
-KEPT = {"deps", "browser", "chrome"}
+KEPT = {"deps", "chrome"}
 
 
 def chosen(stages, quick):
@@ -82,43 +75,6 @@ def asked(name, environ):
     """What the stage `name` is asked to do: its command, and the values of the environment
     variables its tests read."""
     return STAGES[name][0] + [f"{key}={environ.get(key, '')}" for key in ENVIRONMENT.get(name, [])]
-
-
-# From how much spare memory (GiB) the browser tests run 4 and 2 side by side: what they take
-# at their peak over every test (measured 2026-11-26, 4: 1.9 GiB, 2: 1.3) and 2 GiB left to the
-# rest of the machine.
-ROOM = ((4, 4.0), (2, 3.3))
-# What node is told for the browser tests: a Playwright worker keeps a young generation of about
-# 100 MiB that its tests do not fill (measured 2026-11-26 over every test: 4 workers 1.3 -> 0.8
-# GiB, as fast).
-NODE_YOUNG = "--max-semi-space-size=2"
-
-
-def workers(free):
-    """How many browsers the end-to-end tests run side by side, with `free` GiB of memory to
-    spare (ROOM)."""
-    return next((count for count, room in ROOM if free >= room), 1)
-
-
-def available(meminfo):
-    """The memory the system can spare, in GiB, as /proc/meminfo tells it."""
-    found = re.search(r"(?m)^MemAvailable:\s+(\d+) kB$", meminfo)
-    return int(found.group(1)) / (1 << 20) if found else 0.0
-
-
-def environment(name, environ, meminfo):
-    """The environment the stage `name` runs in: node in the end-to-end tests keeps a small young
-    generation, unless NODE_OPTIONS names one (V8 reads `_` and `-` alike), and they are told
-    how many workers to run, unless E2E_WORKERS asks for a count."""
-    env = dict(environ)
-    if name != "e2e":
-        return env
-    options = env.get("NODE_OPTIONS", "")
-    if "--max-semi-space-size" not in options.replace("_", "-"):
-        env["NODE_OPTIONS"] = f"{options} {NODE_YOUNG}".strip()
-    if "E2E_WORKERS" not in env:
-        env["E2E_WORKERS"] = str(workers(available(meminfo)))
-    return env
 
 
 def digest(command, files):
@@ -169,10 +125,8 @@ def run(name, force):
     if same and not force and (made is None or (ROOT / made).exists()):
         return name, "same", time.monotonic() - began
     memo.unlink(missing_ok=True)
-    meminfo = Path("/proc/meminfo")
-    env = environment(name, os.environ, meminfo.read_text() if meminfo.is_file() else "")
     with open(MEMO / f"{name}.log", "wb") as log:
-        code = subprocess.run(command, cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, check=False).returncode
+        code = subprocess.run(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=False).returncode
     if code == 0 and now is not None:
         memo.write_text(now)
     return name, "ok" if code == 0 else "FAILED", time.monotonic() - began

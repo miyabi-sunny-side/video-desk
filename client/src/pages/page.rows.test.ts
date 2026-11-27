@@ -1,6 +1,6 @@
 // The jobs put at another place of the list, with the keys, and under another label from their
 // cards: in jsdom, on the stand-in for the desk. Where a drag with the mouse or a finger drops a
-// row is read off where the rows lie, which Playwright looks at (client/e2e/desk.spec.ts); what
+// row is read off where the rows lie, which the page tests look at (tests/page.rs); what
 // the desk keeps of an order and of a move is tests/desk.rs's.
 import {
   cleanup,
@@ -258,7 +258,7 @@ function six(order: number[]) {
 }
 
 it("folded rows are put in another order with the mouse and the keys; an open card is open again after a drag", async () => {
-  // as a drag with the mouse left them (where it drops the first is Playwright's): the first
+  // as a drag with the mouse left them (where it drops the first is tests/page.rs's): the first
   // below the third
   six([1, 2, 0, 3, 4, 5]);
   await ready(desk);
@@ -294,7 +294,7 @@ it("folded rows are put in another order with the mouse and the keys; an open ca
   expect(listed()).toEqual(SIX);
 
   // the first put below the fourth (as the mouse drops it, by where the rows lie, is
-  // Playwright's): what was the second is open again, wherever it is now, and has no mark
+  // tests/page.rs's): what was the second is open again, wherever it is now, and has no mark
   grip(0).focus();
   for (let step = 0; step < 3; step += 1) {
     await press("ArrowDown");

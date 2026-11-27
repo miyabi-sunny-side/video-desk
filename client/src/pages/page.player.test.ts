@@ -3,7 +3,7 @@
 // videos read their files as `films` has them, and where one stands and that it ended a test
 // says, as the browser tells the page. The plan of the whole (lib/preview.ts) has tests of its
 // own; what the browser puts on the screen (the colours of the pictures, the time it takes to
-// play) is for client/e2e.
+// play) is for tests/page.rs.
 import {
   cleanup,
   fireEvent,

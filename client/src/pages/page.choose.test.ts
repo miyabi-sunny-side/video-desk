@@ -1,7 +1,7 @@
 // The takes of a card: turned through and played, adopted, and deleted from their menu, with
 // the mouse and with the keyboard. In jsdom, on the stand-in for the desk: the takes a job has
 // after each change are the states the real desk answered (samples), and which take it then
-// uses is tests/desk.rs's. What a decoded video shows (its colours) is Playwright's.
+// uses is tests/desk.rs's. What a decoded video shows (its colours) is tests/page.rs's.
 import {
   cleanup,
   fireEvent,
@@ -94,7 +94,7 @@ it("the takes of a card are turned through and played, adopted by a double click
   // the adopted take: its number in bold, and nothing beside it
   expect(pickOf(card(), 1).querySelector(".n.adopted")?.textContent).toBe("1");
   expect(card().querySelectorAll(".takes .adopted")).toHaveLength(1);
-  // the video on show is the adopted take's (what it shows decoded is Playwright's)
+  // the video on show is the adopted take's (what it shows decoded is tests/page.rs's)
   expect(video()!.getAttribute("src")).toBe(source(1));
   expect(card().textContent).not.toContain("これを使う");
   expect(card().querySelectorAll(".count .spinner")).toHaveLength(1);
@@ -189,7 +189,7 @@ it("the takes of a card are turned through and played, adopted by a double click
 
   // one red bin, in the foot, for the whole card; no bin beside a take
   expect(binsOf(card())).toHaveLength(1);
-  // in the colour of danger (what that colour is, resolved, is Playwright's)
+  // in the colour of danger (what that colour is, resolved, is tests/page.rs's)
   expect(getComputedStyle(binsOf(card())[0]).color).toBe("var(--c-danger)");
   expect(within(takeList(card())!).queryAllByRole("button")).toHaveLength(0);
 

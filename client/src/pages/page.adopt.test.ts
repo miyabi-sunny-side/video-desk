@@ -197,7 +197,7 @@ it("a double click adopts a take that was made and no other; the last of two in 
   expect(checked(card(), 5)).toBe(true);
   expect(adoptions()).toEqual([]);
   expect(pillName(card(), 1)).toMatch(/・採用$/);
-  // where the foot of the card stays is Playwright's (its place on screen)
+  // where the foot of the card stays is tests/page.rs's (its place on screen)
   await pressPick(card(), 1);
   await waitFor(() => expect(videoOf(card()).paused).toBe(false));
 
@@ -237,7 +237,7 @@ it("a right click opens the menu of a take under its pill and turns nothing; 採
   await unfold(card());
   await menuOf(card(), 3);
   expect(checked(card(), 1)).toBe(true);
-  // where the menu lies (under the pill) is Playwright's
+  // where the menu lies (under the pill) is tests/page.rs's
   expect(takeMenu()!.getAttribute("aria-label")).toBe("候補 3");
   expect(
     within(takeMenu()!)
@@ -373,7 +373,7 @@ it("every card has one red bin at the right end of its foot, which asks about th
   expect(within(cards()[2]).getByRole("status").textContent).toContain(
     "生成中",
   );
-  // its colour, and where it lies, are Playwright's
+  // its colour, and where it lies, are tests/page.rs's
   for (const n of [0, 1, 2]) {
     await unfold(cards()[n]);
     expect(binsOf(cards()[n])).toHaveLength(1);

@@ -2,7 +2,7 @@
 // and the end of the videos. In jsdom, on the stand-in for the desk: the videos read their
 // files as `films` has them, and where one stands and that it ended a test says, as the
 // browser tells the page. Where the player and what closes it lie on the screen is for
-// client/e2e.
+// tests/page.rs.
 import {
   cleanup,
   fireEvent,

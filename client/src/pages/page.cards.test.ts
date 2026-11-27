@@ -1,6 +1,6 @@
 // The cards of the list, folded into rows and opened: in jsdom, on the stand-in for the desk.
 // Where the rows lie and how tall they are (whether all six fit the window, what a press at a
-// point of a row reaches) is the Playwright tests'.
+// point of a row reaches) is the page tests' (tests/page.rs).
 import {
   cleanup,
   fireEvent,
@@ -140,7 +140,7 @@ it("a row opens its card when pressed, and folds it when pressed again", async (
   await sixShown();
   const card = cards()[1];
   // what lies over the row lets a press through to it (where a press at a point lands is the
-  // Playwright test's): its words, its small picture, the mark of its kind and the chevron
+  // tests/page.rs's): its words, its small picture, the mark of its kind and the chevron
   for (const over of [".line", ".thumb", ".kind", ".marks"]) {
     const part = card.querySelector<HTMLElement>(`:scope > ${over}`)!;
     expect(getComputedStyle(part).pointerEvents, over).toBe("none");
@@ -197,7 +197,7 @@ it("a row is opened and folded with the keyboard, and shows that it is focused",
     }),
   ).toBe(opener(cards()[4]));
   // focused from the keyboard, it is what the ring of global.sass is drawn on (the ring itself,
-  // which jsdom does not compute for :focus-visible, is the Playwright test's)
+  // which jsdom does not compute for :focus-visible, is tests/page.rs's)
   expect(row.matches(":focus-visible")).toBe(true);
   await press("Enter");
   expect(row.getAttribute("aria-expanded")).toBe("true");

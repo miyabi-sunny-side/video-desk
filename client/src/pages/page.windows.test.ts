@@ -1,6 +1,6 @@
 // The windows of the page, what they offer and what is in front: in jsdom, on the stand-in for
 // the desk. Which window is in front of the videos and the header is told by the rules of the
-// DOM and of CSS (testing/stack.ts); where a window lies on the screen is Playwright's.
+// DOM and of CSS (testing/stack.ts); where a window lies on the screen is tests/page.rs's.
 import {
   cleanup,
   fireEvent,

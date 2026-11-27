@@ -1,6 +1,6 @@
 // The page in jsdom: opened on the stand-in for the desk (desk.ts), found by roles and names as
 // a person finds what is on it, and worked with events fired at it. The helpers are named as
-// those of client/e2e/desk.spec.ts are. A test file of the page ends each test with `cleanup`.
+// those of tests/support/page.js are. A test file of the page ends each test with `cleanup`.
 import {
   cleanup,
   configure,

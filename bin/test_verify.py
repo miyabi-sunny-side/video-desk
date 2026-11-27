@@ -49,7 +49,7 @@ def lock(own="0.1.28", dep="0.8.9"):
 class Chosen(unittest.TestCase):
     def test_quick_leaves_out_what_needs_the_binary_or_a_browser(self):
         left_out = set(verify.STAGES) - set(verify.chosen(verify.STAGES, quick=True))
-        self.assertEqual(left_out, {"chrome", "integration", "browser", "e2e"})
+        self.assertEqual(left_out, {"chrome", "integration"})
 
     def test_the_whole_run_takes_every_stage_in_the_order_listed(self):
         self.assertEqual(verify.chosen(verify.STAGES, quick=False), list(verify.STAGES))
@@ -93,58 +93,6 @@ class Asked(unittest.TestCase):
     def test_the_rest_of_the_environment_is_not(self):
         self.assertEqual(verify.asked("integration", {"HOME": "/elsewhere"}), verify.asked("integration", {}))
         self.assertEqual(verify.asked("unit-rust", {"DESK_TEMPO": "1"}), verify.asked("unit-rust", {}))
-
-
-class Workers(unittest.TestCase):
-    def test_the_browsers_run_side_by_side_as_far_as_the_free_memory_lets_them(self):
-        for free, count in ((0, 1), (3.29, 1), (3.3, 2), (3.99, 2), (4, 4), (60, 4)):
-            with self.subTest(free=free):
-                self.assertEqual(verify.workers(free), count)
-
-    def test_four_run_while_the_machine_makes_a_video_with_6_to_8_gib_to_spare(self):
-        for free in (6, 7.9):
-            with self.subTest(free=free):
-                self.assertEqual(verify.workers(free), 4)
-
-
-class Available(unittest.TestCase):
-    MEMINFO = "MemTotal:       65536000 kB\nMemFree:         1000000 kB\nMemAvailable:    8388608 kB\n"
-
-    def test_the_free_memory_is_read_in_gib(self):
-        self.assertEqual(verify.available(self.MEMINFO), 8.0)
-
-    def test_a_system_that_does_not_tell_it_has_none_to_spare(self):
-        self.assertEqual(verify.available("MemTotal:       65536000 kB\n"), 0.0)
-
-
-class Environment(unittest.TestCase):
-    MEMINFO = "MemAvailable:    8388608 kB\n"
-
-    def test_the_browser_tests_are_given_as_many_workers_as_the_memory_lets_them(self):
-        self.assertEqual(
-            verify.environment("e2e", {"HOME": "/h"}, self.MEMINFO),
-            {"HOME": "/h", "NODE_OPTIONS": "--max-semi-space-size=2", "E2E_WORKERS": "4"},
-        )
-
-    def test_a_count_that_is_asked_for_is_kept(self):
-        self.assertEqual(
-            verify.environment("e2e", {"E2E_WORKERS": "1"}, self.MEMINFO),
-            {"E2E_WORKERS": "1", "NODE_OPTIONS": "--max-semi-space-size=2"},
-        )
-
-    def test_node_options_that_are_set_are_kept_and_the_young_generation_is_added_after_them(self):
-        env = verify.environment("e2e", {"NODE_OPTIONS": "--trace-warnings"}, self.MEMINFO)
-        self.assertEqual(env["NODE_OPTIONS"], "--trace-warnings --max-semi-space-size=2")
-
-    def test_a_young_generation_that_is_asked_for_is_kept(self):
-        for asked in ("--max-semi-space-size=16", "--trace-warnings --max_semi_space_size=16"):
-            with self.subTest(asked=asked):
-                self.assertEqual(verify.environment("e2e", {"NODE_OPTIONS": asked}, self.MEMINFO)["NODE_OPTIONS"], asked)
-
-    def test_the_other_stages_run_in_the_environment_as_it_is(self):
-        for name in ("integration", "unit-client", "check"):
-            with self.subTest(name=name):
-                self.assertEqual(verify.environment(name, {"HOME": "/h"}, self.MEMINFO), {"HOME": "/h"})
 
 
 class Digest(unittest.TestCase):
@@ -215,13 +163,11 @@ class Read(unittest.TestCase):
         "client/package.json": "",
         "client/package-lock.json": "",
         "client/tsconfig.json": "",
-        "client/playwright.config.ts": "",
+        "client/vitest.config.ts": "",
         "client/src/lib/view.ts": "",
         "client/src/pages/page.order.test.ts": "",
         "client/src/testing/desk.ts": "",
         "client/src/testing/samples/info.json": "",
-        "client/e2e/desk.spec.ts": "",
-        "client/e2e/serve.sh": "",
         "client/.svelte-check/cache": "",
         "client/dist/index.html": "",
         "target/verify/build.ok": "",
@@ -242,8 +188,8 @@ class Read(unittest.TestCase):
         }
 
     def test_each_file_is_read_by_the_stages_that_depend_on_it(self):
-        client = {"format", "check", "unit-client", "build", "integration", "e2e"}
-        rust = {"fmt", "clippy", "unit-rust", "integration", "e2e"}
+        client = {"format", "check", "unit-client", "build", "integration"}
+        rust = {"fmt", "clippy", "unit-rust", "integration"}
         expected = {
             "README.md": set(),
             "DESIGN.md": {"design"},
@@ -259,10 +205,9 @@ class Read(unittest.TestCase):
             # tests (integration) compare the desk with it
             "client/src/testing/samples/info.json": client,
             "client/tsconfig.json": client,
-            "client/e2e/desk.spec.ts": {"e2e"},
-            "client/e2e/serve.sh": {"e2e"},
-            "client/playwright.config.ts": {"format", "check", "e2e"},
-            "client/package-lock.json": client | {"deps", "design", "browser"},
+            # the settings of the page's tools: the formatter and the type check read them too
+            "client/vitest.config.ts": client,
+            "client/package-lock.json": client | {"deps", "design"},
             "src/job.rs": rust,
             "tests/desk.rs": rust,
             "tests/support/fakes.py": rust,
