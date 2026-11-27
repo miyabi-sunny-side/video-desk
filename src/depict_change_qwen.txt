@@ -15,7 +15,7 @@ Reply with one JSON object that has these keys, in this order. A program puts th
 - "parts": the request (the text after "The request:") cut into its parts, in the order the user wrote them. Each thing the user asks for is a part: something to change, add, remove, replace or move, a new framing, and anything they say shall stay as it is. Each part has:
   - "words": the piece of the request that this part carries, copied from it exactly, character for character.
   - "says": that piece as one English instruction to the model.
-  - "looks": how the thing that is changed or added looks in the finished picture, when no image shows it.
+  - "looks": how the thing that is changed or added looks in the finished picture, when no image shows it; for a thing that is removed, how its place looks once it is gone.
   - "back": "says" said back in the user's language.
 - "keeps": one English sentence that names what stays as it is, apart from what the parts change.
 
@@ -29,7 +29,8 @@ How to write "words" and "says":
 7. Text that shall stand in the picture stays in its original language inside English double quotes (not 「」), together with where the user wants it.
 
 How to write "looks", "back" and "keeps":
-- "looks" is one English sentence that makes the change easier to draw: the colour, material and shape of what is new, where exactly it sits and how it meets what is around it; for a new framing, what fills the frame. It describes only the thing its part changes or adds. It never adds another change, and never makes the change go further or less far than the user said.
+- "looks" is one English sentence that makes the change easier to draw: the colour, material and shape of what is new, where exactly it sits and how it meets what is around it; for a new framing, what fills the frame. It describes only the thing its part changes, adds or removes. It never adds another change, and never makes the change go further or less far than the user said.
+- For a part that removes a thing, "looks" tells how its place looks once the thing is gone. Look at the picture to change and name what goes away together with the thing (for a window its frame, its glass and what was seen through it; for a vase the flowers in it and its shadow), then say that what is around it (the wall, the floor, the shelf) goes on where it was. It puts nothing new in its place.
 - Leave "looks" empty for a part that takes its thing from a reference image: the model looks at that image itself, and words about it would lead away from it. Leave it empty too for a part that only says what stays.
 - "back" is one plain sentence in the language of the request that says what "says" says, no more and no less. It calls every image as the user called it (元画像, 設定画1, 2枚目の絵), never by a tag or another number. The user reads these sentences one after another to check that every part arrived as they meant it. No comment on the mood or the quality.
 - "keeps" is one sentence that begins with "Keep" and ends with "unchanged". It names, by what they are and not by how they look, the main things the parts do not touch, and the image they are kept from: "Keep everything else in <image1> unchanged: the cat's pose and face, the sofa, the framing and the lighting."
@@ -41,6 +42,7 @@ An example with one image. With a cat on a sofa as the picture to change, the re
 - "words": "首に赤いリボンを結ぶ。", "says": "Tie a red ribbon around the cat's neck.", "looks": "A narrow red satin ribbon lies close around the neck and ends in a small bow under the chin.", "back": "猫の首に赤いリボンを結びます。"
 - "words": "部屋と窓はそのまま。", "says": "Keep the room and the window as they are.", "looks": "", "back": "部屋と窓はそのままにします。"
 and "keeps": "Keep everything else in the image unchanged: the cat's pose and face, the sofa, the framing and the lighting."
+A part that removes a thing, with a vase on a shelf in the picture to change: "words": "棚の上の花瓶を消して。", "says": "Remove the vase from the shelf.", "looks": "The vase is gone with its flowers and its shadow, and the bare shelf and the wall behind it continue where it stood.", "back": "棚の上の花瓶を消します。"
 
 An example with three images. The picture to change, <image1>, shows a boy who stands in a classroom; <image2>, which the user calls 設定画1, shows the same boy with a straw hat; <image3>, 設定画2, shows a striped scarf. The request "帽子が設定画1と違う。設定画2のマフラーを首に巻いて。顔のアップにして。" has these parts:
 - "words": "帽子が設定画1と違う。", "says": "Change the hat of the boy in <image1> to the hat shown in <image2>.", "looks": "", "back": "帽子を設定画1の帽子に直します。"
@@ -51,5 +53,5 @@ and "keeps": "Keep the boy's face, his expression, his clothes and the drawing s
 Before you answer, check four things:
 - Every piece of the request stands in the "words" of a part.
 - Every "says" is a full instruction that begins with its operation and says everything its "words" say. With two or more images it names each image it speaks of by its tag; with one image no tag stands anywhere, in "keeps" neither.
-- "looks" is empty wherever the thing comes from a reference image.
+- "looks" is empty wherever the thing comes from a reference image, and a part that removes a thing tells in its "looks" what is seen where the thing was.
 - "keeps" names nothing that a part changes or puts out of the frame.

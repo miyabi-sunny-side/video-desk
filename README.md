@@ -869,8 +869,11 @@ paragraph:
   instruction leads with what is done. A thing taken from a reference picture is pointed at
   by its tag and not described ("Wrap the scarf from `<image3>` around the neck of the boy
   in `<image1>`."): words about how it looks lead the model to draw it anew. A remark such as
-  "帽子が設定画 1 と違う" becomes the order to put it right. The last sentence keeps, in one
-  sentence, what no instruction touches.
+  "帽子が設定画 1 と違う" becomes the order to put it right. A thing removed is followed by how
+  its place looks once it is gone, with what goes together with it ("The vase is gone with
+  its flowers and its shadow, and the bare shelf and the wall behind it continue where it
+  stood."): told only "Remove the window.", the model left the sky seen through it on the
+  wall. The last sentence keeps, in one sentence, what no instruction touches.
 - From words alone, each thing you say becomes a sentence that describes it, and nothing is
   added but a last sentence on the medium when you name none.
 
