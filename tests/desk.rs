@@ -1901,6 +1901,64 @@ async fn a_gpu_that_was_given_back_and_is_found_taken_is_not_trusted() {
 }
 
 #[tokio::test]
+async fn a_gpu_the_switch_keeps_for_the_tenant_keeps_the_model_the_desk_sent() {
+    let rig = Rig::two().await;
+    rig.set("release_keeps", "");
+    rig.set("hold", "");
+    let id = rig.ordered(with_model("一本目", "本体 A")).await;
+    rig.reaches(&id, "generating").await;
+    // the queue is held: the desk gives the GPU back once the take is made, and is idle
+    let (status, held) = rig
+        .send(
+            reqwest::Method::PUT,
+            "/api/hold",
+            json!({"by": "render", "reason": "確認"}),
+        )
+        .await;
+    assert_eq!(status, 200, "{held}");
+    rig.clear("hold");
+    rig.reaches(&id, "done").await;
+    let (_, standing) = rig.get("/api/hold?wait=20").await;
+    assert_eq!(standing["idle"], true, "{standing}");
+    nothing_to_give_back(&rig).await;
+    assert_eq!(rig.posts("gpu-switch", "/api/release").len(), 1);
+    assert_eq!(
+        std::fs::read_to_string(rig.path("owner")).unwrap(),
+        "video",
+        "the switch kept the tenant the owner"
+    );
+    let (status, _) = rig
+        .send(reqwest::Method::DELETE, "/api/hold", Value::Null)
+        .await;
+    assert_eq!(status, 200);
+
+    let id = rig.ordered(with_model("二本目", "本体 A")).await;
+    rig.reaches(&id, "done").await;
+    assert_eq!(
+        rig.swaps(),
+        ["model-a.safetensors", "model-a.safetensors"],
+        "ComfyUI still holds the model the desk sent"
+    );
+    let id = rig.ordered(with_model("三本目", "本体 B")).await;
+    let job = rig.reaches(&id, "done").await;
+    assert_eq!(
+        rig.swaps(),
+        [
+            "model-a.safetensors",
+            "model-a.safetensors",
+            "free",
+            "model-b.safetensors"
+        ],
+        "another model is swapped in as before"
+    );
+    assert!(
+        job["took"]["swapping"].as_f64().is_some_and(|s| s > 0.0),
+        "known to be a swap: {job}"
+    );
+    assert_eq!(rig.most_held(), "1");
+}
+
+#[tokio::test]
 async fn a_gpu_another_program_took_for_the_tenant_while_the_desk_waited_is_not_trusted() {
     let rig = Rig::two().await;
     rig.set("gpu_busy", "");

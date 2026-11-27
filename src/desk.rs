@@ -2942,21 +2942,29 @@ impl Desk {
             let kept = std::fs::read(&self.borrowed_file).ok();
             let from = kept.and_then(|kept| serde_json::from_slice::<Borrowed>(&kept).ok());
             let from = from.and_then(|borrowed| borrowed.from);
-            if let Err(e) = switch.give_back().await {
-                *refusals = refusals.saturating_add(1);
-                if *refusals == 1 {
-                    warn!("the GPU was not given back: {e}; it is asked again");
+            let kept = match switch.give_back().await {
+                Ok(kept) => kept,
+                Err(e) => {
+                    *refusals = refusals.saturating_add(1);
+                    if *refusals == 1 {
+                        warn!("the GPU was not given back: {e}; it is asked again");
+                    }
+                    return false;
                 }
-                return false;
-            }
+            };
             info!(
                 from = from.as_deref().unwrap_or("nobody"),
                 refused = *refusals,
+                kept,
                 "gave the GPU back"
             );
             *refusals = 0;
-            // whoever has the GPU next may load any model
-            self.holds(Held::Unknown);
+            // Whoever has the GPU next may load any model. gpu-switch that keeps the tenant
+            // the owner keeps ComfyUI and its model too: a tenant that has it next is told so
+            // when it asks (`changed`), and others that use ComfyUI meanwhile are seen there.
+            if !kept {
+                self.holds(Held::Unknown);
+            }
         }
         self.borrowed.store(false, Ordering::SeqCst);
         if let Err(e) = std::fs::remove_file(&self.borrowed_file)

@@ -980,7 +980,7 @@ holds and, before it queues a job, decides:
 | The last job it sent ComfyUI was made with this model, and nothing of others has run since | Nothing |
 | gpu-switch says that it has just handed the GPU to the tenant (`changed`), so ComfyUI was started or emptied | Nothing |
 | The last job it sent ComfyUI was made with another model | Has ComfyUI let go (below) |
-| Nothing: video-desk has just started, it has given the GPU back since, the tenant had the GPU already when it was granted, or ComfyUI has run a prompt of others since the last job | The same, in case it is another model |
+| Nothing: the tenant had the GPU already when it was granted, and video-desk has just started or has given the GPU back since (gpu-switch 0.1.9 and later keep the tenant the owner then, with ComfyUI and its model, until another tenant asks: that is known); or ComfyUI has run a prompt of others since the last job | The same, in case it is another model |
 
 Prompts reach ComfyUI by other means as well: from its own page, from a script that runs as
 the same tenant, or from a second video-desk. Each is made with the model its graph names.

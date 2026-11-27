@@ -132,6 +132,14 @@ pub fn done(status: u16, body: &Value) -> Result<Done, String> {
     }
 }
 
+/// Whether the answer to `POST /api/release` keeps `tenant` the owner: gpu-switch 0.1.9 and
+/// later end its holds but keep it, ComfyUI and the model ComfyUI holds as they are, until
+/// another tenant asks. An older one, or one that handed the GPU on, does not say so.
+#[must_use]
+pub fn kept_owner(body: &Value, tenant: &str) -> bool {
+    body["changed"] == false && body["owner"] == tenant
+}
+
 /// When gpu-switch took the GPU back from `tenant` because the service it runs gave no
 /// answer, as `GET /api/status` tells (`taken_back` with `reason` `hung`), in Unix seconds:
 /// it stopped ComfyUI then. `None` when the last take-back it tells is not such a one.
@@ -253,8 +261,9 @@ impl Switch {
         asked(status, &body, &tenants).map_err(Unasked::Failed)
     }
 
-    /// Gives the GPU back while the tenant still owns it.
-    pub async fn give_back(&self) -> Result<(), String> {
+    /// Gives the GPU back while the tenant still owns it. Answers whether gpu-switch kept the
+    /// tenant the owner, ComfyUI and its model with it ([`kept_owner`]).
+    pub async fn give_back(&self) -> Result<bool, String> {
         let response = self
             .http
             .post(format!("{}/api/release", self.gpu.switch))
@@ -263,11 +272,12 @@ impl Switch {
             .send()
             .await
             .map_err(|e| format!("gpu-switch did not answer: {e}"))?;
-        if response.status().is_success() {
-            Ok(())
-        } else {
-            Err(format!("gpu-switch: HTTP {}", response.status()))
+        let status = response.status();
+        if !status.is_success() {
+            return Err(format!("gpu-switch: HTTP {status}"));
         }
+        let body: Value = response.json().await.unwrap_or(Value::Null);
+        Ok(kept_owner(&body, &self.gpu.tenant))
     }
 
     /// Takes the GPU back from the tenant by force, lease and all: gpu-switch ends its jobs and
@@ -403,6 +413,34 @@ mod tests {
             }),
             "renewed as often as gpu-switch does by default, when it does not say"
         );
+    }
+
+    #[test]
+    fn a_tenant_that_gave_the_gpu_back_is_kept_only_where_the_switch_says_so() {
+        // as gpu-switch 0.1.9 answers a release by the owner with no job running
+        let kept = json!({"from": "video", "to": "video", "owner": "video", "changed": false,
+            "forced": false, "freed": true, "previous": null});
+        assert!(kept_owner(&kept, "video"));
+        for (answer, why) in [
+            (
+                json!({"from": "video", "to": null, "owner": null, "changed": true, "freed": true}),
+                "an older gpu-switch leaves the GPU with nobody",
+            ),
+            (
+                json!({"from": "render", "to": null, "owner": "render", "changed": false}),
+                "another tenant has it",
+            ),
+            (
+                json!({"owner": "video", "changed": true}),
+                "it was handed over in between",
+            ),
+            (json!({"owner": "video"}), "an answer that does not say"),
+            (json!({"changed": false}), "an answer that does not say"),
+            (Value::Null, "no JSON"),
+        ] {
+            assert!(!kept_owner(&answer, "video"), "{why}: {answer}");
+        }
+        assert!(!kept_owner(&kept, "image"), "kept for another tenant");
     }
 
     #[test]

@@ -72,6 +72,10 @@ gpu-switch (SWITCH_PORT), as gpu-switch 0.1.4 answers, with leases: a request wi
                 because ComfyUI gave no answer (taken_back with reason "hung"): ComfyUI was
                 stopped, and the request starts it anew (the flag is removed)
   release_hold  while present, POST /api/release is not answered
+  release_keeps while present, POST /api/release (without "force") by the owner answers as
+                gpu-switch 0.1.9 does: it ends the tenant's lease and keeps it the owner, ComfyUI
+                and its models as they are ("owner" the tenant, "changed" false). Absent, it
+                answers as gpu-switch 0.1.4: the GPU goes to nobody and ComfyUI is emptied
   POST /api/release with "force" takes the GPU and the lease from the tenant and stops ComfyUI,
   as the real one's evict and the stop of its units do
   A holder of a lease that gives the GPU back leaves stopped_before_done: ComfyUI would be
@@ -727,6 +731,13 @@ class Switch(Base):
                 return self.answer({"from": before, "to": None, "owner": None, "changed": before is not None, "forced": True, "freed": True})
             before = self.owner()
             changed = before == data.get("tenant")
+            if changed and flag("release_keeps"):
+                with lock:
+                    held = lease[0]
+                    if held and held["tenant"] == before:
+                        lease[0] = None
+                return self.answer({"from": before, "to": before, "owner": before, "changed": False, "forced": False,
+                                    "freed": True, "previous": None})
             with lock:
                 held = lease[0]
                 if held and held["tenant"] == data.get("tenant"):
