@@ -85,7 +85,7 @@ fn tempo_js() -> String {
 }
 
 /// The models the desk of the page tests offers: three video models and four image models of
-/// three families, some of them with long names.
+/// three families, some of them with long names ([`MODEL_B`], [`MODEL_C`]).
 const MODELS: &str = "  choices:
     - name: 本体 A
       unet: model-a.safetensors
@@ -97,7 +97,7 @@ const MODELS: &str = "  choices:
       steps: 20
       sampler: lcm
       scheduler: beta
-    - name: 本体 C
+    - name: model-c-2.1-long-name-quant
       unet: model-c.safetensors
       steps: 8
       sampler: euler
@@ -146,6 +146,8 @@ image:
 ";
 /// The second of the two video models: its name is a long one.
 const MODEL_B: &str = "本体 B（丁寧に作る・名前の長いもの）";
+/// The third video model: its name is 27 letters, digits, dots and hyphens.
+const MODEL_C: &str = "model-c-2.1-long-name-quant";
 /// The second of the image models: its name is a long one.
 const IMAGE_B: &str = "画像 B（名前の長い、もう 1 つの系統のもの）";
 /// The models of the third family: the one reads its pictures under `<image1>`, as does the

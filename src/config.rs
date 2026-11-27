@@ -2,7 +2,7 @@
 //! the stills.
 use crate::tags::Tags;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -55,6 +55,38 @@ pub struct Model {
     pub audio_vae: String,
     /// The video models on offer, in the order they are written. At least one.
     pub choices: Vec<Choice>,
+    /// The names video models on offer had before.
+    pub formerly: Formerly,
+}
+
+/// The names models had before, each with the name of the model on offer that had it: what
+/// the `formerly` of each model of a kind says. A job made with a model of that name and of
+/// the same file is one of that model.
+pub type Formerly = BTreeMap<String, String>;
+
+/// Checks the names the models of a kind had before (`before`, by model, in the order they are
+/// written) against the names they have now. `at` is how the file names the list, for the
+/// message.
+fn formerly(at: &str, names: &[&str], before: Vec<Vec<String>>) -> Result<Formerly, String> {
+    let mut formerly = Formerly::new();
+    for (n, (now, written)) in names.iter().zip(before).enumerate() {
+        let at = format!("{at}[{}].formerly", n + 1);
+        for name in written {
+            let name = name.trim().to_owned();
+            if name.is_empty() {
+                return Err(format!("{at}: a name is empty"));
+            }
+            if names.contains(&name.as_str()) {
+                return Err(format!("{at}: {name:?} is the name of a model on offer"));
+            }
+            if let Some(other) = formerly.insert(name.clone(), (*now).to_owned())
+                && other != *now
+            {
+                return Err(format!("{at}: {name:?} was the name of {other:?} as well"));
+            }
+        }
+    }
+    Ok(formerly)
 }
 
 /// One video model on offer, and how it is sampled.
@@ -100,6 +132,8 @@ struct ModelFile {
 #[serde(deny_unknown_fields)]
 struct ChoiceFile {
     name: Option<String>,
+    #[serde(default)]
+    formerly: Vec<String>,
     unet: String,
     steps: u32,
     sampler: String,
@@ -164,16 +198,23 @@ impl TryFrom<ModelFile> for Model {
             }
         }
         let alone = (file.unet, file.steps, file.sampler, file.scheduler);
-        let choices = match (file.choices, alone) {
+        let (choices, before) = match (file.choices, alone) {
             (Some(list), (None, None, None, None)) if file.volume_db.is_none() => {
                 if list.is_empty() {
                     return Err("model.choices is empty".into());
                 }
-                let checked = list
+                let (checked, before): (Vec<_>, Vec<_>) = list
                     .into_iter()
                     .enumerate()
-                    .map(|(n, written)| choice(&format!("model.choices[{}]", n + 1), written));
-                checked.collect::<Result<Vec<_>, _>>()?
+                    .map(|(n, mut written)| {
+                        let before = std::mem::take(&mut written.formerly);
+                        (
+                            choice(&format!("model.choices[{}]", n + 1), written),
+                            before,
+                        )
+                    })
+                    .unzip();
+                (checked.into_iter().collect::<Result<Vec<_>, _>>()?, before)
             }
             (Some(_), _) => {
                 return Err(
@@ -188,13 +229,14 @@ impl TryFrom<ModelFile> for Model {
                 let missing = |key: &str| format!("model.{key} is missing");
                 let written = ChoiceFile {
                     name: None,
+                    formerly: Vec::new(),
                     unet: unet.ok_or_else(|| missing("unet"))?,
                     steps: steps.ok_or_else(|| missing("steps"))?,
                     sampler: sampler.ok_or_else(|| missing("sampler"))?,
                     scheduler: scheduler.ok_or_else(|| missing("scheduler"))?,
                     volume_db: file.volume_db.unwrap_or_default(),
                 };
-                vec![choice("model", written)?]
+                (vec![choice("model", written)?], vec![Vec::new()])
             }
         };
         for (n, one) in choices.iter().enumerate() {
@@ -205,11 +247,14 @@ impl TryFrom<ModelFile> for Model {
                 ));
             }
         }
+        let names: Vec<&str> = choices.iter().map(|one| one.name.as_str()).collect();
+        let formerly = formerly("model.choices", &names, before)?;
         Ok(Self {
             text_encoder: file.text_encoder,
             video_vae: file.video_vae,
             audio_vae: file.audio_vae,
             choices,
+            formerly,
         })
     }
 }
@@ -220,6 +265,8 @@ impl TryFrom<ModelFile> for Model {
 pub struct Image {
     /// The image models on offer, in the order they are written. At least one.
     pub choices: Vec<ImageChoice>,
+    /// The names image models on offer had before.
+    pub formerly: Formerly,
 }
 
 /// Which of ComfyUI's image nodes a model is made for: the graph it is run with.
@@ -346,6 +393,8 @@ struct ImageFile {
 #[serde(deny_unknown_fields)]
 struct ImageChoiceFile {
     name: Option<String>,
+    #[serde(default)]
+    formerly: Vec<String>,
     family: Family,
     unet: String,
     text_encoder: String,
@@ -578,10 +627,17 @@ impl TryFrom<ImageFile> for Image {
         if file.choices.is_empty() {
             return Err("image.choices is empty: leave image out to make videos only".into());
         }
-        let checked = file.choices.into_iter().enumerate().map(|(n, written)| {
-            image_choice(&format!("image.choices[{}]", n + 1), written, shared)
-        });
-        let choices = checked.collect::<Result<Vec<_>, _>>()?;
+        let (checked, before): (Vec<_>, Vec<_>) = file
+            .choices
+            .into_iter()
+            .enumerate()
+            .map(|(n, mut written)| {
+                let before = std::mem::take(&mut written.formerly);
+                let at = format!("image.choices[{}]", n + 1);
+                (image_choice(&at, written, shared), before)
+            })
+            .unzip();
+        let choices = checked.into_iter().collect::<Result<Vec<_>, _>>()?;
         for (n, one) in choices.iter().enumerate() {
             if choices[..n].iter().any(|other| other.name == one.name) {
                 return Err(format!(
@@ -590,7 +646,9 @@ impl TryFrom<ImageFile> for Image {
                 ));
             }
         }
-        Ok(Self { choices })
+        let names: Vec<&str> = choices.iter().map(|one| one.name.as_str()).collect();
+        let formerly = formerly("image.choices", &names, before)?;
+        Ok(Self { choices, formerly })
     }
 }
 
@@ -843,6 +901,97 @@ mod tests {
         )
         .expect("one file may be offered with other settings");
         assert_eq!(config.model.choices[1].unet, config.model.choices[0].unet);
+    }
+
+    /// `TWO` with 本体 A called 本体 A2, and called by `before` before.
+    fn renamed(before: &str) -> String {
+        TWO.replace(
+            "    - name: 本体 A\n",
+            &format!("    - name: 本体 A2\n      formerly: {before}\n"),
+        )
+    }
+
+    #[test]
+    fn a_model_is_known_by_the_names_it_had_before() {
+        let home = Some("/h");
+        for (yaml, form) in [(SAMPLE.to_owned(), "one model"), (offering(TWO), "a list")] {
+            let config = parse(&yaml, home).expect(form);
+            assert_eq!(
+                config.model.formerly,
+                Formerly::new(),
+                "none written: {form}"
+            );
+        }
+        let config =
+            parse(&offering(&renamed("[本体 A, ' 本体 A1 ']")), home).expect("names before");
+        assert_eq!(config.model.choices[0].name, "本体 A2");
+        assert_eq!(
+            config.model.formerly,
+            Formerly::from([
+                ("本体 A".to_owned(), "本体 A2".to_owned()),
+                ("本体 A1".to_owned(), "本体 A2".to_owned()),
+            ]),
+            "each name before is that of the model now"
+        );
+        let stills = STILLS.replace(
+            "    - name: 画像 A\n",
+            "    - name: 画像 A2\n      formerly: [画像 A]\n",
+        );
+        let image = parse(&with_images(&stills), home).unwrap().image.unwrap();
+        assert_eq!(
+            image.formerly,
+            Formerly::from([("画像 A".to_owned(), "画像 A2".to_owned())])
+        );
+        // a video model's name before may be an image model's name: they are not mixed
+        let across = with_images(&STILLS.replace("name: 画像 A", "name: 本体 A"));
+        let config = parse(&offering_in(&across, &renamed("[本体 A]")), home).expect("two kinds");
+        assert_eq!(config.model.formerly.len(), 1);
+    }
+
+    /// `yaml` with its one video model replaced by a list of them.
+    fn offering_in(yaml: &str, choices: &str) -> String {
+        yaml.replace(
+            "  unet: unet.safetensors\n",
+            &format!("  choices:\n{choices}"),
+        )
+        .replace("  steps: 8\n  sampler: euler\n  scheduler: simple\n", "")
+    }
+
+    #[test]
+    fn mistakes_in_the_names_before_are_named() {
+        let home = Some("/h");
+        refused(
+            &offering(&renamed("[model-b]")),
+            home,
+            "model.choices[1].formerly: \"model-b\" is the name of a model on offer",
+        );
+        refused(
+            &offering(&renamed("[本体 A2]")),
+            home,
+            "model.choices[1].formerly: \"本体 A2\" is the name of a model on offer",
+        );
+        refused(
+            &offering(
+                &renamed("[本体 X]")
+                    .replace("    - unet:", "    - formerly: [本体 X]\n      unet:"),
+            ),
+            home,
+            "model.choices[2].formerly: \"本体 X\" was the name of \"本体 A2\" as well",
+        );
+        refused(
+            &offering(&renamed("['']")),
+            home,
+            "model.choices[1].formerly: a name is empty",
+        );
+        let stills = STILLS.replace(
+            "    - name: 画像 A\n",
+            "    - name: 画像 A2\n      formerly: [image-b]\n",
+        );
+        refused(
+            &with_images(&stills),
+            home,
+            "image.choices[1].formerly: \"image-b\" is the name of a model on offer",
+        );
     }
 
     #[test]

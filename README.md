@@ -362,6 +362,24 @@ The names must differ among the image models. Two of them may load one file, for
 with and without a LoRA. Without `image` video-desk makes videos only: the form has no
 switch for stills, and an order for one is refused.
 
+To give a model a new name and keep what was made with it, write the names it had before
+under `formerly`, beside its `name`, in `model.choices` and in `image.choices` alike:
+
+```yaml
+    - name: Careful
+      formerly: [Slow, Slow 20]      # optional: the names it had before
+      unet: another_h3_video_model.safetensors
+```
+
+When video-desk starts, every job and take made with a model of one of those names and of
+the same file is written down under the name it has now: its card shows that name and makes
+more takes with it, and its takes are listed with that model's. Nothing else of what they
+were made with changes. A model of another file stays another model. The log says how many
+records of jobs and of takes were renamed, once for each name before. An order or a take
+that names a model by a name it had before is made with it, under its name now. A name
+before must not be the name of a model of the same kind, nor a name before of another one.
+Once the records have their new names, `formerly` may be left out.
+
 ## What a job does
 
 1. **Pictures.** Each picture is checked (PNG, JPEG or WebP) and kept with the job under the

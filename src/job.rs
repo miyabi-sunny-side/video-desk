@@ -1,7 +1,8 @@
 //! One request for a video, or for a still, and where it stands.
 use crate::{
-    config::{Choice, ImageChoice},
+    config::{Choice, Formerly, Image, ImageChoice, Model},
     label,
+    model::{self, Offer},
     shot::Shape,
 };
 use serde::{Deserialize, Serialize};
@@ -276,6 +277,31 @@ pub type Models<'a> = (Option<&'a Choice>, Option<&'a ImageChoice>);
 /// The models a take is added with, as the settings have them: a video model, or for a
 /// still an image model. Neither: those of its job.
 pub type Chosen = (Option<Choice>, Option<ImageChoice>);
+
+/// A model a job is made with that the settings call by another name now ([`Job::rename`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Renamed {
+    pub before: String,
+    pub now: String,
+    /// Whether it is a take's model, or the job's own.
+    pub take: bool,
+}
+
+/// Calls the model of file `unet` called `name` by the name the settings have for it now, where
+/// it had another before ([`model::renamed`]), and notes it in `renamed`.
+fn call_by_name_now<T: Offer>(
+    (choices, formerly): (&[T], &Formerly),
+    name: &mut String,
+    unet: &str,
+    take: bool,
+    renamed: &mut Vec<Renamed>,
+) {
+    if let Some(now) = model::renamed(choices, formerly, name, unet) {
+        let now = now.to_owned();
+        let before = std::mem::replace(name, now.clone());
+        renamed.push(Renamed { before, now, take });
+    }
+}
 
 impl Take {
     pub fn enter(&mut self, phase: Phase, now_unix: u64) {
@@ -695,6 +721,35 @@ impl Job {
             take.model.as_ref().or(self.model.as_ref()),
             take.image_model.as_ref().or(self.image_model.as_ref()),
         )
+    }
+
+    /// Calls the models it is made with by the names the settings have for them now, where they
+    /// had others before: the job's own and its takes', video models and image models. Nothing
+    /// else of them changes. Answers with each model that was renamed.
+    pub fn rename(&mut self, video: &Model, image: Option<&Image>) -> Vec<Renamed> {
+        let mut renamed = Vec::new();
+        let videos = std::iter::once((&mut self.model, false))
+            .chain(self.takes.iter_mut().map(|take| (&mut take.model, true)));
+        for (choice, take) in videos {
+            if let Some(choice) = choice {
+                let offered = (&video.choices[..], &video.formerly);
+                call_by_name_now(offered, &mut choice.name, &choice.unet, take, &mut renamed);
+            }
+        }
+        if let Some(image) = image {
+            let images = std::iter::once((&mut self.image_model, false)).chain(
+                self.takes
+                    .iter_mut()
+                    .map(|take| (&mut take.image_model, true)),
+            );
+            for (choice, take) in images {
+                if let Some(choice) = choice {
+                    let offered = (&image.choices[..], &image.formerly);
+                    call_by_name_now(offered, &mut choice.name, &choice.unet, take, &mut renamed);
+                }
+            }
+        }
+        renamed
     }
 
     /// Chooses the take that is the job's video, or, with `None`, none.

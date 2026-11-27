@@ -333,6 +333,7 @@ mod tests {
                 choice("unet.safetensors", 8, "euler", "simple"),
                 choice("model-b.safetensors", 20, "lcm", "beta"),
             ],
+            formerly: crate::config::Formerly::new(),
         }
     }
 

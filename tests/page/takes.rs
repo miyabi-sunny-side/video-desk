@@ -226,7 +226,7 @@ async fn the_last_frame_is_changed_with_phrases(page: Arc<Page>, desk: Arc<Rig>)
 }
 
 /// The three video models of the desk.
-const THREE_MODELS: [&str; 3] = ["本体 A", super::MODEL_B, "本体 C"];
+const THREE_MODELS: [&str; 3] = ["本体 A", super::MODEL_B, super::MODEL_C];
 
 /// A job of twelve takes, four of each video model.
 async fn twelve_of_three_models(desk: &Rig) {
@@ -247,6 +247,51 @@ async fn twelve_of_three_models(desk: &Rig) {
         .await;
     }
     takes_over(desk, "三つのモデルの動画", 12).await;
+}
+
+/// Whether the name of `arguments[0]` is read whole where the page shows the models: over its
+/// takes on the first card, in the form's choice of model (with only that name in it, as wide
+/// as the form lets it be), and in the menu that makes a take with another model.
+const WHOLE: &str = "const name = arguments[0]; const card = desk.cards()[0]; \
+    const tag = [...card.querySelectorAll('.lead .model')].find((tag) => tag.textContent === name); \
+    const select = desk.one('combobox', 'モデル'); \
+    const alone = select.cloneNode(false); alone.append(new Option(name)); \
+    alone.style.position = 'absolute'; alone.style.visibility = 'hidden'; alone.style.maxWidth = 'none'; \
+    select.after(alone); const needed = alone.getBoundingClientRect().width; alone.remove(); \
+    const item = desk.one('menuitem', name, desk.menu()); \
+    return { tag: tag.scrollWidth <= tag.clientWidth, title: tag.title === name, \
+      select: select.getBoundingClientRect().width >= needed, \
+      menu: item.scrollWidth <= item.clientWidth && item.getClientRects().length === 1 \
+        && item.getBoundingClientRect().right <= window.innerWidth };";
+
+async fn a_long_name_of_a_model_is_read_whole_where_there_is_room(page: Arc<Page>, desk: Arc<Rig>) {
+    // where the names are shown, and which, is page.models.test.ts's and page.form.test.ts's
+    // (jsdom); here, whether the browser has room for the whole of a long one
+    page.open(&desk.url("/")).await;
+    cards_are(&page, 1, true).await;
+    unfold(&page, 0).await;
+    for (theme, width) in [("dark", 1280), ("dark", 400)] {
+        page.look(theme, width, 800).await;
+        click(
+            &page,
+            &format!("desk.one('button', '別のモデルで作る', {FIRST})"),
+            Value::Null,
+        )
+        .await;
+        let whole = page.js(WHOLE, json!([super::MODEL_C])).await;
+        // a narrow window may cut it over the takes and in the form, where its title and
+        // the menu still give it whole
+        let expected = if width < 800 {
+            json!({"menu": true, "title": true})
+        } else {
+            json!({"tag": true, "title": true, "select": true, "menu": true})
+        };
+        let kept = expected.as_object().unwrap().keys();
+        let got: serde_json::Map<String, Value> =
+            kept.map(|key| (key.clone(), whole[key].clone())).collect();
+        assert_eq!(Value::Object(got), expected, "{width}px: {whole}");
+        page.key("Escape").await;
+    }
 }
 
 async fn the_last_frames_of_twelve_takes_fit(page: Arc<Page>, desk: Arc<Rig>) {
@@ -1204,9 +1249,15 @@ pub(super) const GROUPS: &[Group] = &[
         set_up!(|desk| {
             twelve_of_three_models(&desk).await;
         }),
-        &[test!(
-            "the last frames of twelve takes of three models fit, with their numbers and models",
-            the_last_frames_of_twelve_takes_fit
-        )],
+        &[
+            test!(
+                "the last frames of twelve takes of three models fit, with their numbers and models",
+                the_last_frames_of_twelve_takes_fit
+            ),
+            test!(
+                "a model's name of 27 letters is read whole over its takes, in the form and in the menu of another model where there is room",
+                a_long_name_of_a_model_is_read_whole_where_there_is_room
+            ),
+        ],
     ),
 ];

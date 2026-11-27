@@ -7,24 +7,34 @@
 //! holds between a video model and an image model as it does between two of a kind.
 use crate::{
     comfy::Work,
-    config::{Choice, ImageChoice},
+    config::{Choice, Formerly, ImageChoice},
 };
 
 /// A model on offer: one of the video models, or one of the image models.
 pub trait Offer {
     /// What the page calls it.
     fn name(&self) -> &str;
+    /// The file of the model.
+    fn unet(&self) -> &str;
 }
 
 impl Offer for Choice {
     fn name(&self) -> &str {
         &self.name
     }
+
+    fn unet(&self) -> &str {
+        &self.unet
+    }
 }
 
 impl Offer for ImageChoice {
     fn name(&self) -> &str {
         &self.name
+    }
+
+    fn unet(&self) -> &str {
+        &self.unet
     }
 }
 
@@ -35,14 +45,38 @@ pub fn offered<T>(choices: &[T]) -> Option<&T> {
     choices.first()
 }
 
-/// The model an order is made with: the one it names, or the one offered first when it
-/// names none. `None` for a name that is not on offer.
+/// The model an order is made with: the one it names, by its name or by a name it had before
+/// (`formerly`), or the one offered first when it names none. `None` for a name that is not
+/// on offer.
 #[must_use]
-pub fn asked<'a, T: Offer>(choices: &'a [T], name: Option<&str>) -> Option<&'a T> {
+pub fn asked<'a, T: Offer>(
+    choices: &'a [T],
+    formerly: &Formerly,
+    name: Option<&str>,
+) -> Option<&'a T> {
     match name {
-        Some(name) => choices.iter().find(|choice| choice.name() == name),
+        Some(name) => {
+            let name = formerly.get(name).map_or(name, String::as_str);
+            choices.iter().find(|choice| choice.name() == name)
+        }
         None => offered(choices),
     }
+}
+
+/// The name a job's record of a model called `name`, of file `unet`, is to have now: that of
+/// the model on offer that was called so before (`formerly`), when it is of the same file.
+/// `None` when the record stays as it is: a model of another file is another model, and one
+/// that is gone stays gone.
+#[must_use]
+pub fn renamed<'a, T: Offer>(
+    choices: &'a [T],
+    formerly: &Formerly,
+    name: &str,
+    unet: &str,
+) -> Option<&'a str> {
+    let now = formerly.get(name)?;
+    let choice = choices.iter().find(|choice| choice.name() == now)?;
+    (choice.unet() == unet).then(|| choice.name())
 }
 
 /// What the desk knows about the model in ComfyUI's memory, a video model or an image model.
@@ -161,6 +195,7 @@ pub fn since(mark: &Mark, work: &Work, own: impl Fn(&str) -> bool) -> Since {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Formerly;
 
     fn choice(name: &str, unet: &str) -> Choice {
         Choice {
@@ -198,12 +233,19 @@ mod tests {
             image("画像 B", "image-b.safetensors"),
         ];
         assert_eq!(offered(&choices), Some(&choices[0]));
-        assert_eq!(asked(&choices, None), Some(&choices[0]));
-        assert_eq!(asked(&choices, Some("画像 B")), Some(&choices[1]));
-        assert_eq!(asked(&choices, Some("本体 A")), None, "no image model");
+        assert_eq!(asked(&choices, &Formerly::new(), None), Some(&choices[0]));
+        assert_eq!(
+            asked(&choices, &Formerly::new(), Some("画像 B")),
+            Some(&choices[1])
+        );
+        assert_eq!(
+            asked(&choices, &Formerly::new(), Some("本体 A")),
+            None,
+            "no image model"
+        );
         let none: [ImageChoice; 0] = [];
         assert_eq!(offered(&none), None, "no stills on offer");
-        assert_eq!(asked(&none, None), None);
+        assert_eq!(asked(&none, &Formerly::new(), None), None);
     }
 
     #[test]
@@ -335,20 +377,65 @@ mod tests {
     #[test]
     fn an_order_is_made_with_the_model_it_names() {
         let choices = two();
-        assert_eq!(asked(&choices, Some("本体 B")), Some(&choices[1]));
-        assert_eq!(asked(&choices, Some("本体 A")), Some(&choices[0]));
-        assert_eq!(asked(&choices, Some("本体 C")), None, "not on offer");
         assert_eq!(
-            asked(&choices, Some("model-b.safetensors")),
+            asked(&choices, &Formerly::new(), Some("本体 B")),
+            Some(&choices[1])
+        );
+        assert_eq!(
+            asked(&choices, &Formerly::new(), Some("本体 A")),
+            Some(&choices[0])
+        );
+        assert_eq!(
+            asked(&choices, &Formerly::new(), Some("本体 C")),
+            None,
+            "not on offer"
+        );
+        assert_eq!(
+            asked(&choices, &Formerly::new(), Some("model-b.safetensors")),
             None,
             "a model is named by its name"
         );
     }
 
     #[test]
+    fn a_model_is_asked_for_and_called_by_its_name_now_under_a_name_it_had_before() {
+        let choices = vec![
+            choice("本体 A2", "model-a.safetensors"),
+            choice("本体 B", "model-b.safetensors"),
+        ];
+        let formerly = Formerly::from([("本体 A".to_owned(), "本体 A2".to_owned())]);
+        assert_eq!(
+            asked(&choices, &formerly, Some("本体 A")),
+            Some(&choices[0])
+        );
+        assert_eq!(
+            asked(&choices, &formerly, Some("本体 A2")),
+            Some(&choices[0])
+        );
+        let now = |name: &str, unet: &str| renamed(&choices, &formerly, name, unet);
+        assert_eq!(now("本体 A", "model-a.safetensors"), Some("本体 A2"));
+        assert_eq!(now("本体 A", "model-x.safetensors"), None, "another file");
+        assert_eq!(now("本体 A2", "model-a.safetensors"), None, "its name now");
+        assert_eq!(now("本体 B", "model-b.safetensors"), None, "never renamed");
+        assert_eq!(now("本体 C", "model-c.safetensors"), None, "gone");
+        let images = vec![image("画像 A2", "image-a.safetensors")];
+        let formerly = Formerly::from([("画像 A".to_owned(), "画像 A2".to_owned())]);
+        assert_eq!(asked(&images, &formerly, Some("画像 A")), Some(&images[0]));
+        let now = |name: &str, unet: &str| renamed(&images, &formerly, name, unet);
+        assert_eq!(now("画像 A", "image-a.safetensors"), Some("画像 A2"));
+        assert_eq!(now("画像 A", "image-b.safetensors"), None, "another file");
+        assert_eq!(now("画像 A2", "image-a.safetensors"), None, "its name now");
+        assert_eq!(now("画像 C", "image-c.safetensors"), None, "gone");
+    }
+
+    #[test]
     fn an_order_that_names_no_model_is_made_with_the_first_on_offer() {
         let choices = two();
-        assert_eq!(asked(&choices, None), Some(&choices[0]));
-        assert_eq!(asked::<Choice>(&[], None), None, "nothing to offer");
+        assert_eq!(asked(&choices, &Formerly::new(), None), Some(&choices[0]));
+        assert_eq!(
+            asked::<Choice>(&[], &Formerly::new(), None),
+            None,
+            "nothing to offer"
+        );
     }
 }

@@ -833,8 +833,16 @@ impl Desk {
         let mut book = self.lock();
         let Book { jobs, shelf } = &mut *book;
         let known = shelf.clone();
+        // by the name before and the name now: how many jobs' own models, and takes', had it
+        let mut renamed = std::collections::BTreeMap::<(String, String), (usize, usize)>::new();
         for job in jobs.iter_mut() {
             let mut changed = false;
+            // a model the settings call by another name now is called so in the records
+            for model in job.rename(&self.config.model, self.config.image.as_ref()) {
+                let (jobs, takes) = renamed.entry((model.before, model.now)).or_default();
+                *if model.take { takes } else { jobs } += 1;
+                changed = true;
+            }
             if job.zoned && !shelf.r18(&job.label) {
                 // In the R18 place under a label that is gone or is not R18: a move was kept
                 // and its label was not. The job stays in the zone; taking it out is the
@@ -873,6 +881,9 @@ impl Desk {
             {
                 warn!(job = %job.id, "the job's files are not where its label says: {e}");
             }
+        }
+        for ((before, now), (jobs, takes)) in renamed {
+            info!(%before, %now, jobs, takes, "a model is called by its new name in the records");
         }
         if *shelf != known {
             self.keep_shelf(shelf)?;
@@ -1577,14 +1588,14 @@ impl Desk {
     ) -> Result<(Option<Choice>, Option<ImageChoice>), Refusal> {
         Ok(match kind {
             Kind::Video => {
-                let choices = &self.config.model.choices;
-                let asked = model::asked(choices, named);
+                let models = &self.config.model;
+                let asked = model::asked(&models.choices, &models.formerly, named);
                 (Some(asked.ok_or(Refusal::NoSuchModel)?.clone()), None)
             }
             Kind::Still => {
                 let image = self.config.image.as_ref();
-                let choices = &image.ok_or(Refusal::StillsNotOffered)?.choices;
-                let asked = model::asked(choices, named);
+                let image = image.ok_or(Refusal::StillsNotOffered)?;
+                let asked = model::asked(&image.choices, &image.formerly, named);
                 (None, Some(asked.ok_or(Refusal::NoSuchModel)?.clone()))
             }
         })

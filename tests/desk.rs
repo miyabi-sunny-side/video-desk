@@ -9430,6 +9430,199 @@ mod restart {
 
 /// Prompts that reach ComfyUI by other means than the desk: from ComfyUI's own page, from a
 /// script of the same tenant, or from a second desk.
+mod renamed {
+    use super::*;
+
+    /// `settings` with the video model 本体 A called 本体 A2, and the image model 画像 A
+    /// called 画像 A2: each said to have been called by its name before, when `formerly`.
+    fn renamed(settings: &str, formerly: bool) -> String {
+        let named = |before: &str| {
+            let said = format!("      formerly: [{before}]\n");
+            format!(
+                "    - name: {before}2\n{}",
+                if formerly { &said } else { "" }
+            )
+        };
+        settings
+            .replace("    - name: 本体 A\n", &named("本体 A"))
+            .replace("    - name: 画像 A\n", &named("画像 A"))
+    }
+
+    /// The record of job `id`, as it lies on the disk outside the zone.
+    fn kept(rig: &Rig, id: &str) -> String {
+        std::fs::read_to_string(rig.path(&format!("state/jobs/{id}/job.json"))).unwrap()
+    }
+
+    /// The lines of the desk's log that say how many records of a model were renamed.
+    fn renamings(rig: &Rig) -> Vec<String> {
+        rig.logged("is called by its new name")
+    }
+
+    /// Makes a video of 本体 A with takes added of 本体 B and of 本体 A, a video of 本体 B
+    /// alone, a still of 画像 A, and a video of 本体 A under an R18 label: their ids.
+    async fn four_jobs(rig: &Rig) -> [String; 4] {
+        let both = rig
+            .ordered(with_model("二つのモデルの動画", "本体 A"))
+            .await;
+        rig.reaches(&both, "done").await;
+        let path = format!("/api/jobs/{both}/takes");
+        for (n, model) in [(2, "本体 B"), (3, "本体 A")] {
+            let (status, job) = rig
+                .send(reqwest::Method::POST, &path, json!({"model": model}))
+                .await;
+            assert_eq!(status, 201, "{job}");
+            rig.take_reaches(&both, n, "done").await;
+        }
+        let other = rig.ordered(with_model("別のモデルの動画", "本体 B")).await;
+        let still = rig
+            .ordered(with_model("一枚の絵", "画像 A").text("kind", "still"))
+            .await;
+        let zone = rig.label("夜", true).await;
+        let zoned = rig
+            .ordered(with_model("夜の動画", "本体 A").text("label", zone.clone()))
+            .await;
+        for id in [&other, &still, &zoned] {
+            rig.reaches(id, "done").await;
+        }
+        [both, other, still, zoned]
+    }
+
+    /// The names of the models job `job` and each of its takes are made with: `key` names
+    /// `model` or `image_model`.
+    fn names(job: &Value, key: &str) -> Vec<Value> {
+        let takes = job["takes"].as_array().unwrap().iter();
+        let mut names = vec![job[key]["name"].clone()];
+        names.extend(takes.map(|take| take[key]["name"].clone()));
+        names
+    }
+
+    #[tokio::test]
+    async fn jobs_and_takes_of_a_model_called_by_a_new_name_are_of_that_model() {
+        let mut rig = Rig::set_up(Setup {
+            offer: Offer::All,
+            ..Setup::default()
+        })
+        .await;
+        let settings = std::fs::read_to_string(rig.path("desk.yaml")).unwrap();
+        let [both, other, still, zoned] = four_jobs(&rig).await;
+        let zoned_before = rig.job(&zoned).await;
+        rig.stop_server();
+        let written: Vec<String> = [&both, &other, &still].map(|id| kept(&rig, id)).into();
+
+        std::fs::write(rig.path("desk.yaml"), renamed(&settings, true)).unwrap();
+        rig.start_server().await;
+        // the records of the names before are of the names now, and nothing else changed
+        let now = |text: &str| {
+            text.replace("\"本体 A\"", "\"本体 A2\"")
+                .replace("\"画像 A\"", "\"画像 A2\"")
+        };
+        for (id, text) in [&both, &other, &still].iter().zip(&written) {
+            assert_eq!(kept(&rig, id), now(text), "{id}");
+        }
+        assert_ne!(kept(&rig, &both), written[0], "renamed");
+        assert_eq!(kept(&rig, &other), written[1], "of 本体 B alone: as it was");
+        let job = rig.job(&both).await;
+        assert_eq!(
+            names(&job, "model"),
+            ["本体 A2", "本体 A2", "本体 B", "本体 A2"]
+        );
+        assert_eq!(job["model"]["steps"], 8, "the rest as it was");
+        let pictured = rig.job(&still).await;
+        assert_eq!(names(&pictured, "image_model"), ["画像 A2", "画像 A2"]);
+        // under an R18 label as well, where it lay
+        let zoned_now = rig.job(&zoned).await;
+        assert_eq!(names(&zoned_now, "model"), ["本体 A2", "本体 A2"]);
+        assert_eq!(
+            zoned_now["takes"][0]["video"],
+            zoned_before["takes"][0]["video"]
+        );
+        assert!(
+            rig.path(&format!("state/r18/jobs/{zoned}/job.json"))
+                .is_file()
+        );
+        assert!(!rig.path(&format!("state/jobs/{zoned}")).exists());
+        // said once for each name, with how many records of jobs and of takes it was in (a
+        // job's first take is written down with the job's model)
+        let said = renamings(&rig);
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(
+            said.iter()
+                .any(|line| line.contains("before=本体 A now=本体 A2 jobs=2 takes=1")),
+            "{said:?}"
+        );
+        assert!(
+            said.iter()
+                .any(|line| line.contains("before=画像 A now=画像 A2 jobs=1 takes=0")),
+            "{said:?}"
+        );
+        let (_, info) = rig.get("/api/info").await;
+        assert_eq!(info["models"][0]["name"], "本体 A2");
+        assert_eq!(info["image_models"][0]["name"], "画像 A2");
+        assert!(
+            info["models"][0].get("formerly").is_none(),
+            "names now only"
+        );
+        assert!(info["image_models"][0].get("formerly").is_none());
+
+        // an order and a take that name a model by its name before are made with it, and
+        // written down under its name now
+        let late = rig.ordered(with_model("前の名前の動画", "本体 A")).await;
+        let job = rig.reaches(&late, "done").await;
+        assert_eq!(job["model"]["name"], "本体 A2");
+        assert_eq!(takes::unet_of(&rig.graph()), "model-a.safetensors");
+        let path = format!("/api/jobs/{other}/takes");
+        let (status, job) = rig
+            .send(reqwest::Method::POST, &path, json!({"models": ["本体 A"]}))
+            .await;
+        assert_eq!(status, 201, "{job}");
+        assert_eq!(job["takes"][1]["model"]["name"], "本体 A2");
+        assert_eq!(job["takes"][1]["model"]["unet"], "model-a.safetensors");
+        let pictured = rig
+            .ordered(with_model("前の名前の絵", "画像 A").text("kind", "still"))
+            .await;
+        let pictured = rig.reaches(&pictured, "done").await;
+        assert_eq!(pictured["image_model"]["name"], "画像 A2");
+        rig.take_reaches(&other, 2, "done").await;
+
+        // started again, nothing more is renamed; nor once the names before are left out
+        let written: Vec<String> = [&both, &other, &still].map(|id| kept(&rig, id)).into();
+        for formerly in [true, false] {
+            rig.stop_server();
+            std::fs::write(rig.path("desk.yaml"), renamed(&settings, formerly)).unwrap();
+            rig.start_server().await;
+            for (id, text) in [&both, &other, &still].iter().zip(&written) {
+                assert_eq!(&kept(&rig, id), text, "{id}, formerly: {formerly}");
+            }
+            assert_eq!(renamings(&rig).len(), 2, "formerly: {formerly}");
+            let names = names(&rig.job(&zoned).await, "model");
+            assert_eq!(names, ["本体 A2", "本体 A2"], "formerly: {formerly}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_job_comfyui_was_making_goes_on_under_the_new_name() {
+        let mut rig = Rig::two().await;
+        let settings = std::fs::read_to_string(rig.path("desk.yaml")).unwrap();
+        rig.set("hold", "");
+        let id = rig.ordered(with_model("途中の動画", "本体 A")).await;
+        rig.reaches(&id, "generating").await;
+        rig.posted("comfyui", "/prompt").await;
+        rig.kill_server(KILL);
+        std::fs::write(rig.path("desk.yaml"), renamed(&settings, true)).unwrap();
+        rig.start_server().await;
+        let job = rig.job(&id).await;
+        assert_eq!(job["model"]["name"], "本体 A2", "{job}");
+        rig.clear("hold");
+        let job = rig.reaches(&id, "done").await;
+        assert_eq!(job["takes"][0]["model"]["name"], "本体 A2");
+        assert_eq!(
+            rig.posts("comfyui", "/prompt").len(),
+            1,
+            "followed, not queued again"
+        );
+    }
+}
+
 mod others {
     use super::*;
 
