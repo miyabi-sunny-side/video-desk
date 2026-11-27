@@ -205,7 +205,9 @@ impl Rig {
         self.kill_server(TERM);
     }
 
-    /// Ends the server with `signal`, as `kill` names it, and waits until it is gone.
+    /// Ends the server with `signal`, as `kill` names it, and waits until it is gone. The
+    /// connections the client keeps open to it go too: one the client has not yet seen closed
+    /// would carry the next request, to the port a new server listens on, and fail it.
     pub fn kill_server(&mut self, signal: &str) {
         if let Some(mut server) = self.server.take() {
             let _ = Command::new("kill")
@@ -213,6 +215,7 @@ impl Rig {
                 .arg(server.id().to_string())
                 .status();
             let _ = server.wait();
+            self.http = reqwest::Client::new();
         }
     }
 
