@@ -2007,19 +2007,22 @@ async fn a_gpu_that_could_not_be_given_back_is_kept_for_a_job_that_comes_meanwhi
     rig.set("hold", "");
     let id = rig.ordered(words("犬が走る")).await;
     rig.reaches(&id, "generating").await;
+    // the desk asked again, and was refused, as often as it did before the job came: it asks
+    // between jobs only, so none of them is still on its way
+    let refused = rig.posts("gpu-switch", "/api/release").len();
     rig.clear("release_busy");
     // longer than the desk waits before it asks again
     tokio::time::sleep(Duration::from_millis(2500)).await;
     assert_eq!(
         rig.posts("gpu-switch", "/api/release").len(),
-        1,
+        refused,
         "kept while the job is made"
     );
     assert_eq!(std::fs::read_to_string(rig.path("owner")).unwrap(), "video");
     rig.clear("hold");
     rig.reaches(&id, "done").await;
     given_back(&rig).await;
-    assert_eq!(rig.posts("gpu-switch", "/api/release").len(), 2);
+    assert_eq!(rig.posts("gpu-switch", "/api/release").len(), refused + 1);
     nothing_to_give_back(&rig).await;
 }
 
