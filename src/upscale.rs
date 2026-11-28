@@ -37,7 +37,18 @@ pub fn upload_name(id: &str, n: u32) -> String {
     format!("vd-up-{}.mp4", crate::job::stem(id, n))
 }
 
-fn encode_stage(g: &mut Map<String, Value>, upscale: &Upscale, video: &str) {
+/// Scale multiplier that brings a video of `source_mp` megapixels to `target_mp` megapixels,
+/// clamped to `[1.0, 4.0]` and rounded to 3 decimal places for reproducible graphs.
+#[must_use]
+pub fn multiplier_for(source_mp: f64, target_mp: f64) -> f64 {
+    if !source_mp.is_finite() || source_mp <= 0.0 || !target_mp.is_finite() || target_mp <= 0.0 {
+        return 1.0;
+    }
+    let raw = (target_mp / source_mp).sqrt().clamp(1.0, 4.0);
+    (raw * 1000.0).round() / 1000.0
+}
+
+fn encode_stage(g: &mut Map<String, Value>, upscale: &Upscale, video: &str, multiplier: f64) {
     node(g, LOAD, "LoadVideo", json!({"file": video}));
     node(
         g,
@@ -52,7 +63,7 @@ fn encode_stage(g: &mut Map<String, Value>, upscale: &Upscale, video: &str) {
         json!({
             "input": link(COMPONENTS, 0),
             "resize_type": "scale by multiplier",
-            "resize_type.multiplier": upscale.multiplier,
+            "resize_type.multiplier": multiplier,
             "scale_method": "lanczos",
         }),
     );
@@ -89,11 +100,23 @@ fn encode_stage(g: &mut Map<String, Value>, upscale: &Upscale, video: &str) {
 }
 
 /// The graph for `POST /prompt`: upscales `video` (already uploaded to ComfyUI's input
-/// directory) with `upscale` using `seed`, saving under `prefix`.
+/// directory) with `upscale` using `upscale.multiplier` and `seed`, saving under `prefix`.
 #[must_use]
 pub fn graph(upscale: &Upscale, video: &str, seed: u64, prefix: &str) -> Value {
+    graph_with_multiplier(upscale, video, upscale.multiplier, seed, prefix)
+}
+
+/// The graph for `POST /prompt` with an explicit scale `multiplier`.
+#[must_use]
+pub fn graph_with_multiplier(
+    upscale: &Upscale,
+    video: &str,
+    multiplier: f64,
+    seed: u64,
+    prefix: &str,
+) -> Value {
     let mut g = Map::new();
-    encode_stage(&mut g, upscale, video);
+    encode_stage(&mut g, upscale, video, multiplier);
     node(
         &mut g,
         UNET,
@@ -238,5 +261,20 @@ mod tests {
             upload_name("20261128-010000-abcd", 1),
             "vd-up-20261128-010000-abcd.mp4"
         );
+    }
+
+    #[test]
+    fn multiplier_for_scales_megapixels_by_square_root_and_clamps() {
+        let close = |got: f64, want: f64| assert!((got - want).abs() < 1e-9, "{got} != {want}");
+        close(multiplier_for(0.2, 1.0), 2.236);
+        close(multiplier_for(0.1, 1.0), 3.162);
+        close(multiplier_for(0.4, 1.0), 1.581);
+        close(multiplier_for(1.0, 1.0), 1.0);
+        close(multiplier_for(1.2, 1.0), 1.0);
+        close(multiplier_for(0.01, 1.0), 4.0);
+        close(multiplier_for(0.0, 1.0), 1.0);
+        let g = graph_with_multiplier(&settings(), "vd-up-j1-t2.mp4", 2.236, 99, "tmp/j1-t2");
+        assert_eq!(g[RESIZE]["inputs"]["resize_type.multiplier"], 2.236);
+        assert_eq!(g[SAMPLE]["inputs"]["seed"], 99);
     }
 }

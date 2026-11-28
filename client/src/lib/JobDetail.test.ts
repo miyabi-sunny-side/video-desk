@@ -133,9 +133,12 @@ function renderDetail(
       onagain: () => {},
       onwith: () => {},
       onrefine: () => {},
+      onfinish1mp: () => {},
       onupscale: () => {},
       onmilestone: () => {},
-      onkeyframe: () => {},
+      onarchive: () => {},
+      oncreatekeyframe: () => {},
+      onopenjob: () => {},
       onrefineStill: () => {},
       ongachaFromStill: () => {},
       onedit: () => {},
@@ -213,23 +216,52 @@ describe("JobRow (compact shelf item)", () => {
 describe("JobDetail (Director selection stage)", () => {
   afterEach(cleanup);
 
-  it("shows カット OK only on 本動画カット (bridging cuts) and hides it on ラフ動画", async () => {
+  it("shows single 清書して 1MP 化 on rough 0.2MP takes, preserves 清書 + 2 倍化 on 0.4MP 本動画カット, and renders provenance links", async () => {
     const onrefine = vi.fn();
+    const onfinish1mp = vi.fn();
     const onupscale = vi.fn();
     const onmilestone = vi.fn();
+    const onopenjob = vi.fn();
     const rough = job(
       "video",
       "ラフ動画テスト",
-      [take(1, "done", { model: MODEL, sample_steps: 2 })],
+      [take(1, "done", { model: MODEL, sample_steps: 2, megapixels: 0.2 })],
       { model: MODEL },
+    );
+    const derivedKf = job(
+      "still",
+      "ラフ動画テスト（最終コマ）",
+      [take(1, "done")],
+      {
+        source: { job_id: rough.id, take: 1, time_secs: 4.9 },
+      },
     );
     const { unmount } = renderDetail(rough, INFO, {
       onrefine,
+      onfinish1mp,
       onupscale,
       onmilestone,
+      onopenjob,
+      derivedJobs: [derivedKf],
     });
     expect(screen.getByText("ラフ動画")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "カット OK" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "清書" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "2 倍化" })).toBeNull();
+    await fireEvent.click(
+      screen.getByRole("button", { name: "清書して 1MP 化" }),
+    );
+    expect(onfinish1mp).toHaveBeenCalledWith(1);
+    expect(
+      screen.getByRole("button", { name: "今のコマで KF候補作成" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "最終コマで KF候補作成" }),
+    ).toBeTruthy();
+    await fireEvent.click(
+      screen.getByRole("button", { name: "ラフ動画テスト（最終コマ）" }),
+    );
+    expect(onopenjob).toHaveBeenCalledWith(derivedKf.id);
     unmount();
 
     const cut = job(
@@ -238,9 +270,17 @@ describe("JobDetail (Director selection stage)", () => {
       [take(1, "done", { model: MODEL, sample_steps: 2 })],
       { model: MODEL, between: ["kf1", "kf2"] },
     );
-    renderDetail(cut, INFO, { onrefine, onupscale, onmilestone });
+    renderDetail(cut, INFO, {
+      onrefine,
+      onfinish1mp,
+      onupscale,
+      onmilestone,
+    });
 
     expect(screen.getByText("本動画カット")).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "清書して 1MP 化" }),
+    ).toBeNull();
     await fireEvent.click(screen.getByRole("button", { name: "清書" }));
     expect(onrefine).toHaveBeenCalledWith(1);
 

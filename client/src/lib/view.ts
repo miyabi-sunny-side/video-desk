@@ -767,6 +767,10 @@ export interface Standing {
   took: Take["took"];
   /** How often its graph was queued in ComfyUI: more than once, it was sent again. */
   sends?: number;
+  /** Whether a two-stage refine -> upscale take is currently in its Stage 2 SeedVR2 pass. */
+  upscaling?: boolean;
+  /** Target megapixels of a SeedVR2 upscale take (e.g. `1.0`). */
+  upscale_megapixels?: number;
   kind: Kind;
 }
 
@@ -810,6 +814,10 @@ export function status(
     }
     case "generating": {
       const elapsed = clock(nowUnix - job.phase_since_unix);
+      if (job.upscaling) {
+        const target = job.upscale_megapixels ?? 1;
+        return { text: `${target}MP 化中 ${elapsed}`, tone: "busy" };
+      }
       // after a swap the model is loaded first: the usual time does not tell how long
       const usually =
         job.took.swapping !== null
@@ -895,6 +903,8 @@ export function refusalText(
       return "この受付では 2 倍高解像度化の設定がありません";
     case "not_upscalable":
       return "この候補は 2 倍高解像度化できません";
+    case "milestone_archived":
+      return "絵コンテ採用済みの仕事は保管庫へ送れません";
     default:
       return message;
   }

@@ -314,11 +314,12 @@ it("a desk without image models offers no keyframe still mode", async () => {
   const card = () => cardOf("猫があくびをする");
   await waitFor(() => expect(card().querySelector("video")).not.toBeNull());
   await unfold(card());
+  // Direct lossless frame-to-KF候補 works even without an AI image model configured
   expect(
-    within(detail()).queryByRole("button", {
-      name: /KF候補を作る$/,
+    within(detail()).getByRole("button", {
+      name: "最終コマで KF候補作成",
     }),
-  ).toBeNull();
+  ).toBeTruthy();
 });
 
 it("a job under way goes on when the server is started again, and the page follows it", async () => {

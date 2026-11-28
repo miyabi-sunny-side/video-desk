@@ -41,14 +41,15 @@
   } from "./view";
   import {
     canCopyStyleFrom,
+    canFinish1mp,
     canRefine,
     canSettle,
     canUpscale,
+    isArchived,
     isBridgingCut,
     isKeyframe,
     isMilestone,
     jobRoleLabel,
-    keyframeActionLabel,
     qualityLabel,
     qualityPresetFrom,
     takeBadges,
@@ -64,15 +65,20 @@
     wide = false,
     hasPrev = false,
     hasNext = false,
+    sourceJob = null,
+    derivedJobs = [],
     onprev,
     onnext,
     onclose,
     onagain,
     onwith,
     onrefine,
+    onfinish1mp,
     onupscale,
     onmilestone,
-    onkeyframe,
+    onarchive,
+    oncreatekeyframe,
+    onopenjob,
     onrefineStill,
     ongachaFromStill,
     oncopystyle,
@@ -95,6 +101,10 @@
     wide?: boolean;
     hasPrev?: boolean;
     hasNext?: boolean;
+    /** Source video job referenced by `job.source`, if still present. */
+    sourceJob?: Job | null;
+    /** Keyframe candidates / confirmed KFs extracted from this video job. */
+    derivedJobs?: Job[];
     onprev?: () => void;
     onnext?: () => void;
     onclose: () => void;
@@ -104,12 +114,21 @@
     onwith: (models: string[], opts: TakeOptions) => void;
     /** Refine a draft video take with the same seed at full model steps. */
     onrefine: (n: number) => void;
+    /** One-shot rough video finish: standard steps -> SeedVR2 1.0MP in a single take. */
+    onfinish1mp?: (n: number) => void;
     /** 2x AI-upscale a finished video take with SeedVR2. */
     onupscale: (n: number) => void;
     /** Promote/confirm or unpin this job on the Storyboard (optionally adopting take `chosen`). */
     onmilestone: (next: boolean, chosen?: number) => void;
-    /** Send current/last video frame to KF候補 (1MP still) creation mode. */
-    onkeyframe: (file: File) => void;
+    /** Manually move this non-milestone job into or out of the label's archive (`保管庫`). */
+    onarchive?: (archived: boolean) => void;
+    /** Drop a captured frame PNG directly into `作業場` as a `KF候補` (zero re-encoding/degradation). */
+    oncreatekeyframe: (
+      file: File,
+      meta: { take: number; timeSecs: number; kind: "current" | "last" },
+    ) => Promise<Job | null> | void;
+    /** Open another job in detail (provenance link between source video and derived KF). */
+    onopenjob?: (id: string) => void;
     /** Send finished still take `n` to KF候補 mode as base image for another refinement pass. */
     onrefineStill: (n: number) => void;
     /** Send finished still take `n` to ラフ動画 mode as starting frame. */
@@ -152,10 +171,12 @@
   const at = $derived(viewed(job, viewing));
   const atMade = $derived(hasMade(at));
   const milestone = $derived(isMilestone(job));
+  const archived = $derived(isArchived(job));
   const keyframe = $derived(isKeyframe(job));
   const bridging = $derived(isBridgingCut(job));
-  const refinable = $derived(canRefine(job, at));
-  const upscalable = $derived(canUpscale(job, at, info));
+  const finish1mpable = $derived(canFinish1mp(job, at, info));
+  const refinable = $derived(!finish1mpable && canRefine(job, at));
+  const upscalable = $derived(!finish1mpable && canUpscale(job, at, info));
   const settlable = $derived(canSettle(job, at));
   const adoptedAt = $derived(job.chosen === at.n);
   const with_ = $derived(
@@ -175,7 +196,6 @@
   const others = $derived(choices(job.kind, info));
   const finished = $derived(!unfinished([job]));
   const still = $derived(job.kind === "still");
-  const stills = $derived(info.image_models.length > 0);
   const templated = $derived((job.templates?.length ?? 0) > 0);
   const isImportedKeyframe = $derived(
     still && job.raw && job.prompt === null && job.image_model === null,
@@ -390,6 +410,12 @@
         onselect: toggleMilestone,
       });
     }
+    if (onarchive && !milestone) {
+      items.push({
+        text: archived ? "作業場へ戻す" : "保管庫へ送る",
+        onselect: () => onarchive(!archived),
+      });
+    }
     items.push(
       {
         text: "ラベルを移す",
@@ -451,7 +477,6 @@
   ]);
 
   let video = $state<HTMLVideoElement | undefined>();
-  let time = $state(0);
 
   function settled(element: HTMLVideoElement): Promise<void> {
     const there = () => !element.seeking && element.readyState >= 2;
@@ -516,23 +541,39 @@
     });
   }
 
-  /** Captures the scrubbed frame (or last frame when at start/in grid) and opens Keyframe creation mode. */
-  async function captureForKeyframe() {
+  let creatingKf = $state(false);
+
+  /** Captures either the current scrubbed frame or the last frame and drops it straight into 作業場 as a KF候補. */
+  async function captureForKeyframe(kind: "current" | "last") {
     const source = grid ? tiles[at.n] : video;
-    if (!source) {
+    if (!source || creatingKf) {
       return;
     }
-    source.pause();
-    await measured(source);
-    if (grid || source.currentTime <= 0.05) {
-      toEnd(source);
-    }
-    await settled(source);
-    const of = frameCount(source.duration, fps);
-    const n = frameAt(source.currentTime, fps, of);
-    const file = await drawn(source, frameName(job.id, n));
-    if (file) {
-      onkeyframe(file);
+    creatingKf = true;
+    try {
+      source.pause();
+      await measured(source);
+      const prevTime = source.currentTime;
+      if (kind === "last") {
+        toEnd(source);
+      }
+      await settled(source);
+      const timeSecs = Math.round(source.currentTime * 100) / 100;
+      const of = frameCount(source.duration, fps);
+      const n = frameAt(source.currentTime, fps, of);
+      const file = await drawn(source, frameName(job.id, n));
+      if (
+        kind === "last" &&
+        !grid &&
+        Math.abs(source.currentTime - prevTime) > 0.01
+      ) {
+        source.currentTime = prevTime;
+      }
+      if (file) {
+        await oncreatekeyframe(file, { take: at.n, timeSecs, kind });
+      }
+    } finally {
+      creatingKf = false;
     }
   }
 
@@ -565,6 +606,9 @@
     <span class="role-chip" class:primary={keyframe || bridging || milestone}
       >{jobRoleLabel(job)}</span
     >
+    {#if archived}
+      <span class="role-chip archive-chip">保管庫</span>
+    {/if}
     <span class="nav-btns">
       {#if canStop}
         <button
@@ -733,7 +777,6 @@
           <img
             src={made}
             alt="出来た静止画（別の窓で開く）"
-            loading="lazy"
             onload={(event) => {
               const { naturalWidth, naturalHeight } =
                 event.currentTarget as HTMLImageElement;
@@ -751,7 +794,6 @@
           playsinline
           preload="metadata"
           bind:this={video}
-          bind:currentTime={time}
         ></video>
       {:else if aside || (anyMade && several)}
         <div
@@ -857,7 +899,7 @@
         <div class="next-bar" role="group" aria-label="このテイクへの操作">
           {#if !still}
             <button
-              class="act-btn"
+              class="act-btn adopt-btn"
               class:active={adoptedAt && atMade}
               type="button"
               disabled={!atMade || adoptedAt}
@@ -877,27 +919,41 @@
                 <span>本採用（他を消す）</span>
               </button>
             {/if}
-            {#if refinable}
+            {#if finish1mpable && onfinish1mp}
               <button
                 class="act-btn"
                 type="button"
-                title="同じ seed・モデル・解像度のまま標準ステップ数で清書する"
-                onclick={() => onrefine(at.n)}
+                title={at.sample_steps === undefined
+                  ? "SeedVR2 で 1MP 動画へ高解像度化する"
+                  : "同じ seed で標準ステップ清書し、続けて SeedVR2 で 1MP 化する"}
+                onclick={() => onfinish1mp(at.n)}
               >
                 <Icon name="sparkles" />
-                <span>清書</span>
+                <span>清書して 1MP 化</span>
               </button>
-            {/if}
-            {#if upscalable}
-              <button
-                class="act-btn"
-                type="button"
-                title="SeedVR2 で解像度を 2 倍に高解像度化する"
-                onclick={() => onupscale(at.n)}
-              >
-                <Icon name="maximize-2" />
-                <span>2 倍化</span>
-              </button>
+            {:else}
+              {#if refinable}
+                <button
+                  class="act-btn"
+                  type="button"
+                  title="同じ seed・モデル・解像度のまま標準ステップ数で清書する"
+                  onclick={() => onrefine(at.n)}
+                >
+                  <Icon name="sparkles" />
+                  <span>清書</span>
+                </button>
+              {/if}
+              {#if upscalable}
+                <button
+                  class="act-btn"
+                  type="button"
+                  title="SeedVR2 で解像度を 2 倍に高解像度化する"
+                  onclick={() => onupscale(at.n)}
+                >
+                  <Icon name="maximize-2" />
+                  <span>2 倍化</span>
+                </button>
+              {/if}
             {/if}
             {#if bridging || milestone}
               <button
@@ -912,21 +968,35 @@
                 <span>{milestone ? "カット OK 済み" : "カット OK"}</span>
               </button>
             {/if}
-            {#if stills}
+            <span class="kf-actions">
+              <button
+                class="act-btn"
+                type="button"
+                disabled={!atMade || grid || creatingKf}
+                title={!atMade
+                  ? "出来たテイクで使えます"
+                  : grid
+                    ? "動画表示に戻すと今のコマを切り出せます"
+                    : "再生位置のコマをそのまま作業場へ KF候補として追加する"}
+                onclick={() => void captureForKeyframe("current")}
+              >
+                <Icon name="scissors" />
+                <span>今のコマで KF候補作成</span>
+              </button>
               <button
                 class="act-btn"
                 class:focus-cta={!bridging && !milestone}
                 type="button"
-                disabled={!atMade}
+                disabled={!atMade || creatingKf}
                 title={atMade
-                  ? "表示中（または最後）のコマを KF候補の元画像へ送る"
+                  ? "最終コマをそのまま作業場へ KF候補として追加する"
                   : "出来たテイクで使えます"}
-                onclick={() => void captureForKeyframe()}
+                onclick={() => void captureForKeyframe("last")}
               >
                 <Icon name="image-plus" />
-                <span>{keyframeActionLabel(time, grid)}</span>
+                <span>最終コマで KF候補作成</span>
               </button>
-            {/if}
+            </span>
           {:else}
             <button
               class="act-btn"
@@ -941,7 +1011,7 @@
             </button>
             {#if several}
               <button
-                class="act-btn"
+                class="act-btn adopt-btn"
                 class:active={adoptedAt && atMade}
                 type="button"
                 disabled={!atMade || adoptedAt}
@@ -998,6 +1068,58 @@
               </a>
             {/if}
           {/if}
+        </div>
+      {/if}
+
+      {#if job.source}
+        <div class="provenance" role="group" aria-label="元の動画">
+          <span class="prov-label">元の動画</span>
+          {#if sourceJob && onopenjob}
+            <button
+              class="prov-link"
+              type="button"
+              onclick={() => onopenjob(sourceJob.id)}
+            >
+              <Icon name="film" />
+              <span class="prov-title"
+                >{sourceJob.instruction ||
+                  sourceJob.setting ||
+                  "元の動画"}</span
+              >
+              <span class="prov-meta">
+                テイク {job.source.take}{job.source.time_secs !== undefined
+                  ? `・${job.source.time_secs.toFixed(1)}秒`
+                  : ""}
+              </span>
+              {#if sourceJob.archived}
+                <span class="prov-tag">保管庫</span>
+              {/if}
+              <span class="prov-cta">元の動画を開く</span>
+            </button>
+          {:else}
+            <span class="prov-missing"
+              >削除済み（テイク {job.source.take}）</span
+            >
+          {/if}
+        </div>
+      {/if}
+
+      {#if derivedJobs.length > 0 && onopenjob}
+        <div class="provenance" role="group" aria-label="この動画から作った KF">
+          <span class="prov-label">作成した KF（{derivedJobs.length}）</span>
+          <div class="prov-list">
+            {#each derivedJobs as kf (kf.id)}
+              <button
+                class="prov-chip"
+                class:confirmed={isMilestone(kf)}
+                type="button"
+                onclick={() => onopenjob(kf.id)}
+              >
+                <Icon name={isMilestone(kf) ? "star-filled" : "image"} />
+                <span class="prov-title">{kf.instruction}</span>
+              </button>
+            {/each}
+          </div>
         </div>
       {/if}
 
@@ -1220,6 +1342,11 @@
     &.primary
       background: var(--c-accent-subtle)
       color: var(--c-accent)
+
+    &.archive-chip
+      border: 1px solid var(--c-border)
+      background: var(--c-surface)
+      color: var(--c-muted)
 
   .nav-btns
     display: flex
@@ -1476,6 +1603,13 @@
     align-items: center
     gap: 6px
 
+  .kf-actions
+    display: inline-flex
+    flex-wrap: wrap
+    align-items: center
+    gap: 6px
+    max-width: 100%
+
   .act-btn
     display: inline-flex
     align-items: center
@@ -1507,6 +1641,82 @@
     &.focus-cta
       border-color: var(--c-accent)
       color: var(--c-accent)
+
+    &.adopt-btn
+      min-width: 86px
+      justify-content: center
+
+  .provenance
+    display: flex
+    flex-wrap: wrap
+    align-items: center
+    gap: 6px
+    padding: 6px var(--sp-2)
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-sm)
+    background: var(--c-surface)
+    font-size: var(--fs-xs)
+
+  .prov-label
+    flex-shrink: 0
+    color: var(--c-muted)
+    font-weight: 600
+
+  .prov-missing
+    color: var(--c-muted)
+
+  .prov-link, .prov-chip
+    display: inline-flex
+    align-items: center
+    gap: 5px
+    min-width: 0
+    max-width: 100%
+    padding: 2px 8px
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-full)
+    background: var(--c-surface-raised)
+    color: var(--c-on-surface)
+    font-size: var(--fs-xs)
+    cursor: pointer
+
+    &:hover
+      border-color: var(--c-accent)
+      background: var(--c-accent-subtle)
+      color: var(--c-accent)
+
+  .prov-chip.confirmed
+    border-color: var(--c-accent)
+    color: var(--c-accent)
+
+  .prov-title
+    min-width: 0
+    overflow: hidden
+    text-overflow: ellipsis
+    white-space: nowrap
+
+  .prov-meta
+    flex-shrink: 0
+    color: var(--c-muted)
+    font-variant-numeric: tabular-nums
+
+  .prov-tag
+    flex-shrink: 0
+    padding: 0 5px
+    border-radius: var(--radius-full)
+    background: var(--c-wash-base)
+    color: var(--c-muted)
+    font-size: 11px
+
+  .prov-cta
+    flex-shrink: 0
+    color: var(--c-accent)
+    font-weight: 600
+
+  .prov-list
+    display: flex
+    flex-wrap: wrap
+    gap: 4px
+    min-width: 0
 
   .reroll-bar
     display: flex

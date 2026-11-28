@@ -135,7 +135,7 @@ fn upload_names(dir: &Path, job: &Job) -> Vec<String> {
         })
         .collect();
     for take in &job.takes {
-        if take.upscaled_from.is_some() {
+        if take.uses_upscale() {
             names.push(upscale::upload_name(&job.id, take.n));
         }
     }
@@ -576,7 +576,18 @@ pub enum Missing {
     CountOutOfRange(u32),
     /// Total batch takes (`models * count`) exceeds `MAX_BATCH_TAKES`.
     TooManyBatchTakes(usize),
+    /// A confirmed Storyboard milestone asset cannot be moved to the archive.
+    MilestoneArchived,
     Storage(String),
+}
+
+/// Parameters for importing an existing image directly as a finished keyframe/candidate still.
+pub struct KeyframeImport {
+    pub label: Option<String>,
+    pub source: Source,
+    pub title: Option<String>,
+    pub milestone: bool,
+    pub source_frame: Option<job::FrameSource>,
 }
 
 impl From<job::Untaken> for Missing {
@@ -1960,7 +1971,9 @@ impl Desk {
             others: Vec::new(),
             templates: Vec::new(),
             milestone: false,
+            archived: false,
             between: order.between,
+            source: None,
             zoned,
         };
         // its reference pictures go to the depot once: its takes have the same pictures
@@ -2365,7 +2378,7 @@ impl Desk {
                 } else {
                     takes
                         .iter()
-                        .filter(|take| take.upscaled_from.is_some())
+                        .filter(|take| take.uses_upscale())
                         .map(|take| upscale::upload_name(&id, take.n))
                         .collect()
                 }
@@ -2574,15 +2587,45 @@ impl Desk {
             .iter_mut()
             .find(|job| job.id == id)
             .ok_or(Missing::NoSuchJob)?;
-        let before = job.milestone;
+        let before_milestone = job.milestone;
+        let before_archived = job.archived;
         let label = job.label.clone();
         let is_video = job.kind == Kind::Video;
         job.milestone = milestone;
+        if milestone {
+            job.archived = false;
+        }
         if let Err(e) = self.record(job) {
-            job.milestone = before;
+            job.milestone = before_milestone;
+            job.archived = before_archived;
             return Err(Missing::Storage(e.to_string()));
         }
-        if is_video && before != milestone {
+        if is_video && (before_milestone != milestone || before_archived != job.archived) {
+            self.stop_exports(|order| order.label == label);
+        }
+        Ok(job.clone())
+    }
+
+    /// Manually moves a non-milestone job to or from the label's archive (`保管庫`).
+    pub fn set_archived(&self, id: &str, archived: bool) -> Result<Job, Missing> {
+        let mut book = self.lock();
+        let job = book
+            .jobs
+            .iter_mut()
+            .find(|job| job.id == id)
+            .ok_or(Missing::NoSuchJob)?;
+        if archived && job.milestone {
+            return Err(Missing::MilestoneArchived);
+        }
+        let before = job.archived;
+        let label = job.label.clone();
+        let is_video = job.kind == Kind::Video;
+        job.archived = archived;
+        if let Err(e) = self.record(job) {
+            job.archived = before;
+            return Err(Missing::Storage(e.to_string()));
+        }
+        if is_video && before != archived {
             self.stop_exports(|order| order.label == label);
         }
         Ok(job.clone())
@@ -2612,23 +2655,29 @@ impl Desk {
         Ok(job.clone())
     }
 
-    /// Imports an existing picture (upload or depot item) directly as a finished Storyboard
-    /// keyframe still (`milestone: true`) without invoking ComfyUI or the LLM.
-    pub async fn import_keyframe(
-        &self,
-        label: Option<String>,
-        source: Source,
-        title: Option<String>,
-    ) -> Result<Job, Refusal> {
-        let label = label.unwrap_or_else(label::default_id);
+    /// Imports an existing picture (upload or depot item) directly as a finished keyframe still
+    /// (confirmed Storyboard asset when `milestone: true`, or workbench candidate when `false`)
+    /// without invoking ComfyUI or the LLM.
+    pub async fn import_keyframe(&self, import: KeyframeImport) -> Result<Job, Refusal> {
+        let label = import.label.unwrap_or_else(label::default_id);
         let zoned = self
             .lock()
             .shelf
             .get(&label)
             .ok_or(Refusal::NoSuchLabel)?
             .r18;
+        if !zoned
+            && import
+                .source_frame
+                .as_ref()
+                .is_some_and(|frame| self.in_zone(&frame.job_id))
+        {
+            return Err(Refusal::LabelZoned {
+                slot: "source_job".to_owned(),
+            });
+        }
         let (bytes, origin) = self
-            .bytes(source, zoned)
+            .bytes(import.source, zoned)
             .await
             .map_err(|unread| unread.refusal("picture".to_owned()))?;
         let storage = |e: std::io::Error| Refusal::Storage(e.to_string());
@@ -2659,7 +2708,8 @@ impl Desk {
                 return Err(refusal);
             }
         };
-        let label_text = title
+        let label_text = import
+            .title
             .as_deref()
             .map(str::trim)
             .filter(|t| !t.is_empty())
@@ -2671,18 +2721,42 @@ impl Desk {
                 })
             })
             .unwrap_or_else(|| "キーフレーム".to_owned());
-        let mut job = imported_keyframe_job(id, label, label_text, Shape::of(width, height), zoned);
+        let mut job = imported_keyframe_job(
+            id,
+            label,
+            label_text,
+            Shape::of(width, height),
+            import.milestone,
+            import.source_frame,
+            zoned,
+        );
         self.admit(&mut job)?;
         Ok(job)
     }
 
     /// Adds a refined take from finished video take `n`: keeps the same seed, video model and
-    /// megapixels, and uses `steps` (or the model's full default steps when `None`).
-    pub fn refine(&self, id: &str, n: u32, steps: Option<u32>) -> Result<Job, Missing> {
+    /// megapixels, and uses `steps` (or the model's full default steps when `None`). When
+    /// `upscale_megapixels` is given, runs a one-shot pipeline ending in `SeedVR2` at that
+    /// target size (skipping Stage 1 when take `n` is already at the target step count).
+    pub fn refine(
+        &self,
+        id: &str,
+        n: u32,
+        steps: Option<u32>,
+        upscale_megapixels: Option<f64>,
+    ) -> Result<Job, Missing> {
         if let Some(s) = steps
             && !(1..=MAX_SAMPLE_STEPS).contains(&s)
         {
             return Err(Missing::SampleStepsOutOfRange(MAX_SAMPLE_STEPS));
+        }
+        if let Some(target_mp) = upscale_megapixels {
+            if self.config.upscale.is_none() {
+                return Err(Missing::UpscaleNotOffered);
+            }
+            if !target_mp.is_finite() || !VIDEO_MEGAPIXELS.contains(&target_mp) {
+                return Err(Missing::MegapixelsOutOfRange);
+            }
         }
         let mut book = self.lock();
         let job = book
@@ -2697,11 +2771,13 @@ impl Desk {
         if source.phase != Phase::Done || source.video.is_none() {
             return Err(Missing::NotMade);
         }
-        if source.upscaled_from.is_some() {
+        if source.uses_upscale() {
             return Err(Missing::NotRefinable);
         }
         let seed = source.seed;
         let megapixels = source.megapixels;
+        let source_steps = source.sample_steps;
+        let source_model = source.model.clone();
         let model_name = job.made_with(source).0.map(|choice| choice.name.as_str());
         let (resolved, _) = self
             .chosen(Kind::Video, model_name)
@@ -2710,12 +2786,18 @@ impl Desk {
             .as_ref()
             .map_or(self.models().1.steps, |choice| choice.steps);
         let target_steps = steps.filter(|&s| s != default_steps);
-        if target_steps == source.sample_steps {
+        let direct_upscale = target_steps == source_steps;
+        if direct_upscale && upscale_megapixels.is_none() {
             return Err(Missing::NotRefinable);
         }
         let before = job.clone();
+        let model = if direct_upscale {
+            source_model
+        } else {
+            resolved
+        };
         let added = job.add_takes(
-            vec![(resolved, None)],
+            vec![(model, None)],
             Some(seed),
             fresh_seed,
             now_micros(),
@@ -2724,8 +2806,14 @@ impl Desk {
         if let Some(&new_n) = added.first()
             && let Some(take) = job.take_mut(new_n)
         {
-            take.sample_steps = target_steps;
+            take.sample_steps = if direct_upscale {
+                source_steps
+            } else {
+                target_steps
+            };
             take.megapixels = megapixels;
+            take.upscaled_from = direct_upscale.then_some(n);
+            take.upscale_megapixels = upscale_megapixels;
         }
         if let Err(e) = self.record(job) {
             *job = before;
@@ -2756,7 +2844,7 @@ impl Desk {
         if source.phase != Phase::Done || source.video.is_none() {
             return Err(Missing::NotMade);
         }
-        if source.upscaled_from.is_some() {
+        if source.uses_upscale() {
             return Err(Missing::NotRefinable);
         }
         let seed = source.seed;
@@ -2844,7 +2932,7 @@ impl Desk {
             }
         }
         for take in &job.takes {
-            if take.upscaled_from.is_some() {
+            if take.uses_upscale() {
                 names.push(upscale::upload_name(&job.id, take.n));
             }
         }
@@ -3151,9 +3239,10 @@ impl Desk {
         };
         change(take);
         take.owed.leftovers = owes;
-        // what the steps of a still that was not made saved on the way goes: it is made anew
-        // from its first step, if at all
-        let unmade = steps && matches!(take.phase, Phase::Failed | Phase::Cancelled);
+        // what the steps of a still (or stage 1 of a two-stage video upscale) that was not made
+        // saved on the way goes: it is made anew from its first step, if at all
+        let unmade = (steps || take.two_stage_upscale())
+            && matches!(take.phase, Phase::Failed | Phase::Cancelled);
         if unmade {
             take.midway.clear();
         }
@@ -3864,18 +3953,15 @@ impl Desk {
         Ok(names)
     }
 
-    /// Uploads the finished source video of take `src_n` to ComfyUI for upscaling take `take_n`.
-    async fn hand_over_video(
+    /// Uploads a local video `path` to ComfyUI for upscaling take `take_n`.
+    async fn hand_over_video_file(
         &self,
         job: &Job,
         take_n: u32,
-        src_n: u32,
+        path: &Path,
         ran: &Mutex<Ran>,
     ) -> Result<String, String> {
-        let path = self
-            .made(&job.id, Some(src_n), Kind::Video)
-            .ok_or_else(|| format!("source take {src_n} has no video"))?;
-        let bytes = std::fs::read(&path).map_err(|e| format!("source take {src_n}: {e}"))?;
+        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let name = upscale::upload_name(&job.id, take_n);
         {
             let mut guard = ran
@@ -3901,10 +3987,11 @@ impl Desk {
     /// with the next part.
     #[allow(clippy::too_many_lines)] // one part after the other
     async fn make(&self, job: &Job, take: &Take, ran: &Mutex<Ran>) -> Result<Made, Failure> {
-        let upscaling = take.upscaled_from.is_some();
+        let pure_upscale = take.upscaled_from.is_some();
+        let two_stage = take.two_stage_upscale();
         let (video, _) = job.made_with(take);
         let models = job.step_models(Some(take));
-        let prompts: Vec<String> = if upscaling {
+        let prompts: Vec<String> = if pure_upscale {
             Vec::new()
         } else {
             let prompts = job.prompts_for(take);
@@ -3947,7 +4034,13 @@ impl Desk {
 
         let comfyui = failure(Stage::Comfyui);
         let parts = job.parts(take);
-        let count = if upscaling { 1 } else { prompts.len() };
+        let count = if pure_upscale {
+            1
+        } else if two_stage {
+            2
+        } else {
+            prompts.len()
+        };
         // what the parts made before the server stopped
         let mut midway = take.midway.clone();
         // a take names a prompt from the moment it may have been queued: one a stopped server
@@ -3958,7 +4051,11 @@ impl Desk {
             if part.to <= midway.len() {
                 continue;
             }
-            let with = if upscaling {
+            let stage_upscale = pure_upscale || (two_stage && i == 1);
+            if two_stage && i == 1 {
+                self.update_take(&job.id, take.n, |t| t.upscaling = true);
+            }
+            let with = if stage_upscale {
                 let upscale = self
                     .config
                     .upscale
@@ -4032,6 +4129,14 @@ impl Desk {
                 .map_err(|failure| in_steps(failure, *part, parts.len()))?;
             midway.extend(made.midway);
             if i + 1 == parts.len() {
+                // Reclaim the intermediate Stage 1 video file after two-stage SeedVR2 finishes.
+                if two_stage {
+                    for temp in midway.drain(..) {
+                        if let Some(path) = self.lies(job, &temp) {
+                            let _ = std::fs::remove_file(path);
+                        }
+                    }
+                }
                 let started = started.unwrap_or_else(Instant::now);
                 self.update_take(&job.id, take.n, |take| {
                     take.took.generating = Some(started.elapsed().as_secs_f64());
@@ -4075,16 +4180,29 @@ impl Desk {
         let with = &piece.with;
         let graph = match with {
             With::Upscale(upscale) => {
-                let src_n = take
-                    .upscaled_from
-                    .ok_or_else(|| comfyui("upscale take has no source".into()))?;
+                let path = if let Some(handed) = &piece.handed {
+                    self.lies(job, handed)
+                        .ok_or_else(|| comfyui("stage 1 video file is missing".into()))?
+                } else {
+                    let src_n = take
+                        .upscaled_from
+                        .ok_or_else(|| comfyui("upscale take has no source".into()))?;
+                    self.made(&job.id, Some(src_n), Kind::Video)
+                        .ok_or_else(|| comfyui(format!("source take {src_n} has no video")))?
+                };
                 let video = self
-                    .hand_over_video(job, take.n, src_n, ran)
+                    .hand_over_video_file(job, take.n, &path, ran)
                     .await
                     .map_err(&comfyui)?;
                 let stem = job::stem(&job.id, take.n);
                 let prefix = job::prefix(&stem, self.in_zone(&job.id));
-                upscale::graph(upscale, &video, take.seed, &prefix)
+                let multiplier = take
+                    .upscale_megapixels
+                    .map_or(upscale.multiplier, |target| {
+                        let src_mp = take.megapixels.unwrap_or(self.config.video.megapixels);
+                        upscale::multiplier_for(src_mp, target)
+                    });
+                upscale::graph_with_multiplier(upscale, &video, multiplier, take.seed, &prefix)
             }
             With::Video(_) | With::Still(_) => {
                 let names = self.hand_over(job, ran).await.map_err(&comfyui)?;
@@ -4198,6 +4316,11 @@ impl Desk {
                 if let Some(steps) = take.sample_steps {
                     effective.steps = steps;
                 }
+                let video_prefix = if piece.part.from == piece.of {
+                    job::prefix(&stem, r18)
+                } else {
+                    job::midway_prefix(&stem, piece.part.from, r18)
+                };
                 shot::graph(
                     &self.config.model,
                     &effective,
@@ -4210,7 +4333,7 @@ impl Desk {
                         first: first.as_deref(),
                         last: last.as_deref(),
                         refs,
-                        prefix,
+                        prefix: &video_prefix,
                     },
                 )
             }
@@ -4575,12 +4698,14 @@ fn in_steps(failure: Failure, part: Part, parts: usize) -> Failure {
     }
 }
 
-/// Builds the `Job` record for a directly imported Storyboard keyframe picture.
+/// Builds the `Job` record for a directly imported keyframe or candidate still.
 fn imported_keyframe_job(
     id: String,
     label: String,
     instruction: String,
     shape: Shape,
+    milestone: bool,
+    source: Option<job::FrameSource>,
     zoned: bool,
 ) -> Job {
     let micros = now_micros();
@@ -4604,6 +4729,8 @@ fn imported_keyframe_job(
         sample_steps: None,
         megapixels: None,
         upscaled_from: None,
+        upscale_megapixels: None,
+        upscaling: false,
     };
     Job {
         id,
@@ -4631,8 +4758,10 @@ fn imported_keyframe_job(
         filing: Vec::new(),
         others: Vec::new(),
         templates: Vec::new(),
-        milestone: true,
+        milestone,
+        archived: false,
         between: None,
+        source,
         zoned,
     }
 }

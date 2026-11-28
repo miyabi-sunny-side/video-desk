@@ -144,7 +144,12 @@ it("selecting a row opens it in the focused detail stage without expanding the l
   ).toBeTruthy();
   expect(
     within(detail()).getByRole("button", {
-      name: "最終コマで KF候補を作る",
+      name: "今のコマで KF候補作成",
+    }),
+  ).toBeTruthy();
+  expect(
+    within(detail()).getByRole("button", {
+      name: "最終コマで KF候補作成",
     }),
   ).toBeTruthy();
   expect(within(detail()).getByText("詳しく")).toBeTruthy();

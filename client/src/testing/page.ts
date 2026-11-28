@@ -643,6 +643,8 @@ export async function jobMenuAct(
     | "条件を丸ごと読み込む"
     | "本編カットとして絵コンテに載せる"
     | "本編カット指定を外す"
+    | "保管庫へ送る"
+    | "作業場へ戻す"
     | "ラベルを移す"
     | "この仕事を丸ごと消す",
 ) {
@@ -656,8 +658,10 @@ export async function openRowMenu(card: HTMLElement) {
   await fireEvent.contextMenu(opener(card));
   return screen.getByRole("menu", { name: "仕事の操作" });
 }
-/** Switches the left shelf view (`絵コンテ`, `選別待ち`, `作業場`). */
-export async function switchShelf(name: "絵コンテ" | "選別待ち" | "作業場") {
+/** Switches the left shelf view (`絵コンテ`, `選別待ち`, `作業場`, `保管庫`). */
+export async function switchShelf(
+  name: "絵コンテ" | "選別待ち" | "作業場" | "保管庫",
+) {
   const filters = within(screen.getByRole("group", { name: "絞り込み" }));
   await fireEvent.click(
     filters.getByRole("button", { name: new RegExp(`^${name}`) }),

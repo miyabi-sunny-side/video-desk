@@ -247,7 +247,7 @@ async fn the_cards_spill_nothing(page: &Page, desk: &Rig) {
         page.look(theme, width, 800).await;
         shows(
             page,
-            "desk.one('button', '最終コマで KF候補を作る', desk.detail())",
+            "desk.one('button', '最終コマで KF候補作成', desk.detail())",
             Value::Null,
         )
         .await;
@@ -443,19 +443,14 @@ async fn a_frame_becomes_a_picture_of_the_next_video(page: Arc<Page>, desk: Arc<
     cards_are(&page, 1, true).await;
     click(&page, "desk.text('横')", Value::Null).await;
     unfold(&page, 0).await;
-    // At start (0s), 1-tap 最終コマで KF候補を作る captures the last frame into 元画像
+    // 1-tap 最終コマで KF候補作成 drops the last frame directly into 作業場 without leaving detail
     click(
         &page,
-        "desk.one('button', '最終コマで KF候補を作る', desk.detail())",
+        "desk.one('button', '最終コマで KF候補作成', desk.detail())",
         Value::Null,
     )
     .await;
-    shows(
-        &page,
-        "desk.one('button', '元画像を替える', desk.slot('元画像'))",
-        Value::Null,
-    )
-    .await;
+    cards_are(&page, 2, false).await;
     until_is(
         &page,
         "the page is where it was",
@@ -464,47 +459,29 @@ async fn a_frame_becomes_a_picture_of_the_next_video(page: Arc<Page>, desk: Arc<
         json!(0),
     )
     .await;
-    fill(&page, "desk.stillWords()", "最終コマ補正").await;
-    click(&page, "desk.make()", Value::Null).await;
-    cards_are(&page, 2, false).await;
 
-    // Return to detail, scrub to 0.2s -> button switches to このコマで KF候補を作る
-    unfold(&page, 0).await;
+    // Scrub to 0.2s and click 今のコマで KF候補作成 -> drops a second distinct KF候補 directly
     page.js(
         "const video = desk.detail().querySelector('video'); video.currentTime = 0.2;",
         Value::Null,
     )
     .await;
-    shows(
-        &page,
-        "desk.one('button', 'このコマで KF候補を作る', desk.detail())",
-        Value::Null,
-    )
-    .await;
     click(
         &page,
-        "desk.one('button', 'このコマで KF候補を作る', desk.detail())",
+        "desk.one('button', '今のコマで KF候補作成', desk.detail())",
         Value::Null,
     )
     .await;
-    shows(
-        &page,
-        "desk.one('button', '元画像を替える', desk.slot('元画像'))",
-        Value::Null,
-    )
-    .await;
-    fill(&page, "desk.stillWords()", "途中コマ補正").await;
-    click(&page, "desk.make()", Value::Null).await;
     cards_are(&page, 3, false).await;
 
-    // The two captured base frames are real decoded video frames (and differ)
+    // The two captured KF候補 stills are real decoded video frames (and differ)
     let mut pictures = Vec::new();
-    for words in ["最終コマ補正", "途中コマ補正"] {
+    for words in ["一本目（最終コマ）", "一本目（0.2秒）"] {
         let next = job(&desk, words).await;
         let id = next["id"].as_str().unwrap();
         let answer = desk
             .http
-            .get(desk.url(&format!("/api/jobs/{id}/pictures/base.png")))
+            .get(desk.url(&format!("/api/jobs/{id}/still")))
             .send()
             .await
             .unwrap();

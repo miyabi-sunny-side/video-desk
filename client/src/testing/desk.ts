@@ -529,7 +529,7 @@ export function fakeDesk(options: { info?: string } = {}) {
       .filter((job) => job.kind === "still" && job.milestone)
       .map((job) => job.id);
     const finishedVideos = under.filter(
-      (job) => job.kind === "video" && job.using !== null,
+      (job) => job.kind === "video" && job.using !== null && !job.archived,
     );
     const storyboard: string[] = [];
     const picked = new Set<string>();
@@ -1066,7 +1066,28 @@ export function fakeDesk(options: { info?: string } = {}) {
       (one as unknown as Record<string, unknown>).prompt_id = null;
       one.gist = null;
       one.image_model = null;
-      one.milestone = true;
+      const milestoneFlag = form.get("milestone");
+      const milestone =
+        milestoneFlag === null
+          ? true
+          : !["false", "0"].includes(String(milestoneFlag).trim());
+      if (milestone) {
+        one.milestone = true;
+      } else {
+        delete one.milestone;
+      }
+      const sourceJob = form.get("source_job");
+      const sourceTake = form.get("source_take");
+      const sourceTime = form.get("source_time");
+      if (typeof sourceJob === "string" && typeof sourceTake === "string") {
+        one.source = {
+          job_id: sourceJob,
+          take: Number(sourceTake),
+          ...(typeof sourceTime === "string"
+            ? { time_secs: Number(sourceTime) }
+            : {}),
+        };
+      }
       one.chosen = 1;
       one.using = 1;
       one.phase = "done";
@@ -1104,11 +1125,13 @@ export function fakeDesk(options: { info?: string } = {}) {
         label: under,
         chosen,
         milestone,
+        archived,
         between,
       } = body as {
         label?: string;
         chosen?: number;
         milestone?: boolean;
+        archived?: boolean;
         between?: [string, string] | null;
       };
       if (chosen !== undefined) {
@@ -1121,8 +1144,22 @@ export function fakeDesk(options: { info?: string } = {}) {
       if (milestone !== undefined) {
         if (milestone) {
           one.milestone = true;
+          delete one.archived;
         } else {
           delete one.milestone;
+        }
+      }
+      if (archived !== undefined) {
+        if (archived && one.milestone) {
+          return answer(409, {
+            error: "milestone_archived",
+            message: "a confirmed Storyboard asset cannot be archived",
+          });
+        }
+        if (archived) {
+          one.archived = true;
+        } else {
+          delete one.archived;
         }
       }
       if (between !== undefined) {
@@ -1233,8 +1270,15 @@ export function fakeDesk(options: { info?: string } = {}) {
       if (!source) {
         return answer(404);
       }
-      const req = (body ?? {}) as { steps?: number };
+      const req = (body ?? {}) as {
+        steps?: number;
+        upscale_megapixels?: number;
+      };
       const added = kept("refined").takes.at(-1)!;
+      const directUpscale =
+        req.upscale_megapixels !== undefined &&
+        req.steps === undefined &&
+        source.sample_steps === undefined;
       const take: Take = stamped({
         ...added,
         n: one.last_take + 1,
@@ -1247,6 +1291,12 @@ export function fakeDesk(options: { info?: string } = {}) {
       }
       if (source.megapixels !== undefined) {
         take.megapixels = source.megapixels;
+      }
+      if (directUpscale) {
+        take.upscaled_from = source.n;
+      }
+      if (req.upscale_megapixels !== undefined) {
+        take.upscale_megapixels = req.upscale_megapixels;
       }
       one.takes.push(take);
       one.last_take = take.n;

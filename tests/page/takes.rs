@@ -106,16 +106,25 @@ async fn the_last_frames_are_their_videos_last_pictures(page: Arc<Page>, desk: A
     .await;
     click(
         &page,
-        &format!("desk.one('button', '最終コマで KF候補を作る', {DETAIL})"),
+        &format!("desk.one('button', '最終コマで KF候補作成', {DETAIL})"),
+        Value::Null,
+    )
+    .await;
+    cards_are(&page, 2, false).await;
+    click(
+        &page,
+        &format!("{DETAIL}.querySelector('.prov-chip')"),
         Value::Null,
     )
     .await;
     until_is(
         &page,
-        "the keyframe workbench receives the last picture of the second take, whole",
-        "const img = desk.all('group', '元画像')[0]?.querySelector('img[src^=\"blob:\"]'); \
-         return img && img.complete && img.naturalWidth > 0 \
-           ? [desk.nearest(desk.drawn(img)), img.naturalWidth, img.naturalHeight] : null;",
+        "the dropped KF候補 holds the last picture of the second take, whole",
+        &format!(
+            "const img = {DETAIL}.querySelector('.still img'); \
+             return img && img.complete && img.naturalWidth > 0 \
+               ? [desk.nearest(desk.drawn(img)), img.naturalWidth, img.naturalHeight] : null;"
+        ),
         Value::Null,
         json!(["cyan", 160, 96]),
     )
@@ -540,21 +549,30 @@ async fn a_frame_is_cut_out_of_the_take_on_show(page: Arc<Page>, desk: Arc<Rig>)
     .await;
     shows(
         &page,
-        &format!("desk.one('button', 'このコマで KF候補を作る', {DETAIL})"),
+        &format!("desk.one('button', '今のコマで KF候補作成', {DETAIL})"),
         Value::Null,
     )
     .await;
     click(
         &page,
-        &format!("desk.one('button', 'このコマで KF候補を作る', {DETAIL})"),
+        &format!("desk.one('button', '今のコマで KF候補作成', {DETAIL})"),
+        Value::Null,
+    )
+    .await;
+    cards_are(&page, 2, false).await;
+    click(
+        &page,
+        &format!("{DETAIL}.querySelector('.prov-chip')"),
         Value::Null,
     )
     .await;
     until_is(
         &page,
-        "the frame captured is lime",
-        "const img = desk.all('group', '元画像')[0]?.querySelector('img[src^=\"blob:\"]'); \
-         return img && img.complete && img.naturalWidth > 0 ? desk.nearest(desk.drawn(img)) : null;",
+        "the dropped KF候補 holds the lime frame",
+        &format!(
+            "const img = {DETAIL}.querySelector('.still img'); \
+             return img && img.complete && img.naturalWidth > 0 ? desk.nearest(desk.drawn(img)) : null;"
+        ),
         Value::Null,
         json!("lime"),
     )

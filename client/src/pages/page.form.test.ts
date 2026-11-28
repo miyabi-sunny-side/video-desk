@@ -273,57 +273,56 @@ it("a frame of a finished video is sent to Keyframe creation mode (last frame by
     toBlob.apply(this, given);
   });
 
-  // At start (0s), button says 最終コマで KF候補を作る and captures the last frame (24)
+  // 最終コマで KF候補作成 drops the last frame (24) directly into 作業場 without leaving detail
   await fireEvent.click(
-    within(panel).getByRole("button", { name: "最終コマで KF候補を作る" }),
+    within(panel).getByRole("button", { name: "最終コマで KF候補作成" }),
   );
-  await waitFor(() =>
-    expect(
-      within(slot("元画像")).getByRole("button", { name: "元画像を替える" }),
-    ).toBeTruthy(),
-  );
-  expect(radio("KF候補").checked).toBe(true);
-  await fill(stillWords(), "最終コマ補正");
-  await send(desk);
+  await waitFor(() => expect(desk.jobs).toHaveLength(2));
+  expect(detail().dataset.job).toBe(first.id);
+  const lastDrop = desk.asked.filter(
+    (one) => one.method === "POST" && one.path === "/api/jobs/keyframe",
+  )[0].body as FormData;
+  expect((lastDrop.get("picture") as File).name).toBe(`${first.id}-024.png`);
+  expect(lastDrop.get("milestone")).toBe("false");
+  expect(lastDrop.get("source_job")).toBe(first.id);
+  expect(lastDrop.get("source_take")).toBe("1");
 
-  // When scrubbed past 0.05s, button switches to このコマで KF候補を作る and captures that frame
-  const panel2 = await unfold(card);
-  const video2 = prepVideo(panel2);
-  video2.currentTime = 0.5;
-  await fireEvent(video2, new Event("timeupdate"));
+  // 今のコマで KF候補作成 captures the scrubbed frame (0.5s -> frame 13) directly into 作業場
+  video.currentTime = 0.5;
   await fireEvent.click(
-    within(panel2).getByRole("button", { name: "このコマで KF候補を作る" }),
+    within(panel).getByRole("button", { name: "今のコマで KF候補作成" }),
   );
-  await waitFor(() => expect(stillWords()).toBeTruthy());
-  await fill(stillWords(), "途中コマ補正");
-  await send(desk);
+  await waitFor(() => expect(desk.jobs).toHaveLength(3));
+  const curDrop = desk.asked.filter(
+    (one) => one.method === "POST" && one.path === "/api/jobs/keyframe",
+  )[1].body as FormData;
+  expect((curDrop.get("picture") as File).name).toBe(`${first.id}-013.png`);
+  expect(curDrop.get("source_time")).toBe("0.5");
 
   expect(drawn).toEqual([
     [160, 96],
     [160, 96],
   ]);
-  expect((orders(desk)[1].get("base") as File).name).toBe(
-    `${first.id}-024.png`,
-  );
-  expect((orders(desk)[2].get("base") as File).name).toBe(
-    `${first.id}-013.png`,
-  );
-  expect(video.currentTime).toBeCloseTo(23.5 / 24);
 });
 
-it("最終コマで KF候補を作る is disabled while inspecting an unfinished take", async () => {
+it("今のコマで KF候補作成 and 最終コマで KF候補作成 are disabled while inspecting an unfinished take", async () => {
   desk.has("候補のある動画", "takes-made");
   await ready(desk);
   await waitFor(() => expect(cards()).toHaveLength(1));
   const panel = await unfold(cardOf("候補のある動画"));
   await click(takePill(panel, 2));
-  await waitFor(() =>
+  await waitFor(() => {
     expect(
       within(detail()).getByRole<HTMLButtonElement>("button", {
-        name: "最終コマで KF候補を作る",
+        name: "今のコマで KF候補作成",
       }).disabled,
-    ).toBe(true),
-  );
+    ).toBe(true);
+    expect(
+      within(detail()).getByRole<HTMLButtonElement>("button", {
+        name: "最終コマで KF候補作成",
+      }).disabled,
+    ).toBe(true);
+  });
 });
 
 it("a video is ordered with a setting above its timeline, both or either alone, which the form keeps across the kinds and the pencil puts back apart", async () => {

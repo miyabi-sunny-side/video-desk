@@ -504,7 +504,9 @@ impl Desk {
             others: Vec::new(),
             templates: order.templates,
             milestone: false,
+            archived: false,
             between: None,
+            source: None,
             zoned,
         };
         let more = vec![(None, None); takes as usize - 1];

@@ -302,6 +302,22 @@ pub struct Take {
     /// The take number this take was 2x-upscaled from with `SeedVR2` (`None`: generated anew).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upscaled_from: Option<u32>,
+    /// Target megapixels for `SeedVR2` upscaling (e.g. `1.0`). When `upscaled_from` is `None`,
+    /// the take runs in two stages: standard video generation followed by `SeedVR2` to this size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upscale_megapixels: Option<f64>,
+    /// Whether the take is currently in the second (`SeedVR2` upscaling) stage of a two-stage run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub upscaling: bool,
+}
+
+/// Provenance of a keyframe candidate/still extracted directly from a video take.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FrameSource {
+    pub job_id: String,
+    pub take: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_secs: Option<f64>,
 }
 
 /// The models a take is made with, as [`Job::made_with`] answers: a video model, and for a
@@ -344,7 +360,20 @@ impl Take {
         self.waiting_for.clear();
         if phase.finished() {
             self.owed.stopping = false;
+            self.upscaling = false;
         }
+    }
+
+    /// Whether this take runs two stages in ComfyUI: standard video generation, then `SeedVR2`.
+    #[must_use]
+    pub fn two_stage_upscale(&self) -> bool {
+        self.upscaled_from.is_none() && self.upscale_megapixels.is_some()
+    }
+
+    /// Whether this take uploads a source video to ComfyUI for `SeedVR2`.
+    #[must_use]
+    pub fn uses_upscale(&self) -> bool {
+        self.upscaled_from.is_some() || self.upscale_megapixels.is_some()
     }
 
     pub fn fail(&mut self, at: Stage, message: impl Into<String>, now_unix: u64) {
@@ -476,9 +505,15 @@ pub struct Job {
     /// Pinned as a confirmed Storyboard asset (keyframe still or confirmed video cut) of its label.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub milestone: bool,
+    /// Manually moved to the label's archive (hidden from the active workbench, never auto-set).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
     /// For a Storyboard video cut bridging two keyframes: `[start_keyframe_id, end_keyframe_id]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub between: Option<[String; 2]>,
+    /// Video take this keyframe candidate/still was extracted from, when created directly from a video.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<FrameSource>,
     /// The job's files are in the R18 place. Not written down: it is where the job was found.
     #[serde(skip)]
     pub zoned: bool,
@@ -486,6 +521,7 @@ pub struct Job {
 
 /// A job as it lies on the disk: as this version writes it, with its takes, or as the
 /// versions before it did, as one take whose fields lie beside the job's.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Deserialize)]
 struct Record {
     id: String,
@@ -535,7 +571,11 @@ struct Record {
     #[serde(default)]
     milestone: bool,
     #[serde(default)]
+    archived: bool,
+    #[serde(default)]
     between: Option<[String; 2]>,
+    #[serde(default)]
+    source: Option<FrameSource>,
     // the take of a record from before there were takes
     #[serde(default)]
     seed: Option<u64>,
@@ -587,6 +627,8 @@ impl TryFrom<Record> for Job {
                 sample_steps: None,
                 megapixels: None,
                 upscaled_from: None,
+                upscale_megapixels: None,
+                upscaling: false,
             }],
         };
         let numbered = takes.iter().map(|take| take.n).max().unwrap_or(0);
@@ -618,7 +660,9 @@ impl TryFrom<Record> for Job {
             takes,
             templates: record.templates,
             milestone: record.milestone,
+            archived: record.archived,
             between: record.between,
+            source: record.source,
             zoned: false,
         })
     }
@@ -843,6 +887,8 @@ impl Job {
             sample_steps: None,
             megapixels: None,
             upscaled_from: None,
+            upscale_megapixels: None,
+            upscaling: false,
         });
         self.last_take
     }
@@ -899,11 +945,15 @@ impl Job {
         std::iter::once(first).chain(after).collect()
     }
 
-    /// The parts `take` is made in, one graph each ([`parts`]): one for a video, and for a
-    /// still a part for each run of its steps of one image model.
+    /// The parts `take` is made in, one graph each ([`parts`]): one for a regular video, two
+    /// for a two-stage video + `SeedVR2` upscale, and for a still a part for each run of its
+    /// steps of one image model.
     #[must_use]
     pub fn parts(&self, take: &Take) -> Vec<Part> {
         match self.kind {
+            Kind::Video if take.two_stage_upscale() => {
+                vec![Part { from: 1, to: 1 }, Part { from: 2, to: 2 }]
+            }
             Kind::Video => vec![Part { from: 1, to: 1 }],
             Kind::Still => parts(&self.step_models(Some(take))),
         }
@@ -959,6 +1009,7 @@ impl Job {
         take.prompt_id = None;
         take.sends = 0;
         take.midway.clear();
+        take.upscaling = false;
         Ok(())
     }
 
@@ -1414,6 +1465,8 @@ pub(crate) fn sample(id: &str, phase: Phase) -> Job {
             sample_steps: None,
             megapixels: None,
             upscaled_from: None,
+            upscale_megapixels: None,
+            upscaling: false,
         }],
         steps: Vec::new(),
         chosen: None,
@@ -1423,7 +1476,9 @@ pub(crate) fn sample(id: &str, phase: Phase) -> Job {
         others: Vec::new(),
         templates: Vec::new(),
         milestone: false,
+        archived: false,
         between: None,
+        source: None,
         zoned: false,
     }
 }
@@ -3246,5 +3301,48 @@ mod tests {
             upscale_job.ready_for(&upscale_job.takes[0]),
             "upscale takes do not wait for an LLM prompt"
         );
+    }
+
+    #[test]
+    fn archive_source_and_two_stage_upscale_preserve_defaults_and_split_parts() {
+        let job = sample("j1", Phase::Done);
+        let json = serde_json::to_value(&job).expect("json");
+        assert!(json.get("archived").is_none());
+        assert!(json.get("source").is_none());
+        assert!(json["takes"][0].get("upscale_megapixels").is_none());
+        assert!(json["takes"][0].get("upscaling").is_none());
+        let read: Job = serde_json::from_value(json).expect("old record");
+        assert!(!read.archived);
+        assert_eq!(read.source, None);
+        assert_eq!(read.takes[0].upscale_megapixels, None);
+        assert!(!read.takes[0].upscaling);
+
+        let mut two_stage = sample("j3", Phase::Queued);
+        two_stage.takes[0].megapixels = Some(0.2);
+        two_stage.takes[0].upscale_megapixels = Some(1.0);
+        assert!(two_stage.takes[0].two_stage_upscale());
+        assert!(two_stage.takes[0].uses_upscale());
+        assert_eq!(
+            two_stage.parts(&two_stage.takes[0]),
+            vec![Part { from: 1, to: 1 }, Part { from: 2, to: 2 }]
+        );
+        // Entering a finished phase clears `upscaling`.
+        two_stage.takes[0].upscaling = true;
+        two_stage.takes[0].enter(Phase::Done, 200);
+        assert!(!two_stage.takes[0].upscaling);
+
+        // Source provenance round-trips cleanly.
+        let mut kf = sample("kf1", Phase::Done);
+        kf.kind = Kind::Still;
+        kf.archived = true;
+        kf.source = Some(FrameSource {
+            job_id: "j3".into(),
+            take: 2,
+            time_secs: Some(1.25),
+        });
+        let back: Job =
+            serde_json::from_value(serde_json::to_value(&kf).expect("json")).expect("round-trip");
+        assert!(back.archived);
+        assert_eq!(back.source, kf.source);
     }
 }

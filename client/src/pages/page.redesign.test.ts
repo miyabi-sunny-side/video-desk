@@ -556,3 +556,94 @@ it("exits 最後のコマ一覧 cleanly via 動画に戻る button or Escape wit
   await waitFor(() => expect(frames()).toBeNull());
   expect(d.querySelector("video[controls]")).not.toBeNull();
 });
+
+it("offers one-shot 清書して 1MP 化 on rough 0.2MP videos, manual archive to 保管庫, and provenance links across 保管庫", async () => {
+  await ready(desk);
+  // Order a rough 0.2MP 2step video (default)
+  await fill(words(), "霧の森のラフ動画");
+  const rough = await send(desk);
+  desk.becomes(rough.id, "done");
+  rough.takes[0].sample_steps = 2;
+  rough.takes[0].megapixels = 0.2;
+  await poll();
+
+  const d = await unfold(cardOf("霧の森のラフ動画"));
+  // Rough 0.2MP video offers single 清書して 1MP 化 instead of separate 清書 / 2 倍化
+  expect(within(d).queryByRole("button", { name: "清書" })).toBeNull();
+  expect(within(d).queryByRole("button", { name: "2 倍化" })).toBeNull();
+  await fireEvent.click(
+    within(d).getByRole("button", { name: "清書して 1MP 化" }),
+  );
+  await waitFor(() => expect(rough.takes).toHaveLength(2));
+  expect(
+    desk.asked.find(
+      (one) =>
+        one.method === "POST" &&
+        one.path === `/api/jobs/${rough.id}/takes/1/refine`,
+    )?.body,
+  ).toEqual({ upscale_megapixels: 1.0 });
+
+  // Add a KF candidate directly derived from this rough video
+  const video = d.querySelector("video")!;
+  Object.defineProperties(video, {
+    duration: { value: 2, configurable: true },
+    currentTime: { value: 1.0, writable: true, configurable: true },
+    readyState: { value: 4, configurable: true },
+    seeking: { value: false, configurable: true },
+    videoWidth: { value: 160, configurable: true },
+    videoHeight: { value: 96, configurable: true },
+  });
+  await fireEvent.click(
+    within(d).getByRole("button", { name: "今のコマで KF候補作成" }),
+  );
+  await waitFor(() => expect(desk.jobs).toHaveLength(2));
+  const kf = desk.jobs[1];
+  expect(kf.source).toMatchObject({ job_id: rough.id, take: 1, time_secs: 1 });
+
+  // Promoting KF does NOT auto-archive the source rough video
+  await fireEvent.click(
+    within(d).getByRole("button", { name: kf.instruction }),
+  );
+  await waitFor(() => expect(detail().dataset.job).toBe(kf.id));
+  await fireEvent.click(
+    within(detail()).getByRole("button", { name: "KF に採用" }),
+  );
+  await waitFor(() => expect(kf.milestone).toBe(true));
+  expect(rough.archived).toBeUndefined();
+
+  // Manually move rough video into 保管庫 via row context menu
+  await switchShelf("作業場");
+  await fireEvent.contextMenu(opener(cardOf("霧の森のラフ動画")));
+  const menu = await screen.findByRole("menu", { name: "仕事の操作" });
+  await fireEvent.click(
+    within(menu).getByRole("menuitem", { name: "保管庫へ送る" }),
+  );
+  await waitFor(() => expect(rough.archived).toBe(true));
+  await waitFor(() => expect(listed()).toEqual([]));
+
+  // Rough video appears under 保管庫 tab
+  await switchShelf("保管庫");
+  await waitFor(() => expect(listed()).toEqual(["霧の森のラフ動画"]));
+
+  // From the Storyboard KF, clicking 元の動画を開く jumps directly to the archived rough video
+  await switchShelf("絵コンテ");
+  await fireEvent.click(
+    screen
+      .getByRole("region", { name: "絵コンテ" })
+      .querySelector<HTMLElement>(`[data-keyframe="${kf.id}"] .kf-main`)!,
+  );
+  await waitFor(() => expect(detail().dataset.job).toBe(kf.id));
+  const provBtn = within(detail()).getByRole("button", {
+    name: /元の動画を開く/,
+  });
+  expect(provBtn.textContent).toContain("保管庫");
+  await fireEvent.click(provBtn);
+  await waitFor(() => expect(detail().dataset.job).toBe(rough.id));
+  expect(within(detail()).getByText("保管庫")).toBeTruthy();
+
+  // Restore from 保管庫 via detail ⋯ menu
+  await jobMenuAct(detail(), "作業場へ戻す");
+  await waitFor(() => expect(rough.archived).toBeUndefined());
+  await switchShelf("作業場");
+  await waitFor(() => expect(listed()).toEqual(["霧の森のラフ動画"]));
+});

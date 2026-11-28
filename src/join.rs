@@ -79,7 +79,7 @@ pub fn sequence<'a>(jobs: &'a [Job], label: &str) -> Vec<(&'a Job, &'a Take)> {
         .collect();
     let videos: Vec<(&'a Job, &'a Take)> = arranged
         .into_iter()
-        .filter(|job| job.kind == Kind::Video)
+        .filter(|job| job.kind == Kind::Video && !job.archived)
         .filter_map(|job| Some((job, job.using()?)))
         .collect();
 
@@ -736,5 +736,14 @@ mod tests {
             ids(&sequence(&jobs, "film")),
             ["cut12_final", "cut23", "extra"]
         );
+    }
+
+    #[test]
+    fn archived_videos_are_excluded_from_joined_sequence() {
+        let mut kept = made("kept", 10, "study");
+        kept.archived = false;
+        let mut archived = made("archived", 20, "study");
+        archived.archived = true;
+        assert_eq!(ids(&sequence(&[kept, archived], "study")), ["kept"]);
     }
 }

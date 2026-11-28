@@ -219,6 +219,11 @@ fn missing(missing: Missing, named: bool) -> Response {
             "too_many_takes",
             format!("at most {most} takes can be queued at once"),
         ),
+        Missing::MilestoneArchived => problem(
+            StatusCode::CONFLICT,
+            "milestone_archived",
+            "a confirmed Storyboard asset cannot be archived",
+        ),
         Missing::Storage(message) => problem(StatusCode::INTERNAL_SERVER_ERROR, "storage", message),
     }
 }
@@ -796,6 +801,8 @@ struct JobChange {
     chosen: Chosen,
     /// Whether the job is pinned as a milestone asset of its label.
     milestone: Option<bool>,
+    /// Whether the job is manually placed in the label's archive.
+    archived: Option<bool>,
     /// Which Storyboard keyframe pair (`[start_id, end_id]`) a video bridges, or `null` to clear.
     #[serde(default)]
     between: BetweenChange,
@@ -843,8 +850,23 @@ async fn change_job(
     // and a move that is refused takes earlier changes back.
     let before_chosen = job.chosen;
     let before_milestone = job.milestone;
+    let before_archived = job.archived;
     let before_between = job.between.clone();
     let mut changed = job;
+    let rollback = |desk: &Desk, changed: &Job| {
+        if changed.between != before_between {
+            let _ = desk.set_between(&id, before_between.clone());
+        }
+        if changed.milestone != before_milestone {
+            let _ = desk.set_milestone(&id, before_milestone);
+        }
+        if changed.archived != before_archived {
+            let _ = desk.set_archived(&id, before_archived);
+        }
+        if changed.chosen != before_chosen {
+            let _ = desk.choose(&id, before_chosen);
+        }
+    };
     if let Chosen::Take(chosen) = change.chosen {
         match desk.choose(&id, chosen) {
             Ok(job) => changed = job,
@@ -855,9 +877,16 @@ async fn change_job(
         match desk.set_milestone(&id, milestone) {
             Ok(job) => changed = job,
             Err(refused) => {
-                if matches!(change.chosen, Chosen::Take(_)) {
-                    let _ = desk.choose(&id, before_chosen);
-                }
+                rollback(&desk, &changed);
+                return missing(refused, false);
+            }
+        }
+    }
+    if let Some(archived) = change.archived {
+        match desk.set_archived(&id, archived) {
+            Ok(job) => changed = job,
+            Err(refused) => {
+                rollback(&desk, &changed);
                 return missing(refused, false);
             }
         }
@@ -866,12 +895,7 @@ async fn change_job(
         match desk.set_between(&id, between) {
             Ok(job) => changed = job,
             Err(refused) => {
-                if change.milestone.is_some() {
-                    let _ = desk.set_milestone(&id, before_milestone);
-                }
-                if matches!(change.chosen, Chosen::Take(_)) {
-                    let _ = desk.choose(&id, before_chosen);
-                }
+                rollback(&desk, &changed);
                 return missing(refused, false);
             }
         }
@@ -880,15 +904,7 @@ async fn change_job(
         match desk.relabel(&id, label) {
             Ok(job) => changed = job,
             Err(refused) => {
-                if changed.between != before_between {
-                    let _ = desk.set_between(&id, before_between);
-                }
-                if change.milestone.is_some() {
-                    let _ = desk.set_milestone(&id, before_milestone);
-                }
-                if matches!(change.chosen, Chosen::Take(_)) {
-                    let _ = desk.choose(&id, before_chosen);
-                }
+                rollback(&desk, &changed);
                 return unchanged(refused, false);
             }
         }
@@ -1029,10 +1045,12 @@ async fn settle(State(desk): State<Arc<Desk>>, Path((id, n)): Path<(String, Stri
 #[serde(deny_unknown_fields)]
 struct RefineRequest {
     steps: Option<u32>,
+    upscale_megapixels: Option<f64>,
 }
 
 /// Adds a refined take with the same seed, model and resolution as finished video take `n`,
-/// sampled at the model's full default steps (or `steps` when given).
+/// sampled at the model's full default steps (or `steps` when given). When `upscale_megapixels`
+/// is given, chains `SeedVR2` in the same take to reach that resolution.
 async fn refine_take(
     State(desk): State<Arc<Desk>>,
     Path((id, n)): Path<(String, String)>,
@@ -1049,7 +1067,7 @@ async fn refine_take(
             Err(e) => return problem(StatusCode::BAD_REQUEST, "invalid", e.to_string()),
         }
     };
-    match desk.refine(&id, n, req.steps) {
+    match desk.refine(&id, n, req.steps, req.upscale_megapixels) {
         Ok(job) => (StatusCode::CREATED, card(&job)).into_response(),
         Err(refused) => missing(refused, true),
     }
@@ -1443,13 +1461,19 @@ async fn order(State(desk): State<Arc<Desk>>, multipart: Multipart) -> Response 
     }
 }
 
-/// Imports an existing picture (uploaded file or `depot:<source>/<path>`) straight onto the
-/// label's Storyboard as a finished keyframe still.
+/// Imports an existing picture (uploaded file or `depot:<source>/<path>`) straight into the
+/// label as a finished keyframe still (confirmed Storyboard asset by default, or workbench
+/// candidate when `milestone=false`), optionally carrying provenance (`source_job`, `source_take`,
+/// `source_time`).
 async fn import_keyframe(State(desk): State<Arc<Desk>>, mut multipart: Multipart) -> Response {
     let invalid = |message: String| problem(StatusCode::BAD_REQUEST, "invalid", message);
     let mut label: Option<String> = None;
     let mut title: Option<String> = None;
     let mut picture: Option<Source> = None;
+    let mut milestone = true;
+    let mut source_job: Option<String> = None;
+    let mut source_take: Option<u32> = None;
+    let mut source_time: Option<f64> = None;
     while let Some(part) = match multipart.next_field().await {
         Ok(part) => part,
         Err(e) => return invalid(e.to_string()),
@@ -1478,6 +1502,33 @@ async fn import_keyframe(State(desk): State<Arc<Desk>>, mut multipart: Multipart
         match name.as_str() {
             "label" => label = Some(value),
             "title" => title = Some(value),
+            "milestone" => match value.trim() {
+                "true" | "1" => milestone = true,
+                "false" | "0" => milestone = false,
+                _ => return invalid(format!("milestone: {value:?} is not understood")),
+            },
+            "source_job" => {
+                let id = value.trim();
+                if !job::is_id(id) {
+                    return invalid(format!("source_job: {value:?} is not a job id"));
+                }
+                source_job = Some(id.to_owned());
+            }
+            "source_take" => {
+                let Some(n) = take_in(value.trim()) else {
+                    return invalid(format!("source_take: {value:?} is not a take number"));
+                };
+                source_take = Some(n);
+            }
+            "source_time" => {
+                let Ok(secs) = value.trim().parse::<f64>() else {
+                    return invalid(format!("source_time: {value:?} is not a number"));
+                };
+                if !secs.is_finite() || secs < 0.0 {
+                    return invalid(format!("source_time: {value:?} must be non-negative"));
+                }
+                source_time = Some(secs);
+            }
             "picture" => {
                 let Some(parsed) = Source::parse(&value) else {
                     return invalid(format!("picture: {value:?} is not understood"));
@@ -1490,7 +1541,25 @@ async fn import_keyframe(State(desk): State<Arc<Desk>>, mut multipart: Multipart
     let Some(source) = picture else {
         return invalid("picture is required".to_owned());
     };
-    match desk.import_keyframe(label, source, title).await {
+    let source_frame = match (source_job, source_take, source_time) {
+        (Some(job_id), Some(take), time_secs) => Some(job::FrameSource {
+            job_id,
+            take,
+            time_secs,
+        }),
+        (None, None, None) => None,
+        _ => {
+            return invalid("source_job and source_take must be given together".to_owned());
+        }
+    };
+    let import = desk::KeyframeImport {
+        label,
+        source,
+        title,
+        milestone,
+        source_frame,
+    };
+    match desk.import_keyframe(import).await {
         Ok(job) => (StatusCode::CREATED, card(&job)).into_response(),
         Err(refused) => refusal(refused),
     }

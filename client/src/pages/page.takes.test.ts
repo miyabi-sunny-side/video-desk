@@ -434,8 +434,9 @@ it("a frame is cut out of the take on show", async () => {
     drawImage: (source: Element) => drawnFrom.push(source.getAttribute("src")),
   } as unknown as RenderingContext);
   await fireEvent.click(
-    within(d).getByRole("button", { name: "最終コマで KF候補を作る" }),
+    within(d).getByRole("button", { name: "最終コマで KF候補作成" }),
   );
-  await waitFor(() => expect(shown("元画像")).toMatch(/^blob:/));
+  await waitFor(() => expect(desk.jobs).toHaveLength(2));
   expect(drawnFrom).toEqual([`/api/jobs/${job.id}/takes/2/video`]);
+  expect(desk.jobs[1].source).toMatchObject({ job_id: job.id, take: 2 });
 });

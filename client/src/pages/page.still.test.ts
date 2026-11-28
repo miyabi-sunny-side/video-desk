@@ -333,7 +333,7 @@ it("a picture is changed into a still, which its card shows, opens and saves", a
   expect(checkedModels()).toEqual(["画像 B"]);
 });
 
-it("a frame of a video becomes the picture a keyframe still changes in 1 tap", async () => {
+it("drops the current video frame straight into 作業場 as a lossless KF候補 and lets the user optionally run もう 1 段補正", async () => {
   await ready(desk);
   const first = await orderVideo("一本目");
   const card = cardOf("一本目");
@@ -341,12 +341,32 @@ it("a frame of a video becomes the picture a keyframe still changes in 1 tap", a
   readVideo(panel);
   const video = panel.querySelector("video")!;
   video.currentTime = 1.5 / 24;
-  await fireEvent(video, new Event("timeupdate"));
   const drawn = canvases();
   await fireEvent.click(
-    within(panel).getByRole("button", { name: "このコマで KF候補を作る" }),
+    within(panel).getByRole("button", { name: "今のコマで KF候補作成" }),
   );
 
+  await waitFor(() => expect(desk.jobs).toHaveLength(2));
+  // Stays on the video detail and exposes the created KF chip right below
+  expect(detail().dataset.job).toBe(first.id);
+  const createdKf = desk.jobs[1];
+  expect(createdKf.kind).toBe("still");
+  expect(createdKf.milestone).toBeUndefined();
+  expect(createdKf.source).toMatchObject({ job_id: first.id, take: 1 });
+  expect(drawn).toEqual([[160, 96]]);
+  const dropForm = desk.asked.find(
+    (one) => one.method === "POST" && one.path === "/api/jobs/keyframe",
+  )?.body as FormData;
+  expect((dropForm.get("picture") as File).name).toBe(`${first.id}-002.png`);
+
+  // Opening the created KF chip lets the user optionally run もう 1 段補正 with an image model
+  await fireEvent.click(
+    within(panel).getByRole("button", { name: createdKf.instruction }),
+  );
+  await waitFor(() => expect(detail().dataset.job).toBe(createdKf.id));
+  await fireEvent.click(
+    within(detail()).getByRole("button", { name: "もう 1 段補正" }),
+  );
   await waitFor(() =>
     expect(
       within(slot("元画像")).getByRole("button", { name: "元画像を替える" }),
@@ -356,13 +376,11 @@ it("a frame of a video becomes the picture a keyframe still changes in 1 tap", a
   await fill(stillWords(), "猫を白くする");
   await chooseModel("画像 A");
   const still = await send(desk);
-  await waitFor(() => expect(cards()).toHaveLength(2));
+  await waitFor(() => expect(cards()).toHaveLength(3));
   await made(still, "still");
 
   const ordered = sent();
   expect(ordered.get("kind")).toBe("still");
-  expect(files(ordered, "base")).toEqual([`${first.id}-002.png`]);
-  expect(drawn).toEqual([[160, 96]]);
   expect(ordered.get("model")).toBe("画像 A");
 });
 

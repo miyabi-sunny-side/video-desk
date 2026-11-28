@@ -108,19 +108,50 @@ async fn newest_is(page: &Page, said: Option<&str>) {
 }
 
 async fn a_frame_becomes_the_picture_a_still_changes(page: Arc<Page>, desk: Arc<Rig>) {
-    // the rest is page.still.test.ts's (jsdom): here, that 1-tap 最終コマで KF候補を作る
-    // brings the keyframe workbench words into sight with the captured frame
+    // 1-tap 最終コマで KF候補作成 drops a lossless PNG straight into 作業場 with provenance link
     page.open(&desk.url("/")).await;
     cards_are(&page, 1, true).await;
     unfold(&page, 0).await;
     click(
         &page,
-        "desk.one('button', '最終コマで KF候補を作る', desk.detail())",
+        "desk.one('button', '最終コマで KF候補作成', desk.detail())",
+        Value::Null,
+    )
+    .await;
+    cards_are(&page, 2, false).await;
+    shows(
+        &page,
+        "desk.one('group', 'この動画から作った KF', desk.detail())",
+        Value::Null,
+    )
+    .await;
+    click(
+        &page,
+        "desk.detail().querySelector('.prov-chip')",
+        Value::Null,
+    )
+    .await;
+    shows(
+        &page,
+        "desk.one('button', /元の動画を開く/, desk.detail())",
+        Value::Null,
+    )
+    .await;
+    page.until(
+        "the captured still image is painted",
+        "const img = desk.detail()?.querySelector('img'); return Boolean(img && img.complete && img.naturalWidth > 0);",
+        Value::Null,
+    )
+    .await;
+    page.shot("still-from-frame-dark", true).await;
+    // And もう 1 段補正 still brings the captured frame into the keyframe workbench when desired
+    click(
+        &page,
+        "desk.one('button', 'もう 1 段補正', desk.detail())",
         Value::Null,
     )
     .await;
     in_sight(&page, "desk.stillWords()", Value::Null).await;
-    page.shot("still-from-frame-dark", true).await;
 }
 
 /// The buttons in what `target` finds lie within the window `width` wide.

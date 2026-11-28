@@ -5,7 +5,7 @@ import type { Info, Job, Take, TakeOptions } from "./api";
 import { made } from "./takes";
 
 /** Which subset/view the left column shows. */
-export type ListView = "storyboard" | "inbox" | "all";
+export type ListView = "storyboard" | "inbox" | "all" | "archive";
 
 /** Which view the right-hand studio stage shows (when not previewing the full sequence). */
 export type StageMode = "create" | "detail";
@@ -182,11 +182,13 @@ export function takeQualityOpts(
   }
   const source =
     viewed.upscaled_from === undefined &&
+    viewed.upscale_megapixels === undefined &&
     (viewed.sample_steps !== undefined || viewed.megapixels !== undefined)
       ? viewed
       : job.takes.find(
           (take) =>
             take.upscaled_from === undefined &&
+            take.upscale_megapixels === undefined &&
             (take.sample_steps !== undefined || take.megapixels !== undefined),
         );
   if (source?.sample_steps !== undefined) {
@@ -203,6 +205,11 @@ export function isMilestone(job: Job): boolean {
   return Boolean(job.milestone);
 }
 
+/** Whether a job has been manually moved into the label's archive (`保管庫`). */
+export function isArchived(job: Job): boolean {
+  return Boolean(job.archived);
+}
+
 /** Whether a job is a confirmed Storyboard keyframe still. */
 export function isKeyframe(job: Job): boolean {
   return job.kind === "still" && isMilestone(job);
@@ -216,12 +223,12 @@ export function isBridgingCut(job: Job): boolean {
 /**
  * Whether a job has finished output waiting for user triage:
  * - at least one take finished (`using !== null`)
- * - not yet confirmed on the Storyboard (`!milestone`)
+ * - not yet confirmed on the Storyboard (`!milestone`) and not manually archived (`!archived`)
  * - either no take was explicitly adopted yet (`chosen === null`), or a newer take
- *   (e.g. a refine or 2x upscale) finished after the previously adopted take.
+ *   (e.g. a refine or upscale) finished after the previously adopted take.
  */
 export function needsReview(job: Job): boolean {
-  if (job.using === null || isMilestone(job)) {
+  if (job.using === null || isMilestone(job) || isArchived(job)) {
     return false;
   }
   if (job.chosen === null) {
@@ -254,7 +261,9 @@ export interface StoryboardData {
 /** Builds the Storyboard timeline (keyframes interleaved with bridging video cuts). */
 export function buildStoryboard(jobs: readonly Job[]): StoryboardData {
   const keyframes = jobs.filter(isKeyframe);
-  const videoJobs = jobs.filter((job) => job.kind === "video");
+  const videoJobs = jobs.filter(
+    (job) => job.kind === "video" && !isArchived(job),
+  );
   const pairedIds = new Set<string>();
   const entries: StoryboardEntry[] = keyframes.map((keyframe, i) => {
     const nextKeyframe = keyframes[i + 1] ?? null;
@@ -296,36 +305,52 @@ export function buildStoryboard(jobs: readonly Job[]): StoryboardData {
 }
 
 /** Filters jobs for the selected list view, preserving their label order.
- *  `all` (作業場) hides Storyboard-promoted KFs and confirmed カット OK cuts to prevent accidental deletion. */
+ *  `all` (作業場) hides Storyboard-promoted assets and manually archived jobs. */
 export function filterJobs(jobs: readonly Job[], view: ListView): Job[] {
   switch (view) {
     case "all":
-      return jobs.filter((job) => !isMilestone(job));
+      return jobs.filter((job) => !isMilestone(job) && !isArchived(job));
     case "inbox":
       return jobs.filter(needsReview);
     case "storyboard":
       return jobs.filter(isKeyframe);
+    case "archive":
+      return jobs.filter((job) => isArchived(job) && !isMilestone(job));
   }
 }
 
-/** Counts of jobs for the list view tabs (`絵コンテ`, `選別待ち`, `作業場`). */
+/** Counts of jobs for the list view tabs (`絵コンテ`, `選別待ち`, `作業場`, `保管庫`). */
 export function viewCounts(jobs: readonly Job[]): Record<ListView, number> {
   const sb = buildStoryboard(jobs);
   let inbox = 0;
   let workbench = 0;
+  let archive = 0;
   for (const job of jobs) {
     if (needsReview(job)) {
       inbox += 1;
     }
     if (!isMilestone(job)) {
-      workbench += 1;
+      if (isArchived(job)) {
+        archive += 1;
+      } else {
+        workbench += 1;
+      }
     }
   }
   return {
     storyboard: sb.keyframeCount + sb.cutCount,
     inbox,
     all: workbench,
+    archive,
   };
+}
+
+/** Jobs (KF候補 / 絵コンテ KF) directly extracted from video job `sourceJobId`. */
+export function derivedJobsOf(
+  jobs: readonly Job[],
+  sourceJobId: string,
+): Job[] {
+  return jobs.filter((job) => job.source?.job_id === sourceJobId);
 }
 
 /** Bridging video cuts linked to keyframe `kfId` via `between`. */
@@ -394,12 +419,37 @@ export function adjacentJobId(
   return next >= 0 && next < jobs.length ? jobs[next].id : null;
 }
 
+/** Whether `take` was generated at rough resolution (`<= 0.25MP`, i.e. 0.1MP or 0.2MP). */
+export function isRoughTake(
+  take: Pick<Take, "megapixels">,
+  info: Pick<Info, "video_megapixels">,
+): boolean {
+  return (take.megapixels ?? info.video_megapixels) <= 0.25;
+}
+
+/** Whether a rough video take can run the one-shot `清書して 1MP 化` pipeline (standard steps -> SeedVR2 1.0MP). */
+export function canFinish1mp(
+  job: Job,
+  take: Take,
+  info: Pick<Info, "upscale" | "video_megapixels">,
+): boolean {
+  return (
+    info.upscale &&
+    job.kind === "video" &&
+    made(take) &&
+    take.upscaled_from === undefined &&
+    take.upscale_megapixels === undefined &&
+    isRoughTake(take, info)
+  );
+}
+
 /** Whether a take can be refined with the same seed at the model's full step count. */
 export function canRefine(job: Job, take: Take): boolean {
   return (
     job.kind === "video" &&
     made(take) &&
     take.upscaled_from === undefined &&
+    take.upscale_megapixels === undefined &&
     take.sample_steps !== undefined &&
     take.model !== null &&
     take.sample_steps < take.model.steps
@@ -412,7 +462,8 @@ export function canUpscale(job: Job, take: Take, info: Info): boolean {
     info.upscale &&
     job.kind === "video" &&
     made(take) &&
-    take.upscaled_from === undefined
+    take.upscaled_from === undefined &&
+    take.upscale_megapixels === undefined
   );
 }
 
@@ -421,26 +472,18 @@ export function canSettle(job: Job, take: Take): boolean {
   return made(take) && job.takes.length > 1;
 }
 
-/** Context-aware label for sending a video frame to KF候補 creation. */
-export function keyframeActionLabel(
-  currentTime: number,
-  grid: boolean,
-): string {
-  return !grid && currentTime > 0.05
-    ? "このコマで KF候補を作る"
-    : "最終コマで KF候補を作る";
-}
-
 /** Short human-readable badges describing non-default draft/upscale settings on a take. */
 export function takeBadges(take: Take): string[] {
   const badges: string[] = [];
-  if (take.upscaled_from !== undefined) {
+  if (take.upscale_megapixels !== undefined) {
+    badges.push(`${take.upscale_megapixels}MP`);
+  } else if (take.upscaled_from !== undefined) {
     badges.push("2倍");
   }
   if (take.sample_steps !== undefined) {
     badges.push(`${take.sample_steps}step`);
   }
-  if (take.megapixels !== undefined) {
+  if (take.megapixels !== undefined && take.upscale_megapixels === undefined) {
     badges.push(`${take.megapixels}MP`);
   }
   return badges;

@@ -100,6 +100,17 @@ export interface Take {
   megapixels?: number;
   /** Source take number when this take is a 2x SeedVR2 upscale of an earlier take. */
   upscaled_from?: number;
+  /** Target megapixels for SeedVR2 upscaling (e.g. `1.0`). When `upscaled_from` is absent, runs two-stage refine -> 1MP. */
+  upscale_megapixels?: number;
+  /** Whether a two-stage refine -> 1MP take is currently running its Stage 2 SeedVR2 pass. */
+  upscaling?: boolean;
+}
+
+/** Provenance of a keyframe candidate/still extracted directly from a video take. */
+export interface FrameSource {
+  job_id: string;
+  take: number;
+  time_secs?: number;
 }
 
 /** A step of a still after its first: it changes the picture the step before it made. */
@@ -172,8 +183,16 @@ export interface Job {
   last_take: number;
   /** Pinned to the label's Storyboard (keyframe still or confirmed cut). Absent when false. */
   milestone?: boolean;
+  /** Manually moved into the label's archive (`保管庫`). Absent when false. */
+  archived?: boolean;
   /** For a Storyboard video cut bridging two keyframes: `[start_keyframe_id, end_keyframe_id]`. */
   between?: [string, string];
+  /** Provenance video take when extracted directly as a keyframe candidate/still. */
+  source?: FrameSource;
+  /** Whether the shown take is currently in Stage 2 (SeedVR2) of a two-stage finish. */
+  upscaling?: boolean;
+  /** Target megapixels when the shown take targets a SeedVR2 resolution (e.g. `1.0`). */
+  upscale_megapixels?: number;
 }
 
 /** A tab the jobs are sorted under. The jobs of an R18 label are listed only under its name. */
@@ -640,16 +659,38 @@ export async function addTakes(
   });
 }
 
-/** Imports an existing picture (uploaded file or `depot:<source>/<path>`) straight onto the label's Storyboard as a finished keyframe still. */
+export interface KeyframeImportOptions {
+  title?: string;
+  /** `true` (default) pins directly onto Storyboard; `false` drops into `作業場` as a `KF候補`. */
+  milestone?: boolean;
+  /** Source video provenance when captured directly from a video frame. */
+  source?: FrameSource;
+}
+
+/** Imports an existing picture (uploaded file or `depot:<source>/<path>`) straight into the label as a finished keyframe still or candidate without invoking ComfyUI/LLM. */
 export async function importKeyframe(
   label: string,
   source: { file: File } | { depot: string },
-  title?: string,
+  titleOrOpts?: string | KeyframeImportOptions,
 ): Promise<Job> {
+  const opts: KeyframeImportOptions =
+    typeof titleOrOpts === "string"
+      ? { title: titleOrOpts }
+      : (titleOrOpts ?? {});
   const form = new FormData();
   form.append("label", label);
-  if (title?.trim()) {
-    form.append("title", title.trim());
+  if (opts.title?.trim()) {
+    form.append("title", opts.title.trim());
+  }
+  if (opts.milestone === false) {
+    form.append("milestone", "false");
+  }
+  if (opts.source) {
+    form.append("source_job", opts.source.job_id);
+    form.append("source_take", String(opts.source.take));
+    if (opts.source.time_secs !== undefined) {
+      form.append("source_time", String(opts.source.time_secs));
+    }
   }
   if ("file" in source) {
     form.append("picture", source.file, source.file.name);
@@ -666,17 +707,19 @@ export async function retake(id: string, n: number): Promise<Job> {
   return send<Job>("POST", `/api/jobs/${id}/takes/${n}/retake`);
 }
 
-/** Adds a refined take with the exact same seed, model and resolution as finished draft take `n`, at the model's full default step count (or `steps`). */
+/** Adds a refined take with the exact same seed, model and resolution as finished draft take `n`, optionally chaining `SeedVR2` to `upscale_megapixels` (e.g. `1.0`) in one take. */
 export async function refineTake(
   id: string,
   n: number,
-  steps?: number,
+  options?: number | { steps?: number; upscale_megapixels?: number },
 ): Promise<Job> {
-  return send<Job>(
-    "POST",
-    `/api/jobs/${id}/takes/${n}/refine`,
-    steps === undefined ? undefined : { steps },
-  );
+  const body =
+    options === undefined
+      ? undefined
+      : typeof options === "number"
+        ? { steps: options }
+        : options;
+  return send<Job>("POST", `/api/jobs/${id}/takes/${n}/refine`, body);
 }
 
 /** Adds a 2x SeedVR2 AI-upscaled take from finished video take `n`. */
@@ -695,6 +738,11 @@ export async function setMilestone(
     `/api/jobs/${id}`,
     chosen === undefined ? { milestone } : { milestone, chosen },
   );
+}
+
+/** Manually moves a non-milestone job into or out of the label's archive (`保管庫`). */
+export async function setArchived(id: string, archived: boolean): Promise<Job> {
+  return send<Job>("PATCH", `/api/jobs/${id}`, { archived });
 }
 
 /** Deletes a take of a job, and the job with its last take. Answers `null` once the take is gone, or the job while the take, under way, is stopped to go once it ends. */

@@ -1588,6 +1588,30 @@ describe("stills", () => {
     expect(refusalText("stills_not_offered", null, "", "still")).toBe(
       "この受付では静止画を作れません（設定に画像のモデルがありません）",
     );
+    expect(refusalText("milestone_archived", null, "", "video")).toBe(
+      "絵コンテ採用済みの仕事は保管庫へ送れません",
+    );
+    expect(
+      status(
+        {
+          phase: "generating",
+          phase_since_unix: 100,
+          waiting_for: [],
+          failure: null,
+          took: {
+            writing: null,
+            waiting: null,
+            swapping: 1.5,
+            generating: null,
+          },
+          kind: "video",
+          upscaling: true,
+          upscale_megapixels: 1.0,
+        },
+        112,
+        30,
+      ),
+    ).toEqual({ text: "1MP 化中 0:12", tone: "busy" });
   });
 });
 

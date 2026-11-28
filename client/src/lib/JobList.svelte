@@ -17,7 +17,7 @@
   } from "./order";
   import { dropsJob } from "./takes";
   import { usual } from "./view";
-  import { canCopyStyleFrom } from "./workbench";
+  import { canCopyStyleFrom, isArchived, isMilestone } from "./workbench";
 
   let {
     jobs,
@@ -33,10 +33,11 @@
     ondiscard,
     oncopystyle,
     onedit,
+    onarchive,
     onmove,
     ondelete,
   }: {
-    /** The visible jobs in the list (all, inbox, or milestones), in label order. */
+    /** The visible jobs in the list (all, inbox, or archive), in label order. */
     jobs: Job[];
     /** Full list of jobs under the label, used to calculate usual generation durations. */
     allJobs?: Job[];
@@ -62,6 +63,8 @@
     oncopystyle?: (job: Job) => void;
     /** Loads every field and picture of `job` back into the creation workbench. */
     onedit?: (job: Job) => void;
+    /** Manually moves `job` into or out of the label's archive (`保管庫`). */
+    onarchive?: (job: Job, archived: boolean) => void;
     /** Opens the move-label dialog for `job`. */
     onmove?: (job: Job) => void;
     /** Opens the delete confirmation modal for a multi-take job. */
@@ -301,6 +304,13 @@
         disabled: !copyable || (job.templates?.length ?? 0) > 0,
         note: !copyable ? "直接追加した画像です" : undefined,
         onselect: () => onedit(job),
+      });
+    }
+    if (onarchive && !isMilestone(job)) {
+      const archived = isArchived(job);
+      items.push({
+        text: archived ? "作業場へ戻す" : "保管庫へ送る",
+        onselect: () => onarchive(job, !archived),
       });
     }
     if (onmove) {

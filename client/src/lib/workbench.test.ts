@@ -10,15 +10,18 @@ import {
   allModelsSelected,
   buildStoryboard,
   canCopyStyleFrom,
+  canFinish1mp,
   canRefine,
   canSettle,
   canUpscale,
   createModeFromJob,
   defaultQualityFor,
+  derivedJobsOf,
   filterJobs,
+  isArchived,
   isMilestone,
+  isRoughTake,
   jobRoleLabel,
-  keyframeActionLabel,
   linkedCutsOf,
   needsReview,
   normalizeModels,
@@ -200,6 +203,7 @@ describe("Director's Storyboard timeline and triage counts", () => {
       storyboard: 5, // 3 keyframes + 2 cuts
       inbox: 2, // gacha + cut12-draft
       all: 2, // 作業場 hides promoted KFs and confirmed カット OK cuts
+      archive: 0,
     });
     expect(filterJobs(all, "storyboard").map((j) => j.id)).toEqual([
       "kf1",
@@ -309,26 +313,79 @@ describe("refine, upscale, settle eligibility and labels", () => {
     );
   });
 
-  it("detects settle eligibility and switches keyframe button text based on playback time", () => {
+  it("separates manually archived jobs from 作業場 / 選別待ち and links derived KFs by provenance", () => {
+    const rough = jobFrom("jobs.done", { id: "rough", chosen: null });
+    const archivedRough = jobFrom("jobs.done", {
+      id: "arch",
+      chosen: null,
+      archived: true,
+    });
+    const derived = jobFrom("jobs.still", {
+      id: "kf-cand",
+      chosen: 1,
+      source: { job_id: "arch", take: 1, time_secs: 4.5 },
+    });
+    const list = [rough, archivedRough, derived];
+
+    expect(isArchived(archivedRough)).toBe(true);
+    expect(isArchived(rough)).toBe(false);
+    expect(needsReview(archivedRough)).toBe(false);
+    expect(viewCounts(list)).toEqual({
+      storyboard: 0,
+      inbox: 1,
+      all: 2,
+      archive: 1,
+    });
+    expect(filterJobs(list, "all").map((j) => j.id)).toEqual([
+      "rough",
+      "kf-cand",
+    ]);
+    expect(filterJobs(list, "inbox").map((j) => j.id)).toEqual(["rough"]);
+    expect(filterJobs(list, "archive").map((j) => j.id)).toEqual(["arch"]);
+    expect(derivedJobsOf(list, "arch").map((j) => j.id)).toEqual(["kf-cand"]);
+    expect(derivedJobsOf(list, "rough")).toEqual([]);
+  });
+
+  it("detects rough 1MP finish eligibility, settle eligibility, and badges without double-tagging 1MP", () => {
     const one = jobFrom("jobs.done");
     const two = jobFrom("jobs.done-again");
     expect(canSettle(one, one.takes[0])).toBe(false);
     expect(canSettle(two, two.takes[0])).toBe(true);
 
-    expect(keyframeActionLabel(0, false)).toBe("最終コマで KF候補を作る");
-    expect(keyframeActionLabel(2.4, false)).toBe("このコマで KF候補を作る");
-    expect(keyframeActionLabel(2.4, true)).toBe("最終コマで KF候補を作る");
-  });
+    const rough02: Take = {
+      ...one.takes[0],
+      sample_steps: 2,
+      megapixels: 0.2,
+    };
+    const rough02Full: Take = { ...one.takes[0], megapixels: 0.2 };
+    const cut04: Take = { ...one.takes[0], sample_steps: 2 };
+    const done1mp: Take = {
+      ...one.takes[0],
+      megapixels: 0.2,
+      upscale_megapixels: 1.0,
+    };
 
-  it("formats compact badges for draft and upscaled takes", () => {
-    const base = jobFrom("jobs.done").takes[0];
-    expect(takeBadges(base)).toEqual([]);
-    expect(takeBadges({ ...base, sample_steps: 2 })).toEqual(["2step"]);
-    expect(takeBadges({ ...base, sample_steps: 4, megapixels: 0.2 })).toEqual([
-      "4step",
-      "0.2MP",
-    ]);
-    expect(takeBadges({ ...base, upscaled_from: 2 })).toEqual(["2倍"]);
+    expect(isRoughTake(rough02, INFO)).toBe(true);
+    expect(isRoughTake(cut04, INFO)).toBe(false);
+    expect(canFinish1mp(one, rough02, { ...INFO, upscale: true })).toBe(true);
+    expect(canFinish1mp(one, rough02Full, { ...INFO, upscale: true })).toBe(
+      true,
+    );
+    expect(canFinish1mp(one, cut04, { ...INFO, upscale: true })).toBe(false);
+    expect(canFinish1mp(one, done1mp, { ...INFO, upscale: true })).toBe(false);
+    expect(canFinish1mp(one, rough02, { ...INFO, upscale: false })).toBe(false);
+    // Re-rolling while viewing a 1MP take still preserves the rough job's draft quality
+    expect(
+      takeQualityOpts({ ...one, takes: [rough02, done1mp] }, done1mp),
+    ).toEqual({ steps: 2, megapixels: 0.2 });
+
+    expect(takeBadges(one.takes[0])).toEqual([]);
+    expect(takeBadges({ ...one.takes[0], sample_steps: 2 })).toEqual(["2step"]);
+    expect(
+      takeBadges({ ...one.takes[0], sample_steps: 4, megapixels: 0.2 }),
+    ).toEqual(["4step", "0.2MP"]);
+    expect(takeBadges({ ...one.takes[0], upscaled_from: 2 })).toEqual(["2倍"]);
+    expect(takeBadges(done1mp)).toEqual(["1MP"]);
   });
 });
 

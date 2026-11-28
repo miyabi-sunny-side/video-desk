@@ -602,14 +602,21 @@ it("the last frames of the takes that were made are laid side by side in the pla
   });
   await fireEvent.click(
     within(detail()).getByRole("button", {
-      name: "最終コマで KF候補を作る",
+      name: "最終コマで KF候補作成",
     }),
   );
-  await waitFor(() => expect(document.activeElement).toBe(stillWords()));
-  await fill(stillWords(), "四本目のキーフレーム");
-  await fireEvent.click(make());
-  await waitFor(() => expect(orders(desk)).toHaveLength(1));
-  expect((orders(desk)[0].get("base") as File).name).toBe(`${job.id}-048.png`);
+  await waitFor(() =>
+    expect(
+      desk.asked.some(
+        (one) => one.method === "POST" && one.path === "/api/jobs/keyframe",
+      ),
+    ).toBe(true),
+  );
+  const dropForm = desk.asked.find(
+    (one) => one.method === "POST" && one.path === "/api/jobs/keyframe",
+  )?.body as FormData;
+  expect((dropForm.get("picture") as File).name).toBe(`${job.id}-048.png`);
+  expect(dropForm.get("source_take")).toBe("4");
 
   await unfold(cardOf("二つのモデルの動画"));
   await waitFor(() => expect(frames()).not.toBeNull());
@@ -623,7 +630,10 @@ it("the last frames of the takes that were made are laid side by side in the pla
 
   await unfold(cardOf("一本だけ出来た動画"));
   desk.becomes(lonely.id, "done-again");
-  await poll();
+  // All jobs on the desk are finished (direct KF drop completes immediately), so polling runs on the idle cadence (IDLE_EVERY = 4).
+  for (let i = 0; i < 4; i++) {
+    await poll();
+  }
   await waitFor(() =>
     expect((lays() as HTMLButtonElement).disabled).toBe(false),
   );

@@ -22,6 +22,7 @@
     putOrder,
     refineTake,
     retake,
+    setArchived,
     setMilestone,
     settleOn,
     startExport,
@@ -105,9 +106,12 @@
     allModelsSelected,
     buildStoryboard,
     defaultQualityFor,
+    derivedJobsOf,
     filterJobs,
+    isArchived,
     isBridgingCut,
     isKeyframe,
+    isMilestone,
     linkedCutsOf,
     normalizeModels,
     qualityLabel,
@@ -954,9 +958,25 @@
       return;
     }
     const found = (jobs ?? []).find((one) => one.id === id);
-    if (found) {
-      selectJob(found);
+    if (!found) {
+      return;
     }
+    if (isArchived(found) && listView !== "archive") {
+      listView = "archive";
+      userPickedView = true;
+      reordering = false;
+    } else if (isMilestone(found) && listView !== "storyboard") {
+      listView = "storyboard";
+      userPickedView = true;
+    } else if (
+      !isArchived(found) &&
+      !isMilestone(found) &&
+      (listView === "storyboard" || listView === "archive")
+    ) {
+      listView = "all";
+      userPickedView = true;
+    }
+    selectJob(found);
   }
 
   function closeDetail() {
@@ -975,7 +995,7 @@
   function switchListView(view: ListView) {
     listView = view;
     userPickedView = true;
-    if (view === "inbox") {
+    if (view === "inbox" || view === "archive") {
       reordering = false;
     }
   }
@@ -998,14 +1018,42 @@
     });
   }
 
-  /** 1-tap from video detail: send captured frame into 1MP Keyframe creation mode. */
-  function sendFrameToKeyframe(job: Job, file: File) {
-    if (!draft || !stills) {
-      return;
+  /** Drops a captured video frame straight into 作業場 as a raw PNG KF候補 (zero re-encoding, stays on detail). */
+  async function createKeyframeFromFrame(
+    job: Job,
+    file: File,
+    meta: { take: number; timeSecs: number; kind: "current" | "last" },
+  ): Promise<Job | null> {
+    const label = shelf.current;
+    const base = (job.instruction || job.setting || "コマ").slice(0, 36);
+    const suffix =
+      meta.kind === "last" ? "最終コマ" : `${meta.timeSecs.toFixed(1)}秒`;
+    try {
+      const created = await importKeyframe(
+        label,
+        { file },
+        {
+          title: `${base}（${suffix}）`,
+          milestone: false,
+          source: {
+            job_id: job.id,
+            take: meta.take,
+            time_secs: meta.timeSecs,
+          },
+        },
+      );
+      if (created.label === shelf.current) {
+        outdate();
+        jobs = [...(jobs ?? []), created];
+      }
+      return created;
+    } catch (error) {
+      orderProblem =
+        error instanceof Refused
+          ? refusalText(error.error, error.slot, error.message, "still")
+          : "KF候補を作れませんでした。もう一度試してください";
+      return null;
     }
-    switchCreateMode("keyframe");
-    use(job, "first", fromFile(file));
-    void tick().then(() => words?.focus({ preventScroll: true }));
   }
 
   /** 1-tap from still detail: refine this still another pass in KF候補 mode. */
@@ -1258,8 +1306,30 @@
     return added(refineTake(job.id, n));
   }
 
+  function finish1mp(job: Job, n: number) {
+    return added(refineTake(job.id, n, { upscale_megapixels: 1.0 }));
+  }
+
   function upscale(job: Job, n: number) {
     return added(upscaleTake(job.id, n));
+  }
+
+  async function toggleArchive(job: Job, archived: boolean) {
+    try {
+      const fresh = await setArchived(job.id, archived);
+      if (fresh.label === shelf.current) {
+        outdate();
+        jobs = replaced(jobs ?? [], fresh);
+        void load();
+      }
+    } catch (error) {
+      if (error instanceof Refused) {
+        orderProblem = refusalText(error.error, error.slot, error.message);
+      } else {
+        outdate();
+        await load();
+      }
+    }
   }
 
   async function toggleJobMilestone(job: Job, next: boolean, chosen?: number) {
@@ -1805,12 +1875,19 @@
         {/if}
 
         {#if showingDetail && selectedJob}
+          {@const sourceJob = selectedJob.source
+            ? ((jobs ?? []).find((j) => j.id === selectedJob.source?.job_id) ??
+              null)
+            : null}
+          {@const derivedJobs = derivedJobsOf(jobs ?? [], selectedJob.id)}
           <JobDetail
             job={selectedJob}
             {info}
             {now}
             fps={info.fps}
             wide={shelfCollapsed}
+            {sourceJob}
+            {derivedJobs}
             usual={(made) => usual(jobs ?? [], selectedJob, made)}
             hasPrev={prevJobId !== null}
             hasNext={nextJobId !== null}
@@ -1820,10 +1897,14 @@
             onagain={(model, opts) => void again(selectedJob, model, opts)}
             onwith={(models, opts) => void makeWith(selectedJob, models, opts)}
             onrefine={(n) => void refine(selectedJob, n)}
+            onfinish1mp={(n) => void finish1mp(selectedJob, n)}
             onupscale={(n) => void upscale(selectedJob, n)}
             onmilestone={(next, chosen) =>
               void toggleJobMilestone(selectedJob, next, chosen)}
-            onkeyframe={(file) => sendFrameToKeyframe(selectedJob, file)}
+            onarchive={(archived) => void toggleArchive(selectedJob, archived)}
+            oncreatekeyframe={(file, meta) =>
+              createKeyframeFromFrame(selectedJob, file, meta)}
+            onopenjob={(id) => selectJobById(id)}
             onrefineStill={(n) => void refineStill(selectedJob, n)}
             ongachaFromStill={(n) => void startGachaFrom(selectedJob, n)}
             oncopystyle={() => void copyStyleFrom(selectedJob)}
@@ -2214,6 +2295,15 @@
               <span>作業場</span>
               <span class="filter-count">{counts.all}</span>
             </button>
+            <button
+              class="filter-btn"
+              type="button"
+              aria-pressed={listView === "archive"}
+              onclick={() => switchListView("archive")}
+            >
+              <span>保管庫</span>
+              <span class="filter-count">{counts.archive}</span>
+            </button>
           </div>
           <div class="shelf-tools">
             {#if played.length > 0 && !previewing}
@@ -2355,6 +2445,7 @@
             ondiscard={(job) => void remove(job, false)}
             oncopystyle={(job) => void copyStyleFrom(job)}
             onedit={(job) => void edit(job)}
+            onarchive={(job, archived) => void toggleArchive(job, archived)}
             onmove={askWhere}
             ondelete={askDelete}
           />
@@ -2362,7 +2453,9 @@
           <p class="empty-filter">
             {listView === "inbox"
               ? "選別待ちはありません"
-              : "作業中の仕事はありません"}
+              : listView === "archive"
+                ? "保管庫は空です（残したい仕事は右クリックや ⋯ から送れます）"
+                : "作業中の仕事はありません"}
           </p>
         {/if}
       {/if}

@@ -16091,4 +16091,279 @@ mod redesign {
         let (_, listed) = rig.get("/api/jobs?label=default").await;
         assert_eq!(listed["videos"], json!([cut_id]));
     }
+
+    #[tokio::test]
+    async fn direct_kf_candidate_with_provenance_and_r18_zoning() {
+        let mut rig = Rig::set_up(Setup {
+            offer: Offer::All,
+            ..Setup::default()
+        })
+        .await;
+        let zone = rig.label("zone", true).await;
+        let rough_id = rig
+            .ordered(
+                words("海辺のラフ動画")
+                    .text("steps", "2")
+                    .text("megapixels", "0.2"),
+            )
+            .await;
+        rig.reaches(&rough_id, "done").await;
+        let zoned_id = rig
+            .ordered(words("秘密の動画").text("label", zone.clone()))
+            .await;
+        rig.reaches(&zoned_id, "done").await;
+
+        let comfy_before = rig.posts("comfyui", "/prompt").len();
+        let llm_before = rig.posts("llm", "/v1/chat/completions").len();
+
+        // 1. Drop a captured frame directly as a KF candidate (milestone=false) with provenance
+        let res = rig
+            .http
+            .post(rig.url("/api/jobs/keyframe"))
+            .multipart(
+                Form::new()
+                    .text("label", "default")
+                    .text("title", "海辺のラフ動画 (最終コマ)")
+                    .text("milestone", "false")
+                    .text("source_job", rough_id.clone())
+                    .text("source_take", "1")
+                    .text("source_time", "4.85")
+                    .part("picture", file(png(64, 36), "frame.png")),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 201);
+        let kf: Value = res.json().await.unwrap();
+        let kf_id = kf["id"].as_str().unwrap().to_owned();
+        assert_eq!(kf["kind"], "still");
+        assert!(kf.get("milestone").is_none(), "candidate is not milestone");
+        assert_eq!(kf["phase"], "done");
+        assert_eq!(
+            kf["source"],
+            json!({"job_id": rough_id, "take": 1, "time_secs": 4.85})
+        );
+        // Zero ComfyUI or LLM calls for direct frame drop
+        assert_eq!(rig.posts("comfyui", "/prompt").len(), comfy_before);
+        assert_eq!(rig.posts("llm", "/v1/chat/completions").len(), llm_before);
+
+        // 2. Cross-zone provenance from an R18 job into an ordinary label is refused
+        let res = rig
+            .http
+            .post(rig.url("/api/jobs/keyframe"))
+            .multipart(
+                Form::new()
+                    .text("label", "default")
+                    .text("milestone", "false")
+                    .text("source_job", zoned_id)
+                    .text("source_take", "1")
+                    .part("picture", file(png(64, 36), "frame.png")),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 400);
+        let err: Value = res.json().await.unwrap();
+        assert_eq!(err["error"], "label_zoned");
+
+        // 3. Promoting derived KF never auto-archives source video, and provenance survives restart
+        let (status, promoted) = rig
+            .send(
+                Method::PATCH,
+                &format!("/api/jobs/{kf_id}"),
+                json!({"milestone": true}),
+            )
+            .await;
+        assert_eq!(status, 200);
+        assert_eq!(promoted["milestone"], true);
+        assert!(
+            rig.job(&rough_id).await.get("archived").is_none(),
+            "promoting derived KF must never auto-archive source video"
+        );
+        rig.kill_server(KILL);
+        rig.start_server().await;
+        assert_eq!(
+            rig.job(&kf_id).await["source"],
+            json!({"job_id": rough_id, "take": 1, "time_secs": 4.85})
+        );
+    }
+
+    #[tokio::test]
+    async fn manual_archive_hides_videos_persists_and_protects_milestones() {
+        let mut rig = Rig::set_up(Setup {
+            offer: Offer::All,
+            ..Setup::default()
+        })
+        .await;
+        let rough_id = rig.ordered(words("海辺のラフ動画")).await;
+        rig.reaches(&rough_id, "done").await;
+        let res = rig
+            .http
+            .post(rig.url("/api/jobs/keyframe"))
+            .multipart(
+                Form::new()
+                    .text("label", "default")
+                    .text("title", "確定KF")
+                    .part("picture", file(png(64, 36), "frame.png")),
+            )
+            .send()
+            .await
+            .unwrap();
+        let kf_id = res.json::<Value>().await.unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        // Archiving a confirmed milestone asset is refused (409).
+        let (status, refused) = rig
+            .send(
+                Method::PATCH,
+                &format!("/api/jobs/{kf_id}"),
+                json!({"archived": true}),
+            )
+            .await;
+        assert_eq!(status, 409, "{refused}");
+        assert_eq!(refused["error"], "milestone_archived");
+
+        // Archiving the rough video manually works and excludes it from `videos`.
+        let (status, archived) = rig
+            .send(
+                Method::PATCH,
+                &format!("/api/jobs/{rough_id}"),
+                json!({"archived": true}),
+            )
+            .await;
+        assert_eq!(status, 200, "{archived}");
+        assert_eq!(archived["archived"], true);
+        let (_, listed) = rig.get("/api/jobs?label=default").await;
+        assert_eq!(listed["videos"], json!([]));
+
+        // Restart preserves `archived`.
+        rig.kill_server(KILL);
+        rig.start_server().await;
+        assert_eq!(rig.job(&rough_id).await["archived"], true);
+
+        // Unarchiving restores it cleanly.
+        let (status, restored) = rig
+            .send(
+                Method::PATCH,
+                &format!("/api/jobs/{rough_id}"),
+                json!({"archived": false}),
+            )
+            .await;
+        assert_eq!(status, 200, "{restored}");
+        assert!(restored.get("archived").is_none());
+        let (_, listed) = rig.get("/api/jobs?label=default").await;
+        assert_eq!(listed["videos"], json!([rough_id]));
+    }
+
+    #[tokio::test]
+    async fn one_shot_rough_finish_to_1mp_chains_refine_and_seedvr2_and_cleans_intermediate() {
+        let rig = Rig::set_up(Setup {
+            offer: Offer::All,
+            ..Setup::default()
+        })
+        .await;
+
+        // 1. Order a 0.2MP 2step rough video.
+        let id = rig
+            .ordered(
+                words("霧の森を走る")
+                    .text("steps", "2")
+                    .text("megapixels", "0.2"),
+            )
+            .await;
+        let job = rig.reaches(&id, "done").await;
+        let seed = job["takes"][0]["seed"].as_u64().unwrap();
+
+        // 2. Request one-shot refine + 1.0MP SeedVR2 on take 1.
+        let (status, queued) = rig
+            .send(
+                Method::POST,
+                &format!("/api/jobs/{id}/takes/1/refine"),
+                json!({"upscale_megapixels": 1.0}),
+            )
+            .await;
+        assert_eq!(status, 201, "{queued}");
+        let take2 = rig.take_reaches(&id, 2, "done").await;
+        assert_eq!(take2["seed"].as_u64(), Some(seed));
+        assert!(take2.get("sample_steps").is_none(), "full default steps");
+        assert_eq!(take2["megapixels"], 0.2);
+        assert_eq!(take2["upscale_megapixels"], 1.0);
+        assert!(take2.get("upscaled_from").is_none());
+        assert!(take2.get("upscaling").is_none(), "cleared on done");
+        assert!(take2.get("midway").is_none(), "intermediate cleared");
+
+        // ComfyUI ran: [0] 0.2MP 2step draft, [1] Stage 1 0.2MP 8step (`_step1`), [2] Stage 2 SeedVR2 (2.236x)
+        let prompts = rig.posts("comfyui", "/prompt");
+        assert_eq!(prompts.len(), 3, "draft + stage1 + stage2");
+        let stage1 = &prompts[1]["prompt"];
+        assert_eq!(stage1["131"]["inputs"]["noise_seed"], seed);
+        assert_eq!(stage1["128"]["inputs"]["steps"], 8);
+        assert_eq!(stage1["115"]["inputs"]["megapixels"], 0.2);
+        assert_eq!(
+            stage1["92"]["inputs"]["filename_prefix"],
+            format!("tmp/{id}-t2_step1")
+        );
+        let stage2 = &prompts[2]["prompt"];
+        assert_eq!(stage2["1"]["class_type"], "LoadVideo");
+        assert_eq!(stage2["1"]["inputs"]["file"], format!("vd-up-{id}-t2.mp4"));
+        assert_eq!(stage2["3"]["inputs"]["resize_type.multiplier"], 2.236);
+        assert_eq!(
+            stage2["92"]["inputs"]["filename_prefix"],
+            format!("tmp/{id}-t2")
+        );
+        // Video model was unloaded before SeedVR2 loaded.
+        assert_eq!(
+            std::fs::read_to_string(rig.path("most_held"))
+                .unwrap()
+                .trim(),
+            "1"
+        );
+        // Intermediate Stage 1 file was deleted from ComfyUI output dir.
+        assert!(
+            !rig.path(&format!("output/tmp/{id}-t2_step1_00001_.mp4"))
+                .exists(),
+            "intermediate 0.2MP file should be removed after Stage 2"
+        );
+
+        // 3. Cannot refine/1MP-finish an already 1MP take again (409).
+        let (status, refused) = rig
+            .send(
+                Method::POST,
+                &format!("/api/jobs/{id}/takes/2/refine"),
+                json!({"upscale_megapixels": 1.0}),
+            )
+            .await;
+        assert_eq!(status, 409, "{refused}");
+        assert_eq!(refused["error"], "not_refinable");
+
+        // 4. For a rough video already at standard steps (0.2MP 8step), 1MP finish skips Stage 1!
+        let std_id = rig
+            .ordered(words("標準ステップのラフ").text("megapixels", "0.2"))
+            .await;
+        rig.reaches(&std_id, "done").await;
+        let prompts_before = rig.posts("comfyui", "/prompt").len();
+        let (status, direct) = rig
+            .send(
+                Method::POST,
+                &format!("/api/jobs/{std_id}/takes/1/refine"),
+                json!({"upscale_megapixels": 1.0}),
+            )
+            .await;
+        assert_eq!(status, 201, "{direct}");
+        let direct_t2 = rig.take_reaches(&std_id, 2, "done").await;
+        assert_eq!(direct_t2["upscaled_from"], 1);
+        assert_eq!(direct_t2["upscale_megapixels"], 1.0);
+        let prompts_after = rig.posts("comfyui", "/prompt");
+        assert_eq!(
+            prompts_after.len(),
+            prompts_before + 1,
+            "only SeedVR2 stage ran"
+        );
+        assert_eq!(
+            prompts_after.last().unwrap()["prompt"]["3"]["inputs"]["resize_type.multiplier"],
+            2.236
+        );
+    }
 }
