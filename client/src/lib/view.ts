@@ -60,7 +60,7 @@ export interface Draft {
   imageModels?: string[];
   /** Director's creation mode (`gacha`, `keyframe`, or `cut`). */
   mode?: CreateMode;
-  /** Video speed/quality preset (defaults to mode's default: `"fast01"` for gacha, `"draft2"` for cut). */
+  /** Video speed/quality preset (defaults to mode's default: `"0.2-2"` for gacha, `"0.4-2"` for cut). */
   quality?: QualityPreset;
   /** How many rounds of the checked model(s) to queue at once (1, 3, or 5). */
   count?: number;
@@ -289,7 +289,7 @@ export function draftFrom(
     models: [pickedModel],
     imageModel: pickedImageModel,
     imageModels: pickedImageModel ? [pickedImageModel] : [],
-    quality: job.kind === "video" ? qualityPresetFrom(shownTake) : "full",
+    quality: job.kind === "video" ? qualityPresetFrom(shownTake) : "0.4-full",
     count: 1,
     between: job.between ?? null,
     first: null,
@@ -615,7 +615,7 @@ function ordered(
   } else {
     fields.push(["model", models[0] ?? ""]);
   }
-  if (draft.kind === "video" && draft.quality && draft.quality !== "full") {
+  if (draft.kind === "video" && draft.quality && draft.quality !== "0.4-full") {
     const q = qualityParams(draft.quality, info);
     if (q.steps !== undefined) {
       fields.push(["steps", String(q.steps)]);

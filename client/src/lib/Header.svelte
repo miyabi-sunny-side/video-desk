@@ -159,11 +159,6 @@
     color: var(--c-on-surface)
     text-decoration: none
 
-  // On a narrow window the row belongs to the tabs.
-  @media (max-width: 479px)
-    .title
-      display: none
-
   .menu-wrapper
     position: relative
     flex-shrink: 0

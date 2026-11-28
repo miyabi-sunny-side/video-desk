@@ -262,7 +262,7 @@ describe("JobDetail (Director selection stage)", () => {
     );
     renderDetail(fastDraft, TWO, { onagain, onwith });
 
-    expect(screen.getByText("爆速 0.1MP")).toBeTruthy();
+    expect(screen.getByText("0.1MP 4step")).toBeTruthy();
     await fireEvent.click(screen.getByRole("button", { name: "＋1" }));
     expect(onagain).toHaveBeenLastCalledWith("本体 A", {
       steps: 4,

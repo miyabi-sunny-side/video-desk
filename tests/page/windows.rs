@@ -311,7 +311,7 @@ async fn a_picture_the_depot_no_longer_has_is_said_in_its_slot(page: Arc<Page>, 
     // in either theme, at a wide and a narrow window: the words stay whole, beside the name
     // and the cross
     for theme in ["dark", "light"] {
-        for width in [1280, 400] {
+        for width in [1280, 800] {
             let at = format!("{theme}, {width}px");
             page.look(theme, width, 800).await;
             page.js(&format!("{slot}.scrollIntoViewIfNeeded();"), Value::Null)

@@ -9,7 +9,7 @@ use super::{
 };
 
 async fn the_video_on_the_stage_is_kept_in_sight(page: Arc<Page>, desk: Arc<Rig>) {
-    page.look("light", 400, 640).await;
+    page.look("light", 1280, 640).await;
     page.open(&desk.url("/")).await;
     to_list(&page).await;
     cards_are(&page, 3, true).await;
@@ -26,12 +26,12 @@ async fn the_video_on_the_stage_is_kept_in_sight(page: Arc<Page>, desk: Arc<Rig>
             json!([n]),
         )
         .await;
-        // the playing compact row stays visible below the sticky stage
+        // the playing compact row stays visible in the left column while the sticky stage stays wholly in sight on the right
         page.until(
-            &format!("card {n} is below the stage and within the window"),
+            &format!("card {n} is within the window"),
             "const [, top, , ch] = desk.box(desk.cards()[arguments[0]]); \
-             const [, y, , height] = desk.box(desk.player()); \
-             return top >= y + height - 1 && top + ch <= window.innerHeight + 1;",
+             const [, , , hh] = desk.box(document.querySelector('header')); \
+             return top >= hh - 1 && top + ch <= window.innerHeight + 1;",
             json!([n]),
         )
         .await;
@@ -496,7 +496,7 @@ async fn the_cross_in_the_top_right_corner_closes_the_player(page: Arc<Page>, de
     // what the cross does is page.stage.test.ts's (jsdom); here, its size and its place, in
     // sight as the player opens
     let closer = "desk.one('button', '閉じる', desk.player())";
-    for (width, height) in [(1280, 800), (800, 700), (400, 800)] {
+    for (width, height) in [(1280, 800), (800, 700)] {
         let at = format!("{width}x{height}");
         page.look("light", width, height).await;
         page.open(&desk.url("/")).await;

@@ -673,26 +673,15 @@ fn within(inner: [f64; 4], x: f64, right: f64, what: &str) {
     );
 }
 
-/// The looks the page is measured in: dark and light, at 1280, 400 and 320 pixels.
-const LOOKS: [(&str, u32); 6] = [
-    ("dark", 1280),
-    ("dark", 400),
-    ("dark", 320),
-    ("light", 1280),
-    ("light", 400),
-    ("light", 320),
-];
-/// The looks of what changes at 800 pixels, the narrowest window of two columns, as well.
-const LOOKS_AT_800: [(&str, u32); 8] = [
+/// The desktop looks the page is measured in: dark and light, at 1280 and 800 pixels.
+const LOOKS: [(&str, u32); 4] = [
     ("dark", 1280),
     ("dark", 800),
-    ("dark", 400),
-    ("dark", 320),
     ("light", 1280),
     ("light", 800),
-    ("light", 400),
-    ("light", 320),
 ];
+/// Alias kept for desktop tests checking both 1280px and 800px.
+const LOOKS_AT_800: [(&str, u32); 4] = LOOKS;
 
 /// Words long enough to fill several lines of a narrow window.
 fn long_words() -> String {

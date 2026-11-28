@@ -61,11 +61,11 @@ afterEach(() => {
   expect(desk.strays, "the page asked only what the desk answers").toEqual([]);
 });
 
-it("defaults 構図ガチャ to 爆速 0.1MP, rolls multi-model x rounds batches, and preserves draft quality on every reroll", async () => {
+it("defaults ラフ動画 to 0.2MP 2step, rolls multi-model x rounds batches, and preserves draft quality on every reroll", async () => {
   await ready(desk);
   expect(checkedModels()).toEqual(["本体 A"]);
   expect(make().textContent?.trim()).toBe("ラフ動画を撮る");
-  expect(screen.getByText("詳しい設定（品質：爆速 0.1MP）")).toBeTruthy();
+  expect(screen.getByText("詳しい設定（品質：0.2MP 2step）")).toBeTruthy();
 
   // Select all models (2) x 3 rounds = 6 takes in 1 tap
   const allBtn = within(model()).getByRole("button", { name: "すべて" });
@@ -84,16 +84,17 @@ it("defaults 構図ガチャ to 爆速 0.1MP, rolls multi-model x rounds batches
   await waitFor(() => expect(desk.jobs).toHaveLength(1));
   const sent = orders(desk)[0];
   expect(sent.getAll("models")).toEqual(["本体 A", "本体 B"]);
-  expect(sent.get("steps")).toBe("4");
-  expect(sent.get("megapixels")).toBe("0.1");
+  expect(sent.get("steps")).toBe("2");
+  expect(sent.get("megapixels")).toBe("0.2");
   expect(sent.get("count")).toBe("3");
   expect(desk.jobs[0].takes).toHaveLength(6);
 
-  // Open detail and verify re-roll bar preserves 爆速 0.1MP (NEVER runs full production!)
+  // Open detail and verify re-roll bar preserves 0.2MP 2step (NEVER runs full production!)
   const job = desk.jobs[0];
   await waitFor(() => expect(cards()).toHaveLength(1));
   const d = await unfold(cardOf("構図ガチャ連打"));
-  expect(within(d).getByText("爆速 0.1MP")).toBeTruthy();
+  expect(within(d).getByText("0.2MP 2step")).toBeTruthy();
+  expect(within(d).queryByRole("button", { name: "次の選別へ" })).toBeNull();
 
   await fireEvent.click(within(d).getByRole("button", { name: "＋1" }));
   await waitFor(() => expect(job.takes).toHaveLength(7));
@@ -111,9 +112,9 @@ it("defaults 構図ガチャ to 爆速 0.1MP, rolls multi-model x rounds batches
     )
     .map((one) => one.body);
   expect(takeRequests).toEqual([
-    { model: "本体 A", steps: 4, megapixels: 0.1 },
-    { model: "本体 A", steps: 4, megapixels: 0.1, count: 3 },
-    { models: ["本体 A", "本体 B"], steps: 4, megapixels: 0.1 },
+    { model: "本体 A", steps: 2, megapixels: 0.2 },
+    { model: "本体 A", steps: 2, megapixels: 0.2, count: 3 },
+    { models: ["本体 A", "本体 B"], steps: 2, megapixels: 0.2 },
   ]);
 
   // Toggling すべて off collapses back to default model
@@ -122,21 +123,24 @@ it("defaults 構図ガチャ to 爆速 0.1MP, rolls multi-model x rounds batches
   expect(checkedModels()).toEqual(["本体 A"]);
 });
 
-it("orders 2step draft via 詳しい設定 (fastest-first), refines with same seed, and 2x upscales in 1 tap", async () => {
+it("selects 0.1/0.2/0.4MP x 2/4/標準 via 詳しい設定, refines with same seed, and 2x upscales in 1 tap", async () => {
   await ready(desk);
   await fireEvent.click(screen.getByText(/^詳しい設定/));
-  const quality = within(screen.getByRole("group", { name: "品質" }));
-  const labels = quality
-    .getAllByRole("radio")
-    .map((r) => r.closest("label")?.textContent?.trim());
-  expect(labels).toEqual([
-    "爆速 0.1MP",
-    "軽量 0.2MP",
-    "2step",
-    "4step",
-    "本番",
-  ]);
-  await fireEvent.click(quality.getByText("2step"));
+  const res = within(screen.getByRole("group", { name: "解像度" }));
+  const steps = within(screen.getByRole("group", { name: "ステップ" }));
+  expect(
+    res
+      .getAllByRole("radio")
+      .map((r) => r.closest("label")?.textContent?.trim()),
+  ).toEqual(["0.1MP", "0.2MP", "0.4MP"]);
+  expect(
+    steps
+      .getAllByRole("radio")
+      .map((r) => r.closest("label")?.textContent?.trim()),
+  ).toEqual(["2step", "4step", "標準"]);
+  // Switch from default 0.2MP 2step -> 0.4MP 2step
+  await fireEvent.click(res.getByText("0.4MP"));
+  expect(screen.getByText("詳しい設定（品質：0.4MP 2step）")).toBeTruthy();
   await fill(words(), "回転回し蹴りの下書き");
   const job = await send(desk);
 
@@ -214,7 +218,7 @@ it("builds a Storyboard by importing 2 keyframes directly and bridging KF 1 -> K
     screen.getByRole<HTMLInputElement>("radio", { name: "本動画カット" })
       .checked,
   ).toBe(true);
-  expect(screen.getByText("詳しい設定（品質：2step）")).toBeTruthy();
+  expect(screen.getByText("詳しい設定（品質：0.4MP 2step）")).toBeTruthy();
   expect(screen.getByText("絵コンテ：KF 1 → KF 2 の本動画カット")).toBeTruthy();
 
   await fill(words(), "振り向いて笑顔になる");
@@ -328,31 +332,24 @@ it("sends a finished still to もう 1 段補正 or ここからラフ動画, is
   await press("Escape");
 });
 
-it("switches mobile panes via the 3-tab navigation bar (作成 / 絵コンテ / 作業場)", async () => {
+it("renders desktop-only 2-column workspace without mobile 3-tab navigation bar", async () => {
   desk.has("確定動画", "done", { milestone: true });
   desk.has("作業中の動画");
   await ready(desk);
-  const panel = document.getElementById("panel")!;
-  const nav = within(screen.getByRole("navigation", { name: "画面切り替え" }));
-  expect(panel.getAttribute("data-mobile")).toBe("create");
-
-  await fireEvent.click(nav.getByRole("button", { name: /^絵コンテ/ }));
-  expect(panel.getAttribute("data-mobile")).toBe("storyboard");
+  expect(screen.queryByRole("navigation", { name: "画面切り替え" })).toBeNull();
   const sb = await screen.findByRole("region", { name: "絵コンテ" });
   expect(sb.textContent).toContain("確定動画");
 
-  await fireEvent.click(nav.getByRole("button", { name: /^作業場/ }));
-  expect(panel.getAttribute("data-mobile")).toBe("list");
-  // Promoted 確定動画 is hidden from 作業場; only 作業中の動画 appears
+  await switchShelf("作業場");
   await waitFor(() => expect(listed()).toEqual(["作業中の動画"]));
-
-  await fireEvent.click(nav.getByRole("button", { name: "作成" }));
-  expect(panel.getAttribute("data-mobile")).toBe("create");
 
   await order(desk, "新しい動画");
   await waitFor(() => expect(cardOf("新しい動画")).toBeTruthy());
   await unfold(cardOf("新しい動画"));
   expect(detail()).toBeTruthy();
+  expect(
+    within(detail()).queryByRole("button", { name: "次の選別へ" }),
+  ).toBeNull();
   await toWorkbench();
   expect(queryDetail()).toBeNull();
 });

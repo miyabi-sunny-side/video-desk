@@ -7,81 +7,111 @@ import { made } from "./takes";
 /** Which subset/view the left column shows. */
 export type ListView = "storyboard" | "inbox" | "all";
 
-/** Which pane is active on narrow (mobile) viewports. */
-export type MobilePane = "create" | "storyboard" | "list";
-
 /** Which view the right-hand studio stage shows (when not previewing the full sequence). */
 export type StageMode = "create" | "detail";
 
 /** Director's purpose-driven creation mode in the workbench (replaces low-level TV-remote knobs). */
 export type CreateMode = "gacha" | "keyframe" | "cut";
 
-/** Video speed/quality preset, ordered from fastest gacha exploration to full quality. */
-export type QualityPreset = "fast01" | "fast02" | "draft2" | "draft4" | "full";
+/** Video resolution tier in megapixels (0.1MP ultra-fast, 0.2MP rough default, 0.4MP production cut). */
+export type VideoResolution = 0.1 | 0.2 | 0.4;
 
-export interface QualityOption {
-  value: QualityPreset;
+/** Video sampling step tier (2step / 4step drafts, or model default full steps). */
+export type VideoSteps = 2 | 4 | "full";
+
+/** Video quality combination of resolution x sampling steps. */
+export type QualityPreset = `${VideoResolution}-${VideoSteps}`;
+
+export interface ResolutionOption {
+  value: VideoResolution;
   label: string;
   hint: string;
-  /** Sampling steps override; undefined uses the model default. */
-  steps?: number;
-  /** Resolution megapixels override; undefined uses the desk default. */
-  megapixels?: number;
 }
 
-/** Video quality presets ordered fastest-first -> full quality last. */
-export const QUALITY_PRESETS: readonly QualityOption[] = [
+export interface StepsOption {
+  value: VideoSteps;
+  label: string;
+  hint: string;
+}
+
+/** Video resolution options ordered smallest-first -> standard production size. */
+export const RESOLUTION_OPTIONS: readonly ResolutionOption[] = [
   {
-    value: "fast01",
-    label: "爆速 0.1MP",
-    hint: "4 step・0.1MP で超高速構図ガチャ（約 10 倍速）",
-    steps: 4,
-    megapixels: 0.1,
+    value: 0.1,
+    label: "0.1MP",
+    hint: "超軽量（約 416×224・最速ラフ向け）",
   },
   {
-    value: "fast02",
-    label: "軽量 0.2MP",
-    hint: "4 step・0.2MP で高速に動き確認（約 4 倍速）",
-    steps: 4,
-    megapixels: 0.2,
+    value: 0.2,
+    label: "0.2MP",
+    hint: "軽量（約 608×352・ラフ動画の既定）",
   },
   {
-    value: "draft2",
+    value: 0.4,
+    label: "0.4MP",
+    hint: "標準（864×480・本動画カットの既定）",
+  },
+] as const;
+
+/** Video sampling step options ordered fastest-first -> model standard steps. */
+export const STEPS_OPTIONS: readonly StepsOption[] = [
+  {
+    value: 2,
     label: "2step",
-    hint: "2 ステップ下書き（0.4MP・同 seed で清書可能・約 2.6 倍速）",
-    steps: 2,
+    hint: "2 ステップ下書き（最速・同 seed で清書可能）",
   },
   {
-    value: "draft4",
+    value: 4,
     label: "4step",
-    hint: "4 ステップ下書き（0.4MP・同 seed で清書可能・約 2 倍速）",
-    steps: 4,
+    hint: "4 ステップ下書き（バランス・同 seed で清書可能）",
   },
   {
     value: "full",
-    label: "本番",
-    hint: "モデルの標準ステップ数・標準解像度で生成",
+    label: "標準",
+    hint: "モデルの標準ステップ数（8step / 20step 等）",
   },
 ] as const;
 
 /** Gacha rounds presets for queuing multiple variations in one tap. */
 export const ROUNDS_OPTIONS = [1, 3, 5] as const;
 
+/** Builds a QualityPreset key from resolution and step tier. */
+export function qualityOf(
+  resolution: VideoResolution,
+  steps: VideoSteps,
+): QualityPreset {
+  return `${resolution}-${steps}`;
+}
+
+/** Splits a QualityPreset key into resolution and step tier. */
+export function qualityParts(preset: QualityPreset): {
+  resolution: VideoResolution;
+  steps: VideoSteps;
+} {
+  const [res, step] = preset.split("-");
+  const resolution: VideoResolution =
+    res === "0.1" ? 0.1 : res === "0.2" ? 0.2 : 0.4;
+  const steps: VideoSteps = step === "2" ? 2 : step === "4" ? 4 : "full";
+  return { resolution, steps };
+}
+
 /** Default video quality preset for each director creation mode. */
 export function defaultQualityFor(mode: CreateMode): QualityPreset {
   switch (mode) {
     case "gacha":
-      return "fast01";
+      return "0.2-2";
     case "cut":
-      return "draft2";
+      return "0.4-2";
     case "keyframe":
-      return "full";
+      return "0.4-full";
   }
 }
 
-/** Human-readable label for a quality preset. */
+/** Human-readable label for a quality preset (e.g. `0.2MP 2step`, `0.4MP 標準`). */
 export function qualityLabel(preset: QualityPreset): string {
-  return QUALITY_PRESETS.find((one) => one.value === preset)?.label ?? "本番";
+  const { resolution, steps } = qualityParts(preset);
+  const stepText = steps === "full" ? "標準" : `${steps}step`;
+  return `${resolution}MP ${stepText}`;
 }
 
 /** Infers the appropriate creation mode when loading an existing job back into the workbench. */
@@ -100,19 +130,13 @@ export function qualityParams(
   preset: QualityPreset,
   info?: Pick<Info, "video_megapixels"> | null,
 ): { steps?: number; megapixels?: number } {
-  const option = QUALITY_PRESETS.find((one) => one.value === preset);
-  if (!option || option.value === "full") {
-    return {};
-  }
+  const { resolution, steps } = qualityParts(preset);
   const result: { steps?: number; megapixels?: number } = {};
-  if (option.steps !== undefined) {
-    result.steps = option.steps;
+  if (steps !== "full") {
+    result.steps = steps;
   }
-  if (
-    option.megapixels !== undefined &&
-    (info == null || Math.abs(option.megapixels - info.video_megapixels) > 1e-6)
-  ) {
-    result.megapixels = option.megapixels;
+  if (info == null || Math.abs(resolution - info.video_megapixels) > 1e-6) {
+    result.megapixels = resolution;
   }
   return result;
 }
@@ -122,25 +146,21 @@ export function qualityPresetFrom(
   take: Pick<Take, "sample_steps" | "megapixels"> | null | undefined,
 ): QualityPreset {
   if (!take) {
-    return "full";
+    return "0.4-full";
   }
-  if (take.megapixels !== undefined) {
-    if (take.megapixels <= 0.12) {
-      return "fast01";
-    }
-    if (take.megapixels <= 0.25) {
-      return "fast02";
-    }
-  }
-  if (take.sample_steps !== undefined) {
-    if (take.sample_steps <= 2) {
-      return "draft2";
-    }
-    if (take.sample_steps <= 4) {
-      return "draft4";
-    }
-  }
-  return "full";
+  const resolution: VideoResolution =
+    take.megapixels !== undefined && take.megapixels <= 0.12
+      ? 0.1
+      : take.megapixels !== undefined && take.megapixels <= 0.25
+        ? 0.2
+        : 0.4;
+  const steps: VideoSteps =
+    take.sample_steps !== undefined && take.sample_steps <= 2
+      ? 2
+      : take.sample_steps !== undefined && take.sample_steps <= 4
+        ? 4
+        : "full";
+  return qualityOf(resolution, steps);
 }
 
 /**
@@ -372,30 +392,6 @@ export function adjacentJobId(
   }
   const next = index + delta;
   return next >= 0 && next < jobs.length ? jobs[next].id : null;
-}
-
-/** Next job id waiting for review after `currentId` (wrapping around), or `null` when none remain. */
-export function nextReviewId(
-  jobs: readonly Job[],
-  currentId: string | null,
-): string | null {
-  const waiting = jobs.filter(needsReview);
-  if (waiting.length === 0) {
-    return null;
-  }
-  if (currentId === null) {
-    return waiting[0].id;
-  }
-  const allIds = jobs.map((job) => job.id);
-  const currentPos = allIds.indexOf(currentId);
-  const after = waiting.find(
-    (job) => job.id !== currentId && allIds.indexOf(job.id) > currentPos,
-  );
-  if (after) {
-    return after.id;
-  }
-  const before = waiting.find((job) => job.id !== currentId);
-  return before ? before.id : null;
 }
 
 /** Whether a take can be refined with the same seed at the model's full step count. */

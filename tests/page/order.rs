@@ -315,7 +315,7 @@ async fn a_card_held_at_the_edge_scrolls_the_list_as_far_as_it_reaches(
 }
 
 async fn a_card_is_taken_by_its_grip_with_a_finger(page: Arc<Page>, desk: Arc<Rig>) {
-    page.look("light", 400, 800).await;
+    page.look("light", 1280, 800).await;
     page.touches(true).await;
     page.open(&desk.url("/")).await;
     to_list(&page).await;

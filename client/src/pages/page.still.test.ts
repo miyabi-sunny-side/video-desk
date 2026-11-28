@@ -386,7 +386,7 @@ it("a still is refined another pass or starts a 構図ガチャ in 1 tap", async
   expect(ordered.get("kind")).toBe("still");
   expect(files(ordered, "base")).toEqual([`${still.id}.png`]);
 
-  // ここからラフ動画 sends still into 開始画 of 構図ガチャ mode (爆速 0.1MP)
+  // ここからラフ動画 sends still into 開始画 of ラフ動画 mode (0.2MP 2step)
   const panel1 = await unfold(card());
   await fireEvent.click(
     within(panel1).getByRole("button", { name: "ここからラフ動画" }),
@@ -397,7 +397,8 @@ it("a still is refined another pass or starts a 構図ガチャ in 1 tap", async
   const video = sent();
   expect(video.has("kind")).toBe(false);
   expect(files(video, "first")).toEqual([`${still.id}.png`]);
-  expect(video.get("megapixels")).toBe("0.1");
+  expect(video.get("megapixels")).toBe("0.2");
+  expect(video.get("steps")).toBe("2");
 });
 
 it("a still is ordered and refined with the keyboard alone", async () => {

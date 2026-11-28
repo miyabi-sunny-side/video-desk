@@ -314,10 +314,6 @@
   .reordering .thumb
     grid-column: 2 / 3
 
-  @media (max-width: 359.98px)
-    .thumb
-      display: none
-
   .kind
     display: flex
     grid-area: 1 / 2 / 2 / 3

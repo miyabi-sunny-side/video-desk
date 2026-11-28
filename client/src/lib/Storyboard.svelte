@@ -572,25 +572,6 @@
     text-overflow: ellipsis
     white-space: nowrap
 
-  @media (max-width: 440px)
-    .kf-card
-      gap: var(--sp-1)
-      padding: var(--sp-1) var(--sp-2)
-
-    .kf-main
-      gap: var(--sp-1)
-
-    .kf-thumb
-      width: 48px
-      height: 32px
-
-    .kf-sub
-      display: none
-
-    .cut-thumb
-      width: 48px
-      height: 30px
-
   .kf-gacha
     display: inline-flex
     flex-shrink: 0

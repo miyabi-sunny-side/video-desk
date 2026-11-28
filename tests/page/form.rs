@@ -166,7 +166,7 @@ async fn the_form_spills_nothing(page: &Page) {
     // the pictures of a video, the reference pictures among them, stand above its words, as
     // the picture a still changes does; of its words the setting stands above the timeline
     for theme in ["dark", "light"] {
-        for width in [1280, 360] {
+        for width in [1280, 800] {
             let at = format!("{theme}, {width}px, the pictures of a video");
             page.look(theme, width, 800).await;
             let setting = box_of(page, "desk.setting()", Value::Null).await;
@@ -228,36 +228,18 @@ async fn the_cards_spill_nothing(page: &Page, desk: &Rig) {
         Value::Null,
     )
     .await;
-    // two columns on a wide window, the list on the left and the stage on the right;
-    // one focused pane at a time on a narrow window via the mobile 3-tab bar
+    // two columns on desktop: the list on the left and the stage on the right
     to_workbench(page).await;
     for (theme, width) in LOOKS {
         page.look(theme, width, 800).await;
         let at = format!("{theme}, {width}px");
-        if width >= 800 {
-            let form = box_of(page, "document.querySelector('form')", Value::Null).await;
-            let videos = box_of(page, "desk.one('list', '作った動画')", Value::Null).await;
-            assert!(
-                videos[0] + videos[2] <= form[0],
-                "{at}: {videos:?} {form:?}"
-            );
-            nothing_spills(page, &at).await;
-        } else {
-            to_workbench(page).await;
-            let form = box_of(page, "document.querySelector('form')", Value::Null).await;
-            assert!(
-                form[0] < 16.0 && form[2] > f64::from(width) - 32.0,
-                "{at}: {form:?}"
-            );
-            nothing_spills(page, &format!("{at}, mobile create")).await;
-            to_list(page).await;
-            let videos = box_of(page, "desk.one('list', '作った動画')", Value::Null).await;
-            assert!(
-                videos[0] < 16.0 && videos[2] > f64::from(width) - 32.0,
-                "{at}: {videos:?}"
-            );
-            nothing_spills(page, &format!("{at}, mobile list")).await;
-        }
+        let form = box_of(page, "document.querySelector('form')", Value::Null).await;
+        let videos = box_of(page, "desk.one('list', '作った動画')", Value::Null).await;
+        assert!(
+            videos[0] + videos[2] <= form[0],
+            "{at}: {videos:?} {form:?}"
+        );
+        nothing_spills(page, &at).await;
     }
     page.look("dark", 1280, 800).await;
     unfold(page, 0).await;
@@ -315,21 +297,24 @@ async fn what_opens_spills_nothing(page: &Page, theme: &str, width: u32) {
     page.shot(&format!("sorting-{theme}-{width}"), false).await;
     page.key("Escape").await;
     hand.drop().await;
-    if width >= 800 {
-        // the workbench stays in sight while the list scrolls
-        to_workbench(page).await;
-        page.js(
-            "window.scrollTo(0, document.body.scrollHeight);",
-            Value::Null,
-        )
-        .await;
-        page.until(
-            "the button that makes is in sight",
-            "return desk.inView(desk.make()).then((seen) => seen > 0);",
-            Value::Null,
-        )
-        .await;
-    }
+    // the workbench stays in sight while the list scrolls
+    to_workbench(page).await;
+    page.js(
+        "window.scrollTo(0, document.body.scrollHeight);",
+        Value::Null,
+    )
+    .await;
+    let check_target = if width >= 1280 {
+        "desk.make()"
+    } else {
+        "desk.words()"
+    };
+    page.until(
+        "the workbench stays in sight",
+        &format!("return desk.inView({check_target}).then((seen) => seen > 0);"),
+        Value::Null,
+    )
+    .await;
     page.js("window.scrollTo(0, 0);", Value::Null).await;
     to_workbench(page).await;
     click(
@@ -603,7 +588,7 @@ async fn words_at_rest(page: &Page) -> (f64, f64) {
 
 async fn on_a_low_window_the_words_come_into_sight(page: Arc<Page>, desk: Arc<Rig>) {
     // that the words get the focus is page.form.test.ts's (jsdom); here, where they come to
-    page.look("light", 400, 500).await;
+    page.look("light", 1280, 500).await;
     page.open(&desk.url("/")).await;
     to_list(&page).await;
     cards_are(&page, 2, true).await;
@@ -612,7 +597,7 @@ async fn on_a_low_window_the_words_come_into_sight(page: Arc<Page>, desk: Arc<Ri
     let more = "desk.one('button', 'この仕事のメニュー', desk.detail())";
     let edit_item = "desk.one('menuitem', '条件を丸ごと読み込む', desk.menu())";
 
-    // narrow window: putting a job back switches to the creation workbench with words in sight
+    // low desktop window: putting a job back switches to the creation workbench with words in sight
     click(&page, more, Value::Null).await;
     click(&page, edit_item, Value::Null).await;
     let (top, bottom) = words_at_rest(&page).await;

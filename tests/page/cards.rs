@@ -6,7 +6,7 @@ use std::sync::Arc;
 use super::{
     Group, Instant, LOOKS_AT_800, Page, Rig, another_take, box_of, cards_are, click, click_at,
     enable_reorder, film, gone, job, made, nothing_spills, number, ordered, pictured, play, sent,
-    shows, takes_over, to_list, to_workbench, unfold, until_is, wholly_in_sight,
+    shows, takes_over, to_list, unfold, until_is, wholly_in_sight,
 };
 
 /// The colour of the menu item called `name` in the open job menu, as a computed style says it.
@@ -154,30 +154,6 @@ async fn from_800px_the_list_and_the_form_are_halves(page: Arc<Page>, desk: Arc<
     for (width, height) in [(1280, 800), (1920, 1080), (800, 700)] {
         page.look("light", width, height).await;
         halves(&page, &format!("{width}px")).await;
-    }
-    for (width, height) in [(799, 700), (400, 800), (320, 800)] {
-        let at = format!("{width}px");
-        page.look("light", width, height).await;
-        to_workbench(&page).await;
-        let found = columns(&page).await;
-        assert_eq!(
-            found["tracks"].as_array().unwrap().len(),
-            1,
-            "{at}: {found}"
-        );
-        // narrow mobile 3-tab view: creation workbench alone on 作成, shelf alone on 一覧
-        assert!(
-            found["right"].is_object() && found["shelf"].is_null(),
-            "{at} create: {found}"
-        );
-        nothing_spills(&page, &format!("{at} create")).await;
-        to_list(&page).await;
-        let listed_cols = columns(&page).await;
-        assert!(
-            listed_cols["shelf"].is_object() && listed_cols["right"].is_null(),
-            "{at} list: {listed_cols}"
-        );
-        nothing_spills(&page, &format!("{at} list")).await;
     }
 }
 
@@ -616,7 +592,7 @@ async fn a_folded_row_tells_a_video_from_a_still_by_its_mark(page: Arc<Page>, de
 async fn the_marks_of_the_kinds_stay_clear_while_the_videos_play(page: Arc<Page>, desk: Arc<Rig>) {
     on_kinds(&page, &desk, "dark", 1280).await;
     play(&page, "未分類").await;
-    for width in [1280, 400, 320] {
+    for width in [1280, 800] {
         let at = format!("{width}px");
         page.look("dark", width, 800).await;
         // every video that is joined plays from its row
@@ -655,13 +631,7 @@ async fn the_marks_of_the_kinds_fit(page: Arc<Page>, desk: Arc<Rig>) {
         page.look(theme, width, 800).await;
         to_list(&page).await;
         let rows = marked(&page, &at).await;
-        // below 360px the rows keep their room for the words: no small picture, the mark stays
-        let shown: Vec<&str> = if width < 360 {
-            vec![]
-        } else {
-            PICTURED.to_vec()
-        };
-        assert_eq!(with_pictures(&rows), shown, "{at}");
+        assert_eq!(with_pictures(&rows), PICTURED.to_vec(), "{at}");
         nothing_spills(&page, &at).await;
         pictured(&page).await;
         page.shot(&format!("kinds-{theme}-{width}"), true).await;

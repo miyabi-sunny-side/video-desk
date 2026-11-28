@@ -603,7 +603,7 @@ describe("drafts", () => {
       models: ["本体 B"],
       imageModel: "画像 B",
       imageModels: ["画像 B"],
-      quality: "fast01",
+      quality: "0.2-2",
       count: 1,
       between: null,
       first: null,
@@ -665,7 +665,7 @@ describe("drafts", () => {
       models: ["本体 A"],
       imageModel: "画像 B",
       imageModels: ["画像 B"],
-      quality: "full",
+      quality: "0.4-full",
       count: 1,
       between: null,
       // the form holds copies of its own (copiesOf): the job may be deleted meanwhile
@@ -786,7 +786,7 @@ describe("a video that goes on from where a job's video ends", () => {
       models: ["本体 B"],
       imageModel: "画像 A",
       imageModels: ["画像 A"],
-      quality: "fast01",
+      quality: "0.2-2",
       count: 1,
       between: null,
       // the last frame goes where it begins, and the reference pictures come as copies

@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use super::{
     CARD_COLOUR, Group, Instant, LOOKS, LOOKS_AT_800, Page, Rig, add_take, aim, another_take,
-    box_of, cards_are, click, click_at, film, gone, job, made, nothing_spills, ordered, pictured,
-    png, press, sent, shows, takes_over, to_list, to_workbench, unfold, until_is, within,
+    box_of, cards_are, click, click_at, film, gone, job, made, nothing_spills, number, ordered,
+    pictured, png, press, sent, shows, takes_over, to_list, to_workbench, unfold, until_is, within,
 };
 
 /// The focused detail stage.
@@ -162,7 +162,7 @@ async fn a_long_name_of_a_model_is_read_whole_where_there_is_room(page: Arc<Page
     page.open(&desk.url("/")).await;
     cards_are(&page, 1, true).await;
     unfold(&page, 0).await;
-    for (theme, width) in [("dark", 1280), ("dark", 400)] {
+    for (theme, width) in [("dark", 1280), ("dark", 800)] {
         page.look(theme, width, 800).await;
         click(
             &page,
@@ -486,9 +486,9 @@ async fn the_adopted_number_is_in_the_accent_colour(page: Arc<Page>, desk: Arc<R
             }
             for (theme, width) in [
                 ("dark", 1280),
-                ("dark", 400),
+                ("dark", 800),
                 ("light", 1280),
-                ("light", 400),
+                ("light", 800),
             ] {
                 page.look(theme, width, 800).await;
                 let at = format!("{words}, take {on_show} on show, {theme}, {width}px");
@@ -500,6 +500,7 @@ async fn the_adopted_number_is_in_the_accent_colour(page: Arc<Page>, desk: Arc<R
             }
         }
         // adopted anew by a double click, the colour and the weight go with it; no pill moves
+        page.look("dark", 1280, 800).await;
         let pills = "const panel = desk.detail(); const [x, y] = desk.box(panel); \
             return [1, 2, 3].map((n) => { const [left, top, width, height] = desk.box(desk.pick(panel, n)); \
             return [left - x, top - y, width, height]; });";
@@ -513,7 +514,7 @@ async fn the_adopted_number_is_in_the_accent_colour(page: Arc<Page>, desk: Arc<R
         )
         .await;
         for theme in ["light", "dark"] {
-            page.look(theme, 400, 800).await;
+            page.look(theme, 1280, 800).await;
             adopted_is_marked(&page, 3, &format!("{words}, adopted anew, {theme}")).await;
         }
         assert_eq!(
@@ -946,7 +947,7 @@ async fn stays(page: &Page, first: &Value, what: &str) {
 }
 
 async fn the_operations_of_the_foot_stay_where_they_are(page: Arc<Page>, desk: Arc<Rig>) {
-    for (kind, width) in [("video", 1280), ("video", 400), ("still", 1280)] {
+    for (kind, width) in [("video", 1280), ("video", 800), ("still", 1280)] {
         let words = format!("{kind}-{width}");
         let mut fields = vec![("instruction", words.as_str())];
         if kind == "still" {
@@ -1058,6 +1059,19 @@ async fn takes_added_to_a_card_of_one_move_nothing(page: Arc<Page>, desk: Arc<Ri
             "take 1 stays where it is with {n} takes"
         );
     }
+    // Each model occupies its own row (model B sits strictly below model A, never side-by-side)
+    let groups = page
+        .js(
+            &format!("return [...{DETAIL}.querySelectorAll('.takes .group')].map(desk.box);"),
+            Value::Null,
+        )
+        .await;
+    let groups = groups.as_array().unwrap();
+    assert_eq!(groups.len(), 2, "two model rows: {groups:?}");
+    assert!(
+        number(&groups[1][1]) >= number(&groups[0][1]) + number(&groups[0][3]) - 0.5,
+        "model B sits strictly below model A (1 model per row): {groups:?}"
+    );
 }
 
 /// The numbers of the pills in the detail stage, as they stand.

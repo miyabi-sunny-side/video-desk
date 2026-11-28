@@ -109,20 +109,21 @@
     isBridgingCut,
     isKeyframe,
     linkedCutsOf,
-    nextReviewId,
     normalizeModels,
-    QUALITY_PRESETS,
     qualityLabel,
+    qualityOf,
     qualityParams,
+    qualityParts,
     reorderKeyframeIds,
+    RESOLUTION_OPTIONS,
     ROUNDS_OPTIONS,
+    STEPS_OPTIONS,
     submitLabel,
     toggleAllModels,
     toggleModel,
     viewCounts,
     type CreateMode,
     type ListView,
-    type MobilePane,
     type StageMode,
   } from "../lib/workbench";
 
@@ -150,13 +151,12 @@
   let shelfBox = $state<HTMLElement | undefined>();
   let stuck = $state(0);
 
-  // Director's Storyboard, triage filter, explicit reorder mode, and mobile pane state.
+  // Director's Storyboard, triage filter, and explicit reorder mode state.
   let listView = $state<ListView>("storyboard");
   let userPickedView = $state(false);
   let reordering = $state(false);
   let selectedId = $state<string | null>(null);
   let stageMode = $state<StageMode>("create");
-  let mobilePane = $state<MobilePane>("create");
 
   const board = $derived(buildStoryboard(jobs ?? []));
   const counts = $derived(viewCounts(jobs ?? []));
@@ -179,7 +179,6 @@
   );
   const prevJobId = $derived(adjacentJobId(navJobs, selectedId, -1));
   const nextJobId = $derived(adjacentJobId(navJobs, selectedId, 1));
-  const reviewNextId = $derived(nextReviewId(jobs ?? [], selectedId));
   const canReorder = $derived(
     (listView === "storyboard" && board.keyframeCount >= 2) ||
       (listView === "all" && visibleJobs.length >= 2),
@@ -221,6 +220,7 @@
   const activeQuality = $derived(
     draft?.quality ?? defaultQualityFor(createMode),
   );
+  const activeQualityParts = $derived(qualityParts(activeQuality));
   const bridgeLabels = $derived.by(() => {
     if (createMode !== "cut" || !draft?.between) {
       return null;
@@ -916,7 +916,6 @@
   async function showForm() {
     leavePreview();
     stageMode = "create";
-    mobilePane = "create";
     await tick();
     if (!stageBox || !words) {
       return;
@@ -943,9 +942,6 @@
     leavePreview();
     selectedId = job.id;
     stageMode = "detail";
-    if (mobilePane === "create") {
-      mobilePane = listView === "storyboard" ? "storyboard" : "list";
-    }
     void tick().then(() => {
       if (stageBox) {
         stageBox.scrollTop = 0;
@@ -976,33 +972,11 @@
     });
   }
 
-  function switchMobilePane(pane: MobilePane) {
-    mobilePane = pane;
-    userPickedView = true;
-    if (pane === "create") {
-      leavePreview();
-      stageMode = "create";
-    } else if (pane === "storyboard") {
-      listView = "storyboard";
-      stageMode = "create";
-    } else {
-      if (listView === "storyboard") {
-        listView = "all";
-      }
-      stageMode = "create";
-    }
-  }
-
   function switchListView(view: ListView) {
     listView = view;
     userPickedView = true;
     if (view === "inbox") {
       reordering = false;
-    }
-    if (view === "storyboard") {
-      mobilePane = "storyboard";
-    } else if (mobilePane === "storyboard") {
-      mobilePane = "list";
     }
   }
 
@@ -1753,48 +1727,11 @@
   {/if}
 {/snippet}
 
-<!-- Mobile-only sticky 3-tab navigation (hidden at >= 800px via CSS or during preview) -->
-{#if draft && info && !previewing}
-  <nav class="mobile-nav" aria-label="画面切り替え">
-    <button
-      class="mobile-tab"
-      type="button"
-      aria-current={mobilePane === "create" ? "page" : undefined}
-      onclick={() => switchMobilePane("create")}
-    >
-      作成
-    </button>
-    <button
-      class="mobile-tab"
-      type="button"
-      aria-current={mobilePane === "storyboard" ? "page" : undefined}
-      onclick={() => switchMobilePane("storyboard")}
-    >
-      <span>絵コンテ</span>
-      {#if counts.storyboard > 0}
-        <span class="nav-count">{counts.storyboard}</span>
-      {/if}
-    </button>
-    <button
-      class="mobile-tab"
-      type="button"
-      aria-current={mobilePane === "list" ? "page" : undefined}
-      onclick={() => switchMobilePane("list")}
-    >
-      <span>作業場</span>
-      {#if counts.inbox > 0}
-        <span class="nav-count">{counts.inbox}</span>
-      {/if}
-    </button>
-  </nav>
-{/if}
-
 <div
   class="content desk"
   class:previewing
   class:in-detail={showingDetail}
   class:collapsed={shelfCollapsed}
-  data-mobile={mobilePane}
   style:--stuck={`${stuck}px`}
   id="panel"
   role="tabpanel"
@@ -1877,10 +1814,8 @@
             usual={(made) => usual(jobs ?? [], selectedJob, made)}
             hasPrev={prevJobId !== null}
             hasNext={nextJobId !== null}
-            hasNextReview={reviewNextId !== null}
             onprev={() => selectJobById(prevJobId)}
             onnext={() => selectJobById(nextJobId)}
-            onnextreview={() => selectJobById(reviewNextId)}
             onclose={closeDetail}
             onagain={(model, opts) => void again(selectedJob, model, opts)}
             onwith={(models, opts) => void makeWith(selectedJob, models, opts)}
@@ -2157,17 +2092,47 @@
             </summary>
             <div class="more-body">
               {#if !still}
-                <fieldset class="quality">
-                  <legend>品質</legend>
-                  {#each QUALITY_PRESETS as preset (preset.value)}
-                    <label title={preset.hint}>
+                <fieldset class="quality-res">
+                  <legend>解像度</legend>
+                  {#each RESOLUTION_OPTIONS as option (option.value)}
+                    <label title={option.hint}>
                       <input
                         type="radio"
-                        name="quality"
-                        value={preset.value}
-                        bind:group={draft.quality}
+                        name="quality-resolution"
+                        value={option.value}
+                        checked={activeQualityParts.resolution === option.value}
+                        onchange={() => {
+                          if (draft) {
+                            draft.quality = qualityOf(
+                              option.value,
+                              activeQualityParts.steps,
+                            );
+                          }
+                        }}
                       />
-                      <span>{preset.label}</span>
+                      <span>{option.label}</span>
+                    </label>
+                  {/each}
+                </fieldset>
+                <fieldset class="quality-steps">
+                  <legend>ステップ</legend>
+                  {#each STEPS_OPTIONS as option (option.value)}
+                    <label title={option.hint}>
+                      <input
+                        type="radio"
+                        name="quality-steps"
+                        value={option.value}
+                        checked={activeQualityParts.steps === option.value}
+                        onchange={() => {
+                          if (draft) {
+                            draft.quality = qualityOf(
+                              activeQualityParts.resolution,
+                              option.value,
+                            );
+                          }
+                        }}
+                      />
+                      <span>{option.label}</span>
                     </label>
                   {/each}
                 </fieldset>
@@ -2504,93 +2469,47 @@
   .move-problem
     margin-top: var(--sp-3)
 
-  // Sticky mobile 3-tab bar right under the app header (hidden on desktop >= 800px)
-  .mobile-nav
-    position: sticky
-    top: var(--header-h)
-    z-index: 8
-    display: grid
-    grid-template-columns: repeat(3, minmax(0, 1fr))
-    border-bottom: 1px solid var(--c-border)
-    background: var(--c-wash-raised)
-
-  .mobile-tab
-    display: inline-flex
-    align-items: center
-    justify-content: center
-    gap: var(--sp-1)
-    height: 40px
-    padding: 0 var(--sp-2)
-    border: none
-    border-bottom: 2px solid transparent
-    background: transparent
-    color: var(--c-muted)
-    font-size: var(--fs-sm)
-    font-weight: 500
-    cursor: pointer
-    white-space: nowrap
-
-    &[aria-current="page"]
-      border-bottom-color: var(--c-accent)
-      color: var(--c-on-surface)
-
-    &:hover
-      background: var(--c-hover-1)
-
-  .nav-count
-    padding: 0 6px
-    border-radius: var(--radius-full)
-    background: var(--c-accent-subtle)
-    color: var(--c-accent)
-    font-size: var(--fs-xs)
-    font-variant-numeric: tabular-nums
-    line-height: 1.5
-
-  @media (min-width: 800px)
-    .mobile-nav
-      display: none
-
   .desk
     display: grid
-    grid-template-columns: minmax(0, 1fr)
-    gap: var(--sp-4)
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr)
+    align-items: start
+    gap: var(--sp-5)
+    max-width: none
 
-  // Narrow viewport: show only the active pane so there is zero scrolling between list & workbench
-  @media (max-width: 799.98px)
-    .desk[data-mobile="create"]:not(.previewing)
+    > :global(.state), > :global(.state-wrap)
+      grid-column: 1 / -1
+
+    &.collapsed
+      grid-template-columns: minmax(0, 1fr)
+
       .shelf
         display: none
 
-    .desk[data-mobile="list"]:not(.in-detail):not(.previewing),
-    .desk[data-mobile="storyboard"]:not(.in-detail):not(.previewing)
       .stage
-        display: none
-
-    .desk.in-detail
-      .shelf
-        display: none
-
-  @media (max-width: 799.98px) and (min-height: 640px)
-    .desk.previewing > .stage
-      display: contents
-
-    .desk.previewing .screen
-      position: sticky
-      top: var(--header-h)
-      z-index: 5
-      background: var(--c-surface)
+        grid-column: 1
 
   .shelf
     display: flex
     flex-direction: column
     gap: var(--sp-3)
+    grid-column: 1
+    grid-row: 1
     min-width: 0
 
   .stage
     display: flex
     flex-direction: column
     gap: var(--sp-3)
+    grid-column: 2
+    grid-row: 1
+    position: sticky
+    top: calc(var(--header-h) + var(--sp-3))
+    max-height: calc(100dvh - var(--header-h) - var(--sp-3) - var(--sp-4))
     min-width: 0
+    margin: -4px
+    padding: 4px
+    overflow-y: auto
+    overscroll-behavior: contain
 
     > *
       flex-shrink: 0
@@ -2612,13 +2531,6 @@
     gap: var(--sp-1)
     padding: var(--sp-1) var(--sp-2)
     font-size: var(--fs-xs)
-
-  @media (max-width: 799.98px)
-    .stage-tabs
-      display: none
-
-    .collapse-btn
-      display: none
 
   .stage-tab
     padding: var(--sp-1) var(--sp-3)
@@ -2653,22 +2565,8 @@
     background: var(--c-surface)
 
     &:first-child
-      margin-top: calc(-1 * var(--sp-4))
-      padding-top: var(--sp-3)
-
-  @media (min-width: 768px)
-    .shelf-bar:first-child
       margin-top: calc(-1 * var(--sp-5))
       padding-top: var(--sp-3)
-
-  @media (max-width: 799.98px)
-    .desk:not(.previewing) .shelf-bar
-      top: calc(var(--header-h) + 41px)
-
-    .desk.previewing .shelf-bar
-      position: static
-      margin-top: 0
-      padding-top: var(--sp-2)
 
   .filters
     display: flex
@@ -2775,44 +2673,7 @@
   .screen
     min-width: 0
     scroll-margin-top: calc(var(--header-h) + var(--sp-4))
-    --room: 50dvh
-
-  @media (min-width: 800px)
-    .desk
-      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr)
-      align-items: start
-      gap: var(--sp-5)
-      max-width: none
-
-      > :global(.state), > :global(.state-wrap)
-        grid-column: 1 / -1
-
-    .shelf
-      grid-column: 1
-      grid-row: 1
-
-    .stage
-      grid-column: 2
-      grid-row: 1
-      position: sticky
-      top: calc(var(--header-h) + var(--sp-3))
-      max-height: calc(100dvh - var(--header-h) - var(--sp-3) - var(--sp-4))
-      margin: -4px
-      padding: 4px
-      overflow-y: auto
-      overscroll-behavior: contain
-
-    .desk.collapsed
-      grid-template-columns: minmax(0, 1fr)
-
-      .shelf
-        display: none
-
-      .stage
-        grid-column: 1
-
-    .screen
-      --room: max(160px, calc(100dvh - var(--header-h) - 2 * var(--sp-5) - 140px))
+    --room: max(160px, calc(100dvh - var(--header-h) - 2 * var(--sp-5) - 140px))
 
   textarea
     width: 100%

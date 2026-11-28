@@ -4,7 +4,8 @@ import { describe, expect, it } from "vitest";
 import type { Info, Job, Take } from "./api";
 import { sample } from "../testing/desk";
 import {
-  QUALITY_PRESETS,
+  RESOLUTION_OPTIONS,
+  STEPS_OPTIONS,
   adjacentJobId,
   allModelsSelected,
   buildStoryboard,
@@ -20,9 +21,11 @@ import {
   keyframeActionLabel,
   linkedCutsOf,
   needsReview,
-  nextReviewId,
   normalizeModels,
+  qualityLabel,
+  qualityOf,
   qualityParams,
+  qualityParts,
   qualityPresetFrom,
   reorderKeyframeIds,
   submitLabel,
@@ -42,46 +45,61 @@ function jobFrom(name: string, overrides: Partial<Job> = {}): Job {
 }
 
 describe("quality presets and director modes", () => {
-  it("orders quality presets fastest-first and picks appropriate defaults per mode", () => {
-    expect(QUALITY_PRESETS.map((q) => q.value)).toEqual([
-      "fast01",
-      "fast02",
-      "draft2",
-      "draft4",
-      "full",
-    ]);
-    expect(defaultQualityFor("gacha")).toBe("fast01");
-    expect(defaultQualityFor("cut")).toBe("draft2");
-    expect(defaultQualityFor("keyframe")).toBe("full");
+  it("offers 0.1/0.2/0.4MP x 2/4/full steps and picks 0.2MP 2step default for ラフ動画", () => {
+    expect(RESOLUTION_OPTIONS.map((r) => r.value)).toEqual([0.1, 0.2, 0.4]);
+    expect(STEPS_OPTIONS.map((s) => s.value)).toEqual([2, 4, "full"]);
+    expect(defaultQualityFor("gacha")).toBe("0.2-2");
+    expect(defaultQualityFor("cut")).toBe("0.4-2");
+    expect(defaultQualityFor("keyframe")).toBe("0.4-full");
+    expect(qualityOf(0.2, 2)).toBe("0.2-2");
+    expect(qualityParts("0.1-full")).toEqual({
+      resolution: 0.1,
+      steps: "full",
+    });
+    expect(qualityLabel("0.2-2")).toBe("0.2MP 2step");
+    expect(qualityLabel("0.1-full")).toBe("0.1MP 標準");
+    expect(qualityLabel("0.4-full")).toBe("0.4MP 標準");
   });
 
-  it("maps presets to server step/megapixel overrides without sending defaults", () => {
-    expect(qualityParams("full", INFO)).toEqual({});
-    expect(qualityParams("draft4", INFO)).toEqual({ steps: 4 });
-    expect(qualityParams("draft2", INFO)).toEqual({ steps: 2 });
-    expect(qualityParams("fast02", INFO)).toEqual({
+  it("maps all 9 resolution x step combinations to server overrides without sending defaults", () => {
+    expect(qualityParams("0.4-full", INFO)).toEqual({});
+    expect(qualityParams("0.4-4", INFO)).toEqual({ steps: 4 });
+    expect(qualityParams("0.4-2", INFO)).toEqual({ steps: 2 });
+    expect(qualityParams("0.2-2", INFO)).toEqual({
+      steps: 2,
+      megapixels: 0.2,
+    });
+    expect(qualityParams("0.2-4", INFO)).toEqual({
       steps: 4,
       megapixels: 0.2,
     });
-    expect(qualityParams("fast01", INFO)).toEqual({
+    expect(qualityParams("0.2-full", INFO)).toEqual({ megapixels: 0.2 });
+    expect(qualityParams("0.1-2", INFO)).toEqual({
+      steps: 2,
+      megapixels: 0.1,
+    });
+    expect(qualityParams("0.1-4", INFO)).toEqual({
       steps: 4,
       megapixels: 0.1,
     });
-    expect(qualityParams("fast02", { video_megapixels: 0.2 })).toEqual({
+    expect(qualityParams("0.1-full", INFO)).toEqual({ megapixels: 0.1 });
+    expect(qualityParams("0.2-4", { video_megapixels: 0.2 })).toEqual({
       steps: 4,
     });
   });
 
   it("infers preset and creation mode back from existing jobs", () => {
-    expect(qualityPresetFrom({})).toBe("full");
-    expect(qualityPresetFrom({ sample_steps: 2 })).toBe("draft2");
-    expect(qualityPresetFrom({ sample_steps: 4 })).toBe("draft4");
-    expect(qualityPresetFrom({ sample_steps: 4, megapixels: 0.2 })).toBe(
-      "fast02",
+    expect(qualityPresetFrom({})).toBe("0.4-full");
+    expect(qualityPresetFrom({ sample_steps: 2 })).toBe("0.4-2");
+    expect(qualityPresetFrom({ sample_steps: 4 })).toBe("0.4-4");
+    expect(qualityPresetFrom({ sample_steps: 2, megapixels: 0.2 })).toBe(
+      "0.2-2",
     );
+    expect(qualityPresetFrom({ megapixels: 0.2 })).toBe("0.2-full");
     expect(qualityPresetFrom({ sample_steps: 4, megapixels: 0.1 })).toBe(
-      "fast01",
+      "0.1-4",
     );
+    expect(qualityPresetFrom({ megapixels: 0.1 })).toBe("0.1-full");
 
     const gacha = jobFrom("jobs.done");
     const cut = jobFrom("jobs.done", { between: ["kf1", "kf2"] });
@@ -240,7 +258,7 @@ describe("Director's Storyboard timeline and triage counts", () => {
     expect(isMilestone({ ...base, milestone: true })).toBe(true);
   });
 
-  it("navigates adjacent jobs and next unreviewed jobs", () => {
+  it("navigates adjacent jobs", () => {
     const j1 = jobFrom("jobs.done", { id: "j1", chosen: null });
     const j2 = jobFrom("jobs.done", { id: "j2", chosen: 1 });
     const j3 = jobFrom("jobs.done", { id: "j3", chosen: null });
@@ -249,10 +267,6 @@ describe("Director's Storyboard timeline and triage counts", () => {
     expect(adjacentJobId(list, "j1", -1)).toBeNull();
     expect(adjacentJobId(list, "j1", 1)).toBe("j2");
     expect(adjacentJobId(list, "j3", 1)).toBeNull();
-
-    expect(nextReviewId(list, "j1")).toBe("j3");
-    expect(nextReviewId(list, "j3")).toBe("j1");
-    expect(nextReviewId([j2], "j2")).toBeNull();
   });
 });
 

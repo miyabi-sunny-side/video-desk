@@ -69,8 +69,8 @@ async fn a_depot_that_does_not_rename_its_label_is_told(page: Arc<Page>, desk: A
     for (theme, width) in [
         ("light", 1280),
         ("dark", 1280),
-        ("light", 400),
-        ("dark", 400),
+        ("light", 800),
+        ("dark", 800),
     ] {
         let at = format!("{theme}, {width}px");
         page.look(theme, width, 800).await;

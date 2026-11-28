@@ -365,8 +365,8 @@ async fn rows_of_a_still_fit(page: Arc<Page>, desk: Arc<Rig>) {
     for (theme, width) in [
         ("dark", 1280),
         ("light", 1280),
-        ("dark", 360),
-        ("light", 360),
+        ("dark", 800),
+        ("light", 800),
     ] {
         let at = format!("{theme}, {width}px");
         page.look(theme, width, 640).await;
@@ -520,19 +520,10 @@ async fn storyboard_fits_and_bridges_keyframes(page: Arc<Page>, desk: Arc<Rig>) 
     )
     .await;
 
-    // Inspect across dark/light desktop & mobile viewports
-    for (theme, width) in [
-        ("dark", 1280),
-        ("light", 1280),
-        ("dark", 400),
-        ("light", 400),
-        ("dark", 320),
-    ] {
+    // Inspect across dark/light desktop viewports
+    for (theme, width) in LOOKS {
         let at = format!("storyboard {theme} {width}px");
         page.look(theme, width, 800).await;
-        if width < 800 {
-            click(&page, "desk.mobileTab('絵コンテ')", Value::Null).await;
-        }
         nothing_spills(&page, &at).await;
         page.shot(&format!("storyboard-{theme}-{width}"), true)
             .await;
@@ -582,6 +573,19 @@ async fn verify_wide_stage_and_row_menu(page: &Page) {
     assert!(
         stage_wide[2] > stage_before[2] + 300.0 && stage_wide[2] >= 1200.0,
         "wide stage should expand across the viewport: before={stage_before:?}, wide={stage_wide:?}"
+    );
+    // In wide mode, media stays on the left and the selection body (reroll + actions + takes) sits beside it on the right
+    let media_pane = box_of(
+        page,
+        "desk.detail().querySelector('.media-pane')",
+        Value::Null,
+    )
+    .await;
+    let body_pane = box_of(page, "desk.detail().querySelector('.body')", Value::Null).await;
+    assert!(
+        body_pane[0] >= media_pane[0] + media_pane[2] - 1.0
+            && (body_pane[1] - media_pane[1]).abs() <= 4.0,
+        "wide detail splits into media left + takes sidebar right: media={media_pane:?}, body={body_pane:?}"
     );
     nothing_spills(page, "storyboard wide dark 1280px").await;
     page.shot("storyboard-wide-dark-1280", true).await;
