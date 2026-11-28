@@ -698,10 +698,11 @@ export interface Timed {
   sample_steps?: Take["sample_steps"];
   megapixels?: Take["megapixels"];
   upscaled_from?: Take["upscaled_from"];
+  upscale?: Take["upscale"];
   upscale_megapixels?: Take["upscale_megapixels"];
 }
 
-/** Resolves a `Job` to its shown take because per-take overrides (`upscaled_from`, `sample_steps`, `megapixels`) live on `takes`. */
+/** Resolves a `Job` to its shown take because per-take overrides (`upscaled_from`, `upscale`, `sample_steps`, `megapixels`) live on `takes`. */
 function timedOf(made: Timed | Job): Timed {
   if ("takes" in made) {
     return made.takes.find((take) => take.n === made.take) ?? made;
@@ -714,7 +715,7 @@ function passKind(take: Timed): "upscale" | "finish" | "generate" {
   if (take.upscaled_from !== undefined) {
     return "upscale";
   }
-  if (take.upscale_megapixels !== undefined) {
+  if (take.upscale || take.upscale_megapixels !== undefined) {
     return "finish";
   }
   return "generate";
@@ -745,6 +746,7 @@ function sameWork(a: Timed, b: Timed): boolean {
       a.model?.unet === b.model?.unet &&
       videoSteps(a) === videoSteps(b) &&
       (a.megapixels ?? null) === (b.megapixels ?? null) &&
+      Boolean(a.upscale) === Boolean(b.upscale) &&
       (a.upscale_megapixels ?? null) === (b.upscale_megapixels ?? null)
     );
   }
@@ -866,8 +868,11 @@ export function status(
     case "generating": {
       const elapsed = clock(nowUnix - job.phase_since_unix);
       if (job.upscaling) {
-        const target = job.upscale_megapixels ?? 1;
-        return { text: `${target}MP 化中 ${elapsed}`, tone: "busy" };
+        const label =
+          job.upscale_megapixels !== undefined
+            ? `${job.upscale_megapixels}MP 化中`
+            : "2 倍化中";
+        return { text: `${label} ${elapsed}`, tone: "busy" };
       }
       // after a swap the model is loaded first: the usual time does not tell how long
       const usually =

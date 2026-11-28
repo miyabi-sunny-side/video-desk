@@ -399,6 +399,9 @@ describe("usual", () => {
       megapixels: 0.2,
       upscale_megapixels: 1.0,
     });
+    const finish2x = makeTake(9, 600, {
+      upscale: true,
+    });
 
     const history = [
       job({
@@ -411,6 +414,7 @@ describe("usual", () => {
           upscale2xB,
           upscale1mp,
           finish1mp,
+          finish2x,
         ],
       }),
     ];
@@ -433,13 +437,15 @@ describe("usual", () => {
     // and passing the Job itself resolves its shown take (`take: 8`, upscaled_from: 1)
     expect(usual(history, active, active.takes[1])).toBe(475);
     expect(usual(history, active)).toBe(475);
-    // Direct 1MP upscale and two-stage refine->1MP stay separate from each other and from 2x upscale
+    // Direct 1MP upscale, two-stage refine->1MP, and two-stage refine->2x stay separate from each other and from 2x upscale
     expect(usual(history, active, upscale1mp)).toBe(180);
     expect(usual(history, active, finish1mp)).toBe(250);
+    expect(usual(history, active, finish2x)).toBe(600);
     // Before any matching upscale exists, returns null instead of falling back to the 2-minute normal video ETA
     const onlyNormal = [job({ seconds: 8, takes: [normalFull] })];
     expect(usual(onlyNormal, active)).toBeNull();
     expect(usual(onlyNormal, active, active.takes[1])).toBeNull();
+    expect(usual(onlyNormal, active, finish2x)).toBeNull();
   });
 });
 
@@ -1691,6 +1697,26 @@ describe("stills", () => {
         30,
       ),
     ).toEqual({ text: "1MP 化中 0:12", tone: "busy" });
+    expect(
+      status(
+        {
+          phase: "generating",
+          phase_since_unix: 100,
+          waiting_for: [],
+          failure: null,
+          took: {
+            writing: null,
+            waiting: null,
+            swapping: 1.5,
+            generating: null,
+          },
+          kind: "video",
+          upscaling: true,
+        },
+        112,
+        30,
+      ),
+    ).toEqual({ text: "2 倍化中 0:12", tone: "busy" });
   });
 });
 

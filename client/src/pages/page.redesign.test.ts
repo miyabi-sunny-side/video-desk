@@ -158,24 +158,59 @@ it("selects 0.1/0.2/0.4MP x 2/4/標準 via 詳しい設定, refines with same se
 
   const d = await unfold(cardOf("回転回し蹴りの下書き"));
   expect(d.querySelector(".pill-tag")?.textContent).toBe("2step");
+  // On a 0.4MP 2step draft cut, 清書 opens the chained modal instead of showing a separate 2 倍化 button.
+  expect(within(d).queryByRole("button", { name: "2 倍化" })).toBeNull();
 
   await fireEvent.click(within(d).getByRole("button", { name: "清書" }));
+  let modal = dialog("清書");
+  expect(
+    within(modal).getByRole<HTMLInputElement>("checkbox", {
+      name: /標準ステップ清書（8step）/,
+    }).checked,
+  ).toBe(true);
+  expect(
+    within(modal).getByRole<HTMLInputElement>("checkbox", {
+      name: /解像度 2 倍化/,
+    }).checked,
+  ).toBe(true);
+  await fireEvent.click(within(modal).getByRole("button", { name: "実行" }));
   await waitFor(() => expect(job.takes).toHaveLength(2));
   expect(
-    desk.asked.some(
+    desk.asked.find(
       (one) =>
         one.method === "POST" &&
         one.path === `/api/jobs/${job.id}/takes/1/refine`,
-    ),
-  ).toBe(true);
+    )?.body,
+  ).toEqual({ upscale: true });
+  expect(job.takes[1].upscale).toBe(true);
 
-  await fireEvent.click(within(d).getByRole("button", { name: "2 倍化" }));
+  // Unchecking 2 倍化 queues 8step-only refine; once done, that full-step take offers direct 2 倍化.
+  await fireEvent.click(within(d).getByRole("button", { name: "清書" }));
+  modal = dialog("清書");
+  await fireEvent.click(
+    within(modal).getByRole("checkbox", { name: /解像度 2 倍化/ }),
+  );
+  await fireEvent.click(within(modal).getByRole("button", { name: "実行" }));
   await waitFor(() => expect(job.takes).toHaveLength(3));
+  const refineCalls = desk.asked.filter(
+    (one) =>
+      one.method === "POST" &&
+      one.path === `/api/jobs/${job.id}/takes/1/refine`,
+  );
+  expect(refineCalls).toHaveLength(2);
+  expect(refineCalls[1].body).toBeUndefined();
+
+  job.takes[2].phase = "done";
+  job.takes[2].video = "tmp/refined-take3.mp4";
+  await poll();
+  await fireEvent.click(within(d).getByRole("radio", { name: /テイク 3/ }));
+  await fireEvent.click(within(d).getByRole("button", { name: "2 倍化" }));
+  await waitFor(() => expect(job.takes).toHaveLength(4));
   expect(
     desk.asked.some(
       (one) =>
         one.method === "POST" &&
-        one.path === `/api/jobs/${job.id}/takes/1/upscale`,
+        one.path === `/api/jobs/${job.id}/takes/3/upscale`,
     ),
   ).toBe(true);
 });

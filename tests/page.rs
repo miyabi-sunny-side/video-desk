@@ -143,6 +143,10 @@ image:
       loras:
         - file: look.safetensors
           strength: 0.8
+upscale:
+  unet: seedvr2_7b_int8_convrot.safetensors
+  draft_unet: seedvr2_3b_int8_convrot.safetensors
+  vae: seedvr2_vae_fp16.safetensors
 ";
 /// The second of the two video models: its name is a long one.
 const MODEL_B: &str = "本体 B（丁寧に作る・名前の長いもの）";

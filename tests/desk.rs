@@ -16408,4 +16408,206 @@ mod redesign {
             "must never emit latent chunking: {long_graph}"
         );
     }
+
+    #[tokio::test]
+    async fn chained_refine_and_2x_upscale_runs_8step_then_7b_2x_and_cleans_intermediate() {
+        let rig = Rig::set_up(Setup {
+            offer: Offer::All,
+            ..Setup::default()
+        })
+        .await;
+
+        // 1. Order a 0.4MP 2step draft cut.
+        let id = rig
+            .ordered(words("本動画カットの下書き").text("steps", "2"))
+            .await;
+        let job = rig.reaches(&id, "done").await;
+        let seed = job["takes"][0]["seed"].as_u64().expect("seed");
+
+        // 2. Request chained 8step refine + 2x SeedVR2 on take 1.
+        let (status, queued) = rig
+            .send(
+                Method::POST,
+                &format!("/api/jobs/{id}/takes/1/refine"),
+                json!({"upscale": true}),
+            )
+            .await;
+        assert_eq!(status, 201, "{queued}");
+        let take2 = rig.take_reaches(&id, 2, "done").await;
+        assert_eq!(take2["seed"].as_u64(), Some(seed), "same seed kept");
+        assert!(take2.get("sample_steps").is_none(), "full default steps");
+        assert_eq!(take2["upscale"], true, "marked as two-stage 2x refine");
+        assert!(take2.get("upscaled_from").is_none(), "not direct upscale");
+        assert!(
+            take2.get("upscale_megapixels").is_none(),
+            "uses 2x factor, not target MP"
+        );
+        assert!(take2.get("upscaling").is_none(), "cleared on done");
+        assert!(take2.get("midway").is_none(), "intermediate cleared");
+
+        // ComfyUI ran: [0] 2step draft, [1] Stage 1 8step (`_step1`), [2] Stage 2 SeedVR2 7B 2.0x
+        let prompts = rig.posts("comfyui", "/prompt");
+        assert_eq!(prompts.len(), 3, "draft + stage1 + stage2");
+        let stage1 = &prompts[1]["prompt"];
+        assert_eq!(stage1["131"]["inputs"]["noise_seed"], seed, "stage1 seed");
+        assert_eq!(stage1["128"]["inputs"]["steps"], 8, "stage1 full steps");
+        assert_eq!(stage1["115"]["inputs"]["megapixels"], 0.4, "stage1 0.4MP");
+        assert_eq!(
+            stage1["92"]["inputs"]["filename_prefix"],
+            format!("tmp/{id}-t2_step1"),
+            "stage1 written under tmp/"
+        );
+        let stage2 = &prompts[2]["prompt"];
+        assert_eq!(stage2["1"]["class_type"], "LoadVideo", "stage2 loads video");
+        assert_eq!(
+            stage2["1"]["inputs"]["file"],
+            format!("vd-up-{id}-t2.mp4"),
+            "stage2 uploaded stage1 output"
+        );
+        assert_eq!(
+            stage2["8"]["inputs"]["unet_name"], "seedvr2_7b_int8_convrot.safetensors",
+            "chained 2x cut upscale uses primary 7B unet"
+        );
+        assert_eq!(
+            stage2["3"]["inputs"]["resize_type.multiplier"], 2.0,
+            "stage2 uses 2.0x multiplier"
+        );
+        assert_eq!(
+            stage2["92"]["inputs"]["filename_prefix"],
+            format!("tmp/{id}-t2"),
+            "stage2 final written under tmp/"
+        );
+        assert_eq!(
+            std::fs::read_to_string(rig.path("most_held"))
+                .expect("most_held")
+                .trim(),
+            "1",
+            "video model unloaded before SeedVR2 loaded"
+        );
+        assert!(
+            !rig.path(&format!("output/tmp/{id}-t2_step1_00001_.mp4"))
+                .exists(),
+            "intermediate Stage 1 file removed after Stage 2"
+        );
+
+        // 3. Reject re-refining an upscaled take (409) and mutually exclusive upscale modes (400).
+        let (status, refused) = rig
+            .send(
+                Method::POST,
+                &format!("/api/jobs/{id}/takes/2/refine"),
+                json!({"upscale": true}),
+            )
+            .await;
+        assert_eq!(status, 409, "{refused}");
+        assert_eq!(refused["error"], "not_refinable", "already upscaled");
+        let (status, bad) = rig
+            .send(
+                Method::POST,
+                &format!("/api/jobs/{id}/takes/1/refine"),
+                json!({"upscale": true, "upscale_megapixels": 1.0}),
+            )
+            .await;
+        assert_eq!(status, 400, "{bad}");
+        assert_eq!(bad["error"], "invalid", "mutually exclusive upscale flags");
+    }
+
+    #[tokio::test]
+    async fn chained_refine_on_full_step_take_skips_stage1_and_runs_7b_2x() {
+        let rig = Rig::set_up(Setup {
+            offer: Offer::All,
+            ..Setup::default()
+        })
+        .await;
+        let std_id = rig.ordered(words("標準ステップの本カット")).await;
+        rig.reaches(&std_id, "done").await;
+        let prompts_before = rig.posts("comfyui", "/prompt").len();
+        let (status, direct) = rig
+            .send(
+                Method::POST,
+                &format!("/api/jobs/{std_id}/takes/1/refine"),
+                json!({"upscale": true}),
+            )
+            .await;
+        assert_eq!(status, 201, "{direct}");
+        let direct_t2 = rig.take_reaches(&std_id, 2, "done").await;
+        assert_eq!(direct_t2["upscaled_from"], 1, "direct upscale skips stage1");
+        assert!(
+            direct_t2.get("upscale").is_none(),
+            "direct upscale omits two-stage flag"
+        );
+        let prompts_after = rig.posts("comfyui", "/prompt");
+        assert_eq!(
+            prompts_after.len(),
+            prompts_before + 1,
+            "only SeedVR2 stage ran"
+        );
+        let direct_graph = &prompts_after.last().expect("graph")["prompt"];
+        assert_eq!(
+            direct_graph["8"]["inputs"]["unet_name"], "seedvr2_7b_int8_convrot.safetensors",
+            "direct 2x upscale uses 7B"
+        );
+        assert_eq!(
+            direct_graph["3"]["inputs"]["resize_type.multiplier"], 2.0,
+            "direct 2x multiplier"
+        );
+    }
+
+    #[tokio::test]
+    async fn chained_refine_and_2x_upscale_under_zoned_label_routes_through_tmp_r18() {
+        let rig = Rig::set_up(Setup {
+            offer: Offer::All,
+            ..Setup::default()
+        })
+        .await;
+        let (status, created) = rig
+            .send(
+                Method::POST,
+                "/api/labels",
+                json!({"name": "限定テスト", "r18": true}),
+            )
+            .await;
+        assert_eq!(status, 201, "{created}");
+        let label_id = created["id"].as_str().expect("label id").to_owned();
+        let id = rig
+            .ordered(
+                words("限定カット")
+                    .text("label", label_id)
+                    .text("steps", "2"),
+            )
+            .await;
+        rig.reaches(&id, "done").await;
+
+        let (status, queued) = rig
+            .send(
+                Method::POST,
+                &format!("/api/jobs/{id}/takes/1/refine"),
+                json!({"upscale": true}),
+            )
+            .await;
+        assert_eq!(status, 201, "{queued}");
+        rig.take_reaches(&id, 2, "done").await;
+
+        let prompts = rig.posts("comfyui", "/prompt");
+        assert_eq!(prompts.len(), 3, "draft + stage1 + stage2");
+        assert_eq!(
+            prompts[1]["prompt"]["92"]["inputs"]["filename_prefix"],
+            format!("tmp-r18/{id}-t2_step1"),
+            "stage1 routed to tmp-r18"
+        );
+        assert_eq!(
+            prompts[2]["prompt"]["92"]["inputs"]["filename_prefix"],
+            format!("tmp-r18/{id}-t2"),
+            "stage2 routed to tmp-r18"
+        );
+        assert!(
+            !rig.path(&format!("output/tmp-r18/{id}-t2_step1_00001_.mp4"))
+                .exists(),
+            "stage1 temp cleaned from tmp-r18"
+        );
+        assert!(
+            !rig.path(&format!("output/tmp-r18/{id}-t2_00001_.mp4"))
+                .exists(),
+            "final video lodged out of tmp-r18"
+        );
+    }
 }

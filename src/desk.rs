@@ -155,6 +155,15 @@ struct Borrowed {
     from: Option<String>,
 }
 
+/// Optional `SeedVR2` upscaling chained onto the end of a refined take.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RefineUpscale {
+    /// 2x upscale using `upscale.multiplier` and the primary `upscale.unet`.
+    Factor,
+    /// Target megapixel size (e.g. `1.0` for rough-video finish), using `draft_unet` if set.
+    Megapixels(f64),
+}
+
 /// Where a picture comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
@@ -2736,25 +2745,28 @@ impl Desk {
 
     /// Adds a refined take from finished video take `n`: keeps the same seed, video model and
     /// megapixels, and uses `steps` (or the model's full default steps when `None`). When
-    /// `upscale_megapixels` is given, runs a one-shot pipeline ending in `SeedVR2` at that
-    /// target size (skipping Stage 1 when take `n` is already at the target step count).
+    /// `upscale` is given, runs a one-shot pipeline ending in `SeedVR2` (2x `Factor` with
+    /// `upscale.unet`, or `Megapixels` target with `draft_unet` if set), skipping Stage 1 when
+    /// take `n` is already at the target step count.
     pub fn refine(
         &self,
         id: &str,
         n: u32,
         steps: Option<u32>,
-        upscale_megapixels: Option<f64>,
+        upscale: Option<RefineUpscale>,
     ) -> Result<Job, Missing> {
         if let Some(s) = steps
             && !(1..=MAX_SAMPLE_STEPS).contains(&s)
         {
             return Err(Missing::SampleStepsOutOfRange(MAX_SAMPLE_STEPS));
         }
-        if let Some(target_mp) = upscale_megapixels {
+        if let Some(target) = upscale {
             if self.config.upscale.is_none() {
                 return Err(Missing::UpscaleNotOffered);
             }
-            if !target_mp.is_finite() || !VIDEO_MEGAPIXELS.contains(&target_mp) {
+            if let RefineUpscale::Megapixels(target_mp) = target
+                && (!target_mp.is_finite() || !VIDEO_MEGAPIXELS.contains(&target_mp))
+            {
                 return Err(Missing::MegapixelsOutOfRange);
             }
         }
@@ -2787,7 +2799,7 @@ impl Desk {
             .map_or(self.models().1.steps, |choice| choice.steps);
         let target_steps = steps.filter(|&s| s != default_steps);
         let direct_upscale = target_steps == source_steps;
-        if direct_upscale && upscale_megapixels.is_none() {
+        if direct_upscale && upscale.is_none() {
             return Err(Missing::NotRefinable);
         }
         let before = job.clone();
@@ -2813,7 +2825,11 @@ impl Desk {
             };
             take.megapixels = megapixels;
             take.upscaled_from = direct_upscale.then_some(n);
-            take.upscale_megapixels = upscale_megapixels;
+            take.upscale = !direct_upscale && matches!(upscale, Some(RefineUpscale::Factor));
+            take.upscale_megapixels = match upscale {
+                Some(RefineUpscale::Megapixels(target_mp)) => Some(target_mp),
+                Some(RefineUpscale::Factor) | None => None,
+            };
         }
         if let Err(e) = self.record(job) {
             *job = before;
@@ -4750,6 +4766,7 @@ fn imported_keyframe_job(
         sample_steps: None,
         megapixels: None,
         upscaled_from: None,
+        upscale: false,
         upscale_megapixels: None,
         upscaling: false,
     };

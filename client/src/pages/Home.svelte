@@ -1604,8 +1604,8 @@
     );
   }
 
-  function refine(job: Job, n: number) {
-    return added(refineTake(job.id, n));
+  function refine(job: Job, n: number, opts?: { upscale?: boolean }) {
+    return added(refineTake(job.id, n, opts));
   }
 
   function finish1mp(job: Job, n: number) {
@@ -2248,7 +2248,7 @@
             onclose={closeDetail}
             onagain={(model, opts) => void again(selectedJob, model, opts)}
             onwith={(models, opts) => void makeWith(selectedJob, models, opts)}
-            onrefine={(n) => void refine(selectedJob, n)}
+            onrefine={(n, opts) => void refine(selectedJob, n, opts)}
             onfinish1mp={(n) => void finish1mp(selectedJob, n)}
             onupscale={(n) => void upscale(selectedJob, n)}
             onmilestone={(next, chosen) =>

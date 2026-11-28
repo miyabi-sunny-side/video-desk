@@ -284,11 +284,16 @@ describe("refine, upscale, settle eligibility and labels", () => {
       sample_steps: 2,
       upscaled_from: 1,
     };
+    const chainedTake: Take = {
+      ...video.takes[0],
+      upscale: true,
+    };
     const still = jobFrom("jobs.still");
 
     expect(canRefine(video, draftTake)).toBe(true);
     expect(canRefine(video, fullTake)).toBe(false);
     expect(canRefine(video, upscaledTake)).toBe(false);
+    expect(canRefine(video, chainedTake)).toBe(false);
     expect(canRefine(still, { ...still.takes[0], sample_steps: 2 })).toBe(
       false,
     );
@@ -307,6 +312,9 @@ describe("refine, upscale, settle eligibility and labels", () => {
         { ...take, upscaled_from: 1 },
         { ...INFO, upscale: true },
       ),
+    ).toBe(false);
+    expect(
+      canUpscale(video, { ...take, upscale: true }, { ...INFO, upscale: true }),
     ).toBe(false);
     expect(canUpscale(still, still.takes[0], { ...INFO, upscale: true })).toBe(
       false,
@@ -374,10 +382,14 @@ describe("refine, upscale, settle eligibility and labels", () => {
     expect(canFinish1mp(one, cut04, { ...INFO, upscale: true })).toBe(false);
     expect(canFinish1mp(one, done1mp, { ...INFO, upscale: true })).toBe(false);
     expect(canFinish1mp(one, rough02, { ...INFO, upscale: false })).toBe(false);
-    // Re-rolling while viewing a 1MP take still preserves the rough job's draft quality
+    // Re-rolling while viewing a 1MP or chained 2x take still preserves the job's draft quality
+    const done2x: Take = { ...one.takes[0], upscale: true };
     expect(
       takeQualityOpts({ ...one, takes: [rough02, done1mp] }, done1mp),
     ).toEqual({ steps: 2, megapixels: 0.2 });
+    expect(takeQualityOpts({ ...one, takes: [cut04, done2x] }, done2x)).toEqual(
+      { steps: 2 },
+    );
 
     expect(takeBadges(one.takes[0])).toEqual([]);
     expect(takeBadges({ ...one.takes[0], sample_steps: 2 })).toEqual(["2step"]);
@@ -385,6 +397,7 @@ describe("refine, upscale, settle eligibility and labels", () => {
       takeBadges({ ...one.takes[0], sample_steps: 4, megapixels: 0.2 }),
     ).toEqual(["4step", "0.2MP"]);
     expect(takeBadges({ ...one.takes[0], upscaled_from: 2 })).toEqual(["2倍"]);
+    expect(takeBadges(done2x)).toEqual(["2倍"]);
     expect(takeBadges(done1mp)).toEqual(["1MP"]);
   });
 });

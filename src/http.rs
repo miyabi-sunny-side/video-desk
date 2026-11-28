@@ -2,8 +2,8 @@
 use crate::{
     depot,
     desk::{
-        self, Desk, Export, Missing, NewSeed, NewTakes, Order, OrderStep, Refusal, Source, Taking,
-        Templated, Told, Unchanged, Unheld, Unlisted, Unstarted,
+        self, Desk, Export, Missing, NewSeed, NewTakes, Order, OrderStep, RefineUpscale, Refusal,
+        Source, Taking, Templated, Told, Unchanged, Unheld, Unlisted, Unstarted,
     },
     hold,
     job::{self, Job, Kind},
@@ -1045,12 +1045,14 @@ async fn settle(State(desk): State<Arc<Desk>>, Path((id, n)): Path<(String, Stri
 #[serde(deny_unknown_fields)]
 struct RefineRequest {
     steps: Option<u32>,
+    #[serde(default)]
+    upscale: bool,
     upscale_megapixels: Option<f64>,
 }
 
 /// Adds a refined take with the same seed, model and resolution as finished video take `n`,
-/// sampled at the model's full default steps (or `steps` when given). When `upscale_megapixels`
-/// is given, chains `SeedVR2` in the same take to reach that resolution.
+/// sampled at the model's full default steps (or `steps` when given). When `upscale` is true or
+/// `upscale_megapixels` is given, chains `SeedVR2` in the same take.
 async fn refine_take(
     State(desk): State<Arc<Desk>>,
     Path((id, n)): Path<(String, String)>,
@@ -1067,7 +1069,19 @@ async fn refine_take(
             Err(e) => return problem(StatusCode::BAD_REQUEST, "invalid", e.to_string()),
         }
     };
-    match desk.refine(&id, n, req.steps, req.upscale_megapixels) {
+    let upscale = match (req.upscale, req.upscale_megapixels) {
+        (true, Some(_)) => {
+            return problem(
+                StatusCode::BAD_REQUEST,
+                "invalid",
+                "upscale and upscale_megapixels cannot both be set",
+            );
+        }
+        (true, None) => Some(RefineUpscale::Factor),
+        (false, Some(mp)) => Some(RefineUpscale::Megapixels(mp)),
+        (false, None) => None,
+    };
+    match desk.refine(&id, n, req.steps, upscale) {
         Ok(job) => (StatusCode::CREATED, card(&job)).into_response(),
         Err(refused) => missing(refused, true),
     }

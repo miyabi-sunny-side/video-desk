@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Info, Job, Kind, Phase, Take } from "./api";
@@ -281,11 +287,11 @@ describe("JobDetail (Director selection stage)", () => {
     expect(
       screen.queryByRole("button", { name: "清書して 1MP 化" }),
     ).toBeNull();
+    expect(screen.queryByRole("button", { name: "2 倍化" })).toBeNull();
     await fireEvent.click(screen.getByRole("button", { name: "清書" }));
-    expect(onrefine).toHaveBeenCalledWith(1);
-
-    await fireEvent.click(screen.getByRole("button", { name: "2 倍化" }));
-    expect(onupscale).toHaveBeenCalledWith(1);
+    const modal = screen.getByRole("dialog", { name: "清書" });
+    await fireEvent.click(within(modal).getByRole("button", { name: "実行" }));
+    expect(onrefine).toHaveBeenCalledWith(1, { upscale: true });
 
     await fireEvent.click(screen.getByRole("button", { name: "カット OK" }));
     expect(onmilestone).toHaveBeenCalledWith(true, 1);
@@ -386,6 +392,172 @@ describe("JobDetail (Director selection stage)", () => {
     renderDetail(full, { ...INFO, upscale: false });
     expect(screen.queryByRole("button", { name: "清書" })).toBeNull();
     expect(screen.queryByRole("button", { name: "2 倍化" })).toBeNull();
+  });
+
+  it("opens the refine modal with 8step and 2x both checked by default on draft cuts", async () => {
+    const onrefine = vi.fn();
+    const onupscale = vi.fn();
+    const draft = job(
+      "video",
+      "本カット下書き",
+      [take(1, "done", { model: MODEL, sample_steps: 2 })],
+      { model: MODEL },
+    );
+    render(JobDetail, {
+      job: draft,
+      info: { ...INFO, upscale: true },
+      now: 120,
+      usual: () => null,
+      fps: 24,
+      onclose: vi.fn(),
+      onagain: vi.fn(),
+      onwith: vi.fn(),
+      onrefine,
+      onupscale,
+      onmilestone: vi.fn(),
+      oncreatekeyframe: vi.fn(),
+      onrefineStill: vi.fn(),
+      ongachaFromStill: vi.fn(),
+      onedit: vi.fn(),
+      oncancel: vi.fn(),
+      ondelete: vi.fn(),
+      ondiscard: vi.fn(),
+      onforget: vi.fn(),
+      onsettle: vi.fn(),
+      onchoose: vi.fn(),
+      onretake: vi.fn(),
+      onmove: vi.fn(),
+    });
+
+    // Draft cut shows single 清書 entry, hiding separate 2 倍化 button
+    expect(screen.queryByRole("button", { name: "2 倍化" })).toBeNull();
+    await fireEvent.click(screen.getByRole("button", { name: "清書" }));
+    const modal = screen.getByRole("dialog", { name: "清書" });
+    const stepsBox = within(modal).getByRole<HTMLInputElement>("checkbox", {
+      name: /標準ステップ清書（8step）/,
+    });
+    const upscaleBox = within(modal).getByRole<HTMLInputElement>("checkbox", {
+      name: /解像度 2 倍化/,
+    });
+    const runBtn = within(modal).getByRole<HTMLButtonElement>("button", {
+      name: "実行",
+    });
+    expect(stepsBox.checked).toBe(true);
+    expect(upscaleBox.checked).toBe(true);
+    expect(runBtn.disabled).toBe(false);
+
+    // Unchecking both disables 実行
+    await fireEvent.click(stepsBox);
+    await fireEvent.click(upscaleBox);
+    expect(runBtn.disabled).toBe(true);
+
+    // Cancel closes without calling either handler
+    await fireEvent.click(
+      within(modal).getByRole("button", { name: "やめる" }),
+    );
+    expect(screen.queryByRole("dialog", { name: "清書" })).toBeNull();
+    expect(onrefine).not.toHaveBeenCalled();
+    expect(onupscale).not.toHaveBeenCalled();
+
+    // Default run chains 8step -> 2x
+    await fireEvent.click(screen.getByRole("button", { name: "清書" }));
+    await fireEvent.click(
+      within(screen.getByRole("dialog", { name: "清書" })).getByRole("button", {
+        name: "実行",
+      }),
+    );
+    expect(onrefine).toHaveBeenLastCalledWith(1, { upscale: true });
+    expect(screen.queryByRole("dialog", { name: "清書" })).toBeNull();
+
+    // Unchecking 2x runs 8step only
+    await fireEvent.click(screen.getByRole("button", { name: "清書" }));
+    let d = screen.getByRole("dialog", { name: "清書" });
+    await fireEvent.click(
+      within(d).getByRole("checkbox", { name: /解像度 2 倍化/ }),
+    );
+    await fireEvent.click(within(d).getByRole("button", { name: "実行" }));
+    expect(onrefine).toHaveBeenLastCalledWith(1, undefined);
+
+    // Unchecking 8step runs direct 2x upscale only
+    await fireEvent.click(screen.getByRole("button", { name: "清書" }));
+    d = screen.getByRole("dialog", { name: "清書" });
+    await fireEvent.click(
+      within(d).getByRole("checkbox", { name: /標準ステップ清書/ }),
+    );
+    await fireEvent.click(within(d).getByRole("button", { name: "実行" }));
+    expect(onupscale).toHaveBeenLastCalledWith(1);
+  });
+
+  it("runs refine directly without modal when upscaling is disabled and shows 2 倍化 directly on full-step takes", async () => {
+    const onrefine = vi.fn();
+    const onupscale = vi.fn();
+    const draft = job(
+      "video",
+      "下書き",
+      [take(1, "done", { model: MODEL, sample_steps: 2 })],
+      { model: MODEL },
+    );
+    const { unmount } = render(JobDetail, {
+      job: draft,
+      info: { ...INFO, upscale: false },
+      now: 120,
+      usual: () => null,
+      fps: 24,
+      onclose: vi.fn(),
+      onagain: vi.fn(),
+      onwith: vi.fn(),
+      onrefine,
+      onupscale,
+      onmilestone: vi.fn(),
+      oncreatekeyframe: vi.fn(),
+      onrefineStill: vi.fn(),
+      ongachaFromStill: vi.fn(),
+      onedit: vi.fn(),
+      oncancel: vi.fn(),
+      ondelete: vi.fn(),
+      ondiscard: vi.fn(),
+      onforget: vi.fn(),
+      onsettle: vi.fn(),
+      onchoose: vi.fn(),
+      onretake: vi.fn(),
+      onmove: vi.fn(),
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "清書" }));
+    expect(screen.queryByRole("dialog", { name: "清書" })).toBeNull();
+    expect(onrefine).toHaveBeenCalledWith(1);
+    unmount();
+
+    const full = job("video", "標準動画", [take(1, "done", { model: MODEL })], {
+      model: MODEL,
+    });
+    render(JobDetail, {
+      job: full,
+      info: { ...INFO, upscale: true },
+      now: 120,
+      usual: () => null,
+      fps: 24,
+      onclose: vi.fn(),
+      onagain: vi.fn(),
+      onwith: vi.fn(),
+      onrefine,
+      onupscale,
+      onmilestone: vi.fn(),
+      oncreatekeyframe: vi.fn(),
+      onrefineStill: vi.fn(),
+      ongachaFromStill: vi.fn(),
+      onedit: vi.fn(),
+      oncancel: vi.fn(),
+      ondelete: vi.fn(),
+      ondiscard: vi.fn(),
+      onforget: vi.fn(),
+      onsettle: vi.fn(),
+      onchoose: vi.fn(),
+      onretake: vi.fn(),
+      onmove: vi.fn(),
+    });
+    expect(screen.queryByRole("button", { name: "清書" })).toBeNull();
+    await fireEvent.click(screen.getByRole("button", { name: "2 倍化" }));
+    expect(onupscale).toHaveBeenCalledWith(1);
   });
 
   it("hides the extra-take bar on directly imported Storyboard keyframes", () => {

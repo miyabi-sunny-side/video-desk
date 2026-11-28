@@ -100,6 +100,8 @@ export interface Take {
   megapixels?: number;
   /** Source take number when this take is a 2x SeedVR2 upscale of an earlier take. */
   upscaled_from?: number;
+  /** Whether this take chains full-step generation into 2x SeedVR2 upscaling in two stages. */
+  upscale?: boolean;
   /** Target megapixels for SeedVR2 upscaling (e.g. `1.0`). When `upscaled_from` is absent, runs two-stage refine -> 1MP. */
   upscale_megapixels?: number;
   /** Whether a two-stage refine -> 1MP take is currently running its Stage 2 SeedVR2 pass. */
@@ -191,6 +193,8 @@ export interface Job {
   source?: FrameSource;
   /** Whether the shown take is currently in Stage 2 (SeedVR2) of a two-stage finish. */
   upscaling?: boolean;
+  /** Whether the shown take chains full-step generation into 2x SeedVR2 upscaling in two stages. */
+  upscale?: boolean;
   /** Target megapixels when the shown take targets a SeedVR2 resolution (e.g. `1.0`). */
   upscale_megapixels?: number;
 }
@@ -707,11 +711,12 @@ export async function retake(id: string, n: number): Promise<Job> {
   return send<Job>("POST", `/api/jobs/${id}/takes/${n}/retake`);
 }
 
-/** Adds a refined take with the exact same seed, model and resolution as finished draft take `n`, optionally chaining `SeedVR2` to `upscale_megapixels` (e.g. `1.0`) in one take. */
+/** Adds a refined take with the exact same seed, model and resolution as finished draft take `n`, optionally chaining 2x `SeedVR2` (`upscale: true`) or `upscale_megapixels` (e.g. `1.0`) in one take. */
 export async function refineTake(
   id: string,
   n: number,
-  options?: number | { steps?: number; upscale_megapixels?: number },
+  options?:
+    number | { steps?: number; upscale?: boolean; upscale_megapixels?: number },
 ): Promise<Job> {
   const body =
     options === undefined

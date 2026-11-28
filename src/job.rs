@@ -302,6 +302,9 @@ pub struct Take {
     /// The take number this take was 2x-upscaled from with `SeedVR2` (`None`: generated anew).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upscaled_from: Option<u32>,
+    /// Whether this take chains full-step generation into 2x `SeedVR2` upscaling in two stages.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub upscale: bool,
     /// Target megapixels for `SeedVR2` upscaling (e.g. `1.0`). When `upscaled_from` is `None`,
     /// the take runs in two stages: standard video generation followed by `SeedVR2` to this size.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -367,13 +370,13 @@ impl Take {
     /// Whether this take runs two stages in ComfyUI: standard video generation, then `SeedVR2`.
     #[must_use]
     pub fn two_stage_upscale(&self) -> bool {
-        self.upscaled_from.is_none() && self.upscale_megapixels.is_some()
+        self.upscaled_from.is_none() && (self.upscale || self.upscale_megapixels.is_some())
     }
 
     /// Whether this take uploads a source video to ComfyUI for `SeedVR2`.
     #[must_use]
     pub fn uses_upscale(&self) -> bool {
-        self.upscaled_from.is_some() || self.upscale_megapixels.is_some()
+        self.upscaled_from.is_some() || self.upscale || self.upscale_megapixels.is_some()
     }
 
     pub fn fail(&mut self, at: Stage, message: impl Into<String>, now_unix: u64) {
@@ -627,6 +630,7 @@ impl TryFrom<Record> for Job {
                 sample_steps: None,
                 megapixels: None,
                 upscaled_from: None,
+                upscale: false,
                 upscale_megapixels: None,
                 upscaling: false,
             }],
@@ -887,6 +891,7 @@ impl Job {
             sample_steps: None,
             megapixels: None,
             upscaled_from: None,
+            upscale: false,
             upscale_megapixels: None,
             upscaling: false,
         });
@@ -1465,6 +1470,7 @@ pub(crate) fn sample(id: &str, phase: Phase) -> Job {
             sample_steps: None,
             megapixels: None,
             upscaled_from: None,
+            upscale: false,
             upscale_megapixels: None,
             upscaling: false,
         }],
@@ -3309,11 +3315,13 @@ mod tests {
         let json = serde_json::to_value(&job).expect("json");
         assert!(json.get("archived").is_none());
         assert!(json.get("source").is_none());
+        assert!(json["takes"][0].get("upscale").is_none());
         assert!(json["takes"][0].get("upscale_megapixels").is_none());
         assert!(json["takes"][0].get("upscaling").is_none());
         let read: Job = serde_json::from_value(json).expect("old record");
         assert!(!read.archived);
         assert_eq!(read.source, None);
+        assert!(!read.takes[0].upscale);
         assert_eq!(read.takes[0].upscale_megapixels, None);
         assert!(!read.takes[0].upscaling);
 
@@ -3330,6 +3338,25 @@ mod tests {
         two_stage.takes[0].upscaling = true;
         two_stage.takes[0].enter(Phase::Done, 200);
         assert!(!two_stage.takes[0].upscaling);
+
+        // Two-stage 2x refine (`upscale: true`) splits into 2 parts, exposes `upscale` on
+        // `card()`, and preserves `upscale` across retake.
+        let mut chained = sample("j4", Phase::Queued);
+        chained.takes[0].upscale = true;
+        assert!(chained.takes[0].two_stage_upscale());
+        assert!(chained.takes[0].uses_upscale());
+        assert_eq!(
+            chained.parts(&chained.takes[0]),
+            vec![Part { from: 1, to: 1 }, Part { from: 2, to: 2 }]
+        );
+        let shown = card(&chained);
+        assert_eq!(shown["upscale"], serde_json::json!(true));
+        chained.takes[0].upscaling = true;
+        chained.takes[0].fail(Stage::Comfyui, "boom", 250);
+        assert!(!chained.takes[0].upscaling);
+        chained.retake(1, 300, 301).expect("retake chained");
+        assert!(chained.takes[0].upscale);
+        assert!(chained.takes[0].two_stage_upscale());
 
         // Source provenance round-trips cleanly.
         let mut kf = sample("kf1", Phase::Done);

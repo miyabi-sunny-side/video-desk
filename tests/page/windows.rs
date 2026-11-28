@@ -452,6 +452,88 @@ async fn a_picture_the_depot_no_longer_has_is_said_in_its_slot(page: Arc<Page>, 
     }
 }
 
+async fn refine_modal_chains_8step_and_2x_upscale(page: Arc<Page>, desk: Arc<Rig>) {
+    page.open(&desk.url("/")).await;
+    cards_are(&page, 1, true).await;
+    unfold(&page, 0).await;
+
+    // Draft 0.4MP 2step cut shows single 清書 button (no separate 2 倍化 button)
+    assert_eq!(
+        page.js(
+            "return desk.all('button', '2 倍化', desk.detail()).length;",
+            Value::Null
+        )
+        .await,
+        json!(0),
+        "draft cut hides separate 2 倍化 button"
+    );
+
+    click(
+        &page,
+        "desk.one('button', '清書', desk.detail())",
+        Value::Null,
+    )
+    .await;
+    let modal = "desk.dialog('清書')";
+    shows(&page, modal, Value::Null).await;
+
+    // Both checkboxes start checked, every control is unoccluded and fits in both themes
+    for theme in ["dark", "light"] {
+        let at = format!("refine-modal {theme}");
+        page.look(theme, 1280, 800).await;
+        nothing_spills(&page, &at).await;
+        assert_eq!(
+            page.js(UNDER, json!([modal])).await,
+            json!([]),
+            "{at}: unoccluded"
+        );
+        let frame = box_of(&page, modal, Value::Null).await;
+        let run = box_of(
+            &page,
+            &format!("desk.one('button', '実行', {modal})"),
+            Value::Null,
+        )
+        .await;
+        within(run, frame[0], frame[0] + frame[2], &format!("{at}: 実行"));
+        page.shot(&format!("refine-modal-{theme}"), false).await;
+    }
+
+    let checked = page
+        .js(
+            &format!(
+                "return [...{modal}.querySelectorAll('input[type=checkbox]')].map((el) => el.checked);"
+            ),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(
+        checked,
+        json!([true, true]),
+        "both 8step and 2x checkboxes are pre-checked"
+    );
+
+    // Submitting queues a chained two-stage take (take 2) that finishes with the 2倍 badge
+    click(
+        &page,
+        &format!("desk.one('button', '実行', {modal})"),
+        Value::Null,
+    )
+    .await;
+    page.until(
+        "refine modal closed",
+        &format!("return {modal} === null;"),
+        Value::Null,
+    )
+    .await;
+    page.until(
+        "chained take 2 finishes with 2倍 badge",
+        "const pills = desk.all('radio', /^テイク 2・出来た/, desk.detail()); \
+         return pills.length === 1 && pills[0].closest('label')?.textContent?.includes('2倍') === true;",
+        Value::Null,
+    )
+    .await;
+}
+
 pub(super) const GROUPS: &[Group] = &[
     (
         set_up!(|desk| {
@@ -525,6 +607,19 @@ pub(super) const GROUPS: &[Group] = &[
         &[test!(
             "a picture the depot no longer has says so in its slot, stops the order, and is chosen again",
             a_picture_the_depot_no_longer_has_is_said_in_its_slot
+        )],
+    ),
+    (
+        set_up!(|desk| {
+            made(
+                &desk,
+                &[("instruction", "清書モーダルの下書き"), ("steps", "2")],
+            )
+            .await;
+        }),
+        &[test!(
+            "the refine modal opens with 8step and 2x pre-checked and queues a chained take",
+            refine_modal_chains_8step_and_2x_upscale
         )],
     ),
 ];

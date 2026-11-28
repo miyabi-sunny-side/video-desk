@@ -1272,11 +1272,12 @@ export function fakeDesk(options: { info?: string } = {}) {
       }
       const req = (body ?? {}) as {
         steps?: number;
+        upscale?: boolean;
         upscale_megapixels?: number;
       };
       const added = kept("refined").takes.at(-1)!;
       const directUpscale =
-        req.upscale_megapixels !== undefined &&
+        (req.upscale === true || req.upscale_megapixels !== undefined) &&
         req.steps === undefined &&
         source.sample_steps === undefined;
       const take: Take = stamped({
@@ -1294,6 +1295,8 @@ export function fakeDesk(options: { info?: string } = {}) {
       }
       if (directUpscale) {
         take.upscaled_from = source.n;
+      } else if (req.upscale) {
+        take.upscale = true;
       }
       if (req.upscale_megapixels !== undefined) {
         take.upscale_megapixels = req.upscale_megapixels;

@@ -5,6 +5,7 @@
   import Icon from "./Icon.svelte";
   import Menu, { type MenuEntry } from "./Menu.svelte";
   import { menuOpener, middleClick } from "./press";
+  import RefineModal from "./RefineModal.svelte";
   import { shelf } from "./shelf.svelte";
   import {
     byModel,
@@ -114,8 +115,8 @@
     onagain: (model: string | null, opts: TakeOptions) => void;
     /** Queue takes with other/all models preserving draft quality. */
     onwith: (models: string[], opts: TakeOptions) => void;
-    /** Refine a draft video take with the same seed at full model steps. */
-    onrefine: (n: number) => void;
+    /** Refine a draft video take with the same seed at full model steps, optionally chaining 2x upscale. */
+    onrefine: (n: number, opts?: { upscale?: boolean }) => void;
     /** One-shot rough video finish: standard steps -> SeedVR2 1.0MP in a single take. */
     onfinish1mp?: (n: number) => void;
     /** 2x AI-upscale a finished video take with SeedVR2. */
@@ -154,6 +155,7 @@
   let menu = $state<{ n: number; x: number; y: number } | null>(null);
   let models = $state<{ x: number; y: number } | null>(null);
   let jobMenu = $state<{ x: number; y: number } | null>(null);
+  let refining = $state<number | null>(null);
   let stillShape = $state<number | null>(null);
 
   // When switching to another job, reset view state to that job's default take.
@@ -166,6 +168,7 @@
       menu = null;
       models = null;
       jobMenu = null;
+      refining = null;
       stillShape = null;
     }
   });
@@ -195,6 +198,7 @@
   const finish1mpable = $derived(canFinish1mp(job, at, info));
   const refinable = $derived(!finish1mpable && canRefine(job, at));
   const upscalable = $derived(!finish1mpable && canUpscale(job, at, info));
+  const chainable = $derived(refinable && upscalable);
   const settlable = $derived(canSettle(job, at));
   const adoptedAt = $derived(job.chosen === at.n);
   const with_ = $derived(
@@ -974,6 +978,16 @@
                 <Icon name="sparkles" />
                 <span>清書して 1MP 化</span>
               </button>
+            {:else if chainable}
+              <button
+                class="act-btn"
+                type="button"
+                title="標準ステップ清書・解像度 2 倍化を選んでキューに入れる"
+                onclick={() => (refining = at.n)}
+              >
+                <Icon name="sparkles" />
+                <span>清書</span>
+              </button>
             {:else}
               {#if refinable}
                 <button
@@ -1343,6 +1357,25 @@
       y={jobMenu.y}
       items={jobMenuItems}
       onclose={closeJobMenu}
+    />
+  {/if}
+  {#if refining !== null}
+    {@const target = job.takes.find((take) => take.n === refining) ?? at}
+    <RefineModal
+      steps={takeModel(job, target)?.steps ?? 8}
+      onrun={(choice) => {
+        const n = refining;
+        refining = null;
+        if (n === null) {
+          return;
+        }
+        if (choice.steps) {
+          onrefine(n, choice.upscale ? { upscale: true } : undefined);
+        } else if (choice.upscale) {
+          onupscale(n);
+        }
+      }}
+      onclose={() => (refining = null)}
     />
   {/if}
 </section>

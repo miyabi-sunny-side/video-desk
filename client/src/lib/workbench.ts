@@ -181,14 +181,12 @@ export function takeQualityOpts(
     return opts;
   }
   const source =
-    viewed.upscaled_from === undefined &&
-    viewed.upscale_megapixels === undefined &&
+    !isUpscaledTake(viewed) &&
     (viewed.sample_steps !== undefined || viewed.megapixels !== undefined)
       ? viewed
       : job.takes.find(
           (take) =>
-            take.upscaled_from === undefined &&
-            take.upscale_megapixels === undefined &&
+            !isUpscaledTake(take) &&
             (take.sample_steps !== undefined || take.megapixels !== undefined),
         );
   if (source?.sample_steps !== undefined) {
@@ -427,6 +425,17 @@ export function isRoughTake(
   return (take.megapixels ?? info.video_megapixels) <= 0.25;
 }
 
+/** Whether `take` is or chains a SeedVR2 upscale pass. */
+function isUpscaledTake(
+  take: Pick<Take, "upscaled_from" | "upscale" | "upscale_megapixels">,
+): boolean {
+  return (
+    take.upscaled_from !== undefined ||
+    take.upscale === true ||
+    take.upscale_megapixels !== undefined
+  );
+}
+
 /** Whether a rough video take can run the one-shot `清書して 1MP 化` pipeline (standard steps -> SeedVR2 1.0MP). */
 export function canFinish1mp(
   job: Job,
@@ -437,8 +446,7 @@ export function canFinish1mp(
     info.upscale &&
     job.kind === "video" &&
     made(take) &&
-    take.upscaled_from === undefined &&
-    take.upscale_megapixels === undefined &&
+    !isUpscaledTake(take) &&
     isRoughTake(take, info)
   );
 }
@@ -448,8 +456,7 @@ export function canRefine(job: Job, take: Take): boolean {
   return (
     job.kind === "video" &&
     made(take) &&
-    take.upscaled_from === undefined &&
-    take.upscale_megapixels === undefined &&
+    !isUpscaledTake(take) &&
     take.sample_steps !== undefined &&
     take.model !== null &&
     take.sample_steps < take.model.steps
@@ -459,11 +466,7 @@ export function canRefine(job: Job, take: Take): boolean {
 /** Whether a finished video take can be 2x AI-upscaled with SeedVR2. */
 export function canUpscale(job: Job, take: Take, info: Info): boolean {
   return (
-    info.upscale &&
-    job.kind === "video" &&
-    made(take) &&
-    take.upscaled_from === undefined &&
-    take.upscale_megapixels === undefined
+    info.upscale && job.kind === "video" && made(take) && !isUpscaledTake(take)
   );
 }
 
@@ -477,7 +480,7 @@ export function takeBadges(take: Take): string[] {
   const badges: string[] = [];
   if (take.upscale_megapixels !== undefined) {
     badges.push(`${take.upscale_megapixels}MP`);
-  } else if (take.upscaled_from !== undefined) {
+  } else if (take.upscaled_from !== undefined || take.upscale) {
     badges.push("2倍");
   }
   if (take.sample_steps !== undefined) {
