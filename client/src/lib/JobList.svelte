@@ -4,6 +4,7 @@
 
   import type { Job } from "./api";
   import JobRow from "./JobRow.svelte";
+  import Menu, { type MenuEntry } from "./Menu.svelte";
   import {
     edgeScroll,
     gapAt,
@@ -14,7 +15,9 @@
     stepped,
     type Box,
   } from "./order";
+  import { dropsJob } from "./takes";
   import { usual } from "./view";
+  import { canCopyStyleFrom } from "./workbench";
 
   let {
     jobs,
@@ -28,6 +31,10 @@
     onfrom,
     onarrange,
     ondiscard,
+    oncopystyle,
+    onedit,
+    onmove,
+    ondelete,
   }: {
     /** The visible jobs in the list (all, inbox, or milestones), in label order. */
     jobs: Job[];
@@ -49,8 +56,16 @@
     onfrom?: (job: Job) => void;
     /** The jobs were put in another order: their ids, first to last, and the one that was moved. */
     onarrange: (ids: string[], moved: string) => void;
-    /** A job of one take is deleted at once, without a question (middle click). */
+    /** A job of one take is deleted at once, without a question (middle click or 1-take menu delete). */
     ondiscard: (job: Job) => void;
+    /** Copies prompt, setting and reference pictures from `job` without clearing current start/end frames. */
+    oncopystyle?: (job: Job) => void;
+    /** Loads every field and picture of `job` back into the creation workbench. */
+    onedit?: (job: Job) => void;
+    /** Opens the move-label dialog for `job`. */
+    onmove?: (job: Job) => void;
+    /** Opens the delete confirmation modal for a multi-take job. */
+    ondelete?: (job: Job) => void;
   } = $props();
 
   const SLOP = 4;
@@ -236,6 +251,83 @@
     }
   }
 
+  let rowMenu = $state<{
+    job: Job;
+    x: number;
+    y: number;
+    anchor: HTMLElement;
+  } | null>(null);
+
+  function openRowMenu(
+    job: Job,
+    anchor: HTMLElement,
+    at?: { x: number; y: number },
+  ) {
+    const rect = anchor.getBoundingClientRect();
+    rowMenu = {
+      job,
+      x: at ? at.x : rect.left + 12,
+      y: at ? at.y : rect.bottom,
+      anchor,
+    };
+  }
+
+  function closeRowMenu() {
+    const back = rowMenu?.anchor;
+    rowMenu = null;
+    if (back?.isConnected) {
+      back.focus();
+    }
+  }
+
+  const rowMenuItems = $derived.by((): MenuEntry[] => {
+    const job = rowMenu?.job;
+    if (!job) {
+      return [];
+    }
+    const copyable = canCopyStyleFrom(job);
+    const items: MenuEntry[] = [];
+    if (oncopystyle) {
+      items.push({
+        text: "プロンプトと設定画をコピー",
+        disabled: !copyable,
+        note: copyable ? undefined : "直接追加した画像です",
+        onselect: () => oncopystyle(job),
+      });
+    }
+    if (onedit) {
+      items.push({
+        text: "条件を丸ごと読み込む",
+        disabled: !copyable || (job.templates?.length ?? 0) > 0,
+        note: !copyable ? "直接追加した画像です" : undefined,
+        onselect: () => onedit(job),
+      });
+    }
+    if (onmove) {
+      items.push({
+        text: "ラベルを移す",
+        onselect: () => onmove(job),
+      });
+    }
+    if (items.length > 0) {
+      items.push({ separator: true });
+    }
+    items.push({
+      text: "削除",
+      danger: true,
+      onselect: () => {
+        if (dropsJob(job)) {
+          ondiscard(job);
+        } else if (ondelete) {
+          ondelete(job);
+        } else {
+          ondiscard(job);
+        }
+      },
+    });
+    return items;
+  });
+
   function gripOf(job: Job): HTMLButtonAttributes {
     return {
       onpointerdown: (event) => onpointerdown(job, event),
@@ -278,11 +370,21 @@
         onselect={() => onselect(job)}
         onfrom={onfrom ? () => onfrom(job) : undefined}
         ondiscard={() => ondiscard(job)}
+        onmenu={(anchor, at) => openRowMenu(job, anchor, at)}
       />
     {/each}
   </ul>
   {#if drag && drag.mark !== null}
     <div class="mark" style:top={`${drag.mark}px`} aria-hidden="true"></div>
+  {/if}
+  {#if rowMenu}
+    <Menu
+      label="仕事の操作"
+      items={rowMenuItems}
+      x={rowMenu.x}
+      y={rowMenu.y}
+      onclose={closeRowMenu}
+    />
   {/if}
 </div>
 <p class="said" role="status">{said}</p>

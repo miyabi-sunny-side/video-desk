@@ -8,6 +8,7 @@ import {
   adjacentJobId,
   allModelsSelected,
   buildStoryboard,
+  canCopyStyleFrom,
   canRefine,
   canSettle,
   canUpscale,
@@ -15,12 +16,15 @@ import {
   defaultQualityFor,
   filterJobs,
   isMilestone,
+  jobRoleLabel,
   keyframeActionLabel,
+  linkedCutsOf,
   needsReview,
   nextReviewId,
   normalizeModels,
   qualityParams,
   qualityPresetFrom,
+  reorderKeyframeIds,
   submitLabel,
   takeBadges,
   takeQualityOpts,
@@ -177,7 +181,7 @@ describe("Director's Storyboard timeline and triage counts", () => {
     expect(viewCounts(all)).toEqual({
       storyboard: 5, // 3 keyframes + 2 cuts
       inbox: 2, // gacha + cut12-draft
-      all: 7,
+      all: 2, // 作業場 hides promoted KFs and confirmed カット OK cuts
     });
     expect(filterJobs(all, "storyboard").map((j) => j.id)).toEqual([
       "kf1",
@@ -188,6 +192,40 @@ describe("Director's Storyboard timeline and triage counts", () => {
       "gacha",
       "cut12-draft",
     ]);
+    expect(filterJobs(all, "all").map((j) => j.id)).toEqual([
+      "gacha",
+      "cut12-draft",
+    ]);
+    expect(linkedCutsOf(all, "kf1").map((j) => j.id)).toEqual([
+      "cut12-draft",
+      "cut12-final",
+    ]);
+    expect(linkedCutsOf(all, "kf3")).toEqual([]);
+    expect(reorderKeyframeIds(["kf1", "kf2", "kf3"], "kf3", "kf1")).toEqual([
+      "kf3",
+      "kf1",
+      "kf2",
+    ]);
+    expect(reorderKeyframeIds(["kf1", "kf2", "kf3"], "kf1", "kf2")).toEqual([
+      "kf2",
+      "kf1",
+      "kf3",
+    ]);
+    expect(jobRoleLabel(kf1)).toBe("絵コンテ KF");
+    expect(jobRoleLabel(jobFrom("jobs.still"))).toBe("KF候補");
+    expect(jobRoleLabel(cut12Draft)).toBe("本動画カット");
+    expect(jobRoleLabel(solo)).toBe("本編カット");
+    expect(jobRoleLabel(gacha)).toBe("ラフ動画");
+    expect(canCopyStyleFrom(gacha)).toBe(true);
+    expect(
+      canCopyStyleFrom(
+        jobFrom("jobs.still", {
+          raw: true,
+          image_model: null,
+          milestone: true,
+        }),
+      ),
+    ).toBe(false);
   });
 
   it("re-enters inbox when a newer take finishes after an earlier chosen take", () => {
@@ -263,9 +301,9 @@ describe("refine, upscale, settle eligibility and labels", () => {
     expect(canSettle(one, one.takes[0])).toBe(false);
     expect(canSettle(two, two.takes[0])).toBe(true);
 
-    expect(keyframeActionLabel(0, false)).toBe("最終コマでキーフレーム作成");
-    expect(keyframeActionLabel(2.4, false)).toBe("このコマでキーフレーム作成");
-    expect(keyframeActionLabel(2.4, true)).toBe("最終コマでキーフレーム作成");
+    expect(keyframeActionLabel(0, false)).toBe("最終コマで KF候補を作る");
+    expect(keyframeActionLabel(2.4, false)).toBe("このコマで KF候補を作る");
+    expect(keyframeActionLabel(2.4, true)).toBe("最終コマで KF候補を作る");
   });
 
   it("formats compact badges for draft and upscaled takes", () => {
@@ -304,12 +342,12 @@ describe("multi-model checkbox selection and submit labels", () => {
   });
 
   it("formats submit button labels for mode, model count, and rounds", () => {
-    expect(submitLabel(1, "gacha", 1)).toBe("ガチャを回す");
-    expect(submitLabel(3, "gacha", 1)).toBe("3 本ガチャを回す");
-    expect(submitLabel(2, "gacha", 3)).toBe("6 本ガチャを回す");
-    expect(submitLabel(1, "cut", 1)).toBe("本動画を作る");
-    expect(submitLabel(2, "cut", 3)).toBe("6 本で本動画ガチャ");
-    expect(submitLabel(1, "keyframe", 1)).toBe("キーフレームを作る");
-    expect(submitLabel(1, "keyframe", 3)).toBe("3 枚作る");
+    expect(submitLabel(1, "gacha", 1)).toBe("ラフ動画を撮る");
+    expect(submitLabel(3, "gacha", 1)).toBe("ラフ動画を 3 テイク撮る");
+    expect(submitLabel(2, "gacha", 3)).toBe("ラフ動画を 6 テイク撮る");
+    expect(submitLabel(1, "cut", 1)).toBe("本動画カットを撮る");
+    expect(submitLabel(2, "cut", 3)).toBe("本動画カットを 6 テイク撮る");
+    expect(submitLabel(1, "keyframe", 1)).toBe("KF候補を作る");
+    expect(submitLabel(1, "keyframe", 3)).toBe("KF候補を 3 枚作る");
   });
 });

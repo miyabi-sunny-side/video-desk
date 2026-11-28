@@ -14,6 +14,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { fakeDesk, type Desk } from "../testing/desk";
 import {
+  asking,
   cardOf,
   cards,
   checkedModels,
@@ -27,15 +28,18 @@ import {
   listed,
   make,
   model,
+  opener,
   order,
   orders,
   pickMode,
+  pictureInto,
   png,
   poll,
   press,
   queryDetail,
   ready,
   send,
+  setting,
   shown,
   stillWords,
   switchShelf,
@@ -60,7 +64,7 @@ afterEach(() => {
 it("defaults 構図ガチャ to 爆速 0.1MP, rolls multi-model x rounds batches, and preserves draft quality on every reroll", async () => {
   await ready(desk);
   expect(checkedModels()).toEqual(["本体 A"]);
-  expect(make().textContent?.trim()).toBe("ガチャを回す");
+  expect(make().textContent?.trim()).toBe("ラフ動画を撮る");
   expect(screen.getByText("詳しい設定（品質：爆速 0.1MP）")).toBeTruthy();
 
   // Select all models (2) x 3 rounds = 6 takes in 1 tap
@@ -69,11 +73,13 @@ it("defaults 構図ガチャ to 爆速 0.1MP, rolls multi-model x rounds batches
   expect(checkedModels()).toEqual(["本体 A", "本体 B"]);
   const rounds = within(screen.getByRole("group", { name: "回数" }));
   await fireEvent.click(rounds.getByText("3 回"));
-  expect(screen.getByRole("button", { name: "6 本ガチャを回す" })).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: "ラフ動画を 6 テイク撮る" }),
+  ).toBeTruthy();
 
   await fill(words(), "構図ガチャ連打");
   await fireEvent.click(
-    screen.getByRole("button", { name: "6 本ガチャを回す" }),
+    screen.getByRole("button", { name: "ラフ動画を 6 テイク撮る" }),
   );
   await waitFor(() => expect(desk.jobs).toHaveLength(1));
   const sent = orders(desk)[0];
@@ -89,9 +95,9 @@ it("defaults 構図ガチャ to 爆速 0.1MP, rolls multi-model x rounds batches
   const d = await unfold(cardOf("構図ガチャ連打"));
   expect(within(d).getByText("爆速 0.1MP")).toBeTruthy();
 
-  await fireEvent.click(within(d).getByRole("button", { name: "＋1 本" }));
+  await fireEvent.click(within(d).getByRole("button", { name: "＋1" }));
   await waitFor(() => expect(job.takes).toHaveLength(7));
-  await fireEvent.click(within(d).getByRole("button", { name: "＋3 本" }));
+  await fireEvent.click(within(d).getByRole("button", { name: "＋3" }));
   await waitFor(() => expect(job.takes).toHaveLength(10));
   await fireEvent.click(
     within(d).getByRole("button", { name: "全モデル ＋1 巡" }),
@@ -171,12 +177,12 @@ it("builds a Storyboard by importing 2 keyframes directly and bridging KF 1 -> K
   // Empty label opens on Storyboard with welcoming import CTA
   const sb = () => screen.getByRole("region", { name: "絵コンテ" });
   expect(
-    await screen.findByRole("button", { name: "画像からキーフレーム追加" }),
+    await screen.findByRole("button", { name: "画像から KF を追加" }),
   ).toBeTruthy();
 
   // Import KF 1 from file via Picker
   await fireEvent.click(
-    within(sb()).getByRole("button", { name: "画像からキーフレーム追加" }),
+    within(sb()).getByRole("button", { name: "画像から KF を追加" }),
   );
   let picker = dialog("キーフレームにする画像を選ぶ");
   await fireEvent.click(
@@ -188,7 +194,7 @@ it("builds a Storyboard by importing 2 keyframes directly and bridging KF 1 -> K
 
   // Import KF 2 from depot
   await fireEvent.click(
-    within(sb()).getByRole("button", { name: "キーフレーム追加" }),
+    within(sb()).getByRole("button", { name: "KF を追加" }),
   );
   picker = dialog("キーフレームにする画像を選ぶ");
   await fireEvent.click(
@@ -199,16 +205,17 @@ it("builds a Storyboard by importing 2 keyframes directly and bridging KF 1 -> K
 
   // 1-tap bridge button between KF 1 and KF 2
   const bridgeBtn = within(sb()).getByRole("button", {
-    name: "KF 1 → KF 2 の本動画を作る",
+    name: "KF 1 → KF 2 の本動画カットを撮る",
   });
   await fireEvent.click(bridgeBtn);
   await waitFor(() => expect(shown("開始画")).toMatch(/^blob:/));
   await waitFor(() => expect(shown("終了画")).toMatch(/^blob:/));
   expect(
-    screen.getByRole<HTMLInputElement>("radio", { name: "本動画" }).checked,
+    screen.getByRole<HTMLInputElement>("radio", { name: "本動画カット" })
+      .checked,
   ).toBe(true);
   expect(screen.getByText("詳しい設定（品質：2step）")).toBeTruthy();
-  expect(screen.getByText("絵コンテ：KF 1 → KF 2 の本動画")).toBeTruthy();
+  expect(screen.getByText("絵コンテ：KF 1 → KF 2 の本動画カット")).toBeTruthy();
 
   await fill(words(), "振り向いて笑顔になる");
   const cut = await send(desk);
@@ -231,13 +238,11 @@ it("builds a Storyboard by importing 2 keyframes directly and bridging KF 1 -> K
   );
   const d = detail();
   expect(within(d).getByText("本動画カット")).toBeTruthy();
-  await fireEvent.click(
-    within(d).getByRole("button", { name: "絵コンテに確定" }),
-  );
+  await fireEvent.click(within(d).getByRole("button", { name: "カット OK" }));
   await waitFor(() => expect(cut.milestone).toBe(true));
 });
 
-it("triages jobs through 選別待ち and pins confirmed cuts to 絵コンテ", async () => {
+it("triages jobs through 選別待ち, hides カット OK on ラフ動画 main bar, and hides promoted items from 作業場", async () => {
   const j1 = desk.has("捨てガチャ");
   const j2 = desk.has("奇跡の1カット");
   await ready(desk);
@@ -246,17 +251,21 @@ it("triages jobs through 選別待ち and pins confirmed cuts to 絵コンテ", 
   await switchShelf("選別待ち");
   expect(listed()).toEqual(["捨てガチャ", "奇跡の1カット"]);
 
+  // ラフ動画 hides カット OK from the main action bar to avoid confusion, keeping promotion in ⋯ menu
   const d = await unfold(cardOf("奇跡の1カット"));
-  await fireEvent.click(
-    within(d).getByRole("button", { name: "絵コンテに確定" }),
-  );
+  expect(within(d).getByText("ラフ動画")).toBeTruthy();
+  expect(within(d).queryByRole("button", { name: "カット OK" })).toBeNull();
+  await jobMenuAct(d, "本編カットとして絵コンテに載せる");
   await waitFor(() => expect(j2.milestone).toBe(true));
 
   await switchShelf("絵コンテ");
   const sb = screen.getByRole("region", { name: "絵コンテ" });
   expect(sb.textContent).toContain("奇跡の1カット");
 
+  // Promoted item disappears from both 選別待ち and 作業場 (accident prevention)
   await switchShelf("選別待ち");
+  await waitFor(() => expect(listed()).toEqual(["捨てガチャ"]));
+  await switchShelf("作業場");
   await waitFor(() => expect(listed()).toEqual(["捨てガチャ"]));
   expect(j1.milestone).toBeFalsy();
 });
@@ -285,7 +294,7 @@ it("hides drag grips by default and enables reordering only when 並び替え mo
   ).toHaveLength(0);
 });
 
-it("sends a finished still to もう 1 段補正 or ここから構図ガチャ, isolates job delete in ⋯ menu, and clears draft", async () => {
+it("sends a finished still to もう 1 段補正 or ここからラフ動画, isolates job delete in ⋯ menu, and clears draft", async () => {
   desk.has("補正したモカ", "still");
   await ready(desk);
   await waitFor(() => expect(cards()).toHaveLength(1));
@@ -300,13 +309,13 @@ it("sends a finished still to もう 1 段補正 or ここから構図ガチャ,
 
   d = await unfold(cardOf("補正したモカ"));
   await fireEvent.click(
-    within(d).getByRole("button", { name: "ここから構図ガチャ" }),
+    within(d).getByRole("button", { name: "ここからラフ動画" }),
   );
   await waitFor(() => expect(queryDetail()).toBeNull());
   await waitFor(() => expect(shown("開始画")).toMatch(/^blob:/));
   expect(words()).toBeTruthy();
 
-  await pickMode("本動画");
+  await pickMode("本動画カット");
   await fill(words(), "テスト");
   await fireEvent.click(screen.getByRole("button", { name: "クリア" }));
   expect((words() as HTMLTextAreaElement).value).toBe("");
@@ -321,6 +330,7 @@ it("sends a finished still to もう 1 段補正 or ここから構図ガチャ,
 
 it("switches mobile panes via the 3-tab navigation bar (作成 / 絵コンテ / 作業場)", async () => {
   desk.has("確定動画", "done", { milestone: true });
+  desk.has("作業中の動画");
   await ready(desk);
   const panel = document.getElementById("panel")!;
   const nav = within(screen.getByRole("navigation", { name: "画面切り替え" }));
@@ -328,10 +338,13 @@ it("switches mobile panes via the 3-tab navigation bar (作成 / 絵コンテ / 
 
   await fireEvent.click(nav.getByRole("button", { name: /^絵コンテ/ }));
   expect(panel.getAttribute("data-mobile")).toBe("storyboard");
+  const sb = await screen.findByRole("region", { name: "絵コンテ" });
+  expect(sb.textContent).toContain("確定動画");
 
   await fireEvent.click(nav.getByRole("button", { name: /^作業場/ }));
   expect(panel.getAttribute("data-mobile")).toBe("list");
-  await waitFor(() => expect(cards()).toHaveLength(1));
+  // Promoted 確定動画 is hidden from 作業場; only 作業中の動画 appears
+  await waitFor(() => expect(listed()).toEqual(["作業中の動画"]));
 
   await fireEvent.click(nav.getByRole("button", { name: "作成" }));
   expect(panel.getAttribute("data-mobile")).toBe("create");
@@ -342,6 +355,177 @@ it("switches mobile panes via the 3-tab navigation bar (作成 / 絵コンテ / 
   expect(detail()).toBeTruthy();
   await toWorkbench();
   expect(queryDetail()).toBeNull();
+});
+
+it("promotes KF候補 via KF に採用 (hiding from 作業場) and warns about linked cuts when deleting a KF", async () => {
+  const kf1 = desk.has("開始 KF候補", "still");
+  const kf2 = desk.has("終了 KF", "still", { milestone: true });
+  await ready(desk);
+  // Label with an existing KF opens on 絵コンテ; switching to 作業場 hides promoted kf2
+  await screen.findByRole("region", { name: "絵コンテ" });
+  await switchShelf("作業場");
+  await waitFor(() => expect(listed()).toEqual(["開始 KF候補"]));
+
+  const d = await unfold(cardOf("開始 KF候補"));
+  expect(within(d).getByText("KF候補")).toBeTruthy();
+  await fireEvent.click(within(d).getByRole("button", { name: "KF に採用" }));
+  await waitFor(() => expect(kf1.milestone).toBe(true));
+
+  // Both KFs are now in 絵コンテ and hidden from 作業場
+  await waitFor(() => expect(cards()).toHaveLength(0));
+  await switchShelf("絵コンテ");
+  const sb = screen.getByRole("region", { name: "絵コンテ" });
+  expect(within(sb).getByText("KF 1")).toBeTruthy();
+  expect(within(sb).getByText("KF 2")).toBeTruthy();
+
+  // Add a bridging cut linked to kf1 -> kf2, then try deleting kf1
+  desk.has("つなぎ本動画", "done", { between: [kf1.id, kf2.id] });
+  await poll();
+  await fireEvent.click(
+    sb.querySelector<HTMLElement>(`[data-keyframe="${kf1.id}"] .kf-main`)!,
+  );
+  await jobMenuAct(detail(), "この仕事を丸ごと消す");
+  const modal = screen.getByRole("dialog", { name: "静止画を消す" });
+  expect(modal.querySelector(".confirm")?.textContent).toContain(
+    "この KF に紐付く本動画カットが 1 件あります。削除すると絵コンテの紐付けが外れます（動画自体は残ります）。",
+  );
+  await press("Escape");
+});
+
+it("supports right-click context menu on 作業場 rows (プロンプトと設定画をコピー without clearing frames, and 削除)", async () => {
+  desk.has("KF1", "still", { milestone: true });
+  desk.has("KF2", "still", { milestone: true });
+  const refJob = desk.has("参考ラフ", "done", {
+    setting: "夕暮れの屋上、制服姿のモカ",
+  });
+  const multi = desk.has("複数テイクのラフ", "takes-all-made");
+  await ready(desk);
+
+  // Set up a bridging 本動画カット (KF 1 -> KF 2) first
+  const sb = await screen.findByRole("region", { name: "絵コンテ" });
+  await fireEvent.click(
+    within(sb).getByRole("button", {
+      name: "KF 1 → KF 2 の本動画カットを撮る",
+    }),
+  );
+  await waitFor(() => expect(shown("開始画")).toMatch(/^blob:/));
+  await waitFor(() => expect(shown("終了画")).toMatch(/^blob:/));
+  const startBefore = shown("開始画");
+  const endBefore = shown("終了画");
+
+  // Right-click 参考ラフ in 作業場 -> プロンプトと設定画をコピー keeps 開始画/終了画 & bridge banner!
+  await switchShelf("作業場");
+  await fireEvent.contextMenu(opener(cardOf("参考ラフ")));
+  const menu = await screen.findByRole("menu", { name: "仕事の操作" });
+  await fireEvent.click(
+    within(menu).getByRole("menuitem", { name: "プロンプトと設定画をコピー" }),
+  );
+  await waitFor(() =>
+    expect((words() as HTMLTextAreaElement).value).toBe("参考ラフ"),
+  );
+  expect((setting() as HTMLTextAreaElement).value).toBe(
+    "夕暮れの屋上、制服姿のモカ",
+  );
+  expect(shown("開始画")).toBe(startBefore);
+  expect(shown("終了画")).toBe(endBefore);
+  expect(screen.getByText("絵コンテ：KF 1 → KF 2 の本動画カット")).toBeTruthy();
+
+  // Right-click 1-take row -> 削除 deletes immediately without modal
+  await fireEvent.contextMenu(opener(cardOf("参考ラフ")));
+  const menu2 = await screen.findByRole("menu", { name: "仕事の操作" });
+  await fireEvent.click(within(menu2).getByRole("menuitem", { name: "削除" }));
+  await waitFor(() => expect(listed()).toEqual(["複数テイクのラフ"]));
+  expect(asking()).toBeNull();
+  expect(
+    desk.asked.some(
+      (one) => one.method === "DELETE" && one.path === `/api/jobs/${refJob.id}`,
+    ),
+  ).toBe(true);
+
+  // Right-click multi-take row -> 削除 opens confirmation modal
+  await fireEvent.contextMenu(opener(cardOf("複数テイクのラフ")));
+  const menu3 = await screen.findByRole("menu", { name: "仕事の操作" });
+  await fireEvent.click(within(menu3).getByRole("menuitem", { name: "削除" }));
+  const modal = await screen.findByRole("dialog", { name: "動画を消す" });
+  expect(modal.querySelector(".confirm")?.textContent).toContain("テイク 4 件");
+  await fireEvent.click(within(modal).getByRole("button", { name: "消す" }));
+  await waitFor(() => expect(cards()).toHaveLength(0));
+  expect(
+    desk.asked.some(
+      (one) => one.method === "DELETE" && one.path === `/api/jobs/${multi.id}`,
+    ),
+  ).toBe(true);
+});
+
+it("collapses and reopens the left column for wide video playback (<| / |>)", async () => {
+  desk.has("大きく見たい動画");
+  await ready(desk);
+  await waitFor(() => expect(cards()).toHaveLength(1));
+  await unfold(cardOf("大きく見たい動画"));
+
+  const deskEl = document.querySelector(".desk")!;
+  expect(deskEl.classList.contains("collapsed")).toBe(false);
+  expect(detail().classList.contains("wide")).toBe(false);
+
+  await fireEvent.click(
+    screen.getByRole("button", { name: "左カラムをたたむ" }),
+  );
+  expect(deskEl.classList.contains("collapsed")).toBe(true);
+  expect(detail().classList.contains("wide")).toBe(true);
+
+  await fireEvent.click(screen.getByRole("button", { name: "左カラムを開く" }));
+  expect(deskEl.classList.contains("collapsed")).toBe(false);
+  expect(detail().classList.contains("wide")).toBe(false);
+});
+
+it("reorders Storyboard keyframes (moving a later KF to the top as KF 1)", async () => {
+  const kf1 = desk.has("元の先頭", "still", { milestone: true });
+  const kf2 = desk.has("あとから追加した先頭候補", "still", {
+    milestone: true,
+  });
+  await ready(desk);
+  const sb = await screen.findByRole("region", { name: "絵コンテ" });
+  expect(
+    [...sb.querySelectorAll<HTMLElement>("[data-keyframe]")].map(
+      (el) => el.dataset.keyframe,
+    ),
+  ).toEqual([kf1.id, kf2.id]);
+
+  // Enable Storyboard reorder mode (↕) and move KF 2 up to become KF 1
+  await fireEvent.click(screen.getByRole("button", { name: "並び替え" }));
+  expect(sb.querySelectorAll(".kf-grip")).toHaveLength(2);
+  await fireEvent.click(
+    within(sb).getByRole("button", { name: "KF 2 を上へ" }),
+  );
+  await waitFor(() =>
+    expect(
+      [...sb.querySelectorAll<HTMLElement>("[data-keyframe]")].map(
+        (el) => el.dataset.keyframe,
+      ),
+    ).toEqual([kf2.id, kf1.id]),
+  );
+  expect(
+    desk.asked.some(
+      (one) => one.method === "PUT" && one.path === "/api/labels/default/order",
+    ),
+  ).toBe(true);
+});
+
+it("preserves video draft setting, prompt, and pictures when switching to KF候補", async () => {
+  await ready(desk);
+  await fill(setting(), "白いワンピースを着た黒髪の少女");
+  await fill(words(), "ゆっくり振り返る");
+  await pictureInto("開始画", "開始画を選ぶ", png("start.png"));
+  const startUrl = shown("開始画");
+
+  await pickMode("KF候補");
+  await fill(stillWords(), "背景を海辺に変える");
+  await pickMode("ラフ動画");
+  expect((setting() as HTMLTextAreaElement).value).toBe(
+    "白いワンピースを着た黒髪の少女",
+  );
+  expect((words() as HTMLTextAreaElement).value).toBe("ゆっくり振り返る");
+  expect(shown("開始画")).toBe(startUrl);
 });
 
 it("exits 最後のコマ一覧 cleanly via 動画に戻る button or Escape without closing while a take menu is open", async () => {

@@ -123,7 +123,7 @@ async fn nothing_spills_sideways(page: Arc<Page>, desk: Arc<Rig>) {
 /// and the model with the long name.
 async fn the_form_spills_nothing(page: &Page) {
     page.look("dark", 1280, 800).await;
-    let mode = "desk.text('本動画', desk.one('group', '作成モード'))";
+    let mode = "desk.text('本動画カット', desk.one('group', '作成モード'))";
     click(page, mode, Value::Null).await;
     fill(page, "desk.words()", &long_words()).await;
     let first = "desk.one('button', undefined, desk.slot('開始画'))";
@@ -265,7 +265,7 @@ async fn the_cards_spill_nothing(page: &Page, desk: &Rig) {
         page.look(theme, width, 800).await;
         shows(
             page,
-            "desk.one('button', '最終コマでキーフレーム作成', desk.detail())",
+            "desk.one('button', '最終コマで KF候補を作る', desk.detail())",
             Value::Null,
         )
         .await;
@@ -458,10 +458,10 @@ async fn a_frame_becomes_a_picture_of_the_next_video(page: Arc<Page>, desk: Arc<
     cards_are(&page, 1, true).await;
     click(&page, "desk.text('横')", Value::Null).await;
     unfold(&page, 0).await;
-    // At start (0s), 1-tap 最終コマでキーフレーム作成 captures the last frame into 元画像
+    // At start (0s), 1-tap 最終コマで KF候補を作る captures the last frame into 元画像
     click(
         &page,
-        "desk.one('button', '最終コマでキーフレーム作成', desk.detail())",
+        "desk.one('button', '最終コマで KF候補を作る', desk.detail())",
         Value::Null,
     )
     .await;
@@ -483,7 +483,7 @@ async fn a_frame_becomes_a_picture_of_the_next_video(page: Arc<Page>, desk: Arc<
     click(&page, "desk.make()", Value::Null).await;
     cards_are(&page, 2, false).await;
 
-    // Return to detail, scrub to 0.2s -> button switches to このコマでキーフレーム作成
+    // Return to detail, scrub to 0.2s -> button switches to このコマで KF候補を作る
     unfold(&page, 0).await;
     page.js(
         "const video = desk.detail().querySelector('video'); video.currentTime = 0.2;",
@@ -492,13 +492,13 @@ async fn a_frame_becomes_a_picture_of_the_next_video(page: Arc<Page>, desk: Arc<
     .await;
     shows(
         &page,
-        "desk.one('button', 'このコマでキーフレーム作成', desk.detail())",
+        "desk.one('button', 'このコマで KF候補を作る', desk.detail())",
         Value::Null,
     )
     .await;
     click(
         &page,
-        "desk.one('button', 'このコマでキーフレーム作成', desk.detail())",
+        "desk.one('button', 'このコマで KF候補を作る', desk.detail())",
         Value::Null,
     )
     .await;
@@ -610,7 +610,7 @@ async fn on_a_low_window_the_words_come_into_sight(page: Arc<Page>, desk: Arc<Ri
     unfold(&page, 1).await;
     let header = box_of(&page, "document.querySelector('header')", Value::Null).await;
     let more = "desk.one('button', 'この仕事のメニュー', desk.detail())";
-    let edit_item = "desk.one('menuitem', '条件を直して作り直す', desk.menu())";
+    let edit_item = "desk.one('menuitem', '条件を丸ごと読み込む', desk.menu())";
 
     // narrow window: putting a job back switches to the creation workbench with words in sight
     click(&page, more, Value::Null).await;

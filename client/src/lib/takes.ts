@@ -145,7 +145,10 @@ export function tally(job: Job): { text: string; name: string } | null {
     return null;
   }
   const done = job.takes.filter(made).length;
-  return { text: `${done}/${all}`, name: `候補 ${all} 本・出来た ${done} 本` };
+  return {
+    text: `${done}/${all}`,
+    name: `テイク ${all} 件・出来た ${done} 件`,
+  };
 }
 
 /** The take an open card shows: the one it was turned to (`viewing`), else the one the job shows. */
@@ -172,7 +175,7 @@ export function takeName(
   model: string | null = null,
 ): string {
   return [
-    `候補 ${take.n}`,
+    `テイク ${take.n}`,
     model,
     take.stopping ? "止めています" : standing,
     adopted && "採用",
@@ -215,7 +218,7 @@ export function takeMenu(job: Job, take: Take, offered = true): TakeEntry[] {
     item(
       "settle",
       "本採用",
-      unmade ?? (job.takes.length < 2 ? "ほかに候補がありません" : null),
+      unmade ?? (job.takes.length < 2 ? "ほかにテイクがありません" : null),
     ),
     item("retake", "作り直す", unretaken(take, offered)),
     { separator: true },
@@ -296,15 +299,15 @@ export function settling(job: Job, n: number): { title: string; text: string } {
   const others = job.takes.filter((take) => take.n !== n);
   const making = others.some((take) => !finished(take.phase));
   return {
-    title: `候補 ${n} を本採用`,
-    text: `ほかの候補 ${others.length} 本を消します。${making ? IN_THE_MAKING : ""}`,
+    title: `テイク ${n} を本採用`,
+    text: `ほかのテイク ${others.length} 件を消します。${making ? IN_THE_MAKING : ""}`,
   };
 }
 
 /** What the details of a card say of a take: the name of its model among takes of several models, any draft/upscale badges, its seed, and how long it took to make. */
 export function takeLine(take: Take, model: string | null = null): string {
   return [
-    `候補 ${take.n}`,
+    `テイク ${take.n}`,
     model,
     ...takeBadges(take),
     `seed ${take.seed}`,
@@ -326,18 +329,25 @@ export function takeFile(job: Job, n: number): string {
 }
 
 /** What is asked before a job is deleted, with every take of it and its pictures. */
-export function forgetting(job: Job): { title: string; text: string } {
+export function forgetting(
+  job: Job,
+  linkedCuts = 0,
+): { title: string; text: string } {
   const kind = kindName(job.kind);
   const making = job.takes.some((take) => !finished(take.phase));
   const one = job.takes.length === 1 ? job.takes[0] : null;
   const what =
     one === null
-      ? `候補 ${job.takes.length} 本を全部と、渡した絵を消します。`
+      ? `テイク ${job.takes.length} 件を全部と、渡した絵を消します。`
       : made(one)
         ? `この${kind}と、渡した絵を消します。`
         : "この記録を消します。";
+  const linked =
+    linkedCuts > 0
+      ? `この KF に紐付く本動画カットが ${linkedCuts} 件あります。削除すると絵コンテの紐付けが外れます（動画自体は残ります）。`
+      : "";
   return {
     title: `${kind}を消す`,
-    text: `${what}${making ? IN_THE_MAKING : ""}`,
+    text: `${what}${making ? IN_THE_MAKING : ""}${linked}`,
   };
 }

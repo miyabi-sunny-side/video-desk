@@ -100,13 +100,13 @@ async fn the_last_frames_are_their_videos_last_pictures(page: Arc<Page>, desk: A
     page.shot("last-frames", true).await;
     click(
         &page,
-        &format!("desk.one('radio', /^最後のコマ・候補 2・/, {DETAIL}).closest('label')"),
+        &format!("desk.one('radio', /^最後のコマ・テイク 2・/, {DETAIL}).closest('label')"),
         Value::Null,
     )
     .await;
     click(
         &page,
-        &format!("desk.one('button', '最終コマでキーフレーム作成', {DETAIL})"),
+        &format!("desk.one('button', '最終コマで KF候補を作る', {DETAIL})"),
         Value::Null,
     )
     .await;
@@ -387,7 +387,7 @@ async fn the_takes_of_a_card_are_turned_through_and_adopted(page: Arc<Page>, des
     page.double(x, y).await;
     shows(
         &page,
-        &format!("desk.one('radio', '候補 2・出来た・採用', {DETAIL})"),
+        &format!("desk.one('radio', 'テイク 2・出来た・採用', {DETAIL})"),
         Value::Null,
     )
     .await;
@@ -508,7 +508,7 @@ async fn the_adopted_number_is_in_the_accent_colour(page: Arc<Page>, desk: Arc<R
         page.double(x, y).await;
         shows(
             &page,
-            &format!("desk.one('radio', '候補 3・出来た・採用', {DETAIL})"),
+            &format!("desk.one('radio', 'テイク 3・出来た・採用', {DETAIL})"),
             Value::Null,
         )
         .await;
@@ -539,13 +539,13 @@ async fn a_frame_is_cut_out_of_the_take_on_show(page: Arc<Page>, desk: Arc<Rig>)
     .await;
     shows(
         &page,
-        &format!("desk.one('button', 'このコマでキーフレーム作成', {DETAIL})"),
+        &format!("desk.one('button', 'このコマで KF候補を作る', {DETAIL})"),
         Value::Null,
     )
     .await;
     click(
         &page,
-        &format!("desk.one('button', 'このコマでキーフレーム作成', {DETAIL})"),
+        &format!("desk.one('button', 'このコマで KF候補を作る', {DETAIL})"),
         Value::Null,
     )
     .await;
@@ -751,7 +751,7 @@ async fn the_menu_and_the_window_of_a_take_fit(page: &Page, theme: &str, width: 
             page.js(
                 &format!(
                     "return [desk.shows(desk.takeMenu()), desk.all('dialog').length, \
-                       desk.all('radio', undefined, desk.one('group', '候補', {DETAIL})).length];"
+                       desk.all('radio', undefined, desk.one('group', 'テイク', {DETAIL})).length];"
                 ),
                 Value::Null
             )
@@ -828,7 +828,7 @@ async fn a_take_made_meanwhile_moves_nothing(page: Arc<Page>, desk: Arc<Rig>) {
     another_take(&desk, "四本の動画").await;
     shows(
         &page,
-        &format!("desk.one('radio', /^候補 5・生成中/, {DETAIL})"),
+        &format!("desk.one('radio', /^テイク 5・生成中/, {DETAIL})"),
         Value::Null,
     )
     .await;
@@ -851,7 +851,7 @@ async fn a_take_made_meanwhile_moves_nothing(page: Arc<Page>, desk: Arc<Rig>) {
     desk.clear("hold");
     shows(
         &page,
-        &format!("desk.one('radio', '候補 5・出来た', {DETAIL})"),
+        &format!("desk.one('radio', 'テイク 5・出来た', {DETAIL})"),
         Value::Null,
     )
     .await;
@@ -975,11 +975,7 @@ async fn the_operations_of_the_foot_stay_where_they_are(page: Arc<Page>, desk: A
         );
         let stopper = format!("desk.one('button', '止める', {DETAIL})");
         gone(&page, &stopper, Value::Null).await;
-        let plus_one = if kind == "still" {
-            "＋1 枚"
-        } else {
-            "＋1 本"
-        };
+        let plus_one = "＋1";
         desk.set("hold", "");
         click(
             &page,
@@ -990,7 +986,7 @@ async fn the_operations_of_the_foot_stay_where_they_are(page: Arc<Page>, desk: A
         shows(&page, &stopper, Value::Null).await;
         shows(
             &page,
-            &format!("desk.one('radio', /^候補 2・生成中/, {DETAIL})"),
+            &format!("desk.one('radio', /^テイク 2・生成中/, {DETAIL})"),
             Value::Null,
         )
         .await;
@@ -1000,7 +996,7 @@ async fn the_operations_of_the_foot_stay_where_they_are(page: Arc<Page>, desk: A
         desk.clear("hold");
         shows(
             &page,
-            &format!("desk.one('radio', /^候補 2・出来た/, {DETAIL})"),
+            &format!("desk.one('radio', /^テイク 2・出来た/, {DETAIL})"),
             Value::Null,
         )
         .await;
@@ -1100,7 +1096,7 @@ async fn a_pointer_left_on_take_one_deletes_its_models_takes_in_turn(
     );
 }
 
-/// `＋1 本` / `＋1 枚` pressed again and again without moving the pointer: a take each
+/// `＋1` / `＋1` pressed again and again without moving the pointer: a take each
 /// time, and nothing else; the reroll bar stays where it was (`first`).
 async fn pressed_again_and_again(
     page: &Page,

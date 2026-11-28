@@ -61,7 +61,7 @@ export function strayed(
  */
 export function menuOpener(
   node: HTMLElement,
-  open: (node: HTMLElement) => void,
+  open: (node: HTMLElement, at?: { x: number; y: number }) => void,
 ) {
   let ask = open;
   let press: { timer: number; x: number; y: number } | null = null;
@@ -77,7 +77,7 @@ export function menuOpener(
 
   const oncontextmenu = (event: MouseEvent) => {
     event.preventDefault();
-    ask(node);
+    ask(node, { x: event.clientX, y: event.clientY });
   };
   const onkeydown = (event: KeyboardEvent) => {
     if (opensMenu(event.key, event.shiftKey)) {
@@ -91,13 +91,13 @@ export function menuOpener(
     if (event.pointerType === "mouse") {
       return;
     }
+    const point = { x: event.clientX, y: event.clientY };
     press = {
-      x: event.clientX,
-      y: event.clientY,
+      ...point,
       timer: window.setTimeout(() => {
         press = null;
         pressed = true;
-        ask(node);
+        ask(node, point);
       }, LONG_PRESS_MS),
     };
   };
@@ -123,7 +123,7 @@ export function menuOpener(
   node.addEventListener("pointercancel", endPress);
   node.addEventListener("click", onclick, { capture: true });
   return {
-    update(next: (node: HTMLElement) => void) {
+    update(next: (node: HTMLElement, at?: { x: number; y: number }) => void) {
       ask = next;
     },
     destroy() {

@@ -65,11 +65,11 @@ afterEach(() => {
 });
 
 /** The radio of the Director creation mode (`構図ガチャ`, `キーフレーム`, `本動画`). */
-const modeRadio = (name: "構図ガチャ" | "キーフレーム" | "本動画") =>
+const modeRadio = (name: "ラフ動画" | "KF候補" | "本動画カット") =>
   screen.getByRole<HTMLInputElement>("radio", { name });
 /** Alias for legacy checks (`動画` -> `構図ガチャ`, `静止画` -> `キーフレーム`). */
 const kind = (name: "動画" | "静止画") =>
-  modeRadio(name === "静止画" ? "キーフレーム" : "構図ガチャ");
+  modeRadio(name === "静止画" ? "KF候補" : "ラフ動画");
 /** What the model checkboxes offer, in order. */
 const offered = () => offeredModels();
 /** The still an open card shows. */
@@ -147,13 +147,14 @@ function canvases(): [number, number][] {
   return drawn;
 }
 
-it("the form orders a video or a still, and shows what each takes", async () => {
+it("the form orders a video or a still, and keeps their drafts separate", async () => {
   await ready(desk);
   expect(kind("動画").checked).toBe(true);
   await fill(words(), "猫が振り向く");
   await pickKind("静止画");
   expect(kind("静止画").checked).toBe(true);
-  expect(stillWords().value, "the words stay").toBe("猫が振り向く");
+  expect(stillWords().value, "KF候補 starts its own draft").toBe("");
+  await fill(stillWords(), "猫の毛を白くする");
   // a still has no length, and takes a picture to change in place of the two ends
   expect(screen.queryByRole("group", { name: "長さ" })).toBeNull();
   expect(screen.getByRole("group", { name: "向き" })).toBeTruthy();
@@ -179,73 +180,68 @@ it("the form orders a video or a still, and shows what each takes", async () => 
   ).toBeTruthy();
   expect(screen.queryByRole("group", { name: "向き" })).toBeNull();
 
-  // back to 本動画: both ends are shown, and the picture to change is the start frame
-  await pickMode("本動画");
+  // back to 本動画カット: video's own words and slots are intact, without leaking 元画像
+  await pickMode("本動画カット");
   expect((words() as HTMLTextAreaElement).value).toBe("猫が振り向く");
   expect(screen.getByRole("group", { name: "長さ" })).toBeTruthy();
   expect(hasSlot("開始画")).toBe(true);
   expect(hasSlot("終了画")).toBe(true);
   expect(hasSlot("元画像")).toBe(false);
-  expect(
-    within(slot("開始画")).getByRole("button", { name: "開始画を替える" }),
-  ).toBeTruthy();
+  expect(shown("開始画")).toBeNull();
   expect(offered()).toEqual(["本体 A", "本体 B"]);
   await pickKind("静止画");
+  expect(stillWords().value).toBe("猫の毛を白くする");
   expect(
     within(slot("元画像")).getByRole("button", { name: "元画像を替える" }),
   ).toBeTruthy();
 });
 
-it("the picture a video begins with is the picture a still changes", async () => {
+it("editing a KF候補 draft never wipes the video draft's start/end frames or words", async () => {
   await ready(desk);
-  await pickMode("本動画");
+  await pickMode("本動画カット");
+  await fill(words(), "猫が振り向く");
   await pictureInto("開始画", "開始画を選ぶ", png("wide.png"));
   await pictureInto("終了画", "終了画を選ぶ", png("tall.png"));
   const start = shown("開始画");
 
-  // a still changes the picture the video began with, and takes no last picture
+  // KF候補 has its own 元画像 and words
   await pickKind("静止画");
-  expect(shown("元画像")).toBe(start);
+  expect(shown("元画像")).toBeNull();
   expect(hasSlot("終了画")).toBe(false);
+  await pictureInto("元画像", "元画像を選ぶ", png("base.png"));
+  const base = shown("元画像");
   await fill(stillWords(), "猫の毛を白くする");
   const still = await send(desk);
   await made(still, "still");
   const ordered = sent();
   expect(ordered.get("kind")).toBe("still");
-  expect(files(ordered, "base")).toEqual(["wide.png"]);
+  expect(files(ordered, "base")).toEqual(["base.png"]);
   expect(ordered.has("first")).toBe(false);
   expect(ordered.has("last")).toBe(false);
 
-  // back to 本動画: both ends are there as they were left
-  await pickMode("本動画");
+  // back to 本動画カット: both ends and words are untouched
+  await pickMode("本動画カット");
   expect(shown("開始画")).toBe(start);
   expect(
     within(slot("終了画")).getByRole("button", { name: "終了画を替える" }),
   ).toBeTruthy();
-
-  // the other way round: what a still is to change is what the video begins with
-  await pickKind("静止画");
-  await pictureInto("元画像", "元画像を選ぶ", png("other-tall.png"));
-  const other = shown("元画像");
-  expect(other).not.toBe(start);
-  await pickMode("本動画");
-  expect(shown("開始画")).toBe(other);
-  await orderVideo("猫が振り向く");
+  expect((words() as HTMLTextAreaElement).value).toBe("猫が振り向く");
+  await send(desk);
   const video = sent();
   expect(video.has("kind"), "an order that names no kind is a video").toBe(
     false,
   );
   expect(video.has("base")).toBe(false);
-  expect(files(video, "first")).toEqual(["other-tall.png"]);
+  expect(files(video, "first")).toEqual(["wide.png"]);
   expect(files(video, "last")).toEqual(["tall.png"]);
 
-  // taken off under the one, it is gone under the other
+  // removing 開始画 leaves KF候補's 元画像 untouched
   await fireEvent.click(
     within(slot("開始画")).getByRole("button", { name: "開始画を外す" }),
   );
   await pickKind("静止画");
-  expect(shown("元画像")).toBeNull();
-  await pickMode("本動画");
+  expect(shown("元画像")).toBe(base);
+  await pickMode("本動画カット");
   expect(shown("開始画")).toBeNull();
   expect(shown("終了画")).not.toBeNull();
 });
@@ -297,7 +293,7 @@ it("a picture is changed into a still, which its card shows, opens and saves", a
     "Make it: 猫の毛を白くする.",
   );
 
-  // once more: another take of the still via ＋1 枚
+  // once more: another take of the still via ＋1
   await fireEvent.click(againOf(panel));
   expect(
     desk.asked.filter((one) => one.path === `/api/jobs/${id}/takes`),
@@ -306,7 +302,7 @@ it("a picture is changed into a still, which its card shows, opens and saves", a
   await poll();
   await waitFor(() =>
     expect(takePill(detail(), 2).getAttribute("aria-label")).toMatch(
-      /^候補 2・出来た/,
+      /^テイク 2・出来た/,
     ),
   );
   expect(cards()).toHaveLength(1);
@@ -315,16 +311,17 @@ it("a picture is changed into a still, which its card shows, opens and saves", a
   await toWorkbench();
   await pickKind("動画");
   await unfold(cardOf("猫の毛を白くする"));
-  await jobMenuAct(detail(), "条件を直して作り直す");
+  await jobMenuAct(detail(), "条件を丸ごと読み込む");
   await waitFor(() => expect(kind("静止画").checked).toBe(true));
   expect(stillWords().value).toBe("猫の毛を白くする");
-  // a copy of the picture the job changed, which the form holds as its own
+  // a copy of the picture the job changed, which the still form holds as its own
   await waitFor(() => expect(shown("元画像")).toMatch(/^blob:/));
   const changed = shown("元画像");
   expect(checkedModels()).toEqual(["画像 B"]);
   await pickKind("動画");
-  expect(shown("開始画")).toBe(changed);
+  expect(shown("開始画")).toBeNull();
   await pickKind("静止画");
+  expect(shown("元画像")).toBe(changed);
 
   // a page that is opened now offers the image model the desk offers first (the first of its
   // settings, tests/desk.rs), whichever that is, and the video model as it was
@@ -347,7 +344,7 @@ it("a frame of a video becomes the picture a keyframe still changes in 1 tap", a
   await fireEvent(video, new Event("timeupdate"));
   const drawn = canvases();
   await fireEvent.click(
-    within(panel).getByRole("button", { name: "このコマでキーフレーム作成" }),
+    within(panel).getByRole("button", { name: "このコマで KF候補を作る" }),
   );
 
   await waitFor(() =>
@@ -389,13 +386,13 @@ it("a still is refined another pass or starts a 構図ガチャ in 1 tap", async
   expect(ordered.get("kind")).toBe("still");
   expect(files(ordered, "base")).toEqual([`${still.id}.png`]);
 
-  // ここから構図ガチャ sends still into 開始画 of 構図ガチャ mode (爆速 0.1MP)
+  // ここからラフ動画 sends still into 開始画 of 構図ガチャ mode (爆速 0.1MP)
   const panel1 = await unfold(card());
   await fireEvent.click(
-    within(panel1).getByRole("button", { name: "ここから構図ガチャ" }),
+    within(panel1).getByRole("button", { name: "ここからラフ動画" }),
   );
   await waitFor(() => expect(shown("開始画")).toMatch(/^blob:/));
-  expect(modeRadio("構図ガチャ").checked).toBe(true);
+  expect(modeRadio("ラフ動画").checked).toBe(true);
   await orderVideo("猫が起きる");
   const video = sent();
   expect(video.has("kind")).toBe(false);
@@ -407,9 +404,9 @@ it("a still is ordered and refined with the keyboard alone", async () => {
   await ready(desk);
   within(slot("開始画")).getByRole("button").focus();
   await press("Tab", { shiftKey: true });
-  expect(document.activeElement).toBe(modeRadio("構図ガチャ"));
+  expect(document.activeElement).toBe(modeRadio("ラフ動画"));
   await press("ArrowRight");
-  expect(modeRadio("キーフレーム").checked).toBe(true);
+  expect(modeRadio("KF候補").checked).toBe(true);
   await press("Tab");
   expect(document.activeElement).toBe(
     within(slot("元画像")).getByRole("button"),
@@ -480,29 +477,21 @@ it("a still under an R18 label shows under its tab alone", async () => {
 
 it("reference pictures that are too many for what is ordered are said before the order is sent", async () => {
   await ready(desk);
-  await fill(words(), "猫に帽子をかぶせる");
-  // as many reference pictures as a video takes (9), one more than a still takes (8)
-  const room = desk.info.max_refs;
-  const holder = screen.getByRole("group", { name: "設定画" });
-  await fireEvent.click(within(holder).getByRole("button"));
-  await fireEvent.click(
-    within(screen.getByRole("dialog", { name: "設定画を選ぶ" })).getByRole(
-      "button",
-      { name: "ファイルから" },
-    ),
-  );
-  await chooseFiles(
+  await pickKind("静止画");
+  await fill(stillWords(), "猫に帽子をかぶせる");
+  // Add as many reference pictures as a still takes without 元画像 (8), then add 元画像 (which leaves room for 7)
+  const room = desk.info.max_still_pictures;
+  await refsInto(
+    1,
     Array.from({ length: room }, (_, n) => png(`ref${n + 1}.png`)),
   );
-  const changers = () =>
-    screen.queryAllByRole("button", { name: /^設定画 \dを替える$/ });
-  await waitFor(() => expect(changers()).toHaveLength(room));
-  await pickKind("静止画");
+  expect(rowPictures(1)).toHaveLength(room);
+  await pictureInto("元画像", "元画像を選ぶ", png("base.png"));
   expect(rowPictures(1), "the pictures stay in the form").toHaveLength(room);
   await fireEvent.click(make());
   await waitFor(() =>
     expect(screen.getByRole("alert").textContent).toBe(
-      `設定画は ${desk.info.max_still_pictures} 枚までです（1 枚を外してください）`,
+      `元画像が在る時、設定画は ${room - 1} 枚までです（1 枚を外してください）`,
     ),
   );
   expect(
@@ -552,7 +541,7 @@ it("a still is made by a model of the third family, which reads its pictures und
   await toWorkbench();
   await chooseModel("画像 A");
   await unfold(card);
-  await jobMenuAct(detail(), "条件を直して作り直す");
+  await jobMenuAct(detail(), "条件を丸ごと読み込む");
   await waitFor(() => expect(checkedModels()).toEqual(["画像 Q"]));
   expect(stillWords().value).toBe("猫に帽子をかぶせる");
 });

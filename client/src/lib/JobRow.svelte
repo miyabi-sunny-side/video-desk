@@ -4,7 +4,7 @@
   import type { Job, Take } from "./api";
   import Icon from "./Icon.svelte";
   import { gripName } from "./order";
-  import { middleClick } from "./press";
+  import { menuOpener, middleClick } from "./press";
   import { dropsJob, made as hasMade, takeFile, tally, viewed } from "./takes";
   import { kindName, status, unfinished } from "./view";
   import { isMilestone, needsReview, takeBadges } from "./workbench";
@@ -23,6 +23,7 @@
     onselect,
     onfrom,
     ondiscard,
+    onmenu,
   }: {
     job: Job;
     /** The time, in seconds since the epoch. */
@@ -49,6 +50,8 @@
     onfrom?: () => void;
     /** Delete the job of one take at once, without a question: its row was middle-clicked. */
     ondiscard: () => void;
+    /** Opens the row context menu (right click, long press, Shift+F10). */
+    onmenu?: (anchor: HTMLElement, at?: { x: number; y: number }) => void;
   } = $props();
 
   const standing = $derived(status(job, now, usual(job)));
@@ -105,13 +108,16 @@
     aria-labelledby={count
       ? `kind-${job.id} line-${job.id} count-${job.id}`
       : `kind-${job.id} line-${job.id}`}
-    title={dropsJob(job) ? "中クリックで削除" : undefined}
+    title={dropsJob(job)
+      ? "中クリックで削除・右クリックでメニュー"
+      : "右クリックでメニュー"}
     onclick={onselect}
     use:middleClick={() => {
       if (dropsJob(job)) {
         ondiscard();
       }
     }}
+    use:menuOpener={(node, at) => onmenu?.(node, at)}
   ></button>
 
   {#if atMade && still}
@@ -177,8 +183,8 @@
     {#if milestone}
       <span
         class="star-mark"
-        title="絵コンテ登録済み"
-        aria-label="絵コンテ登録済み"
+        title="絵コンテ採用済み"
+        aria-label="絵コンテ採用済み"
       >
         <Icon name="star-filled" />
       </span>

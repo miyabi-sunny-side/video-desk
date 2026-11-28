@@ -80,7 +80,7 @@ it("a video of one second is chosen and ordered", async () => {
   await toWorkbench();
   await fireEvent.click(screen.getByText("5 秒", { exact: true }));
   const d2 = await unfold(card);
-  await jobMenuAct(d2, "条件を直して作り直す");
+  await jobMenuAct(d2, "条件を丸ごと読み込む");
   await waitFor(() =>
     expect(
       screen.getByRole<HTMLInputElement>("radio", { name: "1 秒" }).checked,
@@ -148,13 +148,13 @@ it("a failure says what went wrong, and the order can be made again", async () =
   await poll();
   await waitFor(() =>
     expect(takePill(detail(), 2).getAttribute("aria-label")).toBe(
-      "候補 2・出来た・採用",
+      "テイク 2・出来た・採用",
     ),
   );
   expect(cards()).toHaveLength(1);
   expect((takePill(detail(), 1) as HTMLInputElement).checked).toBe(true);
   expect(takePill(detail(), 1).getAttribute("aria-label")).toBe(
-    "候補 1・prompt を書けませんでした",
+    "テイク 1・prompt を書けませんでした",
   );
   await fireEvent.click(takePill(detail(), 2));
   await waitFor(() => expect(detail().querySelector("video")).not.toBeNull());
@@ -291,7 +291,7 @@ it("a desk with one model offers no choice, and makes its videos with that one",
   await poll();
   await waitFor(() =>
     expect(
-      within(detail()).getAllByRole("radio", { name: /^候補 2・出来た/ }),
+      within(detail()).getAllByRole("radio", { name: /^テイク 2・出来た/ }),
     ).toHaveLength(1),
   );
   expect(cards()).toHaveLength(before);
@@ -303,9 +303,9 @@ it("a desk with one model offers no choice, and makes its videos with that one",
 it("a desk without image models offers no keyframe still mode", async () => {
   desk = fakeDesk({ info: "info.one" });
   await ready(desk);
-  expect(screen.queryByRole("radio", { name: "キーフレーム" })).toBeNull();
-  expect(screen.getByRole("radio", { name: "構図ガチャ" })).toBeTruthy();
-  expect(screen.getByRole("radio", { name: "本動画" })).toBeTruthy();
+  expect(screen.queryByRole("radio", { name: "KF候補" })).toBeNull();
+  expect(screen.getByRole("radio", { name: "ラフ動画" })).toBeTruthy();
+  expect(screen.getByRole("radio", { name: "本動画カット" })).toBeTruthy();
   expect(screen.getByRole("group", { name: "長さ" })).toBeTruthy();
 
   const job = await order(desk, "猫があくびをする");
@@ -316,7 +316,7 @@ it("a desk without image models offers no keyframe still mode", async () => {
   await unfold(card());
   expect(
     within(detail()).queryByRole("button", {
-      name: /キーフレーム作成$/,
+      name: /KF候補を作る$/,
     }),
   ).toBeNull();
 });

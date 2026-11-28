@@ -23,6 +23,7 @@
     onbridge,
     onplay,
     onmovekf,
+    onreorderkf,
   }: {
     /** Full ordered job list under the current label. */
     jobs: Job[];
@@ -40,15 +41,68 @@
     onselect: (job: Job) => void;
     /** Opens image picker to directly import a hand-held/depot image as a keyframe. */
     onimport: () => void;
-    /** Starts a fast 0.1MP gacha from a keyframe (or fresh gacha when null). */
+    /** Starts a fast 0.1MP ラフ動画 from a keyframe (or fresh ラフ動画 when null). */
     ongacha: (fromKeyframe: Job | null) => void;
-    /** Starts a 2step main video cut bridging `start -> end` in 1 tap. */
+    /** Starts a 2step 本動画カット bridging `start -> end` in 1 tap. */
     onbridge: (start: Job, end: Job) => void;
     /** Opens continuous Storyboard preview. */
     onplay: () => void;
     /** Moves a keyframe up (-1) or down (+1) in the Storyboard order. */
     onmovekf: (id: string, delta: -1 | 1) => void;
+    /** Moves keyframe `fromId` directly onto the slot of `toId` via drag-and-drop. */
+    onreorderkf?: (fromId: string, toId: string) => void;
   } = $props();
+
+  let draggingId = $state<string | null>(null);
+  let overId = $state<string | null>(null);
+  let timelineEl = $state<HTMLOListElement | undefined>();
+
+  function kfAtPointer(clientY: number): string | null {
+    if (!timelineEl) {
+      return null;
+    }
+    const cards = Array.from(
+      timelineEl.querySelectorAll<HTMLElement>("[data-keyframe]"),
+    );
+    let best: { id: string; dist: number } | null = null;
+    for (const card of cards) {
+      const rect = card.getBoundingClientRect();
+      const mid = (rect.top + rect.bottom) / 2;
+      const dist = Math.abs(clientY - mid);
+      const id = card.dataset.keyframe;
+      if (id && (best === null || dist < best.dist)) {
+        best = { id, dist };
+      }
+    }
+    return best?.id ?? null;
+  }
+
+  function startKfDrag(id: string, event: PointerEvent) {
+    if (event.button !== 0 || !onreorderkf) {
+      return;
+    }
+    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+    draggingId = id;
+    overId = id;
+  }
+
+  function moveKfDrag(event: PointerEvent) {
+    if (!draggingId) {
+      return;
+    }
+    const target = kfAtPointer(event.clientY);
+    if (target) {
+      overId = target;
+    }
+  }
+
+  function endKfDrag() {
+    if (draggingId && overId && draggingId !== overId) {
+      onreorderkf?.(draggingId, overId);
+    }
+    draggingId = null;
+    overId = null;
+  }
 
   const board = $derived(buildStoryboard(jobs));
   const empty = $derived(
@@ -76,7 +130,7 @@
       line:
         standing.text ||
         (isMilestone(cut)
-          ? "確定カット"
+          ? "カット OK"
           : needsReview(cut)
             ? "選別待ち"
             : `${cut.seconds} 秒`),
@@ -94,16 +148,16 @@
     <div class="empty-board">
       <p class="empty-title">絵コンテはまだ空です</p>
       <p class="empty-hint">
-        基準の 0 秒静止画を置くか、構図ガチャから始められます。
+        最初の KF（基準静止画）を置くか、ラフ動画から始められます。
       </p>
       <div class="empty-actions">
         <button class="btn primary-soft" type="button" onclick={onimport}>
           <Icon name="image-plus" />
-          <span>画像からキーフレーム追加</span>
+          <span>画像から KF を追加</span>
         </button>
         <button class="btn" type="button" onclick={() => ongacha(null)}>
           <Icon name="film" />
-          <span>構図ガチャから始める</span>
+          <span>ラフ動画から始める</span>
         </button>
       </div>
     </div>
@@ -111,7 +165,7 @@
     <div class="board-head">
       <button class="btn compact" type="button" onclick={onimport}>
         <Icon name="image-plus" />
-        <span>キーフレーム追加</span>
+        <span>KF を追加</span>
       </button>
       {#if board.cutCount > 0 && !previewing}
         <button class="btn compact primary-soft" type="button" onclick={onplay}>
@@ -121,7 +175,7 @@
       {/if}
     </div>
 
-    <ol class="timeline" aria-label="絵コンテの並び">
+    <ol class="timeline" aria-label="絵コンテの並び" bind:this={timelineEl}>
       {#each board.entries as entry (entry.keyframe.id)}
         {@const kf = entry.keyframe}
         {@const kfAt = viewed(kf, null)}
@@ -130,9 +184,28 @@
           <div
             class="kf-card"
             class:selected={selectedId === kf.id}
+            class:dragging={draggingId === kf.id}
+            class:drop-target={draggingId !== null &&
+              draggingId !== kf.id &&
+              overId === kf.id}
             data-keyframe={kf.id}
           >
             {#if reordering && board.entries.length > 1}
+              {#if onreorderkf}
+                <button
+                  class="icon-btn mini kf-grip"
+                  type="button"
+                  aria-label={`KF ${entry.index} をドラッグして移動`}
+                  title="ドラッグで先頭や途中へ一気に移動"
+                  onpointerdown={(event) => startKfDrag(kf.id, event)}
+                  onpointermove={moveKfDrag}
+                  onpointerup={endKfDrag}
+                  onpointercancel={endKfDrag}
+                  onlostpointercapture={endKfDrag}
+                >
+                  <Icon name="grip-vertical" />
+                </button>
+              {/if}
               <div class="kf-order">
                 <button
                   class="icon-btn mini"
@@ -174,11 +247,11 @@
             <button
               class="btn quiet kf-gacha"
               type="button"
-              title={`KF ${entry.index} を開始画にして構図ガチャを回す`}
+              title={`KF ${entry.index} を開始画にしてラフ動画を撮る`}
               onclick={() => ongacha(kf)}
             >
               <Icon name="sparkles" />
-              <span>構図ガチャ</span>
+              <span>ラフ動画</span>
             </button>
           </div>
 
@@ -220,7 +293,7 @@
                           カット {entry.index}→{entry.index + 1}
                         </span>
                         {#if info.confirmed}
-                          <span class="cut-star" title="確定カット">
+                          <span class="cut-star" title="カット OK">
                             <Icon name="star-filled" />
                           </span>
                         {:else if info.waiting}
@@ -248,8 +321,8 @@
                   <button
                     class="icon-btn mini cut-new"
                     type="button"
-                    aria-label={`KF ${entry.index}→${entry.index + 1} の別カットを作る`}
-                    title={`KF ${entry.index}→${entry.index + 1} の別案カットを作る`}
+                    aria-label={`KF ${entry.index}→${entry.index + 1} の別カットを撮る`}
+                    title={`KF ${entry.index}→${entry.index + 1} の別案カットを撮る`}
                     onclick={() => onbridge(kf, nextKf)}
                   >
                     <Icon name="plus" />
@@ -263,7 +336,7 @@
                 >
                   <Icon name="plus" />
                   <span
-                    >KF {entry.index} → KF {entry.index + 1} の本動画を作る</span
+                    >KF {entry.index} → KF {entry.index + 1} の本動画カットを撮る</span
                   >
                 </button>
               {/if}
@@ -282,14 +355,14 @@
           onclick={() => ongacha(lastEntry.keyframe)}
         >
           <Icon name="sparkles" />
-          <span>KF {lastEntry.index} から次の構図ガチャを回す</span>
+          <span>KF {lastEntry.index} から次のラフ動画を撮る</span>
         </button>
       </div>
     {/if}
 
     {#if board.standaloneCuts.length > 0}
       <div class="standalone">
-        <p class="standalone-label">確定カット（単体）</p>
+        <p class="standalone-label">本編カット（単体）</p>
         <ul class="standalone-list">
           {#each board.standaloneCuts as cut (cut.id)}
             {@const info = cutMeta(cut)}
@@ -420,6 +493,24 @@
     &.selected
       border-color: var(--c-accent)
       background: var(--c-accent-subtle)
+
+    &.dragging
+      border-color: var(--c-accent)
+      background: var(--c-accent-subtle)
+      opacity: 0.75
+
+    &.drop-target
+      box-shadow: 0 -2px 0 0 var(--c-accent)
+
+  .kf-grip
+    flex-shrink: 0
+    color: var(--c-muted)
+    cursor: grab
+    touch-action: none
+    user-select: none
+
+    &:active
+      cursor: grabbing
 
   .kf-order
     display: flex

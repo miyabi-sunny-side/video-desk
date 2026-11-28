@@ -38,7 +38,7 @@ async fn every_other_window_opens_in_front_of_the_videos(page: Arc<Page>, desk: 
         "ラベルを足す",
         "ラベルを移す",
         "動画を消す",
-        "候補 2 を本採用",
+        "テイク 2 を本採用",
         "テーマ設定",
     ] {
         match name {
@@ -85,7 +85,7 @@ async fn every_other_window_opens_in_front_of_the_videos(page: Arc<Page>, desk: 
                 )
                 .await;
             }
-            "候補 2 を本採用" => {
+            "テイク 2 を本採用" => {
                 unfold(&page, 1).await;
                 press(&page, "desk.pick(desk.detail(), 2)", Value::Null, "right").await;
                 click(

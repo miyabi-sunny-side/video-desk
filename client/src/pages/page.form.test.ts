@@ -273,26 +273,26 @@ it("a frame of a finished video is sent to Keyframe creation mode (last frame by
     toBlob.apply(this, given);
   });
 
-  // At start (0s), button says 最終コマでキーフレーム作成 and captures the last frame (24)
+  // At start (0s), button says 最終コマで KF候補を作る and captures the last frame (24)
   await fireEvent.click(
-    within(panel).getByRole("button", { name: "最終コマでキーフレーム作成" }),
+    within(panel).getByRole("button", { name: "最終コマで KF候補を作る" }),
   );
   await waitFor(() =>
     expect(
       within(slot("元画像")).getByRole("button", { name: "元画像を替える" }),
     ).toBeTruthy(),
   );
-  expect(radio("キーフレーム").checked).toBe(true);
+  expect(radio("KF候補").checked).toBe(true);
   await fill(stillWords(), "最終コマ補正");
   await send(desk);
 
-  // When scrubbed past 0.05s, button switches to このコマでキーフレーム作成 and captures that frame
+  // When scrubbed past 0.05s, button switches to このコマで KF候補を作る and captures that frame
   const panel2 = await unfold(card);
   const video2 = prepVideo(panel2);
   video2.currentTime = 0.5;
   await fireEvent(video2, new Event("timeupdate"));
   await fireEvent.click(
-    within(panel2).getByRole("button", { name: "このコマでキーフレーム作成" }),
+    within(panel2).getByRole("button", { name: "このコマで KF候補を作る" }),
   );
   await waitFor(() => expect(stillWords()).toBeTruthy());
   await fill(stillWords(), "途中コマ補正");
@@ -311,7 +311,7 @@ it("a frame of a finished video is sent to Keyframe creation mode (last frame by
   expect(video.currentTime).toBeCloseTo(23.5 / 24);
 });
 
-it("最終コマでキーフレーム作成 is disabled while inspecting an unfinished take", async () => {
+it("最終コマで KF候補を作る is disabled while inspecting an unfinished take", async () => {
   desk.has("候補のある動画", "takes-made");
   await ready(desk);
   await waitFor(() => expect(cards()).toHaveLength(1));
@@ -320,7 +320,7 @@ it("最終コマでキーフレーム作成 is disabled while inspecting an unfi
   await waitFor(() =>
     expect(
       within(detail()).getByRole<HTMLButtonElement>("button", {
-        name: "最終コマでキーフレーム作成",
+        name: "最終コマで KF候補を作る",
       }).disabled,
     ).toBe(true),
   );
@@ -372,7 +372,7 @@ it("a video is ordered with a setting above its timeline, both or either alone, 
   await fill(setting(), "");
   await fill(words(), "");
   await unfold(card());
-  await jobMenuAct(detail(), "条件を直して作り直す");
+  await jobMenuAct(detail(), "条件を丸ごと読み込む");
   await waitFor(() => expect(value(words())).toBe("猫が振り向く"));
   expect(value(setting())).toBe(scene);
 
@@ -381,7 +381,7 @@ it("a video is ordered with a setting above its timeline, both or either alone, 
   await poll();
   const earlier = cardOf("前の版の動画");
   await unfold(earlier);
-  await jobMenuAct(detail(), "条件を直して作り直す");
+  await jobMenuAct(detail(), "条件を丸ごと読み込む");
   await waitFor(() => expect(value(words())).toBe("前の版の動画"));
   expect(value(setting())).toBe("");
 });
@@ -391,7 +391,7 @@ it("a job is put back into the form by its words, with its pictures", async () =
   // the words are all there is to write: no prompt beside them
   expect(screen.queryByRole("switch")).toBeNull();
   expect(screen.queryByRole("textbox", { name: /prompt/ })).toBeNull();
-  await pickMode("本動画");
+  await pickMode("本動画カット");
   await fill(words(), "猫が振り向く");
   await fireEvent.click(within(slot("終了画")).getByRole("button"));
   await fireEvent.click(await screen.findByRole("button", { name: "執務室" }));
@@ -406,7 +406,7 @@ it("a job is put back into the form by its words, with its pictures", async () =
     within(slot("終了画")).getByRole("button", { name: "終了画を外す" }),
   );
   await unfold(card());
-  await jobMenuAct(detail(), "条件を直して作り直す");
+  await jobMenuAct(detail(), "条件を丸ごと読み込む");
   await waitFor(() =>
     expect((words() as HTMLTextAreaElement).value).toBe("猫が振り向く"),
   );
@@ -440,7 +440,7 @@ it("a job made with a prompt of its own is put back by its words, which make a n
   expect(panel.querySelector("pre")?.textContent).toBe(prompt);
 
   // put back, the form holds its words alone; made, they are a new job the LLM writes for
-  await jobMenuAct(panel, "条件を直して作り直す");
+  await jobMenuAct(panel, "条件を丸ごと読み込む");
   await waitFor(() =>
     expect((words() as HTMLTextAreaElement).value).toBe("猫が二度振り向く"),
   );
@@ -455,7 +455,7 @@ it("a job made with a prompt of its own is put back by its words, which make a n
   ).toEqual([]);
   // so are the words of a job that were its prompt
   await unfold(cardOf(raw));
-  await jobMenuAct(detail(), "条件を直して作り直す");
+  await jobMenuAct(detail(), "条件を丸ごと読み込む");
   await waitFor(() => expect((words() as HTMLTextAreaElement).value).toBe(raw));
   await fireEvent.click(make());
   await waitFor(() => expect(orders(desk)).toHaveLength(2));
@@ -609,7 +609,7 @@ it("a video is made once more with its own model, and put back into the form wit
   await poll();
   await waitFor(() =>
     expect(takePill(detail(), 2).getAttribute("aria-label")).toMatch(
-      /^候補 2・出来た/,
+      /^テイク 2・出来た/,
     ),
   );
   expect(cards()).toHaveLength(2);
@@ -619,7 +619,7 @@ it("a video is made once more with its own model, and put back into the form wit
   // changed and made: the form takes the model of the video along with its words
   await fill(words(), "");
   await unfold(card());
-  await jobMenuAct(detail(), "条件を直して作り直す");
+  await jobMenuAct(detail(), "条件を丸ごと読み込む");
   await waitFor(() =>
     expect((words() as HTMLTextAreaElement).value).toBe("一本目"),
   );

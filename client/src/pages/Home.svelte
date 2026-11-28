@@ -108,11 +108,13 @@
     filterJobs,
     isBridgingCut,
     isKeyframe,
+    linkedCutsOf,
     nextReviewId,
     normalizeModels,
     QUALITY_PRESETS,
     qualityLabel,
     qualityParams,
+    reorderKeyframeIds,
     ROUNDS_OPTIONS,
     submitLabel,
     toggleAllModels,
@@ -254,7 +256,14 @@
     draft !== null && (!untouched(draft) || draft.between != null),
   );
 
-  let shelved: Draft | null = null;
+  interface SideDrafts {
+    active: Draft;
+    other: Draft | null;
+  }
+
+  let otherKindDraft: Draft | null = null;
+  let shelved: SideDrafts | null = null;
+  let shelfCollapsed = $state(false);
   let formOf: { id: string; r18: boolean } | null = null;
   let reading = 0;
   let shown = 0;
@@ -351,7 +360,7 @@
     }
   });
 
-  // Preserve form separately across R18 vs non-R18 tabs.
+  // Preserve video & still drafts separately across R18 vs non-R18 tabs.
   $effect(() => {
     const id = shelf.current;
     const label = shelf.labels?.find((label) => label.id === id);
@@ -359,19 +368,31 @@
       return;
     }
     untrack(() => {
-      if (info && formOf && formOf.id !== id && formOf.r18 !== label.r18) {
-        const model = draft?.model ?? info.default_model;
-        const models = draft?.models ?? [model];
-        const imageModel = draft?.imageModel ?? info.default_image_model ?? "";
-        const imageModels =
-          draft?.imageModels ?? (imageModel ? [imageModel] : []);
-        const quality = draft?.quality ?? defaultQualityFor("gacha");
-        [draft, shelved] = [shelved ?? emptyDraft(info), draft];
+      if (
+        info &&
+        formOf &&
+        formOf.id !== id &&
+        formOf.r18 !== label.r18 &&
+        draft
+      ) {
+        const model = draft.model;
+        const models = [...(draft.models ?? [model])];
+        const imageModel = draft.imageModel;
+        const imageModels = [
+          ...(draft.imageModels ?? (imageModel ? [imageModel] : [])),
+        ];
+        const quality = draft.quality ?? defaultQualityFor("gacha");
+        const nextPair = shelved ?? { active: emptyDraft(info), other: null };
+        shelved = { active: draft, other: otherKindDraft };
+        draft = nextPair.active;
+        otherKindDraft = nextPair.other;
         draft.model = model;
-        draft.models = [...models];
+        draft.models = models;
         draft.imageModel = imageModel;
-        draft.imageModels = [...imageModels];
-        draft.quality = quality;
+        draft.imageModels = imageModels;
+        if (draft.kind === "video") {
+          draft.quality = quality;
+        }
         problem = null;
       }
       formOf = { id, r18: label.r18 };
@@ -455,7 +476,11 @@
       '[role="dialog"], [role="menu"], .held',
     );
     return (
-      (!draft || untouched(draft)) && !sending && !previewing && open === null
+      (!draft || untouched(draft)) &&
+      (!otherKindDraft || untouched(otherKindDraft)) &&
+      !sending &&
+      !previewing &&
+      open === null
     );
   }
 
@@ -737,13 +762,41 @@
   const putFile = (target: Target, files: File[]) =>
     change(target, () => put(target, fromFile(files[0])));
 
+  function emptyForMode(currentInfo: Info, mode: CreateMode): Draft {
+    const base = emptyDraft(currentInfo);
+    base.mode = mode;
+    base.kind = mode === "keyframe" ? "still" : "video";
+    base.quality = defaultQualityFor(mode);
+    return base;
+  }
+
+  function shelvedFor(currentInfo: Info, mode: CreateMode): Draft | null {
+    if (!shelved) {
+      return null;
+    }
+    const kind: Kind = mode === "keyframe" ? "still" : "video";
+    if (shelved.active.kind === kind) {
+      return shelved.active;
+    }
+    shelved.other ??= emptyForMode(currentInfo, mode);
+    return shelved.other;
+  }
+
   function switchCreateMode(mode: CreateMode) {
-    if (!draft) {
+    if (!draft || !info) {
       return;
     }
     const next: CreateMode = mode === "keyframe" && !stills ? "gacha" : mode;
+    const nextKind: Kind = next === "keyframe" ? "still" : "video";
+    if (draft.kind !== nextKind) {
+      const prev = draft;
+      const restored = otherKindDraft ?? emptyForMode(info, next);
+      otherKindDraft = prev;
+      draft = restored;
+      last = null;
+    }
     draft.mode = next;
-    draft.kind = next === "keyframe" ? "still" : "video";
+    draft.kind = nextKind;
     draft.quality = defaultQualityFor(next);
     if (next !== "cut") {
       draft.between = null;
@@ -981,9 +1034,9 @@
     void tick().then(() => words?.focus({ preventScroll: true }));
   }
 
-  /** 1-tap from still detail: refine this still another pass in Keyframe mode. */
+  /** 1-tap from still detail: refine this still another pass in KF候補 mode. */
   async function refineStill(job: Job, n: number) {
-    if (!draft || !stills) {
+    if (!draft || !info || !stills) {
       return;
     }
     const side = formOf?.r18;
@@ -995,21 +1048,22 @@
       void tick().then(() => words?.focus({ preventScroll: true }));
       return;
     }
-    if (shelved) {
-      shelved.mode = "keyframe";
-      shelved.kind = "still";
-      shelved.quality = defaultQualityFor("keyframe");
-      shelved.between = null;
-      put("first", pick, shelved);
-      shelved.shape = job.shape;
+    const other = shelvedFor(info, "keyframe");
+    if (other) {
+      other.mode = "keyframe";
+      other.kind = "still";
+      other.quality = defaultQualityFor("keyframe");
+      other.between = null;
+      put("first", pick, other);
+      other.shape = job.shape;
     } else {
       release(pick);
     }
   }
 
-  /** 1-tap from still detail or Storyboard KF: start a fast 0.1MP 構図ガチャ from this still. */
+  /** 1-tap from still detail or Storyboard KF: start a fast 0.1MP ラフ動画 from this still. */
   async function startGachaFrom(kf: Job | null, takeN?: number) {
-    if (!draft) {
+    if (!draft || !info) {
       return;
     }
     if (kf === null) {
@@ -1027,22 +1081,23 @@
       void tick().then(() => words?.focus({ preventScroll: true }));
       return;
     }
-    if (shelved) {
-      shelved.mode = "gacha";
-      shelved.kind = "video";
-      shelved.quality = defaultQualityFor("gacha");
-      shelved.between = null;
-      put("first", pick, shelved);
-      put("last", null, shelved);
-      shelved.shape = kf.shape;
+    const other = shelvedFor(info, "gacha");
+    if (other) {
+      other.mode = "gacha";
+      other.kind = "video";
+      other.quality = defaultQualityFor("gacha");
+      other.between = null;
+      put("first", pick, other);
+      put("last", null, other);
+      other.shape = kf.shape;
     } else {
       release(pick);
     }
   }
 
-  /** 1-tap from Storyboard gap `KF i -> KF i+1`: set up a 2step main video cut bridging both keyframes. */
+  /** 1-tap from Storyboard gap `KF i -> KF i+1`: set up a 2step 本動画カット bridging both keyframes. */
   async function bridgeCut(startKf: Job, endKf: Job) {
-    if (!draft) {
+    if (!draft || !info) {
       return;
     }
     const side = formOf?.r18;
@@ -1055,14 +1110,15 @@
     const firstPick: Pick = startFile ? fromFile(startFile) : { kind: "gone" };
     const lastPick: Pick = endFile ? fromFile(endFile) : { kind: "gone" };
     if (formOf?.r18 !== side) {
-      if (shelved) {
-        shelved.mode = "cut";
-        shelved.kind = "video";
-        shelved.quality = defaultQualityFor("cut");
-        shelved.between = [startKf.id, endKf.id];
-        put("first", firstPick, shelved);
-        put("last", lastPick, shelved);
-        shelved.shape = startKf.shape;
+      const other = shelvedFor(info, "cut");
+      if (other) {
+        other.mode = "cut";
+        other.kind = "video";
+        other.quality = defaultQualityFor("cut");
+        other.between = [startKf.id, endKf.id];
+        put("first", firstPick, other);
+        put("last", lastPick, other);
+        other.shape = startKf.shape;
       } else {
         release(firstPick);
         release(lastPick);
@@ -1312,14 +1368,60 @@
       putBack(next, again);
       return;
     }
-    if (shelved) {
-      releaseAll(shelved);
-    }
     next.kind = info ? formKind(next.kind, info) : next.kind;
     if (next.kind === "video" && next.mode === "keyframe") {
       next.mode = "gacha";
     }
-    shelved = next;
+    if (shelved) {
+      if (shelved.active.kind === next.kind) {
+        releaseAll(shelved.active);
+        shelved.active = next;
+      } else {
+        if (shelved.other) {
+          releaseAll(shelved.other);
+        }
+        shelved = { active: next, other: shelved.active };
+      }
+    } else {
+      shelved = { active: next, other: null };
+    }
+  }
+
+  /** Copies prompt (`setting`, `instruction`) and reference pictures (`refs`) from `job` without clearing current start/end frames or Storyboard link. */
+  async function copyStyleFrom(job: Job) {
+    if (!info || !draft) {
+      return;
+    }
+    const side = formOf?.r18;
+    const wants = wanted(job);
+    const copiedRefs = await Promise.all(wants.refs.map(copyOf));
+    const picks = copiedRefs.map(held);
+    const apply = (target: Draft) => {
+      target.refs.forEach(release);
+      target.refs = picks;
+      if (target.kind === "video") {
+        if (job.kind === "video") {
+          target.setting = job.setting ?? "";
+        }
+        target.instruction = job.instruction;
+      } else {
+        target.instruction = job.instruction || job.setting || "";
+        target.steps = [];
+      }
+    };
+    if (formOf?.r18 !== side) {
+      if (shelved) {
+        apply(shelved.active);
+      } else {
+        picks.forEach(release);
+      }
+      return;
+    }
+    apply(draft);
+    last = null;
+    problem = null;
+    await showForm();
+    words?.focus({ preventScroll: true });
   }
 
   async function edit(job: Job) {
@@ -1349,12 +1451,20 @@
   }
 
   function putBack(next: Draft, again: Job | null) {
-    if (draft) {
-      releaseAll(draft);
-    }
     next.kind = info ? formKind(next.kind, info) : next.kind;
     if (next.kind === "video" && next.mode === "keyframe") {
       next.mode = "gacha";
+    }
+    if (draft) {
+      if (draft.kind !== next.kind) {
+        // Stash the other kind's draft instead of discarding it (e.g. loading a KF候補 won't wipe video prompts/refs).
+        if (otherKindDraft) {
+          releaseAll(otherKindDraft);
+        }
+        otherKindDraft = draft;
+      } else {
+        releaseAll(draft);
+      }
     }
     draft = next;
     last =
@@ -1414,6 +1524,14 @@
     const next = [...kfs];
     [next[index], next[target]] = [next[target], next[index]];
     arrange(next, id);
+  }
+
+  function reorderKeyframe(fromId: string, toId: string) {
+    const kfs = (jobs ?? []).filter(isKeyframe).map((kf) => kf.id);
+    const next = reorderKeyframeIds(kfs, fromId, toId);
+    if (next.some((id, idx) => id !== kfs[idx])) {
+      arrange(next, fromId);
+    }
   }
 
   async function cancel(job: Job) {
@@ -1675,6 +1793,7 @@
   class="content desk"
   class:previewing
   class:in-detail={showingDetail}
+  class:collapsed={shelfCollapsed}
   data-mobile={mobilePane}
   style:--stuck={`${stuck}px`}
   id="panel"
@@ -1687,6 +1806,20 @@
   {:else}
     <div class="stage" bind:this={stageBox}>
       {#if previewing}
+        {#if shelfCollapsed}
+          <div class="stage-tabs" role="group" aria-label="作業エリア">
+            <button
+              class="btn quiet expand-btn"
+              type="button"
+              aria-label="左カラムを開く"
+              title="左カラムを開く"
+              onclick={() => (shelfCollapsed = false)}
+            >
+              <Icon name="panel-left-open" />
+              <span>一覧を開く</span>
+            </button>
+          </div>
+        {/if}
         <div class="screen" bind:this={screen}>
           <Preview
             bind:this={player}
@@ -1699,24 +1832,38 @@
           />
         </div>
       {:else}
-        {#if selectedJob}
+        {#if selectedJob || shelfCollapsed}
           <div class="stage-tabs" role="group" aria-label="作業エリア">
-            <button
-              class="stage-tab"
-              type="button"
-              aria-pressed={stageMode === "create"}
-              onclick={() => (stageMode = "create")}
-            >
-              作成窓口
-            </button>
-            <button
-              class="stage-tab"
-              type="button"
-              aria-pressed={stageMode === "detail"}
-              onclick={() => (stageMode = "detail")}
-            >
-              選別・詳細
-            </button>
+            {#if shelfCollapsed}
+              <button
+                class="btn quiet expand-btn"
+                type="button"
+                aria-label="左カラムを開く"
+                title="左カラムを開く"
+                onclick={() => (shelfCollapsed = false)}
+              >
+                <Icon name="panel-left-open" />
+                <span>一覧を開く</span>
+              </button>
+            {/if}
+            {#if selectedJob}
+              <button
+                class="stage-tab"
+                type="button"
+                aria-pressed={stageMode === "create"}
+                onclick={() => (stageMode = "create")}
+              >
+                作成窓口
+              </button>
+              <button
+                class="stage-tab"
+                type="button"
+                aria-pressed={stageMode === "detail"}
+                onclick={() => (stageMode = "detail")}
+              >
+                選別・詳細
+              </button>
+            {/if}
           </div>
         {/if}
 
@@ -1726,6 +1873,7 @@
             {info}
             {now}
             fps={info.fps}
+            wide={shelfCollapsed}
             usual={(made) => usual(jobs ?? [], selectedJob, made)}
             hasPrev={prevJobId !== null}
             hasNext={nextJobId !== null}
@@ -1743,6 +1891,7 @@
             onkeyframe={(file) => sendFrameToKeyframe(selectedJob, file)}
             onrefineStill={(n) => void refineStill(selectedJob, n)}
             ongachaFromStill={(n) => void startGachaFrom(selectedJob, n)}
+            oncopystyle={() => void copyStyleFrom(selectedJob)}
             onedit={() => void edit(selectedJob)}
             oncancel={() => void cancel(selectedJob)}
             ondelete={() => askDelete(selectedJob)}
@@ -1762,7 +1911,7 @@
                 id={slotId("first", draft.refs.length)}
                 label={placeName("first", ordering)}
                 hint={still
-                  ? "この絵を補正してキーフレームを作ります（無ければ言葉から生成）"
+                  ? "この絵を補正して KF候補を作ります（無ければ言葉から生成）"
                   : "動画の最初のコマになります"}
                 pick={draft.first}
                 onchoose={() => choose("first")}
@@ -1820,7 +1969,7 @@
                   checked={createMode === "gacha"}
                   onchange={() => switchCreateMode("gacha")}
                 />
-                <span>構図ガチャ</span>
+                <span>ラフ動画</span>
               </label>
               {#if stills}
                 <label>
@@ -1831,7 +1980,7 @@
                     checked={createMode === "keyframe"}
                     onchange={() => switchCreateMode("keyframe")}
                   />
-                  <span>キーフレーム</span>
+                  <span>KF候補</span>
                 </label>
               {/if}
               <label>
@@ -1842,7 +1991,7 @@
                   checked={createMode === "cut"}
                   onchange={() => switchCreateMode("cut")}
                 />
-                <span>本動画</span>
+                <span>本動画カット</span>
               </label>
             </fieldset>
             {#if hasDraftInput}
@@ -1856,7 +2005,7 @@
             <div class="bridge-banner" role="status">
               <Icon name="film" />
               <span
-                >絵コンテ：{bridgeLabels.from} → {bridgeLabels.to} の本動画</span
+                >絵コンテ：{bridgeLabels.from} → {bridgeLabels.to} の本動画カット</span
               >
               <button
                 class="icon-btn mini"
@@ -2125,6 +2274,15 @@
                 <Icon name="arrow-up-down" />
               </button>
             {/if}
+            <button
+              class="icon-btn collapse-btn"
+              type="button"
+              aria-label="左カラムをたたむ"
+              title="左カラムをたたんで右を広く使う"
+              onclick={() => (shelfCollapsed = true)}
+            >
+              <Icon name="panel-left-close" />
+            </button>
           </div>
         </div>
 
@@ -2214,6 +2372,7 @@
             onbridge={(startKf, endKf) => void bridgeCut(startKf, endKf)}
             onplay={() => askPreview(shelf.current)}
             onmovekf={moveKeyframe}
+            onreorderkf={reorderKeyframe}
           />
         {:else if visibleJobs.length > 0}
           <JobList
@@ -2229,12 +2388,16 @@
             onfrom={previewing ? (job) => player?.from(job.id) : undefined}
             onarrange={arrange}
             ondiscard={(job) => void remove(job, false)}
+            oncopystyle={(job) => void copyStyleFrom(job)}
+            onedit={(job) => void edit(job)}
+            onmove={askWhere}
+            ondelete={askDelete}
           />
         {:else}
           <p class="empty-filter">
             {listView === "inbox"
               ? "選別待ちはありません"
-              : "まだ仕事がありません"}
+              : "作業中の仕事はありません"}
           </p>
         {/if}
       {/if}
@@ -2262,7 +2425,10 @@
 
 {#if deleting}
   {@const job = deleting}
-  {@const asked = forgetting(job)}
+  {@const linkedCount = isKeyframe(job)
+    ? linkedCutsOf(jobs ?? [], job.id).length
+    : 0}
+  {@const asked = forgetting(job, linkedCount)}
   <Modal title={asked.title} onclose={keep}>
     <p class="confirm">{asked.text}</p>
     <div class="actions">
@@ -2434,13 +2600,24 @@
     top: -4px
     z-index: 4
     display: flex
+    align-items: center
     gap: var(--sp-2)
     margin: -4px -4px 0
     padding: 4px 4px var(--sp-2)
     background: var(--c-surface)
 
+  .expand-btn
+    display: inline-flex
+    align-items: center
+    gap: var(--sp-1)
+    padding: var(--sp-1) var(--sp-2)
+    font-size: var(--fs-xs)
+
   @media (max-width: 799.98px)
     .stage-tabs
+      display: none
+
+    .collapse-btn
       display: none
 
   .stage-tab
@@ -2624,6 +2801,15 @@
       padding: 4px
       overflow-y: auto
       overscroll-behavior: contain
+
+    .desk.collapsed
+      grid-template-columns: minmax(0, 1fr)
+
+      .shelf
+        display: none
+
+      .stage
+        grid-column: 1
 
     .screen
       --room: max(160px, calc(100dvh - var(--header-h) - 2 * var(--sp-5) - 140px))

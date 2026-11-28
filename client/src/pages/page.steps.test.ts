@@ -213,12 +213,18 @@ it("a row takes pictures from the picture window, dropped and pasted, and lets t
 });
 
 it("the pencil puts every row back, and the rows wait while the form orders a video", async () => {
-  await threeRows();
+  await ready(desk);
+  await fill(words(), "動画の下書き");
+  await pickKind("静止画");
+  await fill(rowWords(1), "猫の毛を白くする");
+  await fill(rowWords(2), "帽子をかぶせる");
+  await refsInto(2, [png("hat.png")]);
+  await fill(rowWords(3), "背景を夜にする");
   const job = await send(desk);
   await made(desk, job.id, "still");
-  // a video has its words and pictures of the first row, and no rows
+  // video and still drafts stay independent: switching to video restores video's own draft
   await pickKind("動画");
-  expect((words() as HTMLTextAreaElement).value).toBe("猫の毛を白くする");
+  expect((words() as HTMLTextAreaElement).value).toBe("動画の下書き");
   expect(screen.queryByRole("textbox", { name: "2 行目" })).toBeNull();
   await pickKind("静止画");
   expect(rowTexts()).toEqual([
@@ -235,7 +241,7 @@ it("the pencil puts every row back, and the rows wait while the form orders a vi
   }
   const card = document.getElementById(`job-${job.id}`)!;
   const panel = await unfold(card);
-  await jobMenuAct(panel, "条件を直して作り直す");
+  await jobMenuAct(panel, "条件を丸ごと読み込む");
   await waitFor(() =>
     expect(rowTexts()).toEqual([
       "猫の毛を白くする",

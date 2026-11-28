@@ -106,7 +106,7 @@ async function letGo(route: string) {
 
 async function putBackThree() {
   await ready(desk);
-  await pickMode("本動画");
+  await pickMode("本動画カット");
   await fill(words(), "三枚の絵の動画");
   await pictureInto("開始画", "開始画を選ぶ");
   await pictureInto("終了画", "終了画を選ぶ");
@@ -118,7 +118,7 @@ async function putBackThree() {
   await waitFor(() => expect(cards()).toHaveLength(1));
   const card = cards()[0];
   const panel = await unfold(card);
-  await jobMenuAct(panel, "条件を直して作り直す");
+  await jobMenuAct(panel, "条件を丸ごと読み込む");
   await waitFor(() =>
     expect((words() as HTMLTextAreaElement).value).toBe("三枚の絵の動画"),
   );
@@ -175,7 +175,7 @@ it("a job put back into the form with its pictures and ordered unchanged gets an
   await unfold(cardOf("三枚の絵の動画"));
   await waitFor(() =>
     expect(takePill(detail(), 2).getAttribute("aria-label")).toMatch(
-      /^候補 2・出来た/,
+      /^テイク 2・出来た/,
     ),
   );
   expect(cards()).toHaveLength(1);
@@ -200,7 +200,7 @@ it("a still used next stays in the form when its take is deleted", async () => {
   await poll();
   await waitFor(() =>
     expect(takePill(detail(), 2).getAttribute("aria-label")).toMatch(
-      /^候補 2・出来た/,
+      /^テイク 2・出来た/,
     ),
   );
   await fireEvent.click(takePill(detail(), 2));
@@ -211,12 +211,12 @@ it("a still used next stays in the form when its take is deleted", async () => {
 
   await unfold(cardOf("窓辺で眠る猫"));
   await fireEvent.contextMenu(takePill(detail(), 2).closest(".pick")!);
-  const menu = screen.getByRole("menu", { name: "候補 2" });
+  const menu = screen.getByRole("menu", { name: "テイク 2" });
   await fireEvent.click(within(menu).getByRole("menuitem", { name: /^削除/ }));
   await waitFor(() =>
     expect(
       within(detail()).queryAllByRole("radio", {
-        name: /^候補 2・/,
+        name: /^テイク 2・/,
       }),
     ).toHaveLength(0),
   );
@@ -280,7 +280,7 @@ it("under an R18 label a job put back into the form and deleted leaves the form 
     expect(tab("別室 R18").getAttribute("aria-selected")).toBe("true"),
   );
   const zone = desk.labels.find((label) => label.name === "別室")!.id;
-  await pickMode("本動画");
+  await pickMode("本動画カット");
   await fill(words(), "別室の一本目");
   await pictureInto("開始画", "開始画を選ぶ");
   await pictureInto("終了画", "終了画を選ぶ");
@@ -290,7 +290,7 @@ it("under an R18 label a job put back into the form and deleted leaves the form 
   const first = cardOf("別室の一本目");
   const ordered = shown("設定画");
   const panel = await unfold(first);
-  await jobMenuAct(panel, "条件を直して作り直す");
+  await jobMenuAct(panel, "条件を丸ごと読み込む");
   await waitFor(() => {
     const next = shown("設定画");
     expect(next).toMatch(/^blob:/);
@@ -359,7 +359,7 @@ it("under an R18 tab a picture of the label in the depot's zone is ordered, put 
 
   const second = cardOf("別室の二本目");
   const panel = await unfold(second);
-  await jobMenuAct(panel, "条件を直して作り直す");
+  await jobMenuAct(panel, "条件を丸ごと読み込む");
   await waitFor(() => expect(shown("設定画")).toMatch(/^blob:/));
   await order(desk, "別室の三本目");
   const again = orders(desk).at(-1)!;
@@ -386,7 +386,7 @@ it("a job or a still sent on under an R18 tab goes into the R18 form when anothe
 
   const panel = await unfold(card);
   desk.hold("GET /api/jobs/{}/pictures/{}");
-  await jobMenuAct(panel, "条件を直して作り直す");
+  await jobMenuAct(panel, "条件を丸ごと読み込む");
   await fireEvent.click(tab("未分類"));
   await waitFor(() =>
     expect(tab("未分類").getAttribute("aria-selected")).toBe("true"),
@@ -413,7 +413,7 @@ it("a job or a still sent on under an R18 tab goes into the R18 form when anothe
   );
   await letGo("GET /api/jobs/{}/takes/{}/still");
   expect(
-    screen.getByRole<HTMLInputElement>("radio", { name: "構図ガチャ" }).checked,
+    screen.getByRole<HTMLInputElement>("radio", { name: "ラフ動画" }).checked,
   ).toBe(true);
   expect(shown("開始画")).toBeNull();
   await fireEvent.click(tab("別室 R18"));

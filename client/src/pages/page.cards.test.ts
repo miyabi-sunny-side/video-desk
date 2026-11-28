@@ -144,7 +144,7 @@ it("selecting a row opens it in the focused detail stage without expanding the l
   ).toBeTruthy();
   expect(
     within(detail()).getByRole("button", {
-      name: "最終コマでキーフレーム作成",
+      name: "最終コマで KF候補を作る",
     }),
   ).toBeTruthy();
   expect(within(detail()).getByText("詳しく")).toBeTruthy();
@@ -251,9 +251,15 @@ it("a middle click on the row of a job of one take deletes it at once; on a job 
     desk.asked
       .filter((asked) => asked.method === "DELETE")
       .map((asked) => asked.path);
-  expect(row("一本の動画").getAttribute("title")).toBe("中クリックで削除");
-  expect(row("作っている動画").getAttribute("title")).toBe("中クリックで削除");
-  expect(row("候補の多い動画").hasAttribute("title")).toBe(false);
+  expect(row("一本の動画").getAttribute("title")).toBe(
+    "中クリックで削除・右クリックでメニュー",
+  );
+  expect(row("作っている動画").getAttribute("title")).toBe(
+    "中クリックで削除・右クリックでメニュー",
+  );
+  expect(row("候補の多い動画").getAttribute("title")).toBe(
+    "右クリックでメニュー",
+  );
   expect(await wheel(row("候補の多い動画"))).toBe(true);
   await wheel(row("一本の動画"), 2);
   expect(deleted()).toEqual([]);
@@ -273,7 +279,9 @@ it("a middle click on the row of a job of one take deletes it at once; on a job 
   await wheel(row("作っている動画"));
   await focusOn(() => row("最後の動画"));
   await waitFor(() =>
-    expect(row("作っている動画").hasAttribute("title")).toBe(false),
+    expect(row("作っている動画").getAttribute("title")).toBe(
+      "右クリックでメニュー",
+    ),
   );
   await wheel(row("作っている動画"));
   expect(deleted()).toEqual([`/api/jobs/${one.id}`, `/api/jobs/${making.id}`]);

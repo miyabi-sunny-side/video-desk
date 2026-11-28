@@ -131,7 +131,7 @@ export const words = () =>
 export const setting = () => screen.getByRole("textbox", { name: "設定" });
 export const make = () =>
   within(document.querySelector("form") as HTMLElement).getByRole("button", {
-    name: /(?:ガチャを回す|キーフレームを作る|枚作る|本動画を作る|本動画ガチャ)$/,
+    name: /(?:ラフ動画を撮る|テイク撮る|KF候補を作る|枚作る|本動画カットを撮る)$/,
   });
 /** Writes `text` in `box`, as typing it does. */
 export const fill = (box: HTMLElement, text: string) =>
@@ -225,7 +225,7 @@ export const grip = (n: number) =>
   within(cards()[n]).getByRole("button", { name: /順番を入れ替える$/ });
 /** The pill of take `n` of the open detail stage: what turns it to take `n`. */
 export const takePill = (panel: HTMLElement, n: number) =>
-  within(panel).getByRole("radio", { name: new RegExp(`^候補 ${n}・`) });
+  within(panel).getByRole("radio", { name: new RegExp(`^テイク ${n}・`) });
 
 export const slot = (name: string) => screen.getByRole("group", { name });
 /** A tab by its whole name: an R18 label's ends in "R18". */
@@ -531,16 +531,16 @@ export async function press(
   }
 }
 
-/** Chooses the Director creation mode (`構図ガチャ`, `キーフレーム`, `本動画`). */
-export const pickMode = (name: "構図ガチャ" | "キーフレーム" | "本動画") =>
+/** Chooses the Director creation mode (`ラフ動画`, `KF候補`, `本動画カット`). */
+export const pickMode = (name: "ラフ動画" | "KF候補" | "本動画カット") =>
   fireEvent.click(
     within(screen.getByRole("group", { name: "作成モード" })).getByText(name, {
       exact: true,
     }),
   );
-/** Chooses what the form makes with the mouse (`動画` -> `構図ガチャ`, `静止画` -> `キーフレーム`). */
+/** Chooses what the form makes with the mouse (`動画` -> `ラフ動画`, `静止画` -> `KF候補`). */
 export const pickKind = (name: "動画" | "静止画") =>
-  pickMode(name === "静止画" ? "キーフレーム" : "構図ガチャ");
+  pickMode(name === "静止画" ? "KF候補" : "ラフ動画");
 /** The words of the form, while it orders a still. */
 export const stillWords = () =>
   screen.getByRole<HTMLTextAreaElement>("textbox", {
@@ -638,12 +638,23 @@ export async function openJobMenu(card: HTMLElement) {
 /** Clicks one job-level item inside the header `⋯` job menu. */
 export async function jobMenuAct(
   card: HTMLElement,
-  name: "条件を直して作り直す" | "ラベルを移す" | "この仕事を丸ごと消す",
+  name:
+    | "プロンプトと設定画をコピー"
+    | "条件を丸ごと読み込む"
+    | "本編カットとして絵コンテに載せる"
+    | "本編カット指定を外す"
+    | "ラベルを移す"
+    | "この仕事を丸ごと消す",
 ) {
   const menu = await openJobMenu(card);
   await fireEvent.click(
     within(menu).getByRole("menuitem", { name: new RegExp(`^${name}`) }),
   );
+}
+/** Opens the right-click context menu on a shelf row (`JobRow`) and returns the menu element. */
+export async function openRowMenu(card: HTMLElement) {
+  await fireEvent.contextMenu(opener(card));
+  return screen.getByRole("menu", { name: "仕事の操作" });
 }
 /** Switches the left shelf view (`絵コンテ`, `選別待ち`, `作業場`). */
 export async function switchShelf(name: "絵コンテ" | "選別待ち" | "作業場") {
@@ -670,13 +681,13 @@ export const stockTab = (picker: HTMLElement, name: string) =>
 
 /** The takes of an open card; `null` where it lists none. */
 export const takeList = (card: HTMLElement) =>
-  within(card).queryByRole("group", { name: "候補" });
+  within(card).queryByRole("group", { name: "テイク" });
 /** The pill of take `n` as it is pressed: the label that holds its radio. */
 export const pickOf = (card: HTMLElement, n: number) =>
   takePill(card, n).closest("label")!;
-/** What gives the job of an open card another take (+1 in the gacha reroll bar). */
+/** What gives the job of an open card another take (+1 in the extra-take bar). */
 export const againOf = (card: HTMLElement) =>
-  within(card).getByRole("button", { name: /^＋1 / });
+  within(card).getByRole("button", { name: "＋1" });
 /** What opens the menu of the models a take of the job of an open card can be added with; `null` where the desk offers one. */
 export const anotherOf = (card: HTMLElement) =>
   within(card).queryByRole("button", { name: "別モデル" });
@@ -691,7 +702,7 @@ export const tallied = (card: HTMLElement) =>
   card.querySelector(".count .tally")?.textContent ?? null;
 /** The menu of a take. */
 export const takeMenu = () =>
-  screen.queryByRole("menu", { name: /^候補 \d+$/ });
+  screen.queryByRole("menu", { name: /^テイク \d+$/ });
 /** An item of the menu of a take: 採用, 本採用, 作り直す or 削除, with why it cannot be chosen after its words. */
 export const takeItem = (text: "採用" | "本採用" | "作り直す" | "削除") =>
   within(takeMenu()!).getByRole("menuitem", { name: new RegExp(`^${text}`) });

@@ -156,7 +156,13 @@ it("作る pressed again on the same form gives its job another take; a change m
     ["長さ", () => fireEvent.click(screen.getByText("3 秒", { exact: true }))],
     ["向き", () => fireEvent.click(screen.getByText("縦", { exact: true }))],
     ["絵", () => pictureInto("開始画", "開始画を選ぶ")],
-    ["作る物", () => pickKind("静止画")],
+    [
+      "作る物",
+      async () => {
+        await pickKind("静止画");
+        await fill(stillWords(), "同じ内容の静止画。");
+      },
+    ],
   ];
   for (const [n, [name, change]] of changes.entries()) {
     await change();
@@ -168,7 +174,7 @@ it("作る pressed again on the same form gives its job another take; a change m
   expect(cards()).toHaveLength(6);
   expect(orders(desk)).toHaveLength(6);
   expect(orders(desk)[5].get("kind")).toBe("still");
-  expect(orders(desk)[5].get("instruction")).toBe("同じ内容の動画。");
+  expect(orders(desk)[5].get("instruction")).toBe("同じ内容の静止画。");
   expect(takesAsked(desk.jobs[5].id)).toEqual([{ model: "画像 A" }]);
 
   await addLabel("別のラベル", false);
@@ -229,7 +235,7 @@ it("a job put back into the form, ordered unchanged, gets another take; a job th
   const job = await order(desk, "直す元の動画");
   await made(desk, job.id);
   await unfold(cardOf("直す元の動画"));
-  await jobMenuAct(detail(), "条件を直して作り直す");
+  await jobMenuAct(detail(), "条件を丸ごと読み込む");
   await waitFor(() =>
     expect((words() as HTMLTextAreaElement).value).toBe("直す元の動画"),
   );
@@ -285,7 +291,7 @@ it("stills have takes as videos do: a press turns, a double click adopts; what i
   const card = () => cardOf("りんごの静止画");
   await unfold(card());
   expect(takePill(detail(), 1).getAttribute("aria-label")).toBe(
-    "候補 1・出来た・採用",
+    "テイク 1・出来た・採用",
   );
   await fireEvent.click(againOf(detail()));
   await waitFor(() => expect(takesAsked(job.id)).toHaveLength(3));
@@ -307,17 +313,17 @@ it("stills have takes as videos do: a press turns, a double click adopts; what i
     expect((takePill(detail(), 2) as HTMLInputElement).checked).toBe(true),
   );
   expect(takePill(detail(), 5).getAttribute("aria-label")).toMatch(
-    /^候補 5・(生成中|GPU)/,
+    /^テイク 5・(生成中|GPU)/,
   );
   desk.leads("POST /api/jobs/{}/cancel", "jobs.still-takes-stopped");
   await fireEvent.click(stopper(detail())!);
   await waitFor(() =>
     expect(takePill(detail(), 6).getAttribute("aria-label")).toBe(
-      "候補 6・止めました",
+      "テイク 6・止めました",
     ),
   );
   expect(takePill(detail(), 5).getAttribute("aria-label")).toBe(
-    "候補 5・止めました",
+    "テイク 5・止めました",
   );
   expect(stopper(detail())).toBeNull();
   expect(
@@ -345,7 +351,7 @@ it("stills have takes as videos do: a press turns, a double click adopts; what i
     await waitFor(() =>
       expect(
         within(detail()).queryByRole("radio", {
-          name: new RegExp(`^候補 ${n}・`),
+          name: new RegExp(`^テイク ${n}・`),
         }),
       ).toBeNull(),
     );
@@ -428,7 +434,7 @@ it("a frame is cut out of the take on show", async () => {
     drawImage: (source: Element) => drawnFrom.push(source.getAttribute("src")),
   } as unknown as RenderingContext);
   await fireEvent.click(
-    within(d).getByRole("button", { name: "最終コマでキーフレーム作成" }),
+    within(d).getByRole("button", { name: "最終コマで KF候補を作る" }),
   );
   await waitFor(() => expect(shown("元画像")).toMatch(/^blob:/));
   expect(drawnFrom).toEqual([`/api/jobs/${job.id}/takes/2/video`]);

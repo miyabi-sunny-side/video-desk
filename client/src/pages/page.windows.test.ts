@@ -134,10 +134,10 @@ it("every other window opens in front of the videos, and closes on Escape", asyn
       back: moreBtn,
     },
     {
-      name: "候補 2 を本採用",
+      name: "テイク 2 を本採用",
       open: async () => {
         await fireEvent.contextMenu(takePill(detail(), 2).closest("label")!);
-        const menu = await screen.findByRole("menu", { name: "候補 2" });
+        const menu = await screen.findByRole("menu", { name: "テイク 2" });
         await click(within(menu).getByRole("menuitem", { name: /^本採用/ }));
       },
       back: () => takePill(detail(), 2),
@@ -152,9 +152,9 @@ it("every other window opens in front of the videos, and closes on Escape", asyn
   }
   expect(cards()).toHaveLength(3);
   expect(
-    within(within(detail()).getByRole("group", { name: "候補" })).getAllByRole(
-      "radio",
-    ),
+    within(
+      within(detail()).getByRole("group", { name: "テイク" }),
+    ).getAllByRole("radio"),
   ).toHaveLength(2);
   await toWorkbench();
 });

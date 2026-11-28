@@ -15,6 +15,11 @@ your words alone or by changing a picture you hand in, such as a frame of a vide
 made. A still can be changed again, and it can become the first picture, the last picture
 or a reference picture of the next video (["Making a still"](#making-a-still)).
 
+The web UI organizes video production around a film-production storyboard workflow
+(**絵コンテ**, **KF** / keyframes, **ラフ動画**, **KF候補**, **本動画カット**, and **テイク**).
+See the Japanese terminology guide in [docs/glossary.md](docs/glossary.md) for the full list
+of UI terms and the standard shooting flow.
+
 It was made for [MiniMax H3](https://huggingface.co/MiniMaxAI/MiniMax-H3) and models derived
 from it, whose ComfyUI workflows are a screen of nodes: writing a long English prompt by hand
 and rewiring nodes for each combination of pictures is the work this page takes over.

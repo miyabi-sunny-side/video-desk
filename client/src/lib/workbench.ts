@@ -275,11 +275,12 @@ export function buildStoryboard(jobs: readonly Job[]): StoryboardData {
   };
 }
 
-/** Filters jobs for the selected list view, preserving their label order. */
+/** Filters jobs for the selected list view, preserving their label order.
+ *  `all` (作業場) hides Storyboard-promoted KFs and confirmed カット OK cuts to prevent accidental deletion. */
 export function filterJobs(jobs: readonly Job[], view: ListView): Job[] {
   switch (view) {
     case "all":
-      return [...jobs];
+      return jobs.filter((job) => !isMilestone(job));
     case "inbox":
       return jobs.filter(needsReview);
     case "storyboard":
@@ -291,16 +292,69 @@ export function filterJobs(jobs: readonly Job[], view: ListView): Job[] {
 export function viewCounts(jobs: readonly Job[]): Record<ListView, number> {
   const sb = buildStoryboard(jobs);
   let inbox = 0;
+  let workbench = 0;
   for (const job of jobs) {
     if (needsReview(job)) {
       inbox += 1;
+    }
+    if (!isMilestone(job)) {
+      workbench += 1;
     }
   }
   return {
     storyboard: sb.keyframeCount + sb.cutCount,
     inbox,
-    all: jobs.length,
+    all: workbench,
   };
+}
+
+/** Bridging video cuts linked to keyframe `kfId` via `between`. */
+export function linkedCutsOf(jobs: readonly Job[], kfId: string): Job[] {
+  return jobs.filter(
+    (job) =>
+      job.kind === "video" &&
+      job.between !== undefined &&
+      (job.between[0] === kfId || job.between[1] === kfId),
+  );
+}
+
+/** Moves `fromId` to the position of `toId` inside an ordered list of keyframe IDs. */
+export function reorderKeyframeIds(
+  ids: readonly string[],
+  fromId: string,
+  toId: string,
+): string[] {
+  const from = ids.indexOf(fromId);
+  const to = ids.indexOf(toId);
+  if (from < 0 || to < 0 || from === to) {
+    return [...ids];
+  }
+  const next = [...ids];
+  const [moved] = next.splice(from, 1);
+  next.splice(to, 0, moved);
+  return next;
+}
+
+/** Film-production role label shown as a compact badge on the detail stage header. */
+export function jobRoleLabel(job: Job): string {
+  if (isKeyframe(job)) {
+    return "絵コンテ KF";
+  }
+  if (job.kind === "still") {
+    return "KF候補";
+  }
+  if (isBridgingCut(job)) {
+    return "本動画カット";
+  }
+  if (isMilestone(job)) {
+    return "本編カット";
+  }
+  return "ラフ動画";
+}
+
+/** Whether a job carries user prompts/settings/reference pictures that can be copied to the workbench. */
+export function canCopyStyleFrom(job: Job): boolean {
+  return !(job.kind === "still" && job.raw && job.image_model === null);
 }
 
 /** Adjacent job id in `jobs` relative to `currentId`, or `null` at the boundary. */
@@ -371,14 +425,14 @@ export function canSettle(job: Job, take: Take): boolean {
   return made(take) && job.takes.length > 1;
 }
 
-/** Context-aware label for sending a video frame to Keyframe refinement. */
+/** Context-aware label for sending a video frame to KF候補 creation. */
 export function keyframeActionLabel(
   currentTime: number,
   grid: boolean,
 ): string {
   return !grid && currentTime > 0.05
-    ? "このコマでキーフレーム作成"
-    : "最終コマでキーフレーム作成";
+    ? "このコマで KF候補を作る"
+    : "最終コマで KF候補を作る";
 }
 
 /** Short human-readable badges describing non-default draft/upscale settings on a take. */
@@ -469,10 +523,12 @@ export function submitLabel(
 ): string {
   const total = Math.max(1, selectedCount) * Math.max(1, rounds);
   if (mode === "keyframe") {
-    return total > 1 ? `${total} 枚作る` : "キーフレームを作る";
+    return total > 1 ? `KF候補を ${total} 枚作る` : "KF候補を作る";
   }
   if (mode === "cut") {
-    return total > 1 ? `${total} 本で本動画ガチャ` : "本動画を作る";
+    return total > 1
+      ? `本動画カットを ${total} テイク撮る`
+      : "本動画カットを撮る";
   }
-  return total > 1 ? `${total} 本ガチャを回す` : "ガチャを回す";
+  return total > 1 ? `ラフ動画を ${total} テイク撮る` : "ラフ動画を撮る";
 }

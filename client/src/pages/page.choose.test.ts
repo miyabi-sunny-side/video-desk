@@ -79,7 +79,7 @@ it("the takes of a job are turned through and played, adopted by a double click,
 
   await waitFor(() => expect(tallied(card())).toBe("2/4"));
   expect(
-    within(card()).getByRole("button", { name: /候補 4 本・出来た 2 本$/ }),
+    within(card()).getByRole("button", { name: /テイク 4 件・出来た 2 件$/ }),
   ).toBe(opener(card()));
   expect(tallied(cardOf("一本だけの動画"))).toBeNull();
   expect(card().querySelectorAll("video.thumb")).toHaveLength(1);
@@ -87,12 +87,12 @@ it("the takes of a job are turned through and played, adopted by a double click,
 
   await unfold(card());
   expect(checked(detail(), 1)).toBe(true);
-  expect(pillName(detail(), 1)).toBe("候補 1・出来た・採用");
+  expect(pillName(detail(), 1)).toBe("テイク 1・出来た・採用");
   expect(pillName(detail(), 2)).toBe(
-    "候補 2・ComfyUI で動画を作れませんでした",
+    "テイク 2・ComfyUI で動画を作れませんでした",
   );
-  expect(pillName(detail(), 3)).toBe("候補 3・出来た");
-  expect(pillName(detail(), 4)).toMatch(/^候補 4・生成中 \d:\d\d/);
+  expect(pillName(detail(), 3)).toBe("テイク 3・出来た");
+  expect(pillName(detail(), 4)).toMatch(/^テイク 4・生成中 \d:\d\d/);
   expect(pickOf(detail(), 1).querySelector(".n.adopted")?.textContent).toBe(
     "1",
   );
@@ -126,7 +126,7 @@ it("the takes of a job are turned through and played, adopted by a double click,
   await waitFor(() => expect(checked(detail(), 3)).toBe(true));
 
   desk.becomes(job.id, "takes-made");
-  await after(() => expect(pillName(detail(), 4)).toBe("候補 4・出来た"));
+  await after(() => expect(pillName(detail(), 4)).toBe("テイク 4・出来た"));
   expect(checked(detail(), 3)).toBe(true);
   expect(video()!.getAttribute("src")).toBe(source(3));
 
@@ -136,9 +136,9 @@ it("the takes of a job are turned through and played, adopted by a double click,
   desk.leads("PATCH /api/jobs/{}", "chosen.third");
   await doubleClick(detail(), 3);
   await waitFor(() =>
-    expect(pillName(detail(), 3)).toBe("候補 3・出来た・採用"),
+    expect(pillName(detail(), 3)).toBe("テイク 3・出来た・採用"),
   );
-  expect(pillName(detail(), 1)).toBe("候補 1・出来た");
+  expect(pillName(detail(), 1)).toBe("テイク 1・出来た");
   expect(patches()).toEqual([{ chosen: 3 }]);
   expect(video()!.paused).toBe(false);
   expect(video()!.currentTime).toBeGreaterThanOrEqual(0.5);
@@ -157,11 +157,11 @@ it("the takes of a job are turned through and played, adopted by a double click,
   await fireEvent.click(againOf(detail()));
   await waitFor(() => expect(desk.jobs[1].takes).toHaveLength(5));
   desk.becomes(job.id, "takes-adopted-making");
-  await after(() => expect(pillName(detail(), 5)).toMatch(/^候補 5・生成中/));
+  await after(() => expect(pillName(detail(), 5)).toMatch(/^テイク 5・生成中/));
   desk.leads("DELETE /api/jobs/{}/takes/{}", "take-stopping");
   await dropTake(detail(), 5);
   await waitFor(() =>
-    expect(pillName(detail(), 5)).toBe("候補 5・止めています"),
+    expect(pillName(detail(), 5)).toBe("テイク 5・止めています"),
   );
   expect(asking()).toBeNull();
   expect(
@@ -177,7 +177,7 @@ it("the takes of a job are turned through and played, adopted by a double click,
   desk.becomes(job.id, "takes-adopted");
   await after(() =>
     expect(
-      within(detail()).queryByRole("radio", { name: /^候補 5・/ }),
+      within(detail()).queryByRole("radio", { name: /^テイク 5・/ }),
     ).toBeNull(),
   );
   expect(within(takeList(detail())!).getAllByRole("radio")).toHaveLength(4);
@@ -196,7 +196,7 @@ it("the takes of a job are turned through and played, adopted by a double click,
   await dropTake(detail(), 2);
   await waitFor(() =>
     expect(
-      within(detail()).queryByRole("radio", { name: /^候補 2・/ }),
+      within(detail()).queryByRole("radio", { name: /^テイク 2・/ }),
     ).toBeNull(),
   );
   expect(asking()).toBeNull();
@@ -214,7 +214,7 @@ it("the takes of a job are turned through and played, adopted by a double click,
     expect(within(takeList(detail())!).getAllByRole("radio")).toHaveLength(1),
   );
   expect(
-    within(detail()).queryByRole("radio", { name: /^候補 4・/ }),
+    within(detail()).queryByRole("radio", { name: /^テイク 4・/ }),
   ).toBeNull();
   expect(tallied(card())).toBeNull();
   await waitFor(() =>
@@ -271,7 +271,7 @@ it("detail stage is worked with the keyboard alone: given takes, turned and play
   expect(document.activeElement).toBe(takePill(detail(), 2));
   await press("ContextMenu");
   await waitFor(() => expect(takeMenu()).not.toBeNull());
-  expect(takeMenu()!.getAttribute("aria-label")).toBe("候補 2");
+  expect(takeMenu()!.getAttribute("aria-label")).toBe("テイク 2");
   await waitFor(() => expect(document.activeElement).toBe(takeItem("採用")));
   await press("ArrowDown");
   expect(document.activeElement).toBe(takeItem("本採用"));
@@ -290,13 +290,13 @@ it("detail stage is worked with the keyboard alone: given takes, turned and play
   await waitFor(() => expect(checked(detail(), 3)).toBe(true));
   await press("F10", { shiftKey: true });
   await waitFor(() => expect(takeMenu()).not.toBeNull());
-  expect(takeMenu()!.getAttribute("aria-label")).toBe("候補 3");
+  expect(takeMenu()!.getAttribute("aria-label")).toBe("テイク 3");
   await press("End");
   expect(document.activeElement).toBe(takeItem("削除"));
   await press("Enter");
   await waitFor(() =>
     expect(
-      within(detail()).queryByRole("radio", { name: /^候補 3・/ }),
+      within(detail()).queryByRole("radio", { name: /^テイク 3・/ }),
     ).toBeNull(),
   );
   expect(dropped()).toEqual([`/api/jobs/${job.id}/takes/3`]);
@@ -310,7 +310,7 @@ it("detail stage is worked with the keyboard alone: given takes, turned and play
   await press("ArrowDown");
   await press("Enter");
   await waitFor(() => expect(settlingAsk()).not.toBeNull());
-  expect(screen.getByRole("dialog", { name: "候補 2 を本採用" })).toBe(
+  expect(screen.getByRole("dialog", { name: "テイク 2 を本採用" })).toBe(
     settlingAsk(),
   );
   await waitFor(() =>
@@ -383,7 +383,7 @@ it("a job of one take lists its take under its model, and its pill deletes the j
     if (video) {
       expect(lays?.disabled, words).toBe(true);
       expect(lays?.getAttribute("title"), words).toBe(
-        "最後のコマを並べる（出来た候補が 2 本で使えます）",
+        "最後のコマを並べる（出来たテイクが 2 件で使えます）",
       );
     } else {
       expect(lays, words).toBeNull();
@@ -392,7 +392,7 @@ it("a job of one take lists its take under its model, and its pill deletes the j
   await unfold(cardOf("一本の動画"));
   await menuOf(detail(), 1);
   expect(takeItem("本採用").getAttribute("aria-disabled")).toBe("true");
-  expect(takeItem("本採用").textContent).toContain("ほかに候補がありません");
+  expect(takeItem("本採用").textContent).toContain("ほかにテイクがありません");
   await press("Escape");
 
   expect(await wheel(pickOf(detail(), 1))).toBe(true);
@@ -439,13 +439,13 @@ it("a take that failed or was stopped is made again under its number by a double
   await waitFor(() => expect(cards()).toHaveLength(5));
   await unfold(cardOf("作り直す動画"));
   expect(pickOf(detail(), 1).getAttribute("title")).toBe(
-    "候補 1・出来た・採用（ダブルクリックで採用・中クリックで削除・右クリックでメニュー）",
+    "テイク 1・出来た・採用（ダブルクリックで採用・中クリックで削除・右クリックでメニュー）",
   );
   expect(pickOf(detail(), 2).getAttribute("title")).toBe(
-    "候補 2・ComfyUI で動画を作れませんでした（ダブルクリックで作り直す・中クリックで削除・右クリックでメニュー）",
+    "テイク 2・ComfyUI で動画を作れませんでした（ダブルクリックで作り直す・中クリックで削除・右クリックでメニュー）",
   );
   expect(pickOf(detail(), 4).getAttribute("title")).toMatch(
-    /^候補 4・生成中 .*（中クリックで削除・右クリックでメニュー）$/,
+    /^テイク 4・生成中 .*（中クリックで削除・右クリックでメニュー）$/,
   );
 
   desk.hold("POST /api/jobs/{}/takes/{}/retake");
@@ -453,7 +453,7 @@ it("a take that failed or was stopped is made again under its number by a double
   await doubleClick(detail(), 2);
   expect(retaken(job.id)).toEqual([2]);
   desk.release("POST /api/jobs/{}/takes/{}/retake");
-  await waitFor(() => expect(pillName(detail(), 2)).toBe("候補 2・順番待ち"));
+  await waitFor(() => expect(pillName(detail(), 2)).toBe("テイク 2・順番待ち"));
   expect(numbers(detail())).toEqual([1, 2, 3, 4, 5]);
   expect(checked(detail(), 2)).toBe(true);
   await doubleClick(detail(), 2);
@@ -471,14 +471,14 @@ it("a take that failed or was stopped is made again under its number by a double
   desk.leads("DELETE /api/jobs/{}/takes/{}", "take-stopping");
   expect(await wheel(pickOf(detail(), 5))).toBe(true);
   await waitFor(() =>
-    expect(pillName(detail(), 5)).toBe("候補 5・止めています"),
+    expect(pillName(detail(), 5)).toBe("テイク 5・止めています"),
   );
   expect(asking()).toBeNull();
   await wheel(pickOf(detail(), 5));
   await wheel(pickOf(detail(), 3));
   await waitFor(() =>
     expect(
-      within(detail()).queryByRole("radio", { name: /^候補 3・/ }),
+      within(detail()).queryByRole("radio", { name: /^テイク 3・/ }),
     ).toBeNull(),
   );
   expect(dropped()).toEqual([
@@ -491,12 +491,12 @@ it("a take that failed or was stopped is made again under its number by a double
   takePill(detail(), 1).focus();
   await press("Enter");
   await waitFor(() => expect(retaken(other.id)).toEqual([1]));
-  await waitFor(() => expect(pillName(detail(), 1)).toBe("候補 1・順番待ち"));
+  await waitFor(() => expect(pillName(detail(), 1)).toBe("テイク 1・順番待ち"));
   expect(numbers(detail())).toEqual([1, 2]);
 
   await unfold(cardOf("止めた静止画"));
   expect(pickOf(detail(), 5).getAttribute("title")).toBe(
-    "候補 5・止めました（ダブルクリックで作り直す・中クリックで削除・右クリックでメニュー）",
+    "テイク 5・止めました（ダブルクリックで作り直す・中クリックで削除・右クリックでメニュー）",
   );
   await doubleClick(detail(), 5);
   await waitFor(() => expect(retaken(still.id)).toEqual([5]));
@@ -504,13 +504,13 @@ it("a take that failed or was stopped is made again under its number by a double
   await fireEvent.click(takeItem("作り直す"));
   await waitFor(() => expect(retaken(still.id)).toEqual([5, 6]));
   expect(takeMenu()).toBeNull();
-  await waitFor(() => expect(pillName(detail(), 6)).toBe("候補 6・順番待ち"));
+  await waitFor(() => expect(pillName(detail(), 6)).toBe("テイク 6・順番待ち"));
   expect(numbers(detail())).toEqual([1, 2, 3, 4, 5, 6]);
 
   await unfold(cardOf("一本の失敗"));
   await doubleClick(detail(), 1);
   await doubleClick(detail(), 1);
-  await waitFor(() => expect(pillName(detail(), 1)).toBe("候補 1・順番待ち"));
+  await waitFor(() => expect(pillName(detail(), 1)).toBe("テイク 1・順番待ち"));
   expect(retaken(failed.id)).toEqual([1]);
   expect(numbers(detail())).toEqual([1]);
 
@@ -534,7 +534,7 @@ it("the last frames of the takes that were made are laid side by side in the pla
   const tiles = () => within(frames()!).getAllByRole("radio");
   const tile = (n: number) =>
     within(frames()!).getByRole("radio", {
-      name: new RegExp(`^最後のコマ・候補 ${n}・`),
+      name: new RegExp(`^最後のコマ・テイク ${n}・`),
     });
   const player = () => detail().querySelector("video[controls]");
   await waitFor(() => expect(cards()).toHaveLength(3));
@@ -542,7 +542,7 @@ it("the last frames of the takes that were made are laid side by side in the pla
   await unfold(cardOf("一本だけ出来た動画"));
   expect((lays() as HTMLButtonElement).disabled).toBe(true);
   expect(lays()!.getAttribute("title")).toBe(
-    "最後のコマを並べる（出来た候補が 2 本で使えます）",
+    "最後のコマを並べる（出来たテイクが 2 件で使えます）",
   );
   expect(lays()!.getAttribute("aria-pressed")).toBe("false");
 
@@ -562,9 +562,9 @@ it("the last frames of the takes that were made are laid side by side in the pla
     Array(3).fill([true, "metadata", false]),
   );
   expect(tiles().map((one) => one.getAttribute("aria-label"))).toEqual([
-    "最後のコマ・候補 1・出来た・採用",
-    "最後のコマ・候補 3・出来た",
-    "最後のコマ・候補 4・出来た",
+    "最後のコマ・テイク 1・出来た・採用",
+    "最後のコマ・テイク 3・出来た",
+    "最後のコマ・テイク 4・出来た",
   ]);
   expect((tile(1) as HTMLInputElement).checked).toBe(true);
   expect(frames()!.querySelector(".n.adopted")?.textContent).toBe("1");
@@ -587,7 +587,7 @@ it("the last frames of the takes that were made are laid side by side in the pla
   await waitFor(() => expect(patches()).toEqual([{ chosen: 4 }]));
   await fireEvent.contextMenu(tile(3).closest("label")!);
   await waitFor(() =>
-    expect(takeMenu()?.getAttribute("aria-label")).toBe("候補 3"),
+    expect(takeMenu()?.getAttribute("aria-label")).toBe("テイク 3"),
   );
   await press("Escape");
   await waitFor(() => expect(takeMenu()).toBeNull());
@@ -602,7 +602,7 @@ it("the last frames of the takes that were made are laid side by side in the pla
   });
   await fireEvent.click(
     within(detail()).getByRole("button", {
-      name: "最終コマでキーフレーム作成",
+      name: "最終コマで KF候補を作る",
     }),
   );
   await waitFor(() => expect(document.activeElement).toBe(stillWords()));

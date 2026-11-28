@@ -40,12 +40,14 @@
     when,
   } from "./view";
   import {
+    canCopyStyleFrom,
     canRefine,
     canSettle,
     canUpscale,
     isBridgingCut,
     isKeyframe,
     isMilestone,
+    jobRoleLabel,
     keyframeActionLabel,
     qualityLabel,
     qualityPresetFrom,
@@ -59,6 +61,7 @@
     now,
     usual,
     fps,
+    wide = false,
     hasPrev = false,
     hasNext = false,
     hasNextReview = false,
@@ -74,6 +77,7 @@
     onkeyframe,
     onrefineStill,
     ongachaFromStill,
+    oncopystyle,
     onedit,
     oncancel,
     ondelete,
@@ -89,6 +93,8 @@
     now: number;
     usual: (made: Pick<Take, "model" | "image_model">) => number | null;
     fps: number;
+    /** Wide theater mode when the left column is collapsed. */
+    wide?: boolean;
     hasPrev?: boolean;
     hasNext?: boolean;
     hasNextReview?: boolean;
@@ -96,22 +102,24 @@
     onnext?: () => void;
     onnextreview?: () => void;
     onclose: () => void;
-    /** Queue more gacha takes on this job with the same model and preserved draft quality. */
+    /** Queue more takes on this job with the same model and preserved draft quality. */
     onagain: (model: string | null, opts: TakeOptions) => void;
-    /** Queue gacha takes with other/all models preserving draft quality. */
+    /** Queue takes with other/all models preserving draft quality. */
     onwith: (models: string[], opts: TakeOptions) => void;
     /** Refine a draft video take with the same seed at full model steps. */
     onrefine: (n: number) => void;
     /** 2x AI-upscale a finished video take with SeedVR2. */
     onupscale: (n: number) => void;
-    /** Pin or unpin this job on the Storyboard (optionally adopting take `chosen`). */
+    /** Promote/confirm or unpin this job on the Storyboard (optionally adopting take `chosen`). */
     onmilestone: (next: boolean, chosen?: number) => void;
-    /** Send current/last video frame to Keyframe (1MP still) creation mode. */
+    /** Send current/last video frame to KF候補 (1MP still) creation mode. */
     onkeyframe: (file: File) => void;
-    /** Send finished still take `n` to Keyframe mode as base image for another refinement pass. */
+    /** Send finished still take `n` to KF候補 mode as base image for another refinement pass. */
     onrefineStill: (n: number) => void;
-    /** Send finished still take `n` to 構図ガチャ mode as starting frame. */
+    /** Send finished still take `n` to ラフ動画 mode as starting frame. */
     ongachaFromStill: (n: number) => void;
+    /** Copy prompt, setting and reference pictures into the workbench without wiping start/end frames. */
+    oncopystyle?: () => void;
     onedit: () => void;
     oncancel: () => void;
     ondelete: () => void;
@@ -356,9 +364,19 @@
     moreBtn?.focus();
   }
 
-  const jobMenuItems = $derived<MenuEntry[]>([
-    {
-      text: "条件を直して作り直す",
+  const jobMenuItems = $derived.by((): MenuEntry[] => {
+    const copyable = canCopyStyleFrom(job);
+    const items: MenuEntry[] = [];
+    if (oncopystyle) {
+      items.push({
+        text: "プロンプトと設定画をコピー",
+        disabled: !copyable,
+        note: copyable ? undefined : "直接追加した画像です",
+        onselect: oncopystyle,
+      });
+    }
+    items.push({
+      text: "条件を丸ごと読み込む",
       disabled: templated || isImportedKeyframe,
       note: isImportedKeyframe
         ? "直接追加した画像です"
@@ -366,18 +384,30 @@
           ? "調整テンプレートの仕事です"
           : undefined,
       onselect: onedit,
-    },
-    {
-      text: "ラベルを移す",
-      onselect: onmove,
-    },
-    { separator: true },
-    {
-      text: "この仕事を丸ごと消す",
-      danger: true,
-      onselect: ondelete,
-    },
-  ]);
+    });
+    // Rough videos (ラフ動画) keep "promote as standalone cut" tucked in ⋯ so the main bar stays focused on KF候補.
+    if (!still && !bridging && anyMade) {
+      items.push({
+        text: milestone
+          ? "本編カット指定を外す"
+          : "本編カットとして絵コンテに載せる",
+        onselect: toggleMilestone,
+      });
+    }
+    items.push(
+      {
+        text: "ラベルを移す",
+        onselect: onmove,
+      },
+      { separator: true },
+      {
+        text: "この仕事を丸ごと消す",
+        danger: true,
+        onselect: ondelete,
+      },
+    );
+    return items;
+  });
 
   function act(action: TakeAction, take: Take) {
     if (action === "adopt") {
@@ -524,6 +554,7 @@
 
 <section
   class="detail"
+  class:wide
   aria-label="仕事の詳細"
   data-job={job.id}
   data-phase={job.phase}
@@ -544,11 +575,9 @@
         ? "静止画"
         : `${job.seconds} 秒`}
     </span>
-    {#if keyframe}
-      <span class="role-chip">絵コンテ KF</span>
-    {:else if bridging}
-      <span class="role-chip">本動画カット</span>
-    {/if}
+    <span class="role-chip" class:primary={keyframe || bridging || milestone}
+      >{jobRoleLabel(job)}</span
+    >
     <span class="nav-btns">
       {#if canStop}
         <button
@@ -767,11 +796,11 @@
   {/if}
 
   <div class="body">
-    <!-- 1. Gacha re-roll strip (anchored right under media so spam-clicking never shifts vertically) -->
+    <!-- 1. Extra-take strip (anchored right under media so spam-clicking never shifts vertically) -->
     {#if !isImportedKeyframe && !templated}
-      <div class="reroll-bar" role="group" aria-label="ガチャ追加">
+      <div class="reroll-bar" role="group" aria-label="追加テイク">
         <span class="reroll-label">
-          <span>ガチャ追加</span>
+          <span>追加テイク</span>
           {#if rerollQualityText}
             <span class="reroll-quality">{rerollQualityText}</span>
           {/if}
@@ -781,30 +810,30 @@
           type="button"
           disabled={!atOffered}
           title={atOffered
-            ? "同じモデル・同じ品質でもう 1 件作る"
-            : `同じ内容で追加（${UNOFFERED}）`}
+            ? "同じモデル・同じ品質でもう 1 テイク撮る"
+            : `追加テイク（${UNOFFERED}）`}
           onclick={() =>
             onagain(
               takeModel(job, at)?.name ?? null,
               takeQualityOpts(job, at, 1),
             )}
         >
-          ＋1 {still ? "枚" : "本"}
+          ＋1
         </button>
         <button
           class="reroll-btn"
           type="button"
           disabled={!atOffered}
           title={atOffered
-            ? "同じモデル・同じ品質で 3 件まとめて追加する"
-            : `同じ内容で追加（${UNOFFERED}）`}
+            ? "同じモデル・同じ品質で 3 テイクまとめて撮る"
+            : `追加テイク（${UNOFFERED}）`}
           onclick={() =>
             onagain(
               takeModel(job, at)?.name ?? null,
               takeQualityOpts(job, at, 3),
             )}
         >
-          ＋3 {still ? "枚" : "本"}
+          ＋3
         </button>
         {#if others.length > 1}
           <button
@@ -832,14 +861,14 @@
 
     <!-- 2. Take-level actions (only for the currently displayed take) -->
     {#if anyMade}
-      <div class="next-bar" role="group" aria-label="この候補への操作">
+      <div class="next-bar" role="group" aria-label="このテイクへの操作">
         {#if !still}
           <button
             class="act-btn"
             class:active={adoptedAt && atMade}
             type="button"
             disabled={!atMade || adoptedAt}
-            title={atMade ? undefined : "出来た候補で使えます"}
+            title={atMade ? undefined : "出来たテイクで使えます"}
             onclick={() => onchoose(at.n)}
           >
             <Icon name="check" />
@@ -849,7 +878,7 @@
             <button
               class="act-btn"
               type="button"
-              title="この候補を本採用し、ほかの候補を消す"
+              title="このテイクを本採用し、ほかのテイクを消す"
               onclick={() => onsettle(at.n)}
             >
               <span>本採用（他を消す）</span>
@@ -877,24 +906,28 @@
               <span>2 倍化</span>
             </button>
           {/if}
-          <button
-            class="act-btn"
-            class:active={milestone}
-            type="button"
-            aria-pressed={milestone}
-            onclick={toggleMilestone}
-          >
-            <Icon name={milestone ? "star-filled" : "star"} />
-            <span>{milestone ? "絵コンテ確定済み" : "絵コンテに確定"}</span>
-          </button>
+          {#if bridging || milestone}
+            <button
+              class="act-btn"
+              class:active={milestone}
+              type="button"
+              aria-pressed={milestone}
+              title="この本動画カットを仕上げ完了にし、通し再生・書き出しの本命にする"
+              onclick={toggleMilestone}
+            >
+              <Icon name={milestone ? "star-filled" : "star"} />
+              <span>{milestone ? "カット OK 済み" : "カット OK"}</span>
+            </button>
+          {/if}
           {#if stills}
             <button
               class="act-btn"
+              class:focus-cta={!bridging && !milestone}
               type="button"
               disabled={!atMade}
               title={atMade
-                ? "表示中（または最後）のコマをキーフレーム作成の元画像へ送る"
-                : "出来た候補で使えます"}
+                ? "表示中（または最後）のコマを KF候補の元画像へ送る"
+                : "出来たテイクで使えます"}
               onclick={() => void captureForKeyframe()}
             >
               <Icon name="image-plus" />
@@ -907,10 +940,11 @@
             class:active={milestone}
             type="button"
             aria-pressed={milestone}
+            title="この静止画を絵コンテの KF（キーフレーム）に採用する"
             onclick={toggleMilestone}
           >
             <Icon name={milestone ? "star-filled" : "star"} />
-            <span>{milestone ? "絵コンテ登録済み" : "絵コンテに追加"}</span>
+            <span>{milestone ? "KF 採用済み" : "KF に採用"}</span>
           </button>
           {#if several}
             <button
@@ -918,7 +952,7 @@
               class:active={adoptedAt && atMade}
               type="button"
               disabled={!atMade || adoptedAt}
-              title={atMade ? undefined : "出来た候補で使えます"}
+              title={atMade ? undefined : "出来たテイクで使えます"}
               onclick={() => onchoose(at.n)}
             >
               <Icon name="check" />
@@ -929,7 +963,7 @@
             <button
               class="act-btn"
               type="button"
-              title="この候補を本採用し、ほかの候補を消す"
+              title="このテイクを本採用し、ほかのテイクを消す"
               onclick={() => onsettle(at.n)}
             >
               <span>本採用（他を消す）</span>
@@ -941,7 +975,7 @@
             disabled={!atMade}
             title={atMade
               ? "この静止画を元画像にして、もう 1 段階補正する"
-              : "出来た候補で使えます"}
+              : "出来たテイクで使えます"}
             onclick={() => onrefineStill(at.n)}
           >
             <Icon name="image-plus" />
@@ -952,12 +986,12 @@
             type="button"
             disabled={!atMade}
             title={atMade
-              ? "この静止画を開始画にして構図ガチャを回す"
-              : "出来た候補で使えます"}
+              ? "この静止画を開始画にしてラフ動画を撮る"
+              : "出来たテイクで使えます"}
             onclick={() => ongachaFromStill(at.n)}
           >
             <Icon name="sparkles" />
-            <span>ここから構図ガチャ</span>
+            <span>ここからラフ動画</span>
           </button>
           {#if atMade}
             <a
@@ -1035,7 +1069,7 @@
     <!-- 3. Takes strip + last-frames comparison grid toggle -->
     {#if !isImportedKeyframe || several}
       <div class="takes-row">
-        <div class="takes grouped" role="group" aria-label="候補">
+        <div class="takes grouped" role="group" aria-label="テイク">
           {#each groups as group (group.key)}
             {@const [first, ...rest] = group.takes}
             <span class="group">
@@ -1058,7 +1092,7 @@
             aria-label="最後のコマを並べる"
             title={comparable
               ? "最後のコマを並べる"
-              : "最後のコマを並べる（出来た候補が 2 本で使えます）"}
+              : "最後のコマを並べる（出来たテイクが 2 件で使えます）"}
             aria-pressed={comparable && shelf.lastFrames}
             disabled={!comparable}
             onclick={toggleFrames}
@@ -1137,7 +1171,7 @@
 
   {#if menu && menuTake}
     <Menu
-      label={`候補 ${menuTake.n}`}
+      label={`テイク ${menuTake.n}`}
       x={menu.x}
       y={menu.y}
       items={menuItems(menuTake)}
@@ -1210,11 +1244,15 @@
     flex-shrink: 0
     padding: 1px 7px
     border-radius: var(--radius-full)
-    background: var(--c-accent-subtle)
-    color: var(--c-accent)
+    background: var(--c-wash-base)
+    color: var(--c-muted)
     font-size: var(--fs-xs)
     font-weight: 600
     white-space: nowrap
+
+    &.primary
+      background: var(--c-accent-subtle)
+      color: var(--c-accent)
 
   .nav-btns
     display: flex
@@ -1230,7 +1268,7 @@
       &:hover
         background: transparent
 
-  @media (max-width: 399.98px)
+  @media (max-width: 479.98px)
     .detail-head
       padding-left: var(--sp-2)
 
@@ -1241,6 +1279,11 @@
     .stop-btn
       padding: 2px 6px
       font-size: 11px
+
+  @media (max-width: 399.98px)
+    .detail-head
+      flex-wrap: wrap
+      row-gap: var(--sp-1)
 
   .prompt-head
     display: flex
@@ -1301,6 +1344,16 @@
     font-size: var(--fs-xs)
     color: var(--c-danger)
     white-space: nowrap
+
+  .detail.wide
+    video
+      max-height: 68vh
+
+    .still img
+      max-height: 68vh
+
+    .frames
+      max-height: 68vh
 
   video
     display: block
@@ -1476,6 +1529,10 @@
     &.active
       border-color: var(--c-accent)
       background: var(--c-accent-subtle)
+      color: var(--c-accent)
+
+    &.focus-cta
+      border-color: var(--c-accent)
       color: var(--c-accent)
 
     &.next-review

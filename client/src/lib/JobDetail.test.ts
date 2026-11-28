@@ -197,7 +197,7 @@ describe("JobRow (compact shelf item)", () => {
     );
     expect(
       screen.getByRole("button", {
-        name: "動画 三本の動画 候補 3 本・出来た 2 本",
+        name: "動画 三本の動画 テイク 3 件・出来た 2 件",
       }),
     ).toBeTruthy();
   });
@@ -213,49 +213,63 @@ describe("JobRow (compact shelf item)", () => {
 describe("JobDetail (Director selection stage)", () => {
   afterEach(cleanup);
 
-  it("renders take actions including refine, 2x upscale, and Storyboard confirmation", async () => {
+  it("shows カット OK only on 本動画カット (bridging cuts) and hides it on ラフ動画", async () => {
     const onrefine = vi.fn();
     const onupscale = vi.fn();
     const onmilestone = vi.fn();
-    const draft = job(
+    const rough = job(
       "video",
-      "下書き動画",
+      "ラフ動画テスト",
       [take(1, "done", { model: MODEL, sample_steps: 2 })],
       { model: MODEL },
     );
-    renderDetail(draft, INFO, { onrefine, onupscale, onmilestone });
+    const { unmount } = renderDetail(rough, INFO, {
+      onrefine,
+      onupscale,
+      onmilestone,
+    });
+    expect(screen.getByText("ラフ動画")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "カット OK" })).toBeNull();
+    unmount();
 
+    const cut = job(
+      "video",
+      "下書き本動画カット",
+      [take(1, "done", { model: MODEL, sample_steps: 2 })],
+      { model: MODEL, between: ["kf1", "kf2"] },
+    );
+    renderDetail(cut, INFO, { onrefine, onupscale, onmilestone });
+
+    expect(screen.getByText("本動画カット")).toBeTruthy();
     await fireEvent.click(screen.getByRole("button", { name: "清書" }));
     expect(onrefine).toHaveBeenCalledWith(1);
 
     await fireEvent.click(screen.getByRole("button", { name: "2 倍化" }));
     expect(onupscale).toHaveBeenCalledWith(1);
 
-    await fireEvent.click(
-      screen.getByRole("button", { name: "絵コンテに確定" }),
-    );
+    await fireEvent.click(screen.getByRole("button", { name: "カット OK" }));
     expect(onmilestone).toHaveBeenCalledWith(true, 1);
   });
 
-  it("preserves draft quality overrides when rolling +1, +3, or all-model gacha rounds", async () => {
+  it("preserves draft quality overrides when rolling +1, +3, or all-model extra takes", async () => {
     const onagain = vi.fn();
     const onwith = vi.fn();
     const fastDraft = job(
       "video",
-      "爆速構図ガチャ",
+      "爆速ラフ動画",
       [take(1, "done", { model: MODEL, sample_steps: 4, megapixels: 0.1 })],
       { model: MODEL },
     );
     renderDetail(fastDraft, TWO, { onagain, onwith });
 
     expect(screen.getByText("爆速 0.1MP")).toBeTruthy();
-    await fireEvent.click(screen.getByRole("button", { name: "＋1 本" }));
+    await fireEvent.click(screen.getByRole("button", { name: "＋1" }));
     expect(onagain).toHaveBeenLastCalledWith("本体 A", {
       steps: 4,
       megapixels: 0.1,
     });
 
-    await fireEvent.click(screen.getByRole("button", { name: "＋3 本" }));
+    await fireEvent.click(screen.getByRole("button", { name: "＋3" }));
     expect(onagain).toHaveBeenLastCalledWith("本体 A", {
       steps: 4,
       megapixels: 0.1,
@@ -271,7 +285,8 @@ describe("JobDetail (Director selection stage)", () => {
     });
   });
 
-  it("isolates job-level edit/move/delete inside the header ⋯ menu and removes legacy TV-remote icons", async () => {
+  it("isolates job-level copy/edit/move/delete inside the header ⋯ menu and removes legacy TV-remote icons", async () => {
+    const oncopystyle = vi.fn();
     const onedit = vi.fn();
     const onmove = vi.fn();
     const ondelete = vi.fn();
@@ -281,7 +296,12 @@ describe("JobDetail (Director selection stage)", () => {
       [take(1, "done"), take(2, "done"), take(3, "failed")],
       { chosen: 2, using: 2 },
     );
-    const { container } = renderDetail(one, TWO, { onedit, onmove, ondelete });
+    const { container } = renderDetail(one, TWO, {
+      oncopystyle,
+      onedit,
+      onmove,
+      ondelete,
+    });
 
     // Legacy 8-icon toolbar & scissors/after-processing are gone
     expect(container.querySelector(".foot .actions")).toBeNull();
@@ -298,10 +318,18 @@ describe("JobDetail (Director selection stage)", () => {
       false,
     ]);
     expect(
-      screen.getByRole("radio", { name: "候補 2・出来た・採用" }),
+      screen.getByRole("radio", { name: "テイク 2・出来た・採用" }),
     ).toBeTruthy();
 
     // Header ⋯ menu opens job-level operations
+    await fireEvent.click(
+      screen.getByRole("button", { name: "この仕事のメニュー" }),
+    );
+    await fireEvent.click(
+      screen.getByRole("menuitem", { name: "プロンプトと設定画をコピー" }),
+    );
+    expect(oncopystyle).toHaveBeenCalledOnce();
+
     await fireEvent.click(
       screen.getByRole("button", { name: "この仕事のメニュー" }),
     );
@@ -320,7 +348,7 @@ describe("JobDetail (Director selection stage)", () => {
     expect(screen.queryByRole("button", { name: "2 倍化" })).toBeNull();
   });
 
-  it("hides the gacha reroll bar on directly imported Storyboard keyframes", () => {
+  it("hides the extra-take bar on directly imported Storyboard keyframes", () => {
     const imported = job("still", "0秒基準", [take(1, "done")], {
       raw: true,
       prompt: null,
@@ -330,10 +358,8 @@ describe("JobDetail (Director selection stage)", () => {
       using: 1,
     });
     renderDetail(imported, INFO);
-    expect(screen.queryByRole("group", { name: "ガチャ追加" })).toBeNull();
-    expect(
-      screen.getByRole("button", { name: "絵コンテ登録済み" }),
-    ).toBeTruthy();
+    expect(screen.queryByRole("group", { name: "追加テイク" })).toBeNull();
+    expect(screen.getByRole("button", { name: "KF 採用済み" })).toBeTruthy();
   });
 
   it("plays video without loop and restarts from 0 when clicking the active ended take pill", async () => {
@@ -343,7 +369,9 @@ describe("JobDetail (Director selection stage)", () => {
     const video = container.querySelector("video")!;
     expect(video.hasAttribute("controls")).toBe(true);
     expect(video.loop).toBe(false);
-    const onShow = screen.getByRole("radio", { name: "候補 1・出来た・採用" });
+    const onShow = screen.getByRole("radio", {
+      name: "テイク 1・出来た・採用",
+    });
     Object.defineProperty(video, "paused", {
       value: true,
       configurable: true,

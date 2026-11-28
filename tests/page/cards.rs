@@ -45,7 +45,7 @@ async fn the_icon_that_deletes_is_in_the_colour_of_danger(page: Arc<Page>, desk:
             danger,
         )
         .await;
-        for other in ["条件を直して作り直す", "ラベルを移す"] {
+        for other in ["条件を丸ごと読み込む", "ラベルを移す"] {
             assert_eq!(
                 page.js(MENU_COLOUR, json!([other])).await,
                 ink,

@@ -276,7 +276,7 @@ window.desk = (() => {
     make: () =>
       one(
         "button",
-        /(?:ガチャを回す|キーフレームを作る|枚作る|本動画を作る|本動画ガチャ)$/,
+        /(?:ラフ動画を撮る|テイク撮る|KF候補を作る|枚作る|本動画カットを撮る)$/,
         document.querySelector("form") ?? document,
       ),
     /** The checkbox group of the form that names the models. */
@@ -390,12 +390,12 @@ window.desk = (() => {
     },
     stillWords: () => one("textbox", "どんな絵にするか"),
     /** The pill of take `n` of an open card: what turns the card to it. */
-    pill: (card, n) => one("radio", new RegExp(`^候補 ${n}・`), card),
+    pill: (card, n) => one("radio", new RegExp(`^テイク ${n}・`), card),
     /** The pill of take `n` as it is pressed: the radio within it lets presses through. */
     pick: (card, n) =>
-      one("radio", new RegExp(`^候補 ${n}・`), card)?.closest(".pick") ?? null,
+      one("radio", new RegExp(`^テイク ${n}・`), card)?.closest(".pick") ?? null,
     /** The menu of a take. */
-    takeMenu: () => one("menu", /^候補 \d+$/),
+    takeMenu: () => one("menu", /^テイク \d+$/),
     /** The mark of what a card's job makes, a video or a still: its folded row shows it. */
     kindMark: (card) => card?.querySelector(":scope > .kind svg") ?? null,
     /**

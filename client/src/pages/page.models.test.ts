@@ -73,7 +73,7 @@ it("a take of another model, or of every model at once, goes on the same job, wh
   desk.becomes(job.id, "done-again");
   await after(() => expect(takeList(detail())).not.toBeNull());
   expect(named(detail())).toEqual(["本体 A"]);
-  expect(pillName(detail(), 2)).toBe("候補 2・出来た");
+  expect(pillName(detail(), 2)).toBe("テイク 2・出来た");
 
   await fireEvent.click(anotherOf(detail())!);
   await waitFor(() => expect(modelMenu()).not.toBeNull());
@@ -105,8 +105,8 @@ it("a take of another model, or of every model at once, goes on the same job, wh
       "true",
     );
   }
-  expect(pillName(detail(), 3)).toBe("候補 3・本体 B・順番待ち");
-  expect(pillName(detail(), 1)).toBe("候補 1・本体 A・出来た・採用");
+  expect(pillName(detail(), 3)).toBe("テイク 3・本体 B・順番待ち");
+  expect(pillName(detail(), 1)).toBe("テイク 1・本体 A・出来た・採用");
   await pressPick(detail(), 2);
   await press("ArrowRight");
   expect(checked(detail(), 4)).toBe(true);
@@ -116,7 +116,7 @@ it("a take of another model, or of every model at once, goes on the same job, wh
   const lines = [...detail().querySelectorAll(".lines .meta")].map(
     (one) => one.textContent,
   );
-  expect(lines[2]).toMatch(/^候補 3・本体 B・seed \d+$/);
+  expect(lines[2]).toMatch(/^テイク 3・本体 B・seed \d+$/);
   expect(detail().querySelector(".made")?.textContent).toBe(
     "本体 B（20 step・lcm・beta・音量 -6 dB）",
   );
@@ -173,11 +173,11 @@ it("a take whose model the desk no longer offers is turned to, adopted, settled 
   await waitFor(() => expect(checked(detail(), 2)).toBe(true));
   const once = againOf(detail()) as HTMLButtonElement;
   expect(once.disabled).toBe(true);
-  expect(once.title).toBe("同じ内容で追加（このモデルは今は選べません）");
+  expect(once.title).toBe("追加テイク（このモデルは今は選べません）");
   await pressPick(detail(), 1);
   await waitFor(() => expect(once.disabled).toBe(false));
   expect(pickOf(detail(), 4).title).toBe(
-    "候補 4・本体 B・ComfyUI で動画を作れませんでした（中クリックで削除・右クリックでメニュー）",
+    "テイク 4・本体 B・ComfyUI で動画を作れませんでした（中クリックで削除・右クリックでメニュー）",
   );
   await menuOf(detail(), 4);
   expect(takeItem("作り直す").getAttribute("aria-disabled")).toBe("true");
@@ -190,7 +190,7 @@ it("a take whose model the desk no longer offers is turned to, adopted, settled 
   expect(await wheel(pickOf(detail(), 4))).toBe(true);
   await waitFor(() =>
     expect(
-      within(detail()).queryByRole("radio", { name: /^候補 4・/ }),
+      within(detail()).queryByRole("radio", { name: /^テイク 4・/ }),
     ).toBeNull(),
   );
   desk.leads("PATCH /api/jobs/{}", "jobs.takes-models");

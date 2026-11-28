@@ -5,15 +5,15 @@ use std::sync::Arc;
 
 use super::{
     Group, IMAGE_B, IMAGE_Q, IMAGE_Q_FULL, LOOKS, LOOKS_AT_800, Page, Rig, aim, box_of, cards_are,
-    choose_model, click, fill, in_sight, made, nothing_spills, number, png, shows, to_list,
+    choose_model, click, fill, in_sight, made, nothing_spills, number, png, press, shows, to_list,
     to_workbench, unfold, within,
 };
 
 /// Chooses the creation mode (`動画` -> `構図ガチャ`, `静止画` -> `キーフレーム`, or `本動画`).
 async fn pick_kind(page: &Page, name: &str) {
     let mode = match name {
-        "動画" => "構図ガチャ",
-        "静止画" => "キーフレーム",
+        "動画" => "ラフ動画",
+        "静止画" => "KF候補",
         other => other,
     };
     click(
@@ -108,14 +108,14 @@ async fn newest_is(page: &Page, said: Option<&str>) {
 }
 
 async fn a_frame_becomes_the_picture_a_still_changes(page: Arc<Page>, desk: Arc<Rig>) {
-    // the rest is page.still.test.ts's (jsdom): here, that 1-tap 最終コマでキーフレーム作成
+    // the rest is page.still.test.ts's (jsdom): here, that 1-tap 最終コマで KF候補を作る
     // brings the keyframe workbench words into sight with the captured frame
     page.open(&desk.url("/")).await;
     cards_are(&page, 1, true).await;
     unfold(&page, 0).await;
     click(
         &page,
-        "desk.one('button', '最終コマでキーフレーム作成', desk.detail())",
+        "desk.one('button', '最終コマで KF候補を作る', desk.detail())",
         Value::Null,
     )
     .await;
@@ -182,14 +182,14 @@ async fn stills_fit(page: Arc<Page>, desk: Arc<Rig>) {
         page.look(theme, width, 800).await;
         buttons_within(
             &page,
-            "desk.one('group', 'この候補への操作', desk.detail())",
+            "desk.one('group', 'このテイクへの操作', desk.detail())",
             width,
             &at,
         )
         .await;
         buttons_within(
             &page,
-            "desk.one('group', 'ガチャ追加', desk.detail())",
+            "desk.one('group', '追加テイク', desk.detail())",
             width,
             &at,
         )
@@ -204,14 +204,14 @@ async fn stills_fit(page: Arc<Page>, desk: Arc<Rig>) {
         page.look(theme, width, 800).await;
         buttons_within(
             &page,
-            "desk.one('group', 'この候補への操作', desk.detail())",
+            "desk.one('group', 'このテイクへの操作', desk.detail())",
             width,
             &at,
         )
         .await;
         buttons_within(
             &page,
-            "desk.one('group', 'ガチャ追加', desk.detail())",
+            "desk.one('group', '追加テイク', desk.detail())",
             width,
             &at,
         )
@@ -466,7 +466,7 @@ async fn import_kf(desk: &Rig, title: &str, width: u32, height: u32) -> String {
     body["id"].as_str().unwrap().to_owned()
 }
 
-/// Director's Storyboard end-to-end: 2 imported keyframes -> 1-tap `KF 1 → KF 2 の本動画を作る`
+/// Director's Storyboard end-to-end: 2 imported keyframes -> 1-tap `KF 1 → KF 2 の本動画カットを撮る`
 /// bridges them at 2step -> cut appears between KF 1 and KF 2 -> fits cleanly across dark/light
 /// and desktop/mobile viewports without horizontal spill.
 async fn storyboard_fits_and_bridges_keyframes(page: Arc<Page>, desk: Arc<Rig>) {
@@ -476,14 +476,14 @@ async fn storyboard_fits_and_bridges_keyframes(page: Arc<Page>, desk: Arc<Rig>) 
     shows(&page, sb, Value::Null).await;
     shows(
         &page,
-        &format!("desk.one('button', 'KF 1 → KF 2 の本動画を作る', {sb})"),
+        &format!("desk.one('button', 'KF 1 → KF 2 の本動画カットを撮る', {sb})"),
         Value::Null,
     )
     .await;
     // 1-tap bridge opens 本動画 with 開始画 + 終了画 + Storyboard banner + 2step default
     click(
         &page,
-        &format!("desk.one('button', 'KF 1 → KF 2 の本動画を作る', {sb})"),
+        &format!("desk.one('button', 'KF 1 → KF 2 の本動画カットを撮る', {sb})"),
         Value::Null,
     )
     .await;
@@ -501,7 +501,7 @@ async fn storyboard_fits_and_bridges_keyframes(page: Arc<Page>, desk: Arc<Rig>) 
     .await;
     shows(
         &page,
-        "desk.text('絵コンテ：KF 1 → KF 2 の本動画')",
+        "desk.text('絵コンテ：KF 1 → KF 2 の本動画カット')",
         Value::Null,
     )
     .await;
@@ -549,7 +549,7 @@ async fn storyboard_fits_and_bridges_keyframes(page: Arc<Page>, desk: Arc<Rig>) 
     shows(&page, "desk.detail()", Value::Null).await;
     shows(
         &page,
-        "desk.one('button', '＋3 本', desk.detail())",
+        "desk.one('button', '＋3', desk.detail())",
         Value::Null,
     )
     .await;
@@ -558,6 +558,84 @@ async fn storyboard_fits_and_bridges_keyframes(page: Arc<Page>, desk: Arc<Rig>) 
     page.look("light", 1280, 800).await;
     nothing_spills(&page, "storyboard cut detail light 1280px").await;
     page.shot("storyboard-detail-light-1280", true).await;
+
+    verify_wide_stage_and_row_menu(&page).await;
+}
+
+/// Verifies `<| / |>` wide stage mode (left column collapse & expand) and right-click row menu on `作業場`.
+async fn verify_wide_stage_and_row_menu(page: &Page) {
+    page.look("dark", 1280, 800).await;
+    let stage_before = box_of(
+        page,
+        "document.querySelector('.desk > .stage')",
+        Value::Null,
+    )
+    .await;
+    click(page, "desk.one('button', '左カラムをたたむ')", Value::Null).await;
+    shows(page, "desk.one('button', '左カラムを開く')", Value::Null).await;
+    let stage_wide = box_of(
+        page,
+        "document.querySelector('.desk > .stage')",
+        Value::Null,
+    )
+    .await;
+    assert!(
+        stage_wide[2] > stage_before[2] + 300.0 && stage_wide[2] >= 1200.0,
+        "wide stage should expand across the viewport: before={stage_before:?}, wide={stage_wide:?}"
+    );
+    nothing_spills(page, "storyboard wide dark 1280px").await;
+    page.shot("storyboard-wide-dark-1280", true).await;
+    page.look("light", 1280, 800).await;
+    nothing_spills(page, "storyboard wide light 1280px").await;
+    page.shot("storyboard-wide-light-1280", true).await;
+
+    page.look("dark", 1280, 800).await;
+    click(page, "desk.one('button', '左カラムを開く')", Value::Null).await;
+    shows(page, "desk.one('button', '左カラムをたたむ')", Value::Null).await;
+    let stage_restored = box_of(
+        page,
+        "document.querySelector('.desk > .stage')",
+        Value::Null,
+    )
+    .await;
+    assert!(
+        (stage_restored[2] - stage_before[2]).abs() <= 2.0,
+        "reopening left column restores original stage width: before={stage_before:?}, restored={stage_restored:?}"
+    );
+
+    click(page, "desk.one('button', /^作業場/)", Value::Null).await;
+    shows(page, "desk.cards()[0]", Value::Null).await;
+    press(
+        page,
+        "desk.cards()[0].querySelector(':scope > .toggle')",
+        Value::Null,
+        "right",
+    )
+    .await;
+    let row_menu = "desk.one('menu', '仕事の操作')";
+    shows(page, row_menu, Value::Null).await;
+    shows(
+        page,
+        &format!("desk.one('menuitem', 'プロンプトと設定画をコピー', {row_menu})"),
+        Value::Null,
+    )
+    .await;
+    shows(
+        page,
+        &format!("desk.one('menuitem', '削除', {row_menu})"),
+        Value::Null,
+    )
+    .await;
+    let menu_box = box_of(page, row_menu, Value::Null).await;
+    within(menu_box, 0.0, 1280.0, "row context menu dark 1280px");
+    page.shot("row-menu-dark-1280", false).await;
+    page.key("Escape").await;
+    page.until(
+        "row context menu closed",
+        "return document.querySelector('[role=\"menu\"][aria-label=\"仕事の操作\"]') === null;",
+        Value::Null,
+    )
+    .await;
 }
 
 pub(super) const GROUPS: &[Group] = &[

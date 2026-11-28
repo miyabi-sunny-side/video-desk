@@ -106,11 +106,11 @@ describe("tally", () => {
     const three = job([take(1, "done"), take(2, "failed"), take(3, "done")]);
     expect(tally(three)).toEqual({
       text: "2/3",
-      name: "候補 3 本・出来た 2 本",
+      name: "テイク 3 件・出来た 2 件",
     });
     expect(tally(job([take(1, "generating"), take(4, "queued")]))).toEqual({
       text: "0/2",
-      name: "候補 2 本・出来た 0 本",
+      name: "テイク 2 件・出来た 0 件",
     });
   });
 
@@ -164,12 +164,12 @@ describe("replaced", () => {
 
 describe("takeName", () => {
   it("names the take by its number, says where it stands, and whether it is adopted", () => {
-    expect(takeName(take(2, "done"), "出来た", false)).toBe("候補 2・出来た");
+    expect(takeName(take(2, "done"), "出来た", false)).toBe("テイク 2・出来た");
     expect(takeName(take(2, "done"), "出来た", true)).toBe(
-      "候補 2・出来た・採用",
+      "テイク 2・出来た・採用",
     );
     expect(takeName(take(3, "generating"), "生成中 0:31", false)).toBe(
-      "候補 3・生成中 0:31",
+      "テイク 3・生成中 0:31",
     );
   });
 
@@ -180,16 +180,16 @@ describe("takeName", () => {
         "生成中 0:31",
         false,
       ),
-    ).toBe("候補 4・止めています");
+    ).toBe("テイク 4・止めています");
   });
 
   it("names the model after the number, among takes of several models", () => {
     expect(takeName(take(2, "done"), "出来た", true, "本体 B")).toBe(
-      "候補 2・本体 B・出来た・採用",
+      "テイク 2・本体 B・出来た・採用",
     );
     expect(
       takeName(take(4, "generating", { stopping: true }), "", false, "本体 A"),
-    ).toBe("候補 4・本体 A・止めています");
+    ).toBe("テイク 4・本体 A・止めています");
   });
 
   it("never says 使う候補", () => {
@@ -298,7 +298,7 @@ describe("takeMenu", () => {
     const one = take(1, "done");
     expect(shown(takeMenu(job([one]), one))).toEqual([
       "採用",
-      "本採用（ほかに候補がありません）",
+      "本採用（ほかにテイクがありません）",
       "作り直す（出来ています）",
       "---",
       "削除",
@@ -515,8 +515,8 @@ describe("settling", () => {
   it("asks once before every other take goes", () => {
     const four = job([1, 2, 3, 4].map((n) => take(n, "done")));
     expect(settling(four, 3)).toEqual({
-      title: "候補 3 を本採用",
-      text: "ほかの候補 3 本を消します。",
+      title: "テイク 3 を本採用",
+      text: "ほかのテイク 3 件を消します。",
     });
   });
 
@@ -529,11 +529,11 @@ describe("settling", () => {
     ] as const) {
       const takes = [take(1, "done"), take(2, "done"), take(3, phase)];
       expect(settling(job(takes), 1).text, phase).toBe(
-        "ほかの候補 2 本を消します。作っている途中の物は、止めて消します。",
+        "ほかのテイク 2 件を消します。作っている途中の物は、止めて消します。",
       );
     }
     const ended = [take(1, "done"), take(2, "failed"), take(3, "cancelled")];
-    expect(settling(job(ended), 1).text).toBe("ほかの候補 2 本を消します。");
+    expect(settling(job(ended), 1).text).toBe("ほかのテイク 2 件を消します。");
   });
 });
 
@@ -557,13 +557,13 @@ describe("stoppable", () => {
 
 describe("takeLine", () => {
   it("tells the seed of a take and how long it took to make", () => {
-    expect(takeLine(take(2, "done"))).toBe("候補 2・seed 102・生成 1:02");
-    expect(takeLine(take(3, "queued"))).toBe("候補 3・seed 103");
+    expect(takeLine(take(2, "done"))).toBe("テイク 2・seed 102・生成 1:02");
+    expect(takeLine(take(3, "queued"))).toBe("テイク 3・seed 103");
   });
 
   it("names the model after the number, among takes of several models", () => {
     expect(takeLine(take(2, "done"), "本体 B")).toBe(
-      "候補 2・本体 B・seed 102・生成 1:02",
+      "テイク 2・本体 B・seed 102・生成 1:02",
     );
   });
 });
@@ -606,11 +606,17 @@ describe("forgetting", () => {
     const three = job([take(1, "done"), take(2, "failed"), take(3, "done")]);
     expect(forgetting(three)).toEqual({
       title: "動画を消す",
-      text: "候補 3 本を全部と、渡した絵を消します。",
+      text: "テイク 3 件を全部と、渡した絵を消します。",
     });
     expect(forgetting({ ...three, kind: "still" })).toEqual({
       title: "静止画を消す",
-      text: "候補 3 本を全部と、渡した絵を消します。",
+      text: "テイク 3 件を全部と、渡した絵を消します。",
+    });
+    expect(
+      forgetting(job([take(1, "done")], { kind: "still", milestone: true }), 2),
+    ).toEqual({
+      title: "静止画を消す",
+      text: "この静止画と、渡した絵を消します。この KF に紐付く本動画カットが 2 件あります。削除すると絵コンテの紐付けが外れます（動画自体は残ります）。",
     });
   });
 
@@ -626,7 +632,7 @@ describe("forgetting", () => {
         `この記録を消します。${suffix}`,
       );
       expect(forgetting(job([take(1, "done"), take(2, phase)])).text).toBe(
-        `候補 2 本を全部と、渡した絵を消します。${suffix}`,
+        `テイク 2 件を全部と、渡した絵を消します。${suffix}`,
       );
     }
   });

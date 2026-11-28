@@ -214,7 +214,7 @@ it("the window of a picture gives the focus back to its slot, however it is clos
 
 it("a picture that goes into a slot, from the window, from a file, pasted or dropped, or is taken off, leaves the focus on the slot", async () => {
   await ready(desk);
-  await pickMode("本動画");
+  await pickMode("本動画カット");
   const room = desk.info.max_refs;
   // one picture from the depot: the slot is the one that changes it now
   await click(button(slot("開始画")));
@@ -339,12 +339,12 @@ it("pictures pasted while the window of a slot is open go in as files chosen fro
   await focusOn(() => button(slot("開始画"), "開始画を替える"));
 
   await pickKind("静止画");
-  await click(button(slot("元画像"), "元画像を替える"));
+  await click(button(slot("元画像")));
   paste([tallPng()], filesOf("元画像を選ぶ"));
   await closed("元画像を選ぶ");
   expect(fileIn("元画像")).toBe("tall.png");
   await focusOn(() => button(slot("元画像"), "元画像を替える"));
-  await pickMode("本動画");
+  await pickMode("本動画カット");
 
   // reference pictures: those marked go in first, then the one pasted
   await click(button(empty()));
@@ -507,7 +507,7 @@ it("the windows of pictures and of deleting are opened, used and closed with the
     desk.has(text);
   }
   await ready(desk);
-  await pickMode("本動画");
+  await pickMode("本動画カット");
   await waitFor(() =>
     expect(
       cards().flatMap((card) => [...card.querySelectorAll("video")]),
