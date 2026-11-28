@@ -1,0 +1,25 @@
+<resources>
+    <string name="app_name">video-desk</string>
+    <string name="tab_pending">選別待ち</string>
+    <string name="tab_workshop">作業場</string>
+    <string name="tab_storyboard">絵コンテ</string>
+    <string name="tab_archive">保管庫</string>
+    <string name="menu_button">メニュー</string>
+    <string name="menu_preview">通し再生</string>
+    <string name="menu_settings">設定・清書設定</string>
+    <string name="hold_pause">列を一時停止</string>
+    <string name="hold_resume">列を再開</string>
+    <string name="start_triage">続けて選別する（%1$d件）</string>
+    <string name="back">戻る</string>
+    <string name="settings_title">設定</string>
+    <string name="preview_title">通し再生 ・ カット %1$d / %2$d</string>
+    <string name="retry">再試行</string>
+    <string name="conn_error">接続できません（%1$s）: %2$s</string>
+    <string name="hold_banner">キューを一時停止中（生成中 %1$d・待機 %2$d）</string>
+    <string name="url_invalid_primary">優先 URL の形式が正しくありません（例: http://agent-hub:5018）</string>
+    <string name="url_invalid_fallback">予備 URL の形式が正しくありません</string>
+    <string name="conn_ok">接続 OK（video-desk v%1$s・プリセット %2$d 件）</string>
+    <string name="conn_fail">接続失敗: %1$s</string>
+    <string name="triage_title_fmt">%1$s%2$s%3$s</string>
+    <string name="refine_steps_label">標準ステップ清書（%1$s）</string>
+</resources>

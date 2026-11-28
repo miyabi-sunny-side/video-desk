@@ -1,0 +1,4 @@
+<network-security-config xmlns:tools="http://schemas.android.com/tools">
+    <!-- video-desk runs on LAN / Tailnet over plain HTTP (e.g. http://agent-hub:5018). -->
+    <base-config cleartextTrafficPermitted="true" tools:ignore="InsecureBaseConfiguration" />
+</network-security-config>
