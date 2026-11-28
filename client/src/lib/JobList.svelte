@@ -113,8 +113,14 @@
       return;
     }
     grab.dragging = true;
-    headerBottom =
+    const header =
       document.querySelector("header")?.getBoundingClientRect().bottom ?? 0;
+    const bar = document.querySelector(".shelf-bar");
+    const barBottom =
+      bar && getComputedStyle(bar).position === "sticky"
+        ? bar.getBoundingClientRect().bottom
+        : 0;
+    headerBottom = Math.max(header, barBottom);
     hold = { height: lane.getBoundingClientRect().height, shift: 0 };
     drag = { id: grab.id, gap: place(grab.id), mark: null };
     flushSync();

@@ -260,8 +260,23 @@ async fn a_card_held_at_the_edge_scrolls_the_list_as_far_as_it_reaches(
 ) {
     page.open(&desk.url("/")).await;
     cards_are(&page, 14, false).await;
-    enable_reorder(&page).await;
     let header = box_of(&page, "document.querySelector('header')", Value::Null).await;
+    // Left column subheader (.shelf-bar) stays pinned right below header while scrolling down
+    page.js("window.scrollTo(0, 600);", Value::Null).await;
+    page.until(
+        "window scrolled down",
+        "return window.scrollY >= 300;",
+        Value::Null,
+    )
+    .await;
+    let bar = box_of(&page, "document.querySelector('.shelf-bar')", Value::Null).await;
+    assert!(
+        (bar[1] - header[3]).abs() <= 2.0,
+        "sticky subheader {bar:?} stays pinned right below header {header:?}"
+    );
+    page.shot("sticky-subheader-1280", false).await;
+    page.js("window.scrollTo(0, 0);", Value::Null).await;
+    enable_reorder(&page).await;
     let made: Vec<String> = (1..=14).map(|n| format!("{n} 本目")).collect();
     let made: Vec<&str> = made.iter().map(String::as_str).collect();
 

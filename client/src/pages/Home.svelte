@@ -696,15 +696,18 @@
   }
 
   function closeOnEscape(event: KeyboardEvent) {
-    if (!previewing) {
-      return;
-    }
     const layered =
       list?.sorting() === true ||
       document.querySelector('[aria-modal="true"], .menu') !== null;
-    if (closesStage(event, layered)) {
+    if (!closesStage(event, layered)) {
+      return;
+    }
+    if (previewing) {
       event.preventDefault();
       closePreview();
+    } else if (showingDetail && shelf.lastFrames) {
+      event.preventDefault();
+      shelf.lastFrames = false;
     }
   }
 
@@ -2169,9 +2172,18 @@
     gap: var(--sp-3)
     min-width: 0
 
+    > *
+      flex-shrink: 0
+
   .stage-tabs
+    position: sticky
+    top: -4px
+    z-index: 4
     display: flex
     gap: var(--sp-2)
+    margin: -4px -4px 0
+    padding: 4px 4px var(--sp-2)
+    background: var(--c-surface)
 
   @media (max-width: 799.98px)
     .stage-tabs
@@ -2195,11 +2207,37 @@
       background: var(--c-accent-subtle)
       color: var(--c-on-surface)
 
+  // Sticky subheader for list filters and actions so they stay reachable while scrolling
   .shelf-bar
+    position: sticky
+    top: var(--header-h)
+    z-index: 6
     display: flex
     flex-wrap: wrap
     align-items: center
     gap: var(--sp-2)
+    min-height: var(--subheader-h)
+    padding: var(--sp-2) 0
+    border-bottom: 1px solid var(--c-border)
+    background: var(--c-surface)
+
+    &:first-child
+      margin-top: calc(-1 * var(--sp-4))
+      padding-top: var(--sp-3)
+
+  @media (min-width: 768px)
+    .shelf-bar:first-child
+      margin-top: calc(-1 * var(--sp-5))
+      padding-top: var(--sp-3)
+
+  @media (max-width: 799.98px)
+    .desk:not(.previewing) .shelf-bar
+      top: calc(var(--header-h) + 41px)
+
+    .desk.previewing .shelf-bar
+      position: static
+      margin-top: 0
+      padding-top: var(--sp-2)
 
   .filters
     display: flex
@@ -2308,11 +2346,12 @@
       grid-column: 2
       grid-row: 1
       position: sticky
-      top: calc(var(--header-h) + var(--sp-5) - 4px)
-      max-height: calc(100dvh - var(--header-h) - 2 * var(--sp-5) + 8px)
+      top: calc(var(--header-h) + var(--sp-3))
+      max-height: calc(100dvh - var(--header-h) - var(--sp-3) - var(--sp-4))
       margin: -4px
       padding: 4px
       overflow-y: auto
+      overscroll-behavior: contain
 
     .screen
       --room: max(160px, calc(100dvh - var(--header-h) - 2 * var(--sp-5) - 140px))
@@ -2489,8 +2528,8 @@
 
   .list-problem
     position: sticky
-    top: calc(var(--header-h) + var(--sp-2) + var(--stuck, 0px))
-    z-index: 1
+    top: calc(var(--header-h) + var(--subheader-h) + var(--sp-3) + var(--stuck, 0px))
+    z-index: 5
 
   .file
     position: absolute

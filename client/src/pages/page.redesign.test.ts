@@ -25,6 +25,7 @@ import {
   order,
   orders,
   poll,
+  press,
   queryDetail,
   ready,
   send,
@@ -227,4 +228,38 @@ it("switches mobile panes via the 3-tab navigation bar", async () => {
   expect(detail()).toBeTruthy();
   await toWorkbench();
   expect(queryDetail()).toBeNull();
+});
+
+it("exits 最後のコマ一覧 cleanly via 動画に戻る button or Escape without closing while a take menu is open", async () => {
+  desk.has("複数候補の動画", "takes-made");
+  await ready(desk);
+  await waitFor(() => expect(cards()).toHaveLength(1));
+
+  const d = await unfold(cardOf("複数候補の動画"));
+  const toggleBtn = within(d).getByRole("button", {
+    name: "最後のコマを並べる",
+  });
+  await fireEvent.click(toggleBtn);
+  const frames = () => within(d).queryByRole("group", { name: "最後のコマ" });
+  expect(frames()).not.toBeNull();
+
+  // Top header bar shows count and explicit 動画に戻る button
+  expect(d.textContent).toContain("最後のコマ一覧（3 件）");
+  await fireEvent.click(within(d).getByRole("button", { name: "動画に戻る" }));
+  await waitFor(() => expect(frames()).toBeNull());
+  expect(d.querySelector("video[controls]")).not.toBeNull();
+
+  // Re-open grid, open a take menu, press Escape once -> closes only menu; Escape again -> exits grid
+  await fireEvent.click(toggleBtn);
+  await waitFor(() => expect(frames()).not.toBeNull());
+  const tile = within(frames()!).getAllByRole("radio")[0].closest("label")!;
+  await fireEvent.contextMenu(tile);
+  await waitFor(() => expect(screen.queryByRole("menu")).not.toBeNull());
+  await press("Escape");
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  expect(frames()).not.toBeNull();
+
+  await press("Escape");
+  await waitFor(() => expect(frames()).toBeNull());
+  expect(d.querySelector("video[controls]")).not.toBeNull();
 });

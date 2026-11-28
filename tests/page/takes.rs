@@ -257,6 +257,86 @@ async fn the_last_frames_of_twelve_takes_fit(page: Arc<Page>, desk: Arc<Rig>) {
         page.shot(&format!("last-frames-{theme}-{width}"), true)
             .await;
     }
+    last_frames_return_and_stage_scrolls(&page).await;
+}
+
+/// Verifies 1) bounded grid keeps 動画に戻る immediately visible, 2) clicking 動画に戻る and
+/// pressing Escape both restore the single video player, and 3) right column (.stage) scrolls
+/// cleanly when detail content exceeds a short viewport.
+async fn last_frames_return_and_stage_scrolls(page: &Page) {
+    page.look("dark", 1280, 640).await;
+    shows(
+        page,
+        &format!("desk.one('button', '動画に戻る', {DETAIL})"),
+        Value::Null,
+    )
+    .await;
+    let back_box = box_of(
+        page,
+        &format!("desk.one('button', '動画に戻る', {DETAIL})"),
+        Value::Null,
+    )
+    .await;
+    assert!(
+        back_box[1] >= 0.0 && back_box[1] + back_box[3] <= 640.0,
+        "動画に戻る button {back_box:?} stays immediately visible"
+    );
+    click(
+        page,
+        &format!("desk.one('button', '動画に戻る', {DETAIL})"),
+        Value::Null,
+    )
+    .await;
+    page.until(
+        "動画に戻る restores single video player",
+        &format!("return {DETAIL}.querySelector('.frames') === null && {DETAIL}.querySelector('video[controls]') !== null;"),
+        Value::Null,
+    )
+    .await;
+
+    // Re-open grid and verify Escape returns to video player too
+    click(
+        page,
+        &format!("desk.one('button', '最後のコマを並べる', {DETAIL})"),
+        Value::Null,
+    )
+    .await;
+    shows(
+        page,
+        &format!("{DETAIL}.querySelector('.frames')"),
+        Value::Null,
+    )
+    .await;
+    page.key("Escape").await;
+    page.until(
+        "Escape restores single video player",
+        &format!("return {DETAIL}.querySelector('.frames') === null && {DETAIL}.querySelector('video[controls]') !== null;"),
+        Value::Null,
+    )
+    .await;
+
+    // Open 詳しく (with 12 takes metadata lines) on a short 640px desktop window:
+    // .stage MUST overflow-scroll so bottom content is completely reachable (never flex-clipped)
+    click(page, &format!("desk.text('詳しく', {DETAIL})"), Value::Null).await;
+    let scrollable = page
+        .js(
+            "const stage = document.querySelector('.stage'); \
+             const can = stage.scrollHeight > stage.clientHeight + 20; \
+             stage.scrollTop = stage.scrollHeight; \
+             return { can, scrolled: stage.scrollTop, h: stage.clientHeight, sh: stage.scrollHeight };",
+            Value::Null,
+        )
+        .await;
+    assert_eq!(
+        scrollable["can"],
+        json!(true),
+        "right column .stage is scrollable when detail exceeds viewport: {scrollable}"
+    );
+    assert!(
+        super::number(&scrollable["scrolled"]) > 20.0,
+        "right column .stage actually scrolled down: {scrollable}"
+    );
+    page.shot("stage-scrolled-dark-1280", false).await;
 }
 
 async fn a_card_shows_the_take_it_uses(page: Arc<Page>, desk: Arc<Rig>) {

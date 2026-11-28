@@ -629,48 +629,63 @@
   </div>
 
   {#if grid}
-    <div class="frames" role="group" aria-label="最後のコマ">
-      {#each frames as take (take.n)}
-        {@const name = nameOf(take)}
-        {@const model = modelName(take)}
-        <label
-          class="tile"
-          title={`${name}（${takeHint(take, offered(take))}）`}
-          ondblclick={() => pressedTwice(take)}
-          use:menuOpener={(pick) => openMenu(take.n, pick)}
+    <div class="frames-wrap">
+      <div class="frames-bar">
+        <span class="frames-title">最後のコマ一覧（{frames.length} 件）</span>
+        <button
+          class="btn quiet frames-close"
+          type="button"
+          onclick={toggleFrames}
         >
-          <input
-            type="radio"
-            name={`frame-${job.id}`}
-            value={take.n}
-            checked={take.n === at.n}
-            aria-label={`最後のコマ・${name}`}
-            onchange={() => void turn(take.n)}
-            onkeydown={(event) => {
-              if (event.key === "Enter") {
-                event.preventDefault();
-                pressedTwice(take);
-              }
-            }}
-          />
-          <video
-            class={job.shape}
-            src={takeFile(job, take.n)}
-            preload="metadata"
-            muted
-            playsinline
-            bind:this={tiles[take.n]}
-            onloadedmetadata={(event) => toEnd(event.currentTarget)}
-            ondurationchange={(event) => toEnd(event.currentTarget)}
-          ></video>
-          <span class="tag" aria-hidden="true">
-            <span class="n" class:adopted={take.n === job.using}>{take.n}</span>
-            {#if model}
-              <span class="model">{model}</span>
-            {/if}
-          </span>
-        </label>
-      {/each}
+          <Icon name="x" />
+          <span>動画に戻る</span>
+        </button>
+      </div>
+      <div class="frames" role="group" aria-label="最後のコマ">
+        {#each frames as take (take.n)}
+          {@const name = nameOf(take)}
+          {@const model = modelName(take)}
+          <label
+            class="tile"
+            title={`${name}（${takeHint(take, offered(take))}）`}
+            ondblclick={() => pressedTwice(take)}
+            use:menuOpener={(pick) => openMenu(take.n, pick)}
+          >
+            <input
+              type="radio"
+              name={`frame-${job.id}`}
+              value={take.n}
+              checked={take.n === at.n}
+              aria-label={`最後のコマ・${name}`}
+              onchange={() => void turn(take.n)}
+              onkeydown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  pressedTwice(take);
+                }
+              }}
+            />
+            <video
+              class={job.shape}
+              src={takeFile(job, take.n)}
+              preload="metadata"
+              muted
+              playsinline
+              bind:this={tiles[take.n]}
+              onloadedmetadata={(event) => toEnd(event.currentTarget)}
+              ondurationchange={(event) => toEnd(event.currentTarget)}
+            ></video>
+            <span class="tag" aria-hidden="true">
+              <span class="n" class:adopted={take.n === job.using}
+                >{take.n}</span
+              >
+              {#if model}
+                <span class="model">{model}</span>
+              {/if}
+            </span>
+          </label>
+        {/each}
+      </div>
     </div>
   {:else if atMade && still}
     <a class="still" href={made} target="_blank" rel="noreferrer">
@@ -1223,10 +1238,10 @@
   .detail
     display: flex
     flex-direction: column
+    flex-shrink: 0
     border: 1px solid var(--c-border)
     border-radius: var(--radius-md)
     background: var(--c-surface-raised)
-    overflow: hidden
 
   .detail-head
     display: flex
@@ -1234,6 +1249,7 @@
     gap: var(--sp-2)
     padding: var(--sp-1) var(--sp-2) var(--sp-1) var(--sp-3)
     border-bottom: 1px solid var(--c-border)
+    border-radius: calc(var(--radius-md) - 1px) calc(var(--radius-md) - 1px) 0 0
     background: var(--c-wash-raised)
 
   .back-btn
@@ -1382,11 +1398,42 @@
     &.square
       aspect-ratio: 1
 
+  .frames-wrap
+    display: flex
+    flex-direction: column
+    border-bottom: 1px solid var(--c-border)
+    background: var(--c-surface)
+
+  .frames-bar
+    display: flex
+    align-items: center
+    justify-content: space-between
+    gap: var(--sp-2)
+    padding: var(--sp-1) var(--sp-2) var(--sp-1) var(--sp-3)
+    border-bottom: 1px solid var(--c-border)
+    background: var(--c-wash-raised)
+
+  .frames-title
+    color: var(--c-muted)
+    font-size: var(--fs-xs)
+    font-variant-numeric: tabular-nums
+
+  .frames-close
+    display: inline-flex
+    align-items: center
+    gap: var(--sp-1)
+    min-height: 30px
+    padding: var(--sp-1) var(--sp-2)
+    font-size: var(--fs-xs)
+
   .frames
     display: grid
     grid-template-columns: repeat(auto-fill, minmax(max(104px, 30%), 1fr))
     gap: var(--sp-2)
+    max-height: 46vh
     padding: var(--sp-2) var(--sp-3)
+    overflow-y: auto
+    overscroll-behavior: contain
 
   .tile
     position: relative

@@ -204,7 +204,7 @@
     border-radius: var(--radius-md)
     background: var(--c-surface-raised)
     overflow: hidden
-    scroll-margin: calc(var(--header-h) + var(--stuck, 0px) + var(--sp-3)) 0 var(--sp-3)
+    scroll-margin: calc(var(--header-h) + var(--subheader-h) + var(--stuck, 0px) + var(--sp-4)) 0 var(--sp-3)
 
     &.reordering
       grid-template-columns: 36px auto auto minmax(0, 1fr) auto
