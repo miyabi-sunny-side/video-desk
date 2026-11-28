@@ -16637,6 +16637,10 @@ model:
     - name: SPAN 2x
       kind: model
       model: 2xNomosUni_span_multijpg_ldl.safetensors
+    - name: RelayVSR 2x
+      kind: relay_vsr
+      unet: relayvsr_x2_lightx2v_int8_convrot.safetensors
+      vae: relayvsr_flash_vae_x2_fp32.safetensors
 ",
             comfy = rig.comfy,
             output = rig.path("output").display(),
@@ -16659,7 +16663,7 @@ model:
         );
         assert_eq!(
             info["upscale_presets"].as_array().map(Vec::len),
-            Some(3),
+            Some(4),
             "{info}"
         );
 
@@ -16727,5 +16731,35 @@ model:
             .await;
         assert_eq!(status, 400, "{bad}");
         assert_eq!(bad["error"], "no_such_upscale_preset", "rejected unknown");
+    }
+
+    #[tokio::test]
+    async fn relay_vsr_preset_builds_native_wan_vsr_prompt() {
+        let mut rig = Rig::stand_ins();
+        let yaml = upscale_presets_yaml(&rig);
+        rig.start(&yaml).await;
+        let id = rig.ordered(words("RelayVSR確認")).await;
+        rig.reaches(&id, "done").await;
+        let (status, queued) = rig
+            .send(
+                Method::POST,
+                &format!("/api/jobs/{id}/takes/1/upscale"),
+                json!({"upscale_preset": "RelayVSR 2x"}),
+            )
+            .await;
+        assert_eq!(status, 201, "{queued}");
+        let take2 = rig.take_reaches(&id, 2, "done").await;
+        assert_eq!(take2["upscale_preset"], "RelayVSR 2x", "preset stored");
+        let graph = &rig.posts("comfyui", "/prompt")[1]["prompt"];
+        assert_eq!(
+            graph["8"]["inputs"]["unet_name"], "relayvsr_x2_lightx2v_int8_convrot.safetensors",
+            "RelayVSR unet"
+        );
+        assert_eq!(
+            graph["5"]["inputs"]["vae_name"], "relayvsr_flash_vae_x2_fp32.safetensors",
+            "RelayVSR flash vae"
+        );
+        assert_eq!(graph["9"]["class_type"], "RelayVSRConditioning", "cond");
+        assert_eq!(graph["12"]["class_type"], "VSRDecode", "decode");
     }
 }

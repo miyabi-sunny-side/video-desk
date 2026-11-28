@@ -25,6 +25,10 @@ const BATCH: &str = "batch";
 const MODEL_LOADER: &str = "3";
 const MODEL_UPSCALE: &str = "4";
 const MODEL_RESIZE: &str = "5";
+const RELAY_COND: &str = "9";
+const RELAY_SAMPLE: &str = "10";
+const RELAY_DECODE: &str = "12";
+const RELAY_RESIZE: &str = "13";
 const SAVE: &str = "92";
 
 /// Maximum `target_megapixels * segment_frames` processed in a single unsplit `SeedVR2` pass,
@@ -320,7 +324,121 @@ pub fn graph_for_video(
     )
 }
 
-/// Builds the ComfyUI prompt graph for a resolved upscaler (`SeedVR2` or Spandrel `Model`).
+fn maybe_rescale(
+    g: &mut Map<String, Value>,
+    resize_id: &str,
+    images: Value,
+    multiplier: f64,
+    model_scale: f64,
+) -> Value {
+    if (multiplier - model_scale).abs() > 0.01 && model_scale > 0.0 {
+        let ratio = ((multiplier / model_scale) * 1000.0).round() / 1000.0;
+        node(
+            g,
+            resize_id,
+            "ResizeImageMaskNode",
+            json!({
+                "input": images,
+                "resize_type": "scale by multiplier",
+                "resize_type.multiplier": ratio,
+                "scale_method": "lanczos",
+            }),
+        );
+        link(resize_id, 0)
+    } else {
+        images
+    }
+}
+
+fn graph_model(model: &str, model_scale: f64, video: &str, multiplier: f64, prefix: &str) -> Value {
+    let mut g = Map::new();
+    add_video_input(&mut g, video);
+    node(
+        &mut g,
+        MODEL_LOADER,
+        "UpscaleModelLoader",
+        json!({"model_name": model}),
+    );
+    node(
+        &mut g,
+        MODEL_UPSCALE,
+        "ImageUpscaleWithModel",
+        json!({
+            "upscale_model": link(MODEL_LOADER, 0),
+            "image": link(COMPONENTS, 0),
+        }),
+    );
+    let out_images = maybe_rescale(
+        &mut g,
+        MODEL_RESIZE,
+        link(MODEL_UPSCALE, 0),
+        multiplier,
+        model_scale,
+    );
+    add_output(&mut g, &out_images, prefix);
+    Value::Object(g)
+}
+
+fn graph_relay_vsr(
+    unet: &str,
+    vae: &str,
+    (model_scale, detail): (f64, f64),
+    video: &str,
+    multiplier: f64,
+    seed: u64,
+    prefix: &str,
+) -> Value {
+    let mut g = Map::new();
+    add_seedvr2_loaders(&mut g, unet, vae, video);
+    node(
+        &mut g,
+        RELAY_COND,
+        "RelayVSRConditioning",
+        json!({
+            "model": link(UNET, 0),
+            "images": link(COMPONENTS, 0),
+        }),
+    );
+    node(
+        &mut g,
+        RELAY_SAMPLE,
+        "KSampler",
+        json!({
+            "model": link(UNET, 0),
+            "positive": link(RELAY_COND, 0),
+            "negative": link(RELAY_COND, 0),
+            "latent_image": link(RELAY_COND, 1),
+            "seed": seed,
+            "steps": 1,
+            "cfg": 1.0,
+            "sampler_name": "euler",
+            "scheduler": "simple",
+            "denoise": 1.0,
+        }),
+    );
+    node(
+        &mut g,
+        RELAY_DECODE,
+        "VSRDecode",
+        json!({
+            "vae": link(VAE, 0),
+            "samples": link(RELAY_SAMPLE, 0),
+            "images": link(COMPONENTS, 0),
+            "detail": detail,
+        }),
+    );
+    let out_images = maybe_rescale(
+        &mut g,
+        RELAY_RESIZE,
+        link(RELAY_DECODE, 0),
+        multiplier,
+        model_scale,
+    );
+    add_output(&mut g, &out_images, prefix);
+    Value::Object(g)
+}
+
+/// Builds the ComfyUI prompt graph for a resolved upscaler (`SeedVR2`, `RelayVSR`, or Spandrel `Model`).
 #[must_use]
 pub fn graph_for_resolved(
     resolved: &ResolvedUpscale,
@@ -390,44 +508,22 @@ pub fn graph_for_resolved(
         }
         ResolvedUpscale::Model {
             model, model_scale, ..
-        } => {
-            let mut g = Map::new();
-            add_video_input(&mut g, video);
-            node(
-                &mut g,
-                MODEL_LOADER,
-                "UpscaleModelLoader",
-                json!({"model_name": model}),
-            );
-            node(
-                &mut g,
-                MODEL_UPSCALE,
-                "ImageUpscaleWithModel",
-                json!({
-                    "upscale_model": link(MODEL_LOADER, 0),
-                    "image": link(COMPONENTS, 0),
-                }),
-            );
-            let out_images = if (multiplier - model_scale).abs() > 0.01 && *model_scale > 0.0 {
-                let ratio = ((multiplier / model_scale) * 1000.0).round() / 1000.0;
-                node(
-                    &mut g,
-                    MODEL_RESIZE,
-                    "ResizeImageMaskNode",
-                    json!({
-                        "input": link(MODEL_UPSCALE, 0),
-                        "resize_type": "scale by multiplier",
-                        "resize_type.multiplier": ratio,
-                        "scale_method": "lanczos",
-                    }),
-                );
-                link(MODEL_RESIZE, 0)
-            } else {
-                link(MODEL_UPSCALE, 0)
-            };
-            add_output(&mut g, &out_images, prefix);
-            Value::Object(g)
-        }
+        } => graph_model(model, *model_scale, video, multiplier, prefix),
+        ResolvedUpscale::RelayVsr {
+            unet,
+            vae,
+            model_scale,
+            detail,
+            ..
+        } => graph_relay_vsr(
+            unet,
+            vae,
+            (*model_scale, *detail),
+            video,
+            multiplier,
+            seed,
+            prefix,
+        ),
     }
 }
 
@@ -652,6 +748,61 @@ mod tests {
             1.118
         );
         assert_eq!(scaled[CREATE]["inputs"]["images"], json!([MODEL_RESIZE, 0]));
+        assert_all_links_valid(&scaled);
+    }
+
+    #[test]
+    fn relay_vsr_builds_native_wan_vsr_graph_and_only_resizes_when_multiplier_differs() {
+        let resolved = ResolvedUpscale::RelayVsr {
+            unet: "relayvsr_x2_lightx2v_int8_convrot.safetensors".into(),
+            vae: "relayvsr_flash_vae_x2_fp32.safetensors".into(),
+            multiplier: 2.0,
+            model_scale: 2.0,
+            detail: 0.8,
+        };
+        let exact = graph_for_resolved(
+            &resolved,
+            "vd-up-j1-t2.mp4",
+            2.0,
+            192,
+            1.66,
+            77,
+            "tmp/j1-t2",
+        );
+        assert_eq!(
+            exact[UNET]["inputs"]["unet_name"],
+            "relayvsr_x2_lightx2v_int8_convrot.safetensors"
+        );
+        assert_eq!(
+            exact[VAE]["inputs"]["vae_name"],
+            "relayvsr_flash_vae_x2_fp32.safetensors"
+        );
+        assert_eq!(exact[RELAY_COND]["class_type"], "RelayVSRConditioning");
+        assert_eq!(exact[RELAY_SAMPLE]["class_type"], "KSampler");
+        assert_eq!(exact[RELAY_SAMPLE]["inputs"]["steps"], 1);
+        assert_eq!(exact[RELAY_SAMPLE]["inputs"]["cfg"], 1.0);
+        assert_eq!(exact[RELAY_SAMPLE]["inputs"]["seed"], 77);
+        assert_eq!(exact[RELAY_DECODE]["class_type"], "VSRDecode");
+        assert_eq!(exact[RELAY_DECODE]["inputs"]["detail"], 0.8);
+        assert_eq!(exact[CREATE]["inputs"]["images"], json!([RELAY_DECODE, 0]));
+        assert!(exact.get(RELAY_RESIZE).is_none());
+        assert_all_links_valid(&exact);
+
+        let scaled = graph_for_resolved(
+            &resolved,
+            "vd-up-j1-t2.mp4",
+            2.236,
+            124,
+            1.0,
+            77,
+            "tmp/j1-t2",
+        );
+        assert_eq!(scaled[RELAY_RESIZE]["class_type"], "ResizeImageMaskNode");
+        assert_eq!(
+            scaled[RELAY_RESIZE]["inputs"]["resize_type.multiplier"],
+            1.118
+        );
+        assert_eq!(scaled[CREATE]["inputs"]["images"], json!([RELAY_RESIZE, 0]));
         assert_all_links_valid(&scaled);
     }
 }

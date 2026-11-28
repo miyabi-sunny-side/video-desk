@@ -39,6 +39,8 @@ pub enum UpscaleKind {
     /// Lightweight pixel-space super-resolution model via `UpscaleModelLoader` +
     /// `ImageUpscaleWithModel` (SPAN, `RealPLKSR`, ESRGAN, etc.).
     Model,
+    /// Native ComfyUI `RelayVSR` sparse-keyframe one-step diffusion + Flash decoder.
+    RelayVsr,
 }
 
 /// One named upscaling preset offered in the UI's `清書設定` modal.
@@ -48,10 +50,12 @@ pub struct UpscaleChoice {
     pub name: String,
     #[serde(default)]
     pub kind: UpscaleKind,
-    /// For `seedvr2`: diffusion model filename (defaults to parent `upscale.unet`).
+    /// For `seedvr2` / `relay_vsr`: diffusion model filename (defaults to parent `upscale.unet`
+    /// for `seedvr2`, required for `relay_vsr`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unet: Option<String>,
-    /// For `seedvr2`: VAE filename (defaults to parent `upscale.vae`).
+    /// For `seedvr2` / `relay_vsr`: VAE / Flash decoder filename (defaults to parent `upscale.vae`
+    /// for `seedvr2`, required for `relay_vsr`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vae: Option<String>,
     /// For `seedvr2`: color correction (`"none"`, `"wavelet"`, `"lab"`, `"adain"`).
@@ -63,9 +67,12 @@ pub struct UpscaleChoice {
     /// For `model`: filename inside ComfyUI's `models/upscale_models/`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// For `model`: native upscale factor of the model (default `2.0`).
+    /// For `model` / `relay_vsr`: native upscale factor of the checkpoint (default `2.0`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_scale: Option<f64>,
+    /// For `relay_vsr`: `VSRDecode` detail residual strength (`0.0..=1.0`, default `1.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<f64>,
 }
 
 /// Concrete upscaler parameters resolved for a single take execution.
@@ -83,6 +90,13 @@ pub enum ResolvedUpscale {
         multiplier: f64,
         model_scale: f64,
     },
+    RelayVsr {
+        unet: String,
+        vae: String,
+        multiplier: f64,
+        model_scale: f64,
+        detail: f64,
+    },
 }
 
 impl ResolvedUpscale {
@@ -90,7 +104,7 @@ impl ResolvedUpscale {
     #[must_use]
     pub fn model_file(&self) -> &str {
         match self {
-            Self::Seedvr2 { unet, .. } => unet,
+            Self::Seedvr2 { unet, .. } | Self::RelayVsr { unet, .. } => unet,
             Self::Model { model, .. } => model,
         }
     }
@@ -99,7 +113,9 @@ impl ResolvedUpscale {
     #[must_use]
     pub const fn multiplier(&self) -> f64 {
         match self {
-            Self::Seedvr2 { multiplier, .. } | Self::Model { multiplier, .. } => *multiplier,
+            Self::Seedvr2 { multiplier, .. }
+            | Self::Model { multiplier, .. }
+            | Self::RelayVsr { multiplier, .. } => *multiplier,
         }
     }
 }
@@ -209,6 +225,13 @@ impl Upscale {
                     model: choice.model.clone().unwrap_or_default(),
                     multiplier: self.multiplier,
                     model_scale: choice.model_scale.unwrap_or(2.0),
+                },
+                UpscaleKind::RelayVsr => ResolvedUpscale::RelayVsr {
+                    unet: choice.unet.clone().unwrap_or_default(),
+                    vae: choice.vae.clone().unwrap_or_default(),
+                    multiplier: self.multiplier,
+                    model_scale: choice.model_scale.unwrap_or(2.0),
+                    detail: choice.detail.unwrap_or(1.0),
                 },
             };
         }
@@ -908,6 +931,108 @@ fn url(name: &str, value: &mut String) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_seedvr2_choice(choice: &UpscaleChoice) -> Result<(), String> {
+    if choice.unet.as_deref().is_some_and(|s| s.trim().is_empty()) {
+        return Err(format!("upscale.choices {:?}: unet is empty", choice.name));
+    }
+    if choice.vae.as_deref().is_some_and(|s| s.trim().is_empty()) {
+        return Err(format!("upscale.choices {:?}: vae is empty", choice.name));
+    }
+    if choice
+        .scale_method
+        .as_deref()
+        .is_some_and(|s| s.trim().is_empty())
+    {
+        return Err(format!(
+            "upscale.choices {:?}: scale_method is empty",
+            choice.name
+        ));
+    }
+    if let Some(cc) = choice.color_correction.as_deref()
+        && !UPSCALE_COLOR_CORRECTIONS.contains(&cc)
+    {
+        return Err(format!(
+            "upscale.choices {:?}: color_correction {cc:?} is not one of none, wavelet, lab, adain",
+            choice.name
+        ));
+    }
+    if choice.model.is_some() || choice.model_scale.is_some() || choice.detail.is_some() {
+        return Err(format!(
+            "upscale.choices {:?}: model/model_scale/detail are not valid for kind: seedvr2",
+            choice.name
+        ));
+    }
+    Ok(())
+}
+
+fn validate_model_choice(choice: &UpscaleChoice) -> Result<(), String> {
+    if choice.model.as_deref().is_none_or(|s| s.trim().is_empty()) {
+        return Err(format!(
+            "upscale.choices {:?}: model is required for kind: model",
+            choice.name
+        ));
+    }
+    if let Some(scale) = choice.model_scale
+        && !(scale.is_finite() && (1.0..=8.0).contains(&scale))
+    {
+        return Err(format!(
+            "upscale.choices {:?}: model_scale {scale} is outside 1.0 to 8.0",
+            choice.name
+        ));
+    }
+    if choice.unet.is_some()
+        || choice.vae.is_some()
+        || choice.color_correction.is_some()
+        || choice.scale_method.is_some()
+        || choice.detail.is_some()
+    {
+        return Err(format!(
+            "upscale.choices {:?}: seedvr2/relay_vsr fields are not valid for kind: model",
+            choice.name
+        ));
+    }
+    Ok(())
+}
+
+fn validate_relay_vsr_choice(choice: &UpscaleChoice) -> Result<(), String> {
+    if choice.unet.as_deref().is_none_or(|s| s.trim().is_empty()) {
+        return Err(format!(
+            "upscale.choices {:?}: unet is required for kind: relay_vsr",
+            choice.name
+        ));
+    }
+    if choice.vae.as_deref().is_none_or(|s| s.trim().is_empty()) {
+        return Err(format!(
+            "upscale.choices {:?}: vae is required for kind: relay_vsr",
+            choice.name
+        ));
+    }
+    if let Some(scale) = choice.model_scale
+        && !(scale.is_finite() && (1.0..=8.0).contains(&scale))
+    {
+        return Err(format!(
+            "upscale.choices {:?}: model_scale {scale} is outside 1.0 to 8.0",
+            choice.name
+        ));
+    }
+    if let Some(detail) = choice.detail
+        && !(detail.is_finite() && (0.0..=1.0).contains(&detail))
+    {
+        return Err(format!(
+            "upscale.choices {:?}: detail {detail} is outside 0.0 to 1.0",
+            choice.name
+        ));
+    }
+    if choice.model.is_some() || choice.color_correction.is_some() || choice.scale_method.is_some()
+    {
+        return Err(format!(
+            "upscale.choices {:?}: model/color_correction/scale_method are not valid for kind: relay_vsr",
+            choice.name
+        ));
+    }
+    Ok(())
+}
+
 fn validate_upscale_choice<'a>(
     choice: &'a UpscaleChoice,
     seen: &mut std::collections::HashSet<&'a str>,
@@ -922,66 +1047,10 @@ fn validate_upscale_choice<'a>(
         ));
     }
     match choice.kind {
-        UpscaleKind::Seedvr2 => {
-            if choice.unet.as_deref().is_some_and(|s| s.trim().is_empty()) {
-                return Err(format!("upscale.choices {:?}: unet is empty", choice.name));
-            }
-            if choice.vae.as_deref().is_some_and(|s| s.trim().is_empty()) {
-                return Err(format!("upscale.choices {:?}: vae is empty", choice.name));
-            }
-            if choice
-                .scale_method
-                .as_deref()
-                .is_some_and(|s| s.trim().is_empty())
-            {
-                return Err(format!(
-                    "upscale.choices {:?}: scale_method is empty",
-                    choice.name
-                ));
-            }
-            if let Some(cc) = choice.color_correction.as_deref()
-                && !UPSCALE_COLOR_CORRECTIONS.contains(&cc)
-            {
-                return Err(format!(
-                    "upscale.choices {:?}: color_correction {cc:?} is not one of none, wavelet, lab, adain",
-                    choice.name
-                ));
-            }
-            if choice.model.is_some() || choice.model_scale.is_some() {
-                return Err(format!(
-                    "upscale.choices {:?}: model/model_scale is only valid for kind: model",
-                    choice.name
-                ));
-            }
-        }
-        UpscaleKind::Model => {
-            if choice.model.as_deref().is_none_or(|s| s.trim().is_empty()) {
-                return Err(format!(
-                    "upscale.choices {:?}: model is required for kind: model",
-                    choice.name
-                ));
-            }
-            if let Some(scale) = choice.model_scale
-                && !(scale.is_finite() && (1.0..=8.0).contains(&scale))
-            {
-                return Err(format!(
-                    "upscale.choices {:?}: model_scale {scale} is outside 1.0 to 8.0",
-                    choice.name
-                ));
-            }
-            if choice.unet.is_some()
-                || choice.vae.is_some()
-                || choice.color_correction.is_some()
-                || choice.scale_method.is_some()
-            {
-                return Err(format!(
-                    "upscale.choices {:?}: seedvr2 fields are not valid for kind: model",
-                    choice.name
-                ));
-            }
-        }
+        UpscaleKind::Seedvr2 => validate_seedvr2_choice(choice),
+        UpscaleKind::Model => validate_model_choice(choice),
+        UpscaleKind::RelayVsr => validate_relay_vsr_choice(choice),
     }
-    Ok(())
 }
 
 fn validate_upscale(upscale: &Upscale) -> Result<(), String> {
@@ -1979,13 +2048,18 @@ mod tests {
     - name: SPAN 2x
       kind: model
       model: 2xNomosUni_span_multijpg_ldl.safetensors
+    - name: RelayVSR 2x
+      kind: relay_vsr
+      unet: relayvsr_x2_lightx2v_int8_convrot.safetensors
+      vae: relayvsr_flash_vae_x2_fp32.safetensors
+      detail: 0.8
 "
         );
         let up = parse(&yaml, Some("/h"))
             .expect("valid presets")
             .upscale
             .expect("upscale");
-        assert_eq!(up.choices.len(), 3);
+        assert_eq!(up.choices.len(), 4);
         assert_eq!(up.default_preset(true), Some("SeedVR2 3B (FP16)"));
         assert_eq!(up.default_preset(false), Some("SeedVR2 7B (FP16 / lab)"));
         assert_eq!(
@@ -2016,6 +2090,17 @@ mod tests {
                 model_scale: 2.0,
             }
         );
+        assert_eq!(
+            up.resolve(Some("RelayVSR 2x"), None),
+            ResolvedUpscale::RelayVsr {
+                unet: "relayvsr_x2_lightx2v_int8_convrot.safetensors".into(),
+                vae: "relayvsr_flash_vae_x2_fp32.safetensors".into(),
+                multiplier: 2.0,
+                model_scale: 2.0,
+                detail: 0.8,
+            }
+        );
+        assert!(up.validate_preset(Some("RelayVSR 2x"), false).is_ok());
         assert!(up.validate_preset(Some("SPAN 2x"), false).is_ok());
         assert!(up.validate_preset(Some("missing"), false).is_err());
 
@@ -2035,6 +2120,13 @@ mod tests {
             // invalid color_correction on preset
             format!(
                 "{SAMPLE}upscale:\n  unet: u.safetensors\n  vae: v.safetensors\n  choices:\n    - name: BadColor\n      color_correction: neon\n"
+            ),
+            // kind: relay_vsr missing vae or out-of-range detail
+            format!(
+                "{SAMPLE}upscale:\n  unet: u.safetensors\n  vae: v.safetensors\n  choices:\n    - name: NoVae\n      kind: relay_vsr\n      unet: r.safetensors\n"
+            ),
+            format!(
+                "{SAMPLE}upscale:\n  unet: u.safetensors\n  vae: v.safetensors\n  choices:\n    - name: BadDetail\n      kind: relay_vsr\n      unet: r.safetensors\n      vae: rv.safetensors\n      detail: 1.5\n"
             ),
         ] {
             assert!(parse(&bad, Some("/h")).is_err(), "{bad}");
