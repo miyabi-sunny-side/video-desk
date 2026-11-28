@@ -692,16 +692,66 @@ export function clock(seconds: number): string {
 }
 
 /** What a take is made with, as far as it tells how long it takes. */
-interface Models {
+export interface Timed {
   model: Take["model"];
   image_model: Take["image_model"];
+  sample_steps?: Take["sample_steps"];
+  megapixels?: Take["megapixels"];
+  upscaled_from?: Take["upscaled_from"];
+  upscale_megapixels?: Take["upscale_megapixels"];
 }
 
-/** Whether two takes take their time the same way: made with the same file, sampled in as many steps or at the same size. */
-function sameModel(a: Models, b: Models): boolean {
+/** Resolves a `Job` to its shown take because per-take overrides (`upscaled_from`, `sample_steps`, `megapixels`) live on `takes`. */
+function timedOf(made: Timed | Job): Timed {
+  if ("takes" in made) {
+    return made.takes.find((take) => take.n === made.take) ?? made;
+  }
+  return made;
+}
+
+/** Which kind of GPU pass a take runs: pure SeedVR2 upscale, two-stage refine->upscale, or normal generation. */
+function passKind(take: Timed): "upscale" | "finish" | "generate" {
+  if (take.upscaled_from !== undefined) {
+    return "upscale";
+  }
+  if (take.upscale_megapixels !== undefined) {
+    return "finish";
+  }
+  return "generate";
+}
+
+/** Effective video sampling step count for a take (explicit draft override, else model default). */
+function videoSteps(take: Timed): number | undefined {
+  return take.sample_steps ?? take.model?.steps;
+}
+
+/** Whether two takes take their time the same way: same pass kind, resolution/upscale target, and (when running a generator) same model file and sampling steps. */
+function sameWork(a: Timed, b: Timed): boolean {
+  const kind = passKind(a);
+  if (kind !== passKind(b)) {
+    return false;
+  }
+  if (kind === "upscale") {
+    // Pure SeedVR2 upscaling depends on clip length (`job.seconds`), source resolution,
+    // and target megapixels — not the original video generator model.
+    return (
+      (a.megapixels ?? null) === (b.megapixels ?? null) &&
+      (a.upscale_megapixels ?? null) === (b.upscale_megapixels ?? null)
+    );
+  }
+  if (kind === "finish") {
+    // Two-stage refine -> upscale runs both the video generator and SeedVR2.
+    return (
+      a.model?.unet === b.model?.unet &&
+      videoSteps(a) === videoSteps(b) &&
+      (a.megapixels ?? null) === (b.megapixels ?? null) &&
+      (a.upscale_megapixels ?? null) === (b.upscale_megapixels ?? null)
+    );
+  }
   return (
     a.model?.unet === b.model?.unet &&
-    a.model?.steps === b.model?.steps &&
+    videoSteps(a) === videoSteps(b) &&
+    (a.megapixels ?? null) === (b.megapixels ?? null) &&
     a.image_model?.unet === b.image_model?.unet &&
     a.image_model?.megapixels === b.image_model?.megapixels
   );
@@ -712,12 +762,13 @@ function stepsOf(job: Job): number {
   return 1 + (job.steps?.length ?? 0);
 }
 
-/** How long a take of `like` made with the models of `made` (the take the job shows, unless another is named) usually took to generate: the median of the takes that were made with them, of the jobs of its kind and length, and for a still made in as many steps. */
+/** How long a take of `like` made with the same work as `made` (the take `like` shows, unless another is named) usually took to generate: the median of matching completed takes of the same kind, length, and still step count. */
 export function usual(
   jobs: Job[],
   like: Job,
-  made: Models = like,
+  made: Timed | Job = like,
 ): number | null {
+  const target = timedOf(made);
   const times = jobs
     .filter(
       (job) =>
@@ -726,7 +777,7 @@ export function usual(
         stepsOf(job) === stepsOf(like),
     )
     .flatMap((job) => job.takes)
-    .filter((take) => take.phase === "done" && sameModel(take, made))
+    .filter((take) => take.phase === "done" && sameWork(take, target))
     .map((take) => take.took.generating)
     .filter((time): time is number => time !== null)
     .sort((a, b) => a - b);

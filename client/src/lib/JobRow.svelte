@@ -1,12 +1,12 @@
 <script lang="ts">
   import type { HTMLButtonAttributes } from "svelte/elements";
 
-  import type { Job, Take } from "./api";
+  import type { Job } from "./api";
   import Icon from "./Icon.svelte";
   import { gripName } from "./order";
   import { menuOpener, middleClick } from "./press";
   import { dropsJob, made as hasMade, takeFile, tally, viewed } from "./takes";
-  import { kindName, status, unfinished } from "./view";
+  import { kindName, status, unfinished, type Timed } from "./view";
   import { isMilestone, needsReview, takeBadges } from "./workbench";
 
   let {
@@ -28,8 +28,8 @@
     job: Job;
     /** The time, in seconds since the epoch. */
     now: number;
-    /** How long a take of this job made with the models of `made` usually takes to generate. */
-    usual: (made: Pick<Take, "model" | "image_model">) => number | null;
+    /** How long a take of this job made the same way as `made` usually takes to generate. */
+    usual: (made: Timed | Job) => number | null;
     /** Which of the videos an export joins this is, from 1; `null` for a job that is none of them. */
     number: number | null;
     /** What the grip does when it is taken or a key is pressed on it: the list owns the order. */

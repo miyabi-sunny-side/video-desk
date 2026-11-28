@@ -362,6 +362,85 @@ describe("usual", () => {
     expect(usual(jobs, both)).toBe(40);
     expect(usual(jobs, job({ model: MODEL_B }))).toBe(120);
   });
+
+  it("separates SeedVR2 upscales, two-stage 1MP finishes, and draft quality tiers from normal generation", () => {
+    const baseTake = job().takes[0];
+    const took = (generating: number) => ({
+      writing: 1,
+      waiting: 1,
+      swapping: null,
+      generating,
+    });
+    const makeTake = (
+      n: number,
+      generating: number,
+      extra: Partial<typeof baseTake> = {},
+    ) => ({
+      ...baseTake,
+      n,
+      took: took(generating),
+      ...extra,
+    });
+
+    const normalFull = makeTake(1, 120);
+    const draft2step = makeTake(2, 22, { sample_steps: 2, megapixels: 0.2 });
+    const draft04 = makeTake(3, 45, { sample_steps: 2 });
+    const upscale2xA = makeTake(4, 480, { upscaled_from: 1 });
+    const upscale2xB = makeTake(5, 470, {
+      model: MODEL_B,
+      upscaled_from: 1,
+    });
+    const upscale1mp = makeTake(6, 180, {
+      megapixels: 0.2,
+      upscaled_from: 2,
+      upscale_megapixels: 1.0,
+    });
+    const finish1mp = makeTake(7, 250, {
+      megapixels: 0.2,
+      upscale_megapixels: 1.0,
+    });
+
+    const history = [
+      job({
+        seconds: 8,
+        takes: [
+          normalFull,
+          draft2step,
+          draft04,
+          upscale2xA,
+          upscale2xB,
+          upscale1mp,
+          finish1mp,
+        ],
+      }),
+    ];
+
+    const active = job({
+      seconds: 8,
+      take: 8,
+      takes: [
+        normalFull,
+        makeTake(8, 0, { phase: "generating", upscaled_from: 1 }),
+      ],
+    });
+
+    // Normal full generation never mixes with drafts or SeedVR2 upscales
+    expect(usual(history, active, normalFull)).toBe(120);
+    // Draft 0.2MP 2step and 0.4MP 2step keep their own medians
+    expect(usual(history, active, draft2step)).toBe(22);
+    expect(usual(history, active, draft04)).toBe(45);
+    // Pure 2x SeedVR2 upscales share history across video models (480 & 470 -> median 475),
+    // and passing the Job itself resolves its shown take (`take: 8`, upscaled_from: 1)
+    expect(usual(history, active, active.takes[1])).toBe(475);
+    expect(usual(history, active)).toBe(475);
+    // Direct 1MP upscale and two-stage refine->1MP stay separate from each other and from 2x upscale
+    expect(usual(history, active, upscale1mp)).toBe(180);
+    expect(usual(history, active, finish1mp)).toBe(250);
+    // Before any matching upscale exists, returns null instead of falling back to the 2-minute normal video ETA
+    const onlyNormal = [job({ seconds: 8, takes: [normalFull] })];
+    expect(usual(onlyNormal, active)).toBeNull();
+    expect(usual(onlyNormal, active, active.takes[1])).toBeNull();
+  });
 });
 
 describe("status", () => {

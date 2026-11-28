@@ -39,6 +39,7 @@
     thumbName,
     unfinished,
     when,
+    type Timed,
   } from "./view";
   import {
     canCopyStyleFrom,
@@ -96,7 +97,7 @@
     job: Job;
     info: Info;
     now: number;
-    usual: (made: Pick<Take, "model" | "image_model">) => number | null;
+    usual: (made: Timed | Job) => number | null;
     fps: number;
     /** Wide theater mode when the left column is collapsed. */
     wide?: boolean;
