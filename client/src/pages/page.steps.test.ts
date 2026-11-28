@@ -29,6 +29,7 @@ import {
   rowTexts,
   rowWords,
   send,
+  toWorkbench,
   unfold,
   words,
 } from "../testing/page";
@@ -98,6 +99,7 @@ it("a row grows below the last once something is written in it, and an order of 
 
   // one row: as a still was always ordered
   await made(desk, job.id, "still");
+  await toWorkbench();
   for (const n of [3, 2]) {
     await fill(rowWords(n), "");
   }
@@ -135,6 +137,7 @@ it("a row of pictures alone stays in the form but is not sent, and an order whos
   ]);
 
   // no row says anything: the order goes without a picture, and the desk refuses it
+  await toWorkbench();
   for (const n of [1, 3]) {
     await fill(rowWords(n), "");
   }
@@ -223,6 +226,7 @@ it("the pencil puts every row back, and the rows wait while the form orders a vi
   const job = await send(desk);
   await made(desk, job.id, "still");
   // video and still drafts stay independent: switching to video restores video's own draft
+  await toWorkbench();
   await pickKind("動画");
   expect((words() as HTMLTextAreaElement).value).toBe("動画の下書き");
   expect(screen.queryByRole("textbox", { name: "2 行目" })).toBeNull();

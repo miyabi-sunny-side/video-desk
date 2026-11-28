@@ -244,6 +244,7 @@ it("a file that was a reference picture of an order is offered under its label t
   desk.stocks("default", refs);
 
   // the next window of a reference picture has it under the label
+  await toWorkbench();
   picker = await openRefs();
   const cat = await within(picker).findByRole("button", { name: "猫.png" });
   expect(pictureNames(picker)).toEqual(["猫.png"]);

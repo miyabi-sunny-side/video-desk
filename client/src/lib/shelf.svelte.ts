@@ -7,15 +7,14 @@ import {
   type Info,
   type Label,
 } from "./api";
-import { currentLabel, loadLabel, saveLabel } from "./labels";
+import { currentLabel, DEFAULT_LABEL } from "./labels";
+import { navigate, router, syncRoute } from "./router.svelte";
+import { routePath, type AppRoute } from "./routes";
 
-interface Shelf {
+interface ShelfState {
   labels: Label[] | null;
-  current: string;
   /** What the server offers, once it said so. */
   info: Info | null;
-  /** The label whose videos are played one after the other: the page shows that under its tab, and under no other. */
-  preview: string | null;
   /** Where the queue stands, once it was read: whether anyone holds it. */
   hold: Holding | null;
   /** An open card of a video shows the last frames of its takes side by side in the place of its player, where two or more were made. The page keeps it until it is read anew. */
@@ -23,45 +22,125 @@ interface Shelf {
 }
 
 /** What the page knows before it has read anything. */
-function unread(): Shelf {
+function unread(): ShelfState {
   return {
     labels: null,
-    current: loadLabel(),
     info: null,
-    preview: null,
     hold: null,
     lastFrames: false,
   };
 }
 
-/** The labels and the tab that is open, shared by the header and the page. */
-export const shelf = $state<Shelf>(unread());
+const state = $state<ShelfState>(unread());
+
+/** Last visited non-preview route for each label during this session so switching tabs returns to where the user left off. */
+const rememberedRoutes = new Map<string, AppRoute>();
+
+/** The labels and the active URL-backed tab state, shared by the header and the page. */
+export const shelf = {
+  get labels(): Label[] | null {
+    return state.labels;
+  },
+  set labels(value: Label[] | null) {
+    state.labels = value;
+  },
+  get current(): string {
+    return router.route.label;
+  },
+  get info(): Info | null {
+    return state.info;
+  },
+  set info(value: Info | null) {
+    state.info = value;
+  },
+  get preview(): string | null {
+    return router.route.kind === "preview" ? router.route.label : null;
+  },
+  get hold(): Holding | null {
+    return state.hold;
+  },
+  set hold(value: Holding | null) {
+    state.hold = value;
+  },
+  get lastFrames(): boolean {
+    return state.lastFrames;
+  },
+  set lastFrames(value: boolean) {
+    state.lastFrames = value;
+  },
+};
+
+/** Records the latest non-preview route for `label` so returning to its tab reopens that page. */
+export function rememberRoute(label: string, route: AppRoute): void {
+  if (route.kind !== "preview") {
+    rememberedRoutes.set(label, route);
+  }
+}
+
+/** Clears remembered route state for a deleted label. */
+export function forgetLabelRoute(label: string): void {
+  rememberedRoutes.delete(label);
+}
 
 /** Forgets what was read, as a page that is read anew does: for a test, which reads the page anew in one document. */
 export function forget(): void {
-  Object.assign(shelf, unread());
+  Object.assign(state, unread());
+  rememberedRoutes.clear();
+  syncRoute();
 }
 
-/** Opens a tab, and remembers it for the next visit. */
+/** Opens a label tab via the History API router, restoring its remembered page if visited earlier. */
 export function select(id: string): void {
-  shelf.current = id;
-  saveLabel(id);
+  if (id === router.route.label) {
+    if (router.route.kind === "preview") {
+      exitPreview();
+    }
+    return;
+  }
+  const target: AppRoute = rememberedRoutes.get(id) ?? {
+    kind: "label",
+    label: id,
+    view: null,
+  };
+  navigate(routePath(target));
 }
 
 /** Reads the labels again. A tab whose label is gone gives way to the default label. */
 export async function refreshLabels(): Promise<void> {
   const labels = await fetchLabels();
-  shelf.labels = labels;
+  state.labels = labels;
+  const known = new Set(labels.map((label) => label.id));
+  for (const id of rememberedRoutes.keys()) {
+    if (!known.has(id)) {
+      rememberedRoutes.delete(id);
+    }
+  }
   const current = currentLabel(labels, shelf.current);
   if (current !== shelf.current) {
-    select(current);
+    navigate(routePath({ kind: "label", label: DEFAULT_LABEL, view: null }), {
+      replace: true,
+    });
   }
 }
 
 /** Has a label's videos played one after the other, as an export would join them. Its tab opens. */
 export function askPreview(id: string): void {
-  select(id);
-  shelf.preview = id;
+  const view = id === router.route.label ? router.route.view : null;
+  navigate(routePath({ kind: "preview", label: id, view }));
+}
+
+/** Leaves preview mode back to the label's remembered page (or its creation workbench). */
+export function exitPreview(opts?: { replace?: boolean }): void {
+  if (router.route.kind !== "preview") {
+    return;
+  }
+  const label = router.route.label;
+  const target: AppRoute = rememberedRoutes.get(label) ?? {
+    kind: "label",
+    label,
+    view: router.route.view,
+  };
+  navigate(routePath(target), opts);
 }
 
 /** Counts the changes the page made to the holds, begun and answered: a reading begun before one was answered shows what came before it, and is not shown. */
@@ -72,7 +151,7 @@ export async function refreshHold(): Promise<void> {
   const at = holdChanges;
   const holding = await fetchHold();
   if (at === holdChanges) {
-    shelf.hold = holding;
+    state.hold = holding;
   }
 }
 
@@ -80,7 +159,7 @@ export async function refreshHold(): Promise<void> {
 export async function toggleHold(): Promise<void> {
   holdChanges += 1;
   try {
-    shelf.hold = shelf.hold?.held ? await resumeQueue() : await holdQueue();
+    state.hold = state.hold?.held ? await resumeQueue() : await holdQueue();
   } finally {
     holdChanges += 1;
   }

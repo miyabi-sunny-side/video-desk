@@ -1,15 +1,12 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import type { Label } from "./api";
 import {
   DEFAULT_LABEL,
-  LABEL_STORAGE_KEY,
   currentLabel,
   labelProblem,
-  loadLabel,
   hiddenTabs,
   menuPlace,
-  saveLabel,
   stepTab,
   zoneLine,
   zoneWarning,
@@ -37,17 +34,6 @@ describe("currentLabel", () => {
   it("falls back to the default label when the chosen one is gone", () => {
     expect(currentLabel(labels, "gone")).toBe(DEFAULT_LABEL);
     expect(currentLabel([], "a")).toBe(DEFAULT_LABEL);
-  });
-});
-
-describe("the chosen tab", () => {
-  afterEach(() => window.localStorage.clear());
-
-  it("is remembered", () => {
-    expect(loadLabel()).toBe(DEFAULT_LABEL);
-    saveLabel("a");
-    expect(window.localStorage.getItem(LABEL_STORAGE_KEY)).toBe("a");
-    expect(loadLabel()).toBe("a");
   });
 });
 

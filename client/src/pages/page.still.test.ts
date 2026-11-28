@@ -220,6 +220,7 @@ it("editing a KF候補 draft never wipes the video draft's start/end frames or w
   expect(ordered.has("last")).toBe(false);
 
   // back to 本動画カット: both ends and words are untouched
+  await toWorkbench();
   await pickMode("本動画カット");
   expect(shown("開始画")).toBe(start);
   expect(
@@ -236,6 +237,7 @@ it("editing a KF候補 draft never wipes the video draft's start/end frames or w
   expect(files(video, "last")).toEqual(["tall.png"]);
 
   // removing 開始画 leaves KF候補's 元画像 untouched
+  await toWorkbench();
   await fireEvent.click(
     within(slot("開始画")).getByRole("button", { name: "開始画を外す" }),
   );
@@ -491,6 +493,8 @@ it("a still under an R18 label shows under its tab alone", async () => {
   await waitFor(() =>
     expect(cards().at(-1)?.getAttribute("data-phase")).toBe("done"),
   );
+  // Returning to 別室 R18 restores its open detail stage; switching to 作成窓口 shows its KF候補 draft
+  await toWorkbench();
   expect(kind("静止画").checked).toBe(true);
 });
 

@@ -195,7 +195,7 @@ it("a row is opened with the keyboard and focuses cleanly in order", async () =>
   expect(document.activeElement).toBe(opener(cards()[1]));
 });
 
-it("selection resets after reload and after switching tabs", async () => {
+it("selection persists via URL across reload and per label when switching tabs", async () => {
   six();
   await sixShown();
   await addLabel("解説", false);
@@ -203,9 +203,13 @@ it("selection resets after reload and after switching tabs", async () => {
   await waitFor(() => expect(cards()).toHaveLength(6));
   await unfold(cards()[0]);
   expect(opened()).toEqual([true, false, false, false, false, false]);
+  expect(window.location.pathname).toBe(
+    `/labels/default/jobs/${cards()[0].id.slice(4)}`,
+  );
+  // Reloading keeps the URL-addressed job open in detail
   await readAnew();
   expect(cards()).toHaveLength(6);
-  expect(opened()).toEqual(NONE_SELECTED);
+  expect(opened()).toEqual([true, false, false, false, false, false]);
   await unfold(cards()[1]);
   await fireEvent.click(tab("解説"));
   await waitFor(() =>
@@ -213,22 +217,28 @@ it("selection resets after reload and after switching tabs", async () => {
       screen.getByRole("tabpanel", { name: "解説" }).getAttribute("data-state"),
     ).toBe("success"),
   );
+  // Returning to 未分類 restores the job that was open there
   await fireEvent.click(tab("未分類"));
   await waitFor(() => expect(cards()).toHaveLength(6));
+  expect(opened()).toEqual([false, true, false, false, false, false]);
+  // Explicit home navigation returns to the creation workbench
+  await toWorkbench();
   expect(opened()).toEqual(NONE_SELECTED);
 });
 
-it("a new order comes in as a compact row, updates its status, and stays in the workbench", async () => {
+it("a new order comes in as a compact row, opens its detail immediately, and updates its status", async () => {
   await ready(desk);
   const first = await order(desk, SIX[0]);
   await made(desk, first.id);
+  await toWorkbench();
   await fill(words(), SIX[1]);
   const job = await send(desk);
   const card = () => cards()[1];
   await waitFor(() =>
     expect(card().querySelector(".words")?.textContent).toBe(SIX[1]),
   );
-  expect(queryDetail()).toBeNull();
+  expect(detail().getAttribute("data-job")).toBe(job.id);
+  expect(window.location.pathname).toBe(`/labels/default/jobs/${job.id}`);
   desk.becomes(job.id, "generating");
   await poll();
   await waitFor(() => expect(standing(card())).toMatch(/生成中 0:0\d/));
@@ -241,6 +251,9 @@ it("a new order comes in as a compact row, updates its status, and stays in the 
   const video = card().querySelector<HTMLElement>("video");
   expect(video && drawn(video)).toBe(true);
   expect(card().querySelectorAll("video[controls]")).toHaveLength(0);
+  expect(opened()).toEqual([false, true]);
+  await toWorkbench();
+  expect(queryDetail()).toBeNull();
   expect(opened()).toEqual([false, false]);
 });
 

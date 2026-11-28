@@ -14,11 +14,13 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { fakeDesk, type Desk } from "../testing/desk";
 import {
+  addLabel,
   asking,
   cardOf,
   cards,
   checkedModels,
   chooseFiles,
+  chooseModel,
   detail,
   dialog,
   enableReorder,
@@ -28,6 +30,7 @@ import {
   listed,
   make,
   model,
+  open,
   opener,
   order,
   orders,
@@ -43,6 +46,7 @@ import {
   shown,
   stillWords,
   switchShelf,
+  tab,
   toWorkbench,
   unfold,
   words,
@@ -646,4 +650,104 @@ it("offers one-shot 清書して 1MP 化 on rough 0.2MP videos, manual archive t
   await waitFor(() => expect(rough.archived).toBeUndefined());
   await switchShelf("作業場");
   await waitFor(() => expect(listed()).toEqual(["霧の森のラフ動画"]));
+});
+
+it("auto-opens detail on submit even with left shelf collapsed, isolates per-label workspaces, and syncs URL via History API", async () => {
+  const kf = desk.has("立ち絵KF", "still");
+  await ready(desk);
+  await waitFor(() => expect(cards()).toHaveLength(1));
+
+  // 1. Open KF detail, collapse left column (<|), click ここからラフ動画, submit -> lands straight in wide detail without reopening left column
+  await unfold(cardOf("立ち絵KF"));
+  await fireEvent.click(
+    screen.getByRole("button", { name: "左カラムをたたむ" }),
+  );
+  expect(document.querySelector(".desk")?.classList.contains("collapsed")).toBe(
+    true,
+  );
+  await fireEvent.click(
+    within(detail()).getByRole("button", { name: "ここからラフ動画" }),
+  );
+  await waitFor(() => expect(shown("開始画")).toMatch(/^blob:/));
+  expect(queryDetail()).toBeNull();
+  await fill(words(), "振り向いて微笑む");
+  await fireEvent.click(make());
+  await waitFor(() => expect(desk.jobs).toHaveLength(2));
+  const created = desk.jobs[1];
+  await waitFor(() => expect(detail().dataset.job).toBe(created.id));
+  expect(window.location.pathname).toBe(`/labels/default/jobs/${created.id}`);
+  expect(document.querySelector(".desk")?.classList.contains("collapsed")).toBe(
+    true,
+  );
+
+  // Reopen left column for multi-label & router checks
+  await fireEvent.click(screen.getByRole("button", { name: "左カラムを開く" }));
+  await toWorkbench();
+  await chooseModel("本体 A");
+  await fill(setting(), "夕方の教室");
+  await fill(words(), "未分類の下書き");
+  await unfold(cardOf("振り向いて微笑む"));
+  expect(window.location.pathname).toBe(`/labels/default/jobs/${created.id}`);
+
+  // 2. Add and switch to another ordinary label: workbench draft & selected page stay completely isolated
+  await addLabel("企画B", false);
+  const labelB = desk.labels.find((l) => l.name === "企画B")!.id;
+  await waitFor(() =>
+    expect(tab("企画B").getAttribute("aria-selected")).toBe("true"),
+  );
+  expect(window.location.pathname).toBe(`/labels/${labelB}`);
+  expect(queryDetail()).toBeNull();
+  expect((setting() as HTMLTextAreaElement).value).toBe("");
+  expect((words() as HTMLTextAreaElement).value).toBe("");
+  expect(shown("開始画")).toBeNull();
+
+  await chooseModel("本体 B");
+  await fill(setting(), "夜の路地裏");
+  await fill(words(), "企画Bの下書き");
+  await pictureInto("開始画", "開始画を選ぶ", png("alley.png"));
+
+  // Switch back to 未分類 -> restores its open job detail AND its own workbench draft
+  await fireEvent.click(tab("未分類"));
+  await waitFor(() => expect(detail().dataset.job).toBe(created.id));
+  expect(window.location.pathname).toBe(`/labels/default/jobs/${created.id}`);
+  await toWorkbench();
+  expect((setting() as HTMLTextAreaElement).value).toBe("夕方の教室");
+  expect((words() as HTMLTextAreaElement).value).toBe("未分類の下書き");
+  expect(checkedModels()).toEqual(["本体 A"]);
+
+  // Switch back to 企画B -> restores its own draft & picture intact
+  await fireEvent.click(tab("企画B"));
+  await waitFor(() =>
+    expect((words() as HTMLTextAreaElement).value).toBe("企画Bの下書き"),
+  );
+  expect((setting() as HTMLTextAreaElement).value).toBe("夜の路地裏");
+  expect(checkedModels()).toEqual(["本体 B"]);
+  expect(shown("開始画")).toMatch(/^blob:/);
+
+  // 3. Browser Back navigates via popstate; F5 reload restores exact label & open job purely from URL (no localStorage hack)
+  const bJob = await send(desk);
+  await waitFor(() =>
+    expect(window.location.pathname).toBe(`/labels/${labelB}/jobs/${bJob.id}`),
+  );
+  expect(window.localStorage.getItem("video-desk:label")).toBeNull();
+
+  // Simulate F5 reload on /labels/:labelB/jobs/:bJob
+  cleanup();
+  open(desk);
+  await waitFor(() => expect(detail().dataset.job).toBe(bJob.id));
+  expect(tab("企画B").getAttribute("aria-selected")).toBe("true");
+  expect(window.location.pathname).toBe(`/labels/${labelB}/jobs/${bJob.id}`);
+
+  // Browser Back goes back from bJob detail to 企画B workbench
+  window.history.back();
+  await waitFor(() => expect(queryDetail()).toBeNull());
+  expect(window.location.pathname).toBe(`/labels/${labelB}`);
+
+  // Header app title link navigates cleanly to / (default label workbench) via History API router
+  await fireEvent.click(screen.getByRole("link", { name: "video-desk" }));
+  await waitFor(() =>
+    expect(tab("未分類").getAttribute("aria-selected")).toBe("true"),
+  );
+  expect(window.location.pathname).toBe("/");
+  expect(queryDetail()).toBeNull();
 });

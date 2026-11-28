@@ -172,10 +172,17 @@ it("what is written under an R18 tab does not show under the other tabs", async 
     expect(words()).toHaveProperty("value", "猫が窓の外を見る"),
   );
 
-  // between two ordinary tabs the form goes along
+  // every label keeps its own creation workbench draft (ordinary tabs never bleed into each other either)
   await addLabel("解説", false);
   await waitFor(() => expect(selected("解説")).toBe("true"));
-  expect(words()).toHaveProperty("value", "猫が窓の外を見る");
+  expect(words()).toHaveProperty("value", "");
+  await fill(words(), "解説の下書き");
+  await click(tab("未分類"));
+  await waitFor(() =>
+    expect(words()).toHaveProperty("value", "猫が窓の外を見る"),
+  );
+  await click(tab("解説"));
+  await waitFor(() => expect(words()).toHaveProperty("value", "解説の下書き"));
 });
 
 it("a change that fails after its tab was left is still said", async () => {

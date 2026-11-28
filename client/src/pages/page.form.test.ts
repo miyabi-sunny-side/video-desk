@@ -338,9 +338,11 @@ it("a video is ordered with a setting above its timeline, both or either alone, 
     "猫が振り向く",
   ]);
   // the timeline alone, and the setting alone
+  await toWorkbench();
   await fill(setting(), "");
   await send(desk);
   expect(orders(desk)[1].has("setting")).toBe(false);
+  await toWorkbench();
   await fill(setting(), scene);
   await fill(words(), "");
   await send(desk);
@@ -350,6 +352,7 @@ it("a video is ordered with a setting above its timeline, both or either alone, 
   ]).toEqual([scene, ""]);
 
   // a still neither shows the setting nor loses it
+  await toWorkbench();
   await fill(words(), "書きかけ");
   await pickKind("静止画");
   expect(screen.queryByRole("textbox", { name: "設定" })).toBeNull();
@@ -400,6 +403,7 @@ it("a job is put back into the form by its words, with its pictures", async () =
   await made(desk, job.id);
   const card = () => cards()[0];
 
+  await toWorkbench();
   await fill(words(), "");
   await fireEvent.click(
     within(slot("終了画")).getByRole("button", { name: "終了画を外す" }),
@@ -445,6 +449,9 @@ it("a job made with a prompt of its own is put back by its words, which make a n
   );
   await fireEvent.click(make());
   await waitFor(() => expect(desk.jobs).toHaveLength(3));
+  await waitFor(() =>
+    expect(detail().getAttribute("data-job")).toBe(desk.jobs[2].id),
+  );
   expect(orders(desk)).toHaveLength(1);
   expect(orders(desk)[0].get("instruction")).toBe("猫が二度振り向く");
   expect(orders(desk)[0].has("prompt")).toBe(false);
@@ -458,6 +465,9 @@ it("a job made with a prompt of its own is put back by its words, which make a n
   await waitFor(() => expect((words() as HTMLTextAreaElement).value).toBe(raw));
   await fireEvent.click(make());
   await waitFor(() => expect(orders(desk)).toHaveLength(2));
+  await waitFor(() =>
+    expect(detail().getAttribute("data-job")).toBe(desk.jobs[3].id),
+  );
   expect(orders(desk)[1].get("instruction")).toBe(raw);
   expect(orders(desk)[1].has("prompt")).toBe(false);
 
@@ -485,6 +495,7 @@ it("a video is made with the model chosen in the form, which keeps it, and a pag
   await made(desk, first.id);
 
   // another model: ComfyUI lets go of the one it holds first, and the card says so
+  await toWorkbench();
   await fill(words(), "二本目");
   within(model()).getByRole("checkbox", { name: "本体 B" }).focus();
   await press(" ");
@@ -495,6 +506,9 @@ it("a video is made with the model chosen in the form, which keeps it, and a pag
   await press("Enter", { ctrlKey: true });
   await waitFor(() => expect(desk.jobs).toHaveLength(2));
   const second = desk.jobs[1];
+  await waitFor(() =>
+    expect(detail().getAttribute("data-job")).toBe(second.id),
+  );
   expect(orders(desk)[1].get("model")).toBe("本体 B");
   desk.becomes(second.id, "swapping");
   await poll();
@@ -553,7 +567,7 @@ it("a video is made with the model chosen in the form, which keeps it, and a pag
   expect(checkedModels()).toEqual(["本体 B"]);
   await waitFor(() => expect(cards()).toHaveLength(4));
 
-  // the choice goes along to an R18 tab, whose form is otherwise its own
+  // each label keeps its own model selection and draft independently
   await chooseModel("本体 A");
   await fill(words(), "こちらの文");
   await fireEvent.click(screen.getByRole("button", { name: "ラベルを足す" }));
@@ -571,19 +585,20 @@ it("a video is made with the model chosen in the form, which keeps it, and a pag
     expect(tab("別室 R18").getAttribute("aria-selected")).toBe("true"),
   );
   await waitFor(() => expect((words() as HTMLTextAreaElement).value).toBe(""));
-  expect(checkedModels()).toEqual(["本体 A"]);
-  await chooseModel("本体 B");
+  // Brand-new label starts from the desk default model, not the previous tab's draft
+  expect(checkedModels()).toEqual(["本体 B"]);
   await fireEvent.click(tab("未分類"));
   await waitFor(() =>
     expect((words() as HTMLTextAreaElement).value).toBe("こちらの文"),
   );
-  expect(checkedModels()).toEqual(["本体 B"]);
+  expect(checkedModels()).toEqual(["本体 A"]);
 });
 
 it("a video is made once more with its own model, and put back into the form with it", async () => {
   await ready(desk);
   await chooseModel("本体 B");
   const first = await order(desk, "一本目");
+  await toWorkbench();
   await chooseModel("本体 A");
   const second = await order(desk, "二本目");
   // each order names its model: what ComfyUI loads for it is the desk's

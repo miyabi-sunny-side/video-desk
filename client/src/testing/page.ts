@@ -139,16 +139,21 @@ export const fill = (box: HTMLElement, text: string) =>
 
 /** Orders `text` with the form, and answers with the job the desk made of it. */
 export async function order(desk: Desk, text: string) {
+  await toWorkbench();
   await fill(words(), text);
   return send(desk);
 }
 
-/** Sends the form, and answers with the job the desk made of it. */
+/** Sends the form, waits for the new job to open in detail, and answers with the job the desk made of it. */
 export async function send(desk: Desk) {
   const before = desk.jobs.length;
   await fireEvent.click(make());
   await waitFor(() => expect(desk.jobs).toHaveLength(before + 1));
-  return desk.jobs[before];
+  const created = desk.jobs[before];
+  await waitFor(() =>
+    expect(queryDetail()?.getAttribute("data-job")).toBe(created.id),
+  );
+  return created;
 }
 
 /** Has job `id` made (`state`: a sample `jobs.<state>`), and waits until its card shows it. */
@@ -621,6 +626,7 @@ export async function pictureInto(name: string, title: string, file = png()) {
 
 /** Orders a still from words alone and has the desk make it. */
 export async function orderStill(desk: Desk, text: string) {
+  await toWorkbench();
   await pickKind("静止画");
   await fill(stillWords(), text);
   const job = await send(desk);

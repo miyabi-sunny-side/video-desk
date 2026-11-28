@@ -78,6 +78,8 @@ async fn words_become_a_video(page: Arc<Page>, desk: Arc<Rig>) {
     .await;
 
     // the words stay in the form to be adjusted, and the prompt can be read
+    shows(&page, "desk.detail()", Value::Null).await;
+    to_workbench(&page).await;
     assert_eq!(
         page.js("return desk.words().value;", Value::Null).await,
         words,
@@ -441,8 +443,7 @@ async fn a_frame_becomes_a_picture_of_the_next_video(page: Arc<Page>, desk: Arc<
     click(&page, "desk.text('縦')", Value::Null).await;
     click(&page, "desk.make()", Value::Null).await;
     cards_are(&page, 1, true).await;
-    click(&page, "desk.text('横')", Value::Null).await;
-    unfold(&page, 0).await;
+    shows(&page, "desk.detail()", Value::Null).await;
     // 1-tap 最終コマで KF候補作成 drops the last frame directly into 作業場 without leaving detail
     click(
         &page,

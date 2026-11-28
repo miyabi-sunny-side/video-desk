@@ -109,6 +109,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   localStorage.clear();
   sessionStorage.clear();
+  window.history.replaceState(null, "", "/");
   // a page that was hidden by a test is in sight again
   delete (document as { hidden?: boolean }).hidden;
 });

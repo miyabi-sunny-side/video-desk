@@ -2,29 +2,10 @@ import type { Label } from "./api";
 
 /** The id of the label that is always there. */
 export const DEFAULT_LABEL = "default";
-export const LABEL_STORAGE_KEY = "video-desk:label";
 
 /** The tab to show: the one that was chosen, or the default label when that one is gone. */
 export function currentLabel(labels: Label[], chosen: string): string {
   return labels.some((label) => label.id === chosen) ? chosen : DEFAULT_LABEL;
-}
-
-/** The tab chosen the last time the page was open. */
-export function loadLabel(): string {
-  try {
-    return window.localStorage.getItem(LABEL_STORAGE_KEY) ?? DEFAULT_LABEL;
-  } catch {
-    // Storage can be unavailable (private mode).
-    return DEFAULT_LABEL;
-  }
-}
-
-export function saveLabel(id: string): void {
-  try {
-    window.localStorage.setItem(LABEL_STORAGE_KEY, id);
-  } catch {
-    // Remembering is best-effort.
-  }
 }
 
 /** The tab a key moves the focus to, from tab `index` of `count`. `null` for other keys. */

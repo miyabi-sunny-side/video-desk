@@ -1950,6 +1950,31 @@ async fn depot_thumb(
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn ui_fallback_serves_index_html_for_client_routes() {
+        for path in [
+            "/",
+            "/labels/default",
+            "/labels/default/jobs/job-1",
+            "/labels/course/preview",
+        ] {
+            let response = ui(path.parse().unwrap()).await;
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert_eq!(
+                response.headers()[header::CONTENT_TYPE],
+                "text/html",
+                "{path}"
+            );
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            assert!(
+                body.starts_with(b"<!doctype html>"),
+                "{path} returns SPA shell"
+            );
+        }
+    }
+
     #[test]
     fn what_a_job_uses_now_is_asked_for_without_what_was_told_of_an_earlier_one() {
         let mut asked = HeaderMap::new();

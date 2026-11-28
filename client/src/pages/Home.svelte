@@ -52,10 +52,14 @@
   import Picker from "../lib/Picker.svelte";
   import { closesStage, sequence, sources, taken } from "../lib/preview";
   import Preview from "../lib/Preview.svelte";
+  import { navigate, router } from "../lib/router.svelte";
+  import { routePath, type AppRoute } from "../lib/routes";
   import {
     askPreview,
+    exitPreview,
     refreshHold,
     refreshLabels,
+    rememberRoute,
     shelf,
   } from "../lib/shelf.svelte";
   import Slot from "../lib/Slot.svelte";
@@ -155,12 +159,16 @@
   let shelfBox = $state<HTMLElement | undefined>();
   let stuck = $state(0);
 
-  // Director's Storyboard, triage filter, and explicit reorder mode state.
-  let listView = $state<ListView>("storyboard");
-  let userPickedView = $state(false);
+  // Director's Storyboard, triage filter, and explicit reorder mode state (initialized from URL route).
+  let listView = $state<ListView>(router.route.view ?? "storyboard");
+  let userPickedView = $state(router.route.view !== null);
   let reordering = $state(false);
-  let selectedId = $state<string | null>(null);
-  let stageMode = $state<StageMode>("create");
+  let selectedId = $state<string | null>(
+    router.route.kind === "job" ? router.route.job : null,
+  );
+  let stageMode = $state<StageMode>(
+    router.route.kind === "job" ? "detail" : "create",
+  );
 
   const board = $derived(buildStoryboard(jobs ?? []));
   const counts = $derived(viewCounts(jobs ?? []));
@@ -260,15 +268,22 @@
     draft !== null && (!untouched(draft) || draft.between != null),
   );
 
-  interface SideDrafts {
-    active: Draft;
-    other: Draft | null;
+  interface LabelWorkspace {
+    draft: Draft;
+    otherKindDraft: Draft | null;
+    last: Last | null;
+    problem: string | null;
+    listView: ListView;
+    userPickedView: boolean;
+    stageMode: StageMode;
+    selectedId: string | null;
   }
 
   let otherKindDraft: Draft | null = null;
-  let shelved: SideDrafts | null = null;
+  const workspaces = new Map<string, LabelWorkspace>();
   let shelfCollapsed = $state(false);
-  let formOf: { id: string; r18: boolean } | null = null;
+  let activeLabel = shelf.current;
+  let loadedLabel: string | null = null;
   let reading = 0;
   let shown = 0;
   let pending = $state(0);
@@ -315,11 +330,25 @@
         videos = list.videos;
         exported = last;
         failed = false;
-        // On first load of a label that already has non-storyboard jobs only, open 作業場 so existing work is visible right away.
+        // On first load: align listView to the URL-opened job if present, otherwise open 作業場 when no storyboard exists.
         if (firstLoad && !userPickedView && list.jobs.length > 0) {
-          const initialCounts = viewCounts(list.jobs);
-          if (initialCounts.storyboard === 0) {
-            listView = "all";
+          const openedJob =
+            selectedId !== null
+              ? (list.jobs.find((one) => one.id === selectedId) ?? null)
+              : null;
+          if (openedJob) {
+            if (isArchived(openedJob)) {
+              listView = "archive";
+            } else if (isMilestone(openedJob)) {
+              listView = "storyboard";
+            } else {
+              listView = "all";
+            }
+          } else {
+            const initialCounts = viewCounts(list.jobs);
+            if (initialCounts.storyboard === 0) {
+              listView = "all";
+            }
           }
         }
       }
@@ -334,13 +363,77 @@
     shown = reading;
   }
 
-  // Keep selectedId consistent if a job disappears on another client or after deletion.
+  function currentViewParam(): ListView | null {
+    return userPickedView ? listView : null;
+  }
+
+  function nonPreviewRouteFor(
+    label: string,
+    mode: StageMode,
+    jobId: string | null,
+    view: ListView | null,
+  ): AppRoute {
+    return mode === "detail" && jobId !== null
+      ? { kind: "job", label, job: jobId, view }
+      : { kind: "label", label, view };
+  }
+
+  function syncUrl(next: AppRoute, opts?: { replace?: boolean }) {
+    if (next.kind !== "preview") {
+      rememberRoute(next.label, next);
+    }
+    navigate(routePath(next), opts);
+  }
+
+  function saveWorkspace(labelId: string) {
+    if (draft) {
+      workspaces.set(labelId, {
+        draft,
+        otherKindDraft,
+        last,
+        problem,
+        listView,
+        userPickedView,
+        stageMode,
+        selectedId,
+      });
+    }
+    rememberRoute(
+      labelId,
+      nonPreviewRouteFor(
+        labelId,
+        stageMode,
+        selectedId,
+        userPickedView ? listView : null,
+      ),
+    );
+  }
+
+  function releaseWorkspace(ws: LabelWorkspace) {
+    releaseAll(ws.draft);
+    if (ws.otherKindDraft) {
+      releaseAll(ws.otherKindDraft);
+    }
+  }
+
+  // Keep selectedId and URL consistent if a job disappears on another client or after deletion.
   $effect(() => {
     if (jobs !== null && selectedId !== null && selectedJob === null) {
       untrack(() => {
+        const gone = selectedId;
         selectedId = null;
         if (stageMode === "detail") {
           stageMode = "create";
+        }
+        if (router.route.kind === "job" && router.route.job === gone) {
+          syncUrl(
+            {
+              kind: "label",
+              label: shelf.current,
+              view: currentViewParam(),
+            },
+            { replace: true },
+          );
         }
       });
     }
@@ -364,65 +457,131 @@
     }
   });
 
-  // Preserve video & still drafts separately across R18 vs non-R18 tabs.
+  // Clean up stashed workspaces for labels that no longer exist.
   $effect(() => {
-    const id = shelf.current;
-    const label = shelf.labels?.find((label) => label.id === id);
-    if (!label) {
+    const labels = shelf.labels;
+    if (!labels) {
       return;
     }
+    const known = new Set(labels.map((label) => label.id));
     untrack(() => {
-      if (
-        info &&
-        formOf &&
-        formOf.id !== id &&
-        formOf.r18 !== label.r18 &&
-        draft
-      ) {
-        const model = draft.model;
-        const models = [...(draft.models ?? [model])];
-        const imageModel = draft.imageModel;
-        const imageModels = [
-          ...(draft.imageModels ?? (imageModel ? [imageModel] : [])),
-        ];
-        const quality = draft.quality ?? defaultQualityFor("gacha");
-        const nextPair = shelved ?? { active: emptyDraft(info), other: null };
-        shelved = { active: draft, other: otherKindDraft };
-        draft = nextPair.active;
-        otherKindDraft = nextPair.other;
-        draft.model = model;
-        draft.models = models;
-        draft.imageModel = imageModel;
-        draft.imageModels = imageModels;
-        if (draft.kind === "video") {
-          draft.quality = quality;
+      for (const [id, ws] of workspaces) {
+        if (!known.has(id)) {
+          releaseWorkspace(ws);
+          workspaces.delete(id);
         }
-        problem = null;
       }
-      formOf = { id, r18: label.r18 };
     });
   });
 
-  // Reset tab-scoped state when switching labels.
+  // Release object URLs across all label workspaces when Home unmounts.
   $effect(() => {
-    void shelf.current;
-    untrack(() => {
-      outdate();
-      if (shelf.preview !== shelf.current) {
-        leavePreview();
+    return () => {
+      if (draft) {
+        releaseAll(draft);
       }
-      jobs = null;
-      videos = [];
-      exported = null;
-      exportProblem = null;
-      orderProblem = null;
-      failed = false;
-      selectedId = null;
-      stageMode = "create";
-      reordering = false;
-      listView = "storyboard";
-      userPickedView = false;
-      void load();
+      if (otherKindDraft) {
+        releaseAll(otherKindDraft);
+      }
+      for (const ws of workspaces.values()) {
+        releaseWorkspace(ws);
+      }
+      workspaces.clear();
+    };
+  });
+
+  // Single route synchronization effect: handles initial load, per-label workspace switching, and popstate navigation.
+  $effect(() => {
+    const route = router.route;
+    untrack(() => {
+      if (route.label !== activeLabel) {
+        saveWorkspace(activeLabel);
+        activeLabel = route.label;
+
+        const saved = workspaces.get(route.label);
+        if (saved) {
+          draft = saved.draft;
+          otherKindDraft = saved.otherKindDraft;
+          last = saved.last;
+          problem = saved.problem;
+          listView = route.view ?? saved.listView;
+          userPickedView = route.view !== null ? true : saved.userPickedView;
+        } else {
+          draft = info ? emptyDraft(info) : null;
+          otherKindDraft = null;
+          last = null;
+          problem = null;
+          listView = route.view ?? "storyboard";
+          userPickedView = route.view !== null;
+        }
+
+        if (route.kind === "job") {
+          selectedId = route.job;
+          stageMode = "detail";
+        } else {
+          selectedId = saved?.selectedId ?? null;
+          stageMode = "create";
+        }
+
+        outdate();
+        onStage = null;
+        jobs = null;
+        videos = [];
+        exported = null;
+        exportProblem = null;
+        orderProblem = null;
+        failed = false;
+        reordering = false;
+        if (route.kind !== "preview") {
+          rememberRoute(
+            route.label,
+            nonPreviewRouteFor(
+              route.label,
+              stageMode,
+              selectedId,
+              userPickedView ? listView : null,
+            ),
+          );
+        }
+        loadedLabel = route.label;
+        void load();
+        return;
+      }
+
+      if (loadedLabel !== route.label) {
+        loadedLabel = route.label;
+        if (route.kind !== "preview") {
+          rememberRoute(route.label, route);
+        }
+        void load();
+        return;
+      }
+
+      if (route.view !== null && route.view !== listView) {
+        listView = route.view;
+        userPickedView = true;
+        if (route.view === "inbox" || route.view === "archive") {
+          reordering = false;
+        }
+      }
+      if (route.kind === "job") {
+        if (selectedId !== route.job || stageMode !== "detail") {
+          selectedId = route.job;
+          stageMode = "detail";
+          void tick().then(() => {
+            if (stageBox) {
+              stageBox.scrollTop = 0;
+            }
+          });
+        }
+      } else if (route.kind === "label") {
+        if (stageMode !== "create") {
+          stageMode = "create";
+        }
+      }
+      if (route.kind !== "preview") {
+        rememberRoute(route.label, route);
+      }
     });
   });
 
@@ -463,7 +622,7 @@
 
   $effect(() => {
     if (previewing && played.length === 0) {
-      untrack(leavePreview);
+      untrack(() => leavePreview(true));
     }
   });
 
@@ -479,9 +638,15 @@
     const open = document.querySelector(
       '[role="dialog"], [role="menu"], .held',
     );
+    const stashedTouched = [...workspaces.values()].some(
+      (ws) =>
+        !untouched(ws.draft) ||
+        (ws.otherKindDraft !== null && !untouched(ws.otherKindDraft)),
+    );
     return (
       (!draft || untouched(draft)) &&
       (!otherKindDraft || untouched(otherKindDraft)) &&
+      !stashedTouched &&
       !sending &&
       !previewing &&
       open === null
@@ -774,16 +939,48 @@
     return base;
   }
 
-  function shelvedFor(currentInfo: Info, mode: CreateMode): Draft | null {
-    if (!shelved) {
-      return null;
+  function ensureWorkspace(labelId: string, currentInfo: Info): LabelWorkspace {
+    let ws = workspaces.get(labelId);
+    if (!ws) {
+      ws = {
+        draft: emptyDraft(currentInfo),
+        otherKindDraft: null,
+        last: null,
+        problem: null,
+        listView: "storyboard",
+        userPickedView: false,
+        stageMode: "create",
+        selectedId: null,
+      };
+      workspaces.set(labelId, ws);
     }
+    return ws;
+  }
+
+  function workspaceDraftFor(
+    labelId: string,
+    currentInfo: Info,
+    mode: CreateMode,
+  ): Draft {
+    const ws = ensureWorkspace(labelId, currentInfo);
     const kind: Kind = mode === "keyframe" ? "still" : "video";
-    if (shelved.active.kind === kind) {
-      return shelved.active;
+    if (ws.draft.kind !== kind) {
+      const prev = ws.draft;
+      ws.draft = ws.otherKindDraft ?? emptyForMode(currentInfo, mode);
+      ws.otherKindDraft = prev;
+      ws.last = null;
     }
-    shelved.other ??= emptyForMode(currentInfo, mode);
-    return shelved.other;
+    ws.draft.mode = mode;
+    ws.draft.kind = kind;
+    ws.draft.quality = defaultQualityFor(mode);
+    ws.stageMode = "create";
+    ws.problem = null;
+    rememberRoute(labelId, {
+      kind: "label",
+      label: labelId,
+      view: ws.userPickedView ? ws.listView : null,
+    });
+    return ws.draft;
   }
 
   function switchCreateMode(mode: CreateMode) {
@@ -861,9 +1058,9 @@
     void tick().then(() => words?.focus());
   }
 
-  function leavePreview() {
-    shelf.preview = null;
+  function leavePreview(replace = false) {
     onStage = null;
+    exitPreview({ replace });
   }
 
   function closePreview() {
@@ -918,8 +1115,13 @@
 
   /** Brings the creation workbench into view (leaving detail or preview). */
   async function showForm() {
-    leavePreview();
+    onStage = null;
     stageMode = "create";
+    syncUrl({
+      kind: "label",
+      label: shelf.current,
+      view: currentViewParam(),
+    });
     await tick();
     if (!stageBox || !words) {
       return;
@@ -943,9 +1145,15 @@
   }
 
   function selectJob(job: Job) {
-    leavePreview();
+    onStage = null;
     selectedId = job.id;
     stageMode = "detail";
+    syncUrl({
+      kind: "job",
+      label: shelf.current,
+      job: job.id,
+      view: currentViewParam(),
+    });
     void tick().then(() => {
       if (stageBox) {
         stageBox.scrollTop = 0;
@@ -979,9 +1187,19 @@
     selectJob(found);
   }
 
+  function openCreate() {
+    onStage = null;
+    stageMode = "create";
+    syncUrl({
+      kind: "label",
+      label: shelf.current,
+      view: currentViewParam(),
+    });
+  }
+
   function closeDetail() {
     const id = selectedId;
-    stageMode = "create";
+    openCreate();
     void tick().then(() => {
       const row = id
         ? document
@@ -998,6 +1216,15 @@
     if (view === "inbox" || view === "archive") {
       reordering = false;
     }
+    if (router.route.kind === "preview") {
+      navigate(routePath({ kind: "preview", label: shelf.current, view }), {
+        replace: true,
+      });
+      return;
+    }
+    syncUrl(nonPreviewRouteFor(shelf.current, stageMode, selectedId, view), {
+      replace: true,
+    });
   }
 
   function use(job: Job, to: Place, pick: Pick) {
@@ -1061,29 +1288,22 @@
     if (!draft || !info || !stills) {
       return;
     }
-    const side = formOf?.r18;
+    const targetLabel = job.label;
     const file = await fetchPicture(takeFile(job, n), stillName(job.id, n));
     const pick: Pick = file ? fromFile(file) : { kind: "gone" };
-    if (formOf?.r18 === side) {
+    if (shelf.current === targetLabel) {
       switchCreateMode("keyframe");
       use(job, "first", pick);
       void tick().then(() => words?.focus({ preventScroll: true }));
       return;
     }
-    const other = shelvedFor(info, "keyframe");
-    if (other) {
-      other.mode = "keyframe";
-      other.kind = "still";
-      other.quality = defaultQualityFor("keyframe");
-      other.between = null;
-      put("first", pick, other);
-      other.shape = job.shape;
-    } else {
-      release(pick);
-    }
+    const other = workspaceDraftFor(targetLabel, info, "keyframe");
+    other.between = null;
+    put("first", pick, other);
+    other.shape = job.shape;
   }
 
-  /** 1-tap from still detail or Storyboard KF: start a fast 0.1MP ラフ動画 from this still. */
+  /** 1-tap from still detail or Storyboard KF: start a ラフ動画 from this still. */
   async function startGachaFrom(kf: Job | null, takeN?: number) {
     if (!draft || !info) {
       return;
@@ -1093,28 +1313,21 @@
       void showForm().then(() => words?.focus({ preventScroll: true }));
       return;
     }
-    const side = formOf?.r18;
+    const targetLabel = kf.label;
     const n = takeN ?? kf.using ?? kf.take;
     const file = await fetchPicture(takeFile(kf, n), stillName(kf.id, n));
     const pick: Pick = file ? fromFile(file) : { kind: "gone" };
-    if (formOf?.r18 === side) {
+    if (shelf.current === targetLabel) {
       switchCreateMode("gacha");
       use(kf, "first", pick);
       void tick().then(() => words?.focus({ preventScroll: true }));
       return;
     }
-    const other = shelvedFor(info, "gacha");
-    if (other) {
-      other.mode = "gacha";
-      other.kind = "video";
-      other.quality = defaultQualityFor("gacha");
-      other.between = null;
-      put("first", pick, other);
-      put("last", null, other);
-      other.shape = kf.shape;
-    } else {
-      release(pick);
-    }
+    const other = workspaceDraftFor(targetLabel, info, "gacha");
+    other.between = null;
+    put("first", pick, other);
+    put("last", null, other);
+    other.shape = kf.shape;
   }
 
   /** 1-tap from Storyboard gap `KF i -> KF i+1`: set up a 2step 本動画カット bridging both keyframes. */
@@ -1122,7 +1335,7 @@
     if (!draft || !info) {
       return;
     }
-    const side = formOf?.r18;
+    const targetLabel = startKf.label;
     const startN = startKf.using ?? startKf.take;
     const endN = endKf.using ?? endKf.take;
     const [startFile, endFile] = await Promise.all([
@@ -1131,20 +1344,12 @@
     ]);
     const firstPick: Pick = startFile ? fromFile(startFile) : { kind: "gone" };
     const lastPick: Pick = endFile ? fromFile(endFile) : { kind: "gone" };
-    if (formOf?.r18 !== side) {
-      const other = shelvedFor(info, "cut");
-      if (other) {
-        other.mode = "cut";
-        other.kind = "video";
-        other.quality = defaultQualityFor("cut");
-        other.between = [startKf.id, endKf.id];
-        put("first", firstPick, other);
-        put("last", lastPick, other);
-        other.shape = startKf.shape;
-      } else {
-        release(firstPick);
-        release(lastPick);
-      }
+    if (shelf.current !== targetLabel) {
+      const other = workspaceDraftFor(targetLabel, info, "cut");
+      other.between = [startKf.id, endKf.id];
+      put("first", firstPick, other);
+      put("last", lastPick, other);
+      other.shape = startKf.shape;
       return;
     }
     switchCreateMode("cut");
@@ -1158,6 +1363,7 @@
   }
 
   interface Press {
+    label: string;
     draft: Draft;
     form: FormData;
     order: string;
@@ -1182,6 +1388,7 @@
     const count = ordered.count ?? 1;
     const options: TakeOptions = count > 1 ? { ...baseOpts, count } : baseOpts;
     const press: Press = {
+      label,
       draft: ordered,
       form: orderForm(ordered, label, info),
       order: sameness(ordered, label),
@@ -1195,7 +1402,8 @@
 
   async function place(press: Press) {
     try {
-      const to = addsTo(last, press.order, jobs);
+      const sameLabel = press.label === shelf.current;
+      const to = sameLabel ? addsTo(last, press.order, jobs) : null;
       const seeded = press.seed === "" || /^\d+$/.test(press.seed);
       const hasOpts =
         press.options.steps !== undefined ||
@@ -1226,7 +1434,15 @@
       }
       const added = job !== null;
       job ??= await postOrder(press.form);
-      last = { id: job.id, order: press.order };
+      const nextLast: Last = { id: job.id, order: press.order };
+      if (job.label === shelf.current) {
+        last = nextLast;
+      } else {
+        const ws = workspaces.get(job.label);
+        if (ws) {
+          ws.last = nextLast;
+        }
+      }
       void showJob(job, added);
     } catch (error) {
       const slot = !(error instanceof Refused)
@@ -1237,29 +1453,52 @@
       if (error instanceof Refused && error.error === "picture_gone") {
         goneFrom(press.draft, slot);
       }
-      problem =
+      const message =
         error instanceof Refused
           ? refusalText(error.error, slot, error.message, press.draft.kind)
           : "送れませんでした。もう一度試してください";
+      if (press.label === shelf.current) {
+        problem = message;
+      } else {
+        const ws = workspaces.get(press.label);
+        if (ws) {
+          ws.problem = message;
+        }
+      }
     }
   }
 
   async function showJob(job: Job, known: boolean) {
     if (job.label !== shelf.current) {
+      const nextView: ListView =
+        isKeyframe(job) || isBridgingCut(job) ? "storyboard" : "all";
+      const ws = workspaces.get(job.label);
+      if (ws) {
+        ws.selectedId = job.id;
+        ws.stageMode = "detail";
+        ws.listView = nextView;
+        ws.userPickedView = true;
+      }
+      rememberRoute(job.label, {
+        kind: "job",
+        label: job.label,
+        job: job.id,
+        view: nextView,
+      });
       return;
     }
     outdate();
     const listed = jobs ?? [];
     jobs = known ? replaced(listed, job) : [...listed, job];
-    if (!known) {
-      if (isKeyframe(job) || isBridgingCut(job)) {
-        listView = "storyboard";
-        userPickedView = true;
-      } else if (listView !== "all") {
-        listView = "all";
-        userPickedView = true;
-      }
+    if (isKeyframe(job) || isBridgingCut(job)) {
+      listView = "storyboard";
+      userPickedView = true;
+    } else if (!known || listView === "storyboard" || listView === "archive") {
+      listView = "all";
+      userPickedView = true;
     }
+    // Auto-open the newly ordered (or appended) job's detail stage immediately so collapsed wide mode flows without touching the left column.
+    selectJob(job);
     await tick();
     const el =
       document.getElementById(`job-${job.id}`) ??
@@ -1401,14 +1640,14 @@
   function fillIn(
     next: Draft,
     mine: number,
-    side: boolean | undefined,
+    targetLabel: string,
     again: Job | null,
   ) {
     if (mine !== editing) {
       releaseAll(next);
       return;
     }
-    if (formOf?.r18 === side) {
+    if (shelf.current === targetLabel) {
       putBack(next, again);
       return;
     }
@@ -1416,19 +1655,32 @@
     if (next.kind === "video" && next.mode === "keyframe") {
       next.mode = "gacha";
     }
-    if (shelved) {
-      if (shelved.active.kind === next.kind) {
-        releaseAll(shelved.active);
-        shelved.active = next;
-      } else {
-        if (shelved.other) {
-          releaseAll(shelved.other);
-        }
-        shelved = { active: next, other: shelved.active };
-      }
-    } else {
-      shelved = { active: next, other: null };
+    if (!info) {
+      releaseAll(next);
+      return;
     }
+    const ws = ensureWorkspace(targetLabel, info);
+    if (ws.draft.kind === next.kind) {
+      releaseAll(ws.draft);
+      ws.draft = next;
+    } else {
+      if (ws.otherKindDraft) {
+        releaseAll(ws.otherKindDraft);
+      }
+      ws.otherKindDraft = ws.draft;
+      ws.draft = next;
+    }
+    ws.last =
+      again && madeAs(again, next)
+        ? { id: again.id, order: sameness(next, targetLabel) }
+        : null;
+    ws.problem = null;
+    ws.stageMode = "create";
+    rememberRoute(targetLabel, {
+      kind: "label",
+      label: targetLabel,
+      view: ws.userPickedView ? ws.listView : null,
+    });
   }
 
   /** Copies prompt (`setting`, `instruction`) and reference pictures (`refs`) from `job` without clearing current start/end frames or Storyboard link. */
@@ -1436,7 +1688,7 @@
     if (!info || !draft) {
       return;
     }
-    const side = formOf?.r18;
+    const targetLabel = job.label;
     const wants = wanted(job);
     const copiedRefs = await Promise.all(wants.refs.map(copyOf));
     const picks = copiedRefs.map(held);
@@ -1453,12 +1705,17 @@
         target.steps = [];
       }
     };
-    if (formOf?.r18 !== side) {
-      if (shelved) {
-        apply(shelved.active);
-      } else {
-        picks.forEach(release);
-      }
+    if (shelf.current !== targetLabel) {
+      const ws = ensureWorkspace(targetLabel, info);
+      apply(ws.draft);
+      ws.last = null;
+      ws.problem = null;
+      ws.stageMode = "create";
+      rememberRoute(targetLabel, {
+        kind: "label",
+        label: targetLabel,
+        view: ws.userPickedView ? ws.listView : null,
+      });
       return;
     }
     apply(draft);
@@ -1473,7 +1730,7 @@
       return;
     }
     const mine = ++editing;
-    const side = formOf?.r18;
+    const targetLabel = job.label;
     const next = draftFrom(job, info, draft.model, draft.imageModel);
     const got = await copiesOf(job);
     const slot = (one: Got | null) => (one === null ? null : held(one));
@@ -1489,7 +1746,7 @@
         })),
       },
       mine,
-      side,
+      targetLabel,
       job,
     );
   }
@@ -1621,6 +1878,10 @@
     if (selectedId === job.id) {
       selectedId = null;
       stageMode = "create";
+      syncUrl(
+        { kind: "label", label: shelf.current, view: currentViewParam() },
+        { replace: true },
+      );
     }
     await deleteJob(job.id).catch(() => undefined);
     outdate();
@@ -1709,6 +1970,10 @@
     if (selectedId === job.id) {
       selectedId = null;
       stageMode = "create";
+      syncUrl(
+        { kind: "label", label: shelf.current, view: currentViewParam() },
+        { replace: true },
+      );
     }
     outdate();
     jobs = (jobs ?? []).filter((other) => other.id !== job.id);
@@ -1858,7 +2123,7 @@
                 class="stage-tab"
                 type="button"
                 aria-pressed={stageMode === "create"}
-                onclick={() => (stageMode = "create")}
+                onclick={openCreate}
               >
                 作成窓口
               </button>
@@ -1866,7 +2131,7 @@
                 class="stage-tab"
                 type="button"
                 aria-pressed={stageMode === "detail"}
-                onclick={() => (stageMode = "detail")}
+                onclick={() => selectedJob && selectJob(selectedJob)}
               >
                 選別・詳細
               </button>

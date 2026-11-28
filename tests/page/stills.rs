@@ -190,10 +190,12 @@ async fn stills_fit(page: Arc<Page>, desk: Arc<Rig>) {
     page.look("light", 1280, 800).await;
     click(&page, "desk.make()", Value::Null).await;
     newest_is(&page, None).await;
+    to_workbench(&page).await;
     desk.set("comfy_error", "");
     fill(&page, "desk.stillWords()", "失敗する静止画").await;
     click(&page, "desk.make()", Value::Null).await;
     newest_is(&page, Some("ComfyUI で静止画を作れませんでした")).await;
+    to_workbench(&page).await;
     desk.clear("comfy_error");
     pick_kind(&page, "動画").await;
     fill(&page, "desk.words()", "一本目").await;
@@ -582,6 +584,7 @@ async fn storyboard_fits_and_bridges_keyframes(page: Arc<Page>, desk: Arc<Rig>) 
     page.shot("storyboard-detail-light-1280", true).await;
 
     verify_wide_stage_and_row_menu(&page).await;
+    verify_deep_url_reload(&page, &desk).await;
 }
 
 /// Verifies `<| / |>` wide stage mode (left column collapse & expand) and right-click row menu on `作業場`.
@@ -669,6 +672,33 @@ async fn verify_wide_stage_and_row_menu(page: &Page) {
         "row context menu closed",
         "return document.querySelector('[role=\"menu\"][aria-label=\"仕事の操作\"]') === null;",
         Value::Null,
+    )
+    .await;
+}
+
+/// Verifies deep URL reload in real Chromium restores the open job detail and view query from URL alone.
+async fn verify_deep_url_reload(page: &Page, desk: &Rig) {
+    let current = page
+        .js(
+            "return { path: window.location.pathname + window.location.search, job: desk.detail().dataset.job };",
+            Value::Null,
+        )
+        .await;
+    let path = current["path"].as_str().unwrap();
+    let job_id = current["job"].as_str().unwrap();
+    assert!(
+        path.starts_with(&format!("/labels/default/jobs/{job_id}")),
+        "URL tracks open job detail: {path}"
+    );
+    assert!(
+        path.contains("view=all"),
+        "URL tracks active shelf view: {path}"
+    );
+    page.open(&desk.url(path)).await;
+    page.until(
+        "reloading deep URL reopens the same job detail",
+        "return desk.detail()?.dataset.job === arguments[0];",
+        json!([job_id]),
     )
     .await;
 }

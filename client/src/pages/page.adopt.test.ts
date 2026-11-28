@@ -109,6 +109,7 @@ it("made again, compared, adopted and joined: the player and the export take the
         one.method === "POST" && one.path === `/api/jobs/${job.id}/takes`,
     );
   for (const n of [1, 2]) {
+    await toWorkbench();
     await fireEvent.click(make());
     await waitFor(() => expect(added()).toHaveLength(n));
   }

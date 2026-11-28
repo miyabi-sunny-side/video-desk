@@ -332,6 +332,7 @@ it("under an R18 tab a picture of the label in the depot's zone is ordered, put 
     .pictures;
   desk.stocks(zone, zoned);
 
+  await toWorkbench();
   await fireEvent.click(
     within(screen.getAllByRole("group", { name: "設定画" })[0]).getByRole(
       "button",
@@ -382,6 +383,7 @@ it("a job or a still sent on under an R18 tab goes into the R18 form when anothe
   await order(desk, "別室の一本目");
   await made("別室の一本目");
   const card = cardOf("別室の一本目");
+  await toWorkbench();
   await fill(words(), "書きかけ");
 
   const panel = await unfold(card);

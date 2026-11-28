@@ -35,6 +35,7 @@ import {
   POLL_MS,
   press,
   ready,
+  send,
   shown,
   stillWords,
   stopper,
@@ -127,20 +128,24 @@ it("作る pressed again on the same form gives its job another take; a change m
     { model: "本体 A", steps: 2, megapixels: 0.2 },
   ]);
 
+  await toWorkbench();
   await fireEvent.click(screen.getByText(/^詳しい設定/));
   await fill(seedBox(), "424242");
   await fireEvent.click(make());
   await waitFor(() => expect(takesAsked(job.id)).toHaveLength(3));
+  await waitFor(() => expect(detail().getAttribute("data-job")).toBe(job.id));
   expect(takesAsked(job.id)[2]).toEqual({
     seed: 424242,
     model: "本体 A",
     steps: 2,
     megapixels: 0.2,
   });
+  await toWorkbench();
   await fill(seedBox(), "");
   await chooseModel("本体 B");
   await fireEvent.click(make());
   await waitFor(() => expect(takesAsked(job.id)).toHaveLength(4));
+  await waitFor(() => expect(detail().getAttribute("data-job")).toBe(job.id));
   expect(takesAsked(job.id)[3]).toEqual({
     model: "本体 B",
     steps: 2,
@@ -149,8 +154,9 @@ it("作る pressed again on the same form gives its job another take; a change m
   expect(cards()).toHaveLength(1);
   expect(orders(desk)).toHaveLength(1);
 
+  await toWorkbench();
   await fill(words(), "同じ内容の動画。");
-  await fireEvent.click(make());
+  await send(desk);
   await waitFor(() => expect(cards()).toHaveLength(2));
   const changes: [string, () => Promise<unknown>][] = [
     ["長さ", () => fireEvent.click(screen.getByText("3 秒", { exact: true }))],
@@ -165,10 +171,12 @@ it("作る pressed again on the same form gives its job another take; a change m
     ],
   ];
   for (const [n, [name, change]] of changes.entries()) {
+    await toWorkbench();
     await change();
-    await fireEvent.click(make());
+    await send(desk);
     await waitFor(() => expect(cards(), name).toHaveLength(3 + n));
   }
+  await toWorkbench();
   await fireEvent.click(make());
   await waitFor(() => expect(takesOfEach()).toEqual([5, 1, 1, 1, 1, 2]));
   expect(cards()).toHaveLength(6);
@@ -180,7 +188,8 @@ it("作る pressed again on the same form gives its job another take; a change m
   await addLabel("別のラベル", false);
   await fireEvent.click(tab("別のラベル"));
   await waitFor(() => expect(cards()).toHaveLength(0));
-  await fireEvent.click(make());
+  await fill(words(), "同じ内容の動画。");
+  await send(desk);
   await waitFor(() => expect(cards()).toHaveLength(1));
   expect(tallied(cards()[0])).toBeNull();
   expect(orders(desk).at(-1)!.get("label")).toBe(desk.labels.at(-1)!.id);
@@ -245,8 +254,9 @@ it("a job put back into the form, ordered unchanged, gets another take; a job th
   await after(() => expect(tallied(cardOf("直す元の動画"))).toBe("2/2"));
   expect(cards()).toHaveLength(1);
   expect(orders(desk)).toHaveLength(1);
+  await toWorkbench();
   await fill(words(), "直した動画");
-  await fireEvent.click(make());
+  await send(desk);
   await waitFor(() => expect(cards()).toHaveLength(2));
   const changed = kept("直した動画");
   await made(desk, changed.id);
@@ -281,12 +291,14 @@ it("stills have takes as videos do: a press turns, a double click adopts; what i
   await after(() => expect(tallied(cardOf("りんごの静止画"))).toBe("2/2"));
   expect(cards()).toHaveLength(1);
   expect(orders(desk)).toHaveLength(1);
+  await toWorkbench();
   await fireEvent.click(screen.getByText("詳しい設定"));
   await fill(seedBox(), "77");
   await fireEvent.click(make());
   await waitFor(() => expect(takesAsked(job.id)).toHaveLength(2));
   desk.becomes(job.id, "still-takes");
   await after(() => expect(tallied(cardOf("りんごの静止画"))).toBe("3/3"));
+  await toWorkbench();
   await fill(seedBox(), "");
   const card = () => cardOf("りんごの静止画");
   await unfold(card());
