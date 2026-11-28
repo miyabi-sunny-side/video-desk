@@ -40,6 +40,7 @@ async fn every_other_window_opens_in_front_of_the_videos(page: Arc<Page>, desk: 
         "動画を消す",
         "テイク 2 を本採用",
         "テーマ設定",
+        "キーボード操作",
     ] {
         match name {
             "開始画を選ぶ" => {
@@ -94,6 +95,11 @@ async fn every_other_window_opens_in_front_of_the_videos(page: Arc<Page>, desk: 
                     Value::Null,
                 )
                 .await;
+            }
+            "キーボード操作" => {
+                unfold(&page, 1).await;
+                click(&page, "desk.one('button', 'メニュー')", Value::Null).await;
+                click(&page, "desk.one('button', 'キーボード操作')", Value::Null).await;
             }
             _ => {
                 unfold(&page, 1).await;
@@ -158,6 +164,80 @@ async fn the_window_of_a_reference_picture_opens_in_three_tabs(page: Arc<Page>, 
         "the tabs {tabs:?} are above {files:?}"
     );
     page.shot("picker-same-empty-dark", false).await;
+}
+
+/// Pressing `?` opens the keybindings modal in both themes without overflow, `?` toggles it
+/// closed, and `Delete` deletes the selected take (or 1-take job) right away without a dialog.
+async fn keyboard_shortcuts_open_help_and_delete_selected(page: Arc<Page>, desk: Arc<Rig>) {
+    page.look("dark", 1280, 800).await;
+    page.open(&desk.url("/")).await;
+    cards_are(&page, 4, true).await;
+    unfold(&page, 1).await;
+    click(&page, "desk.pick(desk.detail(), 2)", Value::Null).await;
+    page.until(
+        "take 2 is selected",
+        "return desk.pill(desk.detail(), 2)?.checked === true;",
+        Value::Null,
+    )
+    .await;
+
+    let help = "desk.dialog('キーボード操作')";
+    page.key("?").await;
+    shows(&page, help, Value::Null).await;
+    assert_eq!(
+        page.js(UNDER, json!([help])).await,
+        json!([]),
+        "shortcuts modal must sit in front of everything"
+    );
+    for (theme, width) in LOOKS_AT_800 {
+        let at = format!("{theme}, {width}px, shortcuts");
+        page.look(theme, width, 800).await;
+        nothing_spills(&page, &at).await;
+        in_sight(&page, help, Value::Null).await;
+        if width == 1280 {
+            page.shot(&format!("shortcuts-{theme}"), false).await;
+        }
+    }
+    page.look("dark", 1280, 800).await;
+    page.key("?").await;
+    page.until(
+        "shortcuts modal closed by ?",
+        &format!("return {help} === null;"),
+        Value::Null,
+    )
+    .await;
+
+    // Delete on take 2 removes take 2 immediately (no confirmation modal) and leaves take 1
+    page.key("Delete").await;
+    page.until(
+        "take 2 removed by Delete",
+        "return desk.all('radio', undefined, desk.detail()).length === 1;",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(
+        page.js(
+            "return document.querySelector('[role=\"dialog\"]') === null;",
+            Value::Null
+        )
+        .await,
+        json!(true),
+        "Delete on a take must not open a confirmation dialog"
+    );
+
+    // Delete on a 1-take video discards it immediately without confirmation
+    unfold(&page, 2).await;
+    page.key("Delete").await;
+    cards_are(&page, 3, true).await;
+    assert_eq!(
+        page.js(
+            "return document.querySelector('[role=\"dialog\"]') === null;",
+            Value::Null
+        )
+        .await,
+        json!(true),
+        "Delete on a 1-take non-milestone video must not open a confirmation dialog"
+    );
 }
 
 /// A picture in the depot: its path, its title, its label, when it was made and its size.
@@ -394,6 +474,10 @@ pub(super) const GROUPS: &[Group] = &[
             test!(
                 "the window of a reference picture opens on the pictures of the open label, in three tabs",
                 the_window_of_a_reference_picture_opens_in_three_tabs
+            ),
+            test!(
+                "keyboard shortcuts open the help modal and delete the selected video or take",
+                keyboard_shortcuts_open_help_and_delete_selected
             ),
         ],
     ),

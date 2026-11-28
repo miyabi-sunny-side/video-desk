@@ -62,6 +62,12 @@
     rememberRoute,
     shelf,
   } from "../lib/shelf.svelte";
+  import {
+    createShortcutDispatcher,
+    SHORTCUTS,
+    type ShortcutAction,
+    type ShortcutScope,
+  } from "../lib/shortcuts";
   import Slot from "../lib/Slot.svelte";
   import { heard } from "../lib/stale";
   import { refRow, sentAt } from "../lib/steps";
@@ -139,6 +145,14 @@
   const RELOADED = "video-desk:reloaded-for";
   const IDLE_EVERY = 4;
 
+  let {
+    shortcutsOpen = false,
+    ontoggleshortcuts,
+  }: {
+    shortcutsOpen?: boolean;
+    ontoggleshortcuts?: () => void;
+  } = $props();
+
   const SHAPES: { value: Shape; label: string }[] = [
     { value: "wide", label: "横" },
     { value: "tall", label: "縦" },
@@ -151,6 +165,7 @@
   let jobs = $state<Job[] | null>(null);
   let videos = $state<string[]>([]);
   let list = $state<JobList | undefined>();
+  let detailView = $state<JobDetail | undefined>();
   const played = $derived(sequence(jobs ?? [], videos));
   const previewing = $derived(shelf.preview === shelf.current && jobs !== null);
   let player = $state<Preview | undefined>();
@@ -1068,6 +1083,54 @@
     document.getElementById(`tab-${shelf.current}`)?.focus();
   }
 
+  const shortcutDispatcher = createShortcutDispatcher(SHORTCUTS);
+
+  const shortcutHandlers: Partial<Record<ShortcutAction, () => boolean>> = {
+    "delete-selected": () => detailView?.deleteViewed() ?? false,
+    "toggle-help": () => {
+      if (!ontoggleshortcuts) {
+        return false;
+      }
+      ontoggleshortcuts();
+      return true;
+    },
+  };
+
+  function onWindowKeydown(event: KeyboardEvent) {
+    closeOnEscape(event);
+    if (event.defaultPrevented) {
+      shortcutDispatcher.reset();
+      return;
+    }
+
+    const dialogs = document.querySelectorAll('[aria-modal="true"]');
+    const hasMenu = document.querySelector('[role="menu"], .menu') !== null;
+    const otherDialogOpen = shortcutsOpen
+      ? dialogs.length > 1
+      : dialogs.length > 0;
+    const overlayOpen = list?.sorting() === true || hasMenu || otherDialogOpen;
+
+    const scopes = new Set<ShortcutScope>(["global"]);
+    if (showingDetail && selectedJob) {
+      scopes.add("detail");
+    }
+
+    const outcome = shortcutDispatcher.handle(event, {
+      scopes,
+      overlayOpen,
+      helpOpen: shortcutsOpen,
+    });
+
+    if (outcome.kind === "matched") {
+      const handled = shortcutHandlers[outcome.spec.action]?.() ?? false;
+      if (handled) {
+        event.preventDefault();
+      }
+    } else if (outcome.kind === "pending" || outcome.kind === "cancelled") {
+      event.preventDefault();
+    }
+  }
+
   function closeOnEscape(event: KeyboardEvent) {
     const layered =
       list?.sorting() === true ||
@@ -1868,7 +1931,14 @@
     return rows[Math.min(at, rows.length - 1)] ?? words ?? null;
   }
 
+  const removingJobs = new Set<string>();
+  const forgettingTakes = new Set<string>();
+
   async function remove(job: Job, asked = true) {
+    if (removingJobs.has(job.id)) {
+      return;
+    }
+    removingJobs.add(job.id);
     deleting = null;
     const at = (jobs ?? []).findIndex((one) => one.id === job.id);
     const card = document.getElementById(`job-${job.id}`);
@@ -1883,25 +1953,38 @@
         { replace: true },
       );
     }
-    await deleteJob(job.id).catch(() => undefined);
-    outdate();
-    await load();
-    await tick();
-    const next = besides(job.id, at);
-    if (from) {
-      next?.focus();
-    } else {
-      regain(next);
+    try {
+      await deleteJob(job.id).catch(() => undefined);
+      outdate();
+      await load();
+      await tick();
+      const next = besides(job.id, at);
+      if (from) {
+        next?.focus();
+      } else {
+        regain(next);
+      }
+    } finally {
+      removingJobs.delete(job.id);
     }
   }
 
   async function forgetTake(job: Job, n: number) {
+    const key = `${job.id}:${n}`;
+    if (forgettingTakes.has(key)) {
+      return;
+    }
+    forgettingTakes.add(key);
     const at = (jobs ?? []).findIndex((one) => one.id === job.id);
-    await deleteTake(job.id, n).catch(() => undefined);
-    outdate();
-    await load();
-    await tick();
-    regain(inPlaceOf(job.id, at));
+    try {
+      await deleteTake(job.id, n).catch(() => undefined);
+      outdate();
+      await load();
+      await tick();
+      regain(inPlaceOf(job.id, at));
+    } finally {
+      forgettingTakes.delete(key);
+    }
   }
 
   function askSettle(job: Job, n: number) {
@@ -2045,7 +2128,10 @@
   }
 </script>
 
-<svelte:window onkeydown={closeOnEscape} />
+<svelte:window
+  onkeydown={onWindowKeydown}
+  onblur={() => shortcutDispatcher.reset()}
+/>
 
 {#snippet unread()}
   {#if failed}
@@ -2146,6 +2232,7 @@
             : null}
           {@const derivedJobs = derivedJobsOf(jobs ?? [], selectedJob.id)}
           <JobDetail
+            bind:this={detailView}
             job={selectedJob}
             {info}
             {now}

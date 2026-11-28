@@ -12,6 +12,7 @@
     forgets,
     lastFrames,
     made as hasMade,
+    neighborTake,
     onOffer,
     playsOnTurn,
     stoppable,
@@ -147,6 +148,7 @@
   } = $props();
 
   let viewing = $state<number | null>(null);
+  let pendingNext = $state<{ deleted: number; next: number } | null>(null);
   let lastJobId = "";
   let menu = $state<{ n: number; x: number; y: number } | null>(null);
   let models = $state<{ x: number; y: number } | null>(null);
@@ -159,10 +161,25 @@
     if (id !== lastJobId) {
       lastJobId = id;
       viewing = job.take;
+      pendingNext = null;
       menu = null;
       models = null;
       jobMenu = null;
       stillShape = null;
+    }
+  });
+
+  // Once a deleted active take leaves `job.takes`, move to the adjacent pill in visual order.
+  $effect.pre(() => {
+    if (
+      pendingNext &&
+      !job.takes.some((take) => take.n === pendingNext!.deleted)
+    ) {
+      const target = pendingNext.next;
+      pendingNext = null;
+      if (job.takes.some((take) => take.n === target)) {
+        viewing = target;
+      }
     }
   });
 
@@ -285,6 +302,7 @@
   }
 
   async function turn(n: number) {
+    pendingNext = null;
     viewing = n;
     const take = job.takes.find((one) => one.n === n);
     if (take && playsOnTurn(job, take)) {
@@ -449,6 +467,26 @@
     } else {
       onforget(n);
     }
+  }
+
+  /** Deletes the currently selected video or still take via keyboard shortcut (`Del`). */
+  export function deleteViewed(): boolean {
+    if (!forgets(at)) {
+      return false;
+    }
+    if (job.takes.length === 1 && milestone) {
+      ondelete();
+      return true;
+    }
+    if (job.takes.length > 1) {
+      const next = neighborTake(
+        groups.flatMap((group) => group.takes),
+        at.n,
+      );
+      pendingNext = next === null ? null : { deleted: at.n, next };
+    }
+    forget(at.n);
+    return true;
   }
 
   function menuItems(take: Take): MenuEntry[] {

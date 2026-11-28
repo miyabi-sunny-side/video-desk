@@ -90,4 +90,21 @@ describe("Header menu and theme flow", () => {
     expect(screen.queryByRole("radiogroup")).toBeNull();
     expect(document.activeElement).toBe(hamburger);
   });
+
+  it("キーボード操作 opens the shortcuts modal and Escape returns focus", async () => {
+    render(Header);
+    const hamburger = screen.getByRole("button", { name: "メニュー" });
+    await fireEvent.click(hamburger);
+    await fireEvent.click(
+      screen.getByRole("button", { name: "キーボード操作" }),
+    );
+
+    const dialog = screen.getByRole("dialog", { name: "キーボード操作" });
+    expect(dialog.textContent).toContain("Del");
+    expect(dialog.textContent).toContain("?");
+
+    await fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "キーボード操作" })).toBeNull();
+    expect(document.activeElement).toBe(hamburger);
+  });
 });

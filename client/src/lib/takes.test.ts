@@ -12,6 +12,7 @@ import {
   lastFrames,
   madeAs,
   made,
+  neighborTake,
   onOffer,
   playsOnTurn,
   replaced,
@@ -874,5 +875,19 @@ describe("byModel", () => {
         ["画像 B", [1, 3]],
       ],
     );
+  });
+});
+
+describe("neighborTake", () => {
+  it("picks the next pill in visual order, or the previous one when deleting the last pill", () => {
+    const pills = [take(1, "done"), take(3, "done"), take(5, "done")];
+    expect(neighborTake(pills, 1)).toBe(3);
+    expect(neighborTake(pills, 3)).toBe(5);
+    expect(neighborTake(pills, 5)).toBe(3);
+  });
+
+  it("returns null when only one take exists or the deleted take is missing", () => {
+    expect(neighborTake([take(1, "done")], 1)).toBeNull();
+    expect(neighborTake([take(1, "done"), take(2, "done")], 9)).toBeNull();
   });
 });

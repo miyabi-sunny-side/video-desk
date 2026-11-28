@@ -364,6 +364,11 @@ impl Page {
         }
         let (code, place) = match name {
             "Escape" => (27, name.to_owned()),
+            "Delete" => (46, name.to_owned()),
+            "?" => {
+                modifiers |= 8;
+                (191, "Slash".to_owned())
+            }
             "Tab" => (9, name.to_owned()),
             "Home" => (36, name.to_owned()),
             "End" => (35, name.to_owned()),

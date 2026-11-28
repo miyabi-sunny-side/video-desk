@@ -3,10 +3,14 @@
   import Icon from "./Icon.svelte";
   import LabelTabs from "./LabelTabs.svelte";
   import { shelf, toggleHold } from "./shelf.svelte";
+  import ShortcutsModal from "./ShortcutsModal.svelte";
   import ThemeModal from "./ThemeModal.svelte";
+
+  let { onshortcuts }: { onshortcuts?: () => void } = $props();
 
   let menuOpen = $state(false);
   let themeOpen = $state(false);
+  let localShortcutsOpen = $state(false);
   let menuButton = $state<HTMLButtonElement | undefined>();
   let holdButton = $state<HTMLButtonElement | undefined>();
   /** The queue is being held or let go: the answer has not come. */
@@ -61,6 +65,19 @@
     themeOpen = false;
   }
 
+  function openShortcuts() {
+    closeMenu();
+    if (onshortcuts) {
+      onshortcuts();
+    } else {
+      localShortcutsOpen = true;
+    }
+  }
+
+  function closeShortcuts() {
+    localShortcutsOpen = false;
+  }
+
   function onkeydown(event: KeyboardEvent) {
     if (menuOpen && event.key === "Escape") {
       event.preventDefault();
@@ -109,6 +126,9 @@
         <button class="menu-item" type="button" onclick={openTheme}>
           テーマ設定
         </button>
+        <button class="menu-item" type="button" onclick={openShortcuts}>
+          キーボード操作
+        </button>
       </nav>
     {/if}
   </div>
@@ -137,6 +157,10 @@
 
 {#if themeOpen}
   <ThemeModal onclose={closeTheme} />
+{/if}
+
+{#if localShortcutsOpen}
+  <ShortcutsModal onclose={closeShortcuts} />
 {/if}
 
 <style lang="sass">

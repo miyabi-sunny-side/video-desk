@@ -158,6 +158,21 @@ export function viewed(job: Job, viewing: number | null): Take {
 }
 
 /**
+ * The take to show after deleting `deleted` from visual pill order `takes`: the next pill
+ * to its right, or the one before it when `deleted` was last. `null` when none remain.
+ */
+export function neighborTake(
+  takes: readonly Pick<Take, "n">[],
+  deleted: number,
+): number | null {
+  const at = takes.findIndex((take) => take.n === deleted);
+  if (at < 0 || takes.length < 2) {
+    return null;
+  }
+  return (takes[at + 1] ?? takes[at - 1])?.n ?? null;
+}
+
+/**
  * The list with `fresh` in the place its job holds. An answer that was on its way while a
  * take was added since does not take the place of the job with more takes.
  */
