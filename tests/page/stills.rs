@@ -587,6 +587,65 @@ async fn storyboard_fits_and_bridges_keyframes(page: Arc<Page>, desk: Arc<Rig>) 
     verify_deep_url_reload(&page, &desk).await;
 }
 
+/// Verifies wide detail mode fills 100% of the viewport with zero document/stage scrollbars so `< >` controls stay fixed.
+async fn assert_wide_fits_viewport(page: &Page, theme: &str, width: u32, height: u32) {
+    page.look(theme, width, height).await;
+    let media_pane = box_of(
+        page,
+        "desk.detail().querySelector('.media-pane')",
+        Value::Null,
+    )
+    .await;
+    let body_pane = box_of(page, "desk.detail().querySelector('.body')", Value::Null).await;
+    assert!(
+        body_pane[0] >= media_pane[0] + media_pane[2] - 1.0
+            && (body_pane[1] - media_pane[1]).abs() <= 4.0,
+        "wide detail splits into media left + takes sidebar right ({theme} {width}x{height}): media={media_pane:?}, body={body_pane:?}"
+    );
+    let fit = page
+        .js(
+            "const stage = document.querySelector('.desk > .stage'); \
+             const head = desk.detail().querySelector('.detail-head').getBoundingClientRect(); \
+             const media = desk.detail().querySelector('.media-pane').getBoundingClientRect(); \
+             return { \
+               docScroll: document.documentElement.scrollHeight, \
+               winH: window.innerHeight, \
+               stageScroll: stage.scrollHeight, \
+               stageClient: stage.clientHeight, \
+               headTop: head.top, \
+               headBottom: head.bottom, \
+               mediaBottom: media.bottom \
+             };",
+            Value::Null,
+        )
+        .await;
+    let doc_scroll = number(&fit["docScroll"]);
+    let win_h = number(&fit["winH"]);
+    let stage_scroll = number(&fit["stageScroll"]);
+    let stage_client = number(&fit["stageClient"]);
+    assert!(
+        doc_scroll <= win_h + 1.0,
+        "wide mode must not produce a document scrollbar ({theme} {width}x{height}): {fit}"
+    );
+    assert!(
+        stage_scroll <= stage_client + 1.0,
+        "wide mode stage must not scroll outer detail header out of sight ({theme} {width}x{height}): {fit}"
+    );
+    assert!(
+        number(&fit["headTop"]) >= 0.0 && number(&fit["headBottom"]) <= win_h,
+        "detail header (< > controls) stays inside viewport ({theme} {width}x{height}): {fit}"
+    );
+    assert!(
+        number(&fit["mediaBottom"]) <= win_h + 1.0,
+        "video/media fits wholly inside viewport ({theme} {width}x{height}): {fit}"
+    );
+    nothing_spills(page, &format!("storyboard wide {theme} {width}x{height}")).await;
+    if height == 800 {
+        page.shot(&format!("storyboard-wide-{theme}-{width}"), true)
+            .await;
+    }
+}
+
 /// Verifies `<| / |>` wide stage mode (left column collapse & expand) and right-click row menu on `作業場`.
 async fn verify_wide_stage_and_row_menu(page: &Page) {
     page.look("dark", 1280, 800).await;
@@ -608,24 +667,15 @@ async fn verify_wide_stage_and_row_menu(page: &Page) {
         stage_wide[2] > stage_before[2] + 300.0 && stage_wide[2] >= 1200.0,
         "wide stage should expand across the viewport: before={stage_before:?}, wide={stage_wide:?}"
     );
-    // In wide mode, media stays on the left and the selection body (reroll + actions + takes) sits beside it on the right
-    let media_pane = box_of(
-        page,
-        "desk.detail().querySelector('.media-pane')",
-        Value::Null,
-    )
-    .await;
-    let body_pane = box_of(page, "desk.detail().querySelector('.body')", Value::Null).await;
-    assert!(
-        body_pane[0] >= media_pane[0] + media_pane[2] - 1.0
-            && (body_pane[1] - media_pane[1]).abs() <= 4.0,
-        "wide detail splits into media left + takes sidebar right: media={media_pane:?}, body={body_pane:?}"
-    );
-    nothing_spills(page, "storyboard wide dark 1280px").await;
-    page.shot("storyboard-wide-dark-1280", true).await;
-    page.look("light", 1280, 800).await;
-    nothing_spills(page, "storyboard wide light 1280px").await;
-    page.shot("storyboard-wide-light-1280", true).await;
+    // In wide mode, media stays on the left and the selection body (reroll + actions + takes) sits beside it on the right,
+    // fitting 100% inside the viewport with zero document scrollbar or outer stage scrollbar so < > controls never escape.
+    for (theme, width, height) in [
+        ("dark", 1280, 800),
+        ("dark", 1280, 680),
+        ("light", 1280, 800),
+    ] {
+        assert_wide_fits_viewport(page, theme, width, height).await;
+    }
 
     page.look("dark", 1280, 800).await;
     click(page, "desk.one('button', '左カラムを開く')", Value::Null).await;

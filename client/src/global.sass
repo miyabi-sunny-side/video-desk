@@ -74,6 +74,25 @@ body
   font-size: var(--fs-lg)
   line-height: 1.6
 
+// Collapsed wide mode locks the shell to 100dvh flex so header (including any hold banner)
+// and stage fill the viewport with zero document-level scrollbar.
+body:has(.desk.collapsed)
+  height: 100dvh
+  overflow: hidden
+
+  #app
+    display: flex
+    flex-direction: column
+    height: 100%
+    overflow: hidden
+
+  main
+    display: flex
+    flex-direction: column
+    flex: 1 1 0
+    min-height: 0
+    overflow: hidden
+
 a
   color: var(--c-link)
 

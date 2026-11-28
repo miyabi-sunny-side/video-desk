@@ -2599,7 +2599,10 @@
               type="button"
               aria-label="左カラムをたたむ"
               title="左カラムをたたんで右を広く使う"
-              onclick={() => (shelfCollapsed = true)}
+              onclick={() => {
+                shelfCollapsed = true;
+                window.scrollTo(0, 0);
+              }}
             >
               <Icon name="panel-left-close" />
             </button>
@@ -2838,13 +2841,53 @@
       grid-column: 1 / -1
 
     &.collapsed
-      grid-template-columns: minmax(0, 1fr)
+      display: flex
+      flex-direction: column
+      align-items: stretch
+      flex: 1 1 0
+      min-height: 0
+      width: 100%
+      height: 100%
+      padding: var(--sp-2) var(--sp-3) var(--sp-3)
+      overflow: hidden
 
       .shelf
         display: none
 
       .stage
-        grid-column: 1
+        position: static
+        top: auto
+        flex: 1 1 0
+        width: 100%
+        min-height: 0
+        max-height: none
+        gap: var(--sp-2)
+        margin: 0
+        padding: 0
+        overflow: hidden
+
+        > :global(.detail)
+          flex: 1 1 0
+          min-height: 0
+
+        .stage-tabs
+          position: static
+          flex-shrink: 0
+          margin: 0
+          padding: 0
+
+        .order
+          flex: 1 1 0
+          min-height: 0
+          padding: 4px
+          overflow-y: auto
+          overscroll-behavior: contain
+
+        .screen
+          flex: 1 1 0
+          min-height: 0
+          overflow-y: auto
+          --room: max(160px, calc(100dvh - var(--header-h) - 200px))
 
   .shelf
     display: flex

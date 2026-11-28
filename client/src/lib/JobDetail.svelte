@@ -1431,26 +1431,86 @@
     min-width: 0
 
   .detail.wide
+    height: 100%
+    min-height: 0
+    overflow: hidden
+
+    .detail-head
+      flex-shrink: 0
+
+    .prompt-head
+      flex-shrink: 0
+      max-height: 16dvh
+      overflow-y: auto
+
     .detail-main
       display: grid
       grid-template-columns: minmax(0, 1fr) clamp(320px, 32vw, 440px)
-      align-items: start
+      grid-template-rows: minmax(0, 1fr)
+      flex: 1 1 0
+      min-height: 0
+      align-items: stretch
+      overflow: hidden
+
+    .media-pane
+      display: flex
+      flex-direction: column
+      justify-content: center
+      min-height: 0
+      height: 100%
+      overflow: hidden
+      background: #000
 
     video
-      max-height: calc(100dvh - 190px)
+      width: 100%
+      height: 100%
+      max-height: 100%
+      aspect-ratio: auto
+      object-fit: contain
 
-    .still img
-      max-height: calc(100dvh - 190px)
+    .still
+      display: flex
+      align-items: center
+      justify-content: center
+      width: 100%
+      height: 100%
+      min-height: 0
+      overflow: hidden
+
+      img
+        width: 100%
+        height: 100%
+        max-height: 100%
+        object-fit: contain
+
+    .aside
+      width: 100%
+      height: 100%
+      min-height: 0
+      overflow-y: auto
+      background: var(--c-surface)
 
     .room
-      max-height: calc(100dvh - 190px)
+      height: 100%
+      max-height: 100%
+      aspect-ratio: auto
+
+    .frames-wrap
+      height: 100%
+      min-height: 0
+      overflow: hidden
+      border-bottom: none
 
     .frames
-      max-height: calc(100dvh - 230px)
+      flex: 1 1 0
+      min-height: 0
+      max-height: none
 
     .body
       min-width: 0
-      max-height: calc(100dvh - 190px)
+      min-height: 0
+      height: 100%
+      max-height: none
       overflow-y: auto
       overscroll-behavior: contain
       border-left: 1px solid var(--c-border)
