@@ -92,7 +92,7 @@ fn encode_stage(g: &mut Map<String, Value>, upscale: &Upscale, video: &str, mult
         CHUNK,
         "SeedVR2TemporalChunk",
         json!({
-            "latents": link(ENCODE, 0),
+            "latent": link(ENCODE, 0),
             "temporal_overlap": upscale.temporal_overlap,
             "chunking_mode": "auto",
         }),
@@ -134,10 +134,10 @@ pub fn graph_with_multiplier(
         SAMPLE,
         "KSampler",
         json!({
-            "model": link(COND, 0),
-            "positive": link(COND, 1),
-            "negative": link(COND, 2),
-            "latent_image": link(COND, 3),
+            "model": link(UNET, 0),
+            "positive": link(COND, 0),
+            "negative": link(COND, 1),
+            "latent_image": link(CHUNK, 0),
             "seed": seed,
             "steps": 1,
             "cfg": 1.0,
@@ -220,6 +220,8 @@ mod tests {
         assert_eq!(g[LOAD]["class_type"], "LoadVideo");
         assert_eq!(g[LOAD]["inputs"]["file"], "vd-up-j1-t2.mp4");
         assert_eq!(g[RESIZE]["inputs"]["resize_type.multiplier"], 2.0);
+        assert_eq!(g[CHUNK]["inputs"]["latent"], json!([ENCODE, 0]));
+        assert!(g[CHUNK]["inputs"].get("latents").is_none());
         assert_eq!(
             g[UNET]["inputs"]["unet_name"],
             "seedvr2_3b_int8_convrot.safetensors"
@@ -228,8 +230,16 @@ mod tests {
             g[VAE]["inputs"]["vae_name"],
             "seedvr2_ema_vae_fp16.safetensors"
         );
+        assert_eq!(g[COND]["inputs"]["model"], json!([UNET, 0]));
+        assert_eq!(g[COND]["inputs"]["vae_conditioning"], json!([CHUNK, 0]));
+        assert_eq!(g[SAMPLE]["inputs"]["model"], json!([UNET, 0]));
+        assert_eq!(g[SAMPLE]["inputs"]["positive"], json!([COND, 0]));
+        assert_eq!(g[SAMPLE]["inputs"]["negative"], json!([COND, 1]));
+        assert_eq!(g[SAMPLE]["inputs"]["latent_image"], json!([CHUNK, 0]));
         assert_eq!(g[SAMPLE]["inputs"]["seed"], 42);
         assert_eq!(g[SAMPLE]["inputs"]["steps"], 1);
+        assert_eq!(g[MERGE]["inputs"]["latents"], json!([SAMPLE, 0]));
+        assert_eq!(g[MERGE]["inputs"]["temporal_overlap"], json!([CHUNK, 1]));
         assert_eq!(g[POST]["inputs"]["color_correction_method"], "lab");
         assert_eq!(g[CREATE]["inputs"]["audio"], json!([COMPONENTS, 1]));
         assert_eq!(g[CREATE]["inputs"]["fps"], json!([COMPONENTS, 2]));
