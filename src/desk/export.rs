@@ -248,7 +248,7 @@ async fn run_tool(program: &str, args: Vec<OsString>, limit: Duration) -> Result
     })
 }
 
-async fn probe(file: &Path) -> Result<Facts, String> {
+pub(crate) async fn probe(file: &Path) -> Result<Facts, String> {
     let mut args: Vec<OsString> = join::PROBE.iter().map(OsString::from).collect();
     args.push(file.into());
     let told = run_tool("ffprobe", args, PROBING).await?;

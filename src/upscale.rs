@@ -1,5 +1,10 @@
 //! Upscaling a video with `SeedVR2` in ComfyUI: the graph of nodes, wired as verified on
 //! ComfyUI's native `SeedVR2` nodes. Nothing here touches a file or talks to ComfyUI.
+//!
+//! Long high-resolution clips are split in pixel space (`ImageFromBatch` + `BatchImagesNode`)
+//! instead of latent space (`SeedVR2TemporalChunk`): slicing a causally encoded 3D VAE latent
+//! mid-stream introduces heavy motion ghosting across chunk boundaries, whereas pixel-space
+//! segments each start from a clean frame 0 and stay within 16 GB VRAM.
 use crate::config::Upscale;
 use serde_json::{Map, Value, json};
 
@@ -10,15 +15,21 @@ const RESIZE: &str = "3";
 const PREPROCESS: &str = "4";
 const VAE: &str = "5";
 const ENCODE: &str = "6";
-const CHUNK: &str = "7";
 const UNET: &str = "8";
 const COND: &str = "9";
 const SAMPLE: &str = "10";
-const MERGE: &str = "11";
 const DECODE: &str = "12";
 const POST: &str = "13";
 const CREATE: &str = "14";
+const BATCH: &str = "batch";
 const SAVE: &str = "92";
+
+/// Maximum `target_megapixels * segment_frames` processed in a single unsplit `SeedVR2` pass,
+/// sized from live RTX 5060 Ti 16 GB measurements with `SeedVR2 7B Int8` (97 frames at 1.66 MP
+/// peaked at 15.7 GiB; 73 frames keeps ~2 GiB headroom).
+const MAX_SEGMENT_MP_FRAMES: f64 = 125.0;
+/// Shortest allowed pixel segment on the `4n + 1` grid (17 frames = 5 latent frames).
+const MIN_SEGMENT_FRAMES: u32 = 17;
 
 fn link(node: &str, slot: u32) -> Value {
     json!([node, slot])
@@ -48,7 +59,82 @@ pub fn multiplier_for(source_mp: f64, target_mp: f64) -> f64 {
     (raw * 1000.0).round() / 1000.0
 }
 
-fn encode_stage(g: &mut Map<String, Value>, upscale: &Upscale, video: &str, multiplier: f64) {
+/// Largest `4n + 1` pixel-frame segment that stays within the `SeedVR2` VRAM budget for an
+/// output frame of `target_mp` megapixels.
+#[must_use]
+pub fn segment_frames_for(target_mp: f64) -> u32 {
+    if !target_mp.is_finite() || target_mp <= 0.0 {
+        return 97;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let raw = (MAX_SEGMENT_MP_FRAMES / target_mp).floor().max(0.0) as u32;
+    if raw <= MIN_SEGMENT_FRAMES {
+        return MIN_SEGMENT_FRAMES;
+    }
+    ((raw - 1) / 4) * 4 + 1
+}
+
+/// Splits `total_frames` into balanced contiguous `(start, length)` pixel-space segments, each at
+/// most [`segment_frames_for`]`(target_mp)` frames long and snapped onto the `4n + 1` grid to
+/// avoid runt tail segments. Returns a single `(0, total_frames)` entry when the whole video fits
+/// in one unsplit pass.
+#[must_use]
+pub fn pixel_segments(total_frames: u32, target_mp: f64) -> Vec<(u32, u32)> {
+    let limit = segment_frames_for(target_mp);
+    if total_frames == 0 || total_frames <= limit {
+        return vec![(0, total_frames)];
+    }
+    let count = total_frames.div_ceil(limit);
+    let ideal = total_frames.div_ceil(count);
+    let step = ((ideal.saturating_sub(1).div_ceil(4)) * 4 + 1).min(limit);
+    let mut out = Vec::with_capacity(usize::try_from(count).unwrap_or(4));
+    let mut start = 0;
+    while start < total_frames {
+        let len = (total_frames - start).min(step);
+        out.push((start, len));
+        start += len;
+    }
+    out
+}
+
+/// Node ids for one pixel-space `SeedVR2` pass (either the unsplit pipeline or segment `i`).
+struct PassIds {
+    resize: String,
+    preprocess: String,
+    encode: String,
+    cond: String,
+    sample: String,
+    decode: String,
+    post: String,
+}
+
+impl PassIds {
+    fn single() -> Self {
+        Self {
+            resize: RESIZE.into(),
+            preprocess: PREPROCESS.into(),
+            encode: ENCODE.into(),
+            cond: COND.into(),
+            sample: SAMPLE.into(),
+            decode: DECODE.into(),
+            post: POST.into(),
+        }
+    }
+
+    fn segment(index: usize) -> Self {
+        Self {
+            resize: format!("s{index}_resize"),
+            preprocess: format!("s{index}_preprocess"),
+            encode: format!("s{index}_encode"),
+            cond: format!("s{index}_cond"),
+            sample: format!("s{index}_sample"),
+            decode: format!("s{index}_decode"),
+            post: format!("s{index}_post"),
+        }
+    }
+}
+
+fn add_loaders(g: &mut Map<String, Value>, upscale: &Upscale, video: &str) {
     node(g, LOAD, "LoadVideo", json!({"file": video}));
     node(
         g,
@@ -56,12 +142,29 @@ fn encode_stage(g: &mut Map<String, Value>, upscale: &Upscale, video: &str, mult
         "GetVideoComponents",
         json!({"video": link(LOAD, 0)}),
     );
+    node(g, VAE, "VAELoader", json!({"vae_name": upscale.vae}));
     node(
         g,
-        RESIZE,
+        UNET,
+        "UNETLoader",
+        json!({"unet_name": upscale.unet, "weight_dtype": "default"}),
+    );
+}
+
+fn add_pass(
+    g: &mut Map<String, Value>,
+    upscale: &Upscale,
+    ids: &PassIds,
+    images_in: &Value,
+    multiplier: f64,
+    seed: u64,
+) -> Value {
+    node(
+        g,
+        &ids.resize,
         "ResizeImageMaskNode",
         json!({
-            "input": link(COMPONENTS, 0),
+            "input": images_in,
             "resize_type": "scale by multiplier",
             "resize_type.multiplier": multiplier,
             "scale_method": "lanczos",
@@ -69,32 +172,80 @@ fn encode_stage(g: &mut Map<String, Value>, upscale: &Upscale, video: &str, mult
     );
     node(
         g,
-        PREPROCESS,
+        &ids.preprocess,
         "SeedVR2Preprocess",
-        json!({"resized_images": link(RESIZE, 0)}),
+        json!({"resized_images": link(&ids.resize, 0)}),
     );
-    node(g, VAE, "VAELoader", json!({"vae_name": upscale.vae}));
     node(
         g,
-        ENCODE,
-        "VAEEncodeTiled",
+        &ids.encode,
+        "VAEEncode",
+        json!({"pixels": link(&ids.preprocess, 0), "vae": link(VAE, 0)}),
+    );
+    node(
+        g,
+        &ids.cond,
+        "SeedVR2Conditioning",
+        json!({"model": link(UNET, 0), "vae_conditioning": link(&ids.encode, 0)}),
+    );
+    node(
+        g,
+        &ids.sample,
+        "KSampler",
         json!({
-            "pixels": link(PREPROCESS, 0),
-            "vae": link(VAE, 0),
-            "tile_size": 512,
-            "overlap": 128,
-            "temporal_size": 64,
-            "temporal_overlap": 8,
+            "model": link(UNET, 0),
+            "positive": link(&ids.cond, 0),
+            "negative": link(&ids.cond, 1),
+            "latent_image": link(&ids.encode, 0),
+            "seed": seed,
+            "steps": 1,
+            "cfg": 1.0,
+            "sampler_name": "euler",
+            "scheduler": "simple",
+            "denoise": 1.0,
         }),
     );
     node(
         g,
-        CHUNK,
-        "SeedVR2TemporalChunk",
+        &ids.decode,
+        "VAEDecode",
+        json!({"samples": link(&ids.sample, 0), "vae": link(VAE, 0)}),
+    );
+    node(
+        g,
+        &ids.post,
+        "SeedVR2PostProcessing",
         json!({
-            "latent": link(ENCODE, 0),
-            "temporal_overlap": upscale.temporal_overlap,
-            "chunking_mode": "auto",
+            "images": link(&ids.decode, 0),
+            "original_resized_images": link(&ids.resize, 0),
+            "color_correction_method": upscale.color_correction,
+        }),
+    );
+    link(&ids.post, 0)
+}
+
+fn add_output(g: &mut Map<String, Value>, images: &Value, prefix: &str) {
+    node(
+        g,
+        CREATE,
+        "CreateVideo",
+        json!({
+            "images": images,
+            "audio": link(COMPONENTS, 1),
+            "fps": link(COMPONENTS, 2),
+            "bit_depth": link(COMPONENTS, 3),
+            "color_space": link(COMPONENTS, 4),
+        }),
+    );
+    node(
+        g,
+        SAVE,
+        "SaveVideo",
+        json!({
+            "video": link(CREATE, 0),
+            "filename_prefix": prefix,
+            "format": "auto",
+            "format.codec": "auto",
         }),
     );
 }
@@ -106,7 +257,7 @@ pub fn graph(upscale: &Upscale, video: &str, seed: u64, prefix: &str) -> Value {
     graph_with_multiplier(upscale, video, upscale.multiplier, seed, prefix)
 }
 
-/// The graph for `POST /prompt` with an explicit scale `multiplier`.
+/// The unsplit graph for `POST /prompt` with an explicit scale `multiplier`.
 #[must_use]
 pub fn graph_with_multiplier(
     upscale: &Upscale,
@@ -116,87 +267,67 @@ pub fn graph_with_multiplier(
     prefix: &str,
 ) -> Value {
     let mut g = Map::new();
-    encode_stage(&mut g, upscale, video, multiplier);
+    add_loaders(&mut g, upscale, video);
+    let images = add_pass(
+        &mut g,
+        upscale,
+        &PassIds::single(),
+        &link(COMPONENTS, 0),
+        multiplier,
+        seed,
+    );
+    add_output(&mut g, &images, prefix);
+    Value::Object(g)
+}
+
+/// The graph for `POST /prompt`, splitting long high-resolution videos into clean pixel-space
+/// segments when `total_frames` exceeds the VRAM budget for `target_mp`.
+#[must_use]
+pub fn graph_for_video(
+    upscale: &Upscale,
+    video: &str,
+    multiplier: f64,
+    total_frames: u32,
+    target_mp: f64,
+    seed: u64,
+    prefix: &str,
+) -> Value {
+    let segments = pixel_segments(total_frames, target_mp);
+    if segments.len() <= 1 {
+        return graph_with_multiplier(upscale, video, multiplier, seed, prefix);
+    }
+    let mut g = Map::new();
+    add_loaders(&mut g, upscale, video);
+    let mut batch_inputs = Map::new();
+    for (index, (start, length)) in segments.into_iter().enumerate() {
+        let slice_id = format!("s{index}_slice");
+        node(
+            &mut g,
+            &slice_id,
+            "ImageFromBatch",
+            json!({
+                "image": link(COMPONENTS, 0),
+                "batch_index": start,
+                "length": length,
+            }),
+        );
+        let seg_out = add_pass(
+            &mut g,
+            upscale,
+            &PassIds::segment(index),
+            &link(&slice_id, 0),
+            multiplier,
+            seed,
+        );
+        batch_inputs.insert(format!("images.image{index}"), seg_out);
+    }
     node(
         &mut g,
-        UNET,
-        "UNETLoader",
-        json!({"unet_name": upscale.unet, "weight_dtype": "default"}),
+        BATCH,
+        "BatchImagesNode",
+        Value::Object(batch_inputs),
     );
-    node(
-        &mut g,
-        COND,
-        "SeedVR2Conditioning",
-        json!({"model": link(UNET, 0), "vae_conditioning": link(CHUNK, 0)}),
-    );
-    node(
-        &mut g,
-        SAMPLE,
-        "KSampler",
-        json!({
-            "model": link(UNET, 0),
-            "positive": link(COND, 0),
-            "negative": link(COND, 1),
-            "latent_image": link(CHUNK, 0),
-            "seed": seed,
-            "steps": 1,
-            "cfg": 1.0,
-            "sampler_name": "euler",
-            "scheduler": "simple",
-            "denoise": 1.0,
-        }),
-    );
-    node(
-        &mut g,
-        MERGE,
-        "SeedVR2TemporalMerge",
-        json!({"latents": link(SAMPLE, 0), "temporal_overlap": link(CHUNK, 1)}),
-    );
-    node(
-        &mut g,
-        DECODE,
-        "VAEDecodeTiled",
-        json!({
-            "samples": link(MERGE, 0),
-            "vae": link(VAE, 0),
-            "tile_size": 512,
-            "overlap": 128,
-            "temporal_size": 64,
-            "temporal_overlap": 8,
-        }),
-    );
-    node(
-        &mut g,
-        POST,
-        "SeedVR2PostProcessing",
-        json!({
-            "images": link(DECODE, 0),
-            "original_resized_images": link(RESIZE, 0),
-            "color_correction_method": upscale.color_correction,
-        }),
-    );
-    node(
-        &mut g,
-        CREATE,
-        "CreateVideo",
-        json!({
-            "images": link(POST, 0),
-            "audio": link(COMPONENTS, 1),
-            "fps": link(COMPONENTS, 2),
-            "bit_depth": link(COMPONENTS, 3),
-        }),
-    );
-    node(
-        &mut g,
-        SAVE,
-        "SaveVideo",
-        json!({
-            "video": link(CREATE, 0),
-            "filename_prefix": prefix,
-            "format": "auto",
-            "format.codec": "auto",
-        }),
-    );
+    add_output(&mut g, &link(BATCH, 0), prefix);
     Value::Object(g)
 }
 
@@ -206,48 +337,16 @@ mod tests {
 
     fn settings() -> Upscale {
         Upscale {
-            unet: "seedvr2_3b_int8_convrot.safetensors".into(),
+            unet: "seedvr2_7b_int8_convrot.safetensors".into(),
+            draft_unet: Some("seedvr2_3b_int8_convrot.safetensors".into()),
             vae: "seedvr2_ema_vae_fp16.safetensors".into(),
             multiplier: 2.0,
-            color_correction: "lab".into(),
-            temporal_overlap: 4,
+            color_correction: "wavelet".into(),
+            temporal_overlap: 0,
         }
     }
 
-    #[test]
-    fn the_seedvr2_graph_wires_every_node_and_carries_audio_and_fps_over() {
-        let g = graph(&settings(), "vd-up-j1-t2.mp4", 42, "tmp/j1-t2");
-        assert_eq!(g[LOAD]["class_type"], "LoadVideo");
-        assert_eq!(g[LOAD]["inputs"]["file"], "vd-up-j1-t2.mp4");
-        assert_eq!(g[RESIZE]["inputs"]["resize_type.multiplier"], 2.0);
-        assert_eq!(g[CHUNK]["inputs"]["latent"], json!([ENCODE, 0]));
-        assert!(g[CHUNK]["inputs"].get("latents").is_none());
-        assert_eq!(
-            g[UNET]["inputs"]["unet_name"],
-            "seedvr2_3b_int8_convrot.safetensors"
-        );
-        assert_eq!(
-            g[VAE]["inputs"]["vae_name"],
-            "seedvr2_ema_vae_fp16.safetensors"
-        );
-        assert_eq!(g[COND]["inputs"]["model"], json!([UNET, 0]));
-        assert_eq!(g[COND]["inputs"]["vae_conditioning"], json!([CHUNK, 0]));
-        assert_eq!(g[SAMPLE]["inputs"]["model"], json!([UNET, 0]));
-        assert_eq!(g[SAMPLE]["inputs"]["positive"], json!([COND, 0]));
-        assert_eq!(g[SAMPLE]["inputs"]["negative"], json!([COND, 1]));
-        assert_eq!(g[SAMPLE]["inputs"]["latent_image"], json!([CHUNK, 0]));
-        assert_eq!(g[SAMPLE]["inputs"]["seed"], 42);
-        assert_eq!(g[SAMPLE]["inputs"]["steps"], 1);
-        assert_eq!(g[MERGE]["inputs"]["latents"], json!([SAMPLE, 0]));
-        assert_eq!(g[MERGE]["inputs"]["temporal_overlap"], json!([CHUNK, 1]));
-        assert_eq!(g[POST]["inputs"]["color_correction_method"], "lab");
-        assert_eq!(g[CREATE]["inputs"]["audio"], json!([COMPONENTS, 1]));
-        assert_eq!(g[CREATE]["inputs"]["fps"], json!([COMPONENTS, 2]));
-        assert_eq!(g[CREATE]["inputs"]["bit_depth"], json!([COMPONENTS, 3]));
-        assert_eq!(g[SAVE]["class_type"], "SaveVideo");
-        assert_eq!(g[SAVE]["inputs"]["filename_prefix"], "tmp/j1-t2");
-
-        // every link points to a node that exists in the graph
+    fn assert_all_links_valid(g: &Value) {
         for (id, entry) in g.as_object().expect("graph") {
             for (input, value) in entry["inputs"].as_object().expect("inputs") {
                 if let Some([to, _slot]) = value.as_array().map(Vec::as_slice) {
@@ -259,6 +358,124 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_seedvr2_graph_wires_every_node_without_latent_chunking_and_carries_audio_fps_color_space()
+     {
+        let g = graph(&settings(), "vd-up-j1-t2.mp4", 42, "tmp/j1-t2");
+        assert_eq!(g[LOAD]["class_type"], "LoadVideo");
+        assert_eq!(g[LOAD]["inputs"]["file"], "vd-up-j1-t2.mp4");
+        assert_eq!(g[RESIZE]["inputs"]["resize_type.multiplier"], 2.0);
+        assert_eq!(g[ENCODE]["class_type"], "VAEEncode");
+        assert_eq!(g[ENCODE]["inputs"]["pixels"], json!([PREPROCESS, 0]));
+        assert_eq!(g[ENCODE]["inputs"]["vae"], json!([VAE, 0]));
+        assert_eq!(
+            g[UNET]["inputs"]["unet_name"],
+            "seedvr2_7b_int8_convrot.safetensors"
+        );
+        assert_eq!(
+            g[VAE]["inputs"]["vae_name"],
+            "seedvr2_ema_vae_fp16.safetensors"
+        );
+        assert_eq!(g[COND]["inputs"]["model"], json!([UNET, 0]));
+        assert_eq!(g[COND]["inputs"]["vae_conditioning"], json!([ENCODE, 0]));
+        assert_eq!(g[SAMPLE]["inputs"]["model"], json!([UNET, 0]));
+        assert_eq!(g[SAMPLE]["inputs"]["positive"], json!([COND, 0]));
+        assert_eq!(g[SAMPLE]["inputs"]["negative"], json!([COND, 1]));
+        assert_eq!(g[SAMPLE]["inputs"]["latent_image"], json!([ENCODE, 0]));
+        assert_eq!(g[SAMPLE]["inputs"]["seed"], 42);
+        assert_eq!(g[SAMPLE]["inputs"]["steps"], 1);
+        assert_eq!(g[DECODE]["class_type"], "VAEDecode");
+        assert_eq!(g[DECODE]["inputs"]["samples"], json!([SAMPLE, 0]));
+        assert_eq!(g[DECODE]["inputs"]["vae"], json!([VAE, 0]));
+        assert_eq!(g[POST]["inputs"]["color_correction_method"], "wavelet");
+        assert_eq!(g[CREATE]["inputs"]["audio"], json!([COMPONENTS, 1]));
+        assert_eq!(g[CREATE]["inputs"]["fps"], json!([COMPONENTS, 2]));
+        assert_eq!(g[CREATE]["inputs"]["bit_depth"], json!([COMPONENTS, 3]));
+        assert_eq!(g[CREATE]["inputs"]["color_space"], json!([COMPONENTS, 4]));
+        assert_eq!(g[SAVE]["class_type"], "SaveVideo");
+        assert_eq!(g[SAVE]["inputs"]["filename_prefix"], "tmp/j1-t2");
+        assert!(
+            g.as_object().expect("graph").values().all(|n| {
+                !matches!(
+                    n["class_type"].as_str(),
+                    Some(
+                        "SeedVR2TemporalChunk"
+                            | "SeedVR2TemporalMerge"
+                            | "VAEEncodeTiled"
+                            | "VAEDecodeTiled"
+                    )
+                )
+            }),
+            "must never emit latent-chunking or tiled-VAE nodes: {g}"
+        );
+        assert_all_links_valid(&g);
+    }
+
+    #[test]
+    fn pixel_segments_split_long_high_res_videos_evenly_on_the_4n_plus_1_grid() {
+        assert_eq!(segment_frames_for(1.66), 73);
+        assert_eq!(segment_frames_for(1.0), 125);
+        assert_eq!(segment_frames_for(4.0), 29);
+        assert_eq!(segment_frames_for(20.0), 17);
+        // Short videos stay unsplit
+        assert_eq!(pixel_segments(22, 1.66), vec![(0, 22)]);
+        assert_eq!(pixel_segments(73, 1.66), vec![(0, 73)]);
+        assert_eq!(pixel_segments(124, 1.0), vec![(0, 124)]);
+        // 5s & 8s at 1.66MP split evenly into balanced segments <= 73 frames
+        assert_eq!(pixel_segments(124, 1.66), vec![(0, 65), (65, 59)]);
+        assert_eq!(
+            pixel_segments(192, 1.66),
+            vec![(0, 65), (65, 65), (130, 62)]
+        );
+        // Edge case just above limit avoids a 1-frame runt tail
+        assert_eq!(pixel_segments(74, 1.66), vec![(0, 37), (37, 37)]);
+        // 8s at 1.0MP splits into 2 clean segments
+        assert_eq!(pixel_segments(192, 1.0), vec![(0, 97), (97, 95)]);
+    }
+
+    #[test]
+    fn long_videos_build_a_pixel_segmented_graph_joined_with_batch_images() {
+        let g = graph_for_video(
+            &settings(),
+            "vd-up-j1-t2.mp4",
+            2.0,
+            192,
+            1.66,
+            77,
+            "tmp/j1-t2",
+        );
+        assert_eq!(g[LOAD]["class_type"], "LoadVideo");
+        assert_eq!(
+            g[UNET]["inputs"]["unet_name"],
+            "seedvr2_7b_int8_convrot.safetensors"
+        );
+        // Three balanced segments: [0..65), [65..130), [130..192)
+        for (i, (start, len)) in [(0, 65), (65, 65), (130, 62)].into_iter().enumerate() {
+            let slice = &g[format!("s{i}_slice")];
+            assert_eq!(slice["class_type"], "ImageFromBatch");
+            assert_eq!(slice["inputs"]["image"], json!([COMPONENTS, 0]));
+            assert_eq!(slice["inputs"]["batch_index"], start);
+            assert_eq!(slice["inputs"]["length"], len);
+            let samp = &g[format!("s{i}_sample")];
+            assert_eq!(samp["class_type"], "KSampler");
+            assert_eq!(samp["inputs"]["seed"], 77);
+            assert_eq!(
+                samp["inputs"]["latent_image"],
+                json!([format!("s{i}_encode"), 0])
+            );
+            let post = &g[format!("s{i}_post")];
+            assert_eq!(post["inputs"]["color_correction_method"], "wavelet");
+        }
+        assert_eq!(g["batch"]["class_type"], "BatchImagesNode");
+        assert_eq!(g["batch"]["inputs"]["images.image0"], json!(["s0_post", 0]));
+        assert_eq!(g["batch"]["inputs"]["images.image1"], json!(["s1_post", 0]));
+        assert_eq!(g["batch"]["inputs"]["images.image2"], json!(["s2_post", 0]));
+        assert_eq!(g[CREATE]["inputs"]["images"], json!(["batch", 0]));
+        assert_eq!(g[CREATE]["inputs"]["audio"], json!([COMPONENTS, 1]));
+        assert_eq!(g[CREATE]["inputs"]["color_space"], json!([COMPONENTS, 4]));
+        assert_all_links_valid(&g);
     }
 
     #[test]

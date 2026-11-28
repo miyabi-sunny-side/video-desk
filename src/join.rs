@@ -47,8 +47,40 @@ pub struct Facts {
     pub frames: Frames,
     pub sound: Option<Sound>,
     pub seconds: f64,
+    /// Exact frame count reported by `ffprobe` (`nb_frames`), when present in the container.
+    pub frame_count: Option<u32>,
     /// The kinds of all its tracks, in their order: `video`, `audio`, and whatever else.
     pub tracks: Vec<String>,
+}
+
+impl Facts {
+    /// Total picture frames in the video, preferring `nb_frames` and falling back to
+    /// `seconds * r_frame_rate`.
+    #[must_use]
+    pub fn frame_count(&self) -> u32 {
+        if let Some(count) = self.frame_count {
+            return count;
+        }
+        let fps = self
+            .frames
+            .rate
+            .split_once('/')
+            .and_then(|(num, den)| {
+                let num: f64 = num.parse().ok()?;
+                let den: f64 = den.parse().ok()?;
+                (num > 0.0 && den > 0.0).then_some(num / den)
+            })
+            .unwrap_or(24.0);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let estimated = (self.seconds * fps).round().max(1.0) as u32;
+        estimated
+    }
+
+    /// Area of one frame, in megapixels (`width * height / 1_000_000`).
+    #[must_use]
+    pub fn megapixels(&self) -> f64 {
+        (f64::from(self.frames.width) * f64::from(self.frames.height)) / 1_000_000.0
+    }
 }
 
 /// What `ffprobe` is asked for one video; the file's name follows.
@@ -58,7 +90,7 @@ pub const PROBE: [&str; 8] = [
     "-show_data_hash",
     "md5",
     "-show_entries",
-    "stream=codec_type,codec_name,width,height,pix_fmt,r_frame_rate,time_base,sample_rate,channels,channel_layout,extradata_hash:format=duration",
+    "stream=codec_type,codec_name,width,height,nb_frames,pix_fmt,r_frame_rate,time_base,sample_rate,channels,channel_layout,extradata_hash:format=duration",
     "-of",
     "json",
 ];
@@ -174,10 +206,20 @@ pub fn facts(probe: &Value) -> Result<Facts, String> {
         .and_then(|seconds| seconds.parse::<f64>().ok())
         .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
         .ok_or("it tells no length")?;
+    let frame_count = video["nb_frames"]
+        .as_str()
+        .and_then(|n| n.parse::<u32>().ok())
+        .or_else(|| {
+            video["nb_frames"]
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+        })
+        .filter(|n| *n > 0);
     Ok(Facts {
         frames,
         sound,
         seconds,
+        frame_count,
         tracks: streams
             .iter()
             .map(|stream| text(stream, "codec_type"))
@@ -521,12 +563,20 @@ mod tests {
         );
         assert_eq!(with_sound.frames.rate, "24/1");
         assert!((with_sound.seconds - 1.5).abs() < 1e-9, "the length");
-        let sound = with_sound.sound.expect("a sound track");
+        let sound = with_sound.sound.as_ref().expect("a sound track");
         assert_eq!(
             (sound.sample_rate, sound.layout.as_str()),
             (44100, "stereo")
         );
         assert_eq!(clip(864, 480, None).sound, None, "a video without sound");
+        // Without nb_frames in ffprobe JSON, frame_count falls back to round(seconds * fps)
+        assert_eq!(with_sound.frame_count(), 36);
+        assert!((with_sound.megapixels() - 0.414_72).abs() < 1e-6);
+
+        let mut explicit = probed(864, 480, None);
+        explicit["streams"][0]["nb_frames"] = json!("192");
+        let parsed = facts(&explicit).expect("facts with nb_frames");
+        assert_eq!(parsed.frame_count(), 192);
     }
 
     #[test]

@@ -4056,11 +4056,12 @@ impl Desk {
                 self.update_take(&job.id, take.n, |t| t.upscaling = true);
             }
             let with = if stage_upscale {
-                let upscale = self
+                let mut upscale = self
                     .config
                     .upscale
                     .clone()
                     .ok_or_else(|| comfyui("video upscaling is not set".into()))?;
+                upscale.unet = upscale.unet_for(take.upscale_megapixels).to_owned();
                 With::Upscale(upscale)
             } else {
                 match job.kind {
@@ -4190,6 +4191,16 @@ impl Desk {
                     self.made(&job.id, Some(src_n), Kind::Video)
                         .ok_or_else(|| comfyui(format!("source take {src_n} has no video")))?
                 };
+                let probed = if self.ffmpeg {
+                    export::probe(&path).await.ok()
+                } else {
+                    None
+                };
+                let declared_mp = take.megapixels.unwrap_or(self.config.video.megapixels);
+                let actual_mp = probed.as_ref().map_or(declared_mp, join::Facts::megapixels);
+                let total_frames = probed
+                    .as_ref()
+                    .map_or_else(|| shot::frames(job.seconds), join::Facts::frame_count);
                 let video = self
                     .hand_over_video_file(job, take.n, &path, ran)
                     .await
@@ -4199,10 +4210,20 @@ impl Desk {
                 let multiplier = take
                     .upscale_megapixels
                     .map_or(upscale.multiplier, |target| {
-                        let src_mp = take.megapixels.unwrap_or(self.config.video.megapixels);
-                        upscale::multiplier_for(src_mp, target)
+                        upscale::multiplier_for(declared_mp, target)
                     });
-                upscale::graph_with_multiplier(upscale, &video, multiplier, take.seed, &prefix)
+                let target_mp = take
+                    .upscale_megapixels
+                    .unwrap_or(actual_mp * multiplier * multiplier);
+                upscale::graph_for_video(
+                    upscale,
+                    &video,
+                    multiplier,
+                    total_frames,
+                    target_mp,
+                    take.seed,
+                    &prefix,
+                )
             }
             With::Video(_) | With::Still(_) => {
                 let names = self.hand_over(job, ran).await.map_err(&comfyui)?;

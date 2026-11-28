@@ -235,7 +235,7 @@ impl Rig {
             String::new()
         };
         let upscale = if setup.upscale || setup.offer == Offer::All {
-            "upscale:\n  unet: seedvr2_3b_int8_convrot.safetensors\n  vae: seedvr2_ema_vae_fp16.safetensors\n"
+            "upscale:\n  unet: seedvr2_7b_int8_convrot.safetensors\n  draft_unet: seedvr2_3b_int8_convrot.safetensors\n  vae: seedvr2_ema_vae_fp16.safetensors\n"
         } else {
             ""
         };
@@ -15910,7 +15910,7 @@ mod redesign {
         );
         assert_eq!(
             up_graph["8"]["inputs"]["unet_name"],
-            "seedvr2_3b_int8_convrot.safetensors"
+            "seedvr2_7b_int8_convrot.safetensors"
         );
         assert_eq!(up_graph["92"]["class_type"], "SaveVideo");
         // Model swapping ensured ComfyUI never held video + SeedVR2 simultaneously.
@@ -16308,6 +16308,10 @@ mod redesign {
         let stage2 = &prompts[2]["prompt"];
         assert_eq!(stage2["1"]["class_type"], "LoadVideo");
         assert_eq!(stage2["1"]["inputs"]["file"], format!("vd-up-{id}-t2.mp4"));
+        assert_eq!(
+            stage2["8"]["inputs"]["unet_name"], "seedvr2_3b_int8_convrot.safetensors",
+            "rough -> 1MP finish uses draft_unet (3B)"
+        );
         assert_eq!(stage2["3"]["inputs"]["resize_type.multiplier"], 2.236);
         assert_eq!(
             stage2["92"]["inputs"]["filename_prefix"],
@@ -16361,9 +16365,47 @@ mod redesign {
             prompts_before + 1,
             "only SeedVR2 stage ran"
         );
+        let direct_graph = &prompts_after.last().unwrap()["prompt"];
         assert_eq!(
-            prompts_after.last().unwrap()["prompt"]["3"]["inputs"]["resize_type.multiplier"],
-            2.236
+            direct_graph["8"]["inputs"]["unet_name"], "seedvr2_3b_int8_convrot.safetensors",
+            "direct 1MP finish uses draft_unet (3B)"
+        );
+        assert_eq!(direct_graph["3"]["inputs"]["resize_type.multiplier"], 2.236);
+    }
+
+    #[tokio::test]
+    async fn standard_2x_upscale_fires_7b_without_latent_chunking() {
+        let rig = Rig::set_up(Setup {
+            upscale: true,
+            ..Setup::default()
+        })
+        .await;
+        let long_id = rig
+            .ordered(words("8秒の本番動画").text("seconds", "8"))
+            .await;
+        rig.reaches(&long_id, "done").await;
+        let (status, long_up) = rig
+            .send(
+                Method::POST,
+                &format!("/api/jobs/{long_id}/takes/1/upscale"),
+                Value::Null,
+            )
+            .await;
+        assert_eq!(status, 201, "{long_up}");
+        rig.take_reaches(&long_id, 2, "done").await;
+        let long_prompts = rig.posts("comfyui", "/prompt");
+        let long_graph = &long_prompts.last().unwrap()["prompt"];
+        assert_eq!(
+            long_graph["8"]["inputs"]["unet_name"], "seedvr2_7b_int8_convrot.safetensors",
+            "2x upscale fires 7B"
+        );
+        assert!(
+            long_graph
+                .as_object()
+                .expect("graph")
+                .values()
+                .all(|n| n["class_type"] != "SeedVR2TemporalChunk"),
+            "must never emit latent chunking: {long_graph}"
         );
     }
 }

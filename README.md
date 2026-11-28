@@ -373,6 +373,22 @@ The names must differ among the image models. Two of them may load one file, for
 with and without a LoRA. Without `image` video-desk makes videos only: the form has no
 switch for stills, and an order for one is refused.
 
+To upscale finished videos with ComfyUI's native `SeedVR2` nodes, add an `upscale` block:
+
+```yaml
+upscale:
+  unet: seedvr2_7b_int8_convrot.safetensors        # used by 2x upscale
+  draft_unet: seedvr2_3b_int8_convrot.safetensors  # optional: lighter model for rough -> 1MP finishes
+  vae: seedvr2_ema_vae_fp16.safetensors
+  multiplier: 2.0                                  # optional: scale factor for 2x upscale (1.0 to 4.0)
+  color_correction: wavelet                        # optional: wavelet (default), lab, adain or none
+  temporal_overlap: 0                              # optional: kept for config compatibility (0 to 16)
+```
+
+Long high-resolution clips are automatically split in pixel space (`ImageFromBatch` + `BatchImagesNode`)
+so every segment starts at a clean causal frame 0 without latent-space chunking ghosting and stays
+within 16 GB VRAM. When `draft_unet` is left out, rough -> 1MP finishes use `unet`.
+
 To give a model a new name and keep what was made with it, write the names it had before
 under `formerly`, beside its `name`, in `model.choices` and in `image.choices` alike:
 

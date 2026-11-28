@@ -34,6 +34,10 @@ pub struct Config {
 #[serde(deny_unknown_fields)]
 pub struct Upscale {
     pub unet: String,
+    /// Optional lighter `SeedVR2` model (for example 3B) used when a rough video is upscaled to a
+    /// target megapixel size (`upscale_megapixels`, e.g. `清書して 1MP 化`). Falls back to `unet`.
+    #[serde(default)]
+    pub draft_unet: Option<String>,
     pub vae: String,
     #[serde(default = "upscale_multiplier")]
     pub multiplier: f64,
@@ -43,16 +47,30 @@ pub struct Upscale {
     pub temporal_overlap: u32,
 }
 
+impl Upscale {
+    /// Returns the model to use for an upscale pass: `draft_unet` when targeting a megapixel
+    /// rough-video finish and configured, otherwise `unet`.
+    #[must_use]
+    pub fn unet_for(&self, target_megapixels: Option<f64>) -> &str {
+        if target_megapixels.is_some()
+            && let Some(draft) = self.draft_unet.as_deref()
+        {
+            return draft;
+        }
+        &self.unet
+    }
+}
+
 const fn upscale_multiplier() -> f64 {
     2.0
 }
 
 fn upscale_color_correction() -> String {
-    "lab".to_owned()
+    "wavelet".to_owned()
 }
 
 const fn upscale_temporal_overlap() -> u32 {
-    4
+    0
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -793,6 +811,9 @@ pub fn parse(yaml: &str, home: Option<&str>) -> Result<Config, String> {
             if value.is_empty() {
                 return Err(format!("upscale.{key} is empty"));
             }
+        }
+        if upscale.draft_unet.as_deref().is_some_and(str::is_empty) {
+            return Err("upscale.draft_unet is empty".into());
         }
         if !upscale.multiplier.is_finite() || !(1.0..=4.0).contains(&upscale.multiplier) {
             return Err(format!(
@@ -1615,21 +1636,49 @@ mod tests {
     #[test]
     fn upscale_settings_are_read_with_defaults_and_validated() {
         let yaml = format!(
-            "{SAMPLE}upscale:\n  unet: seedvr2_3b_int8_convrot.safetensors\n  vae: seedvr2_ema_vae_fp16.safetensors\n"
+            "{SAMPLE}upscale:\n  unet: seedvr2_7b_int8_convrot.safetensors\n  vae: seedvr2_ema_vae_fp16.safetensors\n"
         );
         let config = parse(&yaml, Some("/h")).expect("valid");
+        let expected = Upscale {
+            unet: "seedvr2_7b_int8_convrot.safetensors".into(),
+            draft_unet: None,
+            vae: "seedvr2_ema_vae_fp16.safetensors".into(),
+            multiplier: 2.0,
+            color_correction: "wavelet".into(),
+            temporal_overlap: 0,
+        };
+        assert_eq!(config.upscale, Some(expected.clone()));
         assert_eq!(
-            config.upscale,
-            Some(Upscale {
-                unet: "seedvr2_3b_int8_convrot.safetensors".into(),
-                vae: "seedvr2_ema_vae_fp16.safetensors".into(),
-                multiplier: 2.0,
-                color_correction: "lab".into(),
-                temporal_overlap: 4,
-            })
+            expected.unet_for(None),
+            "seedvr2_7b_int8_convrot.safetensors"
         );
+        assert_eq!(
+            expected.unet_for(Some(1.0)),
+            "seedvr2_7b_int8_convrot.safetensors"
+        );
+
+        let with_draft = format!(
+            "{SAMPLE}upscale:\n  unet: seedvr2_7b_int8_convrot.safetensors\n  draft_unet: seedvr2_3b_int8_convrot.safetensors\n  vae: seedvr2_ema_vae_fp16.safetensors\n"
+        );
+        let parsed = parse(&with_draft, Some("/h"))
+            .expect("valid")
+            .upscale
+            .expect("upscale");
+        assert_eq!(
+            parsed.draft_unet.as_deref(),
+            Some("seedvr2_3b_int8_convrot.safetensors")
+        );
+        assert_eq!(parsed.unet_for(None), "seedvr2_7b_int8_convrot.safetensors");
+        assert_eq!(
+            parsed.unet_for(Some(1.0)),
+            "seedvr2_3b_int8_convrot.safetensors"
+        );
+
         for bad in [
             format!("{SAMPLE}upscale:\n  unet: \"\"\n  vae: v.safetensors\n"),
+            format!(
+                "{SAMPLE}upscale:\n  unet: u.safetensors\n  draft_unet: \"\"\n  vae: v.safetensors\n"
+            ),
             format!("{SAMPLE}upscale:\n  unet: u.safetensors\n  vae: \"\"\n"),
             format!(
                 "{SAMPLE}upscale:\n  unet: u.safetensors\n  vae: v.safetensors\n  multiplier: 0.5\n"
