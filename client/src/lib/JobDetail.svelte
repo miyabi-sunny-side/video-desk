@@ -765,7 +765,11 @@
               <span>動画に戻る</span>
             </button>
           </div>
-          <div class="frames" role="group" aria-label="最後のコマ">
+          <div
+            class={["frames", job.shape]}
+            role="group"
+            aria-label="最後のコマ"
+          >
             {#each frames as take (take.n)}
               {@const name = nameOf(take)}
               {@const model = modelName(take)}
@@ -1500,7 +1504,7 @@
       overflow: hidden
       background: #000
 
-    video
+    .media-pane > video
       width: 100%
       height: 100%
       max-height: 100%
@@ -1635,11 +1639,19 @@
   .frames
     display: grid
     grid-template-columns: repeat(auto-fill, minmax(max(104px, 30%), 1fr))
+    align-content: start
+    align-items: start
     gap: var(--sp-2)
     max-height: 46vh
     padding: var(--sp-2) var(--sp-3)
     overflow-y: auto
     overscroll-behavior: contain
+
+    &.tall
+      grid-template-columns: repeat(auto-fill, minmax(clamp(104px, 18%, 168px), 1fr))
+
+    &.square
+      grid-template-columns: repeat(auto-fill, minmax(clamp(104px, 22%, 200px), 1fr))
 
   .tile
     position: relative
@@ -1651,8 +1663,13 @@
 
     input
       position: absolute
+      inset: 0
+      width: 100%
+      height: 100%
+      margin: 0
       opacity: 0
       pointer-events: none
+      scroll-margin: var(--sp-2)
 
     &:hover
       background: var(--c-hover-1)
@@ -1919,13 +1936,19 @@
     white-space: nowrap
 
   .pick
+    position: relative
     cursor: pointer
     user-select: none
 
     input
       position: absolute
+      inset: 0
+      width: 100%
+      height: 100%
+      margin: 0
       opacity: 0
       pointer-events: none
+      scroll-margin: var(--sp-2)
 
     &:hover .pill
       background: var(--c-hover-1)

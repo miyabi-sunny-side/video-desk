@@ -1171,6 +1171,227 @@ async fn pressed_again_and_again(
     }
 }
 
+/// A tall (9:16) job of twelve takes for verifying portrait layout and click-scroll behavior.
+async fn twelve_tall_takes(desk: &Rig) {
+    film(desk, "tall-sample.mp4", "blue", "cyan", "96x160", None);
+    desk.set("sample", "tall-sample.mp4");
+    made(
+        desk,
+        &[("instruction", "縦長の十二本動画"), ("shape", "tall")],
+    )
+    .await;
+    let id = job(desk, "縦長の十二本動画").await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for _ in 0..11 {
+        sent(
+            desk,
+            reqwest::Method::POST,
+            &format!("/api/jobs/{id}/takes"),
+            json!({}),
+        )
+        .await;
+    }
+    takes_over(desk, "縦長の十二本動画", 12).await;
+    desk.clear("sample");
+}
+
+/// Verifies tall (9:16) videos in 最後のコマ一覧: tiles fit cleanly without towering over the
+/// scroll viewport, and clicking a partially-clipped row-2 tile never leaves it half off-screen.
+async fn tall_last_frames_keep_clicked_tile_in_view(page: Arc<Page>, desk: Arc<Rig>) {
+    page.look("dark", 1280, 800).await;
+    page.open(&desk.url("/")).await;
+    cards_are(&page, 1, true).await;
+    unfold(&page, 0).await;
+    click(
+        &page,
+        &format!("desk.one('button', '最後のコマを並べる', {DETAIL})"),
+        Value::Null,
+    )
+    .await;
+    page.until(
+        "all 12 tall frames decoded",
+        &format!(
+            "const vs = [...{DETAIL}.querySelectorAll('.frames video')]; \
+             return vs.length === 12 && vs.every((v) => v.readyState >= 2);"
+        ),
+        Value::Null,
+    )
+    .await;
+
+    for (mode, width, height) in [
+        ("normal", 1280_u32, 800_u32),
+        ("normal", 1920, 1080),
+        ("wide", 1280, 800),
+        ("wide", 1920, 1080),
+    ] {
+        verify_tall_frames_viewport(&page, mode, width, height).await;
+    }
+}
+
+/// Checks tall grid metrics, bottom-clipped click, already-visible click, and top-clipped click
+/// for one `(mode, width, height)` layout.
+async fn verify_tall_frames_viewport(page: &Page, mode: &str, width: u32, height: u32) {
+    page.look("dark", width, height).await;
+    if mode == "wide"
+        && page
+            .js(
+                "return document.querySelector('.desk')?.classList.contains('collapsed') === true;",
+                Value::Null,
+            )
+            .await
+            != json!(true)
+    {
+        click(page, "desk.one('button', '左カラムをたたむ')", Value::Null).await;
+    }
+    let at = format!("{mode} {width}x{height}");
+    nothing_spills(page, &at).await;
+    page.js(
+        &format!(
+            "const f = {DETAIL}.querySelector('.frames'); f.scrollTop = 0; \
+             const st = document.querySelector('.stage'); if (st) st.scrollTop = 0;"
+        ),
+        Value::Null,
+    )
+    .await;
+    let metrics = page
+        .js(
+            &format!(
+                "const f = {DETAIL}.querySelector('.frames'); \
+                 const fr = f.getBoundingClientRect(); \
+                 const tiles = [...f.querySelectorAll('.tile')].map((t) => t.getBoundingClientRect()); \
+                 const row1 = tiles.filter((r) => Math.abs(r.top - tiles[0].top) < 4).length; \
+                 const gap = Math.round(tiles[0].height - f.querySelector('.tile video').getBoundingClientRect().height); \
+                 return {{ framesH: Math.round(fr.height), tileH: Math.round(tiles[0].height), cols: row1, gap }};"
+            ),
+            Value::Null,
+        )
+        .await;
+    let cols = metrics["cols"].as_u64().unwrap();
+    assert!(
+        cols >= 4,
+        "{at}: portrait grid should pack >= 4 columns on desktop: {metrics}"
+    );
+    assert!(
+        number(&metrics["gap"]) <= 6.0,
+        "{at}: tile must hug its video without stretched gap: {metrics}"
+    );
+    assert!(
+        number(&metrics["tileH"]) < number(&metrics["framesH"]),
+        "{at}: tall tile must be shorter than .frames viewport: {metrics}"
+    );
+
+    let target_n = (cols + (cols / 2).max(1)).min(12);
+    verify_tall_tile_clicks(page, target_n, mode, width, &at).await;
+}
+
+/// Verifies bottom-clipped click, already-visible neighbor click, and top-clipped click on `target_n`.
+async fn verify_tall_tile_clicks(page: &Page, target_n: u64, mode: &str, width: u32, at: &str) {
+    let tile =
+        format!("desk.one('radio', /^最後のコマ・テイク {target_n}・/, {DETAIL}).closest('label')");
+    page.js(
+        &format!(
+            "const f = {DETAIL}.querySelector('.frames'); \
+             const t = {tile}; const fr = f.getBoundingClientRect(); const tr = t.getBoundingClientRect(); \
+             if (f.scrollHeight > f.clientHeight + 20 && tr.bottom > fr.bottom) \
+               f.scrollTop += (tr.top - (fr.bottom - Math.min(100, tr.height * 0.5)));"
+        ),
+        Value::Null,
+    )
+    .await;
+    let pt = page
+        .js(
+            &format!(
+                "const f = {DETAIL}.querySelector('.frames'); \
+                 const t = {tile}; const fr = f.getBoundingClientRect(); const tr = t.getBoundingClientRect(); \
+                 return [tr.left + tr.width / 2, (Math.max(fr.top + 4, tr.top + 4) + Math.min(fr.bottom - 4, tr.bottom - 4)) / 2];"
+            ),
+            Value::Null,
+        )
+        .await;
+    click_at(page, number(&pt[0]), number(&pt[1])).await;
+    let vis = tile_visibility_after_settle(page, &tile, target_n).await;
+    page.shot(&format!("tall-frames-{mode}-{width}"), false)
+        .await;
+    assert!(
+        number(&vis["visRatio"]) >= 0.99,
+        "{at}: clicked take {target_n} must stay fully visible: {vis}"
+    );
+    assert_eq!(
+        vis["winScrollY"],
+        json!(0),
+        "{at}: clicking a tile must not scroll the window: {vis}"
+    );
+
+    let scroll_before = number(&vis["scrollTop"]);
+    let neighbor_n = target_n - 1;
+    let nb = box_of(
+        page,
+        &format!(
+            "desk.one('radio', /^最後のコマ・テイク {neighbor_n}・/, {DETAIL}).closest('label')"
+        ),
+        Value::Null,
+    )
+    .await;
+    click_at(page, nb[0] + nb[2] / 2.0, nb[1] + nb[3] / 2.0).await;
+    let nb_vis = tile_visibility_after_settle(page, &tile, neighbor_n).await;
+    assert!(
+        (number(&nb_vis["scrollTop"]) - scroll_before).abs() <= 1.0,
+        "{at}: clicking already-visible neighbor must not jump scroll: {scroll_before} -> {nb_vis}"
+    );
+
+    let top_pt = page
+        .js(
+            &format!(
+                "const f = {DETAIL}.querySelector('.frames'); const t = {tile}; \
+                 if (f.scrollHeight <= f.clientHeight + 20) return null; \
+                 const fr = f.getBoundingClientRect(); const tr = t.getBoundingClientRect(); \
+                 f.scrollTop = Math.min(f.scrollTop + (tr.top - fr.top) + tr.height * 0.4, f.scrollHeight - f.clientHeight); \
+                 const fr2 = f.getBoundingClientRect(); const tr2 = t.getBoundingClientRect(); \
+                 if (tr2.top >= fr2.top - 4) return null; \
+                 return [tr2.left + tr2.width / 2, (Math.max(fr2.top + 4, tr2.top + 4) + Math.min(fr2.bottom - 4, tr2.bottom - 4)) / 2];"
+            ),
+            Value::Null,
+        )
+        .await;
+    if let Some(pt) = top_pt.as_array() {
+        click_at(page, number(&pt[0]), number(&pt[1])).await;
+        let top_vis = tile_visibility_after_settle(page, &tile, target_n).await;
+        assert!(
+            number(&top_vis["visRatio"]) >= 0.99,
+            "{at}: clicking top-clipped take {target_n} must show whole tile: {top_vis}"
+        );
+    }
+}
+
+/// Waits until `checked_n` is selected and animation frames settle, then returns `tile`'s visibility ratio and scroll state.
+async fn tile_visibility_after_settle(page: &Page, tile: &str, checked_n: u64) -> Value {
+    page.until(
+        "tile selected",
+        &format!(
+            "return desk.one('radio', /^最後のコマ・テイク {checked_n}・/, {DETAIL}).checked === true;"
+        ),
+        Value::Null,
+    )
+    .await;
+    page.js(
+        "return new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));",
+        Value::Null,
+    )
+    .await;
+    page.js(
+        &format!(
+            "const f = {DETAIL}.querySelector('.frames'); const t = {tile}; \
+             const fr = f.getBoundingClientRect(); const tr = t.getBoundingClientRect(); \
+             const visRatio = Math.max(0, Math.min(fr.bottom, tr.bottom) - Math.max(fr.top, tr.top)) / tr.height; \
+             return {{ visRatio: Math.round(visRatio * 100) / 100, scrollTop: Math.round(f.scrollTop), winScrollY: Math.round(window.scrollY) }};"
+        ),
+        Value::Null,
+    )
+    .await
+}
+
 pub(super) const GROUPS: &[Group] = &[
     (
         set_up!(|desk| {
@@ -1360,5 +1581,14 @@ pub(super) const GROUPS: &[Group] = &[
                 a_long_name_of_a_model_is_read_whole_where_there_is_room
             ),
         ],
+    ),
+    (
+        set_up!(|desk| {
+            twelve_tall_takes(&desk).await;
+        }),
+        &[test!(
+            "tall last frames fit comfortably and clicking take 5 keeps it fully visible",
+            tall_last_frames_keep_clicked_tile_in_view
+        )],
     ),
 ];
