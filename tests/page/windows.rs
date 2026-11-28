@@ -452,10 +452,46 @@ async fn a_picture_the_depot_no_longer_has_is_said_in_its_slot(page: Arc<Page>, 
     }
 }
 
+async fn pick_cut_upscale_preset(page: &Page, preset: &str) {
+    click(page, "desk.one('button', 'メニュー')", Value::Null).await;
+    click(page, "desk.one('button', '清書設定')", Value::Null).await;
+    let settings = "desk.dialog('清書設定')";
+    shows(page, settings, Value::Null).await;
+    for theme in ["dark", "light"] {
+        let at = format!("refine-settings {theme}");
+        page.look(theme, 1280, 800).await;
+        nothing_spills(page, &at).await;
+        assert_eq!(
+            page.js(UNDER, json!([settings])).await,
+            json!([]),
+            "{at}: unoccluded"
+        );
+        page.shot(&format!("refine-settings-{theme}"), false).await;
+    }
+    page.js(
+        &format!(
+            "const sel = {settings}.querySelector('select[aria-label=\"本動画カット（2 倍化）\"]'); \
+             sel.value = arguments[0]; sel.dispatchEvent(new Event('change', {{ bubbles: true }}));"
+        ),
+        json!([preset]),
+    )
+    .await;
+    page.key("Escape").await;
+    page.until(
+        "refine settings modal closed",
+        &format!("return {settings} === null;"),
+        Value::Null,
+    )
+    .await;
+}
+
 async fn refine_modal_chains_8step_and_2x_upscale(page: Arc<Page>, desk: Arc<Rig>) {
     page.open(&desk.url("/")).await;
     cards_are(&page, 1, true).await;
     unfold(&page, 0).await;
+
+    // Open top-right menu -> 清書設定, check layout in both themes, and pick SPAN 2x for cuts
+    pick_cut_upscale_preset(&page, "SPAN 2x").await;
 
     // Draft 0.4MP 2step cut shows single 清書 button (no separate 2 倍化 button)
     assert_eq!(
@@ -476,6 +512,15 @@ async fn refine_modal_chains_8step_and_2x_upscale(page: Arc<Page>, desk: Arc<Rig
     .await;
     let modal = "desk.dialog('清書')";
     shows(&page, modal, Value::Null).await;
+    assert_eq!(
+        page.js(
+            &format!("return {modal}.textContent.includes('SPAN 2x');"),
+            Value::Null
+        )
+        .await,
+        json!(true),
+        "active cut preset shown inside 清書 modal"
+    );
 
     // Both checkboxes start checked, every control is unoccluded and fits in both themes
     for theme in ["dark", "light"] {

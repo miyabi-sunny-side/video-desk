@@ -199,6 +199,11 @@ fn missing(missing: Missing, named: bool) -> Response {
             "upscale_not_offered",
             "video upscaling is not set in the settings",
         ),
+        Missing::NoSuchUpscalePreset => problem(
+            StatusCode::BAD_REQUEST,
+            "no_such_upscale_preset",
+            "no upscale preset of that name is on offer",
+        ),
         Missing::SampleStepsOutOfRange(most) => problem(
             StatusCode::BAD_REQUEST,
             "steps_out_of_range",
@@ -242,6 +247,27 @@ async fn info(State(desk): State<Arc<Desk>>) -> Json<Value> {
             model
         })
         .collect();
+    let upscale_presets: Vec<Value> = desk
+        .config
+        .upscale
+        .as_ref()
+        .map(|u| {
+            u.choices
+                .iter()
+                .map(|c| json!({ "name": c.name, "kind": c.kind }))
+                .collect()
+        })
+        .unwrap_or_default();
+    let default_rough_upscale = desk
+        .config
+        .upscale
+        .as_ref()
+        .and_then(|u| u.default_preset(true));
+    let default_cut_upscale = desk
+        .config
+        .upscale
+        .as_ref()
+        .and_then(|u| u.default_preset(false));
     Json(json!({
         "models": models,
         "default_model": first.name,
@@ -258,6 +284,9 @@ async fn info(State(desk): State<Arc<Desk>>) -> Json<Value> {
         "depot": desk.config.depot.is_some(),
         "ffmpeg": desk.joins(),
         "upscale": desk.config.upscale.is_some(),
+        "upscale_presets": upscale_presets,
+        "default_rough_upscale": default_rough_upscale,
+        "default_cut_upscale": default_cut_upscale,
         "version": VERSION,
     }))
 }
@@ -1048,11 +1077,13 @@ struct RefineRequest {
     #[serde(default)]
     upscale: bool,
     upscale_megapixels: Option<f64>,
+    upscale_preset: Option<String>,
 }
 
 /// Adds a refined take with the same seed, model and resolution as finished video take `n`,
 /// sampled at the model's full default steps (or `steps` when given). When `upscale` is true or
-/// `upscale_megapixels` is given, chains `SeedVR2` in the same take.
+/// `upscale_megapixels` is given, chains upscaling in the same take using `upscale_preset` (or
+/// the configured default).
 async fn refine_take(
     State(desk): State<Arc<Desk>>,
     Path((id, n)): Path<(String, String)>,
@@ -1081,21 +1112,37 @@ async fn refine_take(
         (false, Some(mp)) => Some(RefineUpscale::Megapixels(mp)),
         (false, None) => None,
     };
-    match desk.refine(&id, n, req.steps, upscale) {
+    match desk.refine(&id, n, req.steps, upscale, req.upscale_preset.as_deref()) {
         Ok(job) => (StatusCode::CREATED, card(&job)).into_response(),
         Err(refused) => missing(refused, true),
     }
 }
 
-/// Adds a 2x `SeedVR2` upscaled take from finished video take `n`.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct UpscaleRequest {
+    upscale_preset: Option<String>,
+}
+
+/// Adds a 2x upscaled take from finished video take `n`, optionally naming a preset from
+/// `upscale.choices`.
 async fn upscale_take(
     State(desk): State<Arc<Desk>>,
     Path((id, n)): Path<(String, String)>,
+    body: axum::body::Bytes,
 ) -> Response {
     let Some(n) = take_in(&n) else {
         return no_such_take();
     };
-    match desk.upscale(&id, n) {
+    let req = if body.iter().all(u8::is_ascii_whitespace) {
+        UpscaleRequest::default()
+    } else {
+        match serde_json::from_slice::<Option<UpscaleRequest>>(&body) {
+            Ok(req) => req.unwrap_or_default(),
+            Err(e) => return problem(StatusCode::BAD_REQUEST, "invalid", e.to_string()),
+        }
+    };
+    match desk.upscale(&id, n, req.upscale_preset.as_deref()) {
         Ok(job) => (StatusCode::CREATED, card(&job)).into_response(),
         Err(refused) => missing(refused, true),
     }

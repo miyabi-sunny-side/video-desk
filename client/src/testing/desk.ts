@@ -1274,6 +1274,7 @@ export function fakeDesk(options: { info?: string } = {}) {
         steps?: number;
         upscale?: boolean;
         upscale_megapixels?: number;
+        upscale_preset?: string;
       };
       const added = kept("refined").takes.at(-1)!;
       const directUpscale =
@@ -1301,15 +1302,19 @@ export function fakeDesk(options: { info?: string } = {}) {
       if (req.upscale_megapixels !== undefined) {
         take.upscale_megapixels = req.upscale_megapixels;
       }
+      if (req.upscale_preset !== undefined) {
+        take.upscale_preset = req.upscale_preset;
+      }
       one.takes.push(take);
       one.last_take = take.n;
       return answer(status("refined"), one);
     }),
-    "POST /api/jobs/{}/takes/{}/upscale": withJob((one, { parts }) => {
+    "POST /api/jobs/{}/takes/{}/upscale": withJob((one, { parts, body }) => {
       const source = one.takes.find((take) => take.n === Number(parts[5]));
       if (!source) {
         return answer(404);
       }
+      const req = (body ?? {}) as { upscale_preset?: string };
       const added = kept("upscaled").takes.at(-1)!;
       const take: Take = stamped({
         ...added,
@@ -1319,6 +1324,9 @@ export function fakeDesk(options: { info?: string } = {}) {
         image_model: source.image_model,
         upscaled_from: source.n,
       });
+      if (req.upscale_preset !== undefined) {
+        take.upscale_preset = req.upscale_preset;
+      }
       one.takes.push(take);
       one.last_take = take.n;
       return answer(status("upscaled"), one);

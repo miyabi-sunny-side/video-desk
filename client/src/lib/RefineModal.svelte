@@ -3,11 +3,14 @@
 
   let {
     steps,
+    preset = null,
     onrun,
     onclose,
   }: {
     /** Model's full default sampling steps (e.g. 8). */
     steps: number;
+    /** Active upscaling preset name for cuts, shown on the 2x option when configured. */
+    preset?: string | null;
     onrun: (choice: { steps: boolean; upscale: boolean }) => void;
     onclose: () => void;
   } = $props();
@@ -42,9 +45,15 @@
         <span class="option-body">
           <span class="option-title">解像度 2 倍化</span>
           <span class="option-note">
-            {doSteps
-              ? "清書した動画を続けて SeedVR2 で 2 倍にする"
-              : "今のテイクを SeedVR2 で 2 倍にする"}
+            {#if preset}
+              {doSteps
+                ? `清書した動画を「${preset}」で 2 倍にする`
+                : `今のテイクを「${preset}」で 2 倍にする`}
+            {:else}
+              {doSteps
+                ? "清書した動画を続けて SeedVR2 で 2 倍にする"
+                : "今のテイクを SeedVR2 で 2 倍にする"}
+            {/if}
           </span>
         </span>
       </label>

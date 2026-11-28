@@ -971,8 +971,8 @@
                 class="act-btn"
                 type="button"
                 title={at.sample_steps === undefined
-                  ? "SeedVR2 で 1MP 動画へ高解像度化する"
-                  : "同じ seed で標準ステップ清書し、続けて SeedVR2 で 1MP 化する"}
+                  ? `${shelf.roughUpscale ?? "SeedVR2"} で 1MP 動画へ高解像度化する`
+                  : `同じ seed で標準ステップ清書し、続けて ${shelf.roughUpscale ?? "SeedVR2"} で 1MP 化する`}
                 onclick={() => onfinish1mp(at.n)}
               >
                 <Icon name="sparkles" />
@@ -1004,7 +1004,7 @@
                 <button
                   class="act-btn"
                   type="button"
-                  title="SeedVR2 で解像度を 2 倍に高解像度化する"
+                  title={`${shelf.cutUpscale ?? "SeedVR2"} で解像度を 2 倍に高解像度化する`}
                   onclick={() => onupscale(at.n)}
                 >
                   <Icon name="maximize-2" />
@@ -1186,7 +1186,9 @@
         <label
           class="pick"
           class:stopping={take.stopping}
-          title={`${name}（${takeHint(take, offered(take))}）`}
+          title={take.upscale_preset
+            ? `${name}・${take.upscale_preset}（${takeHint(take, offered(take))}）`
+            : `${name}（${takeHint(take, offered(take))}）`}
           ondblclick={() => pressedTwice(take)}
           use:middleClick={() => {
             if (forgets(take)) {
@@ -1363,6 +1365,7 @@
     {@const target = job.takes.find((take) => take.n === refining) ?? at}
     <RefineModal
       steps={takeModel(job, target)?.steps ?? 8}
+      preset={shelf.cutUpscale}
       onrun={(choice) => {
         const n = refining;
         refining = null;

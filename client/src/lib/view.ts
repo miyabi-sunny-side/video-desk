@@ -700,6 +700,7 @@ export interface Timed {
   upscaled_from?: Take["upscaled_from"];
   upscale?: Take["upscale"];
   upscale_megapixels?: Take["upscale_megapixels"];
+  upscale_preset?: Take["upscale_preset"];
 }
 
 /** Resolves a `Job` to its shown take because per-take overrides (`upscaled_from`, `upscale`, `sample_steps`, `megapixels`) live on `takes`. */
@@ -733,21 +734,23 @@ function sameWork(a: Timed, b: Timed): boolean {
     return false;
   }
   if (kind === "upscale") {
-    // Pure SeedVR2 upscaling depends on clip length (`job.seconds`), source resolution,
-    // and target megapixels — not the original video generator model.
+    // Pure upscaling depends on clip length (`job.seconds`), source resolution,
+    // target megapixels, and upscale preset (e.g. SeedVR2 vs SPAN) — not the original video model.
     return (
       (a.megapixels ?? null) === (b.megapixels ?? null) &&
-      (a.upscale_megapixels ?? null) === (b.upscale_megapixels ?? null)
+      (a.upscale_megapixels ?? null) === (b.upscale_megapixels ?? null) &&
+      (a.upscale_preset ?? null) === (b.upscale_preset ?? null)
     );
   }
   if (kind === "finish") {
-    // Two-stage refine -> upscale runs both the video generator and SeedVR2.
+    // Two-stage refine -> upscale runs both the video generator and the chosen upscaler preset.
     return (
       a.model?.unet === b.model?.unet &&
       videoSteps(a) === videoSteps(b) &&
       (a.megapixels ?? null) === (b.megapixels ?? null) &&
       Boolean(a.upscale) === Boolean(b.upscale) &&
-      (a.upscale_megapixels ?? null) === (b.upscale_megapixels ?? null)
+      (a.upscale_megapixels ?? null) === (b.upscale_megapixels ?? null) &&
+      (a.upscale_preset ?? null) === (b.upscale_preset ?? null)
     );
   }
   return (
@@ -957,6 +960,8 @@ export function refusalText(
       return "この候補は清書できません（標準ステップ数より少ない下書きの完成動画で使えます）";
     case "upscale_not_offered":
       return "この受付では 2 倍高解像度化の設定がありません";
+    case "no_such_upscale_preset":
+      return "その清書設定は選べなくなりました。清書設定を選び直してください";
     case "not_upscalable":
       return "この候補は 2 倍高解像度化できません";
     case "milestone_archived":

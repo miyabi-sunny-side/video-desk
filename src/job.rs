@@ -309,6 +309,9 @@ pub struct Take {
     /// the take runs in two stages: standard video generation followed by `SeedVR2` to this size.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upscale_megapixels: Option<f64>,
+    /// Named upscaling preset from `upscale.choices` used for this take (`None`: legacy/default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upscale_preset: Option<String>,
     /// Whether the take is currently in the second (`SeedVR2` upscaling) stage of a two-stage run.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub upscaling: bool,
@@ -632,6 +635,7 @@ impl TryFrom<Record> for Job {
                 upscaled_from: None,
                 upscale: false,
                 upscale_megapixels: None,
+                upscale_preset: None,
                 upscaling: false,
             }],
         };
@@ -893,6 +897,7 @@ impl Job {
             upscaled_from: None,
             upscale: false,
             upscale_megapixels: None,
+            upscale_preset: None,
             upscaling: false,
         });
         self.last_take
@@ -1472,6 +1477,7 @@ pub(crate) fn sample(id: &str, phase: Phase) -> Job {
             upscaled_from: None,
             upscale: false,
             upscale_megapixels: None,
+            upscale_preset: None,
             upscaling: false,
         }],
         steps: Vec::new(),
@@ -3343,6 +3349,7 @@ mod tests {
         // `card()`, and preserves `upscale` across retake.
         let mut chained = sample("j4", Phase::Queued);
         chained.takes[0].upscale = true;
+        chained.takes[0].upscale_preset = Some("SeedVR2 7B (FP16 / lab)".into());
         assert!(chained.takes[0].two_stage_upscale());
         assert!(chained.takes[0].uses_upscale());
         assert_eq!(
@@ -3351,11 +3358,19 @@ mod tests {
         );
         let shown = card(&chained);
         assert_eq!(shown["upscale"], serde_json::json!(true));
+        assert_eq!(
+            shown["upscale_preset"],
+            serde_json::json!("SeedVR2 7B (FP16 / lab)")
+        );
         chained.takes[0].upscaling = true;
         chained.takes[0].fail(Stage::Comfyui, "boom", 250);
         assert!(!chained.takes[0].upscaling);
         chained.retake(1, 300, 301).expect("retake chained");
         assert!(chained.takes[0].upscale);
+        assert_eq!(
+            chained.takes[0].upscale_preset.as_deref(),
+            Some("SeedVR2 7B (FP16 / lab)")
+        );
         assert!(chained.takes[0].two_stage_upscale());
 
         // Source provenance round-trips cleanly.

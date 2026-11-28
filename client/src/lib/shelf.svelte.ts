@@ -10,6 +10,12 @@ import {
 import { currentLabel, DEFAULT_LABEL } from "./labels";
 import { navigate, router, syncRoute } from "./router.svelte";
 import { routePath, type AppRoute } from "./routes";
+import {
+  loadUpscaleSelection,
+  resolveUpscaleSelection,
+  saveUpscaleSelection,
+  type UpscaleSelection,
+} from "./upscaleSettings";
 
 interface ShelfState {
   labels: Label[] | null;
@@ -19,6 +25,8 @@ interface ShelfState {
   hold: Holding | null;
   /** An open card of a video shows the last frames of its takes side by side in the place of its player, where two or more were made. The page keeps it until it is read anew. */
   lastFrames: boolean;
+  /** User-selected upscaling preset names for rough (1MP) and cut (2x) refinement. */
+  upscale: UpscaleSelection;
 }
 
 /** What the page knows before it has read anything. */
@@ -28,6 +36,7 @@ function unread(): ShelfState {
     info: null,
     hold: null,
     lastFrames: false,
+    upscale: loadUpscaleSelection(),
   };
 }
 
@@ -68,7 +77,26 @@ export const shelf = {
   set lastFrames(value: boolean) {
     state.lastFrames = value;
   },
+  /** Active upscaling preset name for rough videos (`1MP 化`), resolved against `info`. */
+  get roughUpscale(): string | null {
+    return resolveUpscaleSelection(state.upscale, state.info).rough;
+  },
+  /** Active upscaling preset name for main cuts (`2 倍化`), resolved against `info`. */
+  get cutUpscale(): string | null {
+    return resolveUpscaleSelection(state.upscale, state.info).cut;
+  },
 };
+
+/** Updates the user's selected upscaling preset(s) and persists them to localStorage. */
+export function setUpscaleSelection(patch: Partial<UpscaleSelection>): void {
+  const current = resolveUpscaleSelection(state.upscale, state.info);
+  const next: UpscaleSelection = {
+    rough: patch.rough !== undefined ? patch.rough : current.rough,
+    cut: patch.cut !== undefined ? patch.cut : current.cut,
+  };
+  state.upscale = next;
+  saveUpscaleSelection(next);
+}
 
 /** Records the latest non-preview route for `label` so returning to its tab reopens that page. */
 export function rememberRoute(label: string, route: AppRoute): void {

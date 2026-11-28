@@ -5,7 +5,7 @@
 //! instead of latent space (`SeedVR2TemporalChunk`): slicing a causally encoded 3D VAE latent
 //! mid-stream introduces heavy motion ghosting across chunk boundaries, whereas pixel-space
 //! segments each start from a clean frame 0 and stay within 16 GB VRAM.
-use crate::config::Upscale;
+use crate::config::{ResolvedUpscale, Upscale};
 use serde_json::{Map, Value, json};
 
 /// The node ids of the graph, matching `SaveVideo` `"92"` of [`crate::shot`].
@@ -22,6 +22,9 @@ const DECODE: &str = "12";
 const POST: &str = "13";
 const CREATE: &str = "14";
 const BATCH: &str = "batch";
+const MODEL_LOADER: &str = "3";
+const MODEL_UPSCALE: &str = "4";
+const MODEL_RESIZE: &str = "5";
 const SAVE: &str = "92";
 
 /// Maximum `target_megapixels * segment_frames` processed in a single unsplit `SeedVR2` pass,
@@ -134,7 +137,7 @@ impl PassIds {
     }
 }
 
-fn add_loaders(g: &mut Map<String, Value>, upscale: &Upscale, video: &str) {
+fn add_video_input(g: &mut Map<String, Value>, video: &str) {
     node(g, LOAD, "LoadVideo", json!({"file": video}));
     node(
         g,
@@ -142,18 +145,24 @@ fn add_loaders(g: &mut Map<String, Value>, upscale: &Upscale, video: &str) {
         "GetVideoComponents",
         json!({"video": link(LOAD, 0)}),
     );
-    node(g, VAE, "VAELoader", json!({"vae_name": upscale.vae}));
+}
+
+fn add_seedvr2_loaders(g: &mut Map<String, Value>, unet: &str, vae: &str, video: &str) {
+    add_video_input(g, video);
+    node(g, VAE, "VAELoader", json!({"vae_name": vae}));
     node(
         g,
         UNET,
         "UNETLoader",
-        json!({"unet_name": upscale.unet, "weight_dtype": "default"}),
+        json!({"unet_name": unet, "weight_dtype": "default"}),
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn add_pass(
     g: &mut Map<String, Value>,
-    upscale: &Upscale,
+    color_correction: &str,
+    scale_method: &str,
     ids: &PassIds,
     images_in: &Value,
     multiplier: f64,
@@ -167,7 +176,7 @@ fn add_pass(
             "input": images_in,
             "resize_type": "scale by multiplier",
             "resize_type.multiplier": multiplier,
-            "scale_method": "lanczos",
+            "scale_method": scale_method,
         }),
     );
     node(
@@ -218,7 +227,7 @@ fn add_pass(
         json!({
             "images": link(&ids.decode, 0),
             "original_resized_images": link(&ids.resize, 0),
-            "color_correction_method": upscale.color_correction,
+            "color_correction_method": color_correction,
         }),
     );
     link(&ids.post, 0)
@@ -267,10 +276,11 @@ pub fn graph_with_multiplier(
     prefix: &str,
 ) -> Value {
     let mut g = Map::new();
-    add_loaders(&mut g, upscale, video);
+    add_seedvr2_loaders(&mut g, &upscale.unet, &upscale.vae, video);
     let images = add_pass(
         &mut g,
-        upscale,
+        &upscale.color_correction,
+        "lanczos",
         &PassIds::single(),
         &link(COMPONENTS, 0),
         multiplier,
@@ -292,43 +302,133 @@ pub fn graph_for_video(
     seed: u64,
     prefix: &str,
 ) -> Value {
-    let segments = pixel_segments(total_frames, target_mp);
-    if segments.len() <= 1 {
-        return graph_with_multiplier(upscale, video, multiplier, seed, prefix);
+    let resolved = ResolvedUpscale::Seedvr2 {
+        unet: upscale.unet.clone(),
+        vae: upscale.vae.clone(),
+        multiplier: upscale.multiplier,
+        color_correction: upscale.color_correction.clone(),
+        scale_method: "lanczos".to_owned(),
+    };
+    graph_for_resolved(
+        &resolved,
+        video,
+        multiplier,
+        total_frames,
+        target_mp,
+        seed,
+        prefix,
+    )
+}
+
+/// Builds the ComfyUI prompt graph for a resolved upscaler (`SeedVR2` or Spandrel `Model`).
+#[must_use]
+pub fn graph_for_resolved(
+    resolved: &ResolvedUpscale,
+    video: &str,
+    multiplier: f64,
+    total_frames: u32,
+    target_mp: f64,
+    seed: u64,
+    prefix: &str,
+) -> Value {
+    match resolved {
+        ResolvedUpscale::Seedvr2 {
+            unet,
+            vae,
+            color_correction,
+            scale_method,
+            ..
+        } => {
+            let segments = pixel_segments(total_frames, target_mp);
+            let mut g = Map::new();
+            add_seedvr2_loaders(&mut g, unet, vae, video);
+            if segments.len() <= 1 {
+                let images = add_pass(
+                    &mut g,
+                    color_correction,
+                    scale_method,
+                    &PassIds::single(),
+                    &link(COMPONENTS, 0),
+                    multiplier,
+                    seed,
+                );
+                add_output(&mut g, &images, prefix);
+                return Value::Object(g);
+            }
+            let mut batch_inputs = Map::new();
+            for (index, (start, length)) in segments.into_iter().enumerate() {
+                let slice_id = format!("s{index}_slice");
+                node(
+                    &mut g,
+                    &slice_id,
+                    "ImageFromBatch",
+                    json!({
+                        "image": link(COMPONENTS, 0),
+                        "batch_index": start,
+                        "length": length,
+                    }),
+                );
+                let seg_out = add_pass(
+                    &mut g,
+                    color_correction,
+                    scale_method,
+                    &PassIds::segment(index),
+                    &link(&slice_id, 0),
+                    multiplier,
+                    seed,
+                );
+                batch_inputs.insert(format!("images.image{index}"), seg_out);
+            }
+            node(
+                &mut g,
+                BATCH,
+                "BatchImagesNode",
+                Value::Object(batch_inputs),
+            );
+            add_output(&mut g, &link(BATCH, 0), prefix);
+            Value::Object(g)
+        }
+        ResolvedUpscale::Model {
+            model, model_scale, ..
+        } => {
+            let mut g = Map::new();
+            add_video_input(&mut g, video);
+            node(
+                &mut g,
+                MODEL_LOADER,
+                "UpscaleModelLoader",
+                json!({"model_name": model}),
+            );
+            node(
+                &mut g,
+                MODEL_UPSCALE,
+                "ImageUpscaleWithModel",
+                json!({
+                    "upscale_model": link(MODEL_LOADER, 0),
+                    "image": link(COMPONENTS, 0),
+                }),
+            );
+            let out_images = if (multiplier - model_scale).abs() > 0.01 && *model_scale > 0.0 {
+                let ratio = ((multiplier / model_scale) * 1000.0).round() / 1000.0;
+                node(
+                    &mut g,
+                    MODEL_RESIZE,
+                    "ResizeImageMaskNode",
+                    json!({
+                        "input": link(MODEL_UPSCALE, 0),
+                        "resize_type": "scale by multiplier",
+                        "resize_type.multiplier": ratio,
+                        "scale_method": "lanczos",
+                    }),
+                );
+                link(MODEL_RESIZE, 0)
+            } else {
+                link(MODEL_UPSCALE, 0)
+            };
+            add_output(&mut g, &out_images, prefix);
+            Value::Object(g)
+        }
     }
-    let mut g = Map::new();
-    add_loaders(&mut g, upscale, video);
-    let mut batch_inputs = Map::new();
-    for (index, (start, length)) in segments.into_iter().enumerate() {
-        let slice_id = format!("s{index}_slice");
-        node(
-            &mut g,
-            &slice_id,
-            "ImageFromBatch",
-            json!({
-                "image": link(COMPONENTS, 0),
-                "batch_index": start,
-                "length": length,
-            }),
-        );
-        let seg_out = add_pass(
-            &mut g,
-            upscale,
-            &PassIds::segment(index),
-            &link(&slice_id, 0),
-            multiplier,
-            seed,
-        );
-        batch_inputs.insert(format!("images.image{index}"), seg_out);
-    }
-    node(
-        &mut g,
-        BATCH,
-        "BatchImagesNode",
-        Value::Object(batch_inputs),
-    );
-    add_output(&mut g, &link(BATCH, 0), prefix);
-    Value::Object(g)
 }
 
 #[cfg(test)]
@@ -343,6 +443,9 @@ mod tests {
             multiplier: 2.0,
             color_correction: "wavelet".into(),
             temporal_overlap: 0,
+            choices: Vec::new(),
+            default_rough: None,
+            default_cut: None,
         }
     }
 
@@ -503,5 +606,52 @@ mod tests {
         let g = graph_with_multiplier(&settings(), "vd-up-j1-t2.mp4", 2.236, 99, "tmp/j1-t2");
         assert_eq!(g[RESIZE]["inputs"]["resize_type.multiplier"], 2.236);
         assert_eq!(g[SAMPLE]["inputs"]["seed"], 99);
+    }
+
+    #[test]
+    fn lightweight_model_upscaler_builds_spandrel_graph_and_only_resizes_when_multiplier_differs() {
+        let resolved = ResolvedUpscale::Model {
+            model: "2xNomosUni_span_multijpg_ldl.safetensors".into(),
+            multiplier: 2.0,
+            model_scale: 2.0,
+        };
+        // Exact 2.0x skips extra ResizeImageMaskNode
+        let exact = graph_for_resolved(
+            &resolved,
+            "vd-up-j1-t2.mp4",
+            2.0,
+            192,
+            1.66,
+            42,
+            "tmp/j1-t2",
+        );
+        assert_eq!(exact[LOAD]["class_type"], "LoadVideo");
+        assert_eq!(exact[MODEL_LOADER]["class_type"], "UpscaleModelLoader");
+        assert_eq!(
+            exact[MODEL_LOADER]["inputs"]["model_name"],
+            "2xNomosUni_span_multijpg_ldl.safetensors"
+        );
+        assert_eq!(exact[MODEL_UPSCALE]["class_type"], "ImageUpscaleWithModel");
+        assert_eq!(exact[CREATE]["inputs"]["images"], json!([MODEL_UPSCALE, 0]));
+        assert!(exact.get(MODEL_RESIZE).is_none());
+        assert_all_links_valid(&exact);
+
+        // Non-2x target (e.g. rough 0.2MP -> 1.0MP = 2.236x) appends ResizeImageMaskNode (1.118x)
+        let scaled = graph_for_resolved(
+            &resolved,
+            "vd-up-j1-t2.mp4",
+            2.236,
+            124,
+            1.0,
+            42,
+            "tmp/j1-t2",
+        );
+        assert_eq!(scaled[MODEL_RESIZE]["class_type"], "ResizeImageMaskNode");
+        assert_eq!(
+            scaled[MODEL_RESIZE]["inputs"]["resize_type.multiplier"],
+            1.118
+        );
+        assert_eq!(scaled[CREATE]["inputs"]["images"], json!([MODEL_RESIZE, 0]));
+        assert_all_links_valid(&scaled);
     }
 }

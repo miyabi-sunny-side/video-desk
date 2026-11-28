@@ -21,7 +21,7 @@ use leasing::Asking;
 use crate::{
     check,
     comfy::{Comfy, Progress, Unsent, Work},
-    config::{Choice, Config, ImageChoice, STILL_PICTURES, STILL_STEPS, Upscale},
+    config::{Choice, Config, ImageChoice, ResolvedUpscale, STILL_PICTURES, STILL_STEPS},
     depict, depot,
     follow::{self, Moving, Next, Shown, Stall},
     gpu::{Leasing, Switch},
@@ -577,6 +577,8 @@ pub enum Missing {
     NotRefinable,
     /// Video upscaling is not enabled in the settings.
     UpscaleNotOffered,
+    /// Named upscaling preset is not in `upscale.choices`.
+    NoSuchUpscalePreset,
     /// Custom video sampling steps outside `1..=MAX_SAMPLE_STEPS`.
     SampleStepsOutOfRange(u32),
     /// Custom video megapixels outside 0.1..=2.0.
@@ -2754,22 +2756,28 @@ impl Desk {
         n: u32,
         steps: Option<u32>,
         upscale: Option<RefineUpscale>,
+        upscale_preset: Option<&str>,
     ) -> Result<Job, Missing> {
         if let Some(s) = steps
             && !(1..=MAX_SAMPLE_STEPS).contains(&s)
         {
             return Err(Missing::SampleStepsOutOfRange(MAX_SAMPLE_STEPS));
         }
-        if let Some(target) = upscale {
-            if self.config.upscale.is_none() {
+        let resolved_preset = if let Some(target) = upscale {
+            let Some(cfg) = self.config.upscale.as_ref() else {
                 return Err(Missing::UpscaleNotOffered);
-            }
+            };
             if let RefineUpscale::Megapixels(target_mp) = target
                 && (!target_mp.is_finite() || !VIDEO_MEGAPIXELS.contains(&target_mp))
             {
                 return Err(Missing::MegapixelsOutOfRange);
             }
-        }
+            let rough = matches!(target, RefineUpscale::Megapixels(_));
+            cfg.validate_preset(upscale_preset, rough)
+                .map_err(|_| Missing::NoSuchUpscalePreset)?
+        } else {
+            None
+        };
         let mut book = self.lock();
         let job = book
             .jobs
@@ -2830,6 +2838,7 @@ impl Desk {
                 Some(RefineUpscale::Megapixels(target_mp)) => Some(target_mp),
                 Some(RefineUpscale::Factor) | None => None,
             };
+            take.upscale_preset = resolved_preset;
         }
         if let Err(e) = self.record(job) {
             *job = before;
@@ -2842,11 +2851,14 @@ impl Desk {
         Ok(updated)
     }
 
-    /// Adds a 2x `SeedVR2` upscaled take from finished video take `n`.
-    pub fn upscale(&self, id: &str, n: u32) -> Result<Job, Missing> {
-        if self.config.upscale.is_none() {
+    /// Adds a 2x upscaled take from finished video take `n`.
+    pub fn upscale(&self, id: &str, n: u32, upscale_preset: Option<&str>) -> Result<Job, Missing> {
+        let Some(cfg) = self.config.upscale.as_ref() else {
             return Err(Missing::UpscaleNotOffered);
-        }
+        };
+        let resolved_preset = cfg
+            .validate_preset(upscale_preset, false)
+            .map_err(|_| Missing::NoSuchUpscalePreset)?;
         let mut book = self.lock();
         let job = book
             .jobs
@@ -2881,6 +2893,7 @@ impl Desk {
             take.sample_steps = sample_steps;
             take.megapixels = megapixels;
             take.upscaled_from = Some(n);
+            take.upscale_preset = resolved_preset;
         }
         if let Err(e) = self.record(job) {
             *job = before;
@@ -4072,13 +4085,14 @@ impl Desk {
                 self.update_take(&job.id, take.n, |t| t.upscaling = true);
             }
             let with = if stage_upscale {
-                let mut upscale = self
+                let upscale = self
                     .config
                     .upscale
-                    .clone()
+                    .as_ref()
                     .ok_or_else(|| comfyui("video upscaling is not set".into()))?;
-                upscale.unet = upscale.unet_for(take.upscale_megapixels).to_owned();
-                With::Upscale(upscale)
+                With::Upscale(
+                    upscale.resolve(take.upscale_preset.as_deref(), take.upscale_megapixels),
+                )
             } else {
                 match job.kind {
                     Kind::Video => {
@@ -4225,13 +4239,13 @@ impl Desk {
                 let prefix = job::prefix(&stem, self.in_zone(&job.id));
                 let multiplier = take
                     .upscale_megapixels
-                    .map_or(upscale.multiplier, |target| {
+                    .map_or(upscale.multiplier(), |target| {
                         upscale::multiplier_for(declared_mp, target)
                     });
                 let target_mp = take
                     .upscale_megapixels
                     .unwrap_or(actual_mp * multiplier * multiplier);
-                upscale::graph_for_video(
+                upscale::graph_for_resolved(
                     upscale,
                     &video,
                     multiplier,
@@ -4768,6 +4782,7 @@ fn imported_keyframe_job(
         upscaled_from: None,
         upscale: false,
         upscale_megapixels: None,
+        upscale_preset: None,
         upscaling: false,
     };
     Job {
@@ -4808,7 +4823,7 @@ fn imported_keyframe_job(
 enum With {
     Video(Choice),
     Still(ImageChoice),
-    Upscale(Upscale),
+    Upscale(ResolvedUpscale),
 }
 
 impl With {
@@ -4817,7 +4832,7 @@ impl With {
         match self {
             Self::Video(choice) => &choice.unet,
             Self::Still(choice) => &choice.unet,
-            Self::Upscale(upscale) => &upscale.unet,
+            Self::Upscale(upscale) => upscale.model_file(),
         }
     }
 }

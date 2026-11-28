@@ -1,8 +1,10 @@
 {
   "asked": "GET /api/info",
   "body": {
+    "default_cut_upscale": null,
     "default_image_model": null,
     "default_model": "unet",
+    "default_rough_upscale": null,
     "default_seconds": 5,
     "depot": true,
     "ffmpeg": true,
@@ -29,6 +31,7 @@
       8
     ],
     "upscale": false,
+    "upscale_presets": [],
     "version": "0.0.0",
     "video_megapixels": 0.4
   },

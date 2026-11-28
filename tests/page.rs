@@ -147,6 +147,18 @@ upscale:
   unet: seedvr2_7b_int8_convrot.safetensors
   draft_unet: seedvr2_3b_int8_convrot.safetensors
   vae: seedvr2_vae_fp16.safetensors
+  default_rough: SeedVR2(FP16) 3B
+  default_cut: SeedVR2(FP16) 7B lab
+  choices:
+    - name: SeedVR2(FP16) 3B
+      unet: seedvr2_3b_fp16.safetensors
+      color_correction: none
+    - name: SeedVR2(FP16) 7B lab
+      unet: seedvr2_7b_fp16.safetensors
+      color_correction: lab
+    - name: SPAN 2x
+      kind: model
+      model: 2xNomosUni_span_multijpg_ldl.safetensors
 ";
 /// The second of the two video models: its name is a long one.
 const MODEL_B: &str = "本体 B（丁寧に作る・名前の長いもの）";

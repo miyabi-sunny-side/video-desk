@@ -402,6 +402,10 @@ describe("usual", () => {
     const finish2x = makeTake(9, 600, {
       upscale: true,
     });
+    const span2x = makeTake(10, 12, {
+      upscaled_from: 1,
+      upscale_preset: "SPAN 2x",
+    });
 
     const history = [
       job({
@@ -415,6 +419,7 @@ describe("usual", () => {
           upscale1mp,
           finish1mp,
           finish2x,
+          span2x,
         ],
       }),
     ];
@@ -441,6 +446,8 @@ describe("usual", () => {
     expect(usual(history, active, upscale1mp)).toBe(180);
     expect(usual(history, active, finish1mp)).toBe(250);
     expect(usual(history, active, finish2x)).toBe(600);
+    // Different upscale presets (e.g. fast SPAN 2x vs SeedVR2 2x) never pollute each other's ETA
+    expect(usual(history, active, span2x)).toBe(12);
     // Before any matching upscale exists, returns null instead of falling back to the 2-minute normal video ETA
     const onlyNormal = [job({ seconds: 8, takes: [normalFull] })];
     expect(usual(onlyNormal, active)).toBeNull();

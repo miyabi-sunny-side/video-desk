@@ -786,3 +786,81 @@ it("auto-opens detail on submit even with left shelf collapsed, isolates per-lab
   expect(window.location.pathname).toBe("/");
   expect(queryDetail()).toBeNull();
 });
+
+it("selects separate rough and cut upscale presets from the top-right 清書設定 modal and sends them on refine/upscale", async () => {
+  desk.info.upscale_presets = [
+    { name: "SeedVR2(FP16) 3B", kind: "seedvr2" },
+    { name: "SeedVR2(FP16) 7B lab", kind: "seedvr2" },
+    { name: "SPAN 2x", kind: "model" },
+  ];
+  desk.info.default_rough_upscale = "SeedVR2(FP16) 3B";
+  desk.info.default_cut_upscale = "SeedVR2(FP16) 3B";
+
+  await ready(desk);
+
+  // Open top-right menu -> 清書設定 and pick distinct presets for rough & cut
+  await fireEvent.click(screen.getByRole("button", { name: "メニュー" }));
+  await fireEvent.click(screen.getByRole("button", { name: "清書設定" }));
+  const settings = dialog("清書設定");
+  await fireEvent.change(
+    within(settings).getByLabelText("ラフ動画（1MP 化）"),
+    { target: { value: "SPAN 2x" } },
+  );
+  await fireEvent.change(
+    within(settings).getByLabelText("本動画カット（2 倍化）"),
+    { target: { value: "SeedVR2(FP16) 7B lab" } },
+  );
+  await fireEvent.click(
+    within(settings).getByRole("button", { name: "閉じる" }),
+  );
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "清書設定" })).toBeNull(),
+  );
+
+  // 1. Rough 0.2MP 2step video uses the chosen rough preset ("SPAN 2x")
+  await fill(words(), "ラフ動画プリセット検証");
+  const rough = await send(desk);
+  desk.becomes(rough.id, "done");
+  rough.takes[0].sample_steps = 2;
+  rough.takes[0].megapixels = 0.2;
+  await poll();
+
+  let d = await unfold(cardOf("ラフ動画プリセット検証"));
+  await fireEvent.click(
+    within(d).getByRole("button", { name: "清書して 1MP 化" }),
+  );
+  await waitFor(() => expect(rough.takes).toHaveLength(2));
+  expect(
+    desk.asked.find(
+      (one) =>
+        one.method === "POST" &&
+        one.path === `/api/jobs/${rough.id}/takes/1/refine`,
+    )?.body,
+  ).toEqual({ upscale_megapixels: 1.0, upscale_preset: "SPAN 2x" });
+
+  // 2. Main cut 0.4MP 2step video shows the active cut preset in the 清書 modal and sends it
+  await toWorkbench();
+  await fireEvent.click(screen.getByRole("radio", { name: "本動画カット" }));
+  await fill(words(), "本動画カットプリセット検証");
+  const cut = await send(desk);
+  desk.becomes(cut.id, "done");
+  cut.takes[0].sample_steps = 2;
+  await poll();
+
+  d = await unfold(cardOf("本動画カットプリセット検証"));
+  await fireEvent.click(within(d).getByRole("button", { name: "清書" }));
+  const refineModal = dialog("清書");
+  expect(refineModal.textContent).toContain("SeedVR2(FP16) 7B lab");
+  await fireEvent.click(
+    within(refineModal).getByRole("button", { name: "実行" }),
+  );
+  await waitFor(() => expect(cut.takes).toHaveLength(2));
+  expect(
+    desk.asked.find(
+      (one) =>
+        one.method === "POST" &&
+        one.path === `/api/jobs/${cut.id}/takes/1/refine`,
+    )?.body,
+  ).toEqual({ upscale: true, upscale_preset: "SeedVR2(FP16) 7B lab" });
+  expect(cut.takes[1].upscale_preset).toBe("SeedVR2(FP16) 7B lab");
+});

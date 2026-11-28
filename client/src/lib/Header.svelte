@@ -2,6 +2,7 @@
   import { holders } from "./hold";
   import Icon from "./Icon.svelte";
   import LabelTabs from "./LabelTabs.svelte";
+  import RefineSettingsModal from "./RefineSettingsModal.svelte";
   import { shelf, toggleHold } from "./shelf.svelte";
   import ShortcutsModal from "./ShortcutsModal.svelte";
   import ThemeModal from "./ThemeModal.svelte";
@@ -10,9 +11,13 @@
 
   let menuOpen = $state(false);
   let themeOpen = $state(false);
+  let refineSettingsOpen = $state(false);
   let localShortcutsOpen = $state(false);
   let menuButton = $state<HTMLButtonElement | undefined>();
   let holdButton = $state<HTMLButtonElement | undefined>();
+  const hasUpscalePresets = $derived(
+    (shelf.info?.upscale_presets?.length ?? 0) > 0,
+  );
   /** The queue is being held or let go: the answer has not come. */
   let toggling = $state(false);
   /** Why the queue was not held, or not let go. */
@@ -63,6 +68,15 @@
 
   function closeTheme() {
     themeOpen = false;
+  }
+
+  function openRefineSettings() {
+    closeMenu();
+    refineSettingsOpen = true;
+  }
+
+  function closeRefineSettings() {
+    refineSettingsOpen = false;
   }
 
   function openShortcuts() {
@@ -126,6 +140,11 @@
         <button class="menu-item" type="button" onclick={openTheme}>
           テーマ設定
         </button>
+        {#if hasUpscalePresets}
+          <button class="menu-item" type="button" onclick={openRefineSettings}>
+            清書設定
+          </button>
+        {/if}
         <button class="menu-item" type="button" onclick={openShortcuts}>
           キーボード操作
         </button>
@@ -157,6 +176,10 @@
 
 {#if themeOpen}
   <ThemeModal onclose={closeTheme} />
+{/if}
+
+{#if refineSettingsOpen}
+  <RefineSettingsModal onclose={closeRefineSettings} />
 {/if}
 
 {#if localShortcutsOpen}

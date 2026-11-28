@@ -104,6 +104,8 @@ export interface Take {
   upscale?: boolean;
   /** Target megapixels for SeedVR2 upscaling (e.g. `1.0`). When `upscaled_from` is absent, runs two-stage refine -> 1MP. */
   upscale_megapixels?: number;
+  /** Named upscaling preset used for this take. */
+  upscale_preset?: string;
   /** Whether a two-stage refine -> 1MP take is currently running its Stage 2 SeedVR2 pass. */
   upscaling?: boolean;
 }
@@ -197,6 +199,8 @@ export interface Job {
   upscale?: boolean;
   /** Target megapixels when the shown take targets a SeedVR2 resolution (e.g. `1.0`). */
   upscale_megapixels?: number;
+  /** Named upscaling preset used for the shown take. */
+  upscale_preset?: string;
 }
 
 /** A tab the jobs are sorted under. The jobs of an R18 label are listed only under its name. */
@@ -250,6 +254,11 @@ export interface Export {
   failure: { at: ExportStage; message: string } | null;
 }
 
+export interface UpscalePreset {
+  name: string;
+  kind: "seedvr2" | "model";
+}
+
 export interface Info {
   seconds: number[];
   default_seconds: number;
@@ -277,6 +286,12 @@ export interface Info {
   video_megapixels: number;
   /** Whether 2x SeedVR2 video upscaling is configured on this desk. */
   upscale: boolean;
+  /** Named upscaling presets offered in the `清書設定` modal (empty when none configured). */
+  upscale_presets?: UpscalePreset[];
+  /** Default preset name for rough-video (`1MP 化`) upscaling. */
+  default_rough_upscale?: string | null;
+  /** Default preset name for main-cut (`2 倍化`) upscaling. */
+  default_cut_upscale?: string | null;
   /** The version of video-desk that answers. */
   version: string;
 }
@@ -711,12 +726,18 @@ export async function retake(id: string, n: number): Promise<Job> {
   return send<Job>("POST", `/api/jobs/${id}/takes/${n}/retake`);
 }
 
-/** Adds a refined take with the exact same seed, model and resolution as finished draft take `n`, optionally chaining 2x `SeedVR2` (`upscale: true`) or `upscale_megapixels` (e.g. `1.0`) in one take. */
+/** Adds a refined take with the exact same seed, model and resolution as finished draft take `n`, optionally chaining 2x upscaling (`upscale: true`) or `upscale_megapixels` (e.g. `1.0`) with an optional `upscale_preset`. */
 export async function refineTake(
   id: string,
   n: number,
   options?:
-    number | { steps?: number; upscale?: boolean; upscale_megapixels?: number },
+    | number
+    | {
+        steps?: number;
+        upscale?: boolean;
+        upscale_megapixels?: number;
+        upscale_preset?: string;
+      },
 ): Promise<Job> {
   const body =
     options === undefined
@@ -727,9 +748,13 @@ export async function refineTake(
   return send<Job>("POST", `/api/jobs/${id}/takes/${n}/refine`, body);
 }
 
-/** Adds a 2x SeedVR2 AI-upscaled take from finished video take `n`. */
-export async function upscaleTake(id: string, n: number): Promise<Job> {
-  return send<Job>("POST", `/api/jobs/${id}/takes/${n}/upscale`);
+/** Adds a 2x AI-upscaled take from finished video take `n`, optionally naming an `upscale_preset`. */
+export async function upscaleTake(
+  id: string,
+  n: number,
+  options?: { upscale_preset?: string },
+): Promise<Job> {
+  return send<Job>("POST", `/api/jobs/${id}/takes/${n}/upscale`, options);
 }
 
 /** Pins or unpins a job on the label's Milestone shelf, optionally adopting take `chosen` atomically. */

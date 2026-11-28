@@ -325,6 +325,7 @@ export function takeLine(take: Take, model: string | null = null): string {
     `テイク ${take.n}`,
     model,
     ...takeBadges(take),
+    take.upscale_preset,
     `seed ${take.seed}`,
     tookLine(take),
   ]

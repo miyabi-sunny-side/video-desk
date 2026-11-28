@@ -1710,6 +1710,7 @@ async fn the_page_is_told_what_can_be_ordered() {
             "seconds": [1, 3, 5, 8], "default_seconds": 5, "video_megapixels": 0.4,
             "max_refs": 9, "fps": 24,
             "depot": true, "ffmpeg": true, "upscale": false,
+            "upscale_presets": [], "default_rough_upscale": null, "default_cut_upscale": null,
             "models": [{"name": "unet", "unet": "unet.safetensors", "steps": 8, "sampler": "euler", "scheduler": "simple", "volume_db": 0}],
             "default_model": "unet",
             "image_models": [], "default_image_model": null, "max_still_pictures": 8,
@@ -16609,5 +16610,122 @@ mod redesign {
                 .exists(),
             "final video lodged out of tmp-r18"
         );
+    }
+
+    fn upscale_presets_yaml(rig: &Rig) -> String {
+        format!(
+            "comfyui: http://127.0.0.1:{comfy}
+output_dir: {output}
+llm:
+  url: http://127.0.0.1:{llm}/v1
+model:
+  text_encoder: te.safetensors
+  video_vae: vae.safetensors
+  audio_vae: audio.safetensors
+{ONE}upscale:
+  unet: seedvr2_3b_int8_convrot.safetensors
+  vae: seedvr2_ema_vae_fp16.safetensors
+  default_rough: SeedVR2(FP16) 3B
+  default_cut: SeedVR2(FP16) 7B lab
+  choices:
+    - name: SeedVR2(FP16) 3B
+      unet: seedvr2_3b_fp16.safetensors
+      color_correction: none
+    - name: SeedVR2(FP16) 7B lab
+      unet: seedvr2_7b_fp16.safetensors
+      color_correction: lab
+    - name: SPAN 2x
+      kind: model
+      model: 2xNomosUni_span_multijpg_ldl.safetensors
+",
+            comfy = rig.comfy,
+            output = rig.path("output").display(),
+            llm = rig.llm,
+        )
+    }
+
+    #[tokio::test]
+    async fn named_upscale_presets_route_to_seedvr2_fp16_lab_and_lightweight_span_model() {
+        let mut rig = Rig::stand_ins();
+        let yaml = upscale_presets_yaml(&rig);
+        rig.start(&yaml).await;
+
+        let (status, info) = rig.get("/api/info").await;
+        assert_eq!(status, 200, "{info}");
+        assert_eq!(info["default_rough_upscale"], "SeedVR2(FP16) 3B", "{info}");
+        assert_eq!(
+            info["default_cut_upscale"], "SeedVR2(FP16) 7B lab",
+            "{info}"
+        );
+        assert_eq!(
+            info["upscale_presets"].as_array().map(Vec::len),
+            Some(3),
+            "{info}"
+        );
+
+        let id = rig
+            .ordered(words("プリセット比較").text("steps", "2"))
+            .await;
+        rig.reaches(&id, "done").await;
+
+        // 1. Chained 8step -> 2x with SeedVR2(FP16) 7B lab
+        let (status, queued) = rig
+            .send(
+                Method::POST,
+                &format!("/api/jobs/{id}/takes/1/refine"),
+                json!({"upscale": true, "upscale_preset": "SeedVR2(FP16) 7B lab"}),
+            )
+            .await;
+        assert_eq!(status, 201, "{queued}");
+        let take2 = rig.take_reaches(&id, 2, "done").await;
+        assert_eq!(
+            take2["upscale_preset"], "SeedVR2(FP16) 7B lab",
+            "preset stored on take"
+        );
+        let stage2 = &rig.posts("comfyui", "/prompt")[2]["prompt"];
+        assert_eq!(
+            stage2["8"]["inputs"]["unet_name"], "seedvr2_7b_fp16.safetensors",
+            "FP16 7B unet used"
+        );
+        assert_eq!(
+            stage2["13"]["inputs"]["color_correction_method"], "lab",
+            "lab color correction used"
+        );
+
+        // 2. Direct 2x upscale with lightweight SPAN 2x Spandrel model
+        let (status, queued_span) = rig
+            .send(
+                Method::POST,
+                &format!("/api/jobs/{id}/takes/1/upscale"),
+                json!({"upscale_preset": "SPAN 2x"}),
+            )
+            .await;
+        assert_eq!(status, 201, "{queued_span}");
+        let take3 = rig.take_reaches(&id, 3, "done").await;
+        assert_eq!(take3["upscale_preset"], "SPAN 2x", "SPAN preset recorded");
+        let span_graph = &rig.posts("comfyui", "/prompt")[3]["prompt"];
+        assert_eq!(
+            span_graph["3"]["class_type"], "UpscaleModelLoader",
+            "loads Spandrel model"
+        );
+        assert_eq!(
+            span_graph["3"]["inputs"]["model_name"], "2xNomosUni_span_multijpg_ldl.safetensors",
+            "SPAN filename"
+        );
+        assert_eq!(
+            span_graph["4"]["class_type"], "ImageUpscaleWithModel",
+            "upscales with model"
+        );
+
+        // 3. Unknown preset is rejected with 400
+        let (status, bad) = rig
+            .send(
+                Method::POST,
+                &format!("/api/jobs/{id}/takes/1/upscale"),
+                json!({"upscale_preset": "存在しない設定"}),
+            )
+            .await;
+        assert_eq!(status, 400, "{bad}");
+        assert_eq!(bad["error"], "no_such_upscale_preset", "rejected unknown");
     }
 }

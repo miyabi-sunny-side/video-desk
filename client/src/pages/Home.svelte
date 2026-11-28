@@ -1605,15 +1605,39 @@
   }
 
   function refine(job: Job, n: number, opts?: { upscale?: boolean }) {
-    return added(refineTake(job.id, n, opts));
+    if (opts?.upscale) {
+      const preset = shelf.cutUpscale;
+      return added(
+        refineTake(
+          job.id,
+          n,
+          preset
+            ? { upscale: true, upscale_preset: preset }
+            : { upscale: true },
+        ),
+      );
+    }
+    return added(refineTake(job.id, n));
   }
 
   function finish1mp(job: Job, n: number) {
-    return added(refineTake(job.id, n, { upscale_megapixels: 1.0 }));
+    const preset = shelf.roughUpscale;
+    return added(
+      refineTake(
+        job.id,
+        n,
+        preset
+          ? { upscale_megapixels: 1.0, upscale_preset: preset }
+          : { upscale_megapixels: 1.0 },
+      ),
+    );
   }
 
   function upscale(job: Job, n: number) {
-    return added(upscaleTake(job.id, n));
+    const preset = shelf.cutUpscale;
+    return added(
+      upscaleTake(job.id, n, preset ? { upscale_preset: preset } : undefined),
+    );
   }
 
   async function toggleArchive(job: Job, archived: boolean) {

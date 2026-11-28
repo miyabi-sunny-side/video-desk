@@ -29,7 +29,85 @@ pub struct Config {
     pub upscale: Option<Upscale>,
 }
 
-/// The `SeedVR2` video upscaler model and its defaults.
+/// Kind of upscaler backend executed in ComfyUI.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum UpscaleKind {
+    /// Native ComfyUI `SeedVR2` one-step video restoration model.
+    #[default]
+    Seedvr2,
+    /// Lightweight pixel-space super-resolution model via `UpscaleModelLoader` +
+    /// `ImageUpscaleWithModel` (SPAN, `RealPLKSR`, ESRGAN, etc.).
+    Model,
+}
+
+/// One named upscaling preset offered in the UI's `清書設定` modal.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct UpscaleChoice {
+    pub name: String,
+    #[serde(default)]
+    pub kind: UpscaleKind,
+    /// For `seedvr2`: diffusion model filename (defaults to parent `upscale.unet`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unet: Option<String>,
+    /// For `seedvr2`: VAE filename (defaults to parent `upscale.vae`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vae: Option<String>,
+    /// For `seedvr2`: color correction (`"none"`, `"wavelet"`, `"lab"`, `"adain"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_correction: Option<String>,
+    /// For `seedvr2`: input resize interpolation (`"lanczos"`, `"bicubic"`, etc.).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale_method: Option<String>,
+    /// For `model`: filename inside ComfyUI's `models/upscale_models/`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// For `model`: native upscale factor of the model (default `2.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_scale: Option<f64>,
+}
+
+/// Concrete upscaler parameters resolved for a single take execution.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ResolvedUpscale {
+    Seedvr2 {
+        unet: String,
+        vae: String,
+        multiplier: f64,
+        color_correction: String,
+        scale_method: String,
+    },
+    Model {
+        model: String,
+        multiplier: f64,
+        model_scale: f64,
+    },
+}
+
+impl ResolvedUpscale {
+    /// Model filename held in ComfyUI VRAM for unloading/loading bookkeeping.
+    #[must_use]
+    pub fn model_file(&self) -> &str {
+        match self {
+            Self::Seedvr2 { unet, .. } => unet,
+            Self::Model { model, .. } => model,
+        }
+    }
+
+    /// Configured base upscale factor (e.g. `2.0`).
+    #[must_use]
+    pub const fn multiplier(&self) -> f64 {
+        match self {
+            Self::Seedvr2 { multiplier, .. } | Self::Model { multiplier, .. } => *multiplier,
+        }
+    }
+}
+
+/// Allowed `SeedVR2PostProcessing` color correction methods.
+const UPSCALE_COLOR_CORRECTIONS: [&str; 4] = ["none", "wavelet", "lab", "adain"];
+
+/// The `SeedVR2` / SR video upscaler configuration and optional selectable presets.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Upscale {
@@ -45,6 +123,15 @@ pub struct Upscale {
     pub color_correction: String,
     #[serde(default = "upscale_temporal_overlap")]
     pub temporal_overlap: u32,
+    /// Optional named presets selectable from the UI's `清書設定` modal.
+    #[serde(default)]
+    pub choices: Vec<UpscaleChoice>,
+    /// Default preset name for rough-video (`1MP 化`) upscaling when `choices` is non-empty.
+    #[serde(default)]
+    pub default_rough: Option<String>,
+    /// Default preset name for main-cut (`2 倍化`) upscaling when `choices` is non-empty.
+    #[serde(default)]
+    pub default_cut: Option<String>,
 }
 
 impl Upscale {
@@ -58,6 +145,80 @@ impl Upscale {
             return draft;
         }
         &self.unet
+    }
+
+    /// Default preset name for rough (`1MP 化`) or main-cut (`2 倍化`) upscaling when `choices` is
+    /// non-empty, falling back to the first configured preset.
+    #[must_use]
+    pub fn default_preset(&self, rough: bool) -> Option<&str> {
+        let preferred = if rough {
+            self.default_rough.as_deref()
+        } else {
+            self.default_cut.as_deref()
+        };
+        preferred.or_else(|| self.choices.first().map(|choice| choice.name.as_str()))
+    }
+
+    /// Validates a requested preset name (or fills in the configured default when `None`).
+    ///
+    /// # Errors
+    /// Returns an error if `name` is `Some` and does not match any entry in `choices`.
+    pub fn validate_preset(
+        &self,
+        name: Option<&str>,
+        rough: bool,
+    ) -> Result<Option<String>, String> {
+        if let Some(requested) = name {
+            if self.choices.iter().any(|choice| choice.name == requested) {
+                Ok(Some(requested.to_owned()))
+            } else {
+                Err(format!("no upscale preset named {requested}"))
+            }
+        } else {
+            Ok(self.default_preset(rough).map(str::to_owned))
+        }
+    }
+
+    /// Resolves a preset name (falling back to default preset or legacy top-level `SeedVR2`
+    /// settings) into concrete execution parameters for ComfyUI.
+    #[must_use]
+    pub fn resolve(&self, preset: Option<&str>, target_megapixels: Option<f64>) -> ResolvedUpscale {
+        let rough = target_megapixels.is_some();
+        let wanted = preset.or_else(|| self.default_preset(rough));
+        if let Some(name) = wanted
+            && let Some(choice) = self.choices.iter().find(|c| c.name == name)
+        {
+            return match choice.kind {
+                UpscaleKind::Seedvr2 => ResolvedUpscale::Seedvr2 {
+                    unet: choice
+                        .unet
+                        .clone()
+                        .unwrap_or_else(|| self.unet_for(target_megapixels).to_owned()),
+                    vae: choice.vae.clone().unwrap_or_else(|| self.vae.clone()),
+                    multiplier: self.multiplier,
+                    color_correction: choice
+                        .color_correction
+                        .clone()
+                        .unwrap_or_else(|| self.color_correction.clone()),
+                    scale_method: choice
+                        .scale_method
+                        .clone()
+                        .unwrap_or_else(|| "lanczos".to_owned()),
+                },
+                UpscaleKind::Model => ResolvedUpscale::Model {
+                    model: choice.model.clone().unwrap_or_default(),
+                    multiplier: self.multiplier,
+                    model_scale: choice.model_scale.unwrap_or(2.0),
+                },
+            };
+        }
+        ResolvedUpscale::Seedvr2 {
+            unet: self.unet_for(target_megapixels).to_owned(),
+            vae: self.vae.clone(),
+            multiplier: self.multiplier,
+            color_correction: self.color_correction.clone(),
+            scale_method: "lanczos".to_owned(),
+        }
     }
 }
 
@@ -747,6 +908,131 @@ fn url(name: &str, value: &mut String) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_upscale_choice<'a>(
+    choice: &'a UpscaleChoice,
+    seen: &mut std::collections::HashSet<&'a str>,
+) -> Result<(), String> {
+    if choice.name.trim().is_empty() {
+        return Err("upscale.choices: choice name is empty".into());
+    }
+    if !seen.insert(choice.name.as_str()) {
+        return Err(format!(
+            "upscale.choices: duplicate choice name {:?}",
+            choice.name
+        ));
+    }
+    match choice.kind {
+        UpscaleKind::Seedvr2 => {
+            if choice.unet.as_deref().is_some_and(|s| s.trim().is_empty()) {
+                return Err(format!("upscale.choices {:?}: unet is empty", choice.name));
+            }
+            if choice.vae.as_deref().is_some_and(|s| s.trim().is_empty()) {
+                return Err(format!("upscale.choices {:?}: vae is empty", choice.name));
+            }
+            if choice
+                .scale_method
+                .as_deref()
+                .is_some_and(|s| s.trim().is_empty())
+            {
+                return Err(format!(
+                    "upscale.choices {:?}: scale_method is empty",
+                    choice.name
+                ));
+            }
+            if let Some(cc) = choice.color_correction.as_deref()
+                && !UPSCALE_COLOR_CORRECTIONS.contains(&cc)
+            {
+                return Err(format!(
+                    "upscale.choices {:?}: color_correction {cc:?} is not one of none, wavelet, lab, adain",
+                    choice.name
+                ));
+            }
+            if choice.model.is_some() || choice.model_scale.is_some() {
+                return Err(format!(
+                    "upscale.choices {:?}: model/model_scale is only valid for kind: model",
+                    choice.name
+                ));
+            }
+        }
+        UpscaleKind::Model => {
+            if choice.model.as_deref().is_none_or(|s| s.trim().is_empty()) {
+                return Err(format!(
+                    "upscale.choices {:?}: model is required for kind: model",
+                    choice.name
+                ));
+            }
+            if let Some(scale) = choice.model_scale
+                && !(scale.is_finite() && (1.0..=8.0).contains(&scale))
+            {
+                return Err(format!(
+                    "upscale.choices {:?}: model_scale {scale} is outside 1.0 to 8.0",
+                    choice.name
+                ));
+            }
+            if choice.unet.is_some()
+                || choice.vae.is_some()
+                || choice.color_correction.is_some()
+                || choice.scale_method.is_some()
+            {
+                return Err(format!(
+                    "upscale.choices {:?}: seedvr2 fields are not valid for kind: model",
+                    choice.name
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_upscale(upscale: &Upscale) -> Result<(), String> {
+    if upscale.unet.trim().is_empty() {
+        return Err("upscale.unet is empty".into());
+    }
+    if upscale
+        .draft_unet
+        .as_deref()
+        .is_some_and(|s| s.trim().is_empty())
+    {
+        return Err("upscale.draft_unet is empty".into());
+    }
+    if upscale.vae.trim().is_empty() {
+        return Err("upscale.vae is empty".into());
+    }
+    if !(upscale.multiplier.is_finite() && (1.0..=4.0).contains(&upscale.multiplier)) {
+        return Err(format!(
+            "upscale.multiplier: {} is outside 1.0 to 4.0",
+            upscale.multiplier
+        ));
+    }
+    if upscale.temporal_overlap > 16 {
+        return Err(format!(
+            "upscale.temporal_overlap: {} is more than 16",
+            upscale.temporal_overlap
+        ));
+    }
+    if !UPSCALE_COLOR_CORRECTIONS.contains(&upscale.color_correction.as_str()) {
+        return Err(format!(
+            "upscale.color_correction: {:?} is not one of none, wavelet, lab, adain",
+            upscale.color_correction
+        ));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for choice in &upscale.choices {
+        validate_upscale_choice(choice, &mut seen)?;
+    }
+    for (field, value) in [
+        ("upscale.default_rough", upscale.default_rough.as_deref()),
+        ("upscale.default_cut", upscale.default_cut.as_deref()),
+    ] {
+        if let Some(name) = value
+            && !seen.contains(name)
+        {
+            return Err(format!("{field}: {name:?} is not one of upscale.choices"));
+        }
+    }
+    Ok(())
+}
+
 /// Reads the file. `home` replaces a leading `~/` in `output_dir`.
 pub fn parse(yaml: &str, home: Option<&str>) -> Result<Config, String> {
     let mut config: Config = serde_norway::from_str(yaml).map_err(|e| e.to_string())?;
@@ -803,30 +1089,7 @@ pub fn parse(yaml: &str, home: Option<&str>) -> Result<Config, String> {
         ));
     }
     if let Some(upscale) = &config.upscale {
-        for (key, value) in [
-            ("unet", &upscale.unet),
-            ("vae", &upscale.vae),
-            ("color_correction", &upscale.color_correction),
-        ] {
-            if value.is_empty() {
-                return Err(format!("upscale.{key} is empty"));
-            }
-        }
-        if upscale.draft_unet.as_deref().is_some_and(str::is_empty) {
-            return Err("upscale.draft_unet is empty".into());
-        }
-        if !upscale.multiplier.is_finite() || !(1.0..=4.0).contains(&upscale.multiplier) {
-            return Err(format!(
-                "upscale.multiplier: {} is outside 1.0 to 4.0",
-                upscale.multiplier
-            ));
-        }
-        if upscale.temporal_overlap > 16 {
-            return Err(format!(
-                "upscale.temporal_overlap: {} is more than 16",
-                upscale.temporal_overlap
-            ));
-        }
+        validate_upscale(upscale)?;
     }
     Ok(config)
 }
@@ -1646,6 +1909,9 @@ mod tests {
             multiplier: 2.0,
             color_correction: "wavelet".into(),
             temporal_overlap: 0,
+            choices: Vec::new(),
+            default_rough: None,
+            default_cut: None,
         };
         assert_eq!(config.upscale, Some(expected.clone()));
         assert_eq!(
@@ -1685,6 +1951,90 @@ mod tests {
             ),
             format!(
                 "{SAMPLE}upscale:\n  unet: u.safetensors\n  vae: v.safetensors\n  temporal_overlap: 32\n"
+            ),
+            format!(
+                "{SAMPLE}upscale:\n  unet: u.safetensors\n  vae: v.safetensors\n  color_correction: bogus\n"
+            ),
+        ] {
+            assert!(parse(&bad, Some("/h")).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn upscale_presets_support_seedvr2_and_lightweight_models_and_validate_defaults() {
+        let yaml = format!(
+            "{SAMPLE}upscale:
+  unet: seedvr2_3b_int8_convrot.safetensors
+  vae: seedvr2_ema_vae_fp16.safetensors
+  default_rough: SeedVR2 3B (FP16)
+  default_cut: SeedVR2 7B (FP16 / lab)
+  choices:
+    - name: SeedVR2 3B (FP16)
+      unet: seedvr2_3b_fp16.safetensors
+      color_correction: none
+    - name: SeedVR2 7B (FP16 / lab)
+      unet: seedvr2_7b_fp16.safetensors
+      color_correction: lab
+      scale_method: bicubic
+    - name: SPAN 2x
+      kind: model
+      model: 2xNomosUni_span_multijpg_ldl.safetensors
+"
+        );
+        let up = parse(&yaml, Some("/h"))
+            .expect("valid presets")
+            .upscale
+            .expect("upscale");
+        assert_eq!(up.choices.len(), 3);
+        assert_eq!(up.default_preset(true), Some("SeedVR2 3B (FP16)"));
+        assert_eq!(up.default_preset(false), Some("SeedVR2 7B (FP16 / lab)"));
+        assert_eq!(
+            up.resolve(None, Some(1.0)),
+            ResolvedUpscale::Seedvr2 {
+                unet: "seedvr2_3b_fp16.safetensors".into(),
+                vae: "seedvr2_ema_vae_fp16.safetensors".into(),
+                multiplier: 2.0,
+                color_correction: "none".into(),
+                scale_method: "lanczos".into(),
+            }
+        );
+        assert_eq!(
+            up.resolve(Some("SeedVR2 7B (FP16 / lab)"), None),
+            ResolvedUpscale::Seedvr2 {
+                unet: "seedvr2_7b_fp16.safetensors".into(),
+                vae: "seedvr2_ema_vae_fp16.safetensors".into(),
+                multiplier: 2.0,
+                color_correction: "lab".into(),
+                scale_method: "bicubic".into(),
+            }
+        );
+        assert_eq!(
+            up.resolve(Some("SPAN 2x"), None),
+            ResolvedUpscale::Model {
+                model: "2xNomosUni_span_multijpg_ldl.safetensors".into(),
+                multiplier: 2.0,
+                model_scale: 2.0,
+            }
+        );
+        assert!(up.validate_preset(Some("SPAN 2x"), false).is_ok());
+        assert!(up.validate_preset(Some("missing"), false).is_err());
+
+        for bad in [
+            // duplicate preset name
+            format!(
+                "{SAMPLE}upscale:\n  unet: u.safetensors\n  vae: v.safetensors\n  choices:\n    - name: A\n    - name: A\n"
+            ),
+            // unknown default_cut
+            format!(
+                "{SAMPLE}upscale:\n  unet: u.safetensors\n  vae: v.safetensors\n  default_cut: Ghost\n  choices:\n    - name: A\n"
+            ),
+            // kind: model without model file
+            format!(
+                "{SAMPLE}upscale:\n  unet: u.safetensors\n  vae: v.safetensors\n  choices:\n    - name: Broken\n      kind: model\n"
+            ),
+            // invalid color_correction on preset
+            format!(
+                "{SAMPLE}upscale:\n  unet: u.safetensors\n  vae: v.safetensors\n  choices:\n    - name: BadColor\n      color_correction: neon\n"
             ),
         ] {
             assert!(parse(&bad, Some("/h")).is_err(), "{bad}");
