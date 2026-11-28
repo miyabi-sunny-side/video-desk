@@ -538,6 +538,13 @@ const situations: Record<
       method: "POST",
     });
   },
+  keyframe: (desk) => {
+    const form = new FormData();
+    form.set("label", "default");
+    form.set("title", "最初のカット");
+    form.append("picture", new File(["png"], "kf.png", { type: "image/png" }));
+    return desk.fetch("/api/jobs/keyframe", { method: "POST", body: form });
+  },
   picture: (desk) =>
     desk.fetch(
       `/api/jobs/${desk.has("一本目", "pictures").id}/pictures/first.png`,

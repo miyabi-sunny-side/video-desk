@@ -169,11 +169,16 @@
     {#if badges.length > 0 && !count}
       <span class="mini-badge" aria-hidden="true">{badges[0]}</span>
     {/if}
+    {#if job.between && !milestone}
+      <span class="mini-badge cut-pill" title="絵コンテの本動画カット"
+        >カット</span
+      >
+    {/if}
     {#if milestone}
       <span
         class="star-mark"
-        title="マイルストーン"
-        aria-label="マイルストーン"
+        title="絵コンテ登録済み"
+        aria-label="絵コンテ登録済み"
       >
         <Icon name="star-filled" />
       </span>

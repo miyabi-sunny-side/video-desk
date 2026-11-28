@@ -87,6 +87,30 @@ pub fn jpeg(bytes: &[u8], edge: u32) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// Decodes a picture, applies EXIF orientation so it stands upright, and re-encodes as PNG,
+/// returning `(png_bytes, width, height)`.
+pub fn png(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
+    let reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?;
+    if !matches!(
+        reader.format(),
+        Some(ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP)
+    ) {
+        return Err("not a PNG, JPEG or WebP picture".into());
+    }
+    let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let mut picture = image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
+    picture.apply_orientation(orientation);
+    let (width, height) = (picture.width(), picture.height());
+    let mut out = Vec::new();
+    picture
+        .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
+    Ok((out, width, height))
+}
+
 /// A JPEG as a `data:` URL, the form the LLM's API takes pictures in.
 #[must_use]
 pub fn data_url(jpeg: &[u8]) -> String {

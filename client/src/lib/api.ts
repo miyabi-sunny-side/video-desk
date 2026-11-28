@@ -170,8 +170,10 @@ export interface Job {
   take: number;
   /** The number the newest take was given. */
   last_take: number;
-  /** Pinned to the label's Milestone shelf. Absent when false. */
+  /** Pinned to the label's Storyboard (keyframe still or confirmed cut). Absent when false. */
   milestone?: boolean;
+  /** For a Storyboard video cut bridging two keyframes: `[start_keyframe_id, end_keyframe_id]`. */
+  between?: [string, string];
 }
 
 /** A tab the jobs are sorted under. The jobs of an R18 label are listed only under its name. */
@@ -583,13 +585,14 @@ export async function postOrder(form: FormData): Promise<Job> {
   return taken<Job>(await fetch("/api/jobs", { method: "POST", body: form }));
 }
 
-/** Optional sampling overrides for added video takes. */
+/** Optional sampling overrides and rounds count for added takes. */
 export interface TakeOptions {
   steps?: number;
   megapixels?: number;
+  count?: number;
 }
 
-/** Adds a take to a job: with `seed`, written in digits, or a fresh one; with the model named `model` (one the desk offers for the job's kind), or the job's. Answers with the job. */
+/** Adds takes to a job: with `seed`, written in digits, or fresh ones; with the model named `model` (one the desk offers for the job's kind), or the job's. Answers with the job. */
 export async function addTake(
   id: string,
   seed?: string,
@@ -605,6 +608,9 @@ export async function addTake(
     model !== undefined && `"model":${JSON.stringify(model)}`,
     options?.steps !== undefined && `"steps":${options.steps}`,
     options?.megapixels !== undefined && `"megapixels":${options.megapixels}`,
+    options?.count !== undefined &&
+      options.count > 1 &&
+      `"count":${options.count}`,
   ].filter((field) => field);
   return taken<Job>(
     await fetch(`/api/jobs/${id}/takes`, {
@@ -616,7 +622,7 @@ export async function addTake(
   );
 }
 
-/** Adds a take to a job for each of the models named, last and in their order, with seeds of their own: all of them, or none. Answers with the job. */
+/** Adds takes to a job for each of the models named, last and in their order, with seeds of their own: all of them, or none. Answers with the job. */
 export async function addTakes(
   id: string,
   models: string[],
@@ -628,7 +634,31 @@ export async function addTakes(
     ...(options?.megapixels !== undefined
       ? { megapixels: options.megapixels }
       : {}),
+    ...(options?.count !== undefined && options.count > 1
+      ? { count: options.count }
+      : {}),
   });
+}
+
+/** Imports an existing picture (uploaded file or `depot:<source>/<path>`) straight onto the label's Storyboard as a finished keyframe still. */
+export async function importKeyframe(
+  label: string,
+  source: { file: File } | { depot: string },
+  title?: string,
+): Promise<Job> {
+  const form = new FormData();
+  form.append("label", label);
+  if (title?.trim()) {
+    form.append("title", title.trim());
+  }
+  if ("file" in source) {
+    form.append("picture", source.file, source.file.name);
+  } else {
+    form.append("picture", `depot:${source.depot}`);
+  }
+  return taken<Job>(
+    await fetch("/api/jobs/keyframe", { method: "POST", body: form }),
+  );
 }
 
 /** Puts take `n` of a job, which failed or was stopped, back in the queue: it is made again under its number, with its seed and its models. Answers with the job. */

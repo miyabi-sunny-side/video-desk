@@ -2,7 +2,7 @@
   import { holders } from "./hold";
   import Icon from "./Icon.svelte";
   import LabelTabs from "./LabelTabs.svelte";
-  import { openTemplates, shelf, toggleHold } from "./shelf.svelte";
+  import { shelf, toggleHold } from "./shelf.svelte";
   import ThemeModal from "./ThemeModal.svelte";
 
   let menuOpen = $state(false);
@@ -57,12 +57,6 @@
     themeOpen = true;
   }
 
-  /** The menu closes first: the window of the templates gives the focus back to the menu button. */
-  function tidyTemplates() {
-    closeMenu();
-    openTemplates();
-  }
-
   function closeTheme() {
     themeOpen = false;
   }
@@ -112,11 +106,6 @@
         onclick={closeMenu}
       ></button>
       <nav class="menu">
-        {#if (shelf.info?.image_models.length ?? 0) > 0}
-          <button class="menu-item" type="button" onclick={tidyTemplates}>
-            調整テンプレート
-          </button>
-        {/if}
         <button class="menu-item" type="button" onclick={openTheme}>
           テーマ設定
         </button>

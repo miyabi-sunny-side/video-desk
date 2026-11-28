@@ -173,9 +173,7 @@ it("a take whose model the desk no longer offers is turned to, adopted, settled 
   await waitFor(() => expect(checked(detail(), 2)).toBe(true));
   const once = againOf(detail()) as HTMLButtonElement;
   expect(once.disabled).toBe(true);
-  expect(once.title).toBe(
-    "同じ内容でもう一度作る（このモデルは今は選べません）",
-  );
+  expect(once.title).toBe("同じ内容で追加（このモデルは今は選べません）");
   await pressPick(detail(), 1);
   await waitFor(() => expect(once.disabled).toBe(false));
   expect(pickOf(detail(), 4).title).toBe(

@@ -16,10 +16,10 @@ import {
   addRef,
   chooseFiles,
   fill,
+  jobMenuAct,
   make,
   made,
   orders,
-  pencil,
   pickKind,
   png,
   press,
@@ -235,7 +235,7 @@ it("the pencil puts every row back, and the rows wait while the form orders a vi
   }
   const card = document.getElementById(`job-${job.id}`)!;
   const panel = await unfold(card);
-  await fireEvent.click(pencil(panel));
+  await jobMenuAct(panel, "条件を直して作り直す");
   await waitFor(() =>
     expect(rowTexts()).toEqual([
       "猫の毛を白くする",

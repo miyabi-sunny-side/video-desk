@@ -1,20 +1,23 @@
-// Pure state and filtering logic for the redesigned creation workbench, triage inbox,
-// milestone shelf, video quality presets, multi-model checkbox selection, and 1-tap
-// refine / 2x upscale eligibility. Nothing here touches the DOM or network.
-import type { Info, Job, Take } from "./api";
+// Pure state, Storyboard timeline building, director workflow modes, quality presets,
+// draft-quality preservation on re-rolls, and multi-model checkbox selection.
+// Nothing here touches the DOM or network.
+import type { Info, Job, Take, TakeOptions } from "./api";
 import { made } from "./takes";
 
-/** Which subset of jobs the left list shows. */
-export type ListView = "all" | "inbox" | "milestones";
+/** Which subset/view the left column shows. */
+export type ListView = "storyboard" | "inbox" | "all";
 
 /** Which pane is active on narrow (mobile) viewports. */
-export type MobilePane = "create" | "list" | "milestones";
+export type MobilePane = "create" | "storyboard" | "list";
 
 /** Which view the right-hand studio stage shows (when not previewing the full sequence). */
 export type StageMode = "create" | "detail";
 
-/** Video speed/quality preset chosen in the creation workbench. */
-export type QualityPreset = "full" | "draft4" | "draft2" | "fast02" | "fast01";
+/** Director's purpose-driven creation mode in the workbench (replaces low-level TV-remote knobs). */
+export type CreateMode = "gacha" | "keyframe" | "cut";
+
+/** Video speed/quality preset, ordered from fastest gacha exploration to full quality. */
+export type QualityPreset = "fast01" | "fast02" | "draft2" | "draft4" | "full";
 
 export interface QualityOption {
   value: QualityPreset;
@@ -26,24 +29,14 @@ export interface QualityOption {
   megapixels?: number;
 }
 
-/** Video quality presets in order from full quality to ultra-fast motion exploration. */
+/** Video quality presets ordered fastest-first -> full quality last. */
 export const QUALITY_PRESETS: readonly QualityOption[] = [
   {
-    value: "full",
-    label: "本番",
-    hint: "モデルの標準ステップ数・標準解像度で生成",
-  },
-  {
-    value: "draft4",
-    label: "4step",
-    hint: "4 ステップ下書き（同 seed で清書可能・約 2 倍速）",
+    value: "fast01",
+    label: "爆速 0.1MP",
+    hint: "4 step・0.1MP で超高速構図ガチャ（約 10 倍速）",
     steps: 4,
-  },
-  {
-    value: "draft2",
-    label: "2step",
-    hint: "2 ステップ下書き（同 seed で清書可能・約 2.6 倍速）",
-    steps: 2,
+    megapixels: 0.1,
   },
   {
     value: "fast02",
@@ -53,13 +46,54 @@ export const QUALITY_PRESETS: readonly QualityOption[] = [
     megapixels: 0.2,
   },
   {
-    value: "fast01",
-    label: "爆速 0.1MP",
-    hint: "4 step・0.1MP で超高速ガチャ（約 10 倍速）",
+    value: "draft2",
+    label: "2step",
+    hint: "2 ステップ下書き（0.4MP・同 seed で清書可能・約 2.6 倍速）",
+    steps: 2,
+  },
+  {
+    value: "draft4",
+    label: "4step",
+    hint: "4 ステップ下書き（0.4MP・同 seed で清書可能・約 2 倍速）",
     steps: 4,
-    megapixels: 0.1,
+  },
+  {
+    value: "full",
+    label: "本番",
+    hint: "モデルの標準ステップ数・標準解像度で生成",
   },
 ] as const;
+
+/** Gacha rounds presets for queuing multiple variations in one tap. */
+export const ROUNDS_OPTIONS = [1, 3, 5] as const;
+
+/** Default video quality preset for each director creation mode. */
+export function defaultQualityFor(mode: CreateMode): QualityPreset {
+  switch (mode) {
+    case "gacha":
+      return "fast01";
+    case "cut":
+      return "draft2";
+    case "keyframe":
+      return "full";
+  }
+}
+
+/** Human-readable label for a quality preset. */
+export function qualityLabel(preset: QualityPreset): string {
+  return QUALITY_PRESETS.find((one) => one.value === preset)?.label ?? "本番";
+}
+
+/** Infers the appropriate creation mode when loading an existing job back into the workbench. */
+export function createModeFromJob(job: Job): CreateMode {
+  if (job.kind === "still") {
+    return "keyframe";
+  }
+  if (job.between || job.pictures.last) {
+    return "cut";
+  }
+  return "gacha";
+}
 
 /** Query/form overrides sent to the server for a video quality preset. */
 export function qualityParams(
@@ -109,15 +143,60 @@ export function qualityPresetFrom(
   return "full";
 }
 
-/** Whether a job is pinned to the label's Milestone shelf. */
+/**
+ * Sampling overrides (`steps`, `megapixels`) to preserve when rolling more gacha takes on `job`.
+ * Prevents a draft job (e.g. 爆速 0.1MP or 2step) from ever silently falling back to full
+ * production quality — even if the user is currently inspecting a refined or 2x upscaled take.
+ */
+export function takeQualityOpts(
+  job: Job,
+  viewed: Take,
+  count?: number,
+): TakeOptions {
+  const opts: TakeOptions = {};
+  if (count !== undefined && count > 1) {
+    opts.count = count;
+  }
+  if (job.kind !== "video") {
+    return opts;
+  }
+  const source =
+    viewed.upscaled_from === undefined &&
+    (viewed.sample_steps !== undefined || viewed.megapixels !== undefined)
+      ? viewed
+      : job.takes.find(
+          (take) =>
+            take.upscaled_from === undefined &&
+            (take.sample_steps !== undefined || take.megapixels !== undefined),
+        );
+  if (source?.sample_steps !== undefined) {
+    opts.steps = source.sample_steps;
+  }
+  if (source?.megapixels !== undefined) {
+    opts.megapixels = source.megapixels;
+  }
+  return opts;
+}
+
+/** Whether a job is pinned as a confirmed Storyboard asset (keyframe still or confirmed cut). */
 export function isMilestone(job: Job): boolean {
   return Boolean(job.milestone);
+}
+
+/** Whether a job is a confirmed Storyboard keyframe still. */
+export function isKeyframe(job: Job): boolean {
+  return job.kind === "still" && isMilestone(job);
+}
+
+/** Whether a job is a Storyboard video cut bridging two keyframes. */
+export function isBridgingCut(job: Job): boolean {
+  return job.kind === "video" && job.between !== undefined;
 }
 
 /**
  * Whether a job has finished output waiting for user triage:
  * - at least one take finished (`using !== null`)
- * - not yet promoted to Milestone
+ * - not yet confirmed on the Storyboard (`!milestone`)
  * - either no take was explicitly adopted yet (`chosen === null`), or a newer take
  *   (e.g. a refine or 2x upscale) finished after the previously adopted take.
  */
@@ -131,6 +210,71 @@ export function needsReview(job: Job): boolean {
   return job.takes.some((take) => made(take) && take.n > job.chosen!);
 }
 
+/** One keyframe slot on the Storyboard and the cut bridging it to the next keyframe. */
+export interface StoryboardEntry {
+  /** 1-based keyframe number in label order. */
+  index: number;
+  keyframe: Job;
+  nextKeyframe: Job | null;
+  /** Primary video cut bridging `keyframe -> nextKeyframe` (prefers confirmed milestone cut, else newest). */
+  cut: Job | null;
+  /** Every video job bridging `keyframe -> nextKeyframe`. */
+  cuts: Job[];
+}
+
+/** Structured Director's Storyboard built from a label's ordered jobs. */
+export interface StoryboardData {
+  entries: StoryboardEntry[];
+  /** Confirmed milestone video jobs that are not paired between adjacent keyframes. */
+  standaloneCuts: Job[];
+  keyframeCount: number;
+  cutCount: number;
+}
+
+/** Builds the Storyboard timeline (keyframes interleaved with bridging video cuts). */
+export function buildStoryboard(jobs: readonly Job[]): StoryboardData {
+  const keyframes = jobs.filter(isKeyframe);
+  const videoJobs = jobs.filter((job) => job.kind === "video");
+  const pairedIds = new Set<string>();
+  const entries: StoryboardEntry[] = keyframes.map((keyframe, i) => {
+    const nextKeyframe = keyframes[i + 1] ?? null;
+    if (!nextKeyframe) {
+      return {
+        index: i + 1,
+        keyframe,
+        nextKeyframe: null,
+        cut: null,
+        cuts: [],
+      };
+    }
+    const cuts = videoJobs.filter(
+      (job) =>
+        job.between?.[0] === keyframe.id &&
+        job.between?.[1] === nextKeyframe.id,
+    );
+    for (const c of cuts) {
+      pairedIds.add(c.id);
+    }
+    const cut =
+      [...cuts].reverse().find((c) => isMilestone(c)) ??
+      cuts[cuts.length - 1] ??
+      null;
+    return { index: i + 1, keyframe, nextKeyframe, cut, cuts };
+  });
+  const standaloneCuts = videoJobs.filter(
+    (job) => isMilestone(job) && !pairedIds.has(job.id),
+  );
+  const cutCount =
+    entries.filter((entry) => entry.cut !== null).length +
+    standaloneCuts.length;
+  return {
+    entries,
+    standaloneCuts,
+    keyframeCount: keyframes.length,
+    cutCount,
+  };
+}
+
 /** Filters jobs for the selected list view, preserving their label order. */
 export function filterJobs(jobs: readonly Job[], view: ListView): Job[] {
   switch (view) {
@@ -138,23 +282,25 @@ export function filterJobs(jobs: readonly Job[], view: ListView): Job[] {
       return [...jobs];
     case "inbox":
       return jobs.filter(needsReview);
-    case "milestones":
-      return jobs.filter(isMilestone);
+    case "storyboard":
+      return jobs.filter(isKeyframe);
   }
 }
 
-/** Counts of jobs for the list filter tabs. */
+/** Counts of jobs for the list view tabs (`絵コンテ`, `選別待ち`, `作業場`). */
 export function viewCounts(jobs: readonly Job[]): Record<ListView, number> {
+  const sb = buildStoryboard(jobs);
   let inbox = 0;
-  let milestones = 0;
   for (const job of jobs) {
-    if (isMilestone(job)) {
-      milestones += 1;
-    } else if (needsReview(job)) {
+    if (needsReview(job)) {
       inbox += 1;
     }
   }
-  return { all: jobs.length, inbox, milestones };
+  return {
+    storyboard: sb.keyframeCount + sb.cutCount,
+    inbox,
+    all: jobs.length,
+  };
 }
 
 /** Adjacent job id in `jobs` relative to `currentId`, or `null` at the boundary. */
@@ -218,6 +364,21 @@ export function canUpscale(job: Job, take: Take, info: Info): boolean {
     made(take) &&
     take.upscaled_from === undefined
   );
+}
+
+/** Whether a finished take can be settled (adopting it and removing all other takes in 1 tap). */
+export function canSettle(job: Job, take: Take): boolean {
+  return made(take) && job.takes.length > 1;
+}
+
+/** Context-aware label for sending a video frame to Keyframe refinement. */
+export function keyframeActionLabel(
+  currentTime: number,
+  grid: boolean,
+): string {
+  return !grid && currentTime > 0.05
+    ? "このコマでキーフレーム作成"
+    : "最終コマでキーフレーム作成";
 }
 
 /** Short human-readable badges describing non-default draft/upscale settings on a take. */
@@ -300,7 +461,18 @@ export function toggleAllModels(
   return [...offered];
 }
 
-/** Label for the primary submit button based on how many models are checked. */
-export function submitLabel(selectedCount: number): string {
-  return selectedCount > 1 ? `${selectedCount} モデルで作る` : "作る";
+/** Primary submit button label reflecting creation mode, model count, and rounds count. */
+export function submitLabel(
+  selectedCount: number,
+  mode: CreateMode = "gacha",
+  rounds = 1,
+): string {
+  const total = Math.max(1, selectedCount) * Math.max(1, rounds);
+  if (mode === "keyframe") {
+    return total > 1 ? `${total} 枚作る` : "キーフレームを作る";
+  }
+  if (mode === "cut") {
+    return total > 1 ? `${total} 本で本動画ガチャ` : "本動画を作る";
+  }
+  return total > 1 ? `${total} 本ガチャを回す` : "ガチャを回す";
 }

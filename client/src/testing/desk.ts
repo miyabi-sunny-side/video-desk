@@ -212,6 +212,7 @@ const ROUTES = [
   "PUT /api/labels/{}/flow",
   "GET /api/jobs",
   "POST /api/jobs",
+  "POST /api/jobs/keyframe",
   "PATCH /api/jobs/{}",
   "DELETE /api/jobs/{}",
   "POST /api/jobs/{}/cancel",
@@ -249,6 +250,7 @@ const ORDERED = [
   "wording",
   "steps",
   "milestone",
+  "between",
 ];
 
 /** The words the jobs of the samples were ordered with. */
@@ -521,15 +523,39 @@ export function fakeDesk(options: { info?: string } = {}) {
     return { ...one, jobs: under.length, videos: listed(under).length };
   }
 
-  /** The ids of the finished videos among `under`: what an export of their label joins. When any finished video is a milestone, only milestone videos are joined. */
+  /** The ids of the finished videos among `under`: what an export of their label joins (mirrors `src/join.rs`). */
   function listed(under: Job[]): string[] {
+    const keyframes = under
+      .filter((job) => job.kind === "still" && job.milestone)
+      .map((job) => job.id);
     const finishedVideos = under.filter(
       (job) => job.kind === "video" && job.using !== null,
     );
-    const milestones = finishedVideos.filter((job) => job.milestone);
-    return (milestones.length > 0 ? milestones : finishedVideos).map(
-      (job) => job.id,
-    );
+    const storyboard: string[] = [];
+    const picked = new Set<string>();
+    for (let i = 0; i + 1 < keyframes.length; i += 1) {
+      const a = keyframes[i];
+      const b = keyframes[i + 1];
+      const matching = finishedVideos.filter(
+        (job) => job.between?.[0] === a && job.between?.[1] === b,
+      );
+      const chosen =
+        [...matching].reverse().find((job) => job.milestone) ??
+        matching[matching.length - 1];
+      if (chosen && !picked.has(chosen.id)) {
+        picked.add(chosen.id);
+        storyboard.push(chosen.id);
+      }
+    }
+    for (const job of finishedVideos) {
+      if (job.milestone && !picked.has(job.id)) {
+        picked.add(job.id);
+        storyboard.push(job.id);
+      }
+    }
+    return storyboard.length > 0
+      ? storyboard
+      : finishedVideos.map((job) => job.id);
   }
 
   function answer(status: number, body?: unknown): Response {
@@ -948,10 +974,42 @@ export function fakeDesk(options: { info?: string } = {}) {
         one.takes[0].megapixels = megapixels;
         (one as unknown as Record<string, unknown>).megapixels = megapixels;
       }
-      if (multiModels.length > 1) {
+      const betweenFirst = form.get("between_first");
+      const betweenLast = form.get("between_last");
+      if (
+        !still &&
+        typeof betweenFirst === "string" &&
+        betweenFirst.trim() !== "" &&
+        typeof betweenLast === "string" &&
+        betweenLast.trim() !== ""
+      ) {
+        one.between = [betweenFirst.trim(), betweenLast.trim()];
+      }
+      const countRaw = form.get("count");
+      const rounds =
+        typeof countRaw === "string" && countRaw.trim() !== ""
+          ? Math.max(1, Number(countRaw))
+          : 1;
+      const baseModels =
+        multiModels.length > 0
+          ? multiModels
+          : [
+              firstModelName ??
+                (still ? (info.default_image_model ?? "") : info.default_model),
+            ];
+      const extraModels: string[] = [];
+      for (let r = 0; r < rounds; r += 1) {
+        for (let m = 0; m < baseModels.length; m += 1) {
+          if (r === 0 && m === 0) {
+            continue;
+          }
+          extraModels.push(baseModels[m]);
+        }
+      }
+      if (extraModels.length > 0) {
         const added = kept("take-added").takes.at(-1)!;
-        for (const name of multiModels.slice(1)) {
-          const model = modelNamed(one, name);
+        for (const name of extraModels) {
+          const model = name ? modelNamed(one, name) : null;
           const take: Take = stamped({
             ...added,
             n: one.last_take + 1,
@@ -986,15 +1044,72 @@ export function fakeDesk(options: { info?: string } = {}) {
       jobs.push(one);
       return answer(status(ordered), one);
     },
+    "POST /api/jobs/keyframe": ({ body }) => {
+      const form = body as FormData;
+      const pic = form.get("picture");
+      const rawTitle = String(form.get("title") ?? "").trim();
+      const derivedName =
+        typeof pic === "string"
+          ? pic
+              .split("/")
+              .at(-1)
+              ?.replace(/\.[^.]+$/, "")
+          : pic instanceof File
+            ? pic.name.replace(/\.[^.]+$/, "")
+            : undefined;
+      const title = rawTitle || derivedName || "キーフレーム";
+      const one = made(kept("jobs.still"), title);
+      one.label = String(form.get("label") ?? "default");
+      one.raw = true;
+      one.wording = "given";
+      one.prompt = null;
+      (one as unknown as Record<string, unknown>).prompt_id = null;
+      one.gist = null;
+      one.image_model = null;
+      one.milestone = true;
+      one.chosen = 1;
+      one.using = 1;
+      one.phase = "done";
+      one.video = "still.png";
+      one.seed = 0;
+      one.took = {
+        writing: null,
+        waiting: null,
+        swapping: null,
+        generating: null,
+      };
+      one.takes = [
+        {
+          ...one.takes[0],
+          n: 1,
+          seed: 0,
+          phase: "done",
+          video: "still.png",
+          image_model: null,
+          ...({ prompt_id: null } as Record<string, unknown>),
+          took: {
+            writing: null,
+            waiting: null,
+            swapping: null,
+            generating: null,
+          },
+        },
+      ];
+      delete one.takes[0].prompt;
+      jobs.push(one);
+      return answer(201, one);
+    },
     "PATCH /api/jobs/{}": withJob((one, { body }) => {
       const {
         label: under,
         chosen,
         milestone,
+        between,
       } = body as {
         label?: string;
         chosen?: number;
         milestone?: boolean;
+        between?: [string, string] | null;
       };
       if (chosen !== undefined) {
         // which take the job then shows is the desk's rule: the state it answered with
@@ -1008,6 +1123,13 @@ export function fakeDesk(options: { info?: string } = {}) {
           one.milestone = true;
         } else {
           delete one.milestone;
+        }
+      }
+      if (between !== undefined) {
+        if (between === null) {
+          delete one.between;
+        } else {
+          one.between = between;
         }
       }
       const sampleName =
@@ -1037,6 +1159,7 @@ export function fakeDesk(options: { info?: string } = {}) {
         models?: string[];
         steps?: number;
         megapixels?: number;
+        count?: number;
       };
       if (asked.retake !== undefined) {
         strays.push("a take is made again under its own number, not added");
@@ -1049,27 +1172,30 @@ export function fakeDesk(options: { info?: string } = {}) {
         strays.push(`a model the desk does not offer: ${names.join(", ")}`);
         return answer(400);
       }
-      for (const model of models) {
-        const take: Take = stamped({
-          ...added,
-          n: one.last_take + 1,
-          seed: seed ?? added.seed,
-          model: one.model,
-          image_model: one.image_model,
-        });
-        if (model && one.kind === "still") {
-          take.image_model = model as ImageModel;
-        } else if (model) {
-          take.model = model as Model;
+      const rounds = Math.max(1, asked.count ?? 1);
+      for (let r = 0; r < rounds; r += 1) {
+        for (const model of models) {
+          const take: Take = stamped({
+            ...added,
+            n: one.last_take + 1,
+            seed: seed ?? added.seed,
+            model: one.model,
+            image_model: one.image_model,
+          });
+          if (model && one.kind === "still") {
+            take.image_model = model as ImageModel;
+          } else if (model) {
+            take.model = model as Model;
+          }
+          if (asked.steps !== undefined && one.kind === "video") {
+            take.sample_steps = asked.steps;
+          }
+          if (asked.megapixels !== undefined && one.kind === "video") {
+            take.megapixels = asked.megapixels;
+          }
+          one.takes.push(take);
+          one.last_take = take.n;
         }
-        if (asked.steps !== undefined && one.kind === "video") {
-          take.sample_steps = asked.steps;
-        }
-        if (asked.megapixels !== undefined && one.kind === "video") {
-          take.megapixels = asked.megapixels;
-        }
-        one.takes.push(take);
-        one.last_take = take.n;
       }
       return answer(status("take-added"), one);
     }),

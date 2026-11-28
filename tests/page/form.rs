@@ -123,25 +123,15 @@ async fn nothing_spills_sideways(page: Arc<Page>, desk: Arc<Rig>) {
 /// and the model with the long name.
 async fn the_form_spills_nothing(page: &Page) {
     page.look("dark", 1280, 800).await;
+    let mode = "desk.text('本動画', desk.one('group', '作成モード'))";
+    click(page, mode, Value::Null).await;
     fill(page, "desk.words()", &long_words()).await;
-    click(
-        page,
-        "desk.one('button', undefined, desk.slot('開始画'))",
-        Value::Null,
-    )
-    .await;
-    click(
-        page,
-        "desk.one('button', '執務室', desk.dialog('開始画を選ぶ'))",
-        Value::Null,
-    )
-    .await;
-    click(
-        page,
-        "desk.one('button', undefined, desk.slot('設定画'))",
-        Value::Null,
-    )
-    .await;
+    let first = "desk.one('button', undefined, desk.slot('開始画'))";
+    click(page, first, Value::Null).await;
+    let pick_first = "desk.one('button', '執務室', desk.dialog('開始画を選ぶ'))";
+    click(page, pick_first, Value::Null).await;
+    let add_ref = "desk.one('button', undefined, desk.slot('設定画'))";
+    click(page, add_ref, Value::Null).await;
     let refs = "desk.dialog('設定画を選ぶ')";
     click(
         page,
@@ -271,17 +261,11 @@ async fn the_cards_spill_nothing(page: &Page, desk: &Rig) {
     }
     page.look("dark", 1280, 800).await;
     unfold(page, 0).await;
-    click(
-        page,
-        "desk.one('button', 'コマを切り出す', desk.detail())",
-        Value::Null,
-    )
-    .await;
     for (theme, width) in LOOKS {
         page.look(theme, width, 800).await;
         shows(
             page,
-            "desk.one('group', 'コマを切り出す', desk.detail())",
+            "desk.one('button', '最終コマでキーフレーム作成', desk.detail())",
             Value::Null,
         )
         .await;
@@ -358,11 +342,17 @@ async fn what_opens_spills_nothing(page: &Page, theme: &str, width: u32) {
     nothing_spills(page, &format!("{at}, the pictures to choose from")).await;
     page.key("Escape").await;
 
-    // the tabs and what opens from them
+    // the tabs and what opens from them (ラベルを移す lives in the header ⋯ menu)
     unfold(page, 1).await;
     click(
         page,
-        "desk.one('button', 'ラベルを移す', desk.detail())",
+        "desk.one('button', 'この仕事のメニュー', desk.detail())",
+        Value::Null,
+    )
+    .await;
+    click(
+        page,
+        "desk.one('menuitem', 'ラベルを移す', desk.menu())",
         Value::Null,
     )
     .await;
@@ -459,19 +449,6 @@ async fn five_labels(desk: &Rig) {
     }
 }
 
-/// A frame cut out of the video in the open detail stage.
-const CUT: &str = "desk.one('group', 'コマを切り出す', desk.detail())";
-
-/// Waits until the frame cut out of the video in the detail stage is the `frame`th of 24.
-async fn at_frame(page: &Page, frame: u32) {
-    page.until(
-        &format!("the frame is {frame} / 24"),
-        &format!("return desk.one('status', 'コマ', {CUT})?.textContent.trim() === arguments[0];"),
-        json!([format!("{frame} / 24")]),
-    )
-    .await;
-}
-
 async fn a_frame_becomes_a_picture_of_the_next_video(page: Arc<Page>, desk: Arc<Rig>) {
     page.look("light", 1280, 900).await;
     page.open(&desk.url("/")).await;
@@ -481,30 +458,16 @@ async fn a_frame_becomes_a_picture_of_the_next_video(page: Arc<Page>, desk: Arc<
     cards_are(&page, 1, true).await;
     click(&page, "desk.text('横')", Value::Null).await;
     unfold(&page, 0).await;
+    // At start (0s), 1-tap 最終コマでキーフレーム作成 captures the last frame into 元画像
     click(
         &page,
-        "desk.one('button', 'コマを切り出す', desk.detail())",
-        Value::Null,
-    )
-    .await;
-    for frame in [2, 3] {
-        click(
-            &page,
-            &format!("desk.one('button', '次のコマ', {CUT})"),
-            Value::Null,
-        )
-        .await;
-        at_frame(&page, frame).await;
-    }
-    click(
-        &page,
-        &format!("desk.one('button', '開始画', {CUT})"),
+        "desk.one('button', '最終コマでキーフレーム作成', desk.detail())",
         Value::Null,
     )
     .await;
     shows(
         &page,
-        "desk.one('button', '開始画を替える', desk.slot('開始画'))",
+        "desk.one('button', '元画像を替える', desk.slot('元画像'))",
         Value::Null,
     )
     .await;
@@ -516,53 +479,55 @@ async fn a_frame_becomes_a_picture_of_the_next_video(page: Arc<Page>, desk: Arc<
         json!(0),
     )
     .await;
+    fill(&page, "desk.stillWords()", "最終コマ補正").await;
+    click(&page, "desk.make()", Value::Null).await;
+    cards_are(&page, 2, false).await;
 
-    // return to the detail stage; scrub to the end; the last frame becomes the last picture
+    // Return to detail, scrub to 0.2s -> button switches to このコマでキーフレーム作成
     unfold(&page, 0).await;
-    click(
-        &page,
-        "desk.one('button', 'コマを切り出す', desk.detail())",
-        Value::Null,
-    )
-    .await;
     page.js(
-        "const video = desk.detail().querySelector('video'); video.currentTime = video.duration;",
-        Value::Null,
-    )
-    .await;
-    at_frame(&page, 24).await;
-    click(
-        &page,
-        &format!("desk.one('button', '終了画', {CUT})"),
+        "const video = desk.detail().querySelector('video'); video.currentTime = 0.2;",
         Value::Null,
     )
     .await;
     shows(
         &page,
-        "desk.one('button', '終了画を替える', desk.slot('終了画'))",
+        "desk.one('button', 'このコマでキーフレーム作成', desk.detail())",
         Value::Null,
     )
     .await;
-    fill(&page, "desk.words()", "二本目").await;
+    click(
+        &page,
+        "desk.one('button', 'このコマでキーフレーム作成', desk.detail())",
+        Value::Null,
+    )
+    .await;
+    shows(
+        &page,
+        "desk.one('button', '元画像を替える', desk.slot('元画像'))",
+        Value::Null,
+    )
+    .await;
+    fill(&page, "desk.stillWords()", "途中コマ補正").await;
     click(&page, "desk.make()", Value::Null).await;
-    cards_are(&page, 2, true).await;
+    cards_are(&page, 3, false).await;
 
-    // the pictures are frames the browser drew of the video, and not the same frame
-    let next = job(&desk, "二本目").await;
-    let id = next["id"].as_str().unwrap();
+    // The two captured base frames are real decoded video frames (and differ)
     let mut pictures = Vec::new();
-    for file in ["first.png", "last.png"] {
+    for words in ["最終コマ補正", "途中コマ補正"] {
+        let next = job(&desk, words).await;
+        let id = next["id"].as_str().unwrap();
         let answer = desk
             .http
-            .get(desk.url(&format!("/api/jobs/{id}/pictures/{file}")))
+            .get(desk.url(&format!("/api/jobs/{id}/pictures/base.png")))
             .send()
             .await
             .unwrap();
-        assert_eq!(answer.status(), 200, "{file}");
+        assert_eq!(answer.status(), 200, "{words}");
         pictures.push(answer.bytes().await.unwrap());
     }
-    assert!(pictures[0].len() > 500, "the first picture is a frame");
-    assert_ne!(pictures[0], pictures[1], "the frames differ");
+    assert!(pictures[0].len() > 500, "the captured frame is real");
+    assert_ne!(pictures[0], pictures[1], "the two frames differ");
 }
 
 /// The size of `img` as the browser decodes it, and the colour at the top of its middle.
@@ -608,6 +573,7 @@ async fn a_photo_turned_by_its_exif_data_is_upright_in_the_slot_and_on_the_card(
     click(&page, "desk.make()", Value::Null).await;
     cards_are(&page, 1, true).await;
     unfold(&page, 0).await;
+    click(&page, "desk.text('詳しく', desk.detail())", Value::Null).await;
     until_is(
         &page,
         "the detail stage shows the photo upright",
@@ -643,10 +609,12 @@ async fn on_a_low_window_the_words_come_into_sight(page: Arc<Page>, desk: Arc<Ri
     cards_are(&page, 2, true).await;
     unfold(&page, 1).await;
     let header = box_of(&page, "document.querySelector('header')", Value::Null).await;
-    let edit = "desk.one('button', '直して作る', desk.detail())";
+    let more = "desk.one('button', 'この仕事のメニュー', desk.detail())";
+    let edit_item = "desk.one('menuitem', '条件を直して作り直す', desk.menu())";
 
     // narrow window: putting a job back switches to the creation workbench with words in sight
-    click(&page, edit, Value::Null).await;
+    click(&page, more, Value::Null).await;
+    click(&page, edit_item, Value::Null).await;
     let (top, bottom) = words_at_rest(&page).await;
     assert!(top >= header[3], "the words {top} are not under the header");
     assert!(bottom <= 500.0, "the words end at {bottom}, in the window");
@@ -654,7 +622,12 @@ async fn on_a_low_window_the_words_come_into_sight(page: Arc<Page>, desk: Arc<Ri
     // two columns on a wide, low window: the right stage scrolls in itself, its words as tall as ever
     let tall = bottom - top;
     page.look("light", 1280, 360).await;
-    click(&page, "desk.text('詳しい設定')", Value::Null).await;
+    click(
+        &page,
+        "document.querySelector('form .more summary')",
+        Value::Null,
+    )
+    .await;
     let (top, bottom) = words_at_rest(&page).await;
     assert!(
         (bottom - top - tall).abs() < 0.01,
@@ -674,7 +647,8 @@ async fn on_a_low_window_the_words_come_into_sight(page: Arc<Page>, desk: Arc<Ri
     .await;
     page.js("window.scrollTo(0, 0);", Value::Null).await;
     unfold(&page, 0).await;
-    click(&page, edit, Value::Null).await;
+    click(&page, more, Value::Null).await;
+    click(&page, edit_item, Value::Null).await;
     let (top, bottom) = words_at_rest(&page).await;
     assert!(top >= header[3], "the words {top} are not under the header");
     assert!(bottom <= 360.0, "the words end at {bottom}, in the window");

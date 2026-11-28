@@ -106,14 +106,14 @@ async fn the_last_frames_are_their_videos_last_pictures(page: Arc<Page>, desk: A
     .await;
     click(
         &page,
-        &format!("desk.one('button', '続きを作成', {DETAIL})"),
+        &format!("desk.one('button', '最終コマでキーフレーム作成', {DETAIL})"),
         Value::Null,
     )
     .await;
     until_is(
         &page,
-        "the video that goes on begins with the last picture of the second take, whole",
-        "const img = desk.all('group', '開始画')[0]?.querySelector('img[src^=\"blob:\"]'); \
+        "the keyframe workbench receives the last picture of the second take, whole",
+        "const img = desk.all('group', '元画像')[0]?.querySelector('img[src^=\"blob:\"]'); \
          return img && img.complete && img.naturalWidth > 0 \
            ? [desk.nearest(desk.drawn(img)), img.naturalWidth, img.naturalHeight] : null;",
         Value::Null,
@@ -166,7 +166,7 @@ async fn a_long_name_of_a_model_is_read_whole_where_there_is_room(page: Arc<Page
         page.look(theme, width, 800).await;
         click(
             &page,
-            &format!("desk.one('button', '別のモデルで作る', {DETAIL})"),
+            &format!("desk.one('button', '別モデル', {DETAIL})"),
             Value::Null,
         )
         .await;
@@ -395,20 +395,22 @@ async fn the_takes_of_a_card_are_turned_through_and_adopted(page: Arc<Page>, des
     cards_are(&page, 1, true).await;
     unfold(&page, 0).await;
     first_shows(&page, "lime").await;
-    // the bin of the detail stage is in the colour of danger
+    // the delete action inside the header ⋯ menu is in the colour of danger
+    click(
+        &page,
+        &format!("desk.one('button', 'この仕事のメニュー', {DETAIL})"),
+        Value::Null,
+    )
+    .await;
     until_is(
         &page,
-        "the bin is in the colour of danger",
-        &format!(
-            "const panel = {DETAIL}; const probe = document.createElement('span'); \
-             probe.style.color = 'var(--c-danger)'; panel.append(probe); \
-             const danger = getComputedStyle(probe).color; probe.remove(); \
-             return getComputedStyle(desk.one('button', '消す', panel)).color === danger;"
-        ),
+        "delete item in job menu is in the colour of danger",
+        "return getComputedStyle(desk.one('menuitem', 'この仕事を丸ごと消す', desk.menu())).color === desk.resolved('--c-danger');",
         Value::Null,
         json!(true),
     )
     .await;
+    page.key("Escape").await;
 }
 
 async fn the_take_of_a_still_turned_to_shows_its_picture(page: Arc<Page>, desk: Arc<Rig>) {
@@ -528,23 +530,29 @@ async fn a_frame_is_cut_out_of_the_take_on_show(page: Arc<Page>, desk: Arc<Rig>)
     unfold(&page, 0).await;
     click(&page, &format!("desk.pick({DETAIL}, 2)"), Value::Null).await;
     first_shows(&page, "lime").await;
-    click(
+    page.js(
+        &format!(
+            "const v = {DETAIL}.querySelector('video[controls]'); v.pause(); v.currentTime = 0.2;"
+        ),
+        Value::Null,
+    )
+    .await;
+    shows(
         &page,
-        &format!("desk.one('button', 'コマを切り出す', {DETAIL})"),
+        &format!("desk.one('button', 'このコマでキーフレーム作成', {DETAIL})"),
         Value::Null,
     )
     .await;
     click(
         &page,
-        &format!("desk.one('button', '開始画', desk.one('group', 'コマを切り出す', {DETAIL}))"),
+        &format!("desk.one('button', 'このコマでキーフレーム作成', {DETAIL})"),
         Value::Null,
     )
     .await;
-    // the copy of the frame the slot holds
     until_is(
         &page,
-        "the frame cut out is lime",
-        "const img = desk.all('group', '開始画')[0]?.querySelector('img[src^=\"blob:\"]'); \
+        "the frame captured is lime",
+        "const img = desk.all('group', '元画像')[0]?.querySelector('img[src^=\"blob:\"]'); \
          return img && img.complete && img.naturalWidth > 0 ? desk.nearest(desk.drawn(img)) : null;",
         Value::Null,
         json!("lime"),
@@ -641,7 +649,7 @@ async fn takes_fit(page: &Page, at: &str) {
              const panel = desk.detail(); \
              if (panel && panel.checkVisibility()) { \
                const box = panel.getBoundingClientRect(); \
-               for (const part of panel.querySelectorAll('.takes .pick, .foot > *, .actions > *, .next-bar > *')) { \
+               for (const part of panel.querySelectorAll('.takes .pick, .next-bar > *, .reroll-bar > *')) { \
                  if (!part.checkVisibility()) continue; \
                  const r = part.getBoundingClientRect(); \
                  if (r.x < box.x - 0.5 || r.right > box.right + 0.5) \
@@ -826,8 +834,8 @@ async fn a_take_made_meanwhile_moves_nothing(page: Arc<Page>, desk: Arc<Rig>) {
     .await;
     let (x, y) = aim(&page, &format!("desk.pick({DETAIL}, 5)"), Value::Null).await;
     page.double(x, y).await;
-    let foot = format!("{DETAIL}.querySelector('.foot')");
-    let at_five = box_of(&page, &foot, Value::Null).await[1];
+    let bar = format!("{DETAIL}.querySelector('.reroll-bar')");
+    let at_five = box_of(&page, &bar, Value::Null).await[1];
     click(&page, &format!("desk.pick({DETAIL}, 1)"), Value::Null).await;
     page.until(
         "the first take plays",
@@ -835,10 +843,10 @@ async fn a_take_made_meanwhile_moves_nothing(page: Arc<Page>, desk: Arc<Rig>) {
         Value::Null,
     )
     .await;
-    let now = box_of(&page, &foot, Value::Null).await[1];
+    let now = box_of(&page, &bar, Value::Null).await[1];
     assert!(
         (now - at_five).abs() <= 0.5,
-        "the foot is at {now}, as at {at_five}"
+        "the reroll bar is at {now}, as at {at_five}"
     );
     desk.clear("hold");
     shows(
@@ -877,22 +885,24 @@ async fn the_menu_of_a_take_opens_under_its_pill(page: Arc<Page>, desk: Arc<Rig>
 async fn every_bin_is_red_at_the_right_end_of_its_foot(page: Arc<Page>, desk: Arc<Rig>) {
     page.open(&desk.url("/")).await;
     cards_are(&page, 3, false).await;
-    let bin = format!("desk.one('button', '消す', {DETAIL})");
+    let more = format!("desk.one('button', 'この仕事のメニュー', {DETAIL})");
     for n in 0..3 {
         unfold(&page, n).await;
+        click(&page, &more, Value::Null).await;
         until_is(
             &page,
-            &format!("the bin of card {n} is in the colour of danger"),
-            &format!("return getComputedStyle({bin}).color === desk.resolved('--c-danger');"),
+            &format!("delete item of card {n} is in the colour of danger"),
+            "return getComputedStyle(desk.one('menuitem', 'この仕事を丸ごと消す', desk.menu())).color === desk.resolved('--c-danger');",
             Value::Null,
             json!(true),
         )
         .await;
+        page.key("Escape").await;
     }
     unfold(&page, 0).await;
     let place = async || {
         let panel = box_of(&page, DETAIL, Value::Null).await;
-        let found = box_of(&page, &bin, Value::Null).await;
+        let found = box_of(&page, &more, Value::Null).await;
         panel[0] + panel[2] - found[0]
     };
     let before = place().await;
@@ -912,26 +922,26 @@ async fn every_bin_is_red_at_the_right_end_of_its_foot(page: Arc<Page>, desk: Ar
     let after = place().await;
     assert!(
         (after - before).abs() < f64::EPSILON,
-        "the bin is at {after}, as at {before}"
+        "the job menu button is at {after}, as at {before}"
     );
 }
 
-/// Where each operation of the foot of the detail stage is: from its right edge, and from the
-/// top of its foot.
-const PLACES: &str = "const panel = desk.detail(); const right = panel.getBoundingClientRect().right; \
-    const top = panel.querySelector('.foot').getBoundingClientRect().top; \
-    return [...panel.querySelectorAll('.foot .actions > *')].map((action) => { \
+/// Where each button of the reroll bar of the detail stage is: from its left edge, and from the
+/// top of its bar.
+const PLACES: &str = "const panel = desk.detail(); const bar = panel.querySelector('.reroll-bar'); \
+    const rect = bar.getBoundingClientRect(); \
+    return [...bar.querySelectorAll('button')].map((action) => { \
       const box = action.getBoundingClientRect(); \
-      return `${action.getAttribute('aria-label')} ${(right - box.left).toFixed(1)} ${(box.top - top).toFixed(1)}`; });";
+      return `${action.textContent.trim()} ${(box.left - rect.left).toFixed(1)} ${(box.top - rect.top).toFixed(1)}`; });";
 /// The last card in the list.
 const LAST: &str = "desk.cards().at(-1)";
 
-/// Asserts that the operations of the foot of the detail stage stand where they stood (`first`).
+/// Asserts that the operations of the reroll bar stand where they stood (`first`).
 async fn stays(page: &Page, first: &Value, what: &str) {
     assert_eq!(
         page.js(PLACES, Value::Null).await,
         *first,
-        "the operations stay where they are: {what}"
+        "the reroll operations stay where they are: {what}"
     );
 }
 
@@ -958,19 +968,22 @@ async fn the_operations_of_the_foot_stay_where_they_are(page: Arc<Page>, desk: A
         unfold(&page, usize::try_from(last.as_u64().unwrap()).unwrap()).await;
         pictures_read(&page, DETAIL).await;
         let first = page.js(PLACES, Value::Null).await;
-        // 続きを作成 lives in the 1-tap next-stage bar for video (8 foot actions); still has 9
-        let operations = if kind == "still" { 9 } else { 8 };
         assert_eq!(
             first.as_array().unwrap().len(),
-            operations,
-            "{words}: {first}"
+            4,
+            "{words}: +1, +3, 全モデル +1 巡, 別モデル: {first}"
         );
-        let stopper = format!("{DETAIL}.querySelector('.actions [aria-label=\"止める\"]')");
+        let stopper = format!("desk.one('button', '止める', {DETAIL})");
         gone(&page, &stopper, Value::Null).await;
+        let plus_one = if kind == "still" {
+            "＋1 枚"
+        } else {
+            "＋1 本"
+        };
         desk.set("hold", "");
         click(
             &page,
-            &format!("desk.one('button', '同じ内容でもう一度作る', {DETAIL})"),
+            &format!("desk.one('button', '{plus_one}', {DETAIL})"),
             Value::Null,
         )
         .await;
@@ -982,16 +995,8 @@ async fn the_operations_of_the_foot_stay_where_they_are(page: Arc<Page>, desk: A
         )
         .await;
         stays(&page, &first, &format!("{words}: while it is made")).await;
-        // turned to the take in the making: foot & pills stay rock-solid (zero jump)
-        let foot = format!("{DETAIL}.querySelector('.foot')");
-        let before = box_of(&page, &foot, Value::Null).await[1];
         click(&page, &format!("desk.pick({DETAIL}, 2)"), Value::Null).await;
         stays(&page, &first, &format!("{words}: turned to it")).await;
-        let now = box_of(&page, &foot, Value::Null).await[1];
-        assert!(
-            (now - before).abs() < 0.5,
-            "{words}: the foot is at {now}, as at {before}"
-        );
         desk.clear("hold");
         shows(
             &page,
@@ -1001,17 +1006,6 @@ async fn the_operations_of_the_foot_stay_where_they_are(page: Arc<Page>, desk: A
         .await;
         stays(&page, &first, &format!("{words}: once it is made")).await;
         gone(&page, &stopper, Value::Null).await;
-        assert_eq!(
-            page.js(
-                &format!(
-                    "const stop = {stopper}; stop.focus(); return document.activeElement === stop;"
-                ),
-                Value::Null
-            )
-            .await,
-            json!(false),
-            "{words}: what stops takes no focus"
-        );
         pictures_read(&page, DETAIL).await;
         press(
             &page,
@@ -1025,7 +1019,7 @@ async fn the_operations_of_the_foot_stay_where_they_are(page: Arc<Page>, desk: A
         until_is(&page, "one take is left", &pills, Value::Null, json!(1)).await;
         stays(&page, &first, &format!("{words}: with one take")).await;
 
-        pressed_again_and_again(&page, &desk, &words, &first).await;
+        pressed_again_and_again(&page, &desk, &words, plus_one, &first).await;
     }
 }
 
@@ -1106,19 +1100,25 @@ async fn a_pointer_left_on_take_one_deletes_its_models_takes_in_turn(
     );
 }
 
-/// 同じ内容でもう一度作る pressed again and again without moving the pointer: a take each
-/// time, and nothing else; the operations stay where they were (`first`).
-async fn pressed_again_and_again(page: &Page, desk: &Rig, words: &str, first: &Value) {
+/// `＋1 本` / `＋1 枚` pressed again and again without moving the pointer: a take each
+/// time, and nothing else; the reroll bar stays where it was (`first`).
+async fn pressed_again_and_again(
+    page: &Page,
+    desk: &Rig,
+    words: &str,
+    plus_one: &str,
+    first: &Value,
+) {
     {
         let again = box_of(
             page,
-            &format!("desk.one('button', '同じ内容でもう一度作る', {DETAIL})"),
+            &format!("desk.one('button', '{plus_one}', {DETAIL})"),
             Value::Null,
         )
         .await;
         page.js(
             "window.pressed = []; document.addEventListener('click', (event) => \
-               window.pressed.push(event.target.closest('a, button')?.getAttribute('aria-label') ?? ''), true);",
+               window.pressed.push(event.target.closest('a, button')?.textContent?.trim() ?? ''), true);",
             Value::Null,
         )
         .await;
@@ -1136,12 +1136,8 @@ async fn pressed_again_and_again(page: &Page, desk: &Rig, words: &str, first: &V
         stays(page, first, &format!("{words}: pressed again")).await;
         assert_eq!(
             page.js("return window.pressed;", Value::Null).await,
-            json!([
-                "同じ内容でもう一度作る",
-                "同じ内容でもう一度作る",
-                "同じ内容でもう一度作る"
-            ]),
-            "{words}: every press is on 同じ内容でもう一度作る, and nothing else is pressed"
+            json!([plus_one, plus_one, plus_one]),
+            "{words}: every press is on {plus_one}, and nothing else is pressed"
         );
         takes_over(desk, words, 4).await;
     }

@@ -23,6 +23,7 @@ import {
   focusOn,
   grip,
   holding,
+  jobMenuAct,
   listed,
   made,
   opener,
@@ -124,12 +125,10 @@ it("the player follows the list as it is changed", async () => {
   await waitFor(() => expect(whole()).toBeCloseTo(first + second, 2));
   await waitFor(() => expect(stands()).toBeCloseTo(first, 2));
 
-  // selecting a row leaves preview and opens detail, where 直して作る loads the workbench
+  // selecting a row leaves preview and opens detail, where 条件を直して作り直す loads the workbench
   await unfold(cards()[0]);
   await waitFor(() => expect(player()).toBeNull());
-  await fireEvent.click(
-    within(detail()).getByRole("button", { name: "直して作る" }),
-  );
+  await jobMenuAct(detail(), "条件を直して作り直す");
   await focusOn(words);
   expect(words()).toHaveProperty("value", "一本目の動画");
 

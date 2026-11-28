@@ -22,9 +22,11 @@ import {
   fill,
   films,
   focusOn,
+  jobMenuAct,
   make,
   media,
   menuOf,
+  openJobMenu,
   opener,
   pickOf,
   pillName,
@@ -338,7 +340,7 @@ it("本採用 asks once: given up, nothing goes; gone on, the other takes go, an
   expect(kept(job.id)).toEqual([2]);
 });
 
-it("every job has one red bin at the right end of its detail foot, which asks about the whole job; the focus goes on to the row in its place", async () => {
+it("every job isolates deletion in the header ⋯ menu, asks about the whole job, and moves focus on to the row in its place", async () => {
   desk.has("四本の動画", "takes-all-made");
   desk.has("一本の動画");
   const making = desk.has("作っている動画", "generating");
@@ -349,20 +351,22 @@ it("every job has one red bin at the right end of its detail foot, which asks ab
   );
   for (const n of [0, 1, 2]) {
     await unfold(cards()[n]);
-    expect(binsOf(detail())).toHaveLength(1);
-    expect(
-      detail()
-        .querySelector(".foot .actions")
-        ?.lastElementChild?.getAttribute("aria-label"),
-    ).toBe("消す");
+    expect(binsOf(detail())).toHaveLength(0);
+    const menu = await openJobMenu(detail());
+    const del = within(menu).getByRole("menuitem", {
+      name: "この仕事を丸ごと消す",
+    });
+    expect(del.classList.contains("danger")).toBe(true);
+    await press("Escape");
   }
   const four = () => cardOf("四本の動画");
   await toWorkbench();
   expect(queryDetail()).toBeNull();
   await unfold(four());
-  expect(binsOf(detail())).toHaveLength(1);
+  const moreBtn = () =>
+    within(detail()).getByRole("button", { name: "この仕事のメニュー" });
 
-  await click(binsOf(detail())[0]);
+  await jobMenuAct(detail(), "この仕事を丸ごと消す");
   const asked = () => screen.getByRole("dialog", { name: "動画を消す" });
   expect(asked().querySelector(".confirm")?.textContent).toBe(
     "候補 4 本を全部と、渡した絵を消します。",
@@ -370,14 +374,14 @@ it("every job has one red bin at the right end of its detail foot, which asks ab
   await fireEvent.click(
     within(asked()).getByRole("button", { name: "やめる" }),
   );
-  await focusOn(() => binsOf(detail())[0]);
-  await click(binsOf(detail())[0]);
+  await focusOn(moreBtn);
+  await jobMenuAct(detail(), "この仕事を丸ごと消す");
   await fireEvent.click(within(asked()).getByRole("button", { name: "消す" }));
   await waitFor(() => expect(cards()).toHaveLength(2));
   await focusOn(() => opener(cards()[0]));
 
   await unfold(cards()[1]);
-  await click(binsOf(detail())[0]);
+  await jobMenuAct(detail(), "この仕事を丸ごと消す");
   expect(asked().querySelector(".confirm")?.textContent).toBe(
     "この記録を消します。作っている途中の物は、止めて消します。",
   );
@@ -391,7 +395,7 @@ it("every job has one red bin at the right end of its detail foot, which asks ab
   await waitFor(() => expect(cards()).toHaveLength(1));
 
   await unfold(cards()[0]);
-  await click(binsOf(detail())[0]);
+  await jobMenuAct(detail(), "この仕事を丸ごと消す");
   expect(asked().querySelector(".confirm")?.textContent).toBe(
     "この動画と、渡した絵を消します。",
   );

@@ -49,6 +49,7 @@
     "skip-forward",
     "bookmark",
     "wand",
+    "more-horizontal",
   ] as const;
 </script>
 
@@ -260,6 +261,10 @@
     <path d="M17.8 6.2 19 5" />
     <path d="m3 21 9-9" />
     <path d="M12.2 6.2 11 5" />
+  {:else if name === "more-horizontal"}
+    <circle cx="12" cy="12" r="1.5" fill="currentColor" />
+    <circle cx="19" cy="12" r="1.5" fill="currentColor" />
+    <circle cx="5" cy="12" r="1.5" fill="currentColor" />
   {/if}
 </svg>
 

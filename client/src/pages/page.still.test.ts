@@ -14,6 +14,7 @@ import type { Job } from "../lib/api";
 import { fakeDesk, type Desk } from "../testing/desk";
 import {
   addRef,
+  againOf,
   cardOf,
   cards,
   checkedModels,
@@ -22,13 +23,14 @@ import {
   detail,
   fill,
   fire,
+  jobMenuAct,
   make,
   media,
   offeredModels,
   opener,
   orderStill,
-  pencil,
   pickKind,
+  pickMode,
   pictureInto,
   png,
   poll,
@@ -62,9 +64,12 @@ afterEach(() => {
   expect(desk.strays, "the page asked only what the desk answers").toEqual([]);
 });
 
-/** The radio of what the form makes. */
-const kind = (name: "動画" | "静止画") =>
+/** The radio of the Director creation mode (`構図ガチャ`, `キーフレーム`, `本動画`). */
+const modeRadio = (name: "構図ガチャ" | "キーフレーム" | "本動画") =>
   screen.getByRole<HTMLInputElement>("radio", { name });
+/** Alias for legacy checks (`動画` -> `構図ガチャ`, `静止画` -> `キーフレーム`). */
+const kind = (name: "動画" | "静止画") =>
+  modeRadio(name === "静止画" ? "キーフレーム" : "構図ガチャ");
 /** What the model checkboxes offer, in order. */
 const offered = () => offeredModels();
 /** The still an open card shows. */
@@ -73,34 +78,6 @@ const picture = (card: HTMLElement) =>
 /** Whether the form has a slot of this name. */
 const hasSlot = (name: string) =>
   screen.queryAllByRole("group", { name }).length > 0;
-/** The buttons of a card's row of choices: where a picture can be sent. */
-const sentTo = (choices: HTMLElement) =>
-  [...choices.querySelectorAll(".ends button")].map((one) =>
-    one.textContent?.trim(),
-  );
-const sendTo = (choices: HTMLElement, name: string) =>
-  within(choices).getByRole("button", { name });
-
-/** Chooses the depot's picture 執務室 as the next reference picture: of a video, or of the first row of a still. */
-async function officeAsRef() {
-  if (kind("静止画").checked) {
-    await fireEvent.click(addRef(1));
-  } else {
-    const empty = screen.getAllByRole("group", { name: "設定画" }).at(-1)!;
-    await fireEvent.click(within(empty).getByRole("button"));
-  }
-  const picker = screen.getByRole("dialog", { name: "設定画を選ぶ" });
-  await fireEvent.click(within(picker).getByRole("tab", { name: "depot" }));
-  await fireEvent.click(
-    await within(picker).findByRole("button", { name: "執務室" }),
-  );
-  await fireEvent.click(
-    within(picker).getByRole("button", { name: "1 枚を入れる" }),
-  );
-  await waitFor(() =>
-    expect(screen.queryByRole("dialog", { name: "設定画を選ぶ" })).toBeNull(),
-  );
-}
 
 /** What the last order sent: the form of `POST /api/jobs`. */
 function sent(): FormData {
@@ -156,24 +133,6 @@ function readVideo(card: HTMLElement) {
   fire(video, "loadedmetadata");
 }
 
-/** Opens the frames of an open card's video. */
-async function openFrames(card: HTMLElement) {
-  await fireEvent.click(
-    within(card).getByRole("button", { name: "コマを切り出す" }),
-  );
-  readVideo(card);
-  return within(card).getByRole("group", { name: "コマを切り出す" });
-}
-
-/** Steps to the next frame, as its button and the seek of the video do. */
-async function nextFrame(cut: HTMLElement, card: HTMLElement) {
-  await fireEvent.click(within(cut).getByRole("button", { name: "次のコマ" }));
-  fire(card.querySelector("video")!, "timeupdate");
-}
-
-const frameAt = (cut: HTMLElement) =>
-  within(cut).getByRole("status", { name: "コマ" }).textContent;
-
 /** The size of every canvas a frame was drawn on, as it was given as a picture. */
 function canvases(): [number, number][] {
   const drawn: [number, number][] = [];
@@ -220,9 +179,8 @@ it("the form orders a video or a still, and shows what each takes", async () => 
   ).toBeTruthy();
   expect(screen.queryByRole("group", { name: "向き" })).toBeNull();
 
-  // back to a video: what it takes is there again, and the picture to change is the
-  // one the video begins with
-  await pickKind("動画");
+  // back to 本動画: both ends are shown, and the picture to change is the start frame
+  await pickMode("本動画");
   expect((words() as HTMLTextAreaElement).value).toBe("猫が振り向く");
   expect(screen.getByRole("group", { name: "長さ" })).toBeTruthy();
   expect(hasSlot("開始画")).toBe(true);
@@ -240,6 +198,7 @@ it("the form orders a video or a still, and shows what each takes", async () => 
 
 it("the picture a video begins with is the picture a still changes", async () => {
   await ready(desk);
+  await pickMode("本動画");
   await pictureInto("開始画", "開始画を選ぶ", png("wide.png"));
   await pictureInto("終了画", "終了画を選ぶ", png("tall.png"));
   const start = shown("開始画");
@@ -251,16 +210,14 @@ it("the picture a video begins with is the picture a still changes", async () =>
   await fill(stillWords(), "猫の毛を白くする");
   const still = await send(desk);
   await made(still, "still");
-  // the order is a still's, with the picture it changes and no ends; the sizes the desk
-  // keeps of them are tests/desk.rs's
   const ordered = sent();
   expect(ordered.get("kind")).toBe("still");
   expect(files(ordered, "base")).toEqual(["wide.png"]);
   expect(ordered.has("first")).toBe(false);
   expect(ordered.has("last")).toBe(false);
 
-  // back to a video: both ends are there as they were left
-  await pickKind("動画");
+  // back to 本動画: both ends are there as they were left
+  await pickMode("本動画");
   expect(shown("開始画")).toBe(start);
   expect(
     within(slot("終了画")).getByRole("button", { name: "終了画を替える" }),
@@ -271,7 +228,7 @@ it("the picture a video begins with is the picture a still changes", async () =>
   await pictureInto("元画像", "元画像を選ぶ", png("other-tall.png"));
   const other = shown("元画像");
   expect(other).not.toBe(start);
-  await pickKind("動画");
+  await pickMode("本動画");
   expect(shown("開始画")).toBe(other);
   await orderVideo("猫が振り向く");
   const video = sent();
@@ -288,7 +245,7 @@ it("the picture a video begins with is the picture a still changes", async () =>
   );
   await pickKind("静止画");
   expect(shown("元画像")).toBeNull();
-  await pickKind("動画");
+  await pickMode("本動画");
   expect(shown("開始画")).toBeNull();
   expect(shown("終了画")).not.toBeNull();
 });
@@ -328,7 +285,7 @@ it("a picture is changed into a still, which its card shows, opens and saves", a
       .getByRole("link", { name: /^出来た静止画/ })
       .getAttribute("href"),
   ).toBe(`/api/jobs/${id}/takes/1/still`);
-  const save = within(panel).getByRole("link", { name: "保存する" });
+  const save = within(panel).getByRole("link", { name: "保存" });
   expect(save.getAttribute("href")).toBe(`/api/jobs/${id}/still?download`);
   expect(save.getAttribute("download")).toBe(`${id}.png`);
 
@@ -340,11 +297,8 @@ it("a picture is changed into a still, which its card shows, opens and saves", a
     "Make it: 猫の毛を白くする.",
   );
 
-  // once more: another take of the still; the desk makes it with the same picture and the
-  // same model (tests/desk.rs)
-  await fireEvent.click(
-    within(panel).getByRole("button", { name: "同じ内容でもう一度作る" }),
-  );
+  // once more: another take of the still via ＋1 枚
+  await fireEvent.click(againOf(panel));
   expect(
     desk.asked.filter((one) => one.path === `/api/jobs/${id}/takes`),
   ).toHaveLength(1);
@@ -357,16 +311,11 @@ it("a picture is changed into a still, which its card shows, opens and saves", a
   );
   expect(cards()).toHaveLength(1);
 
-  // put back to be changed: the form is that of a still, with its words and its picture,
-  // which is the picture a video begins with
+  // put back to be changed via ⋯ menu: the form becomes キーフレーム with its words and base picture
   await toWorkbench();
   await pickKind("動画");
   await unfold(cardOf("猫の毛を白くする"));
-  await fireEvent.click(
-    within(detail()).getByRole("button", {
-      name: "直して作る",
-    }),
-  );
+  await jobMenuAct(detail(), "条件を直して作り直す");
   await waitFor(() => expect(kind("静止画").checked).toBe(true));
   expect(stillWords().value).toBe("猫の毛を白くする");
   // a copy of the picture the job changed, which the form holds as its own
@@ -387,26 +336,20 @@ it("a picture is changed into a still, which its card shows, opens and saves", a
   expect(checkedModels()).toEqual(["画像 B"]);
 });
 
-it("a frame of a video becomes the picture a still changes", async () => {
+it("a frame of a video becomes the picture a keyframe still changes in 1 tap", async () => {
   await ready(desk);
   const first = await orderVideo("一本目");
   const card = cardOf("一本目");
-  const panel1 = await unfold(card);
-  const cut1 = await openFrames(panel1);
-  // the form orders a video: the frame goes to one of its pictures
-  expect(sentTo(cut1)).toEqual(["開始画", "終了画", "設定画"]);
-  // turned to a still in the workbench, the choices follow on the detail stage
-  await toWorkbench();
-  await pickKind("静止画");
-  const panel2 = await unfold(card);
-  const cut2 = await openFrames(panel2);
-  expect(sentTo(cut2)).toEqual(["元画像", "設定画"]);
-  await nextFrame(cut2, panel2);
-  expect(frameAt(cut2)).toBe("2 / 24");
+  const panel = await unfold(card);
+  readVideo(panel);
+  const video = panel.querySelector("video")!;
+  video.currentTime = 1.5 / 24;
+  await fireEvent(video, new Event("timeupdate"));
   const drawn = canvases();
-  await fireEvent.click(sendTo(cut2, "元画像"));
+  await fireEvent.click(
+    within(panel).getByRole("button", { name: "このコマでキーフレーム作成" }),
+  );
 
-  // the form goes on ordering a still, and holds the frame as the picture to change
   await waitFor(() =>
     expect(
       within(slot("元画像")).getByRole("button", { name: "元画像を替える" }),
@@ -421,179 +364,52 @@ it("a frame of a video becomes the picture a still changes", async () => {
 
   const ordered = sent();
   expect(ordered.get("kind")).toBe("still");
-  // a frame of the video, drawn at its size; the size the desk keeps is tests/desk.rs's
   expect(files(ordered, "base")).toEqual([`${first.id}-002.png`]);
   expect(drawn).toEqual([[160, 96]]);
   expect(ordered.get("model")).toBe("画像 A");
 });
 
-it("frames go after the reference pictures there, as far as the order has room", async () => {
-  await ready(desk);
-  const first = await orderVideo("一本目");
-  await officeAsRef();
-  const card = cardOf("一本目");
-  const panel1 = await unfold(card);
-  const cut1 = await openFrames(panel1);
-  const drawn = canvases();
-  await nextFrame(cut1, panel1);
-  await fireEvent.click(sendTo(cut1, "設定画"));
-  await waitFor(() => expect(shown("設定画 2")).toMatch(/^blob:/));
-  const second = shown("設定画 2");
-
-  const panel2 = await unfold(card);
-  const cut2 = await openFrames(panel2);
-  for (let step = 0; step < 4; step += 1) {
-    await nextFrame(cut2, panel2);
-  }
-  expect(frameAt(cut2)).toBe("5 / 24");
-  await fireEvent.click(sendTo(cut2, "設定画"));
-
-  // the one that was there stays first, and the frames follow in the order they were sent
-  await waitFor(() => expect(shown("設定画 3")).toMatch(/^blob:/));
-  expect(shown("設定画 1")).toMatch(/^\/api\/depot\/thumb\//);
-  expect(shown("設定画 2")).toBe(second);
-  const third = shown("設定画 3");
-  expect(third).not.toBe(second);
-  expect(kind("動画").checked).toBe(true);
-  expect(screen.queryByRole("alert")).toBeNull();
-
-  // a video of this desk takes as many as its info says (9): the rest are files, and one
-  // more frame is not put in, which is said
-  const room = desk.info.max_refs;
-  const empty = screen.getAllByRole("group", { name: "設定画" }).at(-1)!;
-  await fireEvent.click(within(empty).getByRole("button"));
-  await fireEvent.click(
-    within(screen.getByRole("dialog", { name: "設定画を選ぶ" })).getByRole(
-      "button",
-      { name: "ファイルから" },
-    ),
-  );
-  await chooseFiles(
-    Array.from({ length: room - 3 }, (_, n) => png(`more-${n + 1}.png`)),
-  );
-  await waitFor(() => expect(shown(`設定画 ${room}`)).toMatch(/^blob:/));
-  const last = shown(`設定画 ${room}`);
-  expect(screen.queryByRole("alert")).toBeNull();
-  const panel3 = await unfold(card);
-  const cut3 = await openFrames(panel3);
-  await nextFrame(cut3, panel3);
-  await fireEvent.click(sendTo(cut3, "設定画"));
-  await waitFor(() =>
-    expect(screen.getByRole("alert").textContent).toBe(
-      `設定画は ${room} 枚までです（1 枚は入れませんでした）`,
-    ),
-  );
-  expect(screen.getAllByRole("group", { name: /^設定画/ })).toHaveLength(room);
-  expect(shown("設定画 3")).toBe(third);
-  expect(shown(`設定画 ${room}`)).toBe(last);
-
-  await orderVideo("二本目");
-  await waitFor(() => expect(cards()).toHaveLength(2));
-  // the depot's picture, then the two frames, drawn at the size of the video; the sizes the
-  // desk keeps are tests/desk.rs's
-  const refs = files(sent(), "ref");
-  expect(refs.slice(0, 3)).toEqual([
-    "depot:threejs/office.png",
-    `${first.id}-002.png`,
-    `${first.id}-005.png`,
-  ]);
-  expect(refs).toHaveLength(room);
-  expect(drawn.slice(0, 2)).toEqual([
-    [160, 96],
-    [160, 96],
-  ]);
-});
-
-it("a still is used next as a picture of what the form orders, which goes on ordering it", async () => {
+it("a still is refined another pass or starts a 構図ガチャ in 1 tap", async () => {
   await ready(desk);
   const still = await orderStill(desk, "窓辺で眠る猫");
-  // the card of the still, whatever is ordered after it
   const card = () => document.getElementById(`job-${still.id}`)!;
-  const openUse = async () => {
-    const panel = await unfold(card());
-    const use = within(panel).getByRole("button", { name: "次に使う" });
-    await fireEvent.click(use);
-    return within(panel).getByRole("group", { name: "この静止画を次に使う" });
-  };
+
+  // もう 1 段補正 sends still into 元画像 of キーフレーム mode
   const panel0 = await unfold(card());
-  const use0 = within(panel0).getByRole("button", { name: "次に使う" });
-  expect(use0.getAttribute("aria-expanded")).toBe("false");
-  await fireEvent.click(use0);
-  expect(use0.getAttribute("aria-expanded")).toBe("true");
-  const next0 = within(panel0).getByRole("group", {
-    name: "この静止画を次に使う",
-  });
-  // the form orders a still: the still is changed once more, or is one of its references
-  expect(sentTo(next0)).toEqual(["元画像", "設定画"]);
-
-  // a reference picture goes after the one there; the picture to change stays as it was
-  await toWorkbench();
-  await pictureInto("元画像", "元画像を選ぶ");
-  const base = shown("元画像");
-  await officeAsRef();
-  await fireEvent.click(sendTo(await openUse(), "設定画"));
-  await waitFor(() => expect(rowPictures(1)[1]).toMatch(/^blob:/));
+  await fireEvent.click(
+    within(panel0).getByRole("button", { name: "もう 1 段補正" }),
+  );
+  await waitFor(() => expect(shown("元画像")).toMatch(/^blob:/));
   expect(kind("静止画").checked).toBe(true);
-  expect(rowPictures(1)[0]).toMatch(/^\/api\/depot\/thumb\//);
-  // a copy of the still of the take on show, which the form holds as its own
-  expect(shown("元画像")).toBe(base);
-
-  // the picture to change: the still once more
-  await fireEvent.click(sendTo(await openUse(), "元画像"));
-  await waitFor(() => expect(shown("元画像")).not.toBe(base));
-  expect(kind("静止画").checked).toBe(true);
-  expect(shown("元画像")).toMatch(/^blob:/);
   await fill(stillWords(), "猫に帽子をかぶせる");
   const changed = await send(desk);
   await waitFor(() => expect(cards()).toHaveLength(2));
   await made(changed, "still");
   const ordered = sent();
   expect(ordered.get("kind")).toBe("still");
-  // a copy of the still, named as it is saved; the size the desk keeps is tests/desk.rs's
   expect(files(ordered, "base")).toEqual([`${still.id}.png`]);
-  expect(files(ordered, "ref")).toEqual([
-    "depot:threejs/office.png",
-    `${still.id}.png`,
-  ]);
 
-  // the form orders a video: the still is one of its ends; the form stays a video
-  await pickKind("動画");
-  const nextVideo = await openUse();
-  expect(sentTo(nextVideo)).toEqual(["開始画", "終了画", "設定画"]);
-  await fireEvent.click(sendTo(nextVideo, "終了画"));
-  await waitFor(() => expect(shown("終了画")).toMatch(/^blob:/));
-  expect(kind("動画").checked).toBe(true);
-  await pictureInto("開始画", "開始画を選ぶ");
-  const chosen = shown("開始画");
-  await fireEvent.click(sendTo(await openUse(), "開始画"));
-  await waitFor(() => expect(shown("開始画")).not.toBe(chosen));
-  expect(kind("動画").checked).toBe(true);
-  expect(shown("開始画")).toMatch(/^blob:/);
+  // ここから構図ガチャ sends still into 開始画 of 構図ガチャ mode (爆速 0.1MP)
+  const panel1 = await unfold(card());
+  await fireEvent.click(
+    within(panel1).getByRole("button", { name: "ここから構図ガチャ" }),
+  );
+  await waitFor(() => expect(shown("開始画")).toMatch(/^blob:/));
+  expect(modeRadio("構図ガチャ").checked).toBe(true);
   await orderVideo("猫が起きる");
   const video = sent();
   expect(video.has("kind")).toBe(false);
   expect(files(video, "first")).toEqual([`${still.id}.png`]);
-  expect(files(video, "ref")).toHaveLength(2);
-  const finalPanel = await unfold(card());
-  const useBtn = within(finalPanel).getByRole("button", { name: "次に使う" });
-  await fireEvent.click(useBtn);
-  expect(
-    within(finalPanel).getByRole("group", { name: "この静止画を次に使う" }),
-  ).toBeTruthy();
-  await fireEvent.click(useBtn);
-  expect(
-    within(finalPanel).queryByRole("group", { name: "この静止画を次に使う" }),
-  ).toBeNull();
+  expect(video.get("megapixels")).toBe("0.1");
 });
 
-it("a still is ordered and used next with the keyboard alone", async () => {
+it("a still is ordered and refined with the keyboard alone", async () => {
   await ready(desk);
   within(slot("開始画")).getByRole("button").focus();
   await press("Tab", { shiftKey: true });
-  expect(document.activeElement).toBe(kind("動画"));
+  expect(document.activeElement).toBe(modeRadio("構図ガチャ"));
   await press("ArrowRight");
-  expect(kind("静止画").checked).toBe(true);
-  // the picture to change comes first, then the rows
+  expect(modeRadio("キーフレーム").checked).toBe(true);
   await press("Tab");
   expect(document.activeElement).toBe(
     within(slot("元画像")).getByRole("button"),
@@ -604,44 +420,19 @@ it("a still is ordered and used next with the keyboard alone", async () => {
   await press("Enter", { ctrlKey: true });
   await waitFor(() => expect(desk.jobs).toHaveLength(1));
   const card = await made(desk.jobs[0], "still");
-  // the detail stage is opened from the keyboard as well
   opener(card).focus();
   await press("Enter");
   expect(picture(detail())).toBeTruthy();
 
-  // what the still is used as next: opened and chosen from the keyboard
-  within(detail()).getByRole("button", { name: "次に使う" }).focus();
-  await press("Enter");
-  const next = within(detail()).getByRole("group", {
-    name: "この静止画を次に使う",
-  });
-  await waitFor(() =>
-    expect(document.activeElement).toBe(sendTo(next, "元画像")),
-  );
-  await press("Tab");
-  expect(document.activeElement).toBe(sendTo(next, "設定画"));
-  await press("Enter");
-  await waitFor(() => expect(rowPictures(1)).toHaveLength(1));
-  expect(kind("静止画").checked).toBe(true);
-  await waitFor(() => expect(document.activeElement).not.toBe(document.body));
-
-  // open again and send as base image
-  opener(card).focus();
-  await press("Enter");
-  within(detail()).getByRole("button", { name: "次に使う" }).focus();
-  await press("Enter");
-  const next2 = within(detail()).getByRole("group", {
-    name: "この静止画を次に使う",
-  });
-  await waitFor(() =>
-    expect(document.activeElement).toBe(sendTo(next2, "元画像")),
-  );
+  within(detail()).getByRole("button", { name: "もう 1 段補正" }).focus();
   await press("Enter");
   await waitFor(() =>
     expect(
       within(slot("元画像")).getByRole("button", { name: "元画像を替える" }),
     ).toBeTruthy(),
   );
+  expect(kind("静止画").checked).toBe(true);
+  await waitFor(() => expect(document.activeElement).not.toBe(document.body));
 });
 
 it("a still under an R18 label shows under its tab alone", async () => {
@@ -761,7 +552,7 @@ it("a still is made by a model of the third family, which reads its pictures und
   await toWorkbench();
   await chooseModel("画像 A");
   await unfold(card);
-  await fireEvent.click(pencil(detail()));
+  await jobMenuAct(detail(), "条件を直して作り直す");
   await waitFor(() => expect(checkedModels()).toEqual(["画像 Q"]));
   expect(stillWords().value).toBe("猫に帽子をかぶせる");
 });

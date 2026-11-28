@@ -273,7 +273,12 @@ window.desk = (() => {
     // the timeline of a video, and the setting above it
     words: () => one("textbox", "タイムライン"),
     setting: () => one("textbox", "設定"),
-    make: () => one("button", /^(作る|\d+ モデルで作る)$/),
+    make: () =>
+      one(
+        "button",
+        /(?:ガチャを回す|キーフレームを作る|枚作る|本動画を作る|本動画ガチャ)$/,
+        document.querySelector("form") ?? document,
+      ),
     /** The checkbox group of the form that names the models. */
     model: () => one("group", "モデル"),
     /** Selects only `label` among the model checkboxes of the form. */
@@ -325,7 +330,7 @@ window.desk = (() => {
         if (back && back.checkVisibility()) {
           back.click();
         }
-        const tab = one("button", /^一覧/, nav);
+        const tab = one("button", /^作業場/, nav);
         if (tab && tab.getAttribute("aria-current") !== "page") {
           tab.click();
         }

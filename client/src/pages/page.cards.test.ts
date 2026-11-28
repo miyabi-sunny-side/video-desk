@@ -139,9 +139,13 @@ it("selecting a row opens it in the focused detail stage without expanding the l
   expect(card.querySelectorAll("video[controls]")).toHaveLength(0);
   const player = detail().querySelector<HTMLElement>("video[controls]");
   expect(player && drawn(player)).toBe(true);
-  expect(within(detail()).getByRole("button", { name: "消す" })).toBeTruthy();
   expect(
-    within(detail()).getByRole("button", { name: "コマを切り出す" }),
+    within(detail()).getByRole("button", { name: "この仕事のメニュー" }),
+  ).toBeTruthy();
+  expect(
+    within(detail()).getByRole("button", {
+      name: "最終コマでキーフレーム作成",
+    }),
   ).toBeTruthy();
   expect(within(detail()).getByText("詳しく")).toBeTruthy();
 

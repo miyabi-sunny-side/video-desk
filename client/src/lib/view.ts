@@ -1,8 +1,11 @@
 import type { Info, Job, Kind, Picture, Shape, Stage, Take } from "./api";
 import { blank, rowsOf, says, sent, sentAt, type DraftStep } from "./steps";
 import {
+  createModeFromJob,
+  defaultQualityFor,
   qualityParams,
   qualityPresetFrom,
+  type CreateMode,
   type QualityPreset,
 } from "./workbench";
 
@@ -55,8 +58,14 @@ export interface Draft {
   imageModel: string;
   /** The checked image models in offered order. Falls back to `[imageModel]` when omitted. */
   imageModels?: string[];
-  /** Video speed/quality preset (defaults to `"full"`). */
+  /** Director's creation mode (`gacha`, `keyframe`, or `cut`). */
+  mode?: CreateMode;
+  /** Video speed/quality preset (defaults to mode's default: `"fast01"` for gacha, `"draft2"` for cut). */
   quality?: QualityPreset;
+  /** How many rounds of the checked model(s) to queue at once (1, 3, or 5). */
+  count?: number;
+  /** When creating a Storyboard video cut bridging two keyframes: `[start_kf_id, end_kf_id]`. */
+  between?: [string, string] | null;
   /** The picture the order begins from: the first frame of a video, and the picture a still changes. Both kinds share it. */
   first: Pick | null;
   /** The last frame of a video. A still leaves it out. */
@@ -127,6 +136,7 @@ export function destinations(kind: Kind): Place[] {
 export function emptyDraft(info: Info): Draft {
   const imageModel = info.default_image_model ?? "";
   return {
+    mode: "gacha",
     kind: "video",
     setting: "",
     instruction: "",
@@ -137,7 +147,9 @@ export function emptyDraft(info: Info): Draft {
     models: [info.default_model],
     imageModel,
     imageModels: imageModel ? [imageModel] : [],
-    quality: "full",
+    quality: defaultQualityFor("gacha"),
+    count: 1,
+    between: null,
     first: null,
     last: null,
     refs: [],
@@ -262,7 +274,9 @@ export function draftFrom(
   const pickedModel = modelFor(job, info, model);
   const pickedImageModel = imageModelFor(job, info, imageModel);
   const shownTake = job.takes.find((take) => take.n === job.take);
+  const mode = createModeFromJob(job);
   return {
+    mode,
     kind: job.kind,
     // a video from before the setting has all of its words in its timeline
     setting: job.setting ?? "",
@@ -276,6 +290,8 @@ export function draftFrom(
     imageModel: pickedImageModel,
     imageModels: pickedImageModel ? [pickedImageModel] : [],
     quality: job.kind === "video" ? qualityPresetFrom(shownTake) : "full",
+    count: 1,
+    between: job.between ?? null,
     first: null,
     last: null,
     refs: [],
@@ -301,7 +317,11 @@ export function followFrom(
 ): Draft {
   return {
     ...draftFrom(job, info, model, imageModel),
+    mode: "gacha",
     kind: "video",
+    quality: defaultQualityFor("gacha"),
+    count: 1,
+    between: null,
     instruction: "",
     steps: [],
   };
@@ -604,6 +624,13 @@ function ordered(
       fields.push(["megapixels", String(q.megapixels)]);
     }
   }
+  if ((draft.count ?? 1) > 1) {
+    fields.push(["count", String(draft.count)]);
+  }
+  if (draft.kind === "video" && draft.between) {
+    fields.push(["between_first", draft.between[0]]);
+    fields.push(["between_last", draft.between[1]]);
+  }
   return fields;
 }
 
@@ -618,9 +645,9 @@ export function orderForm(
 
 /**
  * What an order of `draft` under `label` makes: two drafts that order the same make the
- * same job, which another order of it gives another take. The seed, the model(s) and the
- * draft quality overrides are the take's, and no part of it: another model or quality makes
- * a take on the same job. A file is the one that was chosen: chosen again, it is another.
+ * same job, which another order of it gives another take. The seed, the model(s), rounds count
+ * and the draft quality overrides are the take's, and no part of it: another model or quality
+ * makes a take on the same job. A file is the one that was chosen: chosen again, it is another.
  */
 export function sameness(draft: Draft, label: string): string {
   const named = (pick: Pick) =>
@@ -632,7 +659,8 @@ export function sameness(draft: Draft, label: string): string {
         name !== "model" &&
         name !== "models" &&
         name !== "steps" &&
-        name !== "megapixels",
+        name !== "megapixels" &&
+        name !== "count",
     ),
   );
 }

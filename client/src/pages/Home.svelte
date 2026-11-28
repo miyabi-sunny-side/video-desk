@@ -16,6 +16,7 @@
     fetchPicture,
     forgetExport,
     hearVersion,
+    importKeyframe,
     moveJob,
     postOrder,
     putOrder,
@@ -54,13 +55,13 @@
     askPreview,
     refreshHold,
     refreshLabels,
-    refreshTemplates,
     shelf,
   } from "../lib/shelf.svelte";
   import Slot from "../lib/Slot.svelte";
   import { heard } from "../lib/stale";
   import { refRow, sentAt } from "../lib/steps";
   import Steps from "../lib/Steps.svelte";
+  import Storyboard from "../lib/Storyboard.svelte";
   import {
     addsTo,
     forgetting,
@@ -70,13 +71,11 @@
     takeFile,
     type Last,
   } from "../lib/takes";
-  import TemplateWindow from "../lib/TemplateWindow.svelte";
   import {
     addRefs,
     draftFrom,
     draftModels,
     emptyDraft,
-    followFrom,
     formKind,
     formSlot,
     goneAt,
@@ -104,15 +103,22 @@
   import {
     adjacentJobId,
     allModelsSelected,
+    buildStoryboard,
+    defaultQualityFor,
     filterJobs,
+    isBridgingCut,
+    isKeyframe,
     nextReviewId,
     normalizeModels,
     QUALITY_PRESETS,
+    qualityLabel,
     qualityParams,
+    ROUNDS_OPTIONS,
     submitLabel,
     toggleAllModels,
     toggleModel,
     viewCounts,
+    type CreateMode,
     type ListView,
     type MobilePane,
     type StageMode,
@@ -128,6 +134,8 @@
     { value: "square", label: "正方形" },
   ];
 
+  type PickTarget = Target | "keyframe";
+
   const info = $derived(shelf.info);
   let jobs = $state<Job[] | null>(null);
   let videos = $state<string[]>([]);
@@ -140,25 +148,40 @@
   let shelfBox = $state<HTMLElement | undefined>();
   let stuck = $state(0);
 
-  // Master-detail, triage filter, explicit reorder mode, and mobile pane state.
-  let listView = $state<ListView>("all");
+  // Director's Storyboard, triage filter, explicit reorder mode, and mobile pane state.
+  let listView = $state<ListView>("storyboard");
+  let userPickedView = $state(false);
   let reordering = $state(false);
   let selectedId = $state<string | null>(null);
   let stageMode = $state<StageMode>("create");
   let mobilePane = $state<MobilePane>("create");
 
+  const board = $derived(buildStoryboard(jobs ?? []));
   const counts = $derived(viewCounts(jobs ?? []));
   const visibleJobs = $derived(filterJobs(jobs ?? [], listView));
+  const navJobs = $derived(
+    listView === "storyboard"
+      ? [
+          ...board.entries.flatMap((entry) =>
+            entry.cut ? [entry.keyframe, entry.cut] : [entry.keyframe],
+          ),
+          ...board.standaloneCuts,
+        ]
+      : visibleJobs,
+  );
   const selectedJob = $derived(
     (jobs ?? []).find((one) => one.id === selectedId) ?? null,
   );
   const showingDetail = $derived(
     !previewing && stageMode === "detail" && selectedJob !== null,
   );
-  const prevJobId = $derived(adjacentJobId(visibleJobs, selectedId, -1));
-  const nextJobId = $derived(adjacentJobId(visibleJobs, selectedId, 1));
+  const prevJobId = $derived(adjacentJobId(navJobs, selectedId, -1));
+  const nextJobId = $derived(adjacentJobId(navJobs, selectedId, 1));
   const reviewNextId = $derived(nextReviewId(jobs ?? [], selectedId));
-  const canReorder = $derived(listView !== "inbox" && visibleJobs.length >= 2);
+  const canReorder = $derived(
+    (listView === "storyboard" && board.keyframeCount >= 2) ||
+      (listView === "all" && visibleJobs.length >= 2),
+  );
 
   const exportBlocked = $derived.by(() => {
     const label = shelf.labels?.find((label) => label.id === shelf.current);
@@ -182,8 +205,35 @@
   let exportProblem = $state<string | null>(null);
   let draft = $state<Draft | null>(null);
   const stills = $derived((info?.image_models.length ?? 0) > 0);
-  const still = $derived(stills && draft?.kind === "still");
+  const createMode = $derived<CreateMode>(
+    draft?.mode === "keyframe" && stills
+      ? "keyframe"
+      : draft?.mode === "cut"
+        ? "cut"
+        : draft?.kind === "still" && stills
+          ? "keyframe"
+          : "gacha",
+  );
+  const still = $derived(createMode === "keyframe");
   const ordering = $derived<Kind>(still ? "still" : "video");
+  const activeQuality = $derived(
+    draft?.quality ?? defaultQualityFor(createMode),
+  );
+  const bridgeLabels = $derived.by(() => {
+    if (createMode !== "cut" || !draft?.between) {
+      return null;
+    }
+    const [fromId, toId] = draft.between;
+    const fromIdx =
+      board.entries.find((entry) => entry.keyframe.id === fromId)?.index ??
+      null;
+    const toIdx =
+      board.entries.find((entry) => entry.keyframe.id === toId)?.index ?? null;
+    return {
+      from: fromIdx !== null ? `KF ${fromIdx}` : "開始 KF",
+      to: toIdx !== null ? `KF ${toIdx}` : "終了 KF",
+    };
+  });
   const offered = $derived(
     (still ? info?.image_models : info?.models)?.map((model) => model.name) ??
       [],
@@ -200,7 +250,9 @@
       : [],
   );
   const allChecked = $derived(allModelsSelected(checkedModels, offered));
-  const hasDraftInput = $derived(draft !== null && !untouched(draft));
+  const hasDraftInput = $derived(
+    draft !== null && (!untouched(draft) || draft.between != null),
+  );
 
   let shelved: Draft | null = null;
   let formOf: { id: string; r18: boolean } | null = null;
@@ -212,8 +264,8 @@
   let last: Last | null = null;
   let problem = $state<string | null>(null);
   let now = $state(Date.now() / 1000);
-  let choosing = $state<Target | null>(null);
-  let chosenFor: Target | null = null;
+  let choosing = $state<PickTarget | null>(null);
+  let chosenFor: PickTarget | null = null;
   let pickerOpen = $state(false);
   let deleting = $state<Job | null>(null);
   let settlingOn = $state<{ job: Job; n: number } | null>(null);
@@ -245,10 +297,18 @@
         orders.waiting(label) === undefined
       ) {
         shown = mine;
+        const firstLoad = jobs === null;
         jobs = list.jobs;
         videos = list.videos;
         exported = last;
         failed = false;
+        // On first load of a label that already has non-storyboard jobs only, open 作業場 so existing work is visible right away.
+        if (firstLoad && !userPickedView && list.jobs.length > 0) {
+          const initialCounts = viewCounts(list.jobs);
+          if (initialCounts.storyboard === 0) {
+            listView = "all";
+          }
+        }
       }
     } catch {
       if (mine > shown) {
@@ -305,7 +365,7 @@
         const imageModel = draft?.imageModel ?? info.default_image_model ?? "";
         const imageModels =
           draft?.imageModels ?? (imageModel ? [imageModel] : []);
-        const quality = draft?.quality ?? "full";
+        const quality = draft?.quality ?? defaultQualityFor("gacha");
         [draft, shelved] = [shelved ?? emptyDraft(info), draft];
         draft.model = model;
         draft.models = [...models];
@@ -335,16 +395,10 @@
       selectedId = null;
       stageMode = "create";
       reordering = false;
-      listView = "all";
+      listView = "storyboard";
+      userPickedView = false;
       void load();
     });
-  });
-
-  $effect(() => {
-    void shelf.current;
-    if (stills) {
-      untrack(() => void refreshTemplates().catch(() => undefined));
-    }
   });
 
   $effect(() => {
@@ -545,7 +599,7 @@
     problem = left.length > 0 ? leftText(left.length, most) : null;
   }
 
-  function room(target: Target | null): number {
+  function room(target: PickTarget | null): number {
     if (!draft || !info || target === null || typeof target === "string") {
       return 1;
     }
@@ -561,13 +615,51 @@
     }
   }
 
-  function choose(target: Target) {
+  function choose(target: PickTarget) {
     choosing = target;
     chosenFor = target;
     if (info?.depot) {
       pickerOpen = true;
     } else {
       openFiles();
+    }
+  }
+
+  function startKeyframeImport() {
+    choose("keyframe");
+  }
+
+  async function importPickedKeyframe(pick: Pick) {
+    const label = shelf.current;
+    try {
+      const source =
+        pick.kind === "file"
+          ? { file: pick.file }
+          : pick.kind === "depot"
+            ? { depot: `${pick.source}/${pick.path}` }
+            : null;
+      if (!source) {
+        return;
+      }
+      const created = await importKeyframe(label, source);
+      if (created.label === shelf.current) {
+        outdate();
+        jobs = [...(jobs ?? []), created];
+        listView = "storyboard";
+        userPickedView = true;
+        orderProblem = null;
+        await tick();
+        document
+          .querySelector(`[data-keyframe="${created.id}"]`)
+          ?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      }
+    } catch (error) {
+      orderProblem =
+        error instanceof Refused
+          ? refusalText(error.error, error.slot, error.message, "still")
+          : "キーフレームを追加できませんでした";
+    } finally {
+      release(pick);
     }
   }
 
@@ -587,13 +679,21 @@
   }
 
   function chosen(picks: Pick[]) {
-    if (choosing !== null && room(choosing) > 1) {
-      addMany(picks, typeof choosing === "object" ? (choosing.row ?? 0) : 0);
-    } else if (choosing !== null && picks.length > 0) {
-      put(choosing, picks[0]);
-    }
+    const target = choosing;
     pickerOpen = false;
     choosing = null;
+    if (target === "keyframe") {
+      if (picks.length > 0) {
+        void importPickedKeyframe(picks[0]);
+      }
+      picks.slice(1).forEach(release);
+      return;
+    }
+    if (target !== null && room(target) > 1) {
+      addMany(picks, typeof target === "object" ? (target.row ?? 0) : 0);
+    } else if (target !== null && picks.length > 0) {
+      put(target, picks[0]);
+    }
   }
 
   function pastedInto(marked: Pick[], files: File[]) {
@@ -609,8 +709,8 @@
     regain(slotButton(chosenFor));
   }
 
-  function slotButton(target: Target | null): HTMLElement | null {
-    if (target === null || !draft) {
+  function slotButton(target: PickTarget | null): HTMLElement | null {
+    if (target === null || target === "keyframe" || !draft) {
       return null;
     }
     if (typeof target === "object" && target.row !== undefined) {
@@ -636,6 +736,23 @@
   const clear = (target: Target) => change(target, () => put(target, null));
   const putFile = (target: Target, files: File[]) =>
     change(target, () => put(target, fromFile(files[0])));
+
+  function switchCreateMode(mode: CreateMode) {
+    if (!draft) {
+      return;
+    }
+    const next: CreateMode = mode === "keyframe" && !stills ? "gacha" : mode;
+    draft.mode = next;
+    draft.kind = next === "keyframe" ? "still" : "video";
+    draft.quality = defaultQualityFor(next);
+    if (next !== "cut") {
+      draft.between = null;
+    }
+    if (next === "gacha" && draft.last) {
+      put("last", null);
+    }
+    problem = null;
+  }
 
   function setModels(next: string[]) {
     if (!draft) {
@@ -664,7 +781,7 @@
     );
   }
 
-  /** Clears words, seed and pictures from the creation workbench while keeping settings. */
+  /** Clears words, seed, bridge link and pictures from the creation workbench while keeping mode/settings. */
   function clearDraft() {
     if (!draft || !info) {
       return;
@@ -675,6 +792,8 @@
       setting: "",
       instruction: "",
       seed: "",
+      count: 1,
+      between: null,
       first: null,
       last: null,
       refs: [],
@@ -772,7 +891,7 @@
     selectedId = job.id;
     stageMode = "detail";
     if (mobilePane === "create") {
-      mobilePane = listView === "milestones" ? "milestones" : "list";
+      mobilePane = listView === "storyboard" ? "storyboard" : "list";
     }
     void tick().then(() => {
       if (stageBox) {
@@ -806,14 +925,15 @@
 
   function switchMobilePane(pane: MobilePane) {
     mobilePane = pane;
+    userPickedView = true;
     if (pane === "create") {
       leavePreview();
       stageMode = "create";
-    } else if (pane === "milestones") {
-      listView = "milestones";
+    } else if (pane === "storyboard") {
+      listView = "storyboard";
       stageMode = "create";
     } else {
-      if (listView === "milestones") {
+      if (listView === "storyboard") {
         listView = "all";
       }
       stageMode = "create";
@@ -822,12 +942,13 @@
 
   function switchListView(view: ListView) {
     listView = view;
+    userPickedView = true;
     if (view === "inbox") {
       reordering = false;
     }
-    if (view === "milestones") {
-      mobilePane = "milestones";
-    } else if (mobilePane === "milestones") {
+    if (view === "storyboard") {
+      mobilePane = "storyboard";
+    } else if (mobilePane === "storyboard") {
       mobilePane = "list";
     }
   }
@@ -850,57 +971,112 @@
     });
   }
 
-  function useFrame(job: Job, to: Place, file: File) {
-    use(job, to, fromFile(file));
-  }
-
-  /** 1-tap: send captured video frame to Still workbench as base image. */
-  function correctFrame(job: Job, file: File) {
+  /** 1-tap from video detail: send captured frame into 1MP Keyframe creation mode. */
+  function sendFrameToKeyframe(job: Job, file: File) {
     if (!draft || !stills) {
       return;
     }
-    draft.kind = "still";
+    switchCreateMode("keyframe");
     use(job, "first", fromFile(file));
     void tick().then(() => words?.focus({ preventScroll: true }));
   }
 
-  async function useStill(job: Job, to: Place, n: number) {
+  /** 1-tap from still detail: refine this still another pass in Keyframe mode. */
+  async function refineStill(job: Job, n: number) {
+    if (!draft || !stills) {
+      return;
+    }
     const side = formOf?.r18;
     const file = await fetchPicture(takeFile(job, n), stillName(job.id, n));
     const pick: Pick = file ? fromFile(file) : { kind: "gone" };
     if (formOf?.r18 === side) {
-      use(job, to, pick);
+      switchCreateMode("keyframe");
+      use(job, "first", pick);
+      void tick().then(() => words?.focus({ preventScroll: true }));
       return;
     }
-    const into = shelved;
-    if (!into || !info) {
-      release(pick);
-    } else if (to === "ref") {
-      const row = into.kind === "still" ? refRow(into) : 0;
-      const most = refsRoom(into, info, row);
-      const { refs, left } = addRefs(refsOf(into, row), [pick], most);
-      if (row === 0) {
-        into.refs = refs;
-      } else {
-        into.steps[row - 1].refs = refs;
-      }
-      left.forEach(release);
+    if (shelved) {
+      shelved.mode = "keyframe";
+      shelved.kind = "still";
+      shelved.quality = defaultQualityFor("keyframe");
+      shelved.between = null;
+      put("first", pick, shelved);
+      shelved.shape = job.shape;
     } else {
-      put(to, pick, into);
-      into.shape = job.shape;
+      release(pick);
     }
   }
 
-  /** 1-tap: load finished still into a chosen target kind & slot (e.g. still->video first/last or next still step). */
-  async function useStillAs(job: Job, kind: Kind, to: Place, n: number) {
+  /** 1-tap from still detail or Storyboard KF: start a fast 0.1MP 構図ガチャ from this still. */
+  async function startGachaFrom(kf: Job | null, takeN?: number) {
     if (!draft) {
       return;
     }
-    const file = await fetchPicture(takeFile(job, n), stillName(job.id, n));
+    if (kf === null) {
+      switchCreateMode("gacha");
+      void showForm().then(() => words?.focus({ preventScroll: true }));
+      return;
+    }
+    const side = formOf?.r18;
+    const n = takeN ?? kf.using ?? kf.take;
+    const file = await fetchPicture(takeFile(kf, n), stillName(kf.id, n));
     const pick: Pick = file ? fromFile(file) : { kind: "gone" };
-    draft.kind = info ? formKind(kind, info) : kind;
-    use(job, to, pick);
-    void tick().then(() => words?.focus({ preventScroll: true }));
+    if (formOf?.r18 === side) {
+      switchCreateMode("gacha");
+      use(kf, "first", pick);
+      void tick().then(() => words?.focus({ preventScroll: true }));
+      return;
+    }
+    if (shelved) {
+      shelved.mode = "gacha";
+      shelved.kind = "video";
+      shelved.quality = defaultQualityFor("gacha");
+      shelved.between = null;
+      put("first", pick, shelved);
+      put("last", null, shelved);
+      shelved.shape = kf.shape;
+    } else {
+      release(pick);
+    }
+  }
+
+  /** 1-tap from Storyboard gap `KF i -> KF i+1`: set up a 2step main video cut bridging both keyframes. */
+  async function bridgeCut(startKf: Job, endKf: Job) {
+    if (!draft) {
+      return;
+    }
+    const side = formOf?.r18;
+    const startN = startKf.using ?? startKf.take;
+    const endN = endKf.using ?? endKf.take;
+    const [startFile, endFile] = await Promise.all([
+      fetchPicture(takeFile(startKf, startN), stillName(startKf.id, startN)),
+      fetchPicture(takeFile(endKf, endN), stillName(endKf.id, endN)),
+    ]);
+    const firstPick: Pick = startFile ? fromFile(startFile) : { kind: "gone" };
+    const lastPick: Pick = endFile ? fromFile(endFile) : { kind: "gone" };
+    if (formOf?.r18 !== side) {
+      if (shelved) {
+        shelved.mode = "cut";
+        shelved.kind = "video";
+        shelved.quality = defaultQualityFor("cut");
+        shelved.between = [startKf.id, endKf.id];
+        put("first", firstPick, shelved);
+        put("last", lastPick, shelved);
+        shelved.shape = startKf.shape;
+      } else {
+        release(firstPick);
+        release(lastPick);
+      }
+      return;
+    }
+    switchCreateMode("cut");
+    put("first", firstPick);
+    put("last", lastPick);
+    draft.between = [startKf.id, endKf.id];
+    draft.shape = startKf.shape;
+    problem = null;
+    await showForm();
+    words?.focus({ preventScroll: true });
   }
 
   interface Press {
@@ -918,10 +1094,15 @@
       return;
     }
     const label = shelf.current;
-    const options =
+    const baseOpts =
       ordered.kind === "video"
-        ? qualityParams(ordered.quality ?? "full", info)
+        ? qualityParams(
+            ordered.quality ?? defaultQualityFor(ordered.mode ?? "gacha"),
+            info,
+          )
         : {};
+    const count = ordered.count ?? 1;
+    const options: TakeOptions = count > 1 ? { ...baseOpts, count } : baseOpts;
     const press: Press = {
       draft: ordered,
       form: orderForm(ordered, label, info),
@@ -940,7 +1121,8 @@
       const seeded = press.seed === "" || /^\d+$/.test(press.seed);
       const hasOpts =
         press.options.steps !== undefined ||
-        press.options.megapixels !== undefined;
+        press.options.megapixels !== undefined ||
+        (press.options.count !== undefined && press.options.count > 1);
       const opts = hasOpts ? press.options : undefined;
       let job: Job | null = null;
       if (to !== null && seeded) {
@@ -989,15 +1171,23 @@
       return;
     }
     outdate();
-    if (!known && listView !== "all") {
-      listView = "all";
-    }
     const listed = jobs ?? [];
     jobs = known ? replaced(listed, job) : [...listed, job];
+    if (!known) {
+      if (isKeyframe(job) || isBridgingCut(job)) {
+        listView = "storyboard";
+        userPickedView = true;
+      } else if (listView !== "all") {
+        listView = "all";
+        userPickedView = true;
+      }
+    }
     await tick();
-    document
-      .getElementById(`job-${job.id}`)
-      ?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    const el =
+      document.getElementById(`job-${job.id}`) ??
+      document.querySelector(`[data-cut="${job.id}"]`) ??
+      document.querySelector(`[data-keyframe="${job.id}"]`);
+    el?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }
 
   const remaking = new Set<string>();
@@ -1022,22 +1212,15 @@
     }
   }
 
-  function ordered(job: Job) {
-    if (job.label === shelf.current) {
-      outdate();
-      jobs = [...(jobs ?? []), job];
-    }
+  function again(job: Job, model: string | null, opts: TakeOptions) {
+    return added(addTake(job.id, undefined, model ?? undefined, opts));
   }
 
-  function again(job: Job, model: string | null) {
-    return added(addTake(job.id, undefined, model ?? undefined));
-  }
-
-  function makeWith(job: Job, models: string[]) {
+  function makeWith(job: Job, models: string[], opts: TakeOptions) {
     return added(
       models.length === 1
-        ? addTake(job.id, undefined, models[0])
-        : addTakes(job.id, models),
+        ? addTake(job.id, undefined, models[0], opts)
+        : addTakes(job.id, models, opts),
     );
   }
 
@@ -1055,7 +1238,7 @@
       if (fresh.label === shelf.current) {
         outdate();
         jobs = replaced(jobs ?? [], fresh);
-        // Recompute export video list (milestone videos supersede non-milestone ones)
+        // Recompute export video list (Storyboard cuts supersede non-milestone ones)
         void load();
       }
     } catch {
@@ -1133,6 +1316,9 @@
       releaseAll(shelved);
     }
     next.kind = info ? formKind(next.kind, info) : next.kind;
+    if (next.kind === "video" && next.mode === "keyframe") {
+      next.mode = "gacha";
+    }
     shelved = next;
   }
 
@@ -1162,27 +1348,14 @@
     );
   }
 
-  async function follow(job: Job, frame: File) {
-    if (!info || !draft) {
-      return;
-    }
-    const mine = ++editing;
-    const side = formOf?.r18;
-    const next = followFrom(job, info, draft.model, draft.imageModel);
-    const refs = await Promise.all(wanted(job).refs.map(copyOf));
-    fillIn(
-      { ...next, first: fromFile(frame), refs: refs.map(held) },
-      mine,
-      side,
-      null,
-    );
-  }
-
   function putBack(next: Draft, again: Job | null) {
     if (draft) {
       releaseAll(draft);
     }
     next.kind = info ? formKind(next.kind, info) : next.kind;
+    if (next.kind === "video" && next.mode === "keyframe") {
+      next.mode = "gacha";
+    }
     draft = next;
     last =
       again && madeAs(again, next)
@@ -1210,7 +1383,7 @@
     },
   );
 
-  /** Merges a reordered subset (e.g. milestones) back into the full label order. */
+  /** Merges a reordered subset (e.g. Storyboard keyframes) back into the full label order. */
   function arrange(subsetIds: string[], moved: string) {
     const all = jobs ?? [];
     let fullIds: string[];
@@ -1229,6 +1402,18 @@
     videos = fullIds.filter((id) => videos.includes(id));
     orderProblem = null;
     orders.put(shelf.current, { ids: fullIds, moved });
+  }
+
+  function moveKeyframe(id: string, delta: -1 | 1) {
+    const kfs = (jobs ?? []).filter(isKeyframe).map((kf) => kf.id);
+    const index = kfs.indexOf(id);
+    const target = index + delta;
+    if (index < 0 || target < 0 || target >= kfs.length) {
+      return;
+    }
+    const next = [...kfs];
+    [next[index], next[target]] = [next[target], next[index]];
+    arrange(next, id);
   }
 
   async function cancel(job: Job) {
@@ -1424,7 +1609,10 @@
       : "人物や場所の見た目を伝えます。動画のコマにはなりません",
   );
 
-  function pickerTitle(target: Target | null): string {
+  function pickerTitle(target: PickTarget | null): string {
+    if (target === "keyframe") {
+      return "キーフレームにする画像を選ぶ";
+    }
     const place = typeof target === "string" ? target : "ref";
     return `${placeName(place, ordering)}を選ぶ`;
   }
@@ -1461,23 +1649,23 @@
     <button
       class="mobile-tab"
       type="button"
-      aria-current={mobilePane === "list" ? "page" : undefined}
-      onclick={() => switchMobilePane("list")}
+      aria-current={mobilePane === "storyboard" ? "page" : undefined}
+      onclick={() => switchMobilePane("storyboard")}
     >
-      <span>一覧</span>
-      {#if counts.inbox > 0}
-        <span class="nav-count">{counts.inbox}</span>
+      <span>絵コンテ</span>
+      {#if counts.storyboard > 0}
+        <span class="nav-count">{counts.storyboard}</span>
       {/if}
     </button>
     <button
       class="mobile-tab"
       type="button"
-      aria-current={mobilePane === "milestones" ? "page" : undefined}
-      onclick={() => switchMobilePane("milestones")}
+      aria-current={mobilePane === "list" ? "page" : undefined}
+      onclick={() => switchMobilePane("list")}
     >
-      <span>マイルストーン</span>
-      {#if counts.milestones > 0}
-        <span class="nav-count">{counts.milestones}</span>
+      <span>作業場</span>
+      {#if counts.inbox > 0}
+        <span class="nav-count">{counts.inbox}</span>
       {/if}
     </button>
   </nav>
@@ -1539,7 +1727,6 @@
             {now}
             fps={info.fps}
             usual={(made) => usual(jobs ?? [], selectedJob, made)}
-            {ordering}
             hasPrev={prevJobId !== null}
             hasNext={nextJobId !== null}
             hasNextReview={reviewNextId !== null}
@@ -1547,16 +1734,15 @@
             onnext={() => selectJobById(nextJobId)}
             onnextreview={() => selectJobById(reviewNextId)}
             onclose={closeDetail}
-            onframe={(to, file) => useFrame(selectedJob, to, file)}
-            oncorrect={(file) => correctFrame(selectedJob, file)}
-            onuse={(to, n) => void useStill(selectedJob, to, n)}
-            onuseas={(kind, to, n) => void useStillAs(selectedJob, kind, to, n)}
-            onagain={(model) => void again(selectedJob, model)}
-            onwith={(models) => void makeWith(selectedJob, models)}
+            onagain={(model, opts) => void again(selectedJob, model, opts)}
+            onwith={(models, opts) => void makeWith(selectedJob, models, opts)}
             onrefine={(n) => void refine(selectedJob, n)}
             onupscale={(n) => void upscale(selectedJob, n)}
             onmilestone={(next, chosen) =>
               void toggleJobMilestone(selectedJob, next, chosen)}
+            onkeyframe={(file) => sendFrameToKeyframe(selectedJob, file)}
+            onrefineStill={(n) => void refineStill(selectedJob, n)}
+            ongachaFromStill={(n) => void startGachaFrom(selectedJob, n)}
             onedit={() => void edit(selectedJob)}
             oncancel={() => void cancel(selectedJob)}
             ondelete={() => askDelete(selectedJob)}
@@ -1566,8 +1752,6 @@
             onchoose={(n) => useTake(selectedJob, n)}
             onretake={(n) => void makeAgain(selectedJob, n)}
             onmove={() => askWhere(selectedJob)}
-            onfollow={(file) => void follow(selectedJob, file)}
-            onordered={ordered}
           />
         {/if}
 
@@ -1578,14 +1762,14 @@
                 id={slotId("first", draft.refs.length)}
                 label={placeName("first", ordering)}
                 hint={still
-                  ? "この絵を直します。無ければ、言葉だけから絵を作ります"
+                  ? "この絵を補正してキーフレームを作ります（無ければ言葉から生成）"
                   : "動画の最初のコマになります"}
                 pick={draft.first}
                 onchoose={() => choose("first")}
                 onfiles={(files) => void putFile("first", files)}
                 onclear={() => void clear("first")}
               />
-              {#if !still}
+              {#if createMode === "cut"}
                 <Slot
                   id={slotId("last", draft.refs.length)}
                   label={placeName("last", ordering)}
@@ -1626,29 +1810,69 @@
           {/snippet}
 
           <div class="order-top">
-            {#if stills}
-              <fieldset class="kind">
-                <legend>作る物</legend>
-                {#each [["video", "動画"], ["still", "静止画"]] as [value, name] (value)}
-                  <label>
-                    <input
-                      type="radio"
-                      name="kind"
-                      {value}
-                      bind:group={draft.kind}
-                      onchange={() => (problem = null)}
-                    />
-                    <span>{name}</span>
-                  </label>
-                {/each}
-              </fieldset>
-            {/if}
+            <fieldset class="kind">
+              <legend>作成モード</legend>
+              <label>
+                <input
+                  type="radio"
+                  name="create-mode"
+                  value="gacha"
+                  checked={createMode === "gacha"}
+                  onchange={() => switchCreateMode("gacha")}
+                />
+                <span>構図ガチャ</span>
+              </label>
+              {#if stills}
+                <label>
+                  <input
+                    type="radio"
+                    name="create-mode"
+                    value="keyframe"
+                    checked={createMode === "keyframe"}
+                    onchange={() => switchCreateMode("keyframe")}
+                  />
+                  <span>キーフレーム</span>
+                </label>
+              {/if}
+              <label>
+                <input
+                  type="radio"
+                  name="create-mode"
+                  value="cut"
+                  checked={createMode === "cut"}
+                  onchange={() => switchCreateMode("cut")}
+                />
+                <span>本動画</span>
+              </label>
+            </fieldset>
             {#if hasDraftInput}
               <button class="btn clear-btn" type="button" onclick={clearDraft}>
                 クリア
               </button>
             {/if}
           </div>
+
+          {#if bridgeLabels}
+            <div class="bridge-banner" role="status">
+              <Icon name="film" />
+              <span
+                >絵コンテ：{bridgeLabels.from} → {bridgeLabels.to} の本動画</span
+              >
+              <button
+                class="icon-btn mini"
+                type="button"
+                aria-label="絵コンテ紐づけを外す"
+                title="絵コンテ紐づけを外す"
+                onclick={() => {
+                  if (draft) {
+                    draft.between = null;
+                  }
+                }}
+              >
+                <Icon name="x" />
+              </button>
+            </div>
+          {/if}
 
           {@render slotsOf(draft, info)}
 
@@ -1720,22 +1944,25 @@
                 {/each}
               </fieldset>
             {/if}
-            {#if !still}
-              <fieldset class="quality">
-                <legend>品質</legend>
-                {#each QUALITY_PRESETS as preset (preset.value)}
-                  <label title={preset.hint}>
-                    <input
-                      type="radio"
-                      name="quality"
-                      value={preset.value}
-                      bind:group={draft.quality}
-                    />
-                    <span>{preset.label}</span>
-                  </label>
-                {/each}
-              </fieldset>
-            {/if}
+            <fieldset class="rounds">
+              <legend>回数</legend>
+              {#each ROUNDS_OPTIONS as n (n)}
+                <label>
+                  <input
+                    type="radio"
+                    name="rounds"
+                    value={n}
+                    checked={(draft.count ?? 1) === n}
+                    onchange={() => {
+                      if (draft) {
+                        draft.count = n;
+                      }
+                    }}
+                  />
+                  <span>{n} {still ? "枚" : "回"}</span>
+                </label>
+              {/each}
+            </fieldset>
           </div>
 
           <div class="submit-row">
@@ -1764,23 +1991,49 @@
             {/if}
             <div class="go">
               <button class="btn primary" type="submit">
-                {submitLabel(checkedModels.length)}
+                {submitLabel(
+                  checkedModels.length,
+                  createMode,
+                  draft.count ?? 1,
+                )}
               </button>
             </div>
           </div>
 
           <details class="more">
-            <summary>詳しい設定</summary>
-            <label class="seed">
-              seed
-              <input
-                type="text"
-                inputmode="numeric"
-                pattern="[0-9]*"
-                placeholder="毎回変える"
-                bind:value={draft.seed}
-              />
-            </label>
+            <summary>
+              {still
+                ? "詳しい設定"
+                : `詳しい設定（品質：${qualityLabel(activeQuality)}）`}
+            </summary>
+            <div class="more-body">
+              {#if !still}
+                <fieldset class="quality">
+                  <legend>品質</legend>
+                  {#each QUALITY_PRESETS as preset (preset.value)}
+                    <label title={preset.hint}>
+                      <input
+                        type="radio"
+                        name="quality"
+                        value={preset.value}
+                        bind:group={draft.quality}
+                      />
+                      <span>{preset.label}</span>
+                    </label>
+                  {/each}
+                </fieldset>
+              {/if}
+              <label class="seed">
+                seed
+                <input
+                  type="text"
+                  inputmode="numeric"
+                  pattern="[0-9]*"
+                  placeholder="毎回変える"
+                  bind:value={draft.seed}
+                />
+              </label>
+            </div>
           </details>
         </form>
       {/if}
@@ -1813,72 +2066,67 @@
           <p class="stale" role="status">最新の状態を読み込めていません</p>
         {/if}
 
-        {#if jobs.length > 0}
-          <div class="shelf-bar">
-            <div class="filters" role="group" aria-label="絞り込み">
-              <button
-                class="filter-btn"
-                type="button"
-                aria-pressed={listView === "all"}
-                onclick={() => switchListView("all")}
-              >
-                <span>すべて</span>
-                <span class="filter-count">{counts.all}</span>
-              </button>
-              <button
-                class="filter-btn"
-                type="button"
-                aria-pressed={listView === "inbox"}
-                onclick={() => switchListView("inbox")}
-              >
-                <span>選別待ち</span>
-                {#if counts.inbox > 0}
-                  <span class="filter-count accent">{counts.inbox}</span>
-                {:else}
-                  <span class="filter-count">0</span>
-                {/if}
-              </button>
-              <button
-                class="filter-btn"
-                type="button"
-                aria-pressed={listView === "milestones"}
-                onclick={() => switchListView("milestones")}
-              >
-                <Icon name="star-filled" />
-                <span>マイルストーン</span>
-                <span class="filter-count">{counts.milestones}</span>
-              </button>
-            </div>
-            <div class="shelf-tools">
-              {#if played.length > 0 && !previewing}
-                <button
-                  class="icon-btn"
-                  type="button"
-                  aria-label="つないで再生"
-                  title="つないで再生"
-                  onclick={() => askPreview(shelf.current)}
-                >
-                  <Icon name="play" />
-                </button>
+        <div class="shelf-bar">
+          <div class="filters" role="group" aria-label="絞り込み">
+            <button
+              class="filter-btn"
+              type="button"
+              aria-pressed={listView === "storyboard"}
+              onclick={() => switchListView("storyboard")}
+            >
+              <Icon name="star-filled" />
+              <span>絵コンテ</span>
+              <span class="filter-count">{counts.storyboard}</span>
+            </button>
+            <button
+              class="filter-btn"
+              type="button"
+              aria-pressed={listView === "inbox"}
+              onclick={() => switchListView("inbox")}
+            >
+              <span>選別待ち</span>
+              {#if counts.inbox > 0}
+                <span class="filter-count accent">{counts.inbox}</span>
+              {:else}
+                <span class="filter-count">0</span>
               {/if}
+            </button>
+            <button
+              class="filter-btn"
+              type="button"
+              aria-pressed={listView === "all"}
+              onclick={() => switchListView("all")}
+            >
+              <span>作業場</span>
+              <span class="filter-count">{counts.all}</span>
+            </button>
+          </div>
+          <div class="shelf-tools">
+            {#if played.length > 0 && !previewing}
+              <button
+                class="icon-btn"
+                type="button"
+                aria-label="つないで再生"
+                title="つないで再生"
+                onclick={() => askPreview(shelf.current)}
+              >
+                <Icon name="play" />
+              </button>
+            {/if}
+            {#if canReorder || reordering}
               <button
                 class="icon-btn reorder-btn"
                 type="button"
                 aria-label="並び替え"
-                title={canReorder
-                  ? reordering
-                    ? "並び替えを終わる"
-                    : "順番を並び替える"
-                  : "順番を並び替える（2 本以上で有効）"}
+                title={reordering ? "並び替えを終わる" : "順番を並び替える"}
                 aria-pressed={reordering}
-                disabled={!canReorder}
                 onclick={() => (reordering = !reordering)}
               >
                 <Icon name="arrow-up-down" />
               </button>
-            </div>
+            {/if}
           </div>
-        {/if}
+        </div>
 
         {#if zoning}
           <div class="zoning" role="group" aria-label="depot のラベル">
@@ -1952,7 +2200,22 @@
           <p class="problem list-problem" role="alert">{orderProblem}</p>
         {/if}
 
-        {#if visibleJobs.length > 0}
+        {#if listView === "storyboard"}
+          <Storyboard
+            {jobs}
+            {now}
+            {reordering}
+            selectedId={showingDetail ? selectedId : null}
+            playing={previewing ? onStage : null}
+            {previewing}
+            onselect={selectJob}
+            onimport={startKeyframeImport}
+            ongacha={(kf) => void startGachaFrom(kf)}
+            onbridge={(startKf, endKf) => void bridgeCut(startKf, endKf)}
+            onplay={() => askPreview(shelf.current)}
+            onmovekf={moveKeyframe}
+          />
+        {:else if visibleJobs.length > 0}
           <JobList
             bind:this={list}
             jobs={visibleJobs}
@@ -1967,11 +2230,11 @@
             onarrange={arrange}
             ondiscard={(job) => void remove(job, false)}
           />
-        {:else if jobs.length > 0}
+        {:else}
           <p class="empty-filter">
             {listView === "inbox"
               ? "選別待ちはありません"
-              : "マイルストーンはまだありません"}
+              : "まだ仕事がありません"}
           </p>
         {/if}
       {/if}
@@ -1994,14 +2257,6 @@
       pickerOpen = false;
       choosing = null;
     }}
-  />
-{/if}
-
-{#if shelf.tidying}
-  <TemplateWindow
-    label={shelf.current}
-    asked={{ kind: "tidy" }}
-    onclose={() => (shelf.tidying = false)}
   />
 {/if}
 
@@ -2135,14 +2390,13 @@
     gap: var(--sp-4)
 
   // Narrow viewport: show only the active pane so there is zero scrolling between list & workbench
-  // (during previewing, keep the playlist shelf below the sticky player so clips can be tapped)
   @media (max-width: 799.98px)
     .desk[data-mobile="create"]:not(.previewing)
       .shelf
         display: none
 
     .desk[data-mobile="list"]:not(.in-detail):not(.previewing),
-    .desk[data-mobile="milestones"]:not(.in-detail):not(.previewing)
+    .desk[data-mobile="storyboard"]:not(.in-detail):not(.previewing)
       .stage
         display: none
 
@@ -2323,6 +2577,24 @@
     font-size: var(--fs-xs)
     color: var(--c-muted)
 
+  .bridge-banner
+    display: flex
+    align-items: center
+    gap: var(--sp-2)
+    padding: var(--sp-1) var(--sp-2) var(--sp-1) var(--sp-3)
+    border: 1px solid var(--c-accent)
+    border-radius: var(--radius-md)
+    background: var(--c-accent-subtle)
+    color: var(--c-accent)
+    font-size: var(--fs-sm)
+    font-weight: 500
+
+    .mini
+      margin-left: auto
+      width: 28px
+      height: 28px
+      color: inherit
+
   .screen
     min-width: 0
     scroll-margin-top: calc(var(--header-h) + var(--sp-4))
@@ -2502,21 +2774,26 @@
       width: fit-content
       cursor: pointer
 
-    label
+  .more-body
+    display: flex
+    flex-direction: column
+    gap: var(--sp-2)
+    margin-top: var(--sp-2)
+    color: var(--c-on-surface)
+
+    .seed
       display: flex
       align-items: center
       gap: var(--sp-2)
-      margin-top: var(--sp-2)
-      color: var(--c-on-surface)
 
-    .seed input
-      width: 12em
-      padding: var(--sp-1) var(--sp-2)
-      border: 1px solid var(--c-border)
-      border-radius: var(--radius-sm)
-      background: var(--c-surface-raised)
-      color: var(--c-on-surface)
-      font-size: var(--fs-sm)
+      input
+        width: 12em
+        padding: var(--sp-1) var(--sp-2)
+        border: 1px solid var(--c-border)
+        border-radius: var(--radius-sm)
+        background: var(--c-surface-raised)
+        color: var(--c-on-surface)
+        font-size: var(--fs-sm)
 
   .problem
     margin: 0

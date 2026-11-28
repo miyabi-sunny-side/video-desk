@@ -129,7 +129,10 @@ export const words = () =>
   screen.getByRole("textbox", { name: "タイムライン" });
 /** The setting of a video, above its timeline. */
 export const setting = () => screen.getByRole("textbox", { name: "設定" });
-export const make = () => screen.getByRole("button", { name: "作る" });
+export const make = () =>
+  within(document.querySelector("form") as HTMLElement).getByRole("button", {
+    name: /(?:ガチャを回す|キーフレームを作る|枚作る|本動画を作る|本動画ガチャ)$/,
+  });
 /** Writes `text` in `box`, as typing it does. */
 export const fill = (box: HTMLElement, text: string) =>
   fireEvent.input(box, { target: { value: text } });
@@ -528,13 +531,16 @@ export async function press(
   }
 }
 
-/** Chooses what the form makes with the mouse: its name is what is pressed. */
-export const pickKind = (name: "動画" | "静止画") =>
+/** Chooses the Director creation mode (`構図ガチャ`, `キーフレーム`, `本動画`). */
+export const pickMode = (name: "構図ガチャ" | "キーフレーム" | "本動画") =>
   fireEvent.click(
-    within(screen.getByRole("group", { name: "作る物" })).getByText(name, {
+    within(screen.getByRole("group", { name: "作成モード" })).getByText(name, {
       exact: true,
     }),
   );
+/** Chooses what the form makes with the mouse (`動画` -> `構図ガチャ`, `静止画` -> `キーフレーム`). */
+export const pickKind = (name: "動画" | "静止画") =>
+  pickMode(name === "静止画" ? "キーフレーム" : "構図ガチャ");
 /** The words of the form, while it orders a still. */
 export const stillWords = () =>
   screen.getByRole<HTMLTextAreaElement>("textbox", {
@@ -622,9 +628,30 @@ export async function orderStill(desk: Desk, text: string) {
   return job;
 }
 
-/** The pencil of a card: it puts the card's job back into the form. */
-export const pencil = (card: HTMLElement) =>
-  within(card).getByRole("button", { name: "直して作る" });
+/** Opens the header `⋯` job menu on an open detail stage. */
+export async function openJobMenu(card: HTMLElement) {
+  await fireEvent.click(
+    within(card).getByRole("button", { name: "この仕事のメニュー" }),
+  );
+  return screen.getByRole("menu", { name: "この仕事のメニュー" });
+}
+/** Clicks one job-level item inside the header `⋯` job menu. */
+export async function jobMenuAct(
+  card: HTMLElement,
+  name: "条件を直して作り直す" | "ラベルを移す" | "この仕事を丸ごと消す",
+) {
+  const menu = await openJobMenu(card);
+  await fireEvent.click(
+    within(menu).getByRole("menuitem", { name: new RegExp(`^${name}`) }),
+  );
+}
+/** Switches the left shelf view (`絵コンテ`, `選別待ち`, `作業場`). */
+export async function switchShelf(name: "絵コンテ" | "選別待ち" | "作業場") {
+  const filters = within(screen.getByRole("group", { name: "絞り込み" }));
+  await fireEvent.click(
+    filters.getByRole("button", { name: new RegExp(`^${name}`) }),
+  );
+}
 /** Where the picture in the (first) slot called `name` is shown from; `null` while it holds none. */
 export const shown = (name: string) =>
   screen
@@ -647,16 +674,16 @@ export const takeList = (card: HTMLElement) =>
 /** The pill of take `n` as it is pressed: the label that holds its radio. */
 export const pickOf = (card: HTMLElement, n: number) =>
   takePill(card, n).closest("label")!;
-/** What gives the job of an open card another take. */
+/** What gives the job of an open card another take (+1 in the gacha reroll bar). */
 export const againOf = (card: HTMLElement) =>
-  within(card).getByRole("button", { name: "同じ内容でもう一度作る" });
+  within(card).getByRole("button", { name: /^＋1 / });
 /** What opens the menu of the models a take of the job of an open card can be added with; `null` where the desk offers one. */
 export const anotherOf = (card: HTMLElement) =>
-  within(card).queryByRole("button", { name: "別のモデルで作る" });
+  within(card).queryByRole("button", { name: "別モデル" });
 /** The menu of the models a take can be added with. */
 export const modelMenu = () =>
   screen.queryByRole("menu", { name: "別のモデルで作る" });
-/** What stops every take of an open card that is not over; `null` while there is none, where its place stays unseen. */
+/** What stops every take of an open card that is not over; `null` while there is none. */
 export const stopper = (card: HTMLElement) =>
   within(card).queryByRole("button", { name: "止める" });
 /** What a folded row says of the takes of its job; `null` where it says nothing. */

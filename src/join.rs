@@ -64,25 +64,59 @@ pub const PROBE: [&str; 8] = [
 ];
 
 /// The videos of `label` that are joined, in the order they are joined: of each video job,
-/// the take in use ([`Job::using`]), in the order of the label ([`order::arranged`]), which is
-/// the order the page lists them in. When at least one finished video job under `label` is
-/// marked as a milestone, only finished milestone videos are joined. `jobs` is oldest first, as
-/// the desk keeps them. A job none of whose takes was made has no part in it, and one with
-/// several takes has one.
+/// the take in use ([`Job::using`]). When Storyboard cuts (video jobs bridging adjacent
+/// keyframe stills via [`Job::between`]) or confirmed milestone videos exist under `label`,
+/// only those Storyboard cuts are joined — bridging cuts first in keyframe order, followed by
+/// any standalone milestone videos in label order. Otherwise all finished videos under `label`
+/// are joined in label order ([`order::arranged`]).
 #[must_use]
 pub fn sequence<'a>(jobs: &'a [Job], label: &str) -> Vec<(&'a Job, &'a Take)> {
-    let videos: Vec<(&'a Job, &'a Take)> = order::arranged(jobs, label)
+    let arranged = order::arranged(jobs, label);
+    let keyframes: Vec<&str> = arranged
+        .iter()
+        .filter(|job| job.kind == Kind::Still && job.milestone)
+        .map(|job| job.id.as_str())
+        .collect();
+    let videos: Vec<(&'a Job, &'a Take)> = arranged
         .into_iter()
         .filter(|job| job.kind == Kind::Video)
         .filter_map(|job| Some((job, job.using()?)))
         .collect();
-    if videos.iter().any(|(job, _)| job.milestone) {
+
+    let mut storyboard: Vec<(&'a Job, &'a Take)> = Vec::new();
+    let mut picked = std::collections::HashSet::new();
+    for pair in keyframes.windows(2) {
+        let matching: Vec<(&'a Job, &'a Take)> = videos
+            .iter()
+            .copied()
+            .filter(|(job, _)| {
+                job.between
+                    .as_ref()
+                    .is_some_and(|[a, b]| a == pair[0] && b == pair[1])
+            })
+            .collect();
+        // Prefer a confirmed (milestone) cut for this pair, otherwise the newest finished cut.
+        let chosen = matching
+            .iter()
+            .rev()
+            .find(|(job, _)| job.milestone)
+            .or_else(|| matching.last())
+            .copied();
+        if let Some((job, take)) = chosen
+            && picked.insert(job.id.as_str())
+        {
+            storyboard.push((job, take));
+        }
+    }
+    for (job, take) in &videos {
+        if job.milestone && picked.insert(job.id.as_str()) {
+            storyboard.push((*job, *take));
+        }
+    }
+    if storyboard.is_empty() {
         videos
-            .into_iter()
-            .filter(|(job, _)| job.milestone)
-            .collect()
     } else {
-        videos
+        storyboard
     }
 }
 
@@ -670,6 +704,37 @@ mod tests {
         assert_eq!(
             ids(&sequence(&[draft, keyframe, other], "study")),
             ["draft", "other"]
+        );
+    }
+
+    #[test]
+    fn storyboard_between_cuts_follow_keyframe_order_and_ignore_unmarked_drafts() {
+        let mut kf1 = made("kf1", 10, "film");
+        kf1.kind = Kind::Still;
+        kf1.milestone = true;
+        let mut kf2 = made("kf2", 20, "film");
+        kf2.kind = Kind::Still;
+        kf2.milestone = true;
+        let mut kf3 = made("kf3", 30, "film");
+        kf3.kind = Kind::Still;
+        kf3.milestone = true;
+
+        let gacha = made("gacha", 5, "film");
+        // Cut 2->3 was created BEFORE Cut 1->2, yet join order follows KF1->KF2 then KF2->KF3!
+        let mut cut23 = made("cut23", 15, "film");
+        cut23.between = Some(["kf2".into(), "kf3".into()]);
+        let mut cut12_draft = made("cut12_draft", 25, "film");
+        cut12_draft.between = Some(["kf1".into(), "kf2".into()]);
+        let mut cut12_final = made("cut12_final", 35, "film");
+        cut12_final.between = Some(["kf1".into(), "kf2".into()]);
+        cut12_final.milestone = true;
+        let mut extra = made("extra", 40, "film");
+        extra.milestone = true;
+
+        let jobs = [kf1, kf2, kf3, gacha, cut23, cut12_draft, cut12_final, extra];
+        assert_eq!(
+            ids(&sequence(&jobs, "film")),
+            ["cut12_final", "cut23", "extra"]
         );
     }
 }

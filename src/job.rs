@@ -473,9 +473,12 @@ pub struct Job {
     /// the steps, and no other. Empty for the jobs of words.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub templates: Vec<String>,
-    /// Pinned as a confirmed milestone asset (keyframe still or final video cut) of its label.
+    /// Pinned as a confirmed Storyboard asset (keyframe still or confirmed video cut) of its label.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub milestone: bool,
+    /// For a Storyboard video cut bridging two keyframes: `[start_keyframe_id, end_keyframe_id]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub between: Option<[String; 2]>,
     /// The job's files are in the R18 place. Not written down: it is where the job was found.
     #[serde(skip)]
     pub zoned: bool,
@@ -531,6 +534,8 @@ struct Record {
     templates: Vec<String>,
     #[serde(default)]
     milestone: bool,
+    #[serde(default)]
+    between: Option<[String; 2]>,
     // the take of a record from before there were takes
     #[serde(default)]
     seed: Option<u64>,
@@ -613,6 +618,7 @@ impl TryFrom<Record> for Job {
             takes,
             templates: record.templates,
             milestone: record.milestone,
+            between: record.between,
             zoned: false,
         })
     }
@@ -1417,6 +1423,7 @@ pub(crate) fn sample(id: &str, phase: Phase) -> Job {
         others: Vec::new(),
         templates: Vec::new(),
         milestone: false,
+        between: None,
         zoned: false,
     }
 }

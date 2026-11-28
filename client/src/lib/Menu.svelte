@@ -6,6 +6,8 @@
     /** Why the item cannot be chosen. */
     note?: string;
     disabled?: boolean;
+    /** Emphasizes irreversible destructive actions in danger color. */
+    danger?: boolean;
     onselect: () => void;
   }
 
@@ -119,6 +121,7 @@
       {:else}
         <button
           class="menu-item"
+          class:danger={item.danger}
           type="button"
           role="menuitem"
           aria-disabled={item.disabled ? "true" : undefined}
@@ -163,6 +166,9 @@
 
   .menu-item
     flex-shrink: 0
+
+    &.danger
+      color: var(--c-danger)
 
   // a line across the menu, with room above and below it that presses nothing
   .line

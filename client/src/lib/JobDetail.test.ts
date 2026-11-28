@@ -129,17 +129,15 @@ function renderDetail(
       now: NOW,
       usual: () => null,
       fps: 24,
-      ordering: "video",
       onclose: () => {},
-      onframe: () => {},
-      oncorrect: () => {},
-      onuse: () => {},
-      onuseas: () => {},
       onagain: () => {},
       onwith: () => {},
       onrefine: () => {},
       onupscale: () => {},
       onmilestone: () => {},
+      onkeyframe: () => {},
+      onrefineStill: () => {},
+      ongachaFromStill: () => {},
       onedit: () => {},
       oncancel: () => {},
       ondelete: () => {},
@@ -149,8 +147,6 @@ function renderDetail(
       onchoose: () => {},
       onretake: () => {},
       onmove: () => {},
-      onfollow: () => {},
-      onordered: () => {},
       ...props,
     },
   });
@@ -214,10 +210,10 @@ describe("JobRow (compact shelf item)", () => {
   });
 });
 
-describe("JobDetail (focused selection stage)", () => {
+describe("JobDetail (Director selection stage)", () => {
   afterEach(cleanup);
 
-  it("renders 1-tap next-stage actions for draft video takes including refine and 2x upscale", async () => {
+  it("renders take actions including refine, 2x upscale, and Storyboard confirmation", async () => {
     const onrefine = vi.fn();
     const onupscale = vi.fn();
     const onmilestone = vi.fn();
@@ -236,10 +232,83 @@ describe("JobDetail (focused selection stage)", () => {
     expect(onupscale).toHaveBeenCalledWith(1);
 
     await fireEvent.click(
-      screen.getByRole("button", { name: "マイルストーン" }),
+      screen.getByRole("button", { name: "絵コンテに確定" }),
     );
-    // Unadopted take gets adopted atomically when pinned as milestone
     expect(onmilestone).toHaveBeenCalledWith(true, 1);
+  });
+
+  it("preserves draft quality overrides when rolling +1, +3, or all-model gacha rounds", async () => {
+    const onagain = vi.fn();
+    const onwith = vi.fn();
+    const fastDraft = job(
+      "video",
+      "爆速構図ガチャ",
+      [take(1, "done", { model: MODEL, sample_steps: 4, megapixels: 0.1 })],
+      { model: MODEL },
+    );
+    renderDetail(fastDraft, TWO, { onagain, onwith });
+
+    expect(screen.getByText("爆速 0.1MP")).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "＋1 本" }));
+    expect(onagain).toHaveBeenLastCalledWith("本体 A", {
+      steps: 4,
+      megapixels: 0.1,
+    });
+
+    await fireEvent.click(screen.getByRole("button", { name: "＋3 本" }));
+    expect(onagain).toHaveBeenLastCalledWith("本体 A", {
+      steps: 4,
+      megapixels: 0.1,
+      count: 3,
+    });
+
+    await fireEvent.click(
+      screen.getByRole("button", { name: "全モデル ＋1 巡" }),
+    );
+    expect(onwith).toHaveBeenCalledWith(["本体 A", "本体 B"], {
+      steps: 4,
+      megapixels: 0.1,
+    });
+  });
+
+  it("isolates job-level edit/move/delete inside the header ⋯ menu and removes legacy TV-remote icons", async () => {
+    const onedit = vi.fn();
+    const onmove = vi.fn();
+    const ondelete = vi.fn();
+    const one = job(
+      "video",
+      "りんごが転がる",
+      [take(1, "done"), take(2, "done"), take(3, "failed")],
+      { chosen: 2, using: 2 },
+    );
+    const { container } = renderDetail(one, TWO, { onedit, onmove, ondelete });
+
+    // Legacy 8-icon toolbar & scissors/after-processing are gone
+    expect(container.querySelector(".foot .actions")).toBeNull();
+    expect(screen.queryByRole("button", { name: "コマを切り出す" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "後処理" })).toBeNull();
+
+    // Adopted take badge is accented in the takes strip
+    const numbers = Array.from(
+      container.querySelectorAll<HTMLElement>(".takes .pill .n"),
+    );
+    expect(numbers.map((n) => n.classList.contains("adopted"))).toEqual([
+      false,
+      true,
+      false,
+    ]);
+    expect(
+      screen.getByRole("radio", { name: "候補 2・出来た・採用" }),
+    ).toBeTruthy();
+
+    // Header ⋯ menu opens job-level operations
+    await fireEvent.click(
+      screen.getByRole("button", { name: "この仕事のメニュー" }),
+    );
+    await fireEvent.click(
+      screen.getByRole("menuitem", { name: "この仕事を丸ごと消す" }),
+    );
+    expect(ondelete).toHaveBeenCalledOnce();
   });
 
   it("hides refine on full-step takes and hides 2x upscale when upscaling is disabled", () => {
@@ -251,29 +320,19 @@ describe("JobDetail (focused selection stage)", () => {
     expect(screen.queryByRole("button", { name: "2 倍化" })).toBeNull();
   });
 
-  it("keeps utility actions in the foot and marks adopted take in bold accent", () => {
-    const one = job(
-      "video",
-      "りんごが転がる",
-      [take(1, "done"), take(2, "done"), take(3, "failed")],
-      { chosen: 2, using: 2 },
-    );
-    const { container } = renderDetail(one, TWO);
-    const bins = screen.getAllByRole("button", { name: "消す" });
-    expect(bins).toHaveLength(1);
-    expect(container.querySelector(".foot .actions")?.lastElementChild).toBe(
-      bins[0],
-    );
-    const numbers = Array.from(
-      container.querySelectorAll<HTMLElement>(".takes .pill .n"),
-    );
-    expect(numbers.map((n) => n.classList.contains("adopted"))).toEqual([
-      false,
-      true,
-      false,
-    ]);
+  it("hides the gacha reroll bar on directly imported Storyboard keyframes", () => {
+    const imported = job("still", "0秒基準", [take(1, "done")], {
+      raw: true,
+      prompt: null,
+      image_model: null,
+      milestone: true,
+      chosen: 1,
+      using: 1,
+    });
+    renderDetail(imported, INFO);
+    expect(screen.queryByRole("group", { name: "ガチャ追加" })).toBeNull();
     expect(
-      screen.getByRole("radio", { name: "候補 2・出来た・採用" }),
+      screen.getByRole("button", { name: "絵コンテ登録済み" }),
     ).toBeTruthy();
   });
 

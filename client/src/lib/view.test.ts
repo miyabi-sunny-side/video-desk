@@ -592,6 +592,7 @@ describe("drafts", () => {
 
   it("start from the defaults the server offers", () => {
     expect(emptyDraft(INFO)).toEqual({
+      mode: "gacha",
       kind: "video",
       setting: "",
       instruction: "",
@@ -602,7 +603,9 @@ describe("drafts", () => {
       models: ["本体 B"],
       imageModel: "画像 B",
       imageModels: ["画像 B"],
-      quality: "full",
+      quality: "fast01",
+      count: 1,
+      between: null,
       first: null,
       last: null,
       refs: [],
@@ -651,6 +654,7 @@ describe("drafts", () => {
       },
     });
     expect(draftFrom(made, INFO, "本体 B")).toEqual({
+      mode: "gacha",
       kind: "video",
       setting: "",
       instruction: "猫が振り向く",
@@ -662,6 +666,8 @@ describe("drafts", () => {
       imageModel: "画像 B",
       imageModels: ["画像 B"],
       quality: "full",
+      count: 1,
+      between: null,
       // the form holds copies of its own (copiesOf): the job may be deleted meanwhile
       first: null,
       last: null,
@@ -769,6 +775,7 @@ describe("a video that goes on from where a job's video ends", () => {
       },
     });
     expect(followFrom(made, INFO, "本体 A", "画像 A")).toEqual({
+      mode: "gacha",
       kind: "video",
       setting: "",
       instruction: "",
@@ -779,7 +786,9 @@ describe("a video that goes on from where a job's video ends", () => {
       models: ["本体 B"],
       imageModel: "画像 A",
       imageModels: ["画像 A"],
-      quality: "full",
+      quality: "fast01",
+      count: 1,
+      between: null,
       // the last frame goes where it begins, and the reference pictures come as copies
       // (wanted), as the pencil brings them
       first: null,

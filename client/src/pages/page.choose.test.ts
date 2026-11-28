@@ -22,11 +22,14 @@ import {
   dropTake,
   fill,
   fire,
+  jobMenuAct,
   make,
   media,
   menuOf,
+  openJobMenu,
   opener,
   orders,
+  stillWords,
   pickOf,
   pillName,
   poll,
@@ -180,8 +183,14 @@ it("the takes of a job are turned through and played, adopted by a double click,
   expect(within(takeList(detail())!).getAllByRole("radio")).toHaveLength(4);
   expect(dropped()).toEqual([`/api/jobs/${job.id}/takes/5`]);
 
-  expect(binsOf(detail())).toHaveLength(1);
-  expect(getComputedStyle(binsOf(detail())[0]).color).toBe("var(--c-danger)");
+  expect(binsOf(detail())).toHaveLength(0);
+  const jobMenu = await openJobMenu(detail());
+  expect(
+    within(jobMenu)
+      .getByRole("menuitem", { name: "この仕事を丸ごと消す" })
+      .classList.contains("danger"),
+  ).toBe(true);
+  await press("Escape");
   expect(within(takeList(detail())!).queryAllByRole("button")).toHaveLength(0);
 
   await dropTake(detail(), 2);
@@ -213,7 +222,7 @@ it("the takes of a job are turned through and played, adopted by a double click,
       detail().querySelector(".takes input:checked"),
     ),
   );
-  await fireEvent.click(binsOf(detail())[0]);
+  await jobMenuAct(detail(), "この仕事を丸ごと消す");
   expect(screen.getByRole("dialog", { name: "動画を消す" })).toBe(asking());
   await fireEvent.click(
     within(asking()!).getByRole("button", { name: "消す" }),
@@ -592,13 +601,15 @@ it("the last frames of the takes that were made are laid side by side in the pla
     videoHeight: 96,
   });
   await fireEvent.click(
-    within(detail()).getByRole("button", { name: "続きを作成" }),
+    within(detail()).getByRole("button", {
+      name: "最終コマでキーフレーム作成",
+    }),
   );
-  await waitFor(() => expect(document.activeElement).toBe(words()));
-  await fill(words(), "四本目の続き");
+  await waitFor(() => expect(document.activeElement).toBe(stillWords()));
+  await fill(stillWords(), "四本目のキーフレーム");
   await fireEvent.click(make());
   await waitFor(() => expect(orders(desk)).toHaveLength(1));
-  expect((orders(desk)[0].get("first") as File).name).toBe(`${job.id}-048.png`);
+  expect((orders(desk)[0].get("base") as File).name).toBe(`${job.id}-048.png`);
 
   await unfold(cardOf("二つのモデルの動画"));
   await waitFor(() => expect(frames()).not.toBeNull());

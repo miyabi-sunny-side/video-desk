@@ -4,12 +4,18 @@ import { describe, expect, it } from "vitest";
 import type { Info, Job, Take } from "./api";
 import { sample } from "../testing/desk";
 import {
+  QUALITY_PRESETS,
   adjacentJobId,
   allModelsSelected,
+  buildStoryboard,
   canRefine,
+  canSettle,
   canUpscale,
+  createModeFromJob,
+  defaultQualityFor,
   filterJobs,
   isMilestone,
+  keyframeActionLabel,
   needsReview,
   nextReviewId,
   normalizeModels,
@@ -17,6 +23,7 @@ import {
   qualityPresetFrom,
   submitLabel,
   takeBadges,
+  takeQualityOpts,
   toggleAllModels,
   toggleModel,
   viewCounts,
@@ -30,7 +37,20 @@ function jobFrom(name: string, overrides: Partial<Job> = {}): Job {
   return { ...structuredClone(base), ...overrides };
 }
 
-describe("quality presets", () => {
+describe("quality presets and director modes", () => {
+  it("orders quality presets fastest-first and picks appropriate defaults per mode", () => {
+    expect(QUALITY_PRESETS.map((q) => q.value)).toEqual([
+      "fast01",
+      "fast02",
+      "draft2",
+      "draft4",
+      "full",
+    ]);
+    expect(defaultQualityFor("gacha")).toBe("fast01");
+    expect(defaultQualityFor("cut")).toBe("draft2");
+    expect(defaultQualityFor("keyframe")).toBe("full");
+  });
+
   it("maps presets to server step/megapixel overrides without sending defaults", () => {
     expect(qualityParams("full", INFO)).toEqual({});
     expect(qualityParams("draft4", INFO)).toEqual({ steps: 4 });
@@ -43,13 +63,12 @@ describe("quality presets", () => {
       steps: 4,
       megapixels: 0.1,
     });
-    // omits megapixels if the desk already defaults to 0.2MP
     expect(qualityParams("fast02", { video_megapixels: 0.2 })).toEqual({
       steps: 4,
     });
   });
 
-  it("infers the preset back from a take's recorded overrides", () => {
+  it("infers preset and creation mode back from existing jobs", () => {
     expect(qualityPresetFrom({})).toBe("full");
     expect(qualityPresetFrom({ sample_steps: 2 })).toBe("draft2");
     expect(qualityPresetFrom({ sample_steps: 4 })).toBe("draft4");
@@ -59,45 +78,116 @@ describe("quality presets", () => {
     expect(qualityPresetFrom({ sample_steps: 4, megapixels: 0.1 })).toBe(
       "fast01",
     );
+
+    const gacha = jobFrom("jobs.done");
+    const cut = jobFrom("jobs.done", { between: ["kf1", "kf2"] });
+    const still = jobFrom("jobs.still");
+    expect(createModeFromJob(gacha)).toBe("gacha");
+    expect(createModeFromJob(cut)).toBe("cut");
+    expect(createModeFromJob(still)).toBe("keyframe");
+  });
+
+  it("preserves draft quality when re-rolling gacha takes, even while viewing a refined or upscaled take", () => {
+    const job = jobFrom("jobs.done");
+    const draftTake: Take = {
+      ...job.takes[0],
+      n: 1,
+      sample_steps: 4,
+      megapixels: 0.1,
+    };
+    const refinedTake: Take = { ...job.takes[0], n: 2, megapixels: 0.1 };
+    const upscaledTake: Take = {
+      ...job.takes[0],
+      n: 3,
+      megapixels: 0.1,
+      upscaled_from: 2,
+    };
+    const multi: Job = {
+      ...job,
+      takes: [draftTake, refinedTake, upscaledTake],
+    };
+
+    expect(takeQualityOpts(multi, draftTake)).toEqual({
+      steps: 4,
+      megapixels: 0.1,
+    });
+    expect(takeQualityOpts(multi, draftTake, 3)).toEqual({
+      steps: 4,
+      megapixels: 0.1,
+      count: 3,
+    });
+    // Viewing a 2x upscaled take still falls back to the job's draft quality (never silently runs full!)
+    expect(takeQualityOpts(multi, upscaledTake)).toEqual({
+      steps: 4,
+      megapixels: 0.1,
+    });
+    // Still jobs never attach video quality options, only count
+    const still = jobFrom("jobs.still");
+    expect(takeQualityOpts(still, still.takes[0], 3)).toEqual({ count: 3 });
   });
 });
 
-describe("triage inbox and milestone shelf", () => {
-  it("flags finished unadopted non-milestone jobs as waiting for review", () => {
-    const doneUnadopted = jobFrom("jobs.done", {
-      id: "j1",
-      chosen: null,
-      milestone: false,
+describe("Director's Storyboard timeline and triage counts", () => {
+  it("interleaves keyframes with bridging cuts and separates standalone confirmed cuts", () => {
+    const kf1 = jobFrom("jobs.still", { id: "kf1", milestone: true });
+    const kf2 = jobFrom("jobs.still", { id: "kf2", milestone: true });
+    const kf3 = jobFrom("jobs.still", { id: "kf3", milestone: true });
+    const gacha = jobFrom("jobs.done", { id: "gacha", chosen: null });
+    const cut12Draft = jobFrom("jobs.done", {
+      id: "cut12-draft",
+      between: ["kf1", "kf2"],
     });
-    const adopted = jobFrom("jobs.done", {
-      id: "j2",
-      chosen: 1,
-      milestone: false,
-    });
-    const milestone = jobFrom("jobs.done", {
-      id: "j3",
-      chosen: null,
+    const cut12Confirmed = jobFrom("jobs.done", {
+      id: "cut12-final",
+      between: ["kf1", "kf2"],
       milestone: true,
     });
-    const queued = jobFrom("jobs.queued", { id: "j4" });
+    const solo = jobFrom("jobs.done", { id: "solo", milestone: true });
 
-    expect(needsReview(doneUnadopted)).toBe(true);
-    expect(needsReview(adopted)).toBe(false);
-    expect(needsReview(milestone)).toBe(false);
-    expect(needsReview(queued)).toBe(false);
-    expect(isMilestone(milestone)).toBe(true);
-    expect(isMilestone(doneUnadopted)).toBe(false);
+    const all = [kf1, gacha, kf2, cut12Draft, cut12Confirmed, kf3, solo];
+    const sb = buildStoryboard(all);
 
-    const all = [doneUnadopted, adopted, milestone, queued];
-    expect(viewCounts(all)).toEqual({ all: 4, inbox: 1, milestones: 1 });
-    expect(filterJobs(all, "all").map((j) => j.id)).toEqual([
-      "j1",
-      "j2",
-      "j3",
-      "j4",
+    expect(sb.keyframeCount).toBe(3);
+    expect(sb.cutCount).toBe(2); // cut12-final + solo
+    expect(sb.entries).toHaveLength(3);
+    expect(sb.entries[0]).toMatchObject({
+      index: 1,
+      keyframe: kf1,
+      nextKeyframe: kf2,
+      cut: cut12Confirmed,
+    });
+    expect(sb.entries[0].cuts.map((c) => c.id)).toEqual([
+      "cut12-draft",
+      "cut12-final",
     ]);
-    expect(filterJobs(all, "inbox").map((j) => j.id)).toEqual(["j1"]);
-    expect(filterJobs(all, "milestones").map((j) => j.id)).toEqual(["j3"]);
+    expect(sb.entries[1]).toMatchObject({
+      index: 2,
+      keyframe: kf2,
+      nextKeyframe: kf3,
+      cut: null,
+    });
+    expect(sb.entries[2]).toMatchObject({
+      index: 3,
+      keyframe: kf3,
+      nextKeyframe: null,
+      cut: null,
+    });
+    expect(sb.standaloneCuts.map((c) => c.id)).toEqual(["solo"]);
+
+    expect(viewCounts(all)).toEqual({
+      storyboard: 5, // 3 keyframes + 2 cuts
+      inbox: 2, // gacha + cut12-draft
+      all: 7,
+    });
+    expect(filterJobs(all, "storyboard").map((j) => j.id)).toEqual([
+      "kf1",
+      "kf2",
+      "kf3",
+    ]);
+    expect(filterJobs(all, "inbox").map((j) => j.id)).toEqual([
+      "gacha",
+      "cut12-draft",
+    ]);
   });
 
   it("re-enters inbox when a newer take finishes after an earlier chosen take", () => {
@@ -109,6 +199,7 @@ describe("triage inbox and milestone shelf", () => {
     expect(needsReview(base)).toBe(true);
     expect(needsReview({ ...base, chosen: 2 })).toBe(false);
     expect(needsReview({ ...base, milestone: true })).toBe(false);
+    expect(isMilestone({ ...base, milestone: true })).toBe(true);
   });
 
   it("navigates adjacent jobs and next unreviewed jobs", () => {
@@ -127,7 +218,7 @@ describe("triage inbox and milestone shelf", () => {
   });
 });
 
-describe("refine and upscale eligibility + badges", () => {
+describe("refine, upscale, settle eligibility and labels", () => {
   it("allows refine only on finished low-step non-upscaled video takes", () => {
     const video = jobFrom("jobs.done");
     const draftTake: Take = { ...video.takes[0], sample_steps: 2 };
@@ -166,6 +257,17 @@ describe("refine and upscale eligibility + badges", () => {
     );
   });
 
+  it("detects settle eligibility and switches keyframe button text based on playback time", () => {
+    const one = jobFrom("jobs.done");
+    const two = jobFrom("jobs.done-again");
+    expect(canSettle(one, one.takes[0])).toBe(false);
+    expect(canSettle(two, two.takes[0])).toBe(true);
+
+    expect(keyframeActionLabel(0, false)).toBe("最終コマでキーフレーム作成");
+    expect(keyframeActionLabel(2.4, false)).toBe("このコマでキーフレーム作成");
+    expect(keyframeActionLabel(2.4, true)).toBe("最終コマでキーフレーム作成");
+  });
+
   it("formats compact badges for draft and upscaled takes", () => {
     const base = jobFrom("jobs.done").takes[0];
     expect(takeBadges(base)).toEqual([]);
@@ -178,7 +280,7 @@ describe("refine and upscale eligibility + badges", () => {
   });
 });
 
-describe("multi-model checkbox selection", () => {
+describe("multi-model checkbox selection and submit labels", () => {
   const OFFERED = ["本体 A", "本体 B", "本体 C"];
 
   it("preserves offered order and never allows zero selected models", () => {
@@ -201,8 +303,13 @@ describe("multi-model checkbox selection", () => {
     expect(toggleAllModels(all, OFFERED, "本体 A")).toEqual(["本体 A"]);
   });
 
-  it("formats submit button label for single vs multi-model orders", () => {
-    expect(submitLabel(1)).toBe("作る");
-    expect(submitLabel(3)).toBe("3 モデルで作る");
+  it("formats submit button labels for mode, model count, and rounds", () => {
+    expect(submitLabel(1, "gacha", 1)).toBe("ガチャを回す");
+    expect(submitLabel(3, "gacha", 1)).toBe("3 本ガチャを回す");
+    expect(submitLabel(2, "gacha", 3)).toBe("6 本ガチャを回す");
+    expect(submitLabel(1, "cut", 1)).toBe("本動画を作る");
+    expect(submitLabel(2, "cut", 3)).toBe("6 本で本動画ガチャ");
+    expect(submitLabel(1, "keyframe", 1)).toBe("キーフレームを作る");
+    expect(submitLabel(1, "keyframe", 3)).toBe("3 枚作る");
   });
 });

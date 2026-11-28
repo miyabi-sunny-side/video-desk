@@ -21,13 +21,13 @@ import {
   detail,
   dropTake,
   fill,
+  jobMenuAct,
   made,
   make,
   media,
   menuOf,
   order,
   orders,
-  pencil,
   pickKind,
   pickOf,
   pictureInto,
@@ -123,20 +123,29 @@ it("作る pressed again on the same form gives its job another take; a change m
   expect(cards()).toHaveLength(1);
   expect(orders(desk)).toHaveLength(1);
   expect(takesAsked(job.id)).toEqual([
-    { model: "本体 A" },
-    { model: "本体 A" },
+    { model: "本体 A", steps: 4, megapixels: 0.1 },
+    { model: "本体 A", steps: 4, megapixels: 0.1 },
   ]);
 
-  await fireEvent.click(screen.getByText("詳しい設定"));
+  await fireEvent.click(screen.getByText(/^詳しい設定/));
   await fill(seedBox(), "424242");
   await fireEvent.click(make());
   await waitFor(() => expect(takesAsked(job.id)).toHaveLength(3));
-  expect(takesAsked(job.id)[2]).toEqual({ seed: 424242, model: "本体 A" });
+  expect(takesAsked(job.id)[2]).toEqual({
+    seed: 424242,
+    model: "本体 A",
+    steps: 4,
+    megapixels: 0.1,
+  });
   await fill(seedBox(), "");
   await chooseModel("本体 B");
   await fireEvent.click(make());
   await waitFor(() => expect(takesAsked(job.id)).toHaveLength(4));
-  expect(takesAsked(job.id)[3]).toEqual({ model: "本体 B" });
+  expect(takesAsked(job.id)[3]).toEqual({
+    model: "本体 B",
+    steps: 4,
+    megapixels: 0.1,
+  });
   expect(cards()).toHaveLength(1);
   expect(orders(desk)).toHaveLength(1);
 
@@ -220,7 +229,7 @@ it("a job put back into the form, ordered unchanged, gets another take; a job th
   const job = await order(desk, "直す元の動画");
   await made(desk, job.id);
   await unfold(cardOf("直す元の動画"));
-  await fireEvent.click(pencil(detail()));
+  await jobMenuAct(detail(), "条件を直して作り直す");
   await waitFor(() =>
     expect((words() as HTMLTextAreaElement).value).toBe("直す元の動画"),
   );
@@ -237,13 +246,15 @@ it("a job put back into the form, ordered unchanged, gets another take; a job th
   await made(desk, changed.id);
 
   await unfold(cardOf("直した動画"));
-  await fireEvent.click(within(detail()).getByRole("button", { name: "消す" }));
+  await jobMenuAct(detail(), "この仕事を丸ごと消す");
   await fireEvent.click(
     within(asking()!).getByRole("button", { name: "消す" }),
   );
   await waitFor(() => expect(cards()).toHaveLength(1));
-  expect(document.activeElement).not.toBeNull();
-  expect(document.activeElement).not.toBe(document.body);
+  await waitFor(() => {
+    expect(document.activeElement).not.toBeNull();
+    expect(document.activeElement).not.toBe(document.body);
+  });
   await fireEvent.click(make());
   await waitFor(() => expect(cards()).toHaveLength(2));
   expect(orders(desk)).toHaveLength(3);
@@ -354,19 +365,14 @@ it("stills have takes as videos do: a press turns, a double click adopts; what i
   expect(
     desk.asked.filter((one) => one.method === "PATCH").map((one) => one.body),
   ).toEqual([{ chosen: 4 }]);
-  const save = within(detail()).getByRole("link", { name: "保存する" });
+  const save = within(detail()).getByRole("link", { name: "保存" });
   expect(save.getAttribute("href")).toBe(
     `/api/jobs/${job.id}/takes/4/still?download`,
   );
   expect(save.getAttribute("download")).toBe(`${job.id}-4.png`);
   await fireEvent.click(pickOf(detail(), 1));
   await fireEvent.click(
-    within(detail()).getByRole("button", { name: "次に使う" }),
-  );
-  await fireEvent.click(
-    within(
-      within(detail()).getByRole("group", { name: "この静止画を次に使う" }),
-    ).getByRole("button", { name: "元画像" }),
+    within(detail()).getByRole("button", { name: "もう 1 段補正" }),
   );
   await waitFor(() => expect(shown("元画像")).toMatch(/^blob:/));
   expect(
@@ -422,14 +428,8 @@ it("a frame is cut out of the take on show", async () => {
     drawImage: (source: Element) => drawnFrom.push(source.getAttribute("src")),
   } as unknown as RenderingContext);
   await fireEvent.click(
-    within(d).getByRole("button", { name: "コマを切り出す" }),
+    within(d).getByRole("button", { name: "最終コマでキーフレーム作成" }),
   );
-  await fireEvent.click(
-    within(within(d).getByRole("group", { name: "コマを切り出す" })).getByRole(
-      "button",
-      { name: "開始画" },
-    ),
-  );
-  await waitFor(() => expect(shown("開始画")).toMatch(/^blob:/));
+  await waitFor(() => expect(shown("元画像")).toMatch(/^blob:/));
   expect(drawnFrom).toEqual([`/api/jobs/${job.id}/takes/2/video`]);
 });

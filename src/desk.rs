@@ -305,6 +305,10 @@ impl Unread {
 pub const MAX_SAMPLE_STEPS: u32 = 50;
 /// Range of frame sizes allowed for a video take, in megapixels.
 pub const VIDEO_MEGAPIXELS: std::ops::RangeInclusive<f64> = 0.1..=2.0;
+/// Maximum gacha rounds allowed in a single order or take-addition request.
+pub const MAX_ROUNDS: u32 = 10;
+/// Maximum total takes queued in a single order or take-addition request (`models.len() * count`).
+pub const MAX_BATCH_TAKES: usize = 30;
 
 /// What the page asks for.
 #[derive(Debug, Clone, PartialEq)]
@@ -344,6 +348,10 @@ pub struct Order {
     pub sample_steps: Option<u32>,
     /// For a video, custom frame size in megapixels overriding `video.megapixels`.
     pub megapixels: Option<f64>,
+    /// How many rounds of the selected model(s) to queue at once (`1..=MAX_ROUNDS`; default 1).
+    pub count: u32,
+    /// For a Storyboard video cut bridging two keyframes: `[start_keyframe_id, end_keyframe_id]`.
+    pub between: Option<[String; 2]>,
 }
 
 /// A step of a still after the first, as it is ordered.
@@ -515,8 +523,12 @@ pub enum Refusal {
     SampleStepsOutOfRange(u32),
     /// Video megapixels outside 0.1..=2.0.
     MegapixelsOutOfRange,
-    /// Video-only options (`steps`, `megapixels`) passed on a still order.
+    /// Video-only options (`steps`, `megapixels`, `between`) passed on a still order.
     VideoOptionsNotOffered,
+    /// Rounds count outside `1..=MAX_ROUNDS`.
+    CountOutOfRange(u32),
+    /// Total batch takes (`models * count`) exceeds `MAX_BATCH_TAKES`.
+    TooManyBatchTakes(usize),
     Storage(String),
 }
 
@@ -560,6 +572,10 @@ pub enum Missing {
     SampleStepsOutOfRange(u32),
     /// Custom video megapixels outside 0.1..=2.0.
     MegapixelsOutOfRange,
+    /// Rounds count outside `1..=MAX_ROUNDS`.
+    CountOutOfRange(u32),
+    /// Total batch takes (`models * count`) exceeds `MAX_BATCH_TAKES`.
+    TooManyBatchTakes(usize),
     Storage(String),
 }
 
@@ -595,6 +611,8 @@ pub struct NewTakes {
     pub sample_steps: Option<u32>,
     /// For a video, custom frame size in megapixels overriding `video.megapixels`.
     pub megapixels: Option<f64>,
+    /// How many rounds of the selected model(s) to queue at once (`1..=MAX_ROUNDS`; default 1).
+    pub count: u32,
 }
 
 /// What is left to remove of takes that went, once the book is let go: their job, as it is
@@ -1782,7 +1800,10 @@ impl Desk {
                 }
             }
             Kind::Still => {
-                if order.sample_steps.is_some() || order.megapixels.is_some() {
+                if order.sample_steps.is_some()
+                    || order.megapixels.is_some()
+                    || order.between.is_some()
+                {
                     return Err(Refusal::VideoOptionsNotOffered);
                 }
                 if self.config.image.is_none() {
@@ -1843,15 +1864,26 @@ impl Desk {
     async fn order_words(&self, order: Order) -> Result<Job, Refusal> {
         let worded = Worded::of_order(&order)?;
         self.offers(&order)?;
-        // a take for each model it names: the job is made with the first
+        // a take for each model it names, repeated `count` rounds: the job is made with the first
+        if !(1..=MAX_ROUNDS).contains(&order.count) {
+            return Err(Refusal::CountOutOfRange(MAX_ROUNDS));
+        }
         let mut names: Vec<Option<&str>> = order.models.iter().map(|n| Some(n.as_str())).collect();
         if names.is_empty() {
             names.push(None);
         }
-        let mut chosen = names
+        let rounds = usize::try_from(order.count).unwrap_or(1);
+        if names.len().saturating_mul(rounds) > MAX_BATCH_TAKES {
+            return Err(Refusal::TooManyBatchTakes(MAX_BATCH_TAKES));
+        }
+        let base_chosen = names
             .into_iter()
             .map(|name| self.chosen(order.kind, name))
             .collect::<Result<Vec<_>, _>>()?;
+        let mut chosen: Vec<job::Chosen> = Vec::with_capacity(base_chosen.len() * rounds);
+        for _ in 0..rounds {
+            chosen.extend(base_chosen.iter().cloned());
+        }
         let (model, image_model) = chosen.remove(0);
         let label = order.label.unwrap_or_else(label::default_id);
         let zoned = self
@@ -1928,6 +1960,7 @@ impl Desk {
             others: Vec::new(),
             templates: Vec::new(),
             milestone: false,
+            between: order.between,
             zoned,
         };
         // its reference pictures go to the depot once: its takes have the same pictures
@@ -2004,7 +2037,10 @@ impl Desk {
         if job.templated() && !new.models.is_empty() {
             return Err(Missing::ModelsOfTemplates);
         }
-        let models: Vec<job::Chosen> = if new.models.is_empty() {
+        if !(1..=MAX_ROUNDS).contains(&new.count) {
+            return Err(Missing::CountOutOfRange(MAX_ROUNDS));
+        }
+        let base_models: Vec<job::Chosen> = if new.models.is_empty() {
             vec![(None, None)]
         } else {
             new.models
@@ -2013,6 +2049,14 @@ impl Desk {
                 .collect::<Result<_, _>>()
                 .map_err(|_| Missing::NoSuchModel)?
         };
+        let rounds = usize::try_from(new.count).unwrap_or(1);
+        if base_models.len().saturating_mul(rounds) > MAX_BATCH_TAKES {
+            return Err(Missing::TooManyBatchTakes(MAX_BATCH_TAKES));
+        }
+        let mut models: Vec<job::Chosen> = Vec::with_capacity(base_models.len() * rounds);
+        for _ in 0..rounds {
+            models.extend(base_models.iter().cloned());
+        }
         let before = job.clone();
         let added = job.add_takes(models, seed, fresh_seed, now_micros(), now());
         if job.kind == Kind::Video {
@@ -2542,6 +2586,94 @@ impl Desk {
             self.stop_exports(|order| order.label == label);
         }
         Ok(job.clone())
+    }
+
+    /// Sets or clears which Storyboard keyframe pair (`[start_id, end_id]`) a video job bridges.
+    pub fn set_between(&self, id: &str, between: Option<[String; 2]>) -> Result<Job, Missing> {
+        let mut book = self.lock();
+        let job = book
+            .jobs
+            .iter_mut()
+            .find(|job| job.id == id)
+            .ok_or(Missing::NoSuchJob)?;
+        if job.kind != Kind::Video {
+            return Err(Missing::NotVideo);
+        }
+        let before = job.between.clone();
+        let label = job.label.clone();
+        job.between = between;
+        if let Err(e) = self.record(job) {
+            job.between = before;
+            return Err(Missing::Storage(e.to_string()));
+        }
+        if before != job.between {
+            self.stop_exports(|order| order.label == label);
+        }
+        Ok(job.clone())
+    }
+
+    /// Imports an existing picture (upload or depot item) directly as a finished Storyboard
+    /// keyframe still (`milestone: true`) without invoking ComfyUI or the LLM.
+    pub async fn import_keyframe(
+        &self,
+        label: Option<String>,
+        source: Source,
+        title: Option<String>,
+    ) -> Result<Job, Refusal> {
+        let label = label.unwrap_or_else(label::default_id);
+        let zoned = self
+            .lock()
+            .shelf
+            .get(&label)
+            .ok_or(Refusal::NoSuchLabel)?
+            .r18;
+        let (bytes, origin) = self
+            .bytes(source, zoned)
+            .await
+            .map_err(|unread| unread.refusal("picture".to_owned()))?;
+        let storage = |e: std::io::Error| Refusal::Storage(e.to_string());
+        let (id, dir) = self.room(zoned).map_err(storage)?;
+        let saved = tokio::task::spawn_blocking({
+            let dir = dir.clone();
+            move || -> Result<(u32, u32), String> {
+                let (png, width, height) = picture::png(&bytes)?;
+                std::fs::write(dir.join(job::KEPT_STILL), png).map_err(|e| e.to_string())?;
+                Ok((width, height))
+            }
+        })
+        .await
+        .map_err(|e| Refusal::Picture {
+            slot: "picture".to_owned(),
+            message: e.to_string(),
+        })
+        .and_then(|res| {
+            res.map_err(|message| Refusal::Picture {
+                slot: "picture".to_owned(),
+                message,
+            })
+        });
+        let (width, height) = match saved {
+            Ok(size) => size,
+            Err(refusal) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                return Err(refusal);
+            }
+        };
+        let label_text = title
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                origin.name.as_deref().map(|n| {
+                    let base = n.rsplit('/').next().unwrap_or(n);
+                    base.rsplit_once('.').map_or(base, |(s, _)| s).to_owned()
+                })
+            })
+            .unwrap_or_else(|| "キーフレーム".to_owned());
+        let mut job = imported_keyframe_job(id, label, label_text, Shape::of(width, height), zoned);
+        self.admit(&mut job)?;
+        Ok(job)
     }
 
     /// Adds a refined take from finished video take `n`: keeps the same seed, video model and
@@ -4440,6 +4572,68 @@ fn in_steps(failure: Failure, part: Part, parts: usize) -> Failure {
     Failure {
         message: format!("{steps}: {}", failure.message),
         ..failure
+    }
+}
+
+/// Builds the `Job` record for a directly imported Storyboard keyframe picture.
+fn imported_keyframe_job(
+    id: String,
+    label: String,
+    instruction: String,
+    shape: Shape,
+    zoned: bool,
+) -> Job {
+    let micros = now_micros();
+    let unix = now();
+    let take = Take {
+        n: 1,
+        asked_micros: micros,
+        seed: 0,
+        phase: Phase::Done,
+        phase_since_unix: unix,
+        waiting_for: Vec::new(),
+        failure: None,
+        video: Some(job::KEPT_STILL.to_owned()),
+        took: job::Took::default(),
+        prompt_id: None,
+        sends: 0,
+        owed: job::Owed::default(),
+        model: None,
+        image_model: None,
+        midway: Vec::new(),
+        sample_steps: None,
+        megapixels: None,
+        upscaled_from: None,
+    };
+    Job {
+        id,
+        created_unix: unix,
+        created_micros: micros,
+        instruction,
+        setting: String::new(),
+        raw: true,
+        seconds: 0,
+        shape,
+        pictures: Pictures::default(),
+        wording: Wording::Given,
+        prompt: None,
+        gist: None,
+        label,
+        place: 0,
+        model: None,
+        kind: Kind::Still,
+        image_model: None,
+        steps: Vec::new(),
+        takes: vec![take],
+        chosen: Some(1),
+        last_take: 1,
+        pictures_left: false,
+        filing: Vec::new(),
+        others: Vec::new(),
+        templates: Vec::new(),
+        milestone: true,
+        between: None,
+        zoned,
     }
 }
 

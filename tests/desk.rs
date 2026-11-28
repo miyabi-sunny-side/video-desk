@@ -13567,6 +13567,7 @@ mod samples {
         "jobs.waiting",
         "jobs.writing",
         "jobs.writing-takes",
+        "keyframe",
         "label-added",
         "label-changed",
         "label-removed",
@@ -14024,16 +14025,17 @@ mod samples {
         samples
             .ask(&rig, "template-removed", "DELETE", &one, Sent::Nothing)
             .await;
-        // refine, upscale and milestone samples on a 2-step draft video
-        let draft_id = redesign_samples(&rig, &mut samples, &id).await;
+        // refine, upscale, milestone and keyframe import samples
+        let (draft_id, kf_id) = redesign_samples(&rig, &mut samples, &id).await;
         gone(draft_id).await;
+        gone(kf_id).await;
         samples
             .ask(&rig, "label-removed", "DELETE", &path, Sent::Nothing)
             .await;
         samples.compare();
     }
 
-    async fn redesign_samples(rig: &Rig, samples: &mut Samples, label: &str) -> String {
+    async fn redesign_samples(rig: &Rig, samples: &mut Samples, label: &str) -> (String, String) {
         let draft_id = rig
             .ordered(
                 words(WORDS)
@@ -14071,7 +14073,22 @@ mod samples {
             )
             .await;
         rig.take_reaches(&draft_id, 3, "done").await;
-        draft_id
+        let kf = samples
+            .ask(
+                rig,
+                "keyframe",
+                "POST",
+                "/api/jobs/keyframe",
+                Sent::Form(
+                    Form::new()
+                        .text("label", label.to_owned())
+                        .text("title", "最初のカット")
+                        .part("picture", file(png(64, 36), "kf.png")),
+                ),
+            )
+            .await;
+        let kf_id = kf["id"].as_str().unwrap().to_owned();
+        (draft_id, kf_id)
     }
 
     #[tokio::test]
@@ -15995,5 +16012,83 @@ mod redesign {
         rig.start_server().await;
         let (_, listed) = rig.get("/api/jobs?label=default").await;
         assert_eq!(listed["videos"], json!([cut]));
+    }
+
+    #[tokio::test]
+    async fn storyboard_keyframe_import_batch_count_and_between_cut_ordering() {
+        let rig = Rig::two().await;
+        // 1. Import 2 keyframes directly without invoking ComfyUI or LLM
+        let mut kf_ids = Vec::new();
+        for title in ["0秒・構え", "5秒・回転"] {
+            let form = Form::new()
+                .text("label", "default")
+                .text("title", title)
+                .part("picture", file(png(64, 36), "kf.png"));
+            let res = rig
+                .http
+                .post(rig.url("/api/jobs/keyframe"))
+                .multipart(form)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(res.status(), 201);
+            let job: Value = res.json().await.unwrap();
+            assert_eq!(job["kind"], "still");
+            assert_eq!(job["milestone"], true);
+            assert_eq!(job["phase"], "done");
+            assert_eq!(job["instruction"], title);
+            let id = job["id"].as_str().unwrap().to_owned();
+            let (status, bytes) = rig.bytes(&format!("/api/jobs/{id}/still")).await;
+            assert_eq!(status, 200);
+            assert!(bytes.starts_with(b"\x89PNG"));
+            kf_ids.push(id);
+        }
+
+        // 2. Order a 2-round multi-model gacha (`count: 2` × 2 models = 4 takes, 0.1MP)
+        let (status, gacha) = rig
+            .order(
+                words("爆速ガチャ")
+                    .text("models", "本体 A")
+                    .text("models", "本体 B")
+                    .text("count", "2")
+                    .text("steps", "4")
+                    .text("megapixels", "0.1"),
+            )
+            .await;
+        assert_eq!(status, 201, "{gacha}");
+        assert_eq!(gacha["takes"].as_array().unwrap().len(), 4);
+        let gacha_id = gacha["id"].as_str().unwrap().to_owned();
+        for n in 1..=4 {
+            rig.take_reaches(&gacha_id, n, "done").await;
+        }
+        // Add 3 more takes with count=3 preserving 0.1MP
+        let (status, more) = rig
+            .send(
+                Method::POST,
+                &format!("/api/jobs/{gacha_id}/takes"),
+                json!({"model": "本体 A", "steps": 4, "megapixels": 0.1, "count": 3}),
+            )
+            .await;
+        assert_eq!(status, 201, "{more}");
+        assert_eq!(more["takes"].as_array().unwrap().len(), 7);
+        assert_eq!(more["takes"][6]["megapixels"], 0.1);
+
+        // 3. Order a Storyboard cut bridging KF 1 -> KF 2
+        let (status, cut) = rig
+            .order(
+                words("カット1→2")
+                    .text("between_first", kf_ids[0].clone())
+                    .text("between_last", kf_ids[1].clone())
+                    .text("steps", "2"),
+            )
+            .await;
+        assert_eq!(status, 201, "{cut}");
+        assert_eq!(cut["between"], json!([kf_ids[0], kf_ids[1]]));
+        let cut_id = cut["id"].as_str().unwrap().to_owned();
+        rig.reaches(&cut_id, "done").await;
+
+        // Storyboard cut supersedes plain gacha video in `videos` join list
+        let (_, listed) = rig.get("/api/jobs?label=default").await;
+        assert_eq!(listed["videos"], json!([cut_id]));
     }
 }

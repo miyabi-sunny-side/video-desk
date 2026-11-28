@@ -59,7 +59,13 @@ async fn every_other_window_opens_in_front_of_the_videos(page: Arc<Page>, desk: 
                 unfold(&page, 1).await;
                 click(
                     &page,
-                    "desk.one('button', 'ラベルを移す', desk.detail())",
+                    "desk.one('button', 'この仕事のメニュー', desk.detail())",
+                    Value::Null,
+                )
+                .await;
+                click(
+                    &page,
+                    "desk.one('menuitem', 'ラベルを移す', desk.menu())",
                     Value::Null,
                 )
                 .await;
@@ -68,7 +74,13 @@ async fn every_other_window_opens_in_front_of_the_videos(page: Arc<Page>, desk: 
                 unfold(&page, 1).await;
                 click(
                     &page,
-                    "desk.one('button', '消す', desk.detail())",
+                    "desk.one('button', 'この仕事のメニュー', desk.detail())",
+                    Value::Null,
+                )
+                .await;
+                click(
+                    &page,
+                    "desk.one('menuitem', 'この仕事を丸ごと消す', desk.menu())",
                     Value::Null,
                 )
                 .await;

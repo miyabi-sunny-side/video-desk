@@ -21,6 +21,7 @@ import {
   detail,
   dialog,
   fill,
+  jobMenuAct,
   made,
   make,
   order,
@@ -117,14 +118,21 @@ it("every other window opens in front of the videos, and closes on Escape", asyn
     await waitFor(() => expect(document.activeElement, name).toBe(back()));
   }
 
-  // Detail stage windows for the second job
+  // Detail stage windows for the second job (move & delete live in the header ⋯ menu)
   await unfold(cards()[1]);
-  const move = () =>
-    within(detail()).getByRole("button", { name: "ラベルを移す" });
-  const remove = () => within(detail()).getByRole("button", { name: "消す" });
+  const moreBtn = () =>
+    within(detail()).getByRole("button", { name: "この仕事のメニュー" });
   for (const { name, open, back } of [
-    { name: "ラベルを移す", open: () => click(move()), back: move },
-    { name: "動画を消す", open: () => click(remove()), back: remove },
+    {
+      name: "ラベルを移す",
+      open: () => jobMenuAct(detail(), "ラベルを移す"),
+      back: moreBtn,
+    },
+    {
+      name: "動画を消す",
+      open: () => jobMenuAct(detail(), "この仕事を丸ごと消す"),
+      back: moreBtn,
+    },
     {
       name: "候補 2 を本採用",
       open: async () => {

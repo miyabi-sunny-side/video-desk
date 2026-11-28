@@ -20,6 +20,7 @@ import {
   enableReorder,
   focusOn,
   grip,
+  jobMenuAct,
   listed,
   made,
   opened,
@@ -81,8 +82,9 @@ it("a video is put under another label from its detail stage", async () => {
 
   const card = cardOf("猫が窓の外を見る");
   await unfold(card);
-  const label = within(detail()).getByRole("button", { name: "ラベルを移す" });
-  await click(label);
+  const moreBtn = () =>
+    within(detail()).getByRole("button", { name: "この仕事のメニュー" });
+  await jobMenuAct(detail(), "ラベルを移す");
   expect(
     within(dialog("ラベルを移す"))
       .getAllByRole("button")
@@ -90,10 +92,10 @@ it("a video is put under another label from its detail stage", async () => {
   ).toEqual(["", "解説", "別室 R18"]);
   await press("Escape");
   await closed("ラベルを移す");
-  await focusOn(() => label);
+  await focusOn(moreBtn);
   expect(moves(), "given up, nothing is moved").toEqual([]);
 
-  await click(label);
+  await jobMenuAct(detail(), "ラベルを移す");
   await click(
     within(dialog("ラベルを移す")).getByRole("button", { name: "別室 R18" }),
   );
@@ -273,7 +275,7 @@ it("a job of several takes moves to another place and another label whole", asyn
   expect(tallied(cards()[0])).toBe("2/2");
   const card = cards()[0];
   await unfold(card);
-  await click(within(detail()).getByRole("button", { name: "ラベルを移す" }));
+  await jobMenuAct(detail(), "ラベルを移す");
   await click(
     within(dialog("ラベルを移す")).getByRole("button", { name: "移す先" }),
   );

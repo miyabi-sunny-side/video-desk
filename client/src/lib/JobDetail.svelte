@@ -1,15 +1,11 @@
 <script lang="ts">
   import { tick } from "svelte";
 
-  import AfterWindow from "./AfterWindow.svelte";
-  import type { Info, Job, Kind, Take } from "./api";
-  import { regain } from "./focus";
+  import type { Info, Job, Take, TakeOptions } from "./api";
   import Icon from "./Icon.svelte";
   import Menu, { type MenuEntry } from "./Menu.svelte";
   import { menuOpener, middleClick } from "./press";
   import { shelf } from "./shelf.svelte";
-  import TemplateWindow from "./TemplateWindow.svelte";
-  import { unsavable } from "./templates";
   import {
     byModel,
     choices,
@@ -32,22 +28,30 @@
     type TakeAction,
   } from "./takes";
   import {
-    destinations,
     frameAt,
     frameCount,
     frameName,
-    frameTime,
     lastFrameTime,
     madeWith,
     pictureName,
-    placeName,
     status,
     thumbName,
     unfinished,
     when,
-    type Place,
   } from "./view";
-  import { canRefine, canUpscale, isMilestone, takeBadges } from "./workbench";
+  import {
+    canRefine,
+    canSettle,
+    canUpscale,
+    isBridgingCut,
+    isKeyframe,
+    isMilestone,
+    keyframeActionLabel,
+    qualityLabel,
+    qualityPresetFrom,
+    takeBadges,
+    takeQualityOpts,
+  } from "./workbench";
 
   let {
     job,
@@ -55,7 +59,6 @@
     now,
     usual,
     fps,
-    ordering,
     hasPrev = false,
     hasNext = false,
     hasNextReview = false,
@@ -63,15 +66,14 @@
     onnext,
     onnextreview,
     onclose,
-    onframe,
-    oncorrect,
-    onuse,
-    onuseas,
     onagain,
     onwith,
     onrefine,
     onupscale,
     onmilestone,
+    onkeyframe,
+    onrefineStill,
+    ongachaFromStill,
     onedit,
     oncancel,
     ondelete,
@@ -81,15 +83,12 @@
     onchoose,
     onretake,
     onmove,
-    onfollow,
-    onordered,
   }: {
     job: Job;
     info: Info;
     now: number;
     usual: (made: Pick<Take, "model" | "image_model">) => number | null;
     fps: number;
-    ordering: Kind;
     hasPrev?: boolean;
     hasNext?: boolean;
     hasNextReview?: boolean;
@@ -97,17 +96,22 @@
     onnext?: () => void;
     onnextreview?: () => void;
     onclose: () => void;
-    onframe: (to: Place, file: File) => void;
-    /** 1-tap: capture frame and load directly into Still workbench as base image. */
-    oncorrect: (file: File) => void;
-    onuse: (to: Place, n: number) => void;
-    /** 1-tap: load finished still take `n` into a specific kind & slot (`video` first/last, or `still` base). */
-    onuseas: (kind: Kind, to: Place, n: number) => void;
-    onagain: (model: string | null) => void;
-    onwith: (models: string[]) => void;
+    /** Queue more gacha takes on this job with the same model and preserved draft quality. */
+    onagain: (model: string | null, opts: TakeOptions) => void;
+    /** Queue gacha takes with other/all models preserving draft quality. */
+    onwith: (models: string[], opts: TakeOptions) => void;
+    /** Refine a draft video take with the same seed at full model steps. */
     onrefine: (n: number) => void;
+    /** 2x AI-upscale a finished video take with SeedVR2. */
     onupscale: (n: number) => void;
+    /** Pin or unpin this job on the Storyboard (optionally adopting take `chosen`). */
     onmilestone: (next: boolean, chosen?: number) => void;
+    /** Send current/last video frame to Keyframe (1MP still) creation mode. */
+    onkeyframe: (file: File) => void;
+    /** Send finished still take `n` to Keyframe mode as base image for another refinement pass. */
+    onrefineStill: (n: number) => void;
+    /** Send finished still take `n` to 構図ガチャ mode as starting frame. */
+    ongachaFromStill: (n: number) => void;
     onedit: () => void;
     oncancel: () => void;
     ondelete: () => void;
@@ -117,18 +121,13 @@
     onchoose: (n: number) => void;
     onretake: (n: number) => void;
     onmove: () => void;
-    onfollow: (file: File) => void;
-    onordered: (job: Job) => void;
   } = $props();
 
   let viewing = $state<number | null>(null);
   let lastJobId = "";
-  let cutting = $state(false);
-  let using = $state(false);
   let menu = $state<{ n: number; x: number; y: number } | null>(null);
   let models = $state<{ x: number; y: number } | null>(null);
-  let after = $state<{ file: File; n: number; of: number } | null>(null);
-  let keeping = $state<Take | null>(null);
+  let jobMenu = $state<{ x: number; y: number } | null>(null);
   let stillShape = $state<number | null>(null);
 
   // When switching to another job, reset view state to that job's default take.
@@ -137,12 +136,9 @@
     if (id !== lastJobId) {
       lastJobId = id;
       viewing = job.take;
-      cutting = false;
-      using = false;
       menu = null;
       models = null;
-      after = null;
-      keeping = null;
+      jobMenu = null;
       stillShape = null;
     }
   });
@@ -152,8 +148,11 @@
   const at = $derived(viewed(job, viewing));
   const atMade = $derived(hasMade(at));
   const milestone = $derived(isMilestone(job));
+  const keyframe = $derived(isKeyframe(job));
+  const bridging = $derived(isBridgingCut(job));
   const refinable = $derived(canRefine(job, at));
   const upscalable = $derived(canUpscale(job, at, info));
+  const settlable = $derived(canSettle(job, at));
   const adoptedAt = $derived(job.chosen === at.n);
   const with_ = $derived(
     madeWith(
@@ -174,8 +173,20 @@
   const still = $derived(job.kind === "still");
   const stills = $derived(info.image_models.length > 0);
   const templated = $derived((job.templates?.length ?? 0) > 0);
-  const FIXED = "調整テンプレートの段はモデルと prompt が決まっています";
-  const unkept = $derived(still ? unsavable(job, at) : null);
+  const isImportedKeyframe = $derived(
+    still && job.raw && job.prompt === null && job.image_model === null,
+  );
+  const rerollOpts = $derived(takeQualityOpts(job, at, 1));
+  const rerollQualityText = $derived.by(() => {
+    if (still) {
+      return null;
+    }
+    const preset = qualityPresetFrom({
+      sample_steps: rerollOpts.steps,
+      megapixels: rerollOpts.megapixels,
+    });
+    return preset === "full" ? null : qualityLabel(preset);
+  });
   const steps = $derived([
     { instruction: job.instruction, prompt: job.prompt, gist: job.gist },
     ...(job.steps ?? []),
@@ -214,12 +225,21 @@
   let stopper = $state<HTMLButtonElement>();
   let detailEl = $state<HTMLElement | undefined>();
 
-  $effect(() => {
+  $effect.pre(() => {
     if (!canStop && stopper && document.activeElement === stopper) {
-      regain(
+      for (const place of [
         detailEl?.querySelector<HTMLElement>(".takes input:checked"),
         detailEl?.querySelector<HTMLElement>(".close-btn"),
-      );
+        detailEl?.querySelector<HTMLElement>(".back-btn"),
+        moreBtn,
+      ]) {
+        if (place?.isConnected) {
+          place.focus();
+          if (document.activeElement === place) {
+            break;
+          }
+        }
+      }
     }
   });
 
@@ -242,8 +262,6 @@
 
   async function turn(n: number) {
     viewing = n;
-    cutting = false;
-    using = false;
     const take = job.takes.find((one) => one.n === n);
     if (take && playsOnTurn(job, take)) {
       await tick();
@@ -275,31 +293,9 @@
     const rect = (pick.querySelector(".pill") ?? pick).getBoundingClientRect();
     back = pick.querySelector("input");
     models = null;
+    jobMenu = null;
     menu = { n, x: rect.left, y: rect.bottom };
   }
-
-  let another = $state<HTMLButtonElement | undefined>();
-
-  function toggleModels() {
-    if (models) {
-      models = null;
-      return;
-    }
-    const rect = another?.getBoundingClientRect();
-    menu = null;
-    models = { x: rect?.left ?? 0, y: rect?.bottom ?? 0 };
-  }
-
-  function closeModels() {
-    models = null;
-    another?.focus();
-  }
-
-  const modelItems = $derived<MenuEntry[]>([
-    ...others.map((name) => ({ text: name, onselect: () => onwith([name]) })),
-    { separator: true },
-    { text: "全部のモデルで作る", onselect: () => onwith(others) },
-  ]);
 
   function closeMenu() {
     menu = null;
@@ -311,6 +307,77 @@
       closeMenu();
     }
   });
+
+  let another = $state<HTMLButtonElement | undefined>();
+
+  function toggleModels() {
+    if (models) {
+      models = null;
+      return;
+    }
+    const rect = another?.getBoundingClientRect();
+    menu = null;
+    jobMenu = null;
+    models = { x: rect?.left ?? 0, y: rect?.bottom ?? 0 };
+  }
+
+  function closeModels() {
+    models = null;
+    another?.focus();
+  }
+
+  const modelItems = $derived<MenuEntry[]>([
+    ...others.map((name) => ({
+      text: name,
+      onselect: () => onwith([name], takeQualityOpts(job, at, 1)),
+    })),
+    { separator: true },
+    {
+      text: "全部のモデルで作る",
+      onselect: () => onwith(others, takeQualityOpts(job, at, 1)),
+    },
+  ]);
+
+  let moreBtn = $state<HTMLButtonElement | undefined>();
+
+  function toggleJobMenu() {
+    if (jobMenu) {
+      jobMenu = null;
+      return;
+    }
+    const rect = moreBtn?.getBoundingClientRect();
+    menu = null;
+    models = null;
+    jobMenu = { x: rect?.left ?? 0, y: rect?.bottom ?? 0 };
+  }
+
+  function closeJobMenu() {
+    jobMenu = null;
+    moreBtn?.focus();
+  }
+
+  const jobMenuItems = $derived<MenuEntry[]>([
+    {
+      text: "条件を直して作り直す",
+      disabled: templated || isImportedKeyframe,
+      note: isImportedKeyframe
+        ? "直接追加した画像です"
+        : templated
+          ? "調整テンプレートの仕事です"
+          : undefined,
+      onselect: onedit,
+    },
+    {
+      text: "ラベルを移す",
+      onselect: onmove,
+    },
+    { separator: true },
+    {
+      text: "この仕事を丸ごと消す",
+      danger: true,
+      onselect: ondelete,
+    },
+  ]);
 
   function act(action: TakeAction, take: Take) {
     if (action === "adopt") {
@@ -340,22 +407,12 @@
             text: entry.text,
             note: entry.note,
             disabled: entry.disabled,
+            danger: entry.action === "delete",
             onselect: () => act(entry.action, take),
           },
     );
   }
 
-  let uses = $state<HTMLElement | undefined>();
-
-  async function toggleUse() {
-    using = !using;
-    if (using) {
-      await tick();
-      uses?.querySelector("button")?.focus();
-    }
-  }
-
-  const places = $derived(destinations(ordering));
   const pictures = $derived([
     ...(["base", "first", "last"] as const).flatMap((field) => {
       const picture = job.pictures[field];
@@ -369,24 +426,6 @@
 
   let video = $state<HTMLVideoElement | undefined>();
   let time = $state(0);
-  let duration = $state(0);
-  const total = $derived(frameCount(duration, fps));
-  const frame = $derived(frameAt(time, fps, total));
-
-  function show(to: number) {
-    if (video) {
-      video.pause();
-      video.currentTime = frameTime(Math.min(Math.max(to, 1), total), fps);
-    }
-  }
-
-  async function toggleCut() {
-    cutting = !cutting;
-    if (cutting) {
-      await tick();
-      show(frame);
-    }
-  }
 
   function settled(element: HTMLVideoElement): Promise<void> {
     const there = () => !element.seeking && element.readyState >= 2;
@@ -422,21 +461,9 @@
     );
   }
 
-  async function cut(to: Place) {
-    if (!video) {
-      return;
-    }
-    video.pause();
-    await settled(video);
-    const file = await drawn(video, frameName(job.id, frame));
-    if (file) {
-      onframe(to, file);
-    }
-  }
-
   const frames = $derived(lastFrames(job, info));
   const comparable = $derived(frames.length > 1);
-  const grid = $derived(comparable && shelf.lastFrames && !cutting);
+  const grid = $derived(comparable && shelf.lastFrames);
   const tiles = $state<Record<number, HTMLVideoElement | null>>({});
 
   function toEnd(element: HTMLVideoElement) {
@@ -463,27 +490,15 @@
     });
   }
 
-  async function lastFrame(): Promise<File | null> {
-    const source = grid ? tiles[at.n] : video;
-    if (!source) {
-      return null;
-    }
-    await measured(source);
-    toEnd(source);
-    await settled(source);
-    const last = frameCount(source.duration, fps);
-    return drawn(source, frameName(job.id, last));
-  }
-
-  /** Captures current frame (or last frame when grid/at start) and sends straight to Still workbench. */
-  async function sendToCorrect() {
+  /** Captures the scrubbed frame (or last frame when at start/in grid) and opens Keyframe creation mode. */
+  async function captureForKeyframe() {
     const source = grid ? tiles[at.n] : video;
     if (!source) {
       return;
     }
     source.pause();
     await measured(source);
-    if (grid || source.currentTime <= 0.01) {
+    if (grid || source.currentTime <= 0.05) {
       toEnd(source);
     }
     await settled(source);
@@ -491,33 +506,7 @@
     const n = frameAt(source.currentTime, fps, of);
     const file = await drawn(source, frameName(job.id, n));
     if (file) {
-      oncorrect(file);
-    }
-  }
-
-  async function openAfter() {
-    const source = grid ? tiles[at.n] : video;
-    if (!source) {
-      return;
-    }
-    source.pause();
-    await measured(source);
-    if (grid) {
-      toEnd(source);
-    }
-    await settled(source);
-    const of = frameCount(source.duration, fps);
-    const n = frameAt(source.currentTime, fps, of);
-    const file = await drawn(source, frameName(job.id, n));
-    if (file) {
-      after = { file, n, of };
-    }
-  }
-
-  async function follow() {
-    const file = await lastFrame();
-    if (file) {
-      onfollow(file);
+      onkeyframe(file);
     }
   }
 
@@ -527,7 +516,7 @@
 
   function toggleMilestone() {
     const next = !milestone;
-    // Pinning an unadopted finished take to Milestone also adopts it in one tap.
+    // Pinning an unadopted finished take to Storyboard also adopts it in one tap.
     const adopt = next && atMade && job.chosen === null ? at.n : undefined;
     onmilestone(next, adopt);
   }
@@ -555,7 +544,23 @@
         ? "静止画"
         : `${job.seconds} 秒`}
     </span>
+    {#if keyframe}
+      <span class="role-chip">絵コンテ KF</span>
+    {:else if bridging}
+      <span class="role-chip">本動画カット</span>
+    {/if}
     <span class="nav-btns">
+      {#if canStop}
+        <button
+          class="btn quiet stop-btn"
+          bind:this={stopper}
+          type="button"
+          onclick={oncancel}
+        >
+          <Icon name="square" />
+          <span>止める</span>
+        </button>
+      {/if}
       <button
         class="icon-btn"
         type="button"
@@ -577,6 +582,18 @@
         <Icon name="chevron-right" />
       </button>
       <button
+        class="icon-btn"
+        type="button"
+        aria-label="この仕事のメニュー"
+        title="この仕事のメニュー"
+        aria-haspopup="menu"
+        aria-expanded={jobMenu !== null}
+        bind:this={moreBtn}
+        onclick={toggleJobMenu}
+      >
+        <Icon name="more-horizontal" />
+      </button>
+      <button
         class="icon-btn close-btn"
         type="button"
         aria-label="作成窓口へ戻る"
@@ -590,7 +607,7 @@
 
   <div class="prompt-head">
     {#if standing.text}
-      <p
+      <div
         class="state-line"
         class:danger={standing.tone === "danger"}
         class:busy={standing.tone === "busy"}
@@ -602,7 +619,7 @@
           <Icon name="alert-triangle" />
         {/if}
         <span>{standing.text}</span>
-      </p>
+      </div>
     {/if}
     {#if steps.length === 1 && job.setting}
       <p class="words"><span class="part">設定</span>{job.setting}</p>
@@ -615,7 +632,11 @@
         <p class="gist">{job.gist}</p>
       {/if}
     {:else if steps.length === 1}
-      <p class="words">{job.instruction || job.setting}</p>
+      <p class="words">
+        {job.instruction ||
+          job.setting ||
+          (isImportedKeyframe ? "画像から追加したキーフレーム" : "")}
+      </p>
       {#if !anyMade && !finished && job.gist}
         <p class="gist">{job.gist}</p>
       {/if}
@@ -700,26 +721,6 @@
         }}
       />
     </a>
-    {#if using}
-      <div
-        class="cut"
-        role="group"
-        aria-label="この静止画を次に使う"
-        bind:this={uses}
-      >
-        <span class="ends">
-          {#each places as place (place)}
-            <button
-              class="btn"
-              type="button"
-              onclick={() => onuse(place, at.n)}
-            >
-              {placeName(place, ordering)}
-            </button>
-          {/each}
-        </span>
-      </div>
-    {/if}
   {:else if atMade}
     <!-- svelte-ignore a11y_media_has_caption -->
     <video
@@ -730,40 +731,7 @@
       preload="metadata"
       bind:this={video}
       bind:currentTime={time}
-      bind:duration
     ></video>
-    {#if cutting}
-      <div class="cut" role="group" aria-label="コマを切り出す">
-        <button
-          class="icon-btn"
-          type="button"
-          aria-label="前のコマ"
-          title="前のコマ"
-          disabled={frame <= 1}
-          onclick={() => show(frame - 1)}
-        >
-          <Icon name="chevron-left" />
-        </button>
-        <output class="at" aria-label="コマ">{frame} / {total}</output>
-        <button
-          class="icon-btn"
-          type="button"
-          aria-label="次のコマ"
-          title="次のコマ"
-          disabled={frame >= total}
-          onclick={() => show(frame + 1)}
-        >
-          <Icon name="chevron-right" />
-        </button>
-        <span class="ends">
-          {#each places as place (place)}
-            <button class="btn" type="button" onclick={() => void cut(place)}>
-              {placeName(place, ordering)}
-            </button>
-          {/each}
-        </span>
-      </div>
-    {/if}
   {:else if aside || (anyMade && several)}
     <div
       class={[
@@ -799,31 +767,94 @@
   {/if}
 
   <div class="body">
-    <!-- 1-tap Next-Stage Action Bar (kept mounted once any take finished so pills/foot never jump) -->
+    <!-- 1. Gacha re-roll strip (anchored right under media so spam-clicking never shifts vertically) -->
+    {#if !isImportedKeyframe && !templated}
+      <div class="reroll-bar" role="group" aria-label="ガチャ追加">
+        <span class="reroll-label">
+          <span>ガチャ追加</span>
+          {#if rerollQualityText}
+            <span class="reroll-quality">{rerollQualityText}</span>
+          {/if}
+        </span>
+        <button
+          class="reroll-btn"
+          type="button"
+          disabled={!atOffered}
+          title={atOffered
+            ? "同じモデル・同じ品質でもう 1 件作る"
+            : `同じ内容で追加（${UNOFFERED}）`}
+          onclick={() =>
+            onagain(
+              takeModel(job, at)?.name ?? null,
+              takeQualityOpts(job, at, 1),
+            )}
+        >
+          ＋1 {still ? "枚" : "本"}
+        </button>
+        <button
+          class="reroll-btn"
+          type="button"
+          disabled={!atOffered}
+          title={atOffered
+            ? "同じモデル・同じ品質で 3 件まとめて追加する"
+            : `同じ内容で追加（${UNOFFERED}）`}
+          onclick={() =>
+            onagain(
+              takeModel(job, at)?.name ?? null,
+              takeQualityOpts(job, at, 3),
+            )}
+        >
+          ＋3 {still ? "枚" : "本"}
+        </button>
+        {#if others.length > 1}
+          <button
+            class="reroll-btn"
+            type="button"
+            title="全モデルで 1 巡ずつ（同じ品質のまま）追加する"
+            onclick={() => onwith(others, takeQualityOpts(job, at, 1))}
+          >
+            全モデル ＋1 巡
+          </button>
+          <button
+            class="reroll-btn"
+            type="button"
+            aria-haspopup="menu"
+            aria-expanded={models !== null}
+            bind:this={another}
+            onclick={toggleModels}
+          >
+            <Icon name="layers" />
+            <span>別モデル</span>
+          </button>
+        {/if}
+      </div>
+    {/if}
+
+    <!-- 2. Take-level actions (only for the currently displayed take) -->
     {#if anyMade}
-      <div class="next-bar" role="group" aria-label="次の工程">
-        <button
-          class="act-btn"
-          class:active={adoptedAt && atMade}
-          type="button"
-          disabled={!atMade || adoptedAt}
-          title={atMade ? undefined : "出来た候補で使えます"}
-          onclick={() => onchoose(at.n)}
-        >
-          <Icon name="check" />
-          <span>{adoptedAt && atMade ? "採用中" : "採用"}</span>
-        </button>
-        <button
-          class="act-btn"
-          class:active={milestone}
-          type="button"
-          aria-pressed={milestone}
-          onclick={toggleMilestone}
-        >
-          <Icon name={milestone ? "star-filled" : "star"} />
-          <span>マイルストーン</span>
-        </button>
+      <div class="next-bar" role="group" aria-label="この候補への操作">
         {#if !still}
+          <button
+            class="act-btn"
+            class:active={adoptedAt && atMade}
+            type="button"
+            disabled={!atMade || adoptedAt}
+            title={atMade ? undefined : "出来た候補で使えます"}
+            onclick={() => onchoose(at.n)}
+          >
+            <Icon name="check" />
+            <span>{adoptedAt && atMade ? "採用中" : "採用"}</span>
+          </button>
+          {#if settlable}
+            <button
+              class="act-btn"
+              type="button"
+              title="この候補を本採用し、ほかの候補を消す"
+              onclick={() => onsettle(at.n)}
+            >
+              <span>本採用（他を消す）</span>
+            </button>
+          {/if}
           {#if refinable}
             <button
               class="act-btn"
@@ -846,18 +877,62 @@
               <span>2 倍化</span>
             </button>
           {/if}
+          <button
+            class="act-btn"
+            class:active={milestone}
+            type="button"
+            aria-pressed={milestone}
+            onclick={toggleMilestone}
+          >
+            <Icon name={milestone ? "star-filled" : "star"} />
+            <span>{milestone ? "絵コンテ確定済み" : "絵コンテに確定"}</span>
+          </button>
           {#if stills}
             <button
               class="act-btn"
               type="button"
               disabled={!atMade}
               title={atMade
-                ? "表示中（または最後）のコマを静止画補正の元画像へ送る"
+                ? "表示中（または最後）のコマをキーフレーム作成の元画像へ送る"
                 : "出来た候補で使えます"}
-              onclick={() => void sendToCorrect()}
+              onclick={() => void captureForKeyframe()}
             >
               <Icon name="image-plus" />
-              <span>静止画補正へ</span>
+              <span>{keyframeActionLabel(time, grid)}</span>
+            </button>
+          {/if}
+        {:else}
+          <button
+            class="act-btn"
+            class:active={milestone}
+            type="button"
+            aria-pressed={milestone}
+            onclick={toggleMilestone}
+          >
+            <Icon name={milestone ? "star-filled" : "star"} />
+            <span>{milestone ? "絵コンテ登録済み" : "絵コンテに追加"}</span>
+          </button>
+          {#if several}
+            <button
+              class="act-btn"
+              class:active={adoptedAt && atMade}
+              type="button"
+              disabled={!atMade || adoptedAt}
+              title={atMade ? undefined : "出来た候補で使えます"}
+              onclick={() => onchoose(at.n)}
+            >
+              <Icon name="check" />
+              <span>{adoptedAt && atMade ? "採用中" : "採用"}</span>
+            </button>
+          {/if}
+          {#if settlable}
+            <button
+              class="act-btn"
+              type="button"
+              title="この候補を本採用し、ほかの候補を消す"
+              onclick={() => onsettle(at.n)}
+            >
+              <span>本採用（他を消す）</span>
             </button>
           {/if}
           <button
@@ -865,22 +940,9 @@
             type="button"
             disabled={!atMade}
             title={atMade
-              ? "最後のコマを開始画にして次の動画を作る"
-              : "出来た候補で使えます"}
-            onclick={() => void follow()}
-          >
-            <Icon name="skip-forward" />
-            <span>続きを作成</span>
-          </button>
-        {:else}
-          <button
-            class="act-btn"
-            type="button"
-            disabled={!atMade}
-            title={atMade
               ? "この静止画を元画像にして、もう 1 段階補正する"
               : "出来た候補で使えます"}
-            onclick={() => onuseas("still", "first", at.n)}
+            onclick={() => onrefineStill(at.n)}
           >
             <Icon name="image-plus" />
             <span>もう 1 段補正</span>
@@ -890,25 +952,24 @@
             type="button"
             disabled={!atMade}
             title={atMade
-              ? "この静止画を動画の開始画に入れて動画作成へ移る"
+              ? "この静止画を開始画にして構図ガチャを回す"
               : "出来た候補で使えます"}
-            onclick={() => onuseas("video", "first", at.n)}
+            onclick={() => ongachaFromStill(at.n)}
           >
-            <Icon name="film" />
-            <span>開始画に使う</span>
+            <Icon name="sparkles" />
+            <span>ここから構図ガチャ</span>
           </button>
-          <button
-            class="act-btn"
-            type="button"
-            disabled={!atMade}
-            title={atMade
-              ? "この静止画を動画の終了画に入れて動画作成へ移る"
-              : "出来た候補で使えます"}
-            onclick={() => onuseas("video", "last", at.n)}
-          >
-            <Icon name="film" />
-            <span>終了画に使う</span>
-          </button>
+          {#if atMade}
+            <a
+              class="act-btn"
+              href={saved.href}
+              download={saved.name}
+              title="この静止画を PNG で保存する"
+            >
+              <Icon name="download" />
+              <span>保存</span>
+            </a>
+          {/if}
         {/if}
         {#if hasNextReview && onnextreview}
           <button
@@ -971,187 +1032,62 @@
       </label>
     {/snippet}
 
-    <div class="foot">
-      {#each pictures as picture (picture.file)}
-        <img
-          class="used"
-          src={`/api/jobs/${job.id}/pictures/${thumbName(picture.file)}`}
-          alt={picture.label}
-          title={picture.label}
-        />
-      {/each}
-      <span class="actions">
-        <button
-          class="icon-btn"
-          class:unseen={!canStop}
-          bind:this={stopper}
-          type="button"
-          aria-label="止める"
-          title="止める"
-          onclick={oncancel}
-        >
-          <Icon name="square" />
-        </button>
-        <button
-          class="icon-btn"
-          type="button"
-          aria-label="ラベルを移す"
-          title="ラベルを移す"
-          onclick={onmove}
-        >
-          <Icon name="tag" />
-        </button>
-        {#if still}
-          <button
-            class="icon-btn"
-            type="button"
-            aria-label="次に使う"
-            title={atMade ? "次に使う" : "次に使う（出来た候補で使えます）"}
-            aria-expanded={using}
-            disabled={!atMade}
-            onclick={() => void toggleUse()}
-          >
-            <Icon name="corner-up-right" />
-          </button>
-          <a
-            class="icon-btn"
-            href={atMade ? saved.href : undefined}
-            download={atMade ? saved.name : undefined}
-            aria-disabled={atMade ? undefined : "true"}
-            aria-label="保存する"
-            title={atMade ? "保存する" : "保存する（出来た候補で使えます）"}
-          >
-            <Icon name="download" />
-          </a>
-          <button
-            class="icon-btn"
-            type="button"
-            aria-label="調整テンプレートとして保存"
-            title={unkept
-              ? `調整テンプレートとして保存（${unkept}）`
-              : "調整テンプレートとして保存"}
-            disabled={unkept !== null}
-            onclick={() => (keeping = at)}
-          >
-            <Icon name="bookmark" />
-          </button>
-        {:else}
-          <button
-            class="icon-btn"
-            type="button"
-            aria-label="コマを切り出す"
-            title={atMade
-              ? "コマを切り出す"
-              : "コマを切り出す（出来た候補で使えます）"}
-            aria-expanded={cutting}
-            disabled={!atMade}
-            onclick={() => void toggleCut()}
-          >
-            <Icon name="scissors" />
-          </button>
-          {#if stills}
-            <button
-              class="icon-btn"
-              type="button"
-              aria-label="後処理"
-              title={atMade ? "後処理" : "後処理（出来た候補で使えます）"}
-              aria-haspopup="dialog"
-              disabled={!atMade}
-              onclick={() => void openAfter()}
-            >
-              <Icon name="wand" />
-            </button>
-          {/if}
-        {/if}
-        <button
-          class="icon-btn"
-          type="button"
-          aria-label="同じ内容でもう一度作る"
-          title={atOffered
-            ? "同じ内容でもう一度作る"
-            : `同じ内容でもう一度作る（${UNOFFERED}）`}
-          disabled={!atOffered}
-          onclick={() =>
-            onagain(templated ? null : (takeModel(job, at)?.name ?? null))}
-        >
-          <Icon name="refresh-cw" />
-        </button>
-        {#if others.length > 1}
-          <button
-            class="icon-btn"
-            type="button"
-            aria-label="別のモデルで作る"
-            title={templated
-              ? `別のモデルで作る（${FIXED}）`
-              : "別のモデルで作る"}
-            aria-haspopup="menu"
-            aria-expanded={models !== null}
-            disabled={templated}
-            bind:this={another}
-            onclick={toggleModels}
-          >
-            <Icon name="layers" />
-          </button>
-        {/if}
-        <button
-          class="icon-btn"
-          type="button"
-          aria-label="直して作る"
-          title={templated ? `直して作る（${FIXED}）` : "直して作る"}
-          disabled={templated}
-          onclick={onedit}
-        >
-          <Icon name="pencil" />
-        </button>
-        <button
-          class="icon-btn danger"
-          type="button"
-          aria-label="消す"
-          title="消す"
-          onclick={ondelete}
-        >
-          <Icon name="trash" />
-        </button>
-      </span>
-    </div>
-
-    <div class="takes-row">
-      <div class="takes grouped" role="group" aria-label="候補">
-        {#each groups as group (group.key)}
-          {@const [first, ...rest] = group.takes}
-          <span class="group">
-            <span class="lead">
-              <span class="model" title={group.name} aria-hidden="true"
-                >{group.name}</span
-              >
-              {@render pick(first)}
+    <!-- 3. Takes strip + last-frames comparison grid toggle -->
+    {#if !isImportedKeyframe || several}
+      <div class="takes-row">
+        <div class="takes grouped" role="group" aria-label="候補">
+          {#each groups as group (group.key)}
+            {@const [first, ...rest] = group.takes}
+            <span class="group">
+              <span class="lead">
+                <span class="model" title={group.name} aria-hidden="true"
+                  >{group.name}</span
+                >
+                {@render pick(first)}
+              </span>
+              {#each rest as take (take.n)}
+                {@render pick(take)}
+              {/each}
             </span>
-            {#each rest as take (take.n)}
-              {@render pick(take)}
-            {/each}
-          </span>
-        {/each}
+          {/each}
+        </div>
+        {#if !still}
+          <button
+            class="icon-btn frames-on"
+            type="button"
+            aria-label="最後のコマを並べる"
+            title={comparable
+              ? "最後のコマを並べる"
+              : "最後のコマを並べる（出来た候補が 2 本で使えます）"}
+            aria-pressed={comparable && shelf.lastFrames}
+            disabled={!comparable}
+            onclick={toggleFrames}
+          >
+            <Icon name="layout-grid" />
+          </button>
+        {/if}
       </div>
-      {#if !still}
-        <button
-          class="icon-btn frames-on"
-          type="button"
-          aria-label="最後のコマを並べる"
-          title={comparable
-            ? "最後のコマを並べる"
-            : "最後のコマを並べる（出来た候補が 2 本で使えます）"}
-          aria-pressed={comparable && shelf.lastFrames}
-          disabled={!comparable}
-          onclick={toggleFrames}
-        >
-          <Icon name="layout-grid" />
-        </button>
-      {/if}
-    </div>
+    {/if}
 
-    {#if job.failure || job.prompt || job.gist || with_ || several}
+    <!-- 4. Technical details & reference pictures (collapsed by default) -->
+    {#if pictures.length > 0 || job.failure || job.prompt || job.gist || with_ || several}
       <details>
         <summary>詳しく</summary>
+        {#if pictures.length > 0}
+          <div class="used-row">
+            {#each pictures as picture (picture.file)}
+              <figure class="used-item">
+                <img
+                  class="used"
+                  src={`/api/jobs/${job.id}/pictures/${thumbName(picture.file)}`}
+                  alt={picture.label}
+                  title={picture.label}
+                />
+                <figcaption>{picture.label}</figcaption>
+              </figure>
+            {/each}
+          </div>
+        {/if}
         {#if job.failure && !several}
           <p class="reason">{job.failure.message}</p>
         {/if}
@@ -1217,19 +1153,13 @@
       onclose={closeModels}
     />
   {/if}
-  {#if after}
-    <AfterWindow
-      {job}
-      frame={after}
-      {onordered}
-      onclose={() => (after = null)}
-    />
-  {/if}
-  {#if keeping}
-    <TemplateWindow
-      label={job.label}
-      asked={{ kind: "save", job, take: keeping }}
-      onclose={() => (keeping = null)}
+  {#if jobMenu}
+    <Menu
+      label="この仕事のメニュー"
+      x={jobMenu.x}
+      y={jobMenu.y}
+      items={jobMenuItems}
+      onclose={closeJobMenu}
     />
   {/if}
 </section>
@@ -1246,18 +1176,27 @@
   .detail-head
     display: flex
     align-items: center
-    gap: var(--sp-2)
+    gap: var(--sp-1)
+    min-height: 40px
     padding: var(--sp-1) var(--sp-2) var(--sp-1) var(--sp-3)
     border-bottom: 1px solid var(--c-border)
     border-radius: calc(var(--radius-md) - 1px) calc(var(--radius-md) - 1px) 0 0
     background: var(--c-wash-raised)
 
+    .meta
+      min-width: 0
+      overflow: hidden
+      text-overflow: ellipsis
+      white-space: nowrap
+
   .back-btn
     display: inline-flex
+    flex-shrink: 0
     align-items: center
-    gap: var(--sp-1)
+    gap: 2px
     padding: var(--sp-1) var(--sp-2)
     font-size: var(--fs-sm)
+    white-space: nowrap
 
   @media (min-width: 800px)
     .back-btn
@@ -1267,9 +1206,21 @@
     .close-btn
       display: none
 
+  .role-chip
+    flex-shrink: 0
+    padding: 1px 7px
+    border-radius: var(--radius-full)
+    background: var(--c-accent-subtle)
+    color: var(--c-accent)
+    font-size: var(--fs-xs)
+    font-weight: 600
+    white-space: nowrap
+
   .nav-btns
     display: flex
+    flex-shrink: 0
     align-items: center
+    gap: 2px
     margin-left: auto
 
     .icon-btn:disabled
@@ -1278,6 +1229,18 @@
 
       &:hover
         background: transparent
+
+  @media (max-width: 399.98px)
+    .detail-head
+      padding-left: var(--sp-2)
+
+    .nav-btns .icon-btn
+      width: 28px
+      height: 28px
+
+    .stop-btn
+      padding: 2px 6px
+      font-size: 11px
 
   .prompt-head
     display: flex
@@ -1327,6 +1290,18 @@
     &.danger
       color: var(--c-danger)
 
+  .stop-btn
+    display: inline-flex
+    flex-shrink: 0
+    align-items: center
+    gap: var(--sp-1)
+    min-height: 28px
+    padding: 2px var(--sp-2)
+    margin-right: var(--sp-1)
+    font-size: var(--fs-xs)
+    color: var(--c-danger)
+    white-space: nowrap
+
   video
     display: block
     width: 100%
@@ -1354,27 +1329,6 @@
 
     &:focus-visible
       outline-offset: -2px
-
-  .cut
-    display: flex
-    flex-wrap: wrap
-    align-items: center
-    gap: var(--sp-1)
-    padding: var(--sp-2) var(--sp-3)
-    border-bottom: 1px solid var(--c-border)
-
-    .at
-      min-width: 5.5em
-      color: var(--c-muted)
-      font-size: var(--fs-sm)
-      font-variant-numeric: tabular-nums
-      text-align: center
-
-    .ends
-      display: flex
-      flex-wrap: wrap
-      gap: var(--sp-2)
-      margin-left: auto
 
   .aside
     display: flex
@@ -1508,6 +1462,7 @@
     color: var(--c-on-surface)
     font-size: 13px
     font-weight: 500
+    text-decoration: none
     cursor: pointer
     white-space: nowrap
 
@@ -1515,6 +1470,7 @@
       background: var(--c-hover-1)
 
     &:disabled
+      opacity: 0.45
       cursor: default
 
     &.active
@@ -1525,6 +1481,58 @@
     &.next-review
       border-color: var(--c-accent)
       color: var(--c-accent)
+
+  .reroll-bar
+    display: flex
+    flex-wrap: wrap
+    align-items: center
+    gap: 6px
+    padding: var(--sp-2)
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-sm)
+    background: var(--c-surface)
+
+  .reroll-label
+    display: inline-flex
+    align-items: center
+    gap: var(--sp-1)
+    margin-right: var(--sp-1)
+    color: var(--c-muted)
+    font-size: var(--fs-xs)
+    font-weight: 600
+    white-space: nowrap
+
+  .reroll-quality
+    padding: 1px 6px
+    border-radius: var(--radius-full)
+    background: var(--c-accent-subtle)
+    color: var(--c-accent)
+    font-size: 11px
+    font-weight: 600
+
+  .reroll-btn
+    display: inline-flex
+    align-items: center
+    gap: var(--sp-1)
+    min-height: 30px
+    padding: 2px 10px
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-full)
+    background: var(--c-surface-raised)
+    color: var(--c-on-surface)
+    font-size: var(--fs-xs)
+    font-weight: 500
+    cursor: pointer
+    white-space: nowrap
+
+    &:hover:not(:disabled)
+      border-color: var(--c-accent)
+      background: var(--c-accent-subtle)
+      color: var(--c-accent)
+
+    &:disabled
+      opacity: 0.45
+      cursor: default
 
   .takes-row
     display: flex
@@ -1637,14 +1645,6 @@
     color: var(--c-accent)
     font-weight: 700
 
-  .foot
-    display: flex
-    flex-wrap: wrap
-    align-items: center
-    gap: var(--sp-2)
-    padding-top: var(--sp-1)
-    border-top: 1px solid var(--c-border)
-
   .meta
     color: var(--c-muted)
     font-size: var(--fs-xs)
@@ -1656,33 +1656,29 @@
     overflow-wrap: anywhere
     white-space: normal
 
+  .used-row
+    display: flex
+    flex-wrap: wrap
+    gap: var(--sp-2)
+    margin-top: var(--sp-2)
+
+  .used-item
+    display: flex
+    flex-direction: column
+    align-items: center
+    gap: 2px
+    margin: 0
+
+    figcaption
+      color: var(--c-muted)
+      font-size: 11px
+
   .used
-    width: 48px
-    height: 30px
+    width: 56px
+    height: 36px
     border: 1px solid var(--c-border)
     border-radius: var(--radius-sm)
     object-fit: cover
-
-  .actions
-    display: flex
-    flex-wrap: wrap
-    justify-content: flex-end
-    gap: var(--sp-1)
-    margin-left: auto
-
-    .icon-btn:disabled, .icon-btn[aria-disabled="true"]
-      opacity: 0.5
-      cursor: default
-
-      &:hover
-        background: transparent
-
-  .unseen
-    visibility: hidden
-
-  @media (max-width: 359.98px)
-    .actions
-      gap: 0
 
   .midway
     display: flex

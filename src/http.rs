@@ -67,6 +67,7 @@ pub fn app(desk: Arc<Desk>) -> Router {
             get(template_picture).delete(remove_template_picture),
         )
         .route("/jobs", get(jobs).post(order))
+        .route("/jobs/keyframe", post(import_keyframe))
         .route("/jobs/{id}", patch(change_job).delete(delete))
         .route("/jobs/{id}/cancel", post(cancel))
         .route("/jobs/{id}/video", get(video))
@@ -207,6 +208,16 @@ fn missing(missing: Missing, named: bool) -> Response {
             StatusCode::BAD_REQUEST,
             "megapixels_out_of_range",
             "megapixels is outside 0.1 to 2.0",
+        ),
+        Missing::CountOutOfRange(most) => problem(
+            StatusCode::BAD_REQUEST,
+            "count_out_of_range",
+            format!("count is a whole number from 1 to {most}"),
+        ),
+        Missing::TooManyBatchTakes(most) => problem(
+            StatusCode::BAD_REQUEST,
+            "too_many_takes",
+            format!("at most {most} takes can be queued at once"),
         ),
         Missing::Storage(message) => problem(StatusCode::INTERNAL_SERVER_ERROR, "storage", message),
     }
@@ -785,6 +796,22 @@ struct JobChange {
     chosen: Chosen,
     /// Whether the job is pinned as a milestone asset of its label.
     milestone: Option<bool>,
+    /// Which Storyboard keyframe pair (`[start_id, end_id]`) a video bridges, or `null` to clear.
+    #[serde(default)]
+    between: BetweenChange,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+enum BetweenChange {
+    #[default]
+    Unsaid,
+    Set(Option<[String; 2]>),
+}
+
+impl<'de> Deserialize<'de> for BetweenChange {
+    fn deserialize<D: serde::Deserializer<'de>>(field: D) -> Result<Self, D::Error> {
+        Option::<[String; 2]>::deserialize(field).map(Self::Set)
+    }
 }
 
 /// What a change says of the take a job uses.
@@ -816,6 +843,7 @@ async fn change_job(
     // and a move that is refused takes earlier changes back.
     let before_chosen = job.chosen;
     let before_milestone = job.milestone;
+    let before_between = job.between.clone();
     let mut changed = job;
     if let Chosen::Take(chosen) = change.chosen {
         match desk.choose(&id, chosen) {
@@ -834,10 +862,27 @@ async fn change_job(
             }
         }
     }
+    if let BetweenChange::Set(between) = change.between {
+        match desk.set_between(&id, between) {
+            Ok(job) => changed = job,
+            Err(refused) => {
+                if change.milestone.is_some() {
+                    let _ = desk.set_milestone(&id, before_milestone);
+                }
+                if matches!(change.chosen, Chosen::Take(_)) {
+                    let _ = desk.choose(&id, before_chosen);
+                }
+                return missing(refused, false);
+            }
+        }
+    }
     if let Some(label) = &change.label {
         match desk.relabel(&id, label) {
             Ok(job) => changed = job,
             Err(refused) => {
+                if changed.between != before_between {
+                    let _ = desk.set_between(&id, before_between);
+                }
                 if change.milestone.is_some() {
                     let _ = desk.set_milestone(&id, before_milestone);
                 }
@@ -862,6 +907,7 @@ struct NewTake {
     models: Option<Vec<String>>,
     steps: Option<u32>,
     megapixels: Option<f64>,
+    count: Option<u32>,
 }
 
 impl NewTake {
@@ -874,6 +920,7 @@ impl NewTake {
             models,
             sample_steps: self.steps,
             megapixels: self.megapixels,
+            count: self.count.unwrap_or(1),
         })
     }
 }
@@ -1050,6 +1097,9 @@ struct Form {
     takes: Option<u32>,
     sample_steps: Option<u32>,
     megapixels: Option<f64>,
+    count: Option<u32>,
+    between_first: Option<String>,
+    between_last: Option<String>,
     /// The slot of the file that was the part read just before: the depot item it came from
     /// may follow it.
     just_filed: Option<&'static str>,
@@ -1132,7 +1182,7 @@ fn field(form: &mut Form, name: &str, value: &str) -> Result<(), String> {
         "raw" => form.raw = matches!(value, "true" | "1" | "on"),
         "seconds" => form.seconds = Some(value.parse().map_err(|_| bad())?),
         "shape" => form.shape = Shape::parse(value).ok_or_else(bad)?,
-        "seed" | "steps" | "megapixels" if value.trim().is_empty() => {}
+        "seed" | "steps" | "megapixels" | "count" if value.trim().is_empty() => {}
         "seed" => form.seed = Some(value.trim().parse().map_err(|_| bad())?),
         "first" => form.first = Some(Source::parse(value).ok_or_else(bad)?),
         "last" => form.last = Some(Source::parse(value).ok_or_else(bad)?),
@@ -1150,6 +1200,19 @@ fn field(form: &mut Form, name: &str, value: &str) -> Result<(), String> {
         "takes" => form.takes = Some(value.trim().parse().map_err(|_| bad())?),
         "steps" => form.sample_steps = Some(value.trim().parse().map_err(|_| bad())?),
         "megapixels" => form.megapixels = Some(value.trim().parse().map_err(|_| bad())?),
+        "count" => form.count = Some(value.trim().parse().map_err(|_| bad())?),
+        "between_first" => {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                form.between_first = Some(trimmed.to_owned());
+            }
+        }
+        "between_last" => {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                form.between_last = Some(trimmed.to_owned());
+            }
+        }
         "first_depot" | "last_depot" | "base_depot" | "ref_depot" => {
             let slot = name.trim_end_matches("_depot");
             came_from(form, filed, slot, value)?;
@@ -1233,6 +1296,20 @@ fn refusal(refusal: Refusal) -> Response {
             None,
         ),
         Refusal::Templates(why) => return untemplated_order(why),
+        Refusal::Storage(message) => {
+            return problem(StatusCode::INTERNAL_SERVER_ERROR, "storage", message);
+        }
+        other => refusal_option(&other),
+    };
+    (
+        status,
+        Json(json!({"error": error, "message": message, "slot": slot})),
+    )
+        .into_response()
+}
+
+fn refusal_option(refusal: &Refusal) -> (&'static str, String, Option<String>) {
+    match refusal {
         Refusal::SampleStepsOutOfRange(most) => (
             "steps_out_of_range",
             format!("steps is a whole number from 1 to {most}"),
@@ -1245,18 +1322,21 @@ fn refusal(refusal: Refusal) -> Response {
         ),
         Refusal::VideoOptionsNotOffered => (
             "video_options_not_offered",
-            "steps and megapixels are offered for videos only".to_owned(),
+            "steps, megapixels and between are offered for videos only".to_owned(),
             None,
         ),
-        Refusal::Storage(message) => {
-            return problem(StatusCode::INTERNAL_SERVER_ERROR, "storage", message);
-        }
-    };
-    (
-        status,
-        Json(json!({"error": error, "message": message, "slot": slot})),
-    )
-        .into_response()
+        Refusal::CountOutOfRange(most) => (
+            "count_out_of_range",
+            format!("count is a whole number from 1 to {most}"),
+            None,
+        ),
+        Refusal::TooManyBatchTakes(most) => (
+            "too_many_takes",
+            format!("at most {most} takes can be queued at once"),
+            None,
+        ),
+        _ => unreachable!("handled in refusal"),
+    }
 }
 
 /// The answer to an order of templates that was not taken.
@@ -1318,6 +1398,15 @@ async fn read_order(desk: &Desk, mut multipart: Multipart) -> Result<Order, Resp
         field(&mut form, &name, &value).map_err(invalid)?;
     }
     let models = named(form.model, form.models).map_err(|e| invalid(e.to_owned()))?;
+    let between = match (form.between_first, form.between_last) {
+        (Some(a), Some(b)) => Some([a, b]),
+        (None, None) => None,
+        _ => {
+            return Err(invalid(
+                "between_first and between_last must be given together".to_owned(),
+            ));
+        }
+    };
     Ok(Order {
         kind: form.kind,
         instruction: form.instruction,
@@ -1338,6 +1427,8 @@ async fn read_order(desk: &Desk, mut multipart: Multipart) -> Result<Order, Resp
         takes: form.takes,
         sample_steps: form.sample_steps,
         megapixels: form.megapixels,
+        count: form.count.unwrap_or(1),
+        between,
     })
 }
 
@@ -1347,6 +1438,59 @@ async fn order(State(desk): State<Arc<Desk>>, multipart: Multipart) -> Response 
         Err(invalid) => return invalid,
     };
     match desk.order(order).await {
+        Ok(job) => (StatusCode::CREATED, card(&job)).into_response(),
+        Err(refused) => refusal(refused),
+    }
+}
+
+/// Imports an existing picture (uploaded file or `depot:<source>/<path>`) straight onto the
+/// label's Storyboard as a finished keyframe still.
+async fn import_keyframe(State(desk): State<Arc<Desk>>, mut multipart: Multipart) -> Response {
+    let invalid = |message: String| problem(StatusCode::BAD_REQUEST, "invalid", message);
+    let mut label: Option<String> = None;
+    let mut title: Option<String> = None;
+    let mut picture: Option<Source> = None;
+    while let Some(part) = match multipart.next_field().await {
+        Ok(part) => part,
+        Err(e) => return invalid(e.to_string()),
+    } {
+        let name = part.name().unwrap_or("").to_owned();
+        if let Some(file) = part.file_name() {
+            if name != "picture" {
+                return invalid(format!("unknown file field {name:?}"));
+            }
+            let handed = file.to_owned();
+            let bytes = match part.bytes().await {
+                Ok(bytes) => bytes,
+                Err(e) => return invalid(e.to_string()),
+            };
+            picture = Some(Source::Upload {
+                bytes: bytes.to_vec(),
+                name: Some(handed),
+                depot: None,
+            });
+            continue;
+        }
+        let value = match part.text().await {
+            Ok(value) => value,
+            Err(e) => return invalid(e.to_string()),
+        };
+        match name.as_str() {
+            "label" => label = Some(value),
+            "title" => title = Some(value),
+            "picture" => {
+                let Some(parsed) = Source::parse(&value) else {
+                    return invalid(format!("picture: {value:?} is not understood"));
+                };
+                picture = Some(parsed);
+            }
+            _ => return invalid(format!("unknown field {name:?}")),
+        }
+    }
+    let Some(source) = picture else {
+        return invalid("picture is required".to_owned());
+    };
+    match desk.import_keyframe(label, source, title).await {
         Ok(job) => (StatusCode::CREATED, card(&job)).into_response(),
         Err(refused) => refusal(refused),
     }
@@ -2060,17 +2204,19 @@ mod tests {
                     models,
                     sample_steps: None,
                     megapixels: None,
+                    count: 1,
                 }),
                 "{body}"
             );
         }
         assert_eq!(
-            asked(json!({"steps": 2, "megapixels": 0.2})),
+            asked(json!({"steps": 2, "megapixels": 0.2, "count": 3})),
             Ok(NewTakes {
                 seed: NewSeed::Fresh,
                 models: Vec::new(),
                 sample_steps: Some(2),
                 megapixels: Some(0.2),
+                count: 3,
             })
         );
         for bad in [

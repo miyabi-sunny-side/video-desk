@@ -11,6 +11,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { fakeDesk, sample, type Desk } from "../testing/desk";
 import {
   POLL_MS,
+  againOf,
   cardOf,
   cards,
   chooseFiles,
@@ -18,6 +19,7 @@ import {
   enableReorder,
   fill,
   grip,
+  jobMenuAct,
   listed,
   make,
   open,
@@ -78,7 +80,7 @@ it("a video of one second is chosen and ordered", async () => {
   await toWorkbench();
   await fireEvent.click(screen.getByText("5 秒", { exact: true }));
   const d2 = await unfold(card);
-  await fireEvent.click(within(d2).getByRole("button", { name: "直して作る" }));
+  await jobMenuAct(d2, "条件を直して作り直す");
   await waitFor(() =>
     expect(
       screen.getByRole<HTMLInputElement>("radio", { name: "1 秒" }).checked,
@@ -140,9 +142,7 @@ it("a failure says what went wrong, and the order can be made again", async () =
   await fireEvent.click(within(detail()).getByText("詳しく"));
   expect(detail().textContent).toContain("HTTP 500");
 
-  await fireEvent.click(
-    within(detail()).getByRole("button", { name: "同じ内容でもう一度作る" }),
-  );
+  await fireEvent.click(againOf(detail()));
   await waitFor(() => expect(desk.jobs[0].takes).toHaveLength(2));
   desk.becomes(job.id, "failed-again");
   await poll();
@@ -180,15 +180,14 @@ it("an order without words is refused, and a job is deleted after a question", a
   );
 
   await unfold(cardOf("猫"));
-  const bin = () => within(detail()).getByRole("button", { name: "消す" });
-  await fireEvent.click(bin());
+  await jobMenuAct(detail(), "この仕事を丸ごと消す");
   const dialog = () => screen.getByRole("dialog", { name: "動画を消す" });
   await fireEvent.click(
     within(dialog()).getByRole("button", { name: "やめる" }),
   );
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(cards()).toHaveLength(1);
-  await fireEvent.click(bin());
+  await jobMenuAct(detail(), "この仕事を丸ごと消す");
   await fireEvent.click(within(dialog()).getByRole("button", { name: "消す" }));
   await waitFor(() => expect(cards()).toHaveLength(0));
   expect(
@@ -286,9 +285,7 @@ it("a desk with one model offers no choice, and makes its videos with that one",
   );
 
   const before = cards().length;
-  await fireEvent.click(
-    within(detail()).getByRole("button", { name: "同じ内容でもう一度作る" }),
-  );
+  await fireEvent.click(againOf(detail()));
   await waitFor(() => expect(desk.jobs[0].takes).toHaveLength(2));
   desk.becomes(job.id, "done-again");
   await poll();
@@ -303,11 +300,12 @@ it("a desk with one model offers no choice, and makes its videos with that one",
   );
 });
 
-it("a desk without image models offers no still", async () => {
+it("a desk without image models offers no keyframe still mode", async () => {
   desk = fakeDesk({ info: "info.one" });
   await ready(desk);
-  expect(screen.queryByRole("group", { name: "作る物" })).toBeNull();
-  expect(screen.queryByRole("radio", { name: "静止画" })).toBeNull();
+  expect(screen.queryByRole("radio", { name: "キーフレーム" })).toBeNull();
+  expect(screen.getByRole("radio", { name: "構図ガチャ" })).toBeTruthy();
+  expect(screen.getByRole("radio", { name: "本動画" })).toBeTruthy();
   expect(screen.getByRole("group", { name: "長さ" })).toBeTruthy();
 
   const job = await order(desk, "猫があくびをする");
@@ -316,15 +314,11 @@ it("a desk without image models offers no still", async () => {
   const card = () => cardOf("猫があくびをする");
   await waitFor(() => expect(card().querySelector("video")).not.toBeNull());
   await unfold(card());
-  await fireEvent.click(
-    within(detail()).getByRole("button", { name: "コマを切り出す" }),
-  );
-  const cut = within(detail()).getByRole("group", { name: "コマを切り出す" });
   expect(
-    [...cut.querySelectorAll(".ends button")].map((one) =>
-      one.textContent?.trim(),
-    ),
-  ).toEqual(["開始画", "終了画", "設定画"]);
+    within(detail()).queryByRole("button", {
+      name: /キーフレーム作成$/,
+    }),
+  ).toBeNull();
 });
 
 it("a job under way goes on when the server is started again, and the page follows it", async () => {

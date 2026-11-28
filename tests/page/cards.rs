@@ -9,9 +9,9 @@ use super::{
     shows, takes_over, to_list, to_workbench, unfold, until_is, wholly_in_sight,
 };
 
-/// The colour of the button called `name` on the open detail stage, as a computed style says it.
-const COLOUR: &str =
-    "return getComputedStyle(desk.one('button', arguments[0], desk.detail())).color;";
+/// The colour of the menu item called `name` in the open job menu, as a computed style says it.
+const MENU_COLOUR: &str =
+    "return getComputedStyle(desk.one('menuitem', arguments[0], desk.menu())).color;";
 
 async fn the_icon_that_deletes_is_in_the_colour_of_danger(page: Arc<Page>, desk: Arc<Rig>) {
     page.open(&desk.url("/")).await;
@@ -31,27 +31,29 @@ async fn the_icon_that_deletes_is_in_the_colour_of_danger(page: Arc<Page>, desk:
             .js("return desk.resolved('--c-on-surface');", Value::Null)
             .await;
         assert_ne!(danger, ink, "danger and ink differ in the {theme}");
+        click(
+            &page,
+            "desk.one('button', 'この仕事のメニュー', desk.detail())",
+            Value::Null,
+        )
+        .await;
         until_is(
             &page,
-            &format!("消す is in the colour of danger in the {theme}"),
-            COLOUR,
-            json!(["消す"]),
+            &format!("この仕事を丸ごと消す is in the colour of danger in the {theme}"),
+            MENU_COLOUR,
+            json!(["この仕事を丸ごと消す"]),
             danger,
         )
         .await;
-        for other in [
-            "ラベルを移す",
-            "コマを切り出す",
-            "同じ内容でもう一度作る",
-            "直して作る",
-        ] {
+        for other in ["条件を直して作り直す", "ラベルを移す"] {
             assert_eq!(
-                page.js(COLOUR, json!([other])).await,
+                page.js(MENU_COLOUR, json!([other])).await,
                 ink,
                 "{other} in the {theme}"
             );
         }
         page.shot(&format!("card-open-{theme}"), true).await;
+        page.key("Escape").await;
     }
 }
 
@@ -677,15 +679,13 @@ async fn the_focus_of_a_stop_that_goes_out_of_sight_stays_on_its_card(
     page.open(&desk.url("/")).await;
     cards_are(&page, 1, false).await;
     unfold(&page, 0).await;
-    let stopper = "desk.detail().querySelector('.actions [aria-label=\"止める\"]')";
+    let stopper = "desk.one('button', '止める', desk.detail())";
     shows(&page, stopper, Value::Null).await;
     click(&page, stopper, Value::Null).await;
     gone(&page, stopper, Value::Null).await;
-    let kept = format!(
-        "const detail = desk.detail(), now = document.activeElement; \
-         return now !== document.body && now !== {stopper} && detail.contains(now);"
-    );
-    page.until("the focus goes on to the detail stage", &kept, Value::Null)
+    let kept = "const detail = desk.detail(), now = document.activeElement; \
+         return now !== document.body && detail.contains(now);";
+    page.until("the focus goes on to the detail stage", kept, Value::Null)
         .await;
     // and stays there once the page is drawn again
     let drawn = format!(

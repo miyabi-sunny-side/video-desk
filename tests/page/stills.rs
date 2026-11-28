@@ -5,16 +5,21 @@ use std::sync::Arc;
 
 use super::{
     Group, IMAGE_B, IMAGE_Q, IMAGE_Q_FULL, LOOKS, LOOKS_AT_800, Page, Rig, aim, box_of, cards_are,
-    choose_model, click, fill, gone, in_sight, made, nothing_spills, number, png, sent, shows,
-    to_list, to_workbench, unfold, within,
+    choose_model, click, fill, in_sight, made, nothing_spills, number, png, shows, to_list,
+    to_workbench, unfold, within,
 };
 
-/// Chooses between a video and a still with the mouse: its name is what is pressed.
+/// Chooses the creation mode (`動画` -> `構図ガチャ`, `静止画` -> `キーフレーム`, or `本動画`).
 async fn pick_kind(page: &Page, name: &str) {
+    let mode = match name {
+        "動画" => "構図ガチャ",
+        "静止画" => "キーフレーム",
+        other => other,
+    };
     click(
         page,
-        "desk.text(arguments[0], desk.one('group', '作る物'))",
-        json!([name]),
+        "desk.text(arguments[0], desk.one('group', '作成モード'))",
+        json!([mode]),
     )
     .await;
 }
@@ -103,21 +108,14 @@ async fn newest_is(page: &Page, said: Option<&str>) {
 }
 
 async fn a_frame_becomes_the_picture_a_still_changes(page: Arc<Page>, desk: Arc<Rig>) {
-    // the rest is page.still.test.ts's (jsdom): here, that the words of the form come into
-    // sight with the frame
+    // the rest is page.still.test.ts's (jsdom): here, that 1-tap 最終コマでキーフレーム作成
+    // brings the keyframe workbench words into sight with the captured frame
     page.open(&desk.url("/")).await;
     cards_are(&page, 1, true).await;
-    pick_kind(&page, "静止画").await;
     unfold(&page, 0).await;
     click(
         &page,
-        "desk.one('button', 'コマを切り出す', desk.detail())",
-        Value::Null,
-    )
-    .await;
-    click(
-        &page,
-        "desk.one('button', '元画像', desk.one('group', 'コマを切り出す', desk.detail()))",
+        "desk.one('button', '最終コマでキーフレーム作成', desk.detail())",
         Value::Null,
     )
     .await;
@@ -176,21 +174,22 @@ async fn stills_fit(page: Arc<Page>, desk: Arc<Rig>) {
         nothing_spills(&page, &format!("{theme}, {width}px, made")).await;
     }
 
-    // what a still is used as next, and the frame of a video that becomes one (detail stage)
+    // still and video detail action bars & reroll bars stay within the window in every look
     page.look("light", 1280, 800).await;
     unfold(&page, 0).await;
-    click(
-        &page,
-        "desk.one('button', '次に使う', desk.detail())",
-        Value::Null,
-    )
-    .await;
     for (theme, width) in LOOKS_AT_800 {
-        let at = format!("{theme}, {width}px, still-use");
+        let at = format!("{theme}, {width}px, still-detail");
         page.look(theme, width, 800).await;
         buttons_within(
             &page,
-            "desk.one('group', 'この静止画を次に使う', desk.detail())",
+            "desk.one('group', 'この候補への操作', desk.detail())",
+            width,
+            &at,
+        )
+        .await;
+        buttons_within(
+            &page,
+            "desk.one('group', 'ガチャ追加', desk.detail())",
             width,
             &at,
         )
@@ -200,18 +199,19 @@ async fn stills_fit(page: Arc<Page>, desk: Arc<Rig>) {
     }
     page.look("light", 1280, 800).await;
     unfold(&page, 2).await;
-    click(
-        &page,
-        "desk.one('button', 'コマを切り出す', desk.detail())",
-        Value::Null,
-    )
-    .await;
     for (theme, width) in LOOKS_AT_800 {
-        let at = format!("{theme}, {width}px, video-cut");
+        let at = format!("{theme}, {width}px, video-detail");
         page.look(theme, width, 800).await;
         buttons_within(
             &page,
-            "desk.one('group', 'コマを切り出す', desk.detail())",
+            "desk.one('group', 'この候補への操作', desk.detail())",
+            width,
+            &at,
+        )
+        .await;
+        buttons_within(
+            &page,
+            "desk.one('group', 'ガチャ追加', desk.detail())",
             width,
             &at,
         )
@@ -444,163 +444,120 @@ async fn rows_of_a_still_fit(page: Arc<Page>, desk: Arc<Rig>) {
     .await;
 }
 
-/// Twenty templates of the default label, kept from a made still that changed a picture with
-/// seven reference pictures: some with long names, every one with a long prompt.
-pub(super) async fn twenty_templates(desk: &Rig) {
-    let part = |name: String, width: u32| {
-        reqwest::multipart::Part::bytes(png(width, 36))
-            .file_name(name)
-            .mime_str("image/png")
-            .unwrap()
-    };
-    let mut form = reqwest::multipart::Form::new()
-        .text("kind", "still")
-        .text(
-            "instruction",
-            "窓辺の猫の毛を真っ白にして、背景の壁を淡い青に塗り直す",
-        )
-        .part("base", part("base.png".into(), 64));
-    for n in 1..=7 {
-        form = form.part("ref", part(format!("ref{n}.png"), 40 + n * 8));
-    }
+/// Imports a keyframe directly via the API for Storyboard layout and bridging checks.
+async fn import_kf(desk: &Rig, title: &str, width: u32, height: u32) -> String {
+    let part = reqwest::multipart::Part::bytes(png(width, height))
+        .file_name("kf.png")
+        .mime_str("image/png")
+        .unwrap();
+    let form = reqwest::multipart::Form::new()
+        .text("label", "default")
+        .text("title", title.to_owned())
+        .part("picture", part);
     let answer = desk
         .http
-        .post(desk.url("/api/jobs"))
+        .post(desk.url("/api/jobs/keyframe"))
         .multipart(form)
         .send()
         .await
         .unwrap();
-    assert_eq!(
-        answer.status(),
-        201,
-        "the still the templates are kept from"
-    );
-    let job: Value = answer.json().await.unwrap();
-    let id = job["id"].as_str().unwrap().to_owned();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while super::jobs(desk, "default").await[0]["phase"] != "done" {
-        assert!(std::time::Instant::now() < deadline, "the still is made");
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
-    for n in 1..=20 {
-        let name = match n % 3 {
-            0 => format!("背景をすっきりと白一色にまとめる長い名前 {n}"),
-            1 => format!("線 {n}"),
-            _ => format!("影を消して床の反射も抑える {n}"),
-        };
-        let prompt = format!(
-            "{n}: Change the fur of the cat in <image1> to pure white, and repaint the wall behind it in a pale blue like the cloth in <image2>. Keep the window frame, the light from the left and everything else in the picture unchanged."
-        );
-        sent(
-            desk,
-            reqwest::Method::POST,
-            "/api/labels/default/templates",
-            json!({"job": id, "take": 1, "name": name, "prompt": prompt}),
-        )
-        .await;
-    }
+    assert_eq!(answer.status(), 201, "import keyframe {title}");
+    let body: Value = answer.json().await.unwrap();
+    body["id"].as_str().unwrap().to_owned()
 }
 
-/// The box `inner` lies within the window `width` wide and `height` high.
-pub(super) fn in_window(inner: [f64; 4], width: u32, height: u32, what: &str) {
-    within(inner, 0.0, f64::from(width), what);
-    assert!(
-        inner[1] >= -0.5 && inner[1] + inner[3] <= f64::from(height) + 0.5,
-        "{what}: {inner:?} lies beyond the height {height}"
-    );
-}
-
-/// The window that tidies twenty templates (long names, long prompts, seven pictures each),
-/// the window that keeps a still as one, and the form of a still with its picture first:
-/// within the window and readable, broad and narrow, dark and light.
-async fn templates_fit(page: Arc<Page>, desk: Arc<Rig>) {
-    // what they offer and do is page.templates.test.ts's (jsdom): here, that they fit
+/// Director's Storyboard end-to-end: 2 imported keyframes -> 1-tap `KF 1 → KF 2 の本動画を作る`
+/// bridges them at 2step -> cut appears between KF 1 and KF 2 -> fits cleanly across dark/light
+/// and desktop/mobile viewports without horizontal spill.
+async fn storyboard_fits_and_bridges_keyframes(page: Arc<Page>, desk: Arc<Rig>) {
+    page.look("dark", 1280, 800).await;
     page.open(&desk.url("/")).await;
-    let tidy = "desk.dialog('調整テンプレートを整理')";
-    let save = "desk.dialog('調整テンプレートとして保存')";
+    let sb = "desk.one('region', '絵コンテ')";
+    shows(&page, sb, Value::Null).await;
+    shows(
+        &page,
+        &format!("desk.one('button', 'KF 1 → KF 2 の本動画を作る', {sb})"),
+        Value::Null,
+    )
+    .await;
+    // 1-tap bridge opens 本動画 with 開始画 + 終了画 + Storyboard banner + 2step default
+    click(
+        &page,
+        &format!("desk.one('button', 'KF 1 → KF 2 の本動画を作る', {sb})"),
+        Value::Null,
+    )
+    .await;
+    shows(
+        &page,
+        "desk.one('button', '開始画を替える', desk.slot('開始画'))",
+        Value::Null,
+    )
+    .await;
+    shows(
+        &page,
+        "desk.one('button', '終了画を替える', desk.slot('終了画'))",
+        Value::Null,
+    )
+    .await;
+    shows(
+        &page,
+        "desk.text('絵コンテ：KF 1 → KF 2 の本動画')",
+        Value::Null,
+    )
+    .await;
+    fill(&page, "desk.words()", "笑顔でこちらを向くカット").await;
+    click(&page, "desk.make()", Value::Null).await;
+    shows(
+        &page,
+        &format!("desk.text('カット 1→2', {sb})"),
+        Value::Null,
+    )
+    .await;
+    page.until(
+        "the bridging cut is finished",
+        "return document.querySelector('[data-cut] video') !== null;",
+        Value::Null,
+    )
+    .await;
+
+    // Inspect across dark/light desktop & mobile viewports
     for (theme, width) in [
         ("dark", 1280),
         ("light", 1280),
-        ("dark", 360),
-        ("light", 360),
+        ("dark", 400),
+        ("light", 400),
+        ("dark", 320),
     ] {
-        let at = format!("{theme}, {width}px");
-        page.look(theme, width, 640).await;
-        click(&page, "desk.one('button', 'メニュー')", Value::Null).await;
-        click(&page, "desk.one('button', '調整テンプレート')", Value::Null).await;
-        shows(&page, tidy, Value::Null).await;
-        let window = box_of(&page, tidy, Value::Null).await;
-        in_window(window, width, 640, &at);
-        nothing_spills(&page, &at).await;
-        // every field, button and picture lies within the window, and the prompt is given
-        // most of its width
-        let parts = page
-            .js(
-                &format!("return [...{tidy}.querySelectorAll('li textarea, li select, li button, li img')].map(desk.box);"),
-                Value::Null,
-            )
-            .await;
-        let parts = parts.as_array().unwrap();
-        // the name, the prompt, the model, three buttons; and each of seven pictures with the
-        // button that moves it, the one that takes it out, and the one that adds more
-        assert_eq!(parts.len(), 20 * (2 + 1 + 3 + 7 * 3 + 1), "{at}");
-        for found in parts {
-            let found = [0, 1, 2, 3].map(|n| number(&found[n]));
-            within(found, window[0], window[0] + window[2], &at);
+        let at = format!("storyboard {theme} {width}px");
+        page.look(theme, width, 800).await;
+        if width < 800 {
+            click(&page, "desk.mobileTab('絵コンテ')", Value::Null).await;
         }
-        let prompt = box_of(
-            &page,
-            &format!("desk.one('textbox', '1 番目の prompt', {tidy})"),
-            Value::Null,
-        )
-        .await;
-        assert!(
-            prompt[2] >= window[2] - 2.0 * 16.0 - 2.0,
-            "{at}: {prompt:?} {window:?}"
-        );
-        page.shot(&format!("template-tidy-{theme}-{width}"), false)
-            .await;
-        page.key("Escape").await;
-        gone(&page, tidy, Value::Null).await;
-
-        // the window that keeps the still as a template
-        unfold(&page, 0).await;
-        click(
-            &page,
-            "desk.one('button', '調整テンプレートとして保存', desk.detail())",
-            Value::Null,
-        )
-        .await;
-        shows(&page, save, Value::Null).await;
-        let window = box_of(&page, save, Value::Null).await;
-        in_window(window, width, 640, &at);
         nothing_spills(&page, &at).await;
-        let parts = page
-            .js(
-                &format!("return [...{save}.querySelectorAll('input, select, textarea, button, img')].map(desk.box);"),
-                Value::Null,
-            )
+        page.shot(&format!("storyboard-{theme}-{width}"), true)
             .await;
-        for found in parts.as_array().unwrap() {
-            let found = [0, 1, 2, 3].map(|n| number(&found[n]));
-            within(found, window[0], window[0] + window[2], &at);
-        }
-        page.shot(&format!("template-save-{theme}-{width}"), false)
-            .await;
-        page.key("Escape").await;
-        gone(&page, save, Value::Null).await;
-
-        // the form of a still: the picture it changes above the rows
-        to_workbench(&page).await;
-        pick_kind(&page, "静止画").await;
-        let slot = box_of(&page, "desk.one('group', '元画像')", Value::Null).await;
-        let words = box_of(&page, "desk.stillWords()", Value::Null).await;
-        assert!(slot[1] + slot[3] <= words[1], "{at}: {slot:?} {words:?}");
-        nothing_spills(&page, &at).await;
-        page.shot(&format!("template-form-{theme}-{width}"), false)
-            .await;
-        pick_kind(&page, "動画").await;
     }
+
+    // Open the cut in detail view on desktop and verify clean 1-row header + reroll bar
+    page.look("dark", 1280, 800).await;
+    click(
+        &page,
+        "document.querySelector('[data-cut] .cut-main')",
+        Value::Null,
+    )
+    .await;
+    shows(&page, "desk.detail()", Value::Null).await;
+    shows(
+        &page,
+        "desk.one('button', '＋3 本', desk.detail())",
+        Value::Null,
+    )
+    .await;
+    nothing_spills(&page, "storyboard cut detail dark 1280px").await;
+    page.shot("storyboard-detail-dark-1280", true).await;
+    page.look("light", 1280, 800).await;
+    nothing_spills(&page, "storyboard cut detail light 1280px").await;
+    page.shot("storyboard-detail-light-1280", true).await;
 }
 
 pub(super) const GROUPS: &[Group] = &[
@@ -614,6 +571,16 @@ pub(super) const GROUPS: &[Group] = &[
         )],
     ),
     (
+        set_up!(|desk| {
+            import_kf(&desk, "0秒 立ち姿", 64, 36).await;
+            import_kf(&desk, "5秒 振り向き", 64, 36).await;
+        }),
+        &[test!(
+            "the Director Storyboard bridges two keyframes in 1 tap and fits every viewport",
+            storyboard_fits_and_bridges_keyframes
+        )],
+    ),
+    (
         set_up!(|_desk| {}),
         &[test!("stills fit, in the form and in the list", stills_fit)],
     ),
@@ -622,15 +589,6 @@ pub(super) const GROUPS: &[Group] = &[
         &[test!(
             "five rows of a still with pictures fit, and a tall form scrolls in itself",
             rows_of_a_still_fit
-        )],
-    ),
-    (
-        set_up!(|desk| {
-            twenty_templates(&desk).await;
-        }),
-        &[test!(
-            "the window that tidies twenty templates, the one that keeps a still and the form of a still fit",
-            templates_fit
         )],
     ),
     (

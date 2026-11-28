@@ -23,12 +23,14 @@ import {
   drop,
   fill,
   focusOn,
+  jobMenuAct,
   make,
   made,
   opener,
   order,
   paste,
   pickKind,
+  pickMode,
   png,
   poll,
   press,
@@ -212,6 +214,7 @@ it("the window of a picture gives the focus back to its slot, however it is clos
 
 it("a picture that goes into a slot, from the window, from a file, pasted or dropped, or is taken off, leaves the focus on the slot", async () => {
   await ready(desk);
+  await pickMode("本動画");
   const room = desk.info.max_refs;
   // one picture from the depot: the slot is the one that changes it now
   await click(button(slot("開始画")));
@@ -341,7 +344,7 @@ it("pictures pasted while the window of a slot is open go in as files chosen fro
   await closed("元画像を選ぶ");
   expect(fileIn("元画像")).toBe("tall.png");
   await focusOn(() => button(slot("元画像"), "元画像を替える"));
-  await pickKind("動画");
+  await pickMode("本動画");
 
   // reference pictures: those marked go in first, then the one pasted
   await click(button(empty()));
@@ -465,20 +468,20 @@ it("the question about deleting gives the focus back to its bin; a card that goe
   );
   expect(tab("解説")).toBeTruthy();
   const asked = "動画を消す";
-  const bin = () => button(detail(), "消す");
+  const moreBtn = () => button(detail(), "この仕事のメニュー");
 
-  // given up in every way: the bin that asked
+  // given up in every way: the job menu button that opened the modal
   await unfold(cards()[0]);
   for (const how of ["Escape", "やめる", "scrim"] as const) {
-    await click(bin());
+    await jobMenuAct(detail(), "この仕事を丸ごと消す");
     await focusOn(() => button(dialog(asked), "やめる"));
     await closeBy(asked, how);
-    await focusOn(bin);
+    await focusOn(moreBtn);
   }
   expect(cards()).toHaveLength(3);
 
   // deleted: the row of the card that takes its place
-  await click(bin());
+  await jobMenuAct(detail(), "この仕事を丸ごと消す");
   await click(button(dialog(asked), "消す"));
   await waitFor(() => expect(cards()).toHaveLength(2));
   expect(cards()[0].textContent).toContain("二本目");
@@ -486,14 +489,14 @@ it("the question about deleting gives the focus back to its bin; a card that goe
 
   // put under another label: the same
   await unfold(cards()[0]);
-  await click(button(detail(), "ラベルを移す"));
+  await jobMenuAct(detail(), "ラベルを移す");
   await click(button(dialog("ラベルを移す"), "解説"));
   await waitFor(() => expect(cards()).toHaveLength(1));
   await focusOn(() => opener(cards()[0]));
 
   // the last card: the words of the form
   await unfold(cards()[0]);
-  await click(bin());
+  await jobMenuAct(detail(), "この仕事を丸ごと消す");
   await click(button(dialog(asked), "消す"));
   await waitFor(() => expect(cards()).toHaveLength(0));
   await focusOn(words);
@@ -504,6 +507,7 @@ it("the windows of pictures and of deleting are opened, used and closed with the
     desk.has(text);
   }
   await ready(desk);
+  await pickMode("本動画");
   await waitFor(() =>
     expect(
       cards().flatMap((card) => [...card.querySelectorAll("video")]),
@@ -577,24 +581,29 @@ it("the windows of pictures and of deleting are opened, used and closed with the
   expect(slots("設定画")).toHaveLength(2);
   await focusOn(() => button(slots("設定画").at(-1)!));
 
-  // the question about deleting: given up, then the job deleted
+  // the question about deleting (via header ⋯ menu): given up, then the job deleted
   const asked = "動画を消す";
-  const bin = () => button(detail(), "消す");
+  const moreBtn = () => button(detail(), "この仕事のメニュー");
+  const openDeleteByKeys = async () => {
+    await press("Enter"); // open ⋯ menu
+    await press("End"); // jump to この仕事を丸ごと消す
+    await press("Enter"); // open confirmation dialog
+  };
   await pressUntil(() => opener(cards()[0]));
   await press("Enter");
   expect(opener(cards()[0]).getAttribute("aria-current")).toBe("true");
-  await pressUntil(bin, "Tab", { shiftKey: true });
-  await press("Enter");
+  await pressUntil(moreBtn, "Tab", { shiftKey: true });
+  await openDeleteByKeys();
   await focusOn(() => button(dialog(asked), "やめる"));
   await press("Escape");
   await closed(asked);
-  await focusOn(bin);
-  await press("Enter");
+  await focusOn(moreBtn);
+  await openDeleteByKeys();
   await focusOn(() => button(dialog(asked), "やめる"));
   await press("Enter");
   await closed(asked);
-  await focusOn(bin);
-  await press("Enter");
+  await focusOn(moreBtn);
+  await openDeleteByKeys();
   await focusOn(() => button(dialog(asked), "やめる"));
   await press("Tab");
   await focusOn(() => button(dialog(asked), "消す"));
@@ -604,8 +613,8 @@ it("the windows of pictures and of deleting are opened, used and closed with the
 
   // the last card: the words
   await press("Enter");
-  await pressUntil(bin, "Tab", { shiftKey: true });
-  await press("Enter");
+  await pressUntil(moreBtn, "Tab", { shiftKey: true });
+  await openDeleteByKeys();
   await focusOn(() => button(dialog(asked), "やめる"));
   await press("Tab");
   await press("Enter");

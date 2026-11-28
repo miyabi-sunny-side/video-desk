@@ -24,6 +24,7 @@ import {
   fill,
   focusOn,
   grip,
+  jobMenuAct,
   listed,
   made,
   open,
@@ -84,11 +85,9 @@ it("a label is a tab: its videos are listed under it and new ones go into it", a
   await ready(desk);
   await waitFor(() => expect(selected("未分類")).toBe("true"));
   await ordered("猫が窓の外を見る");
-  // every video has the label icon; with one label it says there is nowhere to move to yet
+  // every video has the label move item in its ⋯ menu; with one label it says there is nowhere to move to yet
   await unfold(cards().at(-1)!);
-  await fireEvent.click(
-    within(detail()).getByRole("button", { name: "ラベルを移す" }),
-  );
+  await jobMenuAct(detail(), "ラベルを移す");
   const nowhere = dialog("ラベルを移す");
   expect(nowhere.textContent).toContain("移す先のラベルがまだありません");
   expect(within(nowhere).getAllByRole("button")).toHaveLength(1);
@@ -296,7 +295,7 @@ it("the menu of a tab renames the label, makes it R18 or not, and deletes it", a
 
   // emptied, it is deleted, and the default label takes its place
   await unfold(cards().at(-1)!);
-  await fireEvent.click(within(detail()).getByRole("button", { name: "消す" }));
+  await jobMenuAct(detail(), "この仕事を丸ごと消す");
   await fireEvent.click(
     within(dialog("動画を消す")).getByRole("button", { name: "消す" }),
   );
