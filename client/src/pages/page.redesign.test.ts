@@ -65,11 +65,11 @@ afterEach(() => {
   expect(desk.strays, "the page asked only what the desk answers").toEqual([]);
 });
 
-it("defaults ラフ動画 to 0.2MP 2step, rolls multi-model x rounds batches, and preserves draft quality on every reroll", async () => {
+it("defaults ラフ動画 to 0.4MP 2step, rolls multi-model x rounds batches, and preserves draft quality on every reroll", async () => {
   await ready(desk);
   expect(checkedModels()).toEqual(["本体 A"]);
   expect(make().textContent?.trim()).toBe("ラフ動画を撮る");
-  expect(screen.getByText("詳しい設定（品質：0.2MP 2step）")).toBeTruthy();
+  expect(screen.getByText("詳しい設定（品質：0.4MP 2step）")).toBeTruthy();
 
   // Select all models (2) x 3 rounds = 6 takes in 1 tap
   const allBtn = within(model()).getByRole("button", { name: "すべて" });
@@ -89,15 +89,15 @@ it("defaults ラフ動画 to 0.2MP 2step, rolls multi-model x rounds batches, an
   const sent = orders(desk)[0];
   expect(sent.getAll("models")).toEqual(["本体 A", "本体 B"]);
   expect(sent.get("steps")).toBe("2");
-  expect(sent.get("megapixels")).toBe("0.2");
+  expect(sent.get("megapixels")).toBeNull();
   expect(sent.get("count")).toBe("3");
   expect(desk.jobs[0].takes).toHaveLength(6);
 
-  // Open detail and verify re-roll bar preserves 0.2MP 2step (NEVER runs full production!)
+  // Open detail and verify re-roll bar preserves 0.4MP 2step (NEVER runs full production!)
   const job = desk.jobs[0];
   await waitFor(() => expect(cards()).toHaveLength(1));
   const d = await unfold(cardOf("構図ガチャ連打"));
-  expect(within(d).getByText("0.2MP 2step")).toBeTruthy();
+  expect(within(d).getByText("0.4MP 2step")).toBeTruthy();
   expect(within(d).queryByRole("button", { name: "次の選別へ" })).toBeNull();
 
   await fireEvent.click(within(d).getByRole("button", { name: "＋1" }));
@@ -116,9 +116,9 @@ it("defaults ラフ動画 to 0.2MP 2step, rolls multi-model x rounds batches, an
     )
     .map((one) => one.body);
   expect(takeRequests).toEqual([
-    { model: "本体 A", steps: 2, megapixels: 0.2 },
-    { model: "本体 A", steps: 2, megapixels: 0.2, count: 3 },
-    { models: ["本体 A", "本体 B"], steps: 2, megapixels: 0.2 },
+    { model: "本体 A", steps: 2 },
+    { model: "本体 A", steps: 2, count: 3 },
+    { models: ["本体 A", "本体 B"], steps: 2 },
   ]);
 
   // Toggling すべて off collapses back to default model
@@ -908,4 +908,155 @@ it("loads prompt, setting, quality, and mode back into the workbench on リテ�
   const reshoot = await send(desk);
   expect(reshoot.id).not.toBe(rough.id);
   expect(reshoot.instruction).toBe("右手をゆっくり大きく振る");
+});
+
+it("shows clock for queued rows, spinner only while rendering on GPU, and blue dot when done", async () => {
+  const queuedSingle = desk.has("キュー待機1本", "queued");
+  const renderingSingle = desk.has("レンダリング中1本", "generating");
+  const doneSingle = desk.has("完了1本", "done");
+  const queuedMulti = desk.has("1本完了と待機テイク", "done");
+  queuedMulti.takes.push({
+    ...queuedMulti.takes[0],
+    n: 2,
+    phase: "queued",
+    video: null,
+  });
+  queuedMulti.last_take = 2;
+  const renderingMulti = desk.has("1本完了と生成中テイク", "done");
+  renderingMulti.takes.push({
+    ...renderingMulti.takes[0],
+    n: 2,
+    phase: "generating",
+    video: null,
+  });
+  renderingMulti.last_take = 2;
+
+  await ready(desk);
+  await waitFor(() => expect(cards()).toHaveLength(5));
+
+  // 1-take queued -> clock icon, NO spinner, NO blue dot
+  const q1 = cardOf(queuedSingle.instruction);
+  expect(q1.querySelector(".state-line .clock-mark")).not.toBeNull();
+  expect(q1.querySelector(".spinner")).toBeNull();
+  expect(q1.querySelector(".review-dot")).toBeNull();
+
+  // 1-take rendering -> spinner, NO clock, NO blue dot
+  const r1 = cardOf(renderingSingle.instruction);
+  expect(r1.querySelector(".state-line .spinner")).not.toBeNull();
+  expect(r1.querySelector(".clock-mark")).toBeNull();
+  expect(r1.querySelector(".review-dot")).toBeNull();
+
+  // 1-take done -> blue dot, NO spinner, NO clock
+  const d1 = cardOf(doneSingle.instruction);
+  expect(d1.querySelector(".review-dot")).not.toBeNull();
+  expect(d1.querySelector(".spinner")).toBeNull();
+  expect(d1.querySelector(".clock-mark")).toBeNull();
+
+  // Multi-take (1 done + 1 queued) -> clock inside .count, NO fake spinner, NO blue dot
+  const qm = cardOf(queuedMulti.instruction);
+  expect(qm.querySelector(".count .clock-mark")).not.toBeNull();
+  expect(qm.querySelector(".spinner")).toBeNull();
+  expect(qm.querySelector(".review-dot")).toBeNull();
+
+  // Multi-take (1 done + 1 generating) -> spinner inside .count, NO clock, NO blue dot
+  const rm = cardOf(renderingMulti.instruction);
+  expect(rm.querySelector(".count .spinner")).not.toBeNull();
+  expect(rm.querySelector(".clock-mark")).toBeNull();
+  expect(rm.querySelector(".review-dot")).toBeNull();
+});
+
+it("opens a thoughtful right-click context menu on Storyboard KF and cut items", async () => {
+  const kf1 = desk.has("KF1の立ち姿", "still");
+  kf1.milestone = true;
+  const kf2 = desk.has("KF2の笑顔", "still");
+  kf2.milestone = true;
+  const cut = desk.has("振り向きカット", "done");
+  cut.cut = true;
+  cut.between = [kf1.id, kf2.id];
+  cut.takes[0].sample_steps = 2;
+  desk.info = { ...desk.info, upscale: true };
+
+  await ready(desk);
+  const sb = () => screen.getByRole("region", { name: "絵コンテ" });
+  expect(await screen.findByRole("region", { name: "絵コンテ" })).toBeTruthy();
+  expect(await within(sb()).findByText("KF 1")).toBeTruthy();
+
+  // 1. Right-click KF 1 -> open context menu, move KF 1 down (without entering reorder mode!)
+  const kf1Btn = () =>
+    sb().querySelector<HTMLElement>(`[data-keyframe="${kf1.id}"] .kf-main`)!;
+  await fireEvent.contextMenu(kf1Btn(), { clientX: 80, clientY: 120 });
+  let menu = screen.getByRole("menu", { name: "キーフレームの操作" });
+  expect(
+    within(menu).getByRole("menuitem", { name: "ここからラフ動画を撮る" }),
+  ).toBeTruthy();
+  expect(
+    within(menu).getByRole("menuitem", { name: "もう 1 段補正する" }),
+  ).toBeTruthy();
+  expect(
+    within(menu)
+      .getByRole("menuitem", { name: "上へ移動" })
+      .getAttribute("aria-disabled"),
+  ).toBe("true");
+  await fireEvent.click(
+    within(menu).getByRole("menuitem", { name: "下へ移動" }),
+  );
+  await waitFor(() =>
+    expect(
+      desk.asked.some(
+        (one) =>
+          one.method === "PUT" && one.path === "/api/labels/default/order",
+      ),
+    ).toBe(true),
+  );
+
+  // Move KF 1 back up so the KF1 -> KF2 cut reappears
+  await fireEvent.contextMenu(kf1Btn(), { clientX: 80, clientY: 200 });
+  menu = screen.getByRole("menu", { name: "キーフレームの操作" });
+  await fireEvent.click(
+    within(menu).getByRole("menuitem", { name: "上へ移動" }),
+  );
+  await waitFor(() =>
+    expect(
+      sb().querySelector<HTMLElement>(`[data-cut="${cut.id}"] .cut-main`),
+    ).not.toBeNull(),
+  );
+
+  // 2. Right-click Cut -> toggle カット OK and open 清書 modal right from Storyboard!
+  const cutBtn = () =>
+    sb().querySelector<HTMLElement>(`[data-cut="${cut.id}"] .cut-main`)!;
+  await fireEvent.contextMenu(cutBtn(), { clientX: 90, clientY: 160 });
+  menu = screen.getByRole("menu", { name: "本動画カットの操作" });
+  await fireEvent.click(
+    within(menu).getByRole("menuitem", { name: "カット OK にする" }),
+  );
+  await waitFor(() => expect(cut.milestone).toBe(true));
+
+  await fireEvent.contextMenu(cutBtn(), { clientX: 90, clientY: 160 });
+  menu = screen.getByRole("menu", { name: "本動画カットの操作" });
+  expect(
+    within(menu).getByRole("menuitem", { name: "カット OK を解除" }),
+  ).toBeTruthy();
+  await fireEvent.click(
+    within(menu).getByRole("menuitem", { name: "清書する…" }),
+  );
+  const modal = dialog("清書");
+  await fireEvent.click(within(modal).getByRole("button", { name: "実行" }));
+  await waitFor(() => expect(cut.takes).toHaveLength(2));
+  expect(
+    desk.asked.some(
+      (one) =>
+        one.method === "POST" &&
+        one.path === `/api/jobs/${cut.id}/takes/1/refine`,
+    ),
+  ).toBe(true);
+
+  // 3. Right-click KF 2 -> 削除 opens confirmation modal (with linked-cut warning)
+  const kf2Btn = sb().querySelector<HTMLElement>(
+    `[data-keyframe="${kf2.id}"] .kf-main`,
+  )!;
+  await fireEvent.contextMenu(kf2Btn, { clientX: 80, clientY: 220 });
+  menu = screen.getByRole("menu", { name: "キーフレームの操作" });
+  await fireEvent.click(within(menu).getByRole("menuitem", { name: "削除" }));
+  expect(dialog("静止画を消す")).toBeTruthy();
+  await press("Escape");
 });

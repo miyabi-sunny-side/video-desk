@@ -124,8 +124,8 @@ it("作る pressed again on the same form gives its job another take; a change m
   expect(cards()).toHaveLength(1);
   expect(orders(desk)).toHaveLength(1);
   expect(takesAsked(job.id)).toEqual([
-    { model: "本体 A", steps: 2, megapixels: 0.2 },
-    { model: "本体 A", steps: 2, megapixels: 0.2 },
+    { model: "本体 A", steps: 2 },
+    { model: "本体 A", steps: 2 },
   ]);
 
   await toWorkbench();
@@ -138,7 +138,6 @@ it("作る pressed again on the same form gives its job another take; a change m
     seed: 424242,
     model: "本体 A",
     steps: 2,
-    megapixels: 0.2,
   });
   await toWorkbench();
   await fill(seedBox(), "");
@@ -149,7 +148,6 @@ it("作る pressed again on the same form gives its job another take; a change m
   expect(takesAsked(job.id)[3]).toEqual({
     model: "本体 B",
     steps: 2,
-    megapixels: 0.2,
   });
   expect(cards()).toHaveLength(1);
   expect(orders(desk)).toHaveLength(1);

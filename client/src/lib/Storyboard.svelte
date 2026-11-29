@@ -1,17 +1,32 @@
 <script lang="ts">
-  import type { Job } from "./api";
+  import type { Info, Job } from "./api";
   import Icon from "./Icon.svelte";
+  import Menu, { type MenuEntry } from "./Menu.svelte";
+  import { menuOpener } from "./press";
+  import RefineModal from "./RefineModal.svelte";
+  import { shelf } from "./shelf.svelte";
+  import {
+    cutMenuEntries,
+    kfMenuEntries,
+    type CutMenuAction,
+    type KfMenuAction,
+  } from "./storyboardMenu";
   import { made as hasMade, takeFile, tally, viewed } from "./takes";
-  import { status } from "./view";
+  import { status, stillName } from "./view";
   import {
     buildStoryboard,
     isMilestone,
     needsReview,
+    rowActivity,
     takeBadges,
+    type RowActivity,
+    type StoryboardEntry,
   } from "./workbench";
 
   let {
     jobs,
+    info = null,
+    videos = [],
     now,
     reordering = false,
     selectedId = null,
@@ -22,11 +37,25 @@
     ongacha,
     onbridge,
     onplay,
+    onplayfrom,
     onmovekf,
     onreorderkf,
+    onrefineStill,
+    onrefine,
+    onupscale,
+    oncopystyle,
+    onedit,
+    onmilestone,
+    onarchive,
+    onmove,
+    ondelete,
   }: {
     /** Full ordered job list under the current label. */
     jobs: Job[];
+    /** Desk capabilities (upscale, image models) for context-menu eligibility. */
+    info?: Info | null;
+    /** Ordered video IDs included in continuous playback. */
+    videos?: string[];
     /** Current epoch time in seconds. */
     now: number;
     /** Explicit reorder mode for Storyboard keyframes. */
@@ -41,16 +70,36 @@
     onselect: (job: Job) => void;
     /** Opens image picker to directly import a hand-held/depot image as a keyframe. */
     onimport: () => void;
-    /** Starts a fast 0.1MP ラフ動画 from a keyframe (or fresh ラフ動画 when null). */
+    /** Starts a 0.4MP 2step ラフ動画 from a keyframe (or fresh ラフ動画 when null). */
     ongacha: (fromKeyframe: Job | null) => void;
     /** Starts a 2step 本動画カット bridging `start -> end` in 1 tap. */
     onbridge: (start: Job, end: Job) => void;
     /** Opens continuous Storyboard preview. */
     onplay: () => void;
+    /** Opens (or jumps) continuous preview starting at `cutId`. */
+    onplayfrom?: (cutId: string) => void;
     /** Moves a keyframe up (-1) or down (+1) in the Storyboard order. */
     onmovekf: (id: string, delta: -1 | 1) => void;
     /** Moves keyframe `fromId` directly onto the slot of `toId` via drag-and-drop. */
     onreorderkf?: (fromId: string, toId: string) => void;
+    /** Sends a keyframe still into もう 1 段補正 (still repair). */
+    onrefineStill?: (kf: Job, takeN: number) => void;
+    /** Refines a draft video cut take (optionally chained with 2x upscale). */
+    onrefine?: (cut: Job, takeN: number, opts?: { upscale?: boolean }) => void;
+    /** 2x upscales a finished full-step video cut take. */
+    onupscale?: (cut: Job, takeN: number) => void;
+    /** Copies prompt and reference pictures from `job`. */
+    oncopystyle?: (job: Job) => void;
+    /** Reloads full job parameters into the creation workbench for retaking. */
+    onedit?: (job: Job) => void;
+    /** Pins or unpins a keyframe/cut milestone. */
+    onmilestone?: (job: Job, next: boolean) => void;
+    /** Sends an unconfirmed cut into the archive. */
+    onarchive?: (job: Job, archived: boolean) => void;
+    /** Opens the move-label dialog for `job`. */
+    onmove?: (job: Job) => void;
+    /** Opens delete confirmation for `job`. */
+    ondelete?: (job: Job) => void;
   } = $props();
 
   let draggingId = $state<string | null>(null);
@@ -116,6 +165,7 @@
     thumb: string | null;
     line: string;
     tone: "muted" | "busy" | "danger" | "done";
+    activity: RowActivity;
     badges: string[];
     confirmed: boolean;
     waiting: boolean;
@@ -125,6 +175,7 @@
     const ready = hasMade(at);
     const standing = status(cut, now, null);
     const count = tally(cut);
+    const activity = rowActivity(cut);
     return {
       thumb: ready ? takeFile(cut, at.n) : null,
       line:
@@ -135,12 +186,242 @@
             ? "選別待ち"
             : `${cut.seconds} 秒`),
       tone: standing.tone,
+      activity,
       badges: takeBadges(at),
       confirmed: isMilestone(cut),
       waiting: needsReview(cut),
       countText: count?.text ?? null,
     };
   }
+
+  type ContextMenuState =
+    | {
+        kind: "kf";
+        kfId: string;
+        x: number;
+        y: number;
+        anchor: HTMLElement;
+      }
+    | {
+        kind: "cut";
+        cutId: string;
+        startKfId: string | null;
+        endKfId: string | null;
+        x: number;
+        y: number;
+        anchor: HTMLElement;
+      };
+
+  let contextMenu = $state<ContextMenuState | null>(null);
+  let refiningCut = $state<{ cut: Job; takeN: number; steps: number } | null>(
+    null,
+  );
+
+  function openKfMenu(
+    kfId: string,
+    anchor: HTMLElement,
+    at?: { x: number; y: number },
+  ) {
+    const rect = anchor.getBoundingClientRect();
+    contextMenu = {
+      kind: "kf",
+      kfId,
+      x: at ? at.x : rect.left + 12,
+      y: at ? at.y : rect.bottom,
+      anchor,
+    };
+  }
+
+  function openCutMenu(
+    cutId: string,
+    startKfId: string | null,
+    endKfId: string | null,
+    anchor: HTMLElement,
+    at?: { x: number; y: number },
+  ) {
+    const rect = anchor.getBoundingClientRect();
+    contextMenu = {
+      kind: "cut",
+      cutId,
+      startKfId,
+      endKfId,
+      x: at ? at.x : rect.left + 12,
+      y: at ? at.y : rect.bottom,
+      anchor,
+    };
+  }
+
+  function closeContextMenu() {
+    const back = contextMenu?.anchor;
+    contextMenu = null;
+    if (back?.isConnected) {
+      back.focus();
+    }
+  }
+
+  function saveKfPng(kf: Job) {
+    const at = viewed(kf, null);
+    if (!hasMade(at)) {
+      return;
+    }
+    const link = document.createElement("a");
+    link.href = takeFile(kf, at.n);
+    link.download = stillName(kf.id, at.n);
+    document.body.append(link);
+    link.click();
+    link.remove();
+  }
+
+  function runKfAction(entry: StoryboardEntry, action: KfMenuAction) {
+    const kf = entry.keyframe;
+    const at = viewed(kf, null);
+    switch (action) {
+      case "gacha":
+        ongacha(kf);
+        break;
+      case "refine-still":
+        onrefineStill?.(kf, at.n);
+        break;
+      case "bridge":
+        if (entry.nextKeyframe) {
+          onbridge(kf, entry.nextKeyframe);
+        }
+        break;
+      case "copy-style":
+        oncopystyle?.(kf);
+        break;
+      case "save":
+        saveKfPng(kf);
+        break;
+      case "move-up":
+        onmovekf(kf.id, -1);
+        break;
+      case "move-down":
+        onmovekf(kf.id, 1);
+        break;
+      case "unpin":
+        onmilestone?.(kf, false);
+        break;
+      case "move-label":
+        onmove?.(kf);
+        break;
+      case "delete":
+        ondelete?.(kf);
+        break;
+    }
+  }
+
+  function runCutAction(
+    cut: Job,
+    startKf: Job | null,
+    endKf: Job | null,
+    action: CutMenuAction,
+  ) {
+    const at = viewed(cut, null);
+    switch (action) {
+      case "play-from":
+        onplayfrom?.(cut.id);
+        break;
+      case "refine":
+        if (info?.upscale) {
+          refiningCut = {
+            cut,
+            takeN: at.n,
+            steps: at.model?.steps ?? 8,
+          };
+        } else {
+          onrefine?.(cut, at.n);
+        }
+        break;
+      case "upscale":
+        onupscale?.(cut, at.n);
+        break;
+      case "retake":
+        onedit?.(cut);
+        break;
+      case "alt-cut":
+        if (startKf && endKf) {
+          onbridge(startKf, endKf);
+        }
+        break;
+      case "copy-style":
+        oncopystyle?.(cut);
+        break;
+      case "toggle-milestone":
+        onmilestone?.(cut, !isMilestone(cut));
+        break;
+      case "archive":
+        onarchive?.(cut, true);
+        break;
+      case "move-label":
+        onmove?.(cut);
+        break;
+      case "delete":
+        ondelete?.(cut);
+        break;
+    }
+  }
+
+  const menuLabel = $derived(
+    contextMenu?.kind === "kf" ? "キーフレームの操作" : "本動画カットの操作",
+  );
+
+  const menuItems = $derived.by((): MenuEntry[] => {
+    const state = contextMenu;
+    if (!state) {
+      return [];
+    }
+    if (state.kind === "kf") {
+      const entry = board.entries.find((e) => e.keyframe.id === state.kfId);
+      if (!entry) {
+        return [];
+      }
+      return kfMenuEntries({
+        kf: entry.keyframe,
+        index: entry.index,
+        total: board.entries.length,
+        nextKf: entry.nextKeyframe,
+        stillsOffered:
+          (info?.image_models.length ?? 0) > 0 && Boolean(onrefineStill),
+      }).map((item) =>
+        "separator" in item
+          ? item
+          : {
+              text: item.text,
+              disabled: item.disabled,
+              note: item.note,
+              danger: item.danger,
+              onselect: () => runKfAction(entry, item.action),
+            },
+      );
+    }
+    const cut = jobs.find((j) => j.id === state.cutId);
+    if (!cut) {
+      return [];
+    }
+    const startKf = state.startKfId
+      ? (jobs.find((j) => j.id === state.startKfId) ?? null)
+      : null;
+    const endKf = state.endKfId
+      ? (jobs.find((j) => j.id === state.endKfId) ?? null)
+      : null;
+    return cutMenuEntries({
+      cut,
+      hasBridgePair: Boolean(startKf && endKf),
+      playable: Boolean(onplayfrom) && videos.includes(cut.id),
+      info,
+    }).map((item) =>
+      "separator" in item
+        ? item
+        : {
+            text: item.text,
+            disabled: item.disabled,
+            note: item.note,
+            danger: item.danger,
+            onselect: () => runCutAction(cut, startKf, endKf, item.action),
+          },
+    );
+  });
 </script>
 
 <section class="storyboard" aria-label="絵コンテ">
@@ -231,8 +512,10 @@
             <button
               class="kf-main"
               type="button"
+              title="右クリックでメニュー"
               aria-current={selectedId === kf.id ? "true" : undefined}
               onclick={() => onselect(kf)}
+              use:menuOpener={(node, at) => openKfMenu(kf.id, node, at)}
             >
               <span class="kf-badge">KF {entry.index}</span>
               {#if kfSrc}
@@ -272,8 +555,11 @@
                   <button
                     class="cut-main"
                     type="button"
+                    title="右クリックでメニュー"
                     aria-current={selectedId === cut.id ? "true" : undefined}
                     onclick={() => onselect(cut)}
+                    use:menuOpener={(node, at) =>
+                      openCutMenu(cut.id, kf.id, nextKf.id, node, at)}
                   >
                     {#if info.thumb}
                       <!-- svelte-ignore a11y_media_has_caption -->
@@ -292,12 +578,29 @@
                         <span class="cut-tag">
                           カット {entry.index}→{entry.index + 1}
                         </span>
-                        {#if info.confirmed}
+                        {#if info.activity === "rendering"}
+                          <span
+                            class="spinner cut-spinner"
+                            title="レンダリング中"
+                            aria-hidden="true"
+                          ></span>
+                        {:else if info.activity === "queued"}
+                          <span
+                            class="cut-clock"
+                            title="順番待ち"
+                            aria-hidden="true"
+                          >
+                            <Icon name="clock" />
+                          </span>
+                        {:else if info.confirmed}
                           <span class="cut-star" title="カット OK">
                             <Icon name="star-filled" />
                           </span>
-                        {:else if info.waiting}
-                          <span class="review-dot" title="選別待ち"></span>
+                        {:else if info.activity === "done"}
+                          <span
+                            class="review-dot"
+                            title={info.waiting ? "選別待ち" : "完了"}
+                          ></span>
                         {/if}
                         {#each info.badges as badge (badge)}
                           <span class="cut-badge">{badge}</span>
@@ -308,7 +611,7 @@
                       </span>
                       <span
                         class="cut-line"
-                        class:busy={info.tone === "busy"}
+                        class:busy={info.activity === "rendering"}
                         class:danger={info.tone === "danger"}
                       >
                         {cut.instruction || info.line}
@@ -375,8 +678,11 @@
                 <button
                   class="cut-main"
                   type="button"
+                  title="右クリックでメニュー"
                   aria-current={selectedId === cut.id ? "true" : undefined}
                   onclick={() => onselect(cut)}
+                  use:menuOpener={(node, at) =>
+                    openCutMenu(cut.id, null, null, node, at)}
                 >
                   {#if info.thumb}
                     <!-- svelte-ignore a11y_media_has_caption -->
@@ -392,7 +698,24 @@
                   {/if}
                   <span class="cut-text">
                     <span class="cut-head">
-                      <span class="cut-star"><Icon name="star-filled" /></span>
+                      {#if info.activity === "rendering"}
+                        <span
+                          class="spinner cut-spinner"
+                          title="レンダリング中"
+                          aria-hidden="true"
+                        ></span>
+                      {:else if info.activity === "queued"}
+                        <span
+                          class="cut-clock"
+                          title="順番待ち"
+                          aria-hidden="true"
+                        >
+                          <Icon name="clock" />
+                        </span>
+                      {:else}
+                        <span class="cut-star"><Icon name="star-filled" /></span
+                        >
+                      {/if}
                       {#each info.badges as badge (badge)}
                         <span class="cut-badge">{badge}</span>
                       {/each}
@@ -411,6 +734,34 @@
     {/if}
   {/if}
 </section>
+
+{#if contextMenu}
+  <Menu
+    label={menuLabel}
+    items={menuItems}
+    x={contextMenu.x}
+    y={contextMenu.y}
+    onclose={closeContextMenu}
+  />
+{/if}
+
+{#if refiningCut}
+  {@const target = refiningCut}
+  <RefineModal
+    steps={target.steps}
+    preset={shelf.cutUpscale}
+    onrun={(choice) => {
+      const { cut, takeN } = target;
+      refiningCut = null;
+      if (choice.steps) {
+        onrefine?.(cut, takeN, choice.upscale ? { upscale: true } : undefined);
+      } else if (choice.upscale) {
+        onupscale?.(cut, takeN);
+      }
+    }}
+    onclose={() => (refiningCut = null)}
+  />
+{/if}
 
 <style lang="sass">
   .storyboard
@@ -679,6 +1030,17 @@
   .cut-star
     display: inline-flex
     color: var(--c-accent)
+
+  .cut-spinner
+    width: 10px
+    height: 10px
+    margin: 0
+
+  .cut-clock
+    display: inline-flex
+    align-items: center
+    color: var(--c-muted)
+    font-size: 11px
 
   .review-dot
     width: 7px

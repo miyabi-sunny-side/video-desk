@@ -13,7 +13,7 @@ export type StageMode = "create" | "detail";
 /** Director's purpose-driven creation mode in the workbench (replaces low-level TV-remote knobs). */
 export type CreateMode = "gacha" | "keyframe" | "cut";
 
-/** Video resolution tier in megapixels (0.1MP ultra-fast, 0.2MP rough default, 0.4MP production cut). */
+/** Video resolution tier in megapixels (0.4MP standard default; 0.1MP/0.2MP opt-in only). */
 export type VideoResolution = 0.1 | 0.2 | 0.4;
 
 /** Video sampling step tier (2step / 4step drafts, or model default full steps). */
@@ -39,17 +39,17 @@ export const RESOLUTION_OPTIONS: readonly ResolutionOption[] = [
   {
     value: 0.1,
     label: "0.1MP",
-    hint: "超軽量（約 416×224・最速ラフ向け）",
+    hint: "超軽量（約 416×224・構図テスト向け）",
   },
   {
     value: 0.2,
     label: "0.2MP",
-    hint: "軽量（約 608×352・ラフ動画の既定）",
+    hint: "軽量（約 608×352・小物・背景テスト向け）",
   },
   {
     value: 0.4,
     label: "0.4MP",
-    hint: "標準（864×480・本動画カットの既定）",
+    hint: "標準（864×480・ラフ動画／本動画カットの既定）",
   },
 ] as const;
 
@@ -95,11 +95,10 @@ export function qualityParts(preset: QualityPreset): {
   return { resolution, steps };
 }
 
-/** Default video quality preset for each director creation mode. */
+/** Default video quality preset for each director creation mode (minimum 0.4MP for all video modes). */
 export function defaultQualityFor(mode: CreateMode): QualityPreset {
   switch (mode) {
     case "gacha":
-      return "0.2-2";
     case "cut":
       return "0.4-2";
     case "keyframe":
@@ -577,4 +576,32 @@ export function submitLabel(
       : "本動画カットを撮る";
   }
   return total > 1 ? `ラフ動画を ${total} テイク撮る` : "ラフ動画を撮る";
+}
+
+/**
+ * Aggregate live rendering state of a job for compact list rows (`JobRow`, Storyboard cuts):
+ * - `"rendering"`: at least one take is actively on the GPU (`waiting` or `generating`)
+ * - `"queued"`: no take is actively rendering yet, but at least one waits in queue (`queued` or `writing`)
+ * - `"done"`: all takes are finished and at least one produced media
+ * - `"idle"`: all takes are finished with no media (failed / cancelled)
+ */
+export type RowActivity = "rendering" | "queued" | "done" | "idle";
+
+/** Computes the concise activity state shown in left-column rows and Storyboard cut cards. */
+export function rowActivity(job: Job): RowActivity {
+  if (
+    job.takes.some(
+      (take) => take.phase === "waiting" || take.phase === "generating",
+    )
+  ) {
+    return "rendering";
+  }
+  if (
+    job.takes.some(
+      (take) => take.phase === "queued" || take.phase === "writing",
+    )
+  ) {
+    return "queued";
+  }
+  return job.using !== null ? "done" : "idle";
 }

@@ -81,6 +81,7 @@
         "phase": "queued",
         "phase_since_unix": 1800000000,
         "prompt_id": null,
+        "refined_from": 1,
         "seed": 7,
         "sends": 0,
         "took": {

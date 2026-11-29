@@ -540,6 +540,9 @@ const situations: Record<
     const one = desk.has("一本目", "done-again");
     one.milestone = true;
     one.takes[0].sample_steps = 2;
+    delete one.takes[1].sample_steps;
+    one.takes[1].refined_from = 1;
+    one.takes[1].took.writing = null;
     (one as unknown as Record<string, unknown>).sample_steps = 2;
     return desk.fetch(`/api/jobs/${one.id}/takes/2/upscale`, {
       method: "POST",

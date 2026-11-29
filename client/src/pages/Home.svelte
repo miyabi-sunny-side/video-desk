@@ -2796,6 +2796,8 @@
         {#if listView === "storyboard"}
           <Storyboard
             {jobs}
+            {info}
+            {videos}
             {now}
             {reordering}
             selectedId={showingDetail ? selectedId : null}
@@ -2806,8 +2808,23 @@
             ongacha={(kf) => void startGachaFrom(kf)}
             onbridge={(startKf, endKf) => void bridgeCut(startKf, endKf)}
             onplay={() => askPreview(shelf.current)}
+            onplayfrom={(cutId) => {
+              if (!previewing) {
+                askPreview(shelf.current);
+              }
+              void tick().then(() => player?.from(cutId));
+            }}
             onmovekf={moveKeyframe}
             onreorderkf={reorderKeyframe}
+            onrefineStill={(kf, n) => void refineStill(kf, n)}
+            onrefine={(cut, n, opts) => void refine(cut, n, opts)}
+            onupscale={(cut, n) => void upscale(cut, n)}
+            oncopystyle={(job) => void copyStyleFrom(job)}
+            onedit={(job) => void edit(job)}
+            onmilestone={(job, next) => void toggleJobMilestone(job, next)}
+            onarchive={(job, archived) => void toggleArchive(job, archived)}
+            onmove={askWhere}
+            ondelete={askDelete}
           />
         {:else if visibleJobs.length > 0}
           <JobList

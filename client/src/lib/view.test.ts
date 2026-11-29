@@ -695,7 +695,7 @@ describe("drafts", () => {
       models: ["本体 B"],
       imageModel: "画像 B",
       imageModels: ["画像 B"],
-      quality: "0.2-2",
+      quality: "0.4-2",
       count: 1,
       between: null,
       first: null,
@@ -890,7 +890,7 @@ describe("a video that goes on from where a job's video ends", () => {
       models: ["本体 B"],
       imageModel: "画像 A",
       imageModels: ["画像 A"],
-      quality: "0.2-2",
+      quality: "0.4-2",
       count: 1,
       between: null,
       // the last frame goes where it begins, and the reference pictures come as copies

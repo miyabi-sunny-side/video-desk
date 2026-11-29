@@ -1317,9 +1317,13 @@ export function fakeDesk(options: { info?: string } = {}) {
         take.megapixels = source.megapixels;
       }
       if (directUpscale) {
+        delete take.refined_from;
         take.upscaled_from = source.n;
-      } else if (req.upscale) {
-        take.upscale = true;
+      } else {
+        take.refined_from = source.n;
+        if (req.upscale) {
+          take.upscale = true;
+        }
       }
       if (req.upscale_megapixels !== undefined) {
         take.upscale_megapixels = req.upscale_megapixels;

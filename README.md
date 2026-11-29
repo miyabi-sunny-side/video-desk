@@ -444,7 +444,8 @@ Once the records have their new names, `formerly` may be left out.
    this step: the prompt is used as it came, and nothing is added to it
    ([`prompt`](#http-api)).
    The prompt is written as soon as the job is ordered, while the GPU makes other videos: the
-   LLM writes one prompt at a time, in the order the jobs were ordered, and a job's prompt is
+   LLM writes one prompt at a time, prioritized by work type (still edits > text-to-still >
+   rough videos > production cuts, FIFO within each tier), and a job's prompt is
    written once for all its [takes](#takes-of-a-job).
 3. **GPU.** With `gpu` set, gpu-switch is asked for the GPU, with a lease, for each take
    ([Takes of a job](#takes-of-a-job)) once its prompt is written: while the LLM writes, no
@@ -475,9 +476,11 @@ Once the records have their new names, `formerly` may be left out.
    ([below](#labels-and-the-r18-zone)), gpu-switch is told that its job is done
    (`POST /api/done`). From then on it may hand the GPU to a tenant waiting in line, which stops
    ComfyUI; the next take then waits for the GPU as in step 3, and has ComfyUI started again.
-7. **Giving back.** The GPU makes one take at a time, of the takes whose job has its prompt,
-   in the order they were asked for: a take that waits for its prompt lets the ones behind it
-   go first. When nothing is left to make, after the last take is done, the GPU is
+7. **Giving back.** The GPU makes one take at a time per worker lane, of the takes whose job
+   has its prompt, ordered by priority (rough/cut refine and upscale finishes > still edits >
+   text-to-still > rough video gachas > cut video gachas, FIFO within each tier): a take that
+   waits for its prompt lets the ones behind it go first. When nothing is left to make, after
+   the last take is done, the GPU is
    given back — unless the tenant owned it before the first job asked, which means someone is
    using ComfyUI by hand. gpu-switch refuses to take it back while the tenant is in the middle
    of a job, as for the seconds after a take is stopped, until ComfyUI has let go of it.

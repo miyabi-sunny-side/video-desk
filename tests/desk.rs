@@ -16989,4 +16989,71 @@ model:
         assert_eq!(status, 200, "serves fetched video from job directory");
         assert!(!bytes.is_empty(), "downloaded video is non-empty");
     }
+
+    #[tokio::test]
+    async fn priority_queue_runs_refine_and_still_repair_ahead_of_queued_gachas() {
+        let rig = Rig::stills().await;
+
+        // 1. Produce a finished 2-step draft rough video so we can trigger an 8-step refine on it
+        let draft_id = rig
+            .ordered(words("下書き").text("steps", "2").text("raw", "true"))
+            .await;
+        rig.reaches(&draft_id, "done").await;
+
+        // 2. Hold ComfyUI on a blocker job so subsequent orders pile up in the queue
+        rig.set("hold", "");
+        let blocker = rig.ordered(words("実行中").text("raw", "true")).await;
+        rig.queued_for(&blocker, 1).await;
+
+        // 3. Queue lower-priority jobs first: cut gacha, then rough gacha
+        let cut_gacha = rig
+            .ordered(
+                words("カットガチャ")
+                    .text("cut", "true")
+                    .text("raw", "true"),
+            )
+            .await;
+        let rough_gacha = rig.ordered(words("ラフガチャ").text("raw", "true")).await;
+
+        // 4. Queue higher-priority jobs later: still repair, then 8-step pre-finish refine
+        let still_repair = rig
+            .ordered(
+                still("顔パーツ補修")
+                    .text("raw", "true")
+                    .part("base", file(png(64, 36), "kf.png")),
+            )
+            .await;
+        let (status, refined) = rig
+            .send(
+                Method::POST,
+                &format!("/api/jobs/{draft_id}/takes/1/refine"),
+                json!({}),
+            )
+            .await;
+        assert_eq!(status, 201, "{refined}");
+        assert_eq!(
+            refined["takes"][1]["refined_from"], 1,
+            "8-step refine records refined_from"
+        );
+
+        // 5. Release hold and check exact ComfyUI dispatch order
+        rig.clear("hold");
+        rig.take_reaches(&draft_id, 2, "done").await;
+        rig.reaches(&still_repair, "done").await;
+        rig.reaches(&rough_gacha, "done").await;
+        rig.reaches(&cut_gacha, "done").await;
+
+        let order = restart::queued_in_order(&rig);
+        let tail: Vec<_> = order.into_iter().skip(2).collect();
+        assert_eq!(
+            tail,
+            vec![
+                format!("{draft_id}-t2"),
+                still_repair,
+                rough_gacha,
+                cut_gacha
+            ],
+            "8-step refine preempts still repair, which preempts rough gacha, which preempts cut gacha"
+        );
+    }
 }

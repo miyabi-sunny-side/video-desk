@@ -1616,8 +1616,8 @@ class TriageActivity : Activity() {
 
         if (initial.kind == Kind.VIDEO) {
             val baseQualityOptions = mutableListOf<Pair<Pair<Double?, Int?>, String>>(
-                (0.2 to 2) to "0.2MP 2step",
                 (0.4 to 2) to "0.4MP 2step",
+                (0.4 to 4) to "0.4MP 4step",
                 (0.4 to null) to "0.4MP 標準",
             )
             val initQ: Pair<Double?, Int?> = (initial.megapixels ?: (info?.videoMegapixels ?: 0.4)) to initial.sampleSteps

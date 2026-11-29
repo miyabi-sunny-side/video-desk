@@ -61,7 +61,7 @@ export interface Draft {
   imageModels?: string[];
   /** Director's creation mode (`gacha`, `keyframe`, or `cut`). */
   mode?: CreateMode;
-  /** Video speed/quality preset (defaults to mode's default: `"0.2-2"` for gacha, `"0.4-2"` for cut). */
+  /** Video speed/quality preset (defaults to mode's default: `"0.4-2"` for gacha and cut). */
   quality?: QualityPreset;
   /** How many rounds of the checked model(s) to queue at once (1, 3, or 5). */
   count?: number;

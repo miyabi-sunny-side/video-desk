@@ -2886,6 +2886,7 @@ impl Desk {
                 target_steps
             };
             take.megapixels = megapixels;
+            take.refined_from = (!direct_upscale).then_some(n);
             take.upscaled_from = direct_upscale.then_some(n);
             take.upscale = !direct_upscale && matches!(upscale, Some(RefineUpscale::Factor));
             take.upscale_megapixels = match upscale {
@@ -4939,6 +4940,7 @@ fn imported_keyframe_job(
         midway: Vec::new(),
         sample_steps: None,
         megapixels: None,
+        refined_from: None,
         upscaled_from: None,
         upscale: false,
         upscale_megapixels: None,

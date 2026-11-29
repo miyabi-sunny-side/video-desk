@@ -6,8 +6,13 @@
   import { gripName } from "./order";
   import { menuOpener, middleClick } from "./press";
   import { dropsJob, made as hasMade, takeFile, tally, viewed } from "./takes";
-  import { kindName, status, unfinished, type Timed } from "./view";
-  import { isMilestone, needsReview, takeBadges } from "./workbench";
+  import { kindName, status, type Timed } from "./view";
+  import {
+    isMilestone,
+    needsReview,
+    rowActivity,
+    takeBadges,
+  } from "./workbench";
 
   let {
     job,
@@ -58,7 +63,11 @@
   const count = $derived(tally(job));
   const at = $derived(viewed(job, null));
   const atMade = $derived(hasMade(at));
-  const finished = $derived(!unfinished([job]));
+  const activity = $derived(rowActivity(job));
+  const atRendering = $derived(
+    at.phase === "waiting" || at.phase === "generating",
+  );
+  const atQueued = $derived(at.phase === "queued" || at.phase === "writing");
   const still = $derived(job.kind === "still");
   const milestone = $derived(isMilestone(job));
   const waitingReview = $derived(needsReview(job));
@@ -138,11 +147,15 @@
       <p
         class="state-line"
         class:danger={standing.tone === "danger"}
-        class:busy={standing.tone === "busy"}
+        class:busy={atRendering}
         role="status"
       >
-        {#if standing.tone === "busy"}
+        {#if atRendering}
           <span class="spinner" aria-hidden="true"></span>
+        {:else if atQueued}
+          <span class="clock-mark" aria-hidden="true">
+            <Icon name="clock" />
+          </span>
         {:else if standing.tone === "danger"}
           <Icon name="alert-triangle" />
         {/if}
@@ -188,13 +201,23 @@
       >
         <Icon name="star-filled" />
       </span>
-    {:else if waitingReview}
-      <span class="review-dot" title="選別待ち" aria-hidden="true"></span>
+    {:else if activity === "done"}
+      <span
+        class="review-dot"
+        title={waitingReview ? "選別待ち" : "完了"}
+        aria-hidden="true"
+      ></span>
     {/if}
     {#if count}
       <span class="count" title={count.name}>
-        {#if !finished && !standing.text}
-          <span class="spinner" aria-hidden="true"></span>
+        {#if !standing.text}
+          {#if activity === "rendering"}
+            <span class="spinner" aria-hidden="true"></span>
+          {:else if activity === "queued"}
+            <span class="clock-mark" title="順番待ち" aria-hidden="true">
+              <Icon name="clock" />
+            </span>
+          {/if}
         {/if}
         <span class="tally" aria-hidden="true">{count.text}</span>
         <span class="hidden" id={`count-${job.id}`}>{count.name}</span>
@@ -435,6 +458,13 @@
     color: var(--c-accent)
     font-size: var(--fs-sm)
 
+  .clock-mark
+    display: inline-flex
+    flex-shrink: 0
+    align-items: center
+    color: var(--c-muted)
+    font-size: var(--fs-xs)
+
   .review-dot
     width: 8px
     height: 8px
@@ -468,6 +498,9 @@
       width: 10px
       height: 10px
       margin: 0
+
+    .clock-mark
+      font-size: 11px
 
   .hidden
     position: absolute

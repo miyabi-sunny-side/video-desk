@@ -32,6 +32,7 @@ import {
   qualityParts,
   qualityPresetFrom,
   reorderKeyframeIds,
+  rowActivity,
   submitLabel,
   takeBadges,
   takeQualityOpts,
@@ -49,10 +50,10 @@ function jobFrom(name: string, overrides: Partial<Job> = {}): Job {
 }
 
 describe("quality presets and director modes", () => {
-  it("offers 0.1/0.2/0.4MP x 2/4/full steps and picks 0.2MP 2step default for ラフ動画", () => {
+  it("offers 0.1/0.2/0.4MP x 2/4/full steps and picks 0.4MP 2step default for both ラフ動画 and 本動画カット", () => {
     expect(RESOLUTION_OPTIONS.map((r) => r.value)).toEqual([0.1, 0.2, 0.4]);
     expect(STEPS_OPTIONS.map((s) => s.value)).toEqual([2, 4, "full"]);
-    expect(defaultQualityFor("gacha")).toBe("0.2-2");
+    expect(defaultQualityFor("gacha")).toBe("0.4-2");
     expect(defaultQualityFor("cut")).toBe("0.4-2");
     expect(defaultQualityFor("keyframe")).toBe("0.4-full");
     expect(qualityOf(0.2, 2)).toBe("0.2-2");
@@ -457,5 +458,59 @@ describe("multi-model checkbox selection and submit labels", () => {
     expect(submitLabel(2, "cut", 3)).toBe("本動画カットを 6 テイク撮る");
     expect(submitLabel(1, "keyframe", 1)).toBe("KF候補を作る");
     expect(submitLabel(1, "keyframe", 3)).toBe("KF候補を 3 枚作る");
+  });
+});
+
+describe("rowActivity", () => {
+  it("distinguishes rendering (waiting/generating), queued (queued/writing), done, and idle", () => {
+    const base = jobFrom("jobs.done");
+    expect(rowActivity(base)).toBe("done");
+
+    // Multi-take with 1 done + 1 queued is "queued" (clock), NOT "rendering" (spinner!)
+    const donePlusQueued: Job = {
+      ...base,
+      takes: [
+        base.takes[0],
+        { ...base.takes[0], n: 2, phase: "queued", video: null },
+      ],
+    };
+    expect(rowActivity(donePlusQueued)).toBe("queued");
+
+    // Writing LLM prompt is not yet rendering on ComfyUI
+    const writingJob: Job = {
+      ...base,
+      phase: "writing",
+      using: null,
+      takes: [{ ...base.takes[0], phase: "writing", video: null }],
+    };
+    expect(rowActivity(writingJob)).toBe("queued");
+
+    // Active GPU waiting or generating takes precedence over queued takes -> "rendering"
+    const renderingAndQueued: Job = {
+      ...base,
+      takes: [
+        base.takes[0],
+        { ...base.takes[0], n: 2, phase: "generating", video: null },
+        { ...base.takes[0], n: 3, phase: "queued", video: null },
+      ],
+    };
+    expect(rowActivity(renderingAndQueued)).toBe("rendering");
+
+    const waitingGpu: Job = {
+      ...base,
+      phase: "waiting",
+      using: null,
+      takes: [{ ...base.takes[0], phase: "waiting", video: null }],
+    };
+    expect(rowActivity(waitingGpu)).toBe("rendering");
+
+    // Failed/cancelled with no output -> "idle"
+    const failedJob: Job = {
+      ...base,
+      phase: "failed",
+      using: null,
+      takes: [{ ...base.takes[0], phase: "failed", video: null }],
+    };
+    expect(rowActivity(failedJob)).toBe("idle");
   });
 });

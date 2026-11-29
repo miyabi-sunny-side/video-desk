@@ -299,6 +299,9 @@ pub struct Take {
     /// Frame size in megapixels overriding `video.megapixels` (`None`: the settings default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub megapixels: Option<f64>,
+    /// The draft take number this take was refined from (`None`: generated anew as a gacha/cut).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refined_from: Option<u32>,
     /// The take number this take was 2x-upscaled from with `SeedVR2` (`None`: generated anew).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upscaled_from: Option<u32>,
@@ -374,6 +377,15 @@ impl Take {
     #[must_use]
     pub fn is_pure_upscale(&self) -> bool {
         self.upscaled_from.is_some()
+    }
+
+    /// Whether this take is a refine or upscale finish pass (preempts queued gachas).
+    #[must_use]
+    pub fn is_finish(&self) -> bool {
+        self.refined_from.is_some()
+            || self.upscaled_from.is_some()
+            || self.upscale
+            || self.upscale_megapixels.is_some()
     }
 
     /// Whether this take runs two stages in ComfyUI: standard video generation, then `SeedVR2`.
@@ -643,6 +655,7 @@ impl TryFrom<Record> for Job {
                 midway: Vec::new(),
                 sample_steps: None,
                 megapixels: None,
+                refined_from: None,
                 upscaled_from: None,
                 upscale: false,
                 upscale_megapixels: None,
@@ -924,6 +937,7 @@ impl Job {
             midway: Vec::new(),
             sample_steps: None,
             megapixels: None,
+            refined_from: None,
             upscaled_from: None,
             upscale: false,
             upscale_megapixels: None,
@@ -1240,10 +1254,36 @@ impl Lane {
     }
 }
 
+/// Queue scheduling priority for a ready take (lower rank runs first; ties break FIFO):
+/// - `0`: rough or cut video finish (8-step refine, two-stage refine+upscale, or standalone upscale)
+/// - `1`: still repair / polish (still with a base image)
+/// - `2`: still generation from text (keyframe candidate without a base image)
+/// - `3`: rough video gacha
+/// - `4`: production cut video gacha
+#[must_use]
+pub fn queue_priority(job: &Job, take: &Take) -> u8 {
+    if take.is_finish() {
+        return 0;
+    }
+    wording_priority(job)
+}
+
+/// Queue scheduling priority for LLM prompt writing (lower rank runs first).
+#[must_use]
+fn wording_priority(job: &Job) -> u8 {
+    match job.kind {
+        Kind::Still if job.pictures.base.is_some() => 1,
+        Kind::Still => 2,
+        Kind::Video if job.is_rough_video() => 3,
+        Kind::Video => 4,
+    }
+}
+
 /// The take to make next, and its job: one the server was making when it stopped, which goes
-/// on from where it was; else, of the takes whose job has its prompt, the one that was asked
-/// for first. A take that waits for the prompt of its job lets the ones behind it go first.
-/// While the queue is `held`, the take under way alone. `jobs` is oldest first.
+/// on from where it was; else, of the takes whose job has its prompt, the highest-priority
+/// take (ties broken by when it was asked for). A take that waits for the prompt of its job
+/// lets the ones behind it go first. While the queue is `held`, the take under way alone.
+/// `jobs` is oldest first.
 #[must_use]
 pub fn next(jobs: &[Job], held: bool) -> Option<(&Job, &Take)> {
     next_in(jobs, held, Lane::Any, &[])
@@ -1272,16 +1312,25 @@ pub fn next_in<'a>(
     let turn = || {
         takes()
             .filter(|(_, job, take)| take.waits() && job.ready_for(take))
-            .min_by_key(|(at, _, take)| (take.asked_micros, *at, take.n))
+            .min_by_key(|(at, job, take)| {
+                (queue_priority(job, take), take.asked_micros, *at, take.n)
+            })
     };
     let turn = || if held { None } else { turn() };
     under_way.or_else(turn).map(|(_, job, take)| (job, take))
 }
 
-/// The job the LLM writes a prompt for next: of those whose takes wait for one, the job whose
-/// take was asked for first. `jobs` is oldest first.
+/// The job the LLM writes a prompt for next: one already in `Phase::Writing` when the server
+/// stopped, else of those whose takes wait for a prompt, the highest-priority job (ties broken
+/// by when its earliest waiting take was asked for). `jobs` is oldest first.
 #[must_use]
 pub fn to_word(jobs: &[Job]) -> Option<&Job> {
+    let resuming = jobs
+        .iter()
+        .find(|job| job.unworded() && job.takes.iter().any(|take| take.phase == Phase::Writing));
+    if resuming.is_some() {
+        return resuming;
+    }
     let asked = |job: &Job| {
         let waiting = job.takes.iter().filter(|take| take.waits());
         waiting.map(|take| take.asked_micros).min()
@@ -1289,7 +1338,7 @@ pub fn to_word(jobs: &[Job]) -> Option<&Job> {
     jobs.iter()
         .enumerate()
         .filter(|(_, job)| job.unworded())
-        .min_by_key(|(at, job)| (asked(job), *at))
+        .min_by_key(|(at, job)| (wording_priority(job), asked(job), *at))
         .map(|(_, job)| job)
 }
 
@@ -1543,6 +1592,7 @@ pub(crate) fn sample(id: &str, phase: Phase) -> Job {
             midway: Vec::new(),
             sample_steps: None,
             megapixels: None,
+            refined_from: None,
             upscaled_from: None,
             upscale: false,
             upscale_megapixels: None,
@@ -3538,6 +3588,169 @@ mod tests {
         assert!(
             next_in(&jobs, false, Lane::Upscale, &[("u1".to_owned(), 2)]).is_none(),
             "skips active upscale take"
+        );
+    }
+
+    #[test]
+    fn queue_priority_puts_finishes_above_still_repair_above_rough_gacha_above_cut_gacha() {
+        let mut cut_gacha = sample("cut-gacha", Phase::Queued);
+        cut_gacha.cut = true;
+        cut_gacha.prompt = Some("cut gacha".into());
+        cut_gacha.takes[0].asked_micros = 100;
+
+        let mut rough_gacha = sample("rough-gacha", Phase::Queued);
+        rough_gacha.prompt = Some("rough gacha".into());
+        rough_gacha.takes[0].asked_micros = 200;
+
+        let mut full_step_gacha = sample("rough-8step-gacha", Phase::Queued);
+        full_step_gacha.prompt = Some("voice gacha".into());
+        full_step_gacha.takes[0].asked_micros = 250;
+
+        let mut still_t2i = sample("still-t2i", Phase::Queued);
+        still_t2i.kind = Kind::Still;
+        still_t2i.prompt = Some("still t2i".into());
+        still_t2i.takes[0].asked_micros = 300;
+
+        let mut still_repair = sample("still-repair", Phase::Queued);
+        still_repair.kind = Kind::Still;
+        still_repair.pictures.base = Some(Picture {
+            file: "base.png".into(),
+            width: 864,
+            height: 480,
+            name: None,
+            depot: None,
+        });
+        still_repair.prompt = Some("still repair".into());
+        still_repair.takes[0].asked_micros = 400;
+
+        let mut cut_upscale = sample("cut-upscale", Phase::Done);
+        cut_upscale.cut = true;
+        cut_upscale.prompt = Some("cut up".into());
+        let mut up_take = cut_upscale.takes[0].clone();
+        up_take.n = 2;
+        up_take.phase = Phase::Queued;
+        up_take.asked_micros = 450;
+        up_take.upscaled_from = Some(1);
+        cut_upscale.takes.push(up_take);
+
+        let mut rough_refine = sample("rough-refine-8step", Phase::Done);
+        rough_refine.prompt = Some("rough refine".into());
+        let mut ref_take = rough_refine.takes[0].clone();
+        ref_take.n = 2;
+        ref_take.phase = Phase::Queued;
+        ref_take.asked_micros = 500;
+        ref_take.refined_from = Some(1);
+        rough_refine.takes.push(ref_take);
+
+        let mut cut_refine = sample("cut-refine-2stage", Phase::Done);
+        cut_refine.cut = true;
+        cut_refine.prompt = Some("cut refine".into());
+        let mut cut_ref_take = cut_refine.takes[0].clone();
+        cut_ref_take.n = 2;
+        cut_ref_take.phase = Phase::Queued;
+        cut_ref_take.asked_micros = 550;
+        cut_ref_take.refined_from = Some(1);
+        cut_ref_take.upscale = true;
+        cut_refine.takes.push(cut_ref_take);
+
+        let mut jobs = [
+            cut_gacha,
+            rough_gacha,
+            full_step_gacha,
+            still_t2i,
+            still_repair,
+            cut_upscale,
+            rough_refine,
+            cut_refine,
+        ];
+
+        let mut order = Vec::new();
+        while let Some((job, take)) = next(&jobs, false) {
+            let id = job.id.clone();
+            let n = take.n;
+            order.push((id.clone(), n));
+            jobs.iter_mut()
+                .find(|j| j.id == id)
+                .unwrap()
+                .take_mut(n)
+                .unwrap()
+                .phase = Phase::Done;
+        }
+
+        assert_eq!(
+            order,
+            vec![
+                ("cut-upscale".into(), 2),
+                ("rough-refine-8step".into(), 2),
+                ("cut-refine-2stage".into(), 2),
+                ("still-repair".into(), 1),
+                ("still-t2i".into(), 1),
+                ("rough-gacha".into(), 1),
+                ("rough-8step-gacha".into(), 1),
+                ("cut-gacha".into(), 1),
+            ],
+            "rough & cut finishes share top priority (FIFO), followed by still repair, still t2i, rough gacha, and cut gacha"
+        );
+    }
+
+    #[test]
+    fn to_word_prioritizes_still_repair_over_rough_and_cut_video_gachas() {
+        let mut cut_gacha = sample("cut-gacha", Phase::Queued);
+        cut_gacha.cut = true;
+        cut_gacha.takes[0].asked_micros = 100;
+
+        let mut rough_gacha = sample("rough-gacha", Phase::Queued);
+        rough_gacha.takes[0].asked_micros = 200;
+
+        let mut still_t2i = sample("still-t2i", Phase::Queued);
+        still_t2i.kind = Kind::Still;
+        still_t2i.takes[0].asked_micros = 300;
+
+        let mut still_repair = sample("still-repair", Phase::Queued);
+        still_repair.kind = Kind::Still;
+        still_repair.pictures.base = Some(Picture {
+            file: "base.png".into(),
+            width: 864,
+            height: 480,
+            name: None,
+            depot: None,
+        });
+        still_repair.takes[0].asked_micros = 400;
+
+        let mut jobs = [cut_gacha, rough_gacha, still_t2i, still_repair];
+        let mut order = Vec::new();
+        while let Some(job) = to_word(&jobs) {
+            let id = job.id.clone();
+            order.push(id.clone());
+            jobs.iter_mut().find(|j| j.id == id).unwrap().prompt = Some("written".into());
+        }
+        assert_eq!(
+            order,
+            vec![
+                "still-repair".to_owned(),
+                "still-t2i".to_owned(),
+                "rough-gacha".to_owned(),
+                "cut-gacha".to_owned(),
+            ]
+        );
+
+        // An interrupted Writing take still resumes ahead of higher-priority Queued jobs.
+        let mut writing_cut = sample("writing-cut", Phase::Writing);
+        writing_cut.cut = true;
+        writing_cut.takes[0].asked_micros = 50;
+        let mut waiting_still = sample("waiting-still", Phase::Queued);
+        waiting_still.kind = Kind::Still;
+        waiting_still.pictures.base = Some(Picture {
+            file: "base.png".into(),
+            width: 864,
+            height: 480,
+            name: None,
+            depot: None,
+        });
+        waiting_still.takes[0].asked_micros = 500;
+        assert_eq!(
+            to_word(&[writing_cut, waiting_still]).map(|j| j.id.as_str()),
+            Some("writing-cut")
         );
     }
 }

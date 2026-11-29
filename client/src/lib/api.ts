@@ -98,6 +98,8 @@ export interface Take {
   sample_steps?: number;
   /** Video megapixels override when different from the desk default (e.g. 0.2 or 0.1 for rapid drafts). */
   megapixels?: number;
+  /** Draft take number this take was refined from (`undefined`: generated anew). */
+  refined_from?: number;
   /** Source take number when this take is a 2x SeedVR2 upscale of an earlier take. */
   upscaled_from?: number;
   /** Whether this take chains full-step generation into 2x SeedVR2 upscaling in two stages. */
