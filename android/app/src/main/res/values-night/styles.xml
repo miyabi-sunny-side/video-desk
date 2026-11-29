@@ -1,4 +1,0 @@
-<resources>
-    <style name="PlatformTheme" parent="android:style/Theme.Material.NoActionBar" />
-    <style name="PlatformDialogTheme" parent="android:style/Theme.Material.Dialog.Alert" />
-</resources>
