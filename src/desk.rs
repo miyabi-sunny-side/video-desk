@@ -337,6 +337,7 @@ pub struct Order {
     pub raw: bool,
     pub seconds: u32,
     pub shape: Shape,
+    pub background: crate::job::Background,
     pub seed: Option<u64>,
     pub first: Option<Source>,
     pub last: Option<Source>,
@@ -2096,6 +2097,7 @@ impl Desk {
             raw: worded.raw,
             seconds,
             shape,
+            background: order.background,
             pictures,
             wording: if worded.prompt.is_some() || !worded.clip_prompts.is_empty() {
                 Wording::Given
@@ -4088,6 +4090,7 @@ impl Desk {
                     instruction: &job.instruction,
                     seconds: job.seconds,
                     shape: job.shape,
+                    background: job.background,
                     sights: &sights,
                     seed,
                     missed: &[],
@@ -4103,15 +4106,17 @@ impl Desk {
                         .into_iter()
                         .enumerate()
                         .map(|(i, clip)| {
+                            let tagged = rewrite::with_tags(&clip, refs, &written.shows);
                             (
-                                rewrite::with_tags(&clip, refs, &written.shows),
+                                job.background.apply_video(&tagged),
                                 if i == 0 { gist.clone() } else { String::new() },
                             )
                         })
                         .collect())
                 } else {
-                    let prompt =
+                    let tagged =
                         rewrite::with_tags(&written.prompt(job.seconds), refs, &written.shows);
+                    let prompt = job.background.apply_video(&tagged);
                     Ok(vec![(prompt, written.said())])
                 }
             }
@@ -4178,6 +4183,11 @@ impl Desk {
         let ask = depict::Ask {
             instruction,
             shape: (k == 0 && job.pictures.base.is_none()).then_some(job.shape),
+            background: if k == 0 {
+                job.background
+            } else {
+                crate::job::Background::Scene
+            },
             sights: &sights,
             seed,
             missed: &[],
@@ -4187,6 +4197,11 @@ impl Desk {
         };
         let written = self.depicted(&ask, Some(&job.id)).await?;
         let prompt = depict::with_tags(&written.prompt(), ask.pictures(), &written.shows, tags);
+        let prompt = if k == 0 {
+            job.background.apply_still(&prompt, base.is_some())
+        } else {
+            prompt
+        };
         Ok((prompt, written.said()))
     }
 
@@ -4784,10 +4799,12 @@ impl Desk {
         }
         let megapixels = take.megapixels.unwrap_or(self.config.video.megapixels);
         if let Some((clip_idx, total)) = piece.chain {
-            let clip_prompt = prompts
-                .get(clip_idx - 1)
-                .or_else(|| prompts.first())
-                .map_or("", String::as_str);
+            let clip_prompt = job.background.apply_video(
+                prompts
+                    .get(clip_idx - 1)
+                    .or_else(|| prompts.first())
+                    .map_or("", String::as_str),
+            );
             let video_prefix = job::chain_clip_prefix(stem, clip_idx);
             let save_latent_prefix = (clip_idx < total).then(|| job::chain_latent_prefix(stem));
             let keep_tail = clip_idx == total && last.is_some();
@@ -4795,7 +4812,7 @@ impl Desk {
                 &self.config.model,
                 &effective,
                 &Shot {
-                    prompt: clip_prompt,
+                    prompt: &clip_prompt,
                     seed: shot::chain_seed(take.seed, clip_idx),
                     seconds: job.seconds,
                     shape: job.shape,
@@ -4814,7 +4831,9 @@ impl Desk {
                 },
             );
         }
-        let prompt = prompts.first().map_or("", String::as_str);
+        let prompt = job
+            .background
+            .apply_video(prompts.first().map_or("", String::as_str));
         let video_prefix = if piece.part.from == piece.of {
             job::prefix(stem, r18)
         } else {
@@ -4824,7 +4843,7 @@ impl Desk {
             &self.config.model,
             &effective,
             &Shot {
-                prompt,
+                prompt: &prompt,
                 seed: take.seed,
                 seconds: job.seconds,
                 shape: job.shape,
@@ -5342,6 +5361,7 @@ fn imported_keyframe_job(
         raw: true,
         seconds: 0,
         shape,
+        background: crate::job::Background::Scene,
         pictures: Pictures::default(),
         wording: Wording::Given,
         prompt: None,

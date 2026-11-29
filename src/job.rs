@@ -454,6 +454,146 @@ pub struct Forgotten {
     pub stopping: Vec<u32>,
 }
 
+/// Background generation mode separating full-scene videos/stills from character-focused
+/// solid/chroma-key backdrops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Background {
+    /// Standard scene-integrated generation (default).
+    #[default]
+    Scene,
+    /// Character-focused flat uniform chroma-key green (`#00FF00`) backdrop.
+    Green,
+    /// Character-focused flat uniform pure white studio backdrop.
+    White,
+}
+
+impl Background {
+    const GREEN_DIRECTIVE: &'static str = "Keep the background a completely flat, solid uniform \
+        chroma-key bright green (#00FF00) studio backdrop with no background objects, no walls, \
+        no floor lines, and no cast shadows.";
+    const WHITE_DIRECTIVE: &'static str = "Keep the background a completely flat, solid uniform \
+        pure white studio backdrop with no background objects, no walls, and no floor lines.";
+
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    #[must_use]
+    pub const fn is_scene(&self) -> bool {
+        matches!(self, Self::Scene)
+    }
+
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_lowercase().as_str() {
+            "" | "scene" => Some(Self::Scene),
+            "green" => Some(Self::Green),
+            "white" => Some(Self::White),
+            _ => None,
+        }
+    }
+
+    /// Extra constraint line passed to the video prompt rewriter when non-default.
+    #[must_use]
+    pub const fn video_hint(self) -> Option<&'static str> {
+        match self {
+            Self::Scene => None,
+            Self::Green => Some(
+                "Background mode: character-focused on a completely flat, solid uniform \
+                 chroma-key bright green (#00FF00) studio backdrop with no background objects, \
+                 no walls, no floor lines, and no cast shadows. Do not invent room or scenery.",
+            ),
+            Self::White => Some(
+                "Background mode: character-focused on a completely flat, solid uniform pure \
+                 white studio backdrop with no background objects, no walls, and no floor lines. \
+                 Do not invent room or scenery.",
+            ),
+        }
+    }
+
+    /// Extra constraint line passed to the still prompt rewriter when non-default.
+    #[must_use]
+    pub const fn still_hint(self, has_base: bool) -> Option<&'static str> {
+        match (self, has_base) {
+            (Self::Scene, _) => None,
+            (Self::Green, false) => Some(
+                "Background mode: completely flat, solid uniform chroma-key bright green \
+                 (#00FF00) studio backdrop with no background objects, no walls, and no cast \
+                 shadows. Do not invent room or scenery.",
+            ),
+            (Self::White, false) => Some(
+                "Background mode: completely flat, solid uniform pure white studio backdrop \
+                 with no background objects, no walls, and no floor lines. Do not invent room \
+                 or scenery.",
+            ),
+            (Self::Green, true) => Some(
+                "Note: the background will be replaced with a completely flat, solid uniform \
+                 chroma-key bright green (#00FF00) studio backdrop, so omit the old background, \
+                 room, and background lighting from \"keeps\".",
+            ),
+            (Self::White, true) => Some(
+                "Note: the background will be replaced with a completely flat, solid uniform \
+                 pure white studio backdrop, so omit the old background, room, and background \
+                 lighting from \"keeps\".",
+            ),
+        }
+    }
+
+    /// Applies the background backdrop constraint to an assembled video prompt (idempotent).
+    #[must_use]
+    pub fn apply_video(self, prompt: &str) -> String {
+        let directive = match self {
+            Self::Scene => return prompt.to_owned(),
+            Self::Green => Self::GREEN_DIRECTIVE,
+            Self::White => Self::WHITE_DIRECTIVE,
+        };
+        if prompt.contains(directive) {
+            return prompt.to_owned();
+        }
+        let no_music = crate::rewrite::NO_MUSIC;
+        if let Some(prefix) = prompt.strip_suffix(no_music) {
+            let trimmed = prefix.trim_end();
+            format!("{trimmed}\n\n{directive}\n\n{no_music}")
+        } else if prompt.trim().is_empty() {
+            directive.to_owned()
+        } else {
+            format!("{}\n\n{directive}", prompt.trim_end())
+        }
+    }
+
+    /// Applies the background backdrop sentence to an assembled still prompt (idempotent).
+    #[must_use]
+    pub fn apply_still(self, prompt: &str, has_base: bool) -> String {
+        let sentence = match (self, has_base) {
+            (Self::Scene, _) => return prompt.to_owned(),
+            (Self::Green, true) => {
+                "Replace the background with a completely flat, solid uniform chroma-key bright \
+                 green (#00FF00) studio backdrop with no background objects, no walls, and no \
+                 cast shadows."
+            }
+            (Self::White, true) => {
+                "Replace the background with a completely flat, solid uniform pure white studio \
+                 backdrop with no background objects, no walls, and no floor lines."
+            }
+            (Self::Green, false) => {
+                "The background is a completely flat, solid uniform chroma-key bright green \
+                 (#00FF00) studio backdrop with no background objects, no walls, and no cast \
+                 shadows."
+            }
+            (Self::White, false) => {
+                "The background is a completely flat, solid uniform pure white studio backdrop \
+                 with no background objects, no walls, and no floor lines."
+            }
+        };
+        if prompt.contains(sentence) {
+            return prompt.to_owned();
+        }
+        if prompt.trim().is_empty() {
+            sentence.to_owned()
+        } else {
+            format!("{} {sentence}", prompt.trim_end())
+        }
+    }
+}
+
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "Record")]
@@ -474,6 +614,9 @@ pub struct Job {
     pub raw: bool,
     pub seconds: u32,
     pub shape: Shape,
+    /// Background mode (`scene` default, or `green`/`white` character-focused solid backdrop).
+    #[serde(default, skip_serializing_if = "Background::is_scene")]
+    pub background: Background,
     pub pictures: Pictures,
     /// What the model is given, the same for every take. A job that came with its prompt has
     /// it from the start; the LLM writes the others once.
@@ -565,6 +708,8 @@ struct Record {
     raw: bool,
     seconds: u32,
     shape: Shape,
+    #[serde(default)]
+    background: Background,
     pictures: Pictures,
     #[serde(default)]
     prompt: Option<String>,
@@ -679,6 +824,7 @@ impl TryFrom<Record> for Job {
             raw: record.raw,
             seconds: record.seconds,
             shape: record.shape,
+            background: record.background,
             pictures: record.pictures,
             prompt: record.prompt,
             clip_prompts: record.clip_prompts,
@@ -1683,6 +1829,7 @@ pub(crate) fn sample(id: &str, phase: Phase) -> Job {
         raw: false,
         seconds: 5,
         shape: Shape::Wide,
+        background: Background::Scene,
         pictures: Pictures::default(),
         prompt: None,
         clip_prompts: Vec::new(),
@@ -3934,5 +4081,35 @@ mod tests {
         assert_eq!(place(&kept_chain_joined(1)), Some(Place::Kept));
         assert_eq!(place("chain-t0-c1.mp4"), None);
         assert_eq!(place("chain-t1-c0.mp4"), None);
+    }
+
+    #[test]
+    fn background_mode_parses_and_applies_idempotently_to_video_and_still_prompts() {
+        assert_eq!(Background::parse(""), Some(Background::Scene));
+        assert_eq!(Background::parse("scene"), Some(Background::Scene));
+        assert_eq!(Background::parse("green"), Some(Background::Green));
+        assert_eq!(Background::parse("WHITE"), Some(Background::White));
+        assert_eq!(Background::parse("blue"), None);
+
+        let video = "A girl waves.\n\nnon_diegetic_music: N/A";
+        assert_eq!(Background::Scene.apply_video(video), video);
+        let green = Background::Green.apply_video(video);
+        assert!(green.contains("chroma-key bright green (#00FF00)"));
+        assert!(green.ends_with("non_diegetic_music: N/A"));
+        assert_eq!(Background::Green.apply_video(&green), green, "idempotent");
+
+        let still = "Change the hat to red.";
+        assert_eq!(Background::Scene.apply_still(still, true), still);
+        let white_edit = Background::White.apply_still(still, true);
+        assert!(
+            white_edit.contains(
+                "Replace the background with a completely flat, solid uniform pure white"
+            )
+        );
+        assert_eq!(Background::White.apply_still(&white_edit, true), white_edit);
+        let green_new = Background::Green.apply_still("A cat sits.", false);
+        assert!(green_new.contains(
+            "The background is a completely flat, solid uniform chroma-key bright green"
+        ));
     }
 }

@@ -7,6 +7,7 @@ export type Phase =
   | "failed"
   | "cancelled";
 export type Shape = "wide" | "tall" | "square";
+export type Background = "scene" | "green" | "white";
 export type Stage = "llm" | "gpu" | "comfyui" | "interrupted";
 
 export interface Picture {
@@ -141,6 +142,8 @@ export interface Job {
   raw: boolean;
   seconds: number;
   shape: Shape;
+  /** Background mode (`green`/`white` for character-focused solid backdrop; absent for default `scene`). */
+  background?: Background;
   /** The seed of the take it shows. */
   seed: number;
   pictures: {

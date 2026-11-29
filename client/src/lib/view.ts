@@ -1,4 +1,42 @@
-import type { Info, Job, Kind, Picture, Shape, Stage, Take } from "./api";
+import type {
+  Background,
+  Info,
+  Job,
+  Kind,
+  Picture,
+  Shape,
+  Stage,
+  Take,
+} from "./api";
+
+export const BACKGROUND_OPTIONS: {
+  value: Background;
+  label: string;
+  hint: string;
+}[] = [
+  {
+    value: "scene",
+    label: "風景一体",
+    hint: "背景やカメラ回転も含めて一体生成する（既定）",
+  },
+  {
+    value: "green",
+    label: "透過色（緑）",
+    hint: "クロマキー緑の単色背景でキャラの動きを優先する",
+  },
+  {
+    value: "white",
+    label: "単色（白）",
+    hint: "白単色スタジオ背景で色被りなくキャラの動きを優先する",
+  },
+];
+
+export function backgroundLabel(bg: Background | undefined): string {
+  return (
+    BACKGROUND_OPTIONS.find((option) => option.value === (bg ?? "scene"))
+      ?.label ?? "風景一体"
+  );
+}
 import { blank, rowsOf, says, sent, sentAt, type DraftStep } from "./steps";
 import {
   createModeFromJob,
@@ -51,6 +89,8 @@ export interface Draft {
   raw?: boolean;
   seconds: number;
   shape: Shape;
+  /** Background mode (`scene` default, or `green`/`white` solid backdrop). */
+  background?: Background;
   /** Empty for a fresh seed. */
   seed: string;
   /** The primary name of the video model (first checked model). */
@@ -298,6 +338,9 @@ export function draftFrom(
         ? info.default_seconds
         : job.seconds,
     shape: job.shape,
+    ...(job.background && job.background !== "scene"
+      ? { background: job.background }
+      : {}),
     seed: "",
     model: pickedModel,
     models: [pickedModel],
@@ -508,6 +551,9 @@ function told(
   }
   if (!still || !draft.first) {
     fields.push(["shape", draft.shape]);
+  }
+  if (draft.background && draft.background !== "scene") {
+    fields.push(["background", draft.background]);
   }
   if (draft.seed.trim() !== "") {
     fields.push(["seed", draft.seed.trim()]);

@@ -17269,4 +17269,57 @@ model:
         assert_eq!(status, 200);
         assert!(video_desk::follow::whole("video.mp4", &bytes));
     }
+
+    #[tokio::test]
+    async fn background_mode_green_and_white_inject_backdrop_constraints_while_default_stays_unchanged()
+     {
+        let mut rig = Rig::stand_ins();
+        rig.start(&upscale_presets_yaml(&rig)).await;
+        let (status, default_job) = rig.order(words("猫が歩く").text("raw", "true")).await;
+        assert_eq!(status, 201);
+        assert!(default_job.get("background").is_none());
+
+        let (status, green_job) = rig
+            .order(
+                words("A girl jumps and waves.")
+                    .text("raw", "true")
+                    .text("background", "green"),
+            )
+            .await;
+        assert_eq!(status, 201);
+        assert_eq!(green_job["background"], "green");
+        let green_id = green_job["id"].as_str().expect("id");
+        let done = rig.reaches(green_id, "done").await;
+        assert_eq!(done["background"], "green");
+        let comfy_posts = rig.posts("comfyui", "/prompt");
+        let green_prompt = comfy_posts
+            .iter()
+            .filter_map(|body| body["prompt"]["133"]["inputs"]["prompt"].as_str())
+            .find(|p| p.contains("A girl jumps and waves."))
+            .expect("green prompt sent to ComfyUI");
+        assert!(green_prompt.contains("chroma-key bright green (#00FF00)"));
+
+        let (status, white_job) = rig
+            .order(
+                words("A girl spins gracefully.")
+                    .text("raw", "true")
+                    .text("background", "white"),
+            )
+            .await;
+        assert_eq!(status, 201);
+        assert_eq!(white_job["background"], "white");
+        let white_id = white_job["id"].as_str().expect("id");
+        let _ = rig.reaches(white_id, "done").await;
+        let comfy_posts = rig.posts("comfyui", "/prompt");
+        let white_prompt = comfy_posts
+            .iter()
+            .filter_map(|body| body["prompt"]["133"]["inputs"]["prompt"].as_str())
+            .find(|p| p.contains("A girl spins gracefully."))
+            .expect("white prompt sent to ComfyUI");
+        assert!(white_prompt.contains("pure white studio backdrop"));
+
+        let (status, bad) = rig.order(words("猫").text("background", "purple")).await;
+        assert_eq!(status, 400);
+        assert_eq!(bad["error"], "invalid");
+    }
 }

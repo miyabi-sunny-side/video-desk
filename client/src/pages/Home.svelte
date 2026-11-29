@@ -84,6 +84,8 @@
   } from "../lib/takes";
   import {
     addRefs,
+    BACKGROUND_OPTIONS,
+    backgroundLabel,
     draftFrom,
     draftModels,
     emptyDraft,
@@ -1062,6 +1064,7 @@
       setting: "",
       instruction: "",
       raw: false,
+      background: undefined,
       seed: "",
       count: 1,
       between: null,
@@ -2549,11 +2552,37 @@
 
           <details class="more">
             <summary>
-              {still
-                ? "詳しい設定"
-                : `詳しい設定（品質：${qualityLabel(activeQuality)}）`}
+              {#if still}
+                {draft.background && draft.background !== "scene"
+                  ? `詳しい設定（${backgroundLabel(draft.background)}）`
+                  : "詳しい設定"}
+              {:else}
+                {draft.background && draft.background !== "scene"
+                  ? `詳しい設定（品質：${qualityLabel(activeQuality)}・${backgroundLabel(draft.background)}）`
+                  : `詳しい設定（品質：${qualityLabel(activeQuality)}）`}
+              {/if}
             </summary>
             <div class="more-body">
+              <fieldset class="bg-mode">
+                <legend>背景</legend>
+                {#each BACKGROUND_OPTIONS as option (option.value)}
+                  <label title={option.hint}>
+                    <input
+                      type="radio"
+                      name="background"
+                      value={option.value}
+                      checked={(draft.background ?? "scene") === option.value}
+                      onchange={() => {
+                        if (draft) {
+                          draft.background =
+                            option.value === "scene" ? undefined : option.value;
+                        }
+                      }}
+                    />
+                    <span>{option.label}</span>
+                  </label>
+                {/each}
+              </fieldset>
               {#if !still}
                 <fieldset class="quality-res">
                   <legend>解像度</legend>

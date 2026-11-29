@@ -486,6 +486,7 @@ impl Desk {
             raw: false,
             seconds: 0,
             shape,
+            background: crate::job::Background::Scene,
             pictures,
             prompt: Some(first.text.clone()),
             clip_prompts: Vec::new(),

@@ -6,6 +6,7 @@
 //! copies the user's own words it carries, and [`left_out`] finds the words it copied nowhere.
 use crate::{
     depict::{Body, object},
+    job::Background,
     shot::Shape,
     tags::Tags,
 };
@@ -82,6 +83,7 @@ pub struct Ask<'a> {
     pub instruction: &'a str,
     pub seconds: u32,
     pub shape: Shape,
+    pub background: Background,
     pub sights: &'a [Sight],
     pub seed: u64,
     /// The parts of the instruction the last answer left out ([`Written::left_out`]).
@@ -91,14 +93,23 @@ pub struct Ask<'a> {
 /// The body for `POST /chat/completions`.
 #[must_use]
 pub fn body(model: Option<&str>, ask: &Ask) -> Body {
+    let mut header = format!(
+        "Length of the video: {} {}. Frame: {}.",
+        ask.seconds,
+        if ask.seconds == 1 {
+            "second"
+        } else {
+            "seconds"
+        },
+        ask.shape.words()
+    );
+    if let Some(hint) = ask.background.video_hint() {
+        header.push(' ');
+        header.push_str(hint);
+    }
     let mut content = vec![json!({
         "type": "text",
-        "text": format!(
-            "Length of the video: {} {}. Frame: {}.",
-            ask.seconds,
-            if ask.seconds == 1 { "second" } else { "seconds" },
-            ask.shape.words()
-        ),
+        "text": header,
     })];
     for sight in ask.sights {
         content.push(json!({"type": "text", "text": sight.role.announce()}));
@@ -758,6 +769,7 @@ mod tests {
             instruction: "猫が振り向く",
             seconds: 5,
             shape: Shape::Wide,
+            background: Background::Scene,
             sights,
             seed: 11,
             missed: &[],

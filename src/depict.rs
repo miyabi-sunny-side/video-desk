@@ -14,6 +14,7 @@
 //! it is told what to do, what to take from which reference picture without words about how
 //! that looks, and what stays; one picture alone is "the image", with no tag.
 use crate::{
+    job::Background,
     rewrite::{self, Role, Sight},
     shot::Shape,
     tags::Tags,
@@ -54,6 +55,8 @@ pub struct Ask<'a> {
     pub instruction: &'a str,
     /// The shape of a still made without a picture to change; with one, the still has its shape.
     pub shape: Option<Shape>,
+    /// Background mode (`scene` default, or `green`/`white` solid backdrop).
+    pub background: Background,
     /// The pictures, in the order the prompt counts them: [`Role::Base`] is the first,
     /// and a [`Role::Reference`] carries the number of its own tag.
     pub sights: &'a [Sight],
@@ -153,6 +156,9 @@ pub fn body(model: Option<&str>, ask: &Ask) -> Body {
         let line = announced(sight.role, ask.tags, based, refs);
         content.push(json!({"type": "text", "text": line}));
         content.push(json!({"type": "image_url", "image_url": {"url": sight.data_url}}));
+    }
+    if let Some(hint) = ask.background.still_hint(based) {
+        content.push(json!({"type": "text", "text": hint}));
     }
     content.push(json!({
         "type": "text",
@@ -547,6 +553,7 @@ mod tests {
         Ask {
             instruction: "猫の毛を白くする",
             shape,
+            background: Background::Scene,
             sights,
             seed: 11,
             missed: &[],

@@ -1177,6 +1177,7 @@ struct Form {
     raw: bool,
     seconds: Option<u32>,
     shape: Shape,
+    background: crate::job::Background,
     seed: Option<u64>,
     first: Option<Source>,
     last: Option<Source>,
@@ -1284,6 +1285,9 @@ fn field(form: &mut Form, name: &str, value: &str) -> Result<(), String> {
         "raw" => form.raw = matches!(value, "true" | "1" | "on"),
         "seconds" => form.seconds = Some(value.parse().map_err(|_| bad())?),
         "shape" => form.shape = Shape::parse(value).ok_or_else(bad)?,
+        "background" => {
+            form.background = crate::job::Background::parse(value).ok_or_else(bad)?;
+        }
         "seed" | "steps" | "megapixels" | "count" if value.trim().is_empty() => {}
         "seed" => form.seed = Some(value.trim().parse().map_err(|_| bad())?),
         "first" => form.first = Some(Source::parse(value).ok_or_else(bad)?),
@@ -1540,6 +1544,7 @@ async fn read_order(desk: &Desk, mut multipart: Multipart) -> Result<Order, Resp
         raw: form.raw,
         seconds,
         shape: form.shape,
+        background: form.background,
         seed: form.seed,
         first: form.first,
         last: form.last,

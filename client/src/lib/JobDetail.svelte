@@ -30,6 +30,7 @@
     type TakeAction,
   } from "./takes";
   import {
+    backgroundLabel,
     frameAt,
     frameCount,
     frameName,
@@ -1359,6 +1360,9 @@
             </div>
           {:else if tookLine(at)}
             <p class="lines meta">{tookLine(at)}</p>
+          {/if}
+          {#if job.background && job.background !== "scene"}
+            <p class="lines meta">背景：{backgroundLabel(job.background)}</p>
           {/if}
           {#if with_}
             <p class="lines meta made">{with_}</p>

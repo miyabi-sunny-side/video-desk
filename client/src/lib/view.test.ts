@@ -1863,6 +1863,55 @@ describe("chained videos and direct prompts", () => {
     expect(restored.seconds).toBe(INFO.default_seconds);
     expect(restored.instruction).toBe("Clip 1.\n---\nClip 2.\n---\nClip 3.");
   });
+
+  it("sends and restores non-default background mode without changing default scene orders", () => {
+    const base = emptyDraft(INFO);
+    expect(
+      orderForm({ ...base, instruction: "猫が歩く" }, "default").get(
+        "background",
+      ),
+    ).toBeNull();
+    expect(
+      orderForm(
+        { ...base, instruction: "猫が歩く", background: "green" },
+        "default",
+      ).get("background"),
+    ).toBe("green");
+    const restored = draftFrom(
+      {
+        id: "20261130-045000-2222",
+        created_unix: 100,
+        instruction: "踊る",
+        raw: false,
+        seconds: 5,
+        shape: "wide",
+        background: "white",
+        seed: 7,
+        pictures: { first: null, last: null, base: null, refs: [] },
+        phase: "done",
+        phase_since_unix: 200,
+        waiting_for: [],
+        failure: null,
+        prompt: "She dances.",
+        wording: "written",
+        gist: null,
+        video: "video.mp4",
+        took: { writing: null, waiting: null, swapping: null, generating: 10 },
+        label: "default",
+        model: INFO.models[0],
+        kind: "video",
+        image_model: null,
+        takes: [],
+        chosen: null,
+        using: 1,
+        take: 1,
+        last_take: 1,
+      },
+      INFO,
+      INFO.default_model,
+    );
+    expect(restored.background).toBe("white");
+  });
 });
 
 describe("quoted", () => {
