@@ -273,4 +273,22 @@ class TriageLogicTest {
         assertEquals("背景を夜にする", stillDraft.steps[0].instruction)
         assertEquals(listOf("job:s9/step2-ref1.png"), stillDraft.steps[0].refPics)
     }
+
+    @Test
+    fun canListScrollUpAllowsRefreshOnlyWhenFirstItemTopIsInsideViewport() {
+        // Empty list: allow pull-to-refresh on empty view
+        assertFalse(TriageLogic.canListScrollUp(childCount = 0, firstVisiblePosition = 0, firstChildTop = 0, listPaddingTop = 18))
+
+        // First item sits cleanly at or below top padding: allow pull-to-refresh
+        assertFalse(TriageLogic.canListScrollUp(childCount = 6, firstVisiblePosition = 0, firstChildTop = 18, listPaddingTop = 18))
+        assertFalse(TriageLogic.canListScrollUp(childCount = 6, firstVisiblePosition = 0, firstChildTop = 24, listPaddingTop = 18))
+
+        // First item partially scrolled above top padding (even by 1px): block pull-to-refresh so upward scroll wins
+        assertTrue(TriageLogic.canListScrollUp(childCount = 6, firstVisiblePosition = 0, firstChildTop = 17, listPaddingTop = 18))
+        assertTrue(TriageLogic.canListScrollUp(childCount = 6, firstVisiblePosition = 0, firstChildTop = -40, listPaddingTop = 18))
+
+        // Scrolled past first item: block pull-to-refresh regardless of visible child top
+        assertTrue(TriageLogic.canListScrollUp(childCount = 6, firstVisiblePosition = 1, firstChildTop = 18, listPaddingTop = 18))
+        assertTrue(TriageLogic.canListScrollUp(childCount = 6, firstVisiblePosition = 4, firstChildTop = 0, listPaddingTop = 18))
+    }
 }

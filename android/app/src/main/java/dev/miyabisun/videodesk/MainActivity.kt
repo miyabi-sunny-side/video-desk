@@ -274,6 +274,19 @@ class MainActivity : Activity() {
             }
         }
         bodyBox.addView(listView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        // SwipeRefreshLayout wraps bodyBox (FrameLayout) to overlay emptyView, so delegate
+        // scroll-up detection to listView; allow pull-to-refresh only when item 0's top edge
+        // sits inside the viewport.
+        swipeRefresh.setOnChildScrollUpCallback { _, _ ->
+            listView.visibility == View.VISIBLE && (
+                listView.canScrollVertically(-1) || TriageLogic.canListScrollUp(
+                    childCount = listView.childCount,
+                    firstVisiblePosition = listView.firstVisiblePosition,
+                    firstChildTop = listView.getChildAt(0)?.top ?: 0,
+                    listPaddingTop = listView.paddingTop,
+                )
+            )
+        }
 
         emptyView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL

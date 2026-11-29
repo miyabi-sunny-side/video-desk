@@ -253,6 +253,17 @@ object TriageLogic {
         )
     }
 
+    /**
+     * Whether a scrollable list is displaced below its top edge, so a downward drag must scroll
+     * back up instead of triggering pull-to-refresh.
+     */
+    fun canListScrollUp(
+        childCount: Int,
+        firstVisiblePosition: Int,
+        firstChildTop: Int,
+        listPaddingTop: Int,
+    ): Boolean = childCount > 0 && (firstVisiblePosition > 0 || firstChildTop < listPaddingTop)
+
     private fun formatMp(mp: Double): String =
         if (mp % 1.0 == 0.0) mp.toInt().toString() else mp.toString()
 }
