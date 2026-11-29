@@ -186,4 +186,91 @@ class TriageLogicTest {
         assertEquals(listOf("cut1"), TriageLogic.previewVideos(listOf(kf1, kf2, cut, rough)).map { it.id })
         assertEquals(listOf("rough1"), TriageLogic.previewVideos(listOf(rough)).map { it.id })
     }
+
+    @Test
+    fun lastFrameComparisonRequiresTwoDoneVideoTakesAndComputesColumns() {
+        val oneDone = job("v1", takes = listOf(take(1), take(2, phase = Phase.GENERATING)))
+        assertFalse(TriageLogic.canCompareLastFrames(oneDone))
+
+        val twoDone = job(
+            "v2",
+            takes = listOf(
+                take(1, model = info.models[1]),
+                take(2, model = info.models[0]),
+                take(3, phase = Phase.FAILED, model = info.models[0]),
+            ),
+        )
+        assertTrue(TriageLogic.canCompareLastFrames(twoDone))
+        assertEquals(listOf(2, 1), TriageLogic.lastFrameTakes(twoDone, info).map { it.n })
+
+        val stillMulti = job("s1", kind = Kind.STILL, takes = listOf(take(1), take(2)))
+        assertFalse(TriageLogic.canCompareLastFrames(stillMulti))
+
+        assertEquals(2, TriageLogic.lastFrameColumns("wide", 390))
+        assertEquals(2, TriageLogic.lastFrameColumns("tall", 390))
+        assertEquals(3, TriageLogic.lastFrameColumns("tall", 440))
+        assertEquals(3, TriageLogic.lastFrameColumns("wide", 720))
+        assertEquals(4, TriageLogic.lastFrameColumns("tall", 720))
+    }
+
+    @Test
+    fun buildRetakeDraftPreservesDraftQualityPicturesCutAndFallsBackModel() {
+        val draftTake = take(1, model = VideoModel("RemovedModel", "old.safetensors", 8), sampleSteps = 2, megapixels = 0.2)
+        val upTake = take(2, model = info.models[1], upscaleMegapixels = 1.0, upscalePreset = "SeedVR2(FP16) 3B")
+        val roughJob = job("r9", takes = listOf(draftTake, upTake)).copy(
+            setting = "灰色のスタジオ背景",
+            instruction = "右手を振る",
+            pictures = JobPictures(
+                first = Picture("first.png", 480, 864),
+                refs = listOf(Picture("ref1.png", 512, 512), Picture("ref2.png", 512, 512)),
+            ),
+        )
+
+        val draftFromUp = TriageLogic.buildRetakeDraft(roughJob, upTake, info)
+        assertEquals(Kind.VIDEO, draftFromUp.kind)
+        assertEquals("灰色のスタジオ背景", draftFromUp.setting)
+        assertEquals("右手を振る", draftFromUp.instruction)
+        assertEquals(5, draftFromUp.seconds)
+        assertEquals("tall", draftFromUp.shape)
+        assertEquals("V1.0", draftFromUp.model)
+        assertEquals(2, draftFromUp.sampleSteps)
+        assertEquals(0.2, draftFromUp.megapixels ?: 0.0, 1e-6)
+        assertFalse(draftFromUp.cut)
+        assertEquals("job:r9/first.png", draftFromUp.firstRef)
+        assertNull(draftFromUp.lastRef)
+        assertEquals(listOf("job:r9/ref1.png", "job:r9/ref2.png"), draftFromUp.refPics)
+
+        // When viewed take's model is no longer offered, fall back to first offered model
+        val draftRemoved = TriageLogic.buildRetakeDraft(roughJob, draftTake, info)
+        assertEquals("Tri-PRISM", draftRemoved.model)
+
+        // Production cut carries cut=true, between, and last frame
+        val cutJob = job("c9", takes = listOf(take(1, sampleSteps = 2, megapixels = 0.4)), cut = true, between = "kf1" to "kf2").copy(
+            pictures = JobPictures(
+                first = Picture("first.png", 480, 864),
+                last = Picture("last.png", 480, 864),
+            ),
+        )
+        val cutDraft = TriageLogic.buildRetakeDraft(cutJob, cutJob.takes.first(), info)
+        assertTrue(cutDraft.cut)
+        assertEquals("kf1" to "kf2", cutDraft.between)
+        assertEquals("job:c9/first.png", cutDraft.firstRef)
+        assertEquals("job:c9/last.png", cutDraft.lastRef)
+        assertEquals(0.4, cutDraft.megapixels ?: 0.0, 1e-6)
+
+        // Multi-step still preserves base, refs, and extra steps
+        val stillJob = job("s9", kind = Kind.STILL, takes = listOf(Take(1, 1L, Phase.DONE, "tmp/s.png", imageModel = info.imageModels[0]))).copy(
+            instruction = "髪を白くする",
+            pictures = JobPictures(base = Picture("base.png", 1024, 1024), refs = listOf(Picture("ref1.png", 512, 512))),
+            steps = listOf(JobStep("背景を夜にする", listOf(Picture("step2-ref1.png", 512, 512)))),
+        )
+        val stillDraft = TriageLogic.buildRetakeDraft(stillJob, stillJob.takes.first(), info)
+        assertEquals(Kind.STILL, stillDraft.kind)
+        assertEquals("Omni", stillDraft.model)
+        assertEquals("job:s9/base.png", stillDraft.baseRef)
+        assertEquals(listOf("job:s9/ref1.png"), stillDraft.refPics)
+        assertEquals(1, stillDraft.steps.size)
+        assertEquals("背景を夜にする", stillDraft.steps[0].instruction)
+        assertEquals(listOf("job:s9/step2-ref1.png"), stillDraft.steps[0].refPics)
+    }
 }

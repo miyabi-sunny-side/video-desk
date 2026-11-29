@@ -141,4 +141,76 @@ class VideoDeskApiTest {
         assertTrue(notFound is DeskRefusedException)
         assertEquals("対象はすでに削除されています", notFound!!.message)
     }
+
+    @Test
+    fun createsRetakeVideoAndStillJobsWithMultipartFields() {
+        server.enqueue(MockResponse().setResponseCode(201).setBody(sampleBody("ordered.json")))
+        val created = api.createJob(
+            RetakeDraft(
+                kind = Kind.VIDEO,
+                label = "scene-1",
+                setting = "灰色のスタジオ",
+                instruction = "右手を大きく振る",
+                seconds = 3,
+                shape = "tall",
+                model = "TenStrip/10Eros-Max Orthfix",
+                count = 3,
+                sampleSteps = 2,
+                megapixels = 0.2,
+                cut = true,
+                between = "kf-1" to "kf-2",
+                firstRef = "job:old-1/first.png",
+                lastRef = "job:old-1/last.png",
+                refPics = listOf("job:old-1/ref1.png"),
+            ),
+        )
+        assertEquals("id-1", created.id)
+        val req = server.takeRequest()
+        assertEquals("POST", req.method)
+        assertEquals("/api/jobs", req.path)
+        val body = req.body.readUtf8()
+        fun hasPart(raw: String, name: String, value: String): Boolean {
+            val pattern = Regex(
+                """Content-Disposition: form-data; name="${Regex.escape(name)}"\r\n(?:[^\r\n]+\r\n)*\r\n${Regex.escape(value)}\r\n""",
+            )
+            return pattern.containsMatchIn(raw)
+        }
+        assertTrue(hasPart(body, "kind", "video"))
+        assertTrue(hasPart(body, "label", "scene-1"))
+        assertTrue(hasPart(body, "setting", "灰色のスタジオ"))
+        assertTrue(hasPart(body, "instruction", "右手を大きく振る"))
+        assertTrue(hasPart(body, "seconds", "3"))
+        assertTrue(hasPart(body, "shape", "tall"))
+        assertTrue(hasPart(body, "model", "TenStrip/10Eros-Max Orthfix"))
+        assertTrue(hasPart(body, "count", "3"))
+        assertTrue(hasPart(body, "steps", "2"))
+        assertTrue(hasPart(body, "megapixels", "0.2"))
+        assertTrue(hasPart(body, "cut", "true"))
+        assertTrue(hasPart(body, "between_first", "kf-1"))
+        assertTrue(hasPart(body, "between_last", "kf-2"))
+        assertTrue(hasPart(body, "first", "job:old-1/first.png"))
+        assertTrue(hasPart(body, "last", "job:old-1/last.png"))
+        assertTrue(hasPart(body, "ref", "job:old-1/ref1.png"))
+
+        server.enqueue(MockResponse().setResponseCode(201).setBody(sampleBody("ordered.still.json")))
+        api.createJob(
+            RetakeDraft(
+                kind = Kind.STILL,
+                label = "scene-1",
+                instruction = "帽子を赤くする",
+                shape = "square",
+                model = "画像 A",
+                count = 2,
+                baseRef = "job:s-1/base.png",
+                refPics = listOf("job:s-1/ref1.png"),
+                steps = listOf(RetakeStep("背景を夕焼けにする", listOf("job:s-1/step2-ref1.png"))),
+            ),
+        )
+        val stillBody = server.takeRequest().body.readUtf8()
+        assertTrue(hasPart(stillBody, "kind", "still"))
+        assertTrue(hasPart(stillBody, "base", "job:s-1/base.png"))
+        assertTrue(hasPart(stillBody, "step", "背景を夕焼けにする"))
+        assertTrue(hasPart(stillBody, "ref", "job:s-1/step2-ref1.png"))
+        assertTrue(hasPart(stillBody, "count", "2"))
+    }
 }

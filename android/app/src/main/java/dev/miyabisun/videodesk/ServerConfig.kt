@@ -16,7 +16,8 @@ data class ServerConfig(
     val fallbackUrl: String = DEFAULT_FALLBACK_URL,
     val roughUpscale: String? = null,
     val cutUpscale: String? = null,
-    val theme: ThemePref = ThemePref.AUTO,
+    val theme: ThemePref = ThemePref.DARK,
+    val themeExplicit: Boolean = false,
     val defaultMuted: Boolean = true,
     val lastLabel: String = "default",
 ) {
@@ -33,6 +34,7 @@ data class ServerConfig(
         roughUpscale?.let { appendLine("rough_upscale: ${quote(it)}") }
         cutUpscale?.let { appendLine("cut_upscale: ${quote(it)}") }
         appendLine("theme: ${quote(theme.key)}")
+        appendLine("theme_explicit: $themeExplicit")
         appendLine("default_muted: $defaultMuted")
         appendLine("last_label: ${quote(lastLabel)}")
     }
@@ -64,12 +66,20 @@ data class ServerConfig(
                 val value = unquote(stripped.substring(colon + 1).trim())
                 map[key] = value
             }
+            val themeExplicit = map["theme_explicit"]?.lowercase() == "true"
+            val rawTheme = map["theme"]
+            val theme = when {
+                rawTheme == null -> ThemePref.DARK
+                !themeExplicit && rawTheme == ThemePref.AUTO.key -> ThemePref.DARK
+                else -> ThemePref.fromKey(rawTheme)
+            }
             return ServerConfig(
                 primaryUrl = map["url"] ?: DEFAULT_PRIMARY_URL,
                 fallbackUrl = map["fallback_url"] ?: DEFAULT_FALLBACK_URL,
                 roughUpscale = map["rough_upscale"]?.takeIf { it.isNotEmpty() },
                 cutUpscale = map["cut_upscale"]?.takeIf { it.isNotEmpty() },
-                theme = ThemePref.fromKey(map["theme"]),
+                theme = theme,
+                themeExplicit = themeExplicit,
                 defaultMuted = map["default_muted"]?.lowercase()?.let { it != "false" } ?: true,
                 lastLabel = map["last_label"]?.takeIf { it.isNotEmpty() } ?: "default",
             )

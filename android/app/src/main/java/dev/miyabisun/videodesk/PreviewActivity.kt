@@ -87,7 +87,7 @@ class PreviewActivity : Activity() {
         }
         subView = TextView(this).apply {
             textSize = 12f
-            setTextColor(getColor(R.color.muted))
+            setTextColor(getColor(R.color.on_scrim_muted))
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }

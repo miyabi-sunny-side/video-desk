@@ -15,5 +15,6 @@
     <color name="scrim">#aa000000</color>
     <color name="stage_bg">#0d0d0d</color>
     <color name="on_scrim">#f5f5f5</color>
+    <color name="on_scrim_muted">#cccccc</color>
     <bool name="light_bars">false</bool>
 </resources>

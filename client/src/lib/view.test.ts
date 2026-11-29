@@ -795,7 +795,7 @@ describe("drafts", () => {
     });
   });
 
-  it("preserves draft quality when loading a job back for 撮り直し even if an upscaled take is active", () => {
+  it("preserves draft quality when loading a job back for リテイク even if an upscaled take is active", () => {
     const base = job();
     const upscaledJob = job({
       take: 2,

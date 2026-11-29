@@ -96,6 +96,74 @@ object TriageLogic {
     fun canSettle(job: Job, take: Take): Boolean =
         take.isMade && job.takes.size > 1
 
+    fun canCompareLastFrames(job: Job): Boolean =
+        job.kind == Kind.VIDEO && job.takes.count { it.isMade } >= 2
+
+    fun lastFrameTakes(job: Job, info: DeskInfo?): List<Take> =
+        orderedTakes(job, info).filter { it.isMade }
+
+    fun lastFrameColumns(shape: String, widthDp: Int): Int = when {
+        widthDp >= 560 -> if (shape == "wide") 3 else 4
+        shape == "tall" && widthDp >= 420 -> 3
+        else -> 2
+    }
+
+    /** Builds an editable retake draft carrying over pictures, role, and original draft quality. */
+    fun buildRetakeDraft(job: Job, viewed: Take?, info: DeskInfo?): RetakeDraft {
+        val take = viewed ?: job.takes.firstOrNull { it.n == job.take } ?: job.takes.firstOrNull()
+        val offeredNames = if (job.kind == Kind.STILL) {
+            info?.imageModels?.map { it.name }.orEmpty()
+        } else {
+            info?.models?.map { it.name }.orEmpty()
+        }
+        val preferredModel = take?.let { takeModelName(job, it) }
+        val resolvedModel = when {
+            offeredNames.isEmpty() -> preferredModel
+            preferredModel != null && preferredModel in offeredNames -> preferredModel
+            else -> offeredNames.first()
+        }
+        val quality = if (take != null) rerollQualityOpts(job, take, count = 1) else TakeQualityOpts()
+        fun jobPic(p: Picture?): String? = p?.let { "job:${job.id}/${it.file}" }
+
+        return if (job.kind == Kind.VIDEO) {
+            RetakeDraft(
+                kind = Kind.VIDEO,
+                label = job.label,
+                setting = job.setting.orEmpty(),
+                instruction = job.instruction,
+                seconds = if (job.seconds > 0) job.seconds else (info?.defaultSeconds ?: 5),
+                shape = job.shape,
+                model = resolvedModel,
+                count = 1,
+                sampleSteps = quality.steps,
+                megapixels = quality.megapixels,
+                cut = isCutVideo(job),
+                between = job.between,
+                firstRef = jobPic(job.pictures.first),
+                lastRef = jobPic(job.pictures.last),
+                refPics = job.pictures.refs.mapNotNull(::jobPic),
+            )
+        } else {
+            RetakeDraft(
+                kind = Kind.STILL,
+                label = job.label,
+                instruction = job.instruction,
+                seconds = 0,
+                shape = job.shape,
+                model = resolvedModel,
+                count = 1,
+                baseRef = jobPic(job.pictures.base),
+                refPics = job.pictures.refs.mapNotNull(::jobPic),
+                steps = job.steps.map { step ->
+                    RetakeStep(
+                        instruction = step.instruction,
+                        refPics = step.refs.mapNotNull(::jobPic),
+                    )
+                },
+            )
+        }
+    }
+
     /** Orders takes by the server's offered model order, then by take number. */
     fun orderedTakes(job: Job, info: DeskInfo?): List<Take> {
         val offered = if (job.kind == Kind.STILL) {

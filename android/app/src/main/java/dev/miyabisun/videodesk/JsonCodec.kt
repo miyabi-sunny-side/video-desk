@@ -30,6 +30,13 @@ object JsonCodec {
                 imageModels += parseImageModel(item)
             }
         }
+        val seconds = mutableListOf<Int>()
+        o.optJSONArray("seconds")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val s = arr.optInt(i, -1)
+                if (s > 0) seconds += s
+            }
+        }
         return DeskInfo(
             version = o.optString("version", ""),
             fps = o.optInt("fps", 24),
@@ -40,6 +47,8 @@ object JsonCodec {
             defaultCutUpscale = o.optNullableString("default_cut_upscale"),
             models = models,
             imageModels = imageModels,
+            seconds = if (seconds.isNotEmpty()) seconds else listOf(1, 3, 5, 8),
+            defaultSeconds = o.optInt("default_seconds", 5),
         )
     }
 
@@ -99,9 +108,20 @@ object JsonCodec {
                 first = parsePicture(picsObj.optJSONObject("first")),
                 last = parsePicture(picsObj.optJSONObject("last")),
                 base = parsePicture(picsObj.optJSONObject("base")),
+                refs = parsePictureList(picsObj.optJSONArray("refs")),
             )
         } else {
             JobPictures()
+        }
+        val steps = mutableListOf<JobStep>()
+        o.optJSONArray("steps")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val st = arr.optJSONObject(i) ?: continue
+                steps += JobStep(
+                    instruction = st.optString("instruction", ""),
+                    refs = parsePictureList(st.optJSONArray("refs")),
+                )
+            }
         }
         return Job(
             id = o.optString("id", ""),
@@ -124,6 +144,7 @@ object JsonCodec {
             hasTemplates = (o.optJSONArray("templates")?.length() ?: 0) > 0,
             between = between,
             pictures = pictures,
+            steps = steps,
         )
     }
 
@@ -165,6 +186,15 @@ object JsonCodec {
     private fun parsePicture(o: JSONObject?): Picture? = o?.let {
         val file = it.optString("file", "")
         if (file.isEmpty()) null else Picture(file, it.optInt("width", 0), it.optInt("height", 0))
+    }
+
+    private fun parsePictureList(arr: org.json.JSONArray?): List<Picture> {
+        if (arr == null) return emptyList()
+        val out = ArrayList<Picture>(arr.length())
+        for (i in 0 until arr.length()) {
+            parsePicture(arr.optJSONObject(i))?.let { out += it }
+        }
+        return out
     }
 
     private fun parsePhase(raw: String): Phase = when (raw) {

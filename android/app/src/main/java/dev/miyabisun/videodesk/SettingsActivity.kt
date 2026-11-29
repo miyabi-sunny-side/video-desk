@@ -9,7 +9,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.widget.AdapterView
-import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.LinearLayout
@@ -23,6 +22,7 @@ import dev.miyabisun.videodesk.UiKit.dp
 import dev.miyabisun.videodesk.UiKit.hairline
 import dev.miyabisun.videodesk.UiKit.ripple
 import dev.miyabisun.videodesk.UiKit.rippleBox
+import dev.miyabisun.videodesk.UiKit.themedSpinnerAdapter
 
 /** Settings screen: server URL + connection check, upscale presets (`清書設定`), theme, and default mute. */
 class SettingsActivity : Activity() {
@@ -124,21 +124,24 @@ class SettingsActivity : Activity() {
         sectionTitle(col, "表示と再生", top = 24)
         fieldLabel(col, "テーマ")
         val themeOptions = listOf(
-            ThemePref.AUTO to "システムに従う",
-            ThemePref.DARK to "Sumi（暗色）",
-            ThemePref.LIGHT to "Kinari（明色）",
+            ThemePref.DARK to getString(R.string.theme_dark),
+            ThemePref.LIGHT to getString(R.string.theme_light),
+            ThemePref.AUTO to getString(R.string.theme_auto),
         )
         val themeSpinner = Spinner(this).apply {
             background = boxDrawable(R.color.surface_raised, R.color.border, radiusDp = 8)
             minimumHeight = dp(48)
             setPadding(dp(12), dp(8), dp(12), dp(8))
-            adapter = ArrayAdapter(this@SettingsActivity, android.R.layout.simple_spinner_dropdown_item, themeOptions.map { it.second })
+            adapter = themedSpinnerAdapter(themeOptions.map { it.second })
             setSelection(themeOptions.indexOfFirst { it.first == DeskSession.config.theme }.coerceAtLeast(0), false)
             onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
                 override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
                     val chosen = themeOptions[pos].first
                     if (chosen != DeskSession.config.theme) {
-                        DeskSession.applyConfig(this@SettingsActivity, DeskSession.config.copy(theme = chosen))
+                        DeskSession.applyConfig(
+                            this@SettingsActivity,
+                            DeskSession.config.copy(theme = chosen, themeExplicit = true),
+                        )
                         UiKit.applyTheme(this@SettingsActivity, chosen)
                         recreate()
                     }
@@ -214,7 +217,7 @@ class SettingsActivity : Activity() {
             background = boxDrawable(R.color.surface_raised, R.color.border, radiusDp = 8)
             minimumHeight = dp(48)
             setPadding(dp(12), dp(8), dp(12), dp(8))
-            adapter = ArrayAdapter(this@SettingsActivity, android.R.layout.simple_spinner_dropdown_item, names)
+            adapter = themedSpinnerAdapter(names)
             val idx = names.indexOf(selected).coerceAtLeast(0)
             setSelection(idx, false)
             onItemSelectedListener = object : AdapterView.OnItemSelectedListener {

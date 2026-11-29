@@ -47,6 +47,8 @@ class JsonCodecTest {
         val info = JsonCodec.parseInfo(sampleBody("info.json"))
         assertEquals(24, info.fps)
         assertEquals(0.4, info.videoMegapixels, 1e-6)
+        assertEquals(listOf(1, 3, 5, 8), info.seconds)
+        assertEquals(5, info.defaultSeconds)
         assertTrue(info.upscale)
         assertTrue(info.models.isNotEmpty())
         assertTrue(info.imageModels.isNotEmpty())
@@ -115,6 +117,13 @@ class JsonCodecTest {
         val pics = JsonCodec.parseJobs(sampleBody("jobs.pictures.json")).single()
         assertEquals("first.png", pics.pictures.first?.file)
         assertEquals(32, pics.pictures.first?.width)
+        assertEquals(listOf("ref1.png"), pics.pictures.refs.map { it.file })
+
+        val stillSteps = JsonCodec.parseJobs(sampleBody("jobs.still-steps.json")).single()
+        assertEquals(2, stillSteps.steps.size)
+        assertEquals("帽子をかぶせる", stillSteps.steps[0].instruction)
+        assertEquals(listOf("step2-ref1.png"), stillSteps.steps[0].refs.map { it.file })
+        assertEquals("背景を夜にする", stillSteps.steps[1].instruction)
 
         val still = JsonCodec.parseJobs(sampleBody("jobs.still-takes.json")).single()
         assertEquals(Kind.STILL, still.kind)

@@ -884,7 +884,7 @@ it("selects separate rough and cut upscale presets from the top-right 清書設�
   expect(cut.takes[1].upscale_preset).toBe("SeedVR2(FP16) 7B lab");
 });
 
-it("loads prompt, setting, quality, and mode back into the workbench on 撮り直し for fast prompt iteration", async () => {
+it("loads prompt, setting, quality, and mode back into the workbench on リテイク for fast prompt iteration", async () => {
   await ready(desk);
   await fill(setting(), "灰色の背景、スタジオ照明");
   await fill(words(), "右手を胸の高さで振る");
@@ -895,7 +895,7 @@ it("loads prompt, setting, quality, and mode back into the workbench on 撮り�
   await poll();
 
   const d = await unfold(cardOf("右手を胸の高さで振る"));
-  await fireEvent.click(within(d).getByRole("button", { name: "撮り直し" }));
+  await fireEvent.click(within(d).getByRole("button", { name: "リテイク" }));
   await waitFor(() => expect(queryDetail()).toBeNull());
   expect((setting() as HTMLTextAreaElement).value).toBe(
     "灰色の背景、スタジオ照明",

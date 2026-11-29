@@ -638,7 +638,7 @@ describe("JobDetail (Director selection stage)", () => {
     expect(video.currentTime).toBe(0);
   });
 
-  it("places 撮り直し between 本採用（他を消す） and 清書 on video takes and calls onedit", async () => {
+  it("places リテイク between 本採用（他を消す） and 清書 on video takes and calls onedit", async () => {
     const onedit = vi.fn();
     const roughMulti = job(
       "video",
@@ -655,14 +655,14 @@ describe("JobDetail (Director selection stage)", () => {
       .getAllByRole("button")
       .map((btn) => btn.textContent?.trim());
     expect(labels.indexOf("本採用（他を消す）")).toBeGreaterThan(-1);
-    expect(labels.indexOf("撮り直し")).toBe(
+    expect(labels.indexOf("リテイク")).toBe(
       labels.indexOf("本採用（他を消す）") + 1,
     );
     expect(labels.indexOf("清書して 1MP 化")).toBe(
-      labels.indexOf("撮り直し") + 1,
+      labels.indexOf("リテイク") + 1,
     );
     await fireEvent.click(
-      within(bar).getByRole("button", { name: "撮り直し" }),
+      within(bar).getByRole("button", { name: "リテイク" }),
     );
     expect(onedit).toHaveBeenCalledOnce();
     unmount();
@@ -681,9 +681,9 @@ describe("JobDetail (Director selection stage)", () => {
     const cutLabels = within(cutBar)
       .getAllByRole("button")
       .map((btn) => btn.textContent?.trim());
-    expect(cutLabels.indexOf("撮り直し")).toBe(
+    expect(cutLabels.indexOf("リテイク")).toBe(
       cutLabels.indexOf("本採用（他を消す）") + 1,
     );
-    expect(cutLabels.indexOf("清書")).toBe(cutLabels.indexOf("撮り直し") + 1);
+    expect(cutLabels.indexOf("清書")).toBe(cutLabels.indexOf("リテイク") + 1);
   });
 });

@@ -17,6 +17,7 @@ internal object DeskSession {
     @Volatile var currentFilter: ListFilter = ListFilter.PENDING
     @Volatile var jobs: List<Job> = emptyList()
     @Volatile var holding: Holding? = null
+    @Volatile var lastFrameCompareMode: Boolean = false
 
     fun ensureLoaded(context: Context) {
         val loaded = ServerConfig.load(context)

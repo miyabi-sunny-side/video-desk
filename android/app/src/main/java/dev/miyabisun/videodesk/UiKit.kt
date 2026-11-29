@@ -18,6 +18,7 @@ import android.util.LruCache
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ArrayAdapter
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupWindow
@@ -38,6 +39,40 @@ internal object UiKit {
         }
         manager.setApplicationNightMode(mode)
     }
+
+    fun Context.themeLabel(pref: ThemePref): String = when (pref) {
+        ThemePref.DARK -> getString(R.string.theme_dark)
+        ThemePref.LIGHT -> getString(R.string.theme_light)
+        ThemePref.AUTO -> getString(R.string.theme_auto)
+    }
+
+    fun Context.themedSpinnerAdapter(items: List<String>): ArrayAdapter<String> =
+        object : ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, items) {
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val tv = (convertView as? TextView) ?: TextView(context).apply {
+                    textSize = 15f
+                    gravity = Gravity.CENTER_VERTICAL
+                    minHeight = dp(32)
+                    setPadding(dp(2), dp(4), dp(2), dp(4))
+                }
+                tv.text = getItem(position).orEmpty()
+                tv.setTextColor(context.getColor(R.color.on_surface))
+                return tv
+            }
+
+            override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val tv = (convertView as? TextView) ?: TextView(context).apply {
+                    textSize = 15f
+                    gravity = Gravity.CENTER_VERTICAL
+                    minHeight = dp(48)
+                    setPadding(dp(16), dp(10), dp(16), dp(10))
+                }
+                tv.text = getItem(position).orEmpty()
+                tv.setTextColor(context.getColor(R.color.on_surface))
+                tv.setBackgroundColor(context.getColor(R.color.surface_raised))
+                return tv
+            }
+        }
 
     fun Context.dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
@@ -136,10 +171,10 @@ internal object UiKit {
 
 /** Lightweight async image and video-frame thumbnail loader with bounded LRU memory cache. */
 internal object ThumbLoader {
-    private val cache = object : LruCache<String, Bitmap>(16 * 1024) {
+    private val cache = object : LruCache<String, Bitmap>(32 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
-    private val executor = Executors.newFixedThreadPool(2)
+    private val executor = Executors.newFixedThreadPool(4)
 
     fun loadImage(target: ImageView, url: String, api: VideoDeskApi, maxSidePx: Int = 512) {
         val key = "img:$maxSidePx:$url"
@@ -197,6 +232,48 @@ internal object ThumbLoader {
             }.getOrNull() ?: fallbackImageUrl?.let { fb ->
                 runCatching { decodeSampled(api.downloadBytes(fb), maxSidePx) }.getOrNull()
             } ?: return@execute
+            cache.put(key, bmp)
+            UiKit.mainHandler.post {
+                if (target.tag == key) target.setImageBitmap(bmp)
+            }
+        }
+    }
+
+    fun loadVideoLastFrame(
+        target: ImageView,
+        videoUrl: String,
+        maxSidePx: Int = 540,
+    ) {
+        val key = "last:$maxSidePx:$videoUrl"
+        target.tag = key
+        cache.get(key)?.let {
+            target.setImageBitmap(it)
+            return
+        }
+        target.setImageDrawable(null)
+        executor.execute {
+            val bmp = runCatching {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(videoUrl, emptyMap())
+                    val durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                        ?.toLongOrNull() ?: 0L
+                    val us = (durMs - 40L).coerceAtLeast(0L) * 1000L
+                    retriever.getScaledFrameAtTime(
+                        us,
+                        MediaMetadataRetriever.OPTION_CLOSEST,
+                        maxSidePx,
+                        maxSidePx,
+                    ) ?: retriever.getScaledFrameAtTime(
+                        us,
+                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                        maxSidePx,
+                        maxSidePx,
+                    )
+                } finally {
+                    retriever.release()
+                }
+            }.getOrNull() ?: return@execute
             cache.put(key, bmp)
             UiKit.mainHandler.post {
                 if (target.tag == key) target.setImageBitmap(bmp)

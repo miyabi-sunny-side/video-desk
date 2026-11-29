@@ -26,6 +26,7 @@ import dev.miyabisun.videodesk.UiKit.hairline
 import dev.miyabisun.videodesk.UiKit.ripple
 import dev.miyabisun.videodesk.UiKit.rippleBox
 import dev.miyabisun.videodesk.UiKit.showPopupMenu
+import dev.miyabisun.videodesk.UiKit.themeLabel
 import org.json.JSONException
 import java.io.IOException
 
@@ -480,6 +481,7 @@ class MainActivity : Activity() {
     }
 
     private fun openHeaderMenu(anchor: View) {
+        val themeName = themeLabel(DeskSession.config.theme)
         val items = listOf(
             UiKit.MenuItem(getString(R.string.menu_preview), R.drawable.ic_play) {
                 if (TriageLogic.previewVideos(DeskSession.jobs).isEmpty()) {
@@ -488,11 +490,39 @@ class MainActivity : Activity() {
                     startActivity(Intent(this, PreviewActivity::class.java))
                 }
             },
+            UiKit.MenuItem(getString(R.string.menu_theme, themeName), R.drawable.ic_moon) {
+                showThemeDialog()
+            },
             UiKit.MenuItem(getString(R.string.menu_settings), R.drawable.ic_settings) {
                 startActivity(Intent(this, SettingsActivity::class.java))
             },
         )
         showPopupMenu(anchor, items)
+    }
+
+    private fun showThemeDialog() {
+        val options = listOf(
+            ThemePref.DARK to getString(R.string.theme_dark),
+            ThemePref.LIGHT to getString(R.string.theme_light),
+            ThemePref.AUTO to getString(R.string.theme_auto),
+        )
+        val checked = options.indexOfFirst { it.first == DeskSession.config.theme }.coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle("テーマ")
+            .setSingleChoiceItems(options.map { it.second }.toTypedArray(), checked) { dialog, which ->
+                val chosen = options[which].first
+                dialog.dismiss()
+                if (chosen != DeskSession.config.theme || !DeskSession.config.themeExplicit) {
+                    DeskSession.applyConfig(
+                        this,
+                        DeskSession.config.copy(theme = chosen, themeExplicit = true),
+                    )
+                    UiKit.applyTheme(this, chosen)
+                    recreate()
+                }
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
     }
 
     private fun toggleHold() {

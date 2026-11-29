@@ -100,6 +100,46 @@ class VideoDeskApi(private val baseUrls: List<String>) {
         return JsonCodec.parseJob(request("POST", "/api/jobs/$jobId/takes", body))
     }
 
+    fun createJob(draft: RetakeDraft): Job {
+        val form = MultipartBody.Builder().setType(MultipartBody.FORM)
+            .addFormDataPart("kind", if (draft.kind == Kind.STILL) "still" else "video")
+            .addFormDataPart("label", draft.label)
+            .addFormDataPart("instruction", draft.instruction)
+        if (draft.kind == Kind.VIDEO) {
+            if (draft.setting.isNotBlank()) form.addFormDataPart("setting", draft.setting)
+            form.addFormDataPart("seconds", draft.seconds.toString())
+            form.addFormDataPart("shape", draft.shape)
+            if (draft.cut) form.addFormDataPart("cut", "true")
+            draft.between?.let { (firstId, lastId) ->
+                form.addFormDataPart("between_first", firstId)
+                form.addFormDataPart("between_last", lastId)
+            }
+            draft.sampleSteps?.let { form.addFormDataPart("steps", it.toString()) }
+            draft.megapixels?.let { form.addFormDataPart("megapixels", it.toString()) }
+            draft.firstRef?.let { form.addFormDataPart("first", it) }
+            draft.lastRef?.let { form.addFormDataPart("last", it) }
+            for (ref in draft.refPics) form.addFormDataPart("ref", ref)
+        } else {
+            if (draft.baseRef != null) {
+                form.addFormDataPart("base", draft.baseRef)
+            } else {
+                form.addFormDataPart("shape", draft.shape)
+            }
+            for (ref in draft.refPics) form.addFormDataPart("ref", ref)
+            for (step in draft.steps) {
+                if (step.instruction.isBlank()) continue
+                form.addFormDataPart("step", step.instruction)
+                for (ref in step.refPics) form.addFormDataPart("ref", ref)
+            }
+        }
+        draft.model?.takeIf { it.isNotBlank() }?.let { form.addFormDataPart("model", it) }
+        if (draft.count > 1) form.addFormDataPart("count", draft.count.toString())
+        val body = form.build()
+        return JsonCodec.parseJob(executeWithFailover { base ->
+            Request.Builder().url("$base/api/jobs").post(body).build()
+        })
+    }
+
     fun importKeyframePng(
         labelId: String,
         pngBytes: ByteArray,
@@ -205,6 +245,9 @@ class VideoDeskApi(private val baseUrls: List<String>) {
             "milestone_archived" -> "絵コンテに採用済みの仕事は保管庫へ送れません"
             "models_of_templates" -> "テンプレート静止画はモデルを個別に指定できません"
             "no_such_model" -> "そのモデルは現在サーバーで利用できません"
+            "instruction_empty" -> "プロンプトを入力してください"
+            "picture_gone" -> "引き継ぎ元の画像が見つかりませんでした"
+            "seconds_not_offered" -> "指定した長さはサーバーで選べません"
             else -> fallback
         }
     }

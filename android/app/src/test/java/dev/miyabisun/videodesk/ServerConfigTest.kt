@@ -23,6 +23,7 @@ class ServerConfigTest {
             roughUpscale = "SeedVR2(FP16) 3B",
             cutUpscale = "RelayVSR 2x（H3向け・高速）",
             theme = ThemePref.DARK,
+            themeExplicit = true,
             defaultMuted = false,
             lastLabel = "scene-a",
         )
@@ -34,5 +35,37 @@ class ServerConfigTest {
         )
         assertFalse(parsed.defaultMuted)
         assertTrue(parsed.theme == ThemePref.DARK)
+        assertTrue(parsed.themeExplicit)
+    }
+
+    @Test
+    fun defaultsToDarkThemeAndMigratesImplicitLegacyAuto() {
+        assertEquals(ThemePref.DARK, ServerConfig().theme)
+        assertEquals(ThemePref.DARK, ServerConfig.parse("").theme)
+
+        // Legacy config written before explicit theme tracking defaulted to "auto"
+        val legacyAuto = ServerConfig.parse(
+            """
+            url: "http://agent-hub:5018"
+            theme: "auto"
+            last_label: "default"
+            """.trimIndent(),
+        )
+        assertEquals(ThemePref.DARK, legacyAuto.theme)
+        assertFalse(legacyAuto.themeExplicit)
+
+        // Explicit user choices are preserved across upgrades
+        val explicitAuto = ServerConfig.parse(
+            """
+            url: "http://agent-hub:5018"
+            theme: "auto"
+            theme_explicit: true
+            """.trimIndent(),
+        )
+        assertEquals(ThemePref.AUTO, explicitAuto.theme)
+        assertTrue(explicitAuto.themeExplicit)
+
+        val legacyLight = ServerConfig.parse("""theme: "light"""")
+        assertEquals(ThemePref.LIGHT, legacyLight.theme)
     }
 }

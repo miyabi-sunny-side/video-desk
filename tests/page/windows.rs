@@ -512,14 +512,14 @@ async fn rough_04mp_uses_rough_1mp_finish_not_cut_modal(page: Arc<Page>, desk: A
     assert_eq!(
         page.js(
             "const buttons = [...desk.detail().querySelectorAll('.next-bar button')].map((b) => b.textContent.trim()); \
-             const reshoot = buttons.indexOf('撮り直し'); \
+             const retake = buttons.indexOf('リテイク'); \
              const refine = buttons.indexOf('清書して 1MP 化'); \
-             return reshoot > 0 && refine === reshoot + 1;",
+             return retake > 0 && refine === retake + 1;",
             Value::Null
         )
         .await,
         json!(true),
-        "撮り直し sits immediately before 清書して 1MP 化"
+        "リテイク sits immediately before 清書して 1MP 化"
     );
     click(
         &page,
@@ -534,15 +534,15 @@ async fn rough_04mp_uses_rough_1mp_finish_not_cut_modal(page: Arc<Page>, desk: A
         Value::Null,
     )
     .await;
-    // Clicking 撮り直し loads the job back into the creation workbench ready to rewrite prompt
+    // Clicking リテイク loads the job back into the creation workbench ready to rewrite prompt
     click(
         &page,
-        "desk.one('button', '撮り直し', desk.detail())",
+        "desk.one('button', 'リテイク', desk.detail())",
         Value::Null,
     )
     .await;
     page.until(
-        "撮り直し opens creation workbench with the original instruction",
+        "リテイク opens creation workbench with the original instruction",
         "return desk.detail() === null && desk.words()?.value === '高解像度ラフ動画';",
         Value::Null,
     )

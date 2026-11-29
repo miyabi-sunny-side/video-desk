@@ -16,7 +16,7 @@ enum class ThemePref(val key: String) {
     LIGHT("light");
 
     companion object {
-        fun fromKey(raw: String?): ThemePref = entries.firstOrNull { it.key == raw } ?: AUTO
+        fun fromKey(raw: String?): ThemePref = entries.firstOrNull { it.key == raw } ?: DARK
     }
 }
 
@@ -49,6 +49,8 @@ data class DeskInfo(
     val defaultCutUpscale: String?,
     val models: List<VideoModel>,
     val imageModels: List<ImageModel>,
+    val seconds: List<Int> = listOf(1, 3, 5, 8),
+    val defaultSeconds: Int = 5,
 )
 
 data class Label(
@@ -74,6 +76,12 @@ data class JobPictures(
     val first: Picture? = null,
     val last: Picture? = null,
     val base: Picture? = null,
+    val refs: List<Picture> = emptyList(),
+)
+
+data class JobStep(
+    val instruction: String,
+    val refs: List<Picture> = emptyList(),
 )
 
 data class Take(
@@ -123,6 +131,32 @@ data class Job(
     val hasTemplates: Boolean = false,
     val between: Pair<String, String>? = null,
     val pictures: JobPictures = JobPictures(),
+    val steps: List<JobStep> = emptyList(),
+)
+
+data class RetakeStep(
+    val instruction: String,
+    val refPics: List<String> = emptyList(),
+)
+
+data class RetakeDraft(
+    val kind: Kind,
+    val label: String,
+    val setting: String = "",
+    val instruction: String = "",
+    val seconds: Int = 5,
+    val shape: String = "wide",
+    val model: String? = null,
+    val count: Int = 1,
+    val sampleSteps: Int? = null,
+    val megapixels: Double? = null,
+    val cut: Boolean = false,
+    val between: Pair<String, String>? = null,
+    val firstRef: String? = null,
+    val lastRef: String? = null,
+    val baseRef: String? = null,
+    val refPics: List<String> = emptyList(),
+    val steps: List<RetakeStep> = emptyList(),
 )
 
 data class Holding(

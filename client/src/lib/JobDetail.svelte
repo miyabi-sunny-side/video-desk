@@ -974,11 +974,11 @@
             <button
               class="act-btn"
               type="button"
-              title="プロンプトや条件を作成窓口へ読み込み直して撮り直す"
+              title="プロンプトや条件を作成窓口へ読み込み直してリテイクする"
               onclick={onedit}
             >
               <Icon name="pencil" />
-              <span>撮り直し</span>
+              <span>リテイク</span>
             </button>
             {#if finish1mpable && onfinish1mp}
               <button
