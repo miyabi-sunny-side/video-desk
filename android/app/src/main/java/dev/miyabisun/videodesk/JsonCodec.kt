@@ -1,6 +1,5 @@
 package dev.miyabisun.videodesk
 
-import org.json.JSONArray
 import org.json.JSONObject
 
 /** Pure JSON decoder for video-desk's HTTP API responses. */
@@ -45,7 +44,7 @@ object JsonCodec {
     }
 
     fun parseLabels(raw: String): List<Label> {
-        val arr = JSONArray(raw)
+        val arr = JSONObject(raw).getJSONArray("labels")
         val out = ArrayList<Label>(arr.length())
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
@@ -61,7 +60,7 @@ object JsonCodec {
     }
 
     fun parseJobs(raw: String): List<Job> {
-        val arr = JSONArray(raw)
+        val arr = JSONObject(raw).getJSONArray("jobs")
         val out = ArrayList<Job>(arr.length())
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
@@ -121,6 +120,7 @@ object JsonCodec {
             lastTake = o.optInt("last_take", takes.maxOfOrNull { it.n } ?: 1),
             milestone = o.optBoolean("milestone", false),
             archived = o.optBoolean("archived", false),
+            hasTemplates = (o.optJSONArray("templates")?.length() ?: 0) > 0,
             between = between,
             pictures = pictures,
         )

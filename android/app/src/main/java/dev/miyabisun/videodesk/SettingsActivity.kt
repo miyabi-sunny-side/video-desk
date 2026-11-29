@@ -244,9 +244,14 @@ class SettingsActivity : Activity() {
         statusView.text = "接続確認中..."
         val api = DeskSession.api
         UiKit.ioExecutor.execute {
-            runCatching { api.info() }.onSuccess { info ->
+            runCatching {
+                val info = api.info()
+                val labels = api.labels()
+                info to labels
+            }.onSuccess { (info, labels) ->
                 UiKit.mainHandler.post {
                     DeskSession.info = info
+                    DeskSession.labels = labels
                     statusView.setTextColor(getColor(R.color.accent))
                     statusView.text = getString(R.string.conn_ok, info.version, info.upscalePresets.size)
                     populateUpscalePresets()

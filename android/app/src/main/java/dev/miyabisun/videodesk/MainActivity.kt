@@ -26,6 +26,8 @@ import dev.miyabisun.videodesk.UiKit.hairline
 import dev.miyabisun.videodesk.UiKit.ripple
 import dev.miyabisun.videodesk.UiKit.rippleBox
 import dev.miyabisun.videodesk.UiKit.showPopupMenu
+import org.json.JSONException
+import java.io.IOException
 
 /**
  * Landing screen optimized for rapid mobile triage:
@@ -348,11 +350,17 @@ class MainActivity : Activity() {
                 UiKit.mainHandler.post {
                     loading = false
                     swipeRefresh.isRefreshing = false
-                    errorText.text = getString(
-                        R.string.conn_error,
-                        DeskSession.config.primaryUrl,
-                        e.message ?: e.javaClass.simpleName,
-                    )
+                    val detail = (e.message ?: e.javaClass.simpleName).let {
+                        if (it.length > 200) it.take(200) + "…" else it
+                    }
+                    val target = api.activeBaseUrl.ifEmpty { DeskSession.config.primaryUrl }
+                    val resId = when (e) {
+                        is DeskRefusedException -> R.string.api_error
+                        is JSONException -> R.string.parse_error
+                        is IOException -> R.string.conn_error
+                        else -> R.string.parse_error
+                    }
+                    errorText.text = getString(resId, target, detail)
                     errorBanner.visibility = View.VISIBLE
                     renderState()
                 }

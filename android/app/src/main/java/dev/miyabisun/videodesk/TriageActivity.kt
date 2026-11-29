@@ -686,8 +686,11 @@ class TriageActivity : Activity() {
             addUtilChip("今のコマKF", R.drawable.ic_camera) { captureFrameAsKf(job, take, lastFrame = false) }
             addUtilChip("最終コマKF", R.drawable.ic_camera) { captureFrameAsKf(job, take, lastFrame = true) }
         }
-        addUtilChip("＋1", 0) { rerollTakes(job, take, 1) }
-        addUtilChip("＋3", 0) { rerollTakes(job, take, 3) }
+        val canReroll = job.kind == Kind.VIDEO || job.hasTemplates || job.takes.any { it.imageModel != null }
+        if (canReroll) {
+            addUtilChip("＋1", 0) { rerollTakes(job, take, 1) }
+            addUtilChip("＋3", 0) { rerollTakes(job, take, 3) }
+        }
         if (!job.milestone) {
             addUtilChip(if (job.archived) "作業場へ戻す" else "保管庫へ", R.drawable.ic_archive) {
                 toggleArchived(job)
@@ -933,10 +936,24 @@ class TriageActivity : Activity() {
 
     private fun performDeleteTake(job: Job, take: Take) {
         val nextTakeN = TriageLogic.neighborTake(orderedTakes(job), take.n)
+        val labelId = DeskSession.currentLabelId
         runMutation(
             successToast = "テイク ${take.n} を削除",
-            network = { DeskSession.api.deleteTake(job.id, take.n) },
-        ) { remaining ->
+            network = {
+                val stoppingJob = DeskSession.api.deleteTake(job.id, take.n)
+                if (stoppingJob != null) {
+                    // 202 Accepted: take is still stopping on GPU; server sent updated Job
+                    stoppingJob to null
+                } else {
+                    // 204 No Content: take was deleted (either job still has other takes, or job is gone)
+                    val freshJobs = DeskSession.api.jobs(labelId)
+                    freshJobs.firstOrNull { it.id == job.id } to freshJobs
+                }
+            },
+        ) { (remaining, freshJobs) ->
+            if (freshJobs != null) {
+                DeskSession.jobs = freshJobs
+            }
             if (remaining == null) {
                 DeskSession.removeJob(job.id)
                 advanceToNextJobOrStay(job.id)
@@ -1094,7 +1111,13 @@ class TriageActivity : Activity() {
 
     private fun rerollTakes(job: Job, take: Take, count: Int) {
         val opts = TriageLogic.rerollQualityOpts(job, take, count)
-        val modelName = TriageLogic.takeModelName(job, take)
+        val offeredNames = if (job.kind == Kind.STILL) {
+            DeskSession.info?.imageModels?.map { it.name }?.toSet()
+        } else {
+            DeskSession.info?.models?.map { it.name }?.toSet()
+        }
+        val rawModel = if (job.hasTemplates) null else TriageLogic.takeModelName(job, take)
+        val modelName = rawModel?.takeIf { offeredNames == null || it in offeredNames }
         runMutation(
             successToast = "テイクを ＋$count 追加しました",
             network = { DeskSession.api.addTakes(job.id, modelName, opts) },

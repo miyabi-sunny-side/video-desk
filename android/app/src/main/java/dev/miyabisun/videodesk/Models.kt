@@ -119,6 +119,7 @@ data class Job(
     val lastTake: Int,
     val milestone: Boolean = false,
     val archived: Boolean = false,
+    val hasTemplates: Boolean = false,
     val between: Pair<String, String>? = null,
     val pictures: JobPictures = JobPictures(),
 )

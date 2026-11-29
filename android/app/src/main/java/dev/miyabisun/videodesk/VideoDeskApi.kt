@@ -37,7 +37,15 @@ class VideoDeskApi(private val baseUrls: List<String>) {
     fun holding(): Holding = JsonCodec.parseHolding(request("GET", "/api/hold"))
 
     fun setHold(paused: Boolean): Holding =
-        JsonCodec.parseHolding(request(if (paused) "PUT" else "DELETE", "/api/hold"))
+        if (paused) {
+            val body = JSONObject()
+                .put("by", "画面")
+                .put("reason", "画面から")
+                .put("minutes", JSONObject.NULL)
+            JsonCodec.parseHolding(request("PUT", "/api/hold", body))
+        } else {
+            JsonCodec.parseHolding(request("DELETE", "/api/hold"))
+        }
 
     fun chooseTake(jobId: String, n: Int): Job =
         JsonCodec.parseJob(request("PATCH", "/api/jobs/$jobId", JSONObject().put("chosen", n)))
@@ -193,7 +201,10 @@ class VideoDeskApi(private val baseUrls: List<String>) {
             "upscale_not_offered" -> "サーバーにアップスケール設定がありません"
             "not_refinable" -> "このテイクは清書できません"
             "not_upscalable" -> "このテイクは 2 倍化できません"
-            "no_such_job", "no_such_take" -> "対象はすでに削除されています"
+            "not_found", "no_such_job", "no_such_take" -> "対象はすでに削除されています"
+            "milestone_archived" -> "絵コンテに採用済みの仕事は保管庫へ送れません"
+            "models_of_templates" -> "テンプレート静止画はモデルを個別に指定できません"
+            "no_such_model" -> "そのモデルは現在サーバーで利用できません"
             else -> fallback
         }
     }
