@@ -509,6 +509,18 @@ async fn rough_04mp_uses_rough_1mp_finish_not_cut_modal(page: Arc<Page>, desk: A
         json!([1, 0, 0]),
         "0.4MP rough video offers 清書して 1MP 化 only"
     );
+    assert_eq!(
+        page.js(
+            "const buttons = [...desk.detail().querySelectorAll('.next-bar button')].map((b) => b.textContent.trim()); \
+             const reshoot = buttons.indexOf('撮り直し'); \
+             const refine = buttons.indexOf('清書して 1MP 化'); \
+             return reshoot > 0 && refine === reshoot + 1;",
+            Value::Null
+        )
+        .await,
+        json!(true),
+        "撮り直し sits immediately before 清書して 1MP 化"
+    );
     click(
         &page,
         "desk.one('button', '清書して 1MP 化', desk.detail())",
@@ -519,6 +531,19 @@ async fn rough_04mp_uses_rough_1mp_finish_not_cut_modal(page: Arc<Page>, desk: A
         "rough 1MP take finishes with 1MP badge",
         "const pills = desk.all('radio', /^テイク 2・出来た/, desk.detail()); \
          return pills.length === 1 && pills[0].closest('label')?.textContent?.includes('1MP') === true;",
+        Value::Null,
+    )
+    .await;
+    // Clicking 撮り直し loads the job back into the creation workbench ready to rewrite prompt
+    click(
+        &page,
+        "desk.one('button', '撮り直し', desk.detail())",
+        Value::Null,
+    )
+    .await;
+    page.until(
+        "撮り直し opens creation workbench with the original instruction",
+        "return desk.detail() === null && desk.words()?.value === '高解像度ラフ動画';",
         Value::Null,
     )
     .await;

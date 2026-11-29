@@ -794,6 +794,18 @@ describe("drafts", () => {
       instruction: "夕方の海辺で猫が振り向く",
     });
   });
+
+  it("preserves draft quality when loading a job back for 撮り直し even if an upscaled take is active", () => {
+    const base = job();
+    const upscaledJob = job({
+      take: 2,
+      takes: [
+        { ...base.takes[0], n: 1, sample_steps: 2, megapixels: 0.2 },
+        { ...base.takes[0], n: 2, upscale_megapixels: 1.0 },
+      ],
+    });
+    expect(draftFrom(upscaledJob, INFO, "本体 A").quality).toBe("0.2-2");
+  });
 });
 
 describe("unready", () => {

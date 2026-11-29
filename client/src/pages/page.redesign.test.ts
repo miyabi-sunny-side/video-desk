@@ -883,3 +883,29 @@ it("selects separate rough and cut upscale presets from the top-right 清書設�
   ).toEqual({ upscale: true, upscale_preset: "SeedVR2(FP16) 7B lab" });
   expect(cut.takes[1].upscale_preset).toBe("SeedVR2(FP16) 7B lab");
 });
+
+it("loads prompt, setting, quality, and mode back into the workbench on 撮り直し for fast prompt iteration", async () => {
+  await ready(desk);
+  await fill(setting(), "灰色の背景、スタジオ照明");
+  await fill(words(), "右手を胸の高さで振る");
+  const rough = await send(desk);
+  desk.becomes(rough.id, "done");
+  rough.takes[0].sample_steps = 2;
+  rough.takes[0].megapixels = 0.2;
+  await poll();
+
+  const d = await unfold(cardOf("右手を胸の高さで振る"));
+  await fireEvent.click(within(d).getByRole("button", { name: "撮り直し" }));
+  await waitFor(() => expect(queryDetail()).toBeNull());
+  expect((setting() as HTMLTextAreaElement).value).toBe(
+    "灰色の背景、スタジオ照明",
+  );
+  expect((words() as HTMLTextAreaElement).value).toBe("右手を胸の高さで振る");
+  expect(screen.getByText("詳しい設定（品質：0.2MP 2step）")).toBeTruthy();
+
+  // Rewrite prompt and submit -> creates a fresh job immediately
+  await fill(words(), "右手をゆっくり大きく振る");
+  const reshoot = await send(desk);
+  expect(reshoot.id).not.toBe(rough.id);
+  expect(reshoot.instruction).toBe("右手をゆっくり大きく振る");
+});

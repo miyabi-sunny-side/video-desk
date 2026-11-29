@@ -637,4 +637,53 @@ describe("JobDetail (Director selection stage)", () => {
     await fireEvent.click(onShow);
     expect(video.currentTime).toBe(0);
   });
+
+  it("places 撮り直し between 本採用（他を消す） and 清書 on video takes and calls onedit", async () => {
+    const onedit = vi.fn();
+    const roughMulti = job(
+      "video",
+      "思い通りに動かないラフ",
+      [
+        take(1, "done", { model: MODEL, sample_steps: 2, megapixels: 0.2 }),
+        take(2, "done", { model: MODEL, sample_steps: 2, megapixels: 0.2 }),
+      ],
+      { model: MODEL },
+    );
+    const { unmount } = renderDetail(roughMulti, INFO, { onedit });
+    const bar = screen.getByRole("group", { name: "このテイクへの操作" });
+    const labels = within(bar)
+      .getAllByRole("button")
+      .map((btn) => btn.textContent?.trim());
+    expect(labels.indexOf("本採用（他を消す）")).toBeGreaterThan(-1);
+    expect(labels.indexOf("撮り直し")).toBe(
+      labels.indexOf("本採用（他を消す）") + 1,
+    );
+    expect(labels.indexOf("清書して 1MP 化")).toBe(
+      labels.indexOf("撮り直し") + 1,
+    );
+    await fireEvent.click(
+      within(bar).getByRole("button", { name: "撮り直し" }),
+    );
+    expect(onedit).toHaveBeenCalledOnce();
+    unmount();
+
+    const cutMulti = job(
+      "video",
+      "思い通りに動かないカット",
+      [
+        take(1, "done", { model: MODEL, sample_steps: 2 }),
+        take(2, "done", { model: MODEL, sample_steps: 2 }),
+      ],
+      { model: MODEL, cut: true },
+    );
+    renderDetail(cutMulti, INFO, { onedit });
+    const cutBar = screen.getByRole("group", { name: "このテイクへの操作" });
+    const cutLabels = within(cutBar)
+      .getAllByRole("button")
+      .map((btn) => btn.textContent?.trim());
+    expect(cutLabels.indexOf("撮り直し")).toBe(
+      cutLabels.indexOf("本採用（他を消す）") + 1,
+    );
+    expect(cutLabels.indexOf("清書")).toBe(cutLabels.indexOf("撮り直し") + 1);
+  });
 });

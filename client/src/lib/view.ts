@@ -5,6 +5,7 @@ import {
   defaultQualityFor,
   qualityParams,
   qualityPresetFrom,
+  takeQualityOpts,
   type CreateMode,
   type QualityPreset,
 } from "./workbench";
@@ -274,6 +275,7 @@ export function draftFrom(
   const pickedModel = modelFor(job, info, model);
   const pickedImageModel = imageModelFor(job, info, imageModel);
   const shownTake = job.takes.find((take) => take.n === job.take);
+  const draftQuality = shownTake ? takeQualityOpts(job, shownTake) : {};
   const mode = createModeFromJob(job);
   return {
     mode,
@@ -289,7 +291,13 @@ export function draftFrom(
     models: [pickedModel],
     imageModel: pickedImageModel,
     imageModels: pickedImageModel ? [pickedImageModel] : [],
-    quality: job.kind === "video" ? qualityPresetFrom(shownTake) : "0.4-full",
+    quality:
+      job.kind === "video"
+        ? qualityPresetFrom({
+            sample_steps: draftQuality.steps,
+            megapixels: draftQuality.megapixels,
+          })
+        : "0.4-full",
     count: 1,
     between: job.between ?? null,
     first: null,
