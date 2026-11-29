@@ -9,6 +9,12 @@ object TriageLogic {
 
     fun isBridgingCut(job: Job): Boolean = job.kind == Kind.VIDEO && job.between != null
 
+    fun isCutVideo(job: Job): Boolean =
+        job.kind == Kind.VIDEO &&
+            (job.cut || job.between != null || job.milestone || job.pictures.last != null)
+
+    fun isRoughVideo(job: Job): Boolean = job.kind == Kind.VIDEO && !isCutVideo(job)
+
     /** Whether a job has finished media waiting for the user's decision. */
     fun needsReview(job: Job): Boolean {
         if (job.using == null || job.milestone || job.archived) return false
@@ -52,22 +58,16 @@ object TriageLogic {
     fun roleLabel(job: Job): String = when {
         isKeyframe(job) -> "絵コンテ KF"
         job.kind == Kind.STILL -> "KF候補"
-        isBridgingCut(job) -> "本動画カット"
+        isBridgingCut(job) || job.cut || job.pictures.last != null -> "本動画カット"
         job.milestone -> "本編カット"
         else -> "ラフ動画"
     }
 
-    fun isRoughTake(take: Take, info: DeskInfo?): Boolean {
-        val defaultMp = info?.videoMegapixels ?: 0.4
-        return (take.megapixels ?: defaultMp) <= 0.25
-    }
-
     fun canFinish1Mp(job: Job, take: Take, info: DeskInfo?): Boolean =
         (info?.upscale == true) &&
-            job.kind == Kind.VIDEO &&
+            isRoughVideo(job) &&
             take.isMade &&
-            !take.usesUpscale &&
-            isRoughTake(take, info)
+            !take.usesUpscale
 
     fun canRefineSteps(job: Job, take: Take): Boolean {
         val model = take.model ?: return false
@@ -77,19 +77,18 @@ object TriageLogic {
 
     fun canChainRefineCut(job: Job, take: Take, info: DeskInfo?): Boolean =
         (info?.upscale == true) &&
-            !isRoughTake(take, info) &&
+            isCutVideo(job) &&
             canRefineSteps(job, take)
 
     fun canDirectUpscale(job: Job, take: Take, info: DeskInfo?): Boolean =
         (info?.upscale == true) &&
-            job.kind == Kind.VIDEO &&
+            isCutVideo(job) &&
             take.isMade &&
             !take.usesUpscale &&
-            !isRoughTake(take, info) &&
             !canRefineSteps(job, take)
 
     fun canMarkCutOk(job: Job, take: Take): Boolean =
-        job.kind == Kind.VIDEO && take.isMade && (isBridgingCut(job) || job.milestone)
+        isCutVideo(job) && take.isMade
 
     fun canPromoteKf(job: Job, take: Take): Boolean =
         job.kind == Kind.STILL && take.isMade

@@ -58,6 +58,7 @@ class TriageLogicTest {
         chosen: Int? = null,
         using: Int? = takes.firstOrNull { it.isMade }?.n,
         milestone: Boolean = false,
+        cut: Boolean = false,
         archived: Boolean = false,
         between: Pair<String, String>? = null,
     ) = Job(
@@ -75,6 +76,7 @@ class TriageLogicTest {
         take = chosen ?: using ?: takes.last().n,
         lastTake = takes.maxOf { it.n },
         milestone = milestone,
+        cut = cut,
         archived = archived,
         between = between,
     )
@@ -102,6 +104,21 @@ class TriageLogicTest {
         assertTrue(TriageLogic.canFinish1Mp(roughJob, roughDraft, info))
         assertFalse(TriageLogic.canChainRefineCut(roughJob, roughDraft, info))
         assertFalse(TriageLogic.canMarkCutOk(roughJob, roughDraft))
+
+        // 0.4MP rough video STILL uses 1MP finish (never cut settings!)
+        val rough04 = take(1, sampleSteps = 2, megapixels = 0.4)
+        val rough04Job = job("r2", takes = listOf(rough04))
+        assertTrue(TriageLogic.canFinish1Mp(rough04Job, rough04, info))
+        assertFalse(TriageLogic.canChainRefineCut(rough04Job, rough04, info))
+        assertEquals("ラフ動画", TriageLogic.roleLabel(rough04Job))
+
+        // Standalone 0.2MP production cut (`cut = true`) STILL uses cut settings (never 1MP rough!)
+        val cut02 = take(1, sampleSteps = 2, megapixels = 0.2)
+        val cut02Job = job("c0", takes = listOf(cut02), cut = true)
+        assertFalse(TriageLogic.canFinish1Mp(cut02Job, cut02, info))
+        assertTrue(TriageLogic.canChainRefineCut(cut02Job, cut02, info))
+        assertTrue(TriageLogic.canMarkCutOk(cut02Job, cut02))
+        assertEquals("本動画カット", TriageLogic.roleLabel(cut02Job))
 
         val cutDraft = take(1, sampleSteps = 2, megapixels = 0.4)
         val cutJob = job("c1", takes = listOf(cutDraft), between = "kf1" to "kf2")

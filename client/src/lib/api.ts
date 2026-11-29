@@ -187,6 +187,8 @@ export interface Job {
   last_take: number;
   /** Pinned to the label's Storyboard (keyframe still or confirmed cut). Absent when false. */
   milestone?: boolean;
+  /** Explicitly created as a production video cut (`本動画カット`) rather than a rough video (`ラフ動画`). Absent when false. */
+  cut?: boolean;
   /** Manually moved into the label's archive (`保管庫`). Absent when false. */
   archived?: boolean;
   /** For a Storyboard video cut bridging two keyframes: `[start_keyframe_id, end_keyframe_id]`. */
@@ -444,6 +446,14 @@ export async function changeLabel(
 
 export async function removeLabel(id: string): Promise<void> {
   await send<void>("DELETE", `/api/labels/${id}`);
+}
+
+/** Puts the label tabs in the order of `labels`, their ids. Answers with all labels in their new order. */
+export async function arrangeLabels(labels: string[]): Promise<Label[]> {
+  const answer = await send<{ labels: Label[] }>("PUT", "/api/labels/order", {
+    labels,
+  });
+  return answer.labels;
 }
 
 /** The templates of a label, in their order. They are always asked for by the label's name. */

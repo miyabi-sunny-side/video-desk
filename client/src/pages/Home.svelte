@@ -122,6 +122,7 @@
     isBridgingCut,
     isKeyframe,
     isMilestone,
+    isRoughVideo,
     linkedCutsOf,
     normalizeModels,
     qualityLabel,
@@ -1606,7 +1607,7 @@
 
   function refine(job: Job, n: number, opts?: { upscale?: boolean }) {
     if (opts?.upscale) {
-      const preset = shelf.cutUpscale;
+      const preset = isRoughVideo(job) ? shelf.roughUpscale : shelf.cutUpscale;
       return added(
         refineTake(
           job.id,
@@ -1634,7 +1635,7 @@
   }
 
   function upscale(job: Job, n: number) {
-    const preset = shelf.cutUpscale;
+    const preset = isRoughVideo(job) ? shelf.roughUpscale : shelf.cutUpscale;
     return added(
       upscaleTake(job.id, n, preset ? { upscale_preset: preset } : undefined),
     );

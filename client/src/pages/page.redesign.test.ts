@@ -127,8 +127,9 @@ it("defaults ラフ動画 to 0.2MP 2step, rolls multi-model x rounds batches, an
   expect(checkedModels()).toEqual(["本体 A"]);
 });
 
-it("selects 0.1/0.2/0.4MP x 2/4/標準 via 詳しい設定, refines with same seed, and 2x upscales in 1 tap", async () => {
+it("selects 0.1/0.2/0.4MP x 2/4/標準 via 詳しい設定, refines cut with same seed, and 2x upscales in 1 tap", async () => {
   await ready(desk);
+  await pickMode("本動画カット");
   await fireEvent.click(screen.getByText(/^詳しい設定/));
   const res = within(screen.getByRole("group", { name: "解像度" }));
   const steps = within(screen.getByRole("group", { name: "ステップ" }));
@@ -142,13 +143,16 @@ it("selects 0.1/0.2/0.4MP x 2/4/標準 via 詳しい設定, refines with same se
       .getAllByRole("radio")
       .map((r) => r.closest("label")?.textContent?.trim()),
   ).toEqual(["2step", "4step", "標準"]);
-  // Switch from default 0.2MP 2step -> 0.4MP 2step
+  // Switch cut resolution to 0.2MP and back to 0.4MP 2step
+  await fireEvent.click(res.getByText("0.2MP"));
+  expect(screen.getByText("詳しい設定（品質：0.2MP 2step）")).toBeTruthy();
   await fireEvent.click(res.getByText("0.4MP"));
   expect(screen.getByText("詳しい設定（品質：0.4MP 2step）")).toBeTruthy();
   await fill(words(), "回転回し蹴りの下書き");
   const job = await send(desk);
 
   const sent = orders(desk)[0];
+  expect(sent.get("cut")).toBe("true");
   expect(sent.get("steps")).toBe("2");
   expect(sent.get("megapixels")).toBeNull();
 
@@ -817,15 +821,21 @@ it("selects separate rough and cut upscale presets from the top-right 清書設�
     expect(screen.queryByRole("dialog", { name: "清書設定" })).toBeNull(),
   );
 
-  // 1. Rough 0.2MP 2step video uses the chosen rough preset ("SPAN 2x")
+  // 1. Rough 0.4MP 2step video STILL uses the chosen rough preset ("SPAN 2x") and 1MP finish (never cut preset!)
+  await fireEvent.click(screen.getByText(/^詳しい設定/));
+  await fireEvent.click(
+    within(screen.getByRole("group", { name: "解像度" })).getByText("0.4MP"),
+  );
   await fill(words(), "ラフ動画プリセット検証");
   const rough = await send(desk);
+  expect(orders(desk)[0].get("cut")).toBeNull();
   desk.becomes(rough.id, "done");
   rough.takes[0].sample_steps = 2;
-  rough.takes[0].megapixels = 0.2;
   await poll();
 
   let d = await unfold(cardOf("ラフ動画プリセット検証"));
+  expect(within(d).getByText("ラフ動画")).toBeTruthy();
+  expect(within(d).queryByRole("button", { name: "清書" })).toBeNull();
   await fireEvent.click(
     within(d).getByRole("button", { name: "清書して 1MP 化" }),
   );
@@ -838,16 +848,25 @@ it("selects separate rough and cut upscale presets from the top-right 清書設�
     )?.body,
   ).toEqual({ upscale_megapixels: 1.0, upscale_preset: "SPAN 2x" });
 
-  // 2. Main cut 0.4MP 2step video shows the active cut preset in the 清書 modal and sends it
+  // 2. Main cut (even at 0.2MP 2step!) shows the active cut preset in the 清書 modal and sends it
   await toWorkbench();
   await fireEvent.click(screen.getByRole("radio", { name: "本動画カット" }));
+  await fireEvent.click(
+    within(screen.getByRole("group", { name: "解像度" })).getByText("0.2MP"),
+  );
   await fill(words(), "本動画カットプリセット検証");
   const cut = await send(desk);
+  expect(orders(desk)[1].get("cut")).toBe("true");
   desk.becomes(cut.id, "done");
   cut.takes[0].sample_steps = 2;
+  cut.takes[0].megapixels = 0.2;
   await poll();
 
   d = await unfold(cardOf("本動画カットプリセット検証"));
+  expect(within(d).getByText("本動画カット")).toBeTruthy();
+  expect(
+    within(d).queryByRole("button", { name: "清書して 1MP 化" }),
+  ).toBeNull();
   await fireEvent.click(within(d).getByRole("button", { name: "清書" }));
   const refineModal = dialog("清書");
   expect(refineModal.textContent).toContain("SeedVR2(FP16) 7B lab");

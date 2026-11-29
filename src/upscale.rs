@@ -43,6 +43,18 @@ pub struct VideoSpec {
     pub target_mp: f64,
 }
 
+/// Snaps a pixel dimension to the nearest even integer within `2..=16384` so `SaveVideo`
+/// (`libx264` `yuv420p`) never receives odd frame dimensions after fractional rescaling.
+#[must_use]
+pub fn snap_even(px: f64) -> u32 {
+    if !px.is_finite() || px <= 0.0 {
+        return 2;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let snapped = ((px / 2.0).round() * 2.0).clamp(2.0, 16384.0) as u32;
+    snapped
+}
+
 /// Snaps a pixel dimension to the nearest multiple of 32 within `MiniMaxH3LatentUpscaleWithModel`'s
 /// valid `32..=16384` range.
 #[must_use]
@@ -377,19 +389,23 @@ fn maybe_rescale(
     g: &mut Map<String, Value>,
     resize_id: &str,
     images: Value,
+    spec: VideoSpec,
     multiplier: f64,
     model_scale: f64,
 ) -> Value {
     if (multiplier - model_scale).abs() > 0.01 && model_scale > 0.0 {
-        let ratio = ((multiplier / model_scale) * 1000.0).round() / 1000.0;
+        let width = snap_even(f64::from(spec.width) * multiplier);
+        let height = snap_even(f64::from(spec.height) * multiplier);
         node(
             g,
             resize_id,
             "ResizeImageMaskNode",
             json!({
                 "input": images,
-                "resize_type": "scale by multiplier",
-                "resize_type.multiplier": ratio,
+                "resize_type": "scale dimensions",
+                "resize_type.width": width,
+                "resize_type.height": height,
+                "resize_type.crop": "disabled",
                 "scale_method": "lanczos",
             }),
         );
@@ -399,7 +415,14 @@ fn maybe_rescale(
     }
 }
 
-fn graph_model(model: &str, model_scale: f64, video: &str, multiplier: f64, prefix: &str) -> Value {
+fn graph_model(
+    model: &str,
+    model_scale: f64,
+    video: &str,
+    spec: VideoSpec,
+    multiplier: f64,
+    prefix: &str,
+) -> Value {
     let mut g = Map::new();
     add_video_input(&mut g, video);
     node(
@@ -421,6 +444,7 @@ fn graph_model(model: &str, model_scale: f64, video: &str, multiplier: f64, pref
         &mut g,
         MODEL_RESIZE,
         link(MODEL_UPSCALE, 0),
+        spec,
         multiplier,
         model_scale,
     );
@@ -433,7 +457,7 @@ fn graph_relay_vsr(
     vae: &str,
     (model_scale, detail): (f64, f64),
     video: &str,
-    multiplier: f64,
+    (spec, multiplier): (VideoSpec, f64),
     seed: u64,
     prefix: &str,
 ) -> Value {
@@ -480,6 +504,7 @@ fn graph_relay_vsr(
         &mut g,
         RELAY_RESIZE,
         link(RELAY_DECODE, 0),
+        spec,
         multiplier,
         model_scale,
     );
@@ -600,7 +625,7 @@ pub fn graph_for_resolved(
         }
         ResolvedUpscale::Model {
             model, model_scale, ..
-        } => graph_model(model, *model_scale, video, multiplier, prefix),
+        } => graph_model(model, *model_scale, video, spec, multiplier, prefix),
         ResolvedUpscale::RelayVsr {
             unet,
             vae,
@@ -612,7 +637,7 @@ pub fn graph_for_resolved(
             vae,
             (*model_scale, *detail),
             video,
-            multiplier,
+            (spec, multiplier),
             seed,
             prefix,
         ),
@@ -833,7 +858,13 @@ mod tests {
         assert!(exact.get(MODEL_RESIZE).is_none());
         assert_all_links_valid(&exact);
 
-        // Non-2x target (e.g. rough 0.2MP -> 1.0MP = 2.236x) appends ResizeImageMaskNode (1.118x)
+        // Non-2x target (e.g. rough 0.2MP 608x352 -> 1.0MP = 2.236x) appends ResizeImageMaskNode
+        // snapped to even dimensions (1360x788, never odd 1359x787) so libx264 yuv420p succeeds.
+        assert_eq!(snap_even(608.0 * 2.236), 1360);
+        assert_eq!(snap_even(352.0 * 2.236), 788);
+        assert_eq!(snap_even(864.0 * 1.581), 1366);
+        assert_eq!(snap_even(480.0 * 1.581), 758);
+        assert_eq!(snap_even(0.0), 2);
         let scaled = graph_for_resolved(
             &resolved,
             "vd-up-j1-t2.mp4",
@@ -849,8 +880,14 @@ mod tests {
         );
         assert_eq!(scaled[MODEL_RESIZE]["class_type"], "ResizeImageMaskNode");
         assert_eq!(
-            scaled[MODEL_RESIZE]["inputs"]["resize_type.multiplier"],
-            1.118
+            scaled[MODEL_RESIZE]["inputs"]["resize_type"],
+            "scale dimensions"
+        );
+        assert_eq!(scaled[MODEL_RESIZE]["inputs"]["resize_type.width"], 1360);
+        assert_eq!(scaled[MODEL_RESIZE]["inputs"]["resize_type.height"], 788);
+        assert_eq!(
+            scaled[MODEL_RESIZE]["inputs"]["resize_type.crop"],
+            "disabled"
         );
         assert_eq!(scaled[CREATE]["inputs"]["images"], json!([MODEL_RESIZE, 0]));
         assert_all_links_valid(&scaled);
@@ -912,8 +949,14 @@ mod tests {
         );
         assert_eq!(scaled[RELAY_RESIZE]["class_type"], "ResizeImageMaskNode");
         assert_eq!(
-            scaled[RELAY_RESIZE]["inputs"]["resize_type.multiplier"],
-            1.118
+            scaled[RELAY_RESIZE]["inputs"]["resize_type"],
+            "scale dimensions"
+        );
+        assert_eq!(scaled[RELAY_RESIZE]["inputs"]["resize_type.width"], 1360);
+        assert_eq!(scaled[RELAY_RESIZE]["inputs"]["resize_type.height"], 788);
+        assert_eq!(
+            scaled[RELAY_RESIZE]["inputs"]["resize_type.crop"],
+            "disabled"
         );
         assert_eq!(scaled[CREATE]["inputs"]["images"], json!([RELAY_RESIZE, 0]));
         assert_all_links_valid(&scaled);

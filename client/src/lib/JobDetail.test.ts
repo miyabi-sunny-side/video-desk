@@ -222,7 +222,7 @@ describe("JobRow (compact shelf item)", () => {
 describe("JobDetail (Director selection stage)", () => {
   afterEach(cleanup);
 
-  it("shows single 清書して 1MP 化 on rough 0.2MP takes, preserves 清書 + 2 倍化 on 0.4MP 本動画カット, and renders provenance links", async () => {
+  it("shows single 清書して 1MP 化 on rough videos (even 0.4MP), shows 1MP 化 on full-step rough videos, and preserves 清書 + 2 倍化 on 本動画カット", async () => {
     const onrefine = vi.fn();
     const onfinish1mp = vi.fn();
     const onupscale = vi.fn();
@@ -270,11 +270,49 @@ describe("JobDetail (Director selection stage)", () => {
     expect(onopenjob).toHaveBeenCalledWith(derivedKf.id);
     unmount();
 
+    // 0.4MP rough video MUST still use 1MP finish (never cut refine modal!)
+    const rough04 = job(
+      "video",
+      "高解像度ラフ動画",
+      [take(1, "done", { model: MODEL, sample_steps: 2 })],
+      { model: MODEL },
+    );
+    const { unmount: unmount04 } = renderDetail(rough04, INFO, {
+      onrefine,
+      onfinish1mp,
+      onupscale,
+      onmilestone,
+    });
+    expect(screen.getByText("ラフ動画")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "清書" })).toBeNull();
+    await fireEvent.click(
+      screen.getByRole("button", { name: "清書して 1MP 化" }),
+    );
+    expect(onfinish1mp).toHaveBeenCalledTimes(2);
+    unmount04();
+
+    // Full-step rough video shows 1MP 化 (direct 1MP upscale without redundant step refine)
+    const roughFull = job(
+      "video",
+      "標準ステップラフ動画",
+      [take(1, "done", { model: MODEL })],
+      { model: MODEL },
+    );
+    const { unmount: unmountFull } = renderDetail(roughFull, INFO, {
+      onrefine,
+      onfinish1mp,
+      onupscale,
+    });
+    expect(screen.queryByRole("button", { name: "2 倍化" })).toBeNull();
+    await fireEvent.click(screen.getByRole("button", { name: "1MP 化" }));
+    expect(onfinish1mp).toHaveBeenCalledTimes(3);
+    unmountFull();
+
     const cut = job(
       "video",
       "下書き本動画カット",
-      [take(1, "done", { model: MODEL, sample_steps: 2 })],
-      { model: MODEL, between: ["kf1", "kf2"] },
+      [take(1, "done", { model: MODEL, sample_steps: 2, megapixels: 0.2 })],
+      { model: MODEL, between: ["kf1", "kf2"], cut: true },
     );
     renderDetail(cut, INFO, {
       onrefine,
@@ -401,7 +439,7 @@ describe("JobDetail (Director selection stage)", () => {
       "video",
       "本カット下書き",
       [take(1, "done", { model: MODEL, sample_steps: 2 })],
-      { model: MODEL },
+      { model: MODEL, cut: true },
     );
     render(JobDetail, {
       job: draft,
@@ -529,6 +567,7 @@ describe("JobDetail (Director selection stage)", () => {
 
     const full = job("video", "標準動画", [take(1, "done", { model: MODEL })], {
       model: MODEL,
+      cut: true,
     });
     render(JobDetail, {
       job: full,

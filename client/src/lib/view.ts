@@ -627,6 +627,9 @@ function ordered(
   if ((draft.count ?? 1) > 1) {
     fields.push(["count", String(draft.count)]);
   }
+  if (draft.kind === "video" && draft.mode === "cut") {
+    fields.push(["cut", "true"]);
+  }
   if (draft.kind === "video" && draft.between) {
     fields.push(["between_first", draft.between[0]]);
     fields.push(["between_last", draft.between[1]]);

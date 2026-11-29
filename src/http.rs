@@ -41,6 +41,7 @@ pub fn app(desk: Arc<Desk>) -> Router {
         .route("/health", get(api_health))
         .route("/info", get(info))
         .route("/labels", get(labels).post(add_label))
+        .route("/labels/order", put(rearrange_labels))
         .route("/labels/{id}", patch(change_label).delete(remove_label))
         .route(
             "/labels/{id}/export",
@@ -704,6 +705,25 @@ async fn change_label(
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LabelOrder {
+    labels: Vec<String>,
+}
+
+async fn rearrange_labels(State(desk): State<Arc<Desk>>, Json(new): Json<LabelOrder>) -> Response {
+    match desk.rearrange_labels(&new.labels) {
+        Ok(list) => {
+            let labels: Vec<Value> = list
+                .iter()
+                .map(|(label, jobs, videos)| shown(&desk, label, *jobs, *videos))
+                .collect();
+            Json(json!({"labels": labels})).into_response()
+        }
+        Err(refused) => unchanged(refused, false),
+    }
+}
+
 async fn remove_label(State(desk): State<Arc<Desk>>, Path(id): Path<String>) -> Response {
     match desk.remove_label(&id) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
@@ -1177,6 +1197,7 @@ struct Form {
     sample_steps: Option<u32>,
     megapixels: Option<f64>,
     count: Option<u32>,
+    cut: bool,
     between_first: Option<String>,
     between_last: Option<String>,
     /// The slot of the file that was the part read just before: the depot item it came from
@@ -1280,6 +1301,7 @@ fn field(form: &mut Form, name: &str, value: &str) -> Result<(), String> {
         "steps" => form.sample_steps = Some(value.trim().parse().map_err(|_| bad())?),
         "megapixels" => form.megapixels = Some(value.trim().parse().map_err(|_| bad())?),
         "count" => form.count = Some(value.trim().parse().map_err(|_| bad())?),
+        "cut" => form.cut = matches!(value, "true" | "1" | "on"),
         "between_first" => {
             let trimmed = value.trim();
             if !trimmed.is_empty() {
@@ -1507,6 +1529,7 @@ async fn read_order(desk: &Desk, mut multipart: Multipart) -> Result<Order, Resp
         sample_steps: form.sample_steps,
         megapixels: form.megapixels,
         count: form.count.unwrap_or(1),
+        cut: form.cut,
         between,
     })
 }

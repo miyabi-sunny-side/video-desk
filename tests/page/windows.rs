@@ -485,9 +485,48 @@ async fn pick_cut_upscale_preset(page: &Page, preset: &str) {
     .await;
 }
 
+async fn rough_04mp_uses_rough_1mp_finish_not_cut_modal(page: Arc<Page>, desk: Arc<Rig>) {
+    page.open(&desk.url("/")).await;
+    cards_are(&page, 2, true).await;
+    unfold(&page, 1).await;
+
+    // 0.4MP 2step rough video MUST show 清書して 1MP 化 (never cut 清書 modal or 2 倍化!)
+    for theme in ["dark", "light"] {
+        let at = format!("rough-04mp-detail {theme}");
+        page.look(theme, 1280, 800).await;
+        nothing_spills(&page, &at).await;
+        page.shot(&format!("rough-04mp-detail-{theme}"), false)
+            .await;
+    }
+    assert_eq!(
+        page.js(
+            "return [desk.all('button', '清書して 1MP 化', desk.detail()).length, \
+               desk.all('button', '清書', desk.detail()).length, \
+               desk.all('button', '2 倍化', desk.detail()).length];",
+            Value::Null
+        )
+        .await,
+        json!([1, 0, 0]),
+        "0.4MP rough video offers 清書して 1MP 化 only"
+    );
+    click(
+        &page,
+        "desk.one('button', '清書して 1MP 化', desk.detail())",
+        Value::Null,
+    )
+    .await;
+    page.until(
+        "rough 1MP take finishes with 1MP badge",
+        "const pills = desk.all('radio', /^テイク 2・出来た/, desk.detail()); \
+         return pills.length === 1 && pills[0].closest('label')?.textContent?.includes('1MP') === true;",
+        Value::Null,
+    )
+    .await;
+}
+
 async fn refine_modal_chains_8step_and_2x_upscale(page: Arc<Page>, desk: Arc<Rig>) {
     page.open(&desk.url("/")).await;
-    cards_are(&page, 1, true).await;
+    cards_are(&page, 2, true).await;
     unfold(&page, 0).await;
 
     // Open top-right menu -> 清書設定, check layout in both themes, and pick SPAN 2x for cuts
@@ -658,13 +697,28 @@ pub(super) const GROUPS: &[Group] = &[
         set_up!(|desk| {
             made(
                 &desk,
-                &[("instruction", "清書モーダルの下書き"), ("steps", "2")],
+                &[
+                    ("instruction", "清書モーダルの下書き"),
+                    ("cut", "true"),
+                    ("steps", "2"),
+                ],
+            )
+            .await;
+            made(
+                &desk,
+                &[("instruction", "高解像度ラフ動画"), ("steps", "2")],
             )
             .await;
         }),
-        &[test!(
-            "the refine modal opens with 8step and 2x pre-checked and queues a chained take",
-            refine_modal_chains_8step_and_2x_upscale
-        )],
+        &[
+            test!(
+                "the refine modal opens with 8step and 2x pre-checked and queues a chained take",
+                refine_modal_chains_8step_and_2x_upscale
+            ),
+            test!(
+                "a 0.4MP rough video uses 清書して 1MP 化 instead of the cut refine modal",
+                rough_04mp_uses_rough_1mp_finish_not_cut_modal
+            ),
+        ],
     ),
 ];

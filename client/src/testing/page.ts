@@ -468,7 +468,12 @@ function stepped<T>(items: T[], at: number, by: number, round: boolean): T {
  */
 export async function press(
   key: string,
-  modifiers: { shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean } = {},
+  modifiers: {
+    shiftKey?: boolean;
+    ctrlKey?: boolean;
+    metaKey?: boolean;
+    altKey?: boolean;
+  } = {},
 ) {
   const active = (document.activeElement ?? document.body) as HTMLElement;
   if (!(await fireEvent.keyDown(active, { key, ...modifiers }))) {

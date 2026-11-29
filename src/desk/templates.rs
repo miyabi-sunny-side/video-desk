@@ -505,6 +505,7 @@ impl Desk {
             templates: order.templates,
             milestone: false,
             archived: false,
+            cut: false,
             between: None,
             source: None,
             zoned,

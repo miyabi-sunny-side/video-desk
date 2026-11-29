@@ -322,6 +322,27 @@ impl Shelf {
         Ok(())
     }
 
+    /// Reorders the labels according to `order` (by label id). Known labels named in `order` come
+    /// first in that order (duplicates and unknown ids are ignored); any remaining labels follow
+    /// in their prior relative order. Returns whether the order changed.
+    pub fn reorder(&mut self, order: &[String]) -> bool {
+        let before: Vec<String> = self.0.iter().map(|label| label.id.clone()).collect();
+        let mut remaining = std::mem::take(&mut self.0);
+        let mut next = Vec::with_capacity(remaining.len());
+        for id in order {
+            if let Some(pos) = remaining.iter().position(|label| label.id == *id) {
+                next.push(remaining.remove(pos));
+            }
+        }
+        next.extend(remaining);
+        let changed = next
+            .iter()
+            .map(|label| label.id.as_str())
+            .ne(before.iter().map(String::as_str));
+        self.0 = next;
+        changed
+    }
+
     /// The label for a job that was found in the R18 place under `id`, a label that is gone
     /// or is not R18: an R18 label takes it, made for it when there is none, so that the job
     /// stays in the zone. Answers with the label's id.
@@ -768,5 +789,24 @@ mod tests {
             "night",
             "an R18 label that is there"
         );
+    }
+
+    #[test]
+    fn shelf_reorder_reorders_known_labels_keeps_unlisted_and_persists_json() {
+        let mut shelf = shelf();
+        assert_eq!(names(&shelf), ["未分類", "解説", "夜"]);
+        // No-op returns false
+        assert!(
+            !shelf.reorder(&[DEFAULT.into(), "work".into(), "night".into()]),
+            "unchanged order must report false"
+        );
+        // Move work before default, ignoring unknown/duplicate ids and appending unlisted labels
+        assert!(
+            shelf.reorder(&["work".into(), "ghost".into(), "work".into(), DEFAULT.into(),]),
+            "reordering must report true"
+        );
+        assert_eq!(names(&shelf), ["解説", "未分類", "夜"]);
+        let back = Shelf::read(&shelf.json()).expect("round-trip shelf");
+        assert_eq!(names(&back), ["解説", "未分類", "夜"]);
     }
 }

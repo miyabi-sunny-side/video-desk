@@ -4,9 +4,11 @@ import type { Label } from "./api";
 import {
   DEFAULT_LABEL,
   currentLabel,
+  dropLabelIds,
   labelProblem,
   hiddenTabs,
   menuPlace,
+  stepLabelIds,
   stepTab,
   zoneLine,
   zoneWarning,
@@ -183,5 +185,33 @@ describe("zoneWarning", () => {
     expect(
       zoneWarning(label("a", { r18: true, depot_mark: owed("x") })),
     ).toContain("depot");
+  });
+});
+
+describe("label ordering helpers", () => {
+  it("moves a label to the before/after edge of another tab and ignores no-ops", () => {
+    const ids = ["default", "work", "extra"];
+    expect(dropLabelIds(ids, "extra", "default", "before")).toEqual([
+      "extra",
+      "default",
+      "work",
+    ]);
+    expect(dropLabelIds(ids, "default", "work", "after")).toEqual([
+      "work",
+      "default",
+      "extra",
+    ]);
+    expect(dropLabelIds(ids, "default", "work", "before")).toBeNull();
+    expect(dropLabelIds(ids, "work", "work", "before")).toBeNull();
+    expect(dropLabelIds(ids, "missing", "work", "before")).toBeNull();
+  });
+
+  it("steps a label one slot left or right and returns null at boundaries", () => {
+    const ids = ["default", "work", "extra"];
+    expect(stepLabelIds(ids, "work", -1)).toEqual(["work", "default", "extra"]);
+    expect(stepLabelIds(ids, "work", 1)).toEqual(["default", "extra", "work"]);
+    expect(stepLabelIds(ids, "default", -1)).toBeNull();
+    expect(stepLabelIds(ids, "extra", 1)).toBeNull();
+    expect(stepLabelIds(ids, "missing", 1)).toBeNull();
   });
 });

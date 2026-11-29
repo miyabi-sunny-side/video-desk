@@ -194,6 +194,13 @@ const situations: Record<
       method: "PATCH",
       body: JSON.stringify({ name: "解説 2" }),
     }),
+  "labels-arranged": (desk) => {
+    const added = desk.label("解説");
+    return desk.fetch("/api/labels/order", {
+      method: "PUT",
+      body: JSON.stringify({ labels: [added.id, "default"] }),
+    });
+  },
   "label-removed": (desk) =>
     desk.fetch(`/api/labels/${desk.label("解説").id}`, { method: "DELETE" }),
   templates: (desk) => {

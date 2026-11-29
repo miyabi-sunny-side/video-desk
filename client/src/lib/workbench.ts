@@ -119,7 +119,7 @@ export function createModeFromJob(job: Job): CreateMode {
   if (job.kind === "still") {
     return "keyframe";
   }
-  if (job.between || job.pictures.last) {
+  if (isCutVideo(job)) {
     return "cut";
   }
   return "gacha";
@@ -216,6 +216,22 @@ export function isKeyframe(job: Job): boolean {
 /** Whether a job is a Storyboard video cut bridging two keyframes. */
 export function isBridgingCut(job: Job): boolean {
   return job.kind === "video" && job.between !== undefined;
+}
+
+/** Whether a video job is a production cut (`本動画カット` / `本編カット`) rather than a rough video (`ラフ動画`). */
+export function isCutVideo(job: Job): boolean {
+  return (
+    job.kind === "video" &&
+    (Boolean(job.cut) ||
+      job.between !== undefined ||
+      isMilestone(job) ||
+      job.pictures.last !== null)
+  );
+}
+
+/** Whether a video job is a rough video (`ラフ動画`). */
+export function isRoughVideo(job: Job): boolean {
+  return job.kind === "video" && !isCutVideo(job);
 }
 
 /**
@@ -386,7 +402,7 @@ export function jobRoleLabel(job: Job): string {
   if (job.kind === "still") {
     return "KF候補";
   }
-  if (isBridgingCut(job)) {
+  if (isBridgingCut(job) || job.cut || job.pictures.last !== null) {
     return "本動画カット";
   }
   if (isMilestone(job)) {
@@ -417,15 +433,7 @@ export function adjacentJobId(
   return next >= 0 && next < jobs.length ? jobs[next].id : null;
 }
 
-/** Whether `take` was generated at rough resolution (`<= 0.25MP`, i.e. 0.1MP or 0.2MP). */
-export function isRoughTake(
-  take: Pick<Take, "megapixels">,
-  info: Pick<Info, "video_megapixels">,
-): boolean {
-  return (take.megapixels ?? info.video_megapixels) <= 0.25;
-}
-
-/** Whether `take` is or chains a SeedVR2 upscale pass. */
+/** Whether `take` is or chains an upscale pass. */
 function isUpscaledTake(
   take: Pick<Take, "upscaled_from" | "upscale" | "upscale_megapixels">,
 ): boolean {
@@ -436,18 +444,14 @@ function isUpscaledTake(
   );
 }
 
-/** Whether a rough video take can run the one-shot `清書して 1MP 化` pipeline (standard steps -> SeedVR2 1.0MP). */
+/** Whether a rough video take can run the one-shot 1MP finish pipeline using the rough upscale preset. */
 export function canFinish1mp(
   job: Job,
   take: Take,
-  info: Pick<Info, "upscale" | "video_megapixels">,
+  info: Pick<Info, "upscale">,
 ): boolean {
   return (
-    info.upscale &&
-    job.kind === "video" &&
-    made(take) &&
-    !isUpscaledTake(take) &&
-    isRoughTake(take, info)
+    info.upscale && isRoughVideo(job) && made(take) && !isUpscaledTake(take)
   );
 }
 

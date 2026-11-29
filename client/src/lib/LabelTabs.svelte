@@ -2,6 +2,7 @@
   import {
     Refused,
     addLabel,
+    arrangeLabels,
     changeLabel,
     removeLabel,
     type Label,
@@ -11,8 +12,10 @@
   import Icon from "./Icon.svelte";
   import {
     DEFAULT_LABEL,
+    dropLabelIds,
     hiddenTabs,
     labelProblem,
+    stepLabelIds,
     stepTab,
     zoneWarning,
   } from "./labels";
@@ -42,6 +45,11 @@
   let r18 = $state(false);
   let problem = $state<string | null>(null);
   let busy = $state(false);
+  let dragging = $state<string | null>(null);
+  let dropTarget = $state<{ id: string; edge: "before" | "after" } | null>(
+    null,
+  );
+  let orderSeq = 0;
   /** Where the focus goes back to when the menu closes: the tab it was opened from. A dialog opened from the menu gives the focus back to the same tab. */
   let back: HTMLElement | null = null;
 
@@ -129,11 +137,137 @@
 
   function onkeydown(event: KeyboardEvent, index: number) {
     const labels = shelf.labels ?? [];
+    if (
+      event.altKey &&
+      (event.key === "ArrowLeft" || event.key === "ArrowRight")
+    ) {
+      const current = labels[index];
+      if (!current) {
+        return;
+      }
+      const next = stepLabelIds(
+        labels.map((one) => one.id),
+        current.id,
+        event.key === "ArrowLeft" ? -1 : 1,
+      );
+      if (next) {
+        event.preventDefault();
+        void reorder(next, current.id);
+      }
+      return;
+    }
     const to = stepTab(index, labels.length, event.key);
     if (to !== null) {
       event.preventDefault();
       tab(labels[to].id)?.focus();
     }
+  }
+
+  /** Optimistically applies a new label tab order, persists via PUT /api/labels/order, and rolls back on failure. */
+  async function reorder(ids: string[], focusId?: string) {
+    const current = shelf.labels;
+    if (!current || ids.length === 0) {
+      return;
+    }
+    const byId = new Map(current.map((one) => [one.id, one]));
+    const optimistic = [
+      ...ids
+        .map((id) => byId.get(id))
+        .filter((one): one is Label => one !== undefined),
+      ...current.filter((one) => !ids.includes(one.id)),
+    ];
+    const seq = ++orderSeq;
+    shelf.labels = optimistic;
+    problem = null;
+    if (focusId) {
+      await tick();
+      tab(focusId)?.focus();
+    }
+    try {
+      const saved = await arrangeLabels(ids);
+      if (seq === orderSeq) {
+        shelf.labels = saved;
+      }
+    } catch (error) {
+      if (seq !== orderSeq) {
+        return;
+      }
+      problem =
+        error instanceof Refused
+          ? labelProblem(error.error, error.message)
+          : "順番を保存できませんでした。もう一度試してください";
+      await refreshLabels().catch(() => undefined);
+      dialog = { kind: "failed" };
+    }
+  }
+
+  function ondragstart(event: DragEvent, label: Label) {
+    if ((shelf.labels?.length ?? 0) <= 1) {
+      return;
+    }
+    menu = null;
+    dragging = label.id;
+    dropTarget = null;
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData("text/plain", label.id);
+    }
+  }
+
+  function dropEdge(event: DragEvent): "before" | "after" {
+    const el = event.currentTarget as HTMLElement;
+    const rect = el.getBoundingClientRect();
+    return event.clientX < rect.left + rect.width / 2 ? "before" : "after";
+  }
+
+  function ondragover(event: DragEvent, label: Label) {
+    if (!dragging) {
+      return;
+    }
+    event.preventDefault();
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = "move";
+    }
+    if (dragging === label.id) {
+      dropTarget = null;
+      return;
+    }
+    dropTarget = { id: label.id, edge: dropEdge(event) };
+  }
+
+  function ondragleave(event: DragEvent, label: Label) {
+    const el = event.currentTarget as HTMLElement;
+    const related = event.relatedTarget as Node | null;
+    if (dropTarget?.id === label.id && (!related || !el.contains(related))) {
+      dropTarget = null;
+    }
+  }
+
+  function ondrop(event: DragEvent, label: Label) {
+    event.preventDefault();
+    const fromId = dragging ?? event.dataTransfer?.getData("text/plain") ?? "";
+    const edge =
+      dropTarget?.id === label.id ? dropTarget.edge : dropEdge(event);
+    dragging = null;
+    dropTarget = null;
+    const labels = shelf.labels ?? [];
+    if (!fromId || labels.length <= 1) {
+      return;
+    }
+    const next = dropLabelIds(
+      labels.map((one) => one.id),
+      fromId,
+      label.id,
+      edge,
+    );
+    if (next) {
+      void reorder(next);
+    }
+  }
+
+  function ondragend() {
+    dragging = null;
+    dropTarget = null;
   }
 
   /** Makes a change and reads the labels again. Answers whether it was made; if not, `problem` says why. */
@@ -192,6 +326,7 @@
 
   function items(label: Label): MenuItem[] {
     const unplayable = previewBlock(label);
+    const labels = shelf.labels ?? [];
     const list: MenuItem[] = [
       {
         text: "動画をつなぐ",
@@ -204,6 +339,33 @@
         onselect: () => show({ kind: "rename", label }),
       },
     ];
+    if (labels.length > 1) {
+      const ids = labels.map((one) => one.id);
+      const left = stepLabelIds(ids, label.id, -1);
+      const right = stepLabelIds(ids, label.id, 1);
+      list.push(
+        {
+          text: "左へ移動",
+          note: left === null ? "いちばん左です" : undefined,
+          disabled: left === null,
+          onselect: () => {
+            if (left) {
+              void reorder(left, label.id);
+            }
+          },
+        },
+        {
+          text: "右へ移動",
+          note: right === null ? "いちばん右です" : undefined,
+          disabled: right === null,
+          onselect: () => {
+            if (right) {
+              void reorder(right, label.id);
+            }
+          },
+        },
+      );
+    }
     if (label.id === DEFAULT_LABEL) {
       return list;
     }
@@ -250,6 +412,11 @@
     {#each shelf.labels ?? [] as label, index (label.id)}
       <button
         class="tab"
+        class:dragging={dragging === label.id}
+        class:drop-before={dropTarget?.id === label.id &&
+          dropTarget.edge === "before"}
+        class:drop-after={dropTarget?.id === label.id &&
+          dropTarget.edge === "after"}
         type="button"
         role="tab"
         id={`tab-${label.id}`}
@@ -257,8 +424,14 @@
         aria-controls="panel"
         aria-haspopup="menu"
         tabindex={label.id === shelf.current ? 0 : -1}
+        draggable={(shelf.labels?.length ?? 0) > 1}
         onclick={() => open(label)}
         onkeydown={(event) => onkeydown(event, index)}
+        ondragstart={(event) => ondragstart(event, label)}
+        ondragover={(event) => ondragover(event, label)}
+        ondragleave={(event) => ondragleave(event, label)}
+        ondrop={(event) => ondrop(event, label)}
+        {ondragend}
         use:menuOpener={() => openMenu(label)}
       >
         <span class="name">{label.name}</span>
@@ -417,6 +590,7 @@
       --fade-after: 24px
 
   .tab
+    position: relative
     display: flex
     flex-shrink: 0
     align-items: center
@@ -443,6 +617,26 @@
     // the row clips what lies outside it
     &:focus-visible
       outline-offset: -2px
+
+    &.dragging
+      background: var(--c-accent-subtle)
+      opacity: 0.55
+
+    &.drop-before::before, &.drop-after::after
+      content: ""
+      position: absolute
+      top: var(--sp-1)
+      bottom: var(--sp-1)
+      width: 2px
+      border-radius: var(--radius-full)
+      background: var(--c-accent)
+      pointer-events: none
+
+    &.drop-before::before
+      left: 0
+
+    &.drop-after::after
+      right: 0
 
   .name
     overflow: hidden

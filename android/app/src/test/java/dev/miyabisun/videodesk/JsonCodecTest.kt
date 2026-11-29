@@ -192,6 +192,7 @@ class JsonCodecTest {
                   "take": 2,
                   "last_take": 2,
                   "milestone": true,
+                  "cut": true,
                   "between": ["kf-1", "kf-2"],
                   "pictures": {
                     "first": {"file": "first.png", "width": 480, "height": 864},
@@ -231,6 +232,7 @@ class JsonCodecTest {
         assertEquals("kf-1" to "kf-2", job.between)
         assertEquals("first.png", job.pictures.first?.file)
         assertTrue(job.milestone)
+        assertTrue(job.cut)
         assertFalse(job.archived)
         assertEquals(2, job.takes.size)
         assertEquals(2, job.takes[0].sampleSteps)

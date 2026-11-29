@@ -119,6 +119,7 @@ object JsonCodec {
             take = o.optInt("take", takes.lastOrNull()?.n ?: 1),
             lastTake = o.optInt("last_take", takes.maxOfOrNull { it.n } ?: 1),
             milestone = o.optBoolean("milestone", false),
+            cut = o.optBoolean("cut", false),
             archived = o.optBoolean("archived", false),
             hasTemplates = (o.optJSONArray("templates")?.length() ?: 0) > 0,
             between = between,

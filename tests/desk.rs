@@ -13573,6 +13573,7 @@ mod samples {
         "label-changed",
         "label-removed",
         "labels",
+        "labels-arranged",
         "labels.rename-refused",
         "labels.zone-refused",
         "labels.zoning",
@@ -13930,6 +13931,48 @@ mod samples {
             .await;
     }
 
+    async fn label_samples(rig: &Rig, samples: &mut Samples) -> (String, String) {
+        samples
+            .ask(rig, "info", "GET", "/api/info", Sent::Nothing)
+            .await;
+        samples
+            .ask(rig, "labels", "GET", "/api/labels", Sent::Nothing)
+            .await;
+        samples
+            .ask(rig, "depot", "GET", "/api/depot/pictures", Sent::Nothing)
+            .await;
+        samples
+            .ask(
+                rig,
+                "export.none",
+                "GET",
+                "/api/labels/default/export",
+                Sent::Nothing,
+            )
+            .await;
+        let added = json!({"name": "解説", "r18": false});
+        let label = samples
+            .ask(rig, "label-added", "POST", "/api/labels", Sent::Json(added))
+            .await;
+        let id = label["id"].as_str().unwrap().to_owned();
+        let arranged_labels = Sent::Json(json!({"labels": [id, "default"]}));
+        samples
+            .ask(
+                rig,
+                "labels-arranged",
+                "PUT",
+                "/api/labels/order",
+                arranged_labels,
+            )
+            .await;
+        let path = format!("/api/labels/{id}");
+        let renamed = Sent::Json(json!({"name": "解説 2"}));
+        samples
+            .ask(rig, "label-changed", "PATCH", &path, renamed)
+            .await;
+        (id, path)
+    }
+
     #[tokio::test]
     async fn the_answers_about_the_desk_and_its_labels_are_the_samples() {
         let rig = Rig::set_up(Setup {
@@ -13939,35 +13982,8 @@ mod samples {
         .await;
         depot(&rig);
         let mut samples = Samples::default();
-        samples
-            .ask(&rig, "info", "GET", "/api/info", Sent::Nothing)
-            .await;
-        samples
-            .ask(&rig, "labels", "GET", "/api/labels", Sent::Nothing)
-            .await;
-        let path = "/api/depot/pictures";
-        samples.ask(&rig, "depot", "GET", path, Sent::Nothing).await;
-        let path = "/api/labels/default/export";
-        samples
-            .ask(&rig, "export.none", "GET", path, Sent::Nothing)
-            .await;
-        let added = json!({"name": "解説", "r18": false});
-        let label = samples
-            .ask(
-                &rig,
-                "label-added",
-                "POST",
-                "/api/labels",
-                Sent::Json(added),
-            )
-            .await;
-        let path = format!("/api/labels/{}", label["id"].as_str().unwrap());
-        let renamed = Sent::Json(json!({"name": "解説 2"}));
-        samples
-            .ask(&rig, "label-changed", "PATCH", &path, renamed)
-            .await;
+        let (id, path) = label_samples(&rig, &mut samples).await;
         // the templates of the label, taken from a still made under it
-        let id = label["id"].as_str().unwrap().to_owned();
         let form = with_model("猫を白くする", "画像 A")
             .text("kind", "still")
             .text(
@@ -16761,5 +16777,139 @@ model:
         );
         assert_eq!(graph["9"]["class_type"], "RelayVSRConditioning", "cond");
         assert_eq!(graph["12"]["class_type"], "VSRDecode", "decode");
+    }
+
+    #[tokio::test]
+    async fn labels_order_endpoint_reorders_and_persists_across_restart() {
+        let mut rig = Rig::stand_ins();
+        let yaml = upscale_presets_yaml(&rig);
+        rig.start(&yaml).await;
+
+        let (_, a) = rig
+            .send(
+                Method::POST,
+                "/api/labels",
+                json!({"name": "企画A", "r18": false}),
+            )
+            .await;
+        let (_, b) = rig
+            .send(
+                Method::POST,
+                "/api/labels",
+                json!({"name": "企画B", "r18": false}),
+            )
+            .await;
+        let id_a = a["id"].as_str().unwrap().to_owned();
+        let id_b = b["id"].as_str().unwrap().to_owned();
+
+        let (status, arranged) = rig
+            .send(
+                Method::PUT,
+                "/api/labels/order",
+                json!({"labels": [&id_b, "default", &id_a]}),
+            )
+            .await;
+        assert_eq!(status, 200, "{arranged}");
+        let ids = |v: &Value| -> Vec<String> {
+            v["labels"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|l| l["id"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(
+            ids(&arranged),
+            vec![id_b.clone(), "default".into(), id_a.clone()]
+        );
+
+        // Restart the desk and verify the persisted label order is restored from labels.json
+        rig.stop_server();
+        rig.start_server().await;
+        let (status, listed) = rig.get("/api/labels").await;
+        assert_eq!(status, 200, "{listed}");
+        assert_eq!(ids(&listed), vec![id_b, "default".into(), id_a]);
+    }
+
+    #[tokio::test]
+    async fn rough_vs_cut_role_selects_default_upscale_preset_and_1mp_model_upscale_snaps_even_dimensions()
+     {
+        let mut rig = Rig::stand_ins();
+        let yaml = upscale_presets_yaml(&rig);
+        rig.start(&yaml).await;
+
+        // 1. 0.4MP rough video (no cut=true) uses default_rough_upscale when preset is omitted
+        let rough_id = rig.ordered(words("高解像度ラフ").text("steps", "2")).await;
+        rig.reaches(&rough_id, "done").await;
+        let (status, rough_refined) = rig
+            .send(
+                Method::POST,
+                &format!("/api/jobs/{rough_id}/takes/1/refine"),
+                json!({"upscale_megapixels": 1.0}),
+            )
+            .await;
+        assert_eq!(status, 201, "{rough_refined}");
+        let rough_take2 = rig.take_reaches(&rough_id, 2, "done").await;
+        assert_eq!(
+            rough_take2["upscale_preset"], "SeedVR2(FP16) 3B",
+            "0.4MP rough video falls back to default_rough_upscale, not cut"
+        );
+
+        // 2. 0.2MP rough video with SPAN 2x -> 1MP snaps ResizeImageMaskNode to even dimensions
+        let rough02_id = rig
+            .ordered(
+                words("0.2MPモデル1MP化")
+                    .text("steps", "2")
+                    .text("megapixels", "0.2"),
+            )
+            .await;
+        rig.reaches(&rough02_id, "done").await;
+        let (status, span_1mp) = rig
+            .send(
+                Method::POST,
+                &format!("/api/jobs/{rough02_id}/takes/1/refine"),
+                json!({"upscale_megapixels": 1.0, "upscale_preset": "SPAN 2x"}),
+            )
+            .await;
+        assert_eq!(status, 201, "{span_1mp}");
+        rig.take_reaches(&rough02_id, 2, "done").await;
+        let prompts = rig.posts("comfyui", "/prompt");
+        let stage2 = &prompts.last().unwrap()["prompt"];
+        assert_eq!(stage2["5"]["class_type"], "ResizeImageMaskNode", "{stage2}");
+        assert_eq!(
+            stage2["5"]["inputs"]["resize_type"], "scale dimensions",
+            "{stage2}"
+        );
+        let w = stage2["5"]["inputs"]["resize_type.width"].as_u64().unwrap();
+        let h = stage2["5"]["inputs"]["resize_type.height"]
+            .as_u64()
+            .unwrap();
+        assert_eq!(w % 2, 0, "width {w} must be even for libx264");
+        assert_eq!(h % 2, 0, "height {h} must be even for libx264");
+
+        // 3. 0.2MP production cut (cut=true) uses default_cut_upscale when preset is omitted
+        let cut_id = rig
+            .ordered(
+                words("軽量本動画カット")
+                    .text("cut", "true")
+                    .text("steps", "2")
+                    .text("megapixels", "0.2"),
+            )
+            .await;
+        let cut_job = rig.reaches(&cut_id, "done").await;
+        assert_eq!(cut_job["cut"], true, "cut flag persisted on job");
+        let (status, cut_refined) = rig
+            .send(
+                Method::POST,
+                &format!("/api/jobs/{cut_id}/takes/1/refine"),
+                json!({"upscale": true}),
+            )
+            .await;
+        assert_eq!(status, 201, "{cut_refined}");
+        let cut_take2 = rig.take_reaches(&cut_id, 2, "done").await;
+        assert_eq!(
+            cut_take2["upscale_preset"], "SeedVR2(FP16) 7B lab",
+            "0.2MP cut falls back to default_cut_upscale, not rough"
+        );
     }
 }

@@ -104,6 +104,44 @@ export function zoneWarning(label: Label): string | null {
     : renameFailed(label);
 }
 
+/** Moves `fromId` to the `before` or `after` side of `targetId`; returns `null` when unchanged or invalid. */
+export function dropLabelIds(
+  ids: readonly string[],
+  fromId: string,
+  targetId: string,
+  edge: "before" | "after",
+): string[] | null {
+  if (fromId === targetId) {
+    return null;
+  }
+  const from = ids.indexOf(fromId);
+  if (from < 0 || !ids.includes(targetId)) {
+    return null;
+  }
+  const without = ids.filter((id) => id !== fromId);
+  const target = without.indexOf(targetId);
+  const insertAt = edge === "before" ? target : target + 1;
+  const next = [...without];
+  next.splice(insertAt, 0, fromId);
+  return next.every((id, idx) => id === ids[idx]) ? null : next;
+}
+
+/** Moves `id` one slot left (`-1`) or right (`1`); returns `null` at boundaries or when unknown. */
+export function stepLabelIds(
+  ids: readonly string[],
+  id: string,
+  delta: -1 | 1,
+): string[] | null {
+  const from = ids.indexOf(id);
+  const to = from + delta;
+  if (from < 0 || to < 0 || to >= ids.length) {
+    return null;
+  }
+  const next = [...ids];
+  [next[from], next[to]] = [next[to], next[from]];
+  return next;
+}
+
 /** Why a change to the labels was refused, as something the user can act on. */
 export function labelProblem(error: string, message: string): string {
   switch (error) {

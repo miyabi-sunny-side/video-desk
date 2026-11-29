@@ -514,6 +514,9 @@ pub struct Job {
     /// Manually moved to the label's archive (hidden from the active workbench, never auto-set).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub archived: bool,
+    /// Explicitly created in `本動画カット` (production cut) mode rather than `ラフ動画` mode.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
     /// For a Storyboard video cut bridging two keyframes: `[start_keyframe_id, end_keyframe_id]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub between: Option<[String; 2]>,
@@ -578,6 +581,8 @@ struct Record {
     milestone: bool,
     #[serde(default)]
     archived: bool,
+    #[serde(default)]
+    cut: bool,
     #[serde(default)]
     between: Option<[String; 2]>,
     #[serde(default)]
@@ -669,6 +674,7 @@ impl TryFrom<Record> for Job {
             templates: record.templates,
             milestone: record.milestone,
             archived: record.archived,
+            cut: record.cut,
             between: record.between,
             source: record.source,
             zoned: false,
@@ -691,6 +697,24 @@ impl Job {
     /// the LLM wrote, or for a `raw` job its own words.
     /// For a still of steps, once each of them has its prompt as well: they are written
     /// together.
+    /// Whether this job is a production cut (`本動画カット` / `本編カット`) rather than a
+    /// standalone rough video (`ラフ動画`). Matches the web and Android workbench classification.
+    #[must_use]
+    pub const fn is_cut(&self) -> bool {
+        matches!(self.kind, Kind::Video)
+            && (self.cut
+                || self.between.is_some()
+                || self.milestone
+                || self.pictures.last.is_some())
+    }
+
+    /// Whether this job is a standalone rough video (`ラフ動画`) that uses rough (`1MP 化`)
+    /// upscale defaults rather than production-cut (`2 倍化`) defaults.
+    #[must_use]
+    pub const fn is_rough_video(&self) -> bool {
+        matches!(self.kind, Kind::Video) && !self.is_cut()
+    }
+
     #[must_use]
     pub fn ready(&self) -> Option<&str> {
         let first = self
@@ -1489,6 +1513,7 @@ pub(crate) fn sample(id: &str, phase: Phase) -> Job {
         templates: Vec::new(),
         milestone: false,
         archived: false,
+        cut: false,
         between: None,
         source: None,
         zoned: false,
@@ -3386,5 +3411,46 @@ mod tests {
             serde_json::from_value(serde_json::to_value(&kf).expect("json")).expect("round-trip");
         assert!(back.archived);
         assert_eq!(back.source, kf.source);
+    }
+
+    #[test]
+    fn cut_and_rough_video_role_follows_job_role_not_take_megapixels() {
+        let mut rough = sample("r1", Phase::Done);
+        assert!(rough.is_rough_video(), "plain video starts as rough");
+        assert!(!rough.is_cut(), "plain video is not a cut");
+        assert!(card(&rough).get("cut").is_none(), "false cut is omitted");
+
+        // Explicit cut flag, bridging `between`, `milestone`, or `last` picture makes it a cut
+        rough.cut = true;
+        assert!(rough.is_cut(), "cut flag marks production cut");
+        assert!(!rough.is_rough_video(), "cut is not rough");
+        assert_eq!(card(&rough)["cut"], serde_json::json!(true));
+        let back: Job =
+            serde_json::from_value(serde_json::to_value(&rough).expect("json")).expect("round");
+        assert!(back.cut, "cut round-trips through JSON");
+
+        let mut bridging = sample("b1", Phase::Done);
+        bridging.between = Some(["kf1".into(), "kf2".into()]);
+        assert!(bridging.is_cut(), "bridging video is a cut");
+
+        let mut promoted = sample("p1", Phase::Done);
+        promoted.milestone = true;
+        assert!(promoted.is_cut(), "milestone video is a cut");
+
+        let mut paired = sample("l1", Phase::Done);
+        paired.pictures.last = Some(Picture {
+            file: "last.png".into(),
+            name: Some("end.png".into()),
+            width: 864,
+            height: 480,
+            depot: None,
+        });
+        assert!(paired.is_cut(), "video with last picture is a cut");
+
+        let mut still = sample("s1", Phase::Done);
+        still.kind = Kind::Still;
+        still.milestone = true;
+        assert!(!still.is_cut(), "stills are neither cut nor rough video");
+        assert!(!still.is_rough_video(), "stills are not rough videos");
     }
 }

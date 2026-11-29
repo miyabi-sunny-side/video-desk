@@ -85,6 +85,7 @@ import jobsWriting from "./samples/jobs.writing.json";
 import labelAdded from "./samples/label-added.json";
 import labelChanged from "./samples/label-changed.json";
 import labels from "./samples/labels.json";
+import labelsArranged from "./samples/labels-arranged.json";
 import moved from "./samples/moved.json";
 import order from "./samples/order.json";
 import ordered from "./samples/ordered.json";
@@ -110,6 +111,7 @@ export const checked = [
   info.body satisfies Read<Info>,
   infoOne.body satisfies Read<Info>,
   labels.body satisfies Read<{ labels: Label[] }>,
+  labelsArranged.body satisfies Read<{ labels: Label[] }>,
   labelAdded.body satisfies Read<Label>,
   labelChanged.body satisfies Read<Label>,
   depot.body satisfies Read<{ pictures: DepotPicture[] }>,

@@ -359,6 +359,8 @@ pub struct Order {
     pub megapixels: Option<f64>,
     /// How many rounds of the selected model(s) to queue at once (`1..=MAX_ROUNDS`; default 1).
     pub count: u32,
+    /// For a video, explicitly ordered in `本動画カット` (production cut) mode rather than `ラフ動画`.
+    pub cut: bool,
     /// For a Storyboard video cut bridging two keyframes: `[start_keyframe_id, end_keyframe_id]`.
     pub between: Option<[String; 2]>,
 }
@@ -1326,6 +1328,31 @@ impl Desk {
         }
     }
 
+    /// Reorders the labels by id and persists the new tab order.
+    pub fn rearrange_labels(
+        &self,
+        order: &[String],
+    ) -> Result<Vec<(Label, usize, usize)>, Unchanged> {
+        let mut book = self.lock();
+        let before = book.shelf.clone();
+        if book.shelf.reorder(order)
+            && let Err(e) = self.keep_shelf(&book.shelf)
+        {
+            book.shelf = before;
+            return Err(Unchanged::Storage(e.to_string()));
+        }
+        Ok(book
+            .shelf
+            .all()
+            .iter()
+            .map(|label| {
+                let jobs = book.jobs.iter().filter(|job| job.label == label.id).count();
+                let videos = join::sequence(&book.jobs, &label.id).len();
+                (label.clone(), jobs, videos)
+            })
+            .collect())
+    }
+
     /// Removes a label no job is under.
     pub fn remove_label(&self, id: &str) -> Result<(), Unchanged> {
         let mut book = self.lock();
@@ -1824,6 +1851,7 @@ impl Desk {
             Kind::Still => {
                 if order.sample_steps.is_some()
                     || order.megapixels.is_some()
+                    || order.cut
                     || order.between.is_some()
                 {
                     return Err(Refusal::VideoOptionsNotOffered);
@@ -1983,6 +2011,7 @@ impl Desk {
             templates: Vec::new(),
             milestone: false,
             archived: false,
+            cut: order.kind == Kind::Video && (order.cut || order.between.is_some()),
             between: order.between,
             source: None,
             zoned,
@@ -2745,6 +2774,30 @@ impl Desk {
         Ok(job)
     }
 
+    fn validate_refine_upscale(
+        &self,
+        upscale: Option<RefineUpscale>,
+        upscale_preset: Option<&str>,
+    ) -> Result<Option<String>, Missing> {
+        let Some(target) = upscale else {
+            return Ok(None);
+        };
+        let Some(cfg) = self.config.upscale.as_ref() else {
+            return Err(Missing::UpscaleNotOffered);
+        };
+        if let RefineUpscale::Megapixels(target_mp) = target
+            && (!target_mp.is_finite() || !VIDEO_MEGAPIXELS.contains(&target_mp))
+        {
+            return Err(Missing::MegapixelsOutOfRange);
+        }
+        if upscale_preset.is_some() {
+            cfg.validate_preset(upscale_preset, false)
+                .map_err(|_| Missing::NoSuchUpscalePreset)
+        } else {
+            Ok(None)
+        }
+    }
+
     /// Adds a refined take from finished video take `n`: keeps the same seed, video model and
     /// megapixels, and uses `steps` (or the model's full default steps when `None`). When
     /// `upscale` is given, runs a one-shot pipeline ending in `SeedVR2` (2x `Factor` with
@@ -2763,21 +2816,7 @@ impl Desk {
         {
             return Err(Missing::SampleStepsOutOfRange(MAX_SAMPLE_STEPS));
         }
-        let resolved_preset = if let Some(target) = upscale {
-            let Some(cfg) = self.config.upscale.as_ref() else {
-                return Err(Missing::UpscaleNotOffered);
-            };
-            if let RefineUpscale::Megapixels(target_mp) = target
-                && (!target_mp.is_finite() || !VIDEO_MEGAPIXELS.contains(&target_mp))
-            {
-                return Err(Missing::MegapixelsOutOfRange);
-            }
-            let rough = matches!(target, RefineUpscale::Megapixels(_));
-            cfg.validate_preset(upscale_preset, rough)
-                .map_err(|_| Missing::NoSuchUpscalePreset)?
-        } else {
-            None
-        };
+        let explicit_preset = self.validate_refine_upscale(upscale, upscale_preset)?;
         let mut book = self.lock();
         let job = book
             .jobs
@@ -2787,6 +2826,18 @@ impl Desk {
         if job.kind != Kind::Video {
             return Err(Missing::NotVideo);
         }
+        let resolved_preset = match (upscale, explicit_preset) {
+            (Some(_), Some(name)) => Some(name),
+            (Some(target), None) => {
+                let rough = job.is_rough_video() || matches!(target, RefineUpscale::Megapixels(_));
+                self.config
+                    .upscale
+                    .as_ref()
+                    .and_then(|cfg| cfg.default_preset(rough))
+                    .map(str::to_owned)
+            }
+            (None, _) => None,
+        };
         let source = job.take(n).ok_or(Missing::NoSuchTake)?;
         if source.phase != Phase::Done || source.video.is_none() {
             return Err(Missing::NotMade);
@@ -2856,9 +2907,12 @@ impl Desk {
         let Some(cfg) = self.config.upscale.as_ref() else {
             return Err(Missing::UpscaleNotOffered);
         };
-        let resolved_preset = cfg
-            .validate_preset(upscale_preset, false)
-            .map_err(|_| Missing::NoSuchUpscalePreset)?;
+        let explicit_preset = if upscale_preset.is_some() {
+            cfg.validate_preset(upscale_preset, false)
+                .map_err(|_| Missing::NoSuchUpscalePreset)?
+        } else {
+            None
+        };
         let mut book = self.lock();
         let job = book
             .jobs
@@ -2868,6 +2922,8 @@ impl Desk {
         if job.kind != Kind::Video {
             return Err(Missing::NotVideo);
         }
+        let resolved_preset =
+            explicit_preset.or_else(|| cfg.default_preset(job.is_rough_video()).map(str::to_owned));
         let source = job.take(n).ok_or(Missing::NoSuchTake)?;
         if source.phase != Phase::Done || source.video.is_none() {
             return Err(Missing::NotMade);
@@ -4833,6 +4889,7 @@ fn imported_keyframe_job(
         templates: Vec::new(),
         milestone,
         archived: false,
+        cut: false,
         between: None,
         source,
         zoned,

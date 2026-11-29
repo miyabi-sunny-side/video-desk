@@ -194,6 +194,7 @@ const ROUTES = [
   "GET /api/info",
   "GET /api/labels",
   "POST /api/labels",
+  "PUT /api/labels/order",
   "PATCH /api/labels/{}",
   "DELETE /api/labels/{}",
   "GET /api/labels/{}/export",
@@ -250,6 +251,7 @@ const ORDERED = [
   "wording",
   "steps",
   "milestone",
+  "cut",
   "between",
 ];
 
@@ -719,6 +721,17 @@ export function fakeDesk(options: { info?: string } = {}) {
       const { name, r18 } = body as { name: string; r18?: boolean };
       return answer(status("label-added"), counted(label(name, r18)));
     },
+    "PUT /api/labels/order": ({ body }) => {
+      const { labels: ids } = body as { labels: string[] };
+      const named = ids
+        .map((id) => labels.find((one) => one.id === id))
+        .filter((one): one is Label => one !== undefined);
+      const order = [...named, ...labels.filter((one) => !named.includes(one))];
+      labels.splice(0, labels.length, ...order);
+      return answer(status("labels-arranged"), {
+        labels: labels.map(counted),
+      });
+    },
     "PATCH /api/labels/{}": (call) => {
       const one = labels.find((each) => each.id === labelOf(call));
       const before = one?.name;
@@ -984,6 +997,15 @@ export function fakeDesk(options: { info?: string } = {}) {
         betweenLast.trim() !== ""
       ) {
         one.between = [betweenFirst.trim(), betweenLast.trim()];
+      }
+      const cutFlag = form.get("cut");
+      if (
+        !still &&
+        (one.between !== undefined ||
+          (typeof cutFlag === "string" &&
+            ["true", "1", "on"].includes(cutFlag.trim().toLowerCase())))
+      ) {
+        one.cut = true;
       }
       const countRaw = form.get("count");
       const rounds =

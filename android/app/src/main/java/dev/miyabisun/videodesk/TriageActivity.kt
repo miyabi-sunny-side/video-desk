@@ -624,7 +624,14 @@ class TriageActivity : Activity() {
 
         when {
             finish1Mp -> primaryRow.addView(
-                deckButton("清書1MP", R.drawable.ic_sparkles, R.color.accent, null, R.color.on_accent, !busy) {
+                deckButton(
+                    if (take.sampleSteps == null) "1MP化" else "清書1MP",
+                    R.drawable.ic_sparkles,
+                    R.color.accent,
+                    null,
+                    R.color.on_accent,
+                    !busy,
+                ) {
                     runFinish1Mp(job, take)
                 },
                 deckButtonLp(),

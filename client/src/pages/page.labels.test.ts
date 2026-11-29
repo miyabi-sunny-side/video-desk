@@ -229,6 +229,8 @@ it("the menu of a tab renames the label, makes it R18 or not, and deletes it", a
   expect(items()).toEqual([
     expect.stringMatching(/^動画をつなぐ/),
     "名前を変える",
+    "左へ移動",
+    expect.stringMatching(/^右へ移動/),
     "R18 にする",
     expect.stringMatching(/^消す/),
   ]);
@@ -261,6 +263,8 @@ it("the menu of a tab renames the label, makes it R18 or not, and deletes it", a
   await press("F10", { shiftKey: true });
   await waitFor(() => expect(menu()).not.toBeNull());
   await focusOn(() => within(menu()!).getAllByRole("menuitem")[0]);
+  await press("ArrowDown");
+  await press("ArrowDown");
   await press("ArrowDown");
   await press("ArrowDown");
   expect(document.activeElement).toBe(item(/^R18 にする$/));
@@ -418,4 +422,76 @@ it("the tabs are worked with the keyboard and with a long press", async () => {
   clock.rest();
   await Promise.resolve();
   expect(menu()).toBeNull();
+});
+
+it("reorders label tabs via menu, Alt+Arrow keys, and drag-and-drop, and rolls back on failure", async () => {
+  await ready(desk);
+  await addLabel("解説", false);
+  await addLabel("本番", false);
+  const tabNames = () =>
+    screen.getAllByRole("tab").map((el) => el.textContent?.trim());
+  await waitFor(() => expect(tabNames()).toEqual(["未分類", "解説", "本番"]));
+
+  // Context menu: rightmost tab disables 右へ移動 with reason, and 左へ移動 moves it left
+  await fireEvent.contextMenu(tab("本番"));
+  await waitFor(() => expect(menu()).not.toBeNull());
+  const rightItem = item(/^右へ移動/);
+  expect(rightItem.getAttribute("aria-disabled")).toBe("true");
+  expect(rightItem.textContent).toContain("いちばん右です");
+  await fireEvent.click(item(/^左へ移動$/));
+  await waitFor(() => expect(tabNames()).toEqual(["未分類", "本番", "解説"]));
+  expect(
+    desk.asked.filter(
+      (one) => one.method === "PUT" && one.path === "/api/labels/order",
+    )[0]?.body,
+  ).toEqual({ labels: ["default", labelOf("本番").id, labelOf("解説").id] });
+
+  // Alt+ArrowLeft moves focused tab left again and keeps focus on it
+  await focusOn(() => tab("本番"));
+  await press("ArrowLeft", { altKey: true });
+  await waitFor(() => expect(tabNames()).toEqual(["本番", "未分類", "解説"]));
+  expect(document.activeElement).toBe(tab("本番"));
+
+  // Drag-and-drop: drag 解説 before 本番 (jsdom lacks DragEvent, so MouseEvent carries clientX)
+  const source = tab("解説");
+  const target = tab("本番");
+  vi.spyOn(target, "getBoundingClientRect").mockReturnValue({
+    left: 0,
+    right: 100,
+    width: 100,
+    top: 0,
+    bottom: 48,
+    height: 48,
+    x: 0,
+    y: 0,
+    toJSON: () => ({}),
+  });
+  await fireEvent.dragStart(source);
+  await fireEvent(
+    target,
+    new MouseEvent("dragover", {
+      bubbles: true,
+      cancelable: true,
+      clientX: 10,
+    }),
+  );
+  expect(target.classList.contains("drop-before")).toBe(true);
+  await fireEvent(
+    target,
+    new MouseEvent("drop", { bubbles: true, cancelable: true, clientX: 10 }),
+  );
+  await waitFor(() => expect(tabNames()).toEqual(["解説", "本番", "未分類"]));
+
+  // Persists across reload
+  await readAnew();
+  await waitFor(() => expect(tabNames()).toEqual(["解説", "本番", "未分類"]));
+
+  // Failure rolls back to server order and alerts the user
+  desk.fails("PUT /api/labels/order");
+  await fireEvent.contextMenu(tab("未分類"));
+  await waitFor(() => expect(menu()).not.toBeNull());
+  await fireEvent.click(item(/^左へ移動$/));
+  await waitFor(() => expect(dialog("できませんでした")).toBeTruthy());
+  await waitFor(() => expect(tabNames()).toEqual(["解説", "本番", "未分類"]));
+  desk.mends("PUT /api/labels/order");
 });

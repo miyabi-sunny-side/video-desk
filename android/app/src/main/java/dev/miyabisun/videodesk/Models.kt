@@ -118,6 +118,7 @@ data class Job(
     val take: Int,
     val lastTake: Int,
     val milestone: Boolean = false,
+    val cut: Boolean = false,
     val archived: Boolean = false,
     val hasTemplates: Boolean = false,
     val between: Pair<String, String>? = null,

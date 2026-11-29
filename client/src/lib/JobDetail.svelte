@@ -50,8 +50,10 @@
     canUpscale,
     isArchived,
     isBridgingCut,
+    isCutVideo,
     isKeyframe,
     isMilestone,
+    isRoughVideo,
     jobRoleLabel,
     qualityLabel,
     qualityPresetFrom,
@@ -195,7 +197,10 @@
   const archived = $derived(isArchived(job));
   const keyframe = $derived(isKeyframe(job));
   const bridging = $derived(isBridgingCut(job));
-  const finish1mpable = $derived(canFinish1mp(job, at, info));
+  const cutVideo = $derived(isCutVideo(job));
+  const finish1mpable = $derived(
+    Boolean(onfinish1mp) && canFinish1mp(job, at, info),
+  );
   const refinable = $derived(!finish1mpable && canRefine(job, at));
   const upscalable = $derived(!finish1mpable && canUpscale(job, at, info));
   const chainable = $derived(refinable && upscalable);
@@ -425,7 +430,7 @@
       onselect: onedit,
     });
     // Rough videos (ラフ動画) keep "promote as standalone cut" tucked in ⋯ so the main bar stays focused on KF候補.
-    if (!still && !bridging && anyMade) {
+    if (!still && !bridging && (!job.cut || milestone) && anyMade) {
       items.push({
         text: milestone
           ? "本編カット指定を外す"
@@ -646,7 +651,7 @@
         ? "静止画"
         : `${job.seconds} 秒`}
     </span>
-    <span class="role-chip" class:primary={keyframe || bridging || milestone}
+    <span class="role-chip" class:primary={keyframe || cutVideo}
       >{jobRoleLabel(job)}</span
     >
     {#if archived}
@@ -976,7 +981,11 @@
                 onclick={() => onfinish1mp(at.n)}
               >
                 <Icon name="sparkles" />
-                <span>清書して 1MP 化</span>
+                <span
+                  >{at.sample_steps === undefined
+                    ? "1MP 化"
+                    : "清書して 1MP 化"}</span
+                >
               </button>
             {:else if chainable}
               <button
@@ -1004,7 +1013,7 @@
                 <button
                   class="act-btn"
                   type="button"
-                  title={`${shelf.cutUpscale ?? "SeedVR2"} で解像度を 2 倍に高解像度化する`}
+                  title={`${(isRoughVideo(job) ? shelf.roughUpscale : shelf.cutUpscale) ?? "SeedVR2"} で解像度を 2 倍に高解像度化する`}
                   onclick={() => onupscale(at.n)}
                 >
                   <Icon name="maximize-2" />
@@ -1012,7 +1021,7 @@
                 </button>
               {/if}
             {/if}
-            {#if bridging || milestone}
+            {#if cutVideo}
               <button
                 class="act-btn"
                 class:active={milestone}
@@ -1042,7 +1051,7 @@
               </button>
               <button
                 class="act-btn"
-                class:focus-cta={!bridging && !milestone}
+                class:focus-cta={!cutVideo}
                 type="button"
                 disabled={!atMade || creatingKf}
                 title={atMade
@@ -1365,7 +1374,7 @@
     {@const target = job.takes.find((take) => take.n === refining) ?? at}
     <RefineModal
       steps={takeModel(job, target)?.steps ?? 8}
-      preset={shelf.cutUpscale}
+      preset={isRoughVideo(job) ? shelf.roughUpscale : shelf.cutUpscale}
       onrun={(choice) => {
         const n = refining;
         refining = null;

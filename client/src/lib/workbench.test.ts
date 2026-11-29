@@ -19,8 +19,9 @@ import {
   derivedJobsOf,
   filterJobs,
   isArchived,
+  isCutVideo,
   isMilestone,
-  isRoughTake,
+  isRoughVideo,
   jobRoleLabel,
   linkedCutsOf,
   needsReview,
@@ -366,20 +367,43 @@ describe("refine, upscale, settle eligibility and labels", () => {
       megapixels: 0.2,
     };
     const rough02Full: Take = { ...one.takes[0], megapixels: 0.2 };
-    const cut04: Take = { ...one.takes[0], sample_steps: 2 };
+    const rough04: Take = { ...one.takes[0], sample_steps: 2 };
+    const cutJob: Job = { ...one, cut: true };
+    const cutBridging: Job = { ...one, between: ["kf1", "kf2"] };
+    const cutMilestone: Job = { ...one, milestone: true };
     const done1mp: Take = {
       ...one.takes[0],
       megapixels: 0.2,
       upscale_megapixels: 1.0,
     };
 
-    expect(isRoughTake(rough02, INFO)).toBe(true);
-    expect(isRoughTake(cut04, INFO)).toBe(false);
+    // Role classification follows the job's role (ラフ動画 vs 本動画カット), NOT take megapixels!
+    expect(isRoughVideo(one)).toBe(true);
+    expect(isCutVideo(one)).toBe(false);
+    expect(isRoughVideo(cutJob)).toBe(false);
+    expect(isCutVideo(cutJob)).toBe(true);
+    expect(isCutVideo(cutBridging)).toBe(true);
+    expect(isCutVideo(cutMilestone)).toBe(true);
+    expect(jobRoleLabel(one)).toBe("ラフ動画");
+    expect(jobRoleLabel(cutJob)).toBe("本動画カット");
+    expect(jobRoleLabel(cutBridging)).toBe("本動画カット");
+    expect(jobRoleLabel(cutMilestone)).toBe("本編カット");
+
+    // Any rough video (even 0.4MP) uses 1MP finish with rough settings; production cuts (even 0.2MP) do NOT
     expect(canFinish1mp(one, rough02, { ...INFO, upscale: true })).toBe(true);
     expect(canFinish1mp(one, rough02Full, { ...INFO, upscale: true })).toBe(
       true,
     );
-    expect(canFinish1mp(one, cut04, { ...INFO, upscale: true })).toBe(false);
+    expect(canFinish1mp(one, rough04, { ...INFO, upscale: true })).toBe(true);
+    expect(canFinish1mp(cutJob, rough04, { ...INFO, upscale: true })).toBe(
+      false,
+    );
+    expect(canFinish1mp(cutJob, rough02, { ...INFO, upscale: true })).toBe(
+      false,
+    );
+    expect(canFinish1mp(cutBridging, rough02, { ...INFO, upscale: true })).toBe(
+      false,
+    );
     expect(canFinish1mp(one, done1mp, { ...INFO, upscale: true })).toBe(false);
     expect(canFinish1mp(one, rough02, { ...INFO, upscale: false })).toBe(false);
     // Re-rolling while viewing a 1MP or chained 2x take still preserves the job's draft quality
@@ -387,9 +411,9 @@ describe("refine, upscale, settle eligibility and labels", () => {
     expect(
       takeQualityOpts({ ...one, takes: [rough02, done1mp] }, done1mp),
     ).toEqual({ steps: 2, megapixels: 0.2 });
-    expect(takeQualityOpts({ ...one, takes: [cut04, done2x] }, done2x)).toEqual(
-      { steps: 2 },
-    );
+    expect(
+      takeQualityOpts({ ...cutJob, takes: [rough04, done2x] }, done2x),
+    ).toEqual({ steps: 2 });
 
     expect(takeBadges(one.takes[0])).toEqual([]);
     expect(takeBadges({ ...one.takes[0], sample_steps: 2 })).toEqual(["2step"]);

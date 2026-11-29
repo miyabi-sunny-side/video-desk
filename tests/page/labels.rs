@@ -198,6 +198,59 @@ async fn the_menu_of_a_tab_has_no_room_between_its_items(page: Arc<Page>, desk: 
     }
 }
 
+async fn label_tabs_can_be_reordered_and_persist_across_reload(page: Arc<Page>, desk: Arc<Rig>) {
+    page.open(&desk.url("/")).await;
+    let names = "return desk.all('tab').map((one) => one.textContent.trim());";
+    page.until(
+        "three tabs are shown",
+        "return desk.all('tab').length === 3;",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(
+        page.js(names, Value::Null).await,
+        json!(["未分類", "解説", "本番"]),
+        "initial tab order"
+    );
+
+    // Open tab context menu on 本番 and verify menu layout in light/dark themes
+    for (theme, width) in [("light", 1280), ("dark", 1280)] {
+        let at = format!("{theme}, {width}px");
+        page.look(theme, width, 800).await;
+        press(&page, "desk.tab('本番')", Value::Null, "right").await;
+        shows(&page, "desk.menu()", Value::Null).await;
+        nothing_spills(&page, &at).await;
+        page.shot(&format!("label-reorder-menu-{theme}-{width}"), false)
+            .await;
+        page.key("Escape").await;
+    }
+
+    // Move 本番 left via tab context menu
+    press(&page, "desk.tab('本番')", Value::Null, "right").await;
+    shows(&page, "desk.menu()", Value::Null).await;
+    click(
+        &page,
+        "desk.one('menuitem', '左へ移動', desk.menu())",
+        Value::Null,
+    )
+    .await;
+    page.until(
+        "本番 moved left",
+        "return JSON.stringify(desk.all('tab').map((o) => o.textContent.trim())) === JSON.stringify(['未分類', '本番', '解説']);",
+        Value::Null,
+    )
+    .await;
+
+    // Reload and verify the new label order persisted on the server
+    page.open(&desk.url("/")).await;
+    page.until(
+        "reordered tabs persisted after reload",
+        "return JSON.stringify(desk.all('tab').map((o) => o.textContent.trim())) === JSON.stringify(['未分類', '本番', '解説']);",
+        Value::Null,
+    )
+    .await;
+}
+
 pub(super) const GROUPS: &[Group] = &[
     (
         set_up!(|desk| {
@@ -280,6 +333,16 @@ pub(super) const GROUPS: &[Group] = &[
         &[test!(
             "the menu of a tab has no line and no room between its items",
             the_menu_of_a_tab_has_no_room_between_its_items
+        )],
+    ),
+    (
+        set_up!(|desk| {
+            label(&desk, "解説", false).await;
+            label(&desk, "本番", false).await;
+        }),
+        &[test!(
+            "label tabs can be reordered via the tab menu and persist across reload",
+            label_tabs_can_be_reordered_and_persist_across_reload
         )],
     ),
 ];
