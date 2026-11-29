@@ -16,8 +16,8 @@ export interface Picture {
   height: number;
   /** The name of the file it was handed in as. Not in the records of older versions. */
   name?: string;
-  /** The item of the depot it was chosen from, as `<source>/<path>`. */
-  depot?: string;
+  /** The local asset id it was saved under or chosen from. */
+  asset?: string;
 }
 
 /** A video model on offer, and how it is sampled. */
@@ -216,19 +216,14 @@ export interface Job {
   upscale_preset?: string;
 }
 
-/** A tab the jobs are sorted under. The jobs of an R18 label are listed only under its name. */
+/** A tab the jobs are sorted under. */
 export interface Label {
   id: string;
   name: string;
-  r18: boolean;
   /** How many jobs are under it. */
   jobs: number;
   /** How many of them are finished videos: the ones an export joins. */
   videos: number;
-  /** The depot's label the label, made R18, still owes it to make R18 too: its name, and why the depot did not the last time it was asked. `null` when it owes nothing. */
-  depot_mark: { name: string; failure: string | null } | null;
-  /** A name the label had, whose label in the depot is still to get the label's name: the one that failed last, and why. `null` when it owes no rename. */
-  depot_rename: { name: string; failure: string | null } | null;
 }
 
 /** What a label keeps of a still that came out well, to make it again from another picture: the prompt its image model was sent, the model, and the reference pictures. */
@@ -251,19 +246,21 @@ export interface Flow {
   takes: number;
 }
 
-/** Where the writing of a label's videos to the depot stands. */
-export type ExportPhase = "joining" | "sending" | "done" | "failed";
+/** Where the joining of a label's videos stands. */
+export type ExportPhase = "joining" | "done" | "failed";
 /** Where it stopped. */
-export type ExportStage = "join" | "changed" | "label" | "upload";
+export type ExportStage = "join" | "changed";
 
-/** The last export of a label: its videos, joined into one and written to the depot. */
+/** The last export of a label: its videos joined into one MP4 ready for download. */
 export interface Export {
   phase: ExportPhase;
   /** How many videos are joined. */
   videos: number;
   started_unix: number;
-  /** The page of the item in the depot, once it is there. */
-  page: string | null;
+  /** Where the joined MP4 is served for download, once it is ready. */
+  download?: string | null;
+  /** Suggested download filename, once it is ready. */
+  filename?: string | null;
   failure: { at: ExportStage; message: string } | null;
 }
 
@@ -278,7 +275,6 @@ export interface Info {
   max_refs: number;
   /** Frames per second of the videos. */
   fps: number;
-  depot: boolean;
   /** Whether the server can join videos: it found ffmpeg. */
   ffmpeg: boolean;
   /** The video models on offer. */
@@ -309,13 +305,15 @@ export interface Info {
   version: string;
 }
 
-export interface DepotPicture {
-  source: string;
-  path: string;
-  title: string | null;
+/** A reusable reference picture stored in the local asset library. */
+export interface Asset {
+  id: string;
+  file: string;
+  name: string;
+  width: number;
+  height: number;
   labels: string[];
-  width: number | null;
-  height: number | null;
+  created_unix: number;
 }
 
 /** One who holds the queue: no next take is begun while one does. */
@@ -444,13 +442,13 @@ async function send<T>(
   );
 }
 
-export async function addLabel(name: string, r18: boolean): Promise<Label> {
-  return send<Label>("POST", "/api/labels", { name, r18 });
+export async function addLabel(name: string): Promise<Label> {
+  return send<Label>("POST", "/api/labels", { name });
 }
 
 export async function changeLabel(
   id: string,
-  change: { name?: string; r18?: boolean },
+  change: { name?: string },
 ): Promise<Label> {
   return send<Label>("PATCH", `/api/labels/${id}`, change);
 }
@@ -532,7 +530,7 @@ export async function arrangeTemplates(
   return answer.templates;
 }
 
-/** Adds `pictures` after the reference pictures of a template: each a file, or a picture as an order names it (`depot:<source>/<path>`). Answers with all the templates of its label. */
+/** Adds `pictures` after the reference pictures of a template: each a file, or a picture as an order names it (`asset:<id>`). Answers with all the templates of its label. */
 export async function addTemplatePictures(
   label: string,
   id: string,
@@ -596,7 +594,7 @@ export async function fetchExport(label: string): Promise<Export | null> {
   return answer.export;
 }
 
-/** Begins to join a label's finished videos and to write them to the depot. */
+/** Begins to join a label's finished videos into a downloadable MP4. */
 export async function startExport(label: string): Promise<Export> {
   const answer = await send<{ export: Export }>(
     "POST",
@@ -615,12 +613,34 @@ export async function moveJob(id: string, label: string): Promise<Job> {
   return send<Job>("PATCH", `/api/jobs/${id}`, { label });
 }
 
-/** The pictures of the depot, newest first: all of them, or with `query` those of one label (see `depotQuery`). */
-export async function fetchDepot(query = ""): Promise<DepotPicture[]> {
-  const list = await json<{ pictures: DepotPicture[] }>(
-    await fetch(`/api/depot/pictures${query}`),
+/** The saved assets of the local library, newest first: all of them, or with `query` those of one label (see `assetsQuery`). */
+export async function fetchAssets(query = ""): Promise<Asset[]> {
+  const list = await json<{ assets: Asset[] }>(
+    await fetch(`/api/assets${query}`),
   );
-  return list.pictures;
+  return list.assets;
+}
+
+/** Uploads a picture into the local asset library, optionally associated with `label`. */
+export async function uploadAsset(file: File, label?: string): Promise<Asset> {
+  const form = new FormData();
+  form.append("file", file, file.name);
+  if (label) {
+    form.append("label", label);
+  }
+  return taken<Asset>(
+    await fetch("/api/assets", { method: "POST", body: form }),
+  );
+}
+
+/** Deletes an asset from the local library. */
+export async function deleteAsset(id: string): Promise<void> {
+  await send<void>("DELETE", `/api/assets/${encodeURIComponent(id)}`);
+}
+
+/** Thumbnail URL of a saved local asset. */
+export function assetThumbUrl(id: string): string {
+  return `/api/assets/${encodeURIComponent(id)}/thumb`;
 }
 
 /** A copy of the picture at `url`, as a file named `name`. `null` when it is not to be had: gone, or not answered. */
@@ -707,10 +727,10 @@ export interface KeyframeImportOptions {
   source?: FrameSource;
 }
 
-/** Imports an existing picture (uploaded file or `depot:<source>/<path>`) straight into the label as a finished keyframe still or candidate without invoking ComfyUI/LLM. */
+/** Imports an existing picture (uploaded file or `asset:<id>`) straight into the label as a finished keyframe still or candidate without invoking ComfyUI/LLM. */
 export async function importKeyframe(
   label: string,
-  source: { file: File } | { depot: string },
+  source: { file: File } | { asset: string },
   titleOrOpts?: string | KeyframeImportOptions,
 ): Promise<Job> {
   const opts: KeyframeImportOptions =
@@ -735,7 +755,7 @@ export async function importKeyframe(
   if ("file" in source) {
     form.append("picture", source.file, source.file.name);
   } else {
-    form.append("picture", `depot:${source.depot}`);
+    form.append("picture", `asset:${source.asset}`);
   }
   return taken<Job>(
     await fetch("/api/jobs/keyframe", { method: "POST", body: form }),

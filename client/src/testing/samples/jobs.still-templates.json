@@ -26,7 +26,7 @@
         "label": "id-1",
         "last_take": 1,
         "midway": [
-          "tmp/id-4_step1_00001_.png"
+          "still-step1.png"
         ],
         "model": null,
         "phase": "done",
@@ -42,6 +42,7 @@
           "last": null,
           "refs": [
             {
+              "asset": "efaccb605558a0b5",
               "file": "ref1.png",
               "height": 40,
               "name": "white.png",
@@ -81,6 +82,7 @@
             "prompt": "Thin the lines.",
             "refs": [
               {
+                "asset": "efaccb605558a0b5",
                 "file": "step2-ref1.png",
                 "height": 40,
                 "name": "white.png",
@@ -107,7 +109,7 @@
               "vae": "image-a-vae.safetensors"
             },
             "midway": [
-              "tmp/id-4_step1_00001_.png"
+              "still-step1.png"
             ],
             "model": null,
             "n": 1,
@@ -120,10 +122,10 @@
             "took": {
               "generating": 60,
               "swapping": 60,
-              "waiting": 60,
+              "waiting": null,
               "writing": null
             },
-            "video": "tmp/id-4_00001_.png",
+            "video": "still.png",
             "waiting_for": []
           }
         ],
@@ -134,11 +136,11 @@
         "took": {
           "generating": 60,
           "swapping": 60,
-          "waiting": 60,
+          "waiting": null,
           "writing": null
         },
         "using": 1,
-        "video": "tmp/id-4_00001_.png",
+        "video": "still.png",
         "waiting_for": [],
         "wording": "given"
       }

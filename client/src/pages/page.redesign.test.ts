@@ -239,13 +239,13 @@ it("builds a Storyboard by importing 2 keyframes directly and bridging KF 1 -> K
   expect(await within(sb()).findByText("KF 1")).toBeTruthy();
   expect(desk.jobs).toHaveLength(1);
 
-  // Import KF 2 from depot
+  // Import KF 2 from asset library
   await fireEvent.click(
     within(sb()).getByRole("button", { name: "KF を追加" }),
   );
   picker = dialog("キーフレームにする画像を選ぶ");
   await fireEvent.click(
-    await within(picker).findByRole("button", { name: "執務室" }),
+    await within(picker).findByRole("button", { name: "office.png" }),
   );
   expect(await within(sb()).findByText("KF 2")).toBeTruthy();
   expect(desk.jobs).toHaveLength(2);
@@ -728,8 +728,8 @@ it("auto-opens detail on submit even with left shelf collapsed, isolates per-lab
   await unfold(cardOf("振り向いて微笑む"));
   expect(window.location.pathname).toBe(`/labels/default/jobs/${created.id}`);
 
-  // 2. Add and switch to another ordinary label: workbench draft & selected page stay completely isolated
-  await addLabel("企画B", false);
+  // 2. Add and switch to another label: workbench draft & selected page stay completely isolated
+  await addLabel("企画B");
   const labelB = desk.labels.find((l) => l.name === "企画B")!.id;
   await waitFor(() =>
     expect(tab("企画B").getAttribute("aria-selected")).toBe("true"),

@@ -3,8 +3,8 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 use super::{
-    Group, LOOKS_AT_800, Page, Rig, add_take, box_of, cards_are, choose, click, fill, in_sight,
-    label, made, nothing_spills, png, press, shows, to_workbench, unfold, within,
+    Group, LOOKS_AT_800, Page, Rig, add_asset, add_take, box_of, cards_are, choose, click, fill,
+    in_sight, label, made, nothing_spills, png, press, sent, shows, to_workbench, unfold, within,
 };
 
 /// What the mouse would press on each field and button of the window `dialog` finds (near
@@ -240,32 +240,6 @@ async fn keyboard_shortcuts_open_help_and_delete_selected(page: Arc<Page>, desk:
     );
 }
 
-/// A picture in the depot: its path, its title, its label, when it was made and its size.
-type InDepot<'a> = (&'a str, &'a str, &'a str, u64, (u32, u32));
-
-/// Puts pictures in the stand-in for the depot under labels, as another program or an earlier
-/// order would have: `threejs/<path>`, made at `ms`, of the size given. `labels` says which
-/// labels the depot has, and whether each is R18.
-fn depot_has(desk: &Rig, labels: &Value, items: &[InDepot]) {
-    std::fs::create_dir_all(desk.path("depot/threejs")).unwrap();
-    let mut listed = Vec::new();
-    for &(path, title, label, ms, (width, height)) in items {
-        std::fs::write(
-            desk.path(&format!("depot/threejs/{path}")),
-            png(width, height),
-        )
-        .unwrap();
-        listed.push(
-            json!({"kind": "image", "source": "threejs", "path": path, "title": title,
-            "labels": [label], "modified_ms": ms, "trashed_ms": null, "width": 32, "height": 18}),
-        );
-    }
-    desk.set(
-        "depot_catalog.json",
-        &json!({"labels": labels, "items": listed}).to_string(),
-    );
-}
-
 async fn another_labels_pictures_are_chosen_by_its_name(page: Arc<Page>, desk: Arc<Rig>) {
     // which labels it offers and what each lists are page.windows.test.ts's (jsdom); here,
     // that the select stands within the window, on its own row above the file and the filter
@@ -283,7 +257,7 @@ async fn another_labels_pictures_are_chosen_by_its_name(page: Arc<Page>, desk: A
     choose(&page, &which, "りんご").await;
     shows(
         &page,
-        &format!("desk.one('button', 'りんごの絵', {REFS})"),
+        &format!("desk.one('button', 'りんごの絵.png', {REFS})"),
         Value::Null,
     )
     .await;
@@ -310,7 +284,7 @@ async fn the_window_of_a_reference_picture_fits(page: Arc<Page>, desk: Arc<Rig>)
     for (name, file) in [
         ("同ラベル", "same"),
         ("別ラベル", "other"),
-        ("depot", "depot"),
+        ("すべて", "all"),
     ] {
         page.look("light", 1280, 800).await;
         click(
@@ -357,7 +331,35 @@ async fn the_window_of_a_reference_picture_fits(page: Arc<Page>, desk: Arc<Rig>)
     }
 }
 
-async fn a_picture_the_depot_no_longer_has_is_said_in_its_slot(page: Arc<Page>, desk: Arc<Rig>) {
+async fn remove_asset_by_name(desk: &Rig, name: &str) {
+    let assets: Value = desk
+        .http
+        .get(desk.url("/api/assets"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let id = assets["assets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["name"] == name)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    sent(
+        desk,
+        reqwest::Method::DELETE,
+        &format!("/api/assets/{id}"),
+        Value::Null,
+    )
+    .await;
+}
+
+async fn a_picture_the_library_no_longer_has_is_said_in_its_slot(page: Arc<Page>, desk: Arc<Rig>) {
     // what the slot says, and that nothing is sent while it is there, is page.copies.test.ts's
     // (jsdom); here, where it lies
     page.open(&desk.url("/")).await;
@@ -365,13 +367,13 @@ async fn a_picture_the_depot_no_longer_has_is_said_in_its_slot(page: Arc<Page>, 
     open_refs(&page).await;
     click(
         &page,
-        &format!("desk.one('tab', 'depot', {REFS})"),
+        &format!("desk.one('tab', 'すべて', {REFS})"),
         Value::Null,
     )
     .await;
     click(
         &page,
-        &format!("desk.one('button', '執務室', {REFS})"),
+        &format!("desk.one('button', 'office.png', {REFS})"),
         Value::Null,
     )
     .await;
@@ -381,8 +383,8 @@ async fn a_picture_the_depot_no_longer_has_is_said_in_its_slot(page: Arc<Page>, 
         Value::Null,
     )
     .await;
-    // the depot loses it before the order is made
-    std::fs::remove_file(desk.path("depot/threejs/office.png")).unwrap();
+    // the library loses it before the order is made
+    remove_asset_by_name(&desk, "office.png").await;
     click(&page, "desk.make()", Value::Null).await;
     let slot = "desk.all('group', '設定画')[0]";
     let again = format!("desk.one('button', '設定画を選び直す', {slot})");
@@ -646,7 +648,7 @@ async fn refine_modal_chains_8step_and_2x_upscale(page: Arc<Page>, desk: Arc<Rig
 pub(super) const GROUPS: &[Group] = &[
     (
         set_up!(|desk| {
-            label(&desk, "解説", false).await;
+            label(&desk, "解説").await;
             for words in [
                 "一本目の動画",
                 "二本目の動画",
@@ -674,37 +676,41 @@ pub(super) const GROUPS: &[Group] = &[
     ),
     (
         set_up!(|desk| {
-            depot_has(
-                &desk,
-                &json!({"りんご": false}),
-                &[("apple.png", "りんごの絵", "りんご", 5, (32, 18))],
-            );
-            label(&desk, "りんご", false).await;
-            label(&desk, "猫の部屋", false).await;
+            let apple = label(&desk, "りんご").await;
+            add_asset(&desk, "りんごの絵.png", Some(&apple), png(40, 22)).await;
+            label(&desk, "猫の部屋").await;
         }),
         &[test!(
-            "another label's pictures are chosen by its name, and an ordinary label offers no R18 one",
+            "another label's pictures are chosen by its name",
             another_labels_pictures_are_chosen_by_its_name
         )],
     ),
     (
         set_up!(|desk| {
-            let mut items = Vec::new();
-            let titles: Vec<(String, String)> = (1..=5)
-                .map(|n| (format!("same-{n}.png"), format!("同じラベルの絵 {n}")))
-                .chain((1..=2).map(|n| (format!("other-{n}.png"), format!("別のラベルの絵 {n}"))))
-                .collect();
-            for (n, (path, title)) in titles.iter().enumerate() {
-                let n = u64::try_from(n).unwrap();
-                let (label, size) = if path.starts_with("same") {
-                    ("未分類", if n % 2 == 1 { (18, 32) } else { (32, 18) })
+            let long_id = label(&desk, LONG_LABEL).await;
+            for n in 1u32..=5 {
+                let (w, h) = if n % 2 == 1 {
+                    (18 + n, 32)
                 } else {
-                    (LONG_LABEL, (32, 18))
+                    (32 + n, 18)
                 };
-                items.push((path.as_str(), title.as_str(), label, 10 + n, size));
+                add_asset(
+                    &desk,
+                    &format!("同じラベルの絵 {n}.png"),
+                    Some("default"),
+                    png(w, h),
+                )
+                .await;
             }
-            depot_has(&desk, &json!({"未分類": false, LONG_LABEL: false}), &items);
-            label(&desk, LONG_LABEL, false).await;
+            for n in 1u32..=2 {
+                add_asset(
+                    &desk,
+                    &format!("別のラベルの絵 {n}.png"),
+                    Some(&long_id),
+                    png(32 + n, 24),
+                )
+                .await;
+            }
         }),
         &[test!(
             "the window of a reference picture fits, with each of its tabs",
@@ -714,8 +720,8 @@ pub(super) const GROUPS: &[Group] = &[
     (
         set_up!(|_desk| {}),
         &[test!(
-            "a picture the depot no longer has says so in its slot, stops the order, and is chosen again",
-            a_picture_the_depot_no_longer_has_is_said_in_its_slot
+            "a picture the library no longer has says so in its slot, stops the order, and is chosen again",
+            a_picture_the_library_no_longer_has_is_said_in_its_slot
         )],
     ),
     (

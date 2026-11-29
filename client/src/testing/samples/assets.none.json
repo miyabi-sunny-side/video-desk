@@ -1,0 +1,8 @@
+{
+  "asked": "GET /api/assets?label=default",
+  "body": {
+    "assets": []
+  },
+  "status": 200,
+  "type": "application/json"
+}

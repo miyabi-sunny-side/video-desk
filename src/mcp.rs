@@ -97,7 +97,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Where the queue of video-desk stands: whether anyone holds it (`held`, and `holds` with each `by`, `reason`, `since_unix` and `until_unix`, null for a hold until it is lifted), how many takes are being made (`making`) and wait their turn (`queued`), and whether the desk is `idle`: nothing is being made and it has given back the GPU it borrowed. With `wait_seconds`, answers once the desk is idle, or when the seconds have gone by. It counts takes only: what they are cannot be read."
+        description = "Where the queue of video-desk stands: whether anyone holds it (`held`, and `holds` with each `by`, `reason`, `since_unix` and `until_unix`, null for a hold until it is lifted), how many takes are being made (`making`) and wait their turn (`queued`), and whether the desk is `idle`: nothing is being made. With `wait_seconds`, answers once the desk is idle, or when the seconds have gone by. It counts takes only: what they are cannot be read."
     )]
     async fn queue_status(&self, Parameters(a): Parameters<Status>) -> CallToolResult {
         ok(&self
@@ -107,7 +107,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Hold the queue of video-desk before your own job that uses the GPU, so that it begins no next video or still. The take being made now is made to its end, and then the desk gives the GPU back; orders are still taken. Call it with `wait_seconds` and start your job only once the answer says `idle: true`; when it says false, wait again with `queue_status` and `wait_seconds`. When your job takes longer, call `queue_hold` again with the same `by` before the hold runs out. When your job is done, always call `queue_resume`. A hold you forget runs out by itself after its minutes, and the user can resume the queue from the page at any time. Answers as `queue_status` does."
+        description = "Hold the queue of video-desk before your own job that uses the GPU, so that it begins no next video or still. The take being made now finishes first; new orders are still queued. Call it with `wait_seconds` and start your job only once the answer says `idle: true`; when it says false, wait again with `queue_status` and `wait_seconds`. When your job takes longer, call `queue_hold` again with the same `by` before the hold runs out. When your job is done, always call `queue_resume`. A hold you forget runs out by itself after its minutes, and the user can resume the queue from the page at any time. Answers as `queue_status` does."
     )]
     async fn queue_hold(&self, Parameters(a): Parameters<Hold>) -> CallToolResult {
         let held = hold::ending(a.minutes)

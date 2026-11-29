@@ -2,8 +2,7 @@
 //! export joins their videos in.
 //!
 //! Every job carries its place under its label ([`Job::place`]), in the record that is kept
-//! with its files: the order of an R18 label lies in the zone with its jobs. Nothing here
-//! touches a file.
+//! with its files. Nothing here touches a file.
 use crate::job::Job;
 use std::collections::HashSet;
 

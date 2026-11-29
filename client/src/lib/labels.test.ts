@@ -10,23 +10,18 @@ import {
   menuPlace,
   stepLabelIds,
   stepTab,
-  zoneLine,
-  zoneWarning,
 } from "./labels";
 
 const label = (id: string, patch: Partial<Label> = {}): Label => ({
   id,
   name: id,
-  r18: false,
   jobs: 0,
   videos: 0,
-  depot_mark: null,
-  depot_rename: null,
   ...patch,
 });
 
 describe("currentLabel", () => {
-  const labels = [label(DEFAULT_LABEL), label("a"), label("b", { r18: true })];
+  const labels = [label(DEFAULT_LABEL), label("a"), label("b")];
 
   it("keeps the tab that was chosen while its label is there", () => {
     expect(currentLabel(labels, "b")).toBe("b");
@@ -110,81 +105,6 @@ describe("hiddenTabs", () => {
       before: false,
       after: false,
     });
-  });
-});
-
-const owed = (failure: string | null, name = "a"): Label["depot_mark"] => ({
-  name,
-  failure,
-});
-
-describe("zoneLine", () => {
-  it("says nothing while the label owes the depot nothing", () => {
-    expect(zoneLine(label("a", { r18: true }))).toBeNull();
-  });
-
-  it("tells a depot that is being asked apart from one that failed and is asked again", () => {
-    const asking = zoneLine(label("a", { r18: true, depot_mark: owed(null) }));
-    const failed = zoneLine(
-      label("a", { r18: true, depot_mark: owed("the depot did not answer") }),
-    );
-    expect(asking?.tone).toBe("busy");
-    expect(failed?.tone).toBe("danger");
-    expect(asking?.text).toContain("depot");
-    expect(failed?.text).toContain("depot");
-    expect(failed?.text).not.toBe(asking?.text);
-  });
-
-  it("names the depot's label only when the label was renamed since", () => {
-    const same = zoneLine(
-      label("a", { name: "猫", r18: true, depot_mark: owed("x", "猫") }),
-    );
-    const renamed = zoneLine(
-      label("a", { name: "犬", r18: true, depot_mark: owed("x", "猫") }),
-    );
-    expect(same?.text).not.toContain("猫");
-    expect(renamed?.text).toContain("「猫」");
-  });
-});
-
-describe("a rename the depot owes", () => {
-  it("is told only once the depot failed it, by the old name, on the tab and under it", () => {
-    const asking = label("a", { name: "犬", depot_rename: owed(null, "猫") });
-    const failed = label("a", {
-      name: "犬",
-      depot_rename: owed("the depot did not answer", "猫"),
-    });
-    expect(zoneLine(asking)).toBeNull();
-    expect(zoneWarning(asking)).toBeNull();
-    expect(zoneLine(failed)).toEqual({
-      text: "depot のラベル「猫」を付け替えられていません。やり直しています",
-      tone: "danger",
-    });
-    expect(zoneWarning(failed)).toBe(
-      "depot のラベル「猫」を付け替えられていません",
-    );
-  });
-
-  it("gives way to making the depot's label R18", () => {
-    const both = label("a", {
-      name: "犬",
-      r18: true,
-      depot_mark: owed(null, "猫"),
-      depot_rename: owed("x", "猫"),
-    });
-    expect(zoneLine(both)?.tone).toBe("busy");
-  });
-});
-
-describe("zoneWarning", () => {
-  it("marks a tab only while the depot failed its label", () => {
-    expect(zoneWarning(label("a", { r18: true }))).toBeNull();
-    expect(
-      zoneWarning(label("a", { r18: true, depot_mark: owed(null) })),
-    ).toBeNull();
-    expect(
-      zoneWarning(label("a", { r18: true, depot_mark: owed("x") })),
-    ).toContain("depot");
   });
 });
 

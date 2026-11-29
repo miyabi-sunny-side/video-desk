@@ -59,10 +59,10 @@
             "took": {
               "generating": 60,
               "swapping": null,
-              "waiting": 60,
+              "waiting": null,
               "writing": null
             },
-            "video": "tmp/id-7-t2_00001_.mp4",
+            "video": "video-2.mp4",
             "waiting_for": []
           },
           {
@@ -85,10 +85,10 @@
             "took": {
               "generating": 60,
               "swapping": null,
-              "waiting": 60,
+              "waiting": null,
               "writing": null
             },
-            "video": "tmp/id-7-t5_00001_.mp4",
+            "video": "video-5.mp4",
             "waiting_for": []
           },
           {
@@ -111,7 +111,7 @@
             "took": {
               "generating": null,
               "swapping": null,
-              "waiting": 60,
+              "waiting": null,
               "writing": null
             },
             "video": null,
@@ -147,11 +147,11 @@
         "took": {
           "generating": 60,
           "swapping": null,
-          "waiting": 60,
+          "waiting": null,
           "writing": null
         },
         "using": 2,
-        "video": "tmp/id-7-t2_00001_.mp4",
+        "video": "video-2.mp4",
         "waiting_for": [],
         "wording": "written"
       }

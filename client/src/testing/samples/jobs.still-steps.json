@@ -26,8 +26,8 @@
         "label": "id-5",
         "last_take": 1,
         "midway": [
-          "tmp/id-6_step1_00001_.png",
-          "tmp/id-6_step2_00001_.png"
+          "still-step1.png",
+          "still-step2.png"
         ],
         "model": null,
         "phase": "done",
@@ -53,6 +53,7 @@
             "prompt": "<Picture 1> shows the thing 1. <Picture 2> shows the thing 2. Make it: 帽子をかぶせる. It looks new. Keep the light. Everything else stays.",
             "refs": [
               {
+                "asset": "50497b2131787e42",
                 "file": "step2-ref1.png",
                 "height": 32,
                 "name": "hat.png",
@@ -85,8 +86,8 @@
               "vae": "image-a-vae.safetensors"
             },
             "midway": [
-              "tmp/id-6_step1_00001_.png",
-              "tmp/id-6_step2_00001_.png"
+              "still-step1.png",
+              "still-step2.png"
             ],
             "model": null,
             "n": 1,
@@ -99,21 +100,21 @@
             "took": {
               "generating": 60,
               "swapping": null,
-              "waiting": 60,
+              "waiting": null,
               "writing": 60
             },
-            "video": "tmp/id-6_00001_.png",
+            "video": "still.png",
             "waiting_for": []
           }
         ],
         "took": {
           "generating": 60,
           "swapping": null,
-          "waiting": 60,
+          "waiting": null,
           "writing": 60
         },
         "using": 1,
-        "video": "tmp/id-6_00001_.png",
+        "video": "still.png",
         "waiting_for": [],
         "wording": "written"
       }

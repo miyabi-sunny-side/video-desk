@@ -69,11 +69,11 @@
             "sends": 1,
             "took": {
               "generating": 60,
-              "swapping": null,
-              "waiting": 60,
+              "swapping": 60,
+              "waiting": null,
               "writing": 60
             },
-            "video": "tmp/id-6_00001_.png",
+            "video": "still.png",
             "waiting_for": []
           },
           {
@@ -102,10 +102,10 @@
             "took": {
               "generating": 60,
               "swapping": null,
-              "waiting": 60,
+              "waiting": null,
               "writing": null
             },
-            "video": "tmp/id-6-t2_00001_.png",
+            "video": "still-2.png",
             "waiting_for": []
           },
           {
@@ -134,10 +134,10 @@
             "took": {
               "generating": 60,
               "swapping": null,
-              "waiting": 60,
+              "waiting": null,
               "writing": null
             },
-            "video": "tmp/id-6-t3_00001_.png",
+            "video": "still-3.png",
             "waiting_for": []
           },
           {
@@ -166,10 +166,10 @@
             "took": {
               "generating": 60,
               "swapping": null,
-              "waiting": 60,
+              "waiting": null,
               "writing": null
             },
-            "video": "tmp/id-6-t4_00001_.png",
+            "video": "still-4.png",
             "waiting_for": []
           },
           {
@@ -198,7 +198,7 @@
             "took": {
               "generating": null,
               "swapping": null,
-              "waiting": 60,
+              "waiting": null,
               "writing": null
             },
             "video": null,
@@ -239,12 +239,12 @@
         ],
         "took": {
           "generating": 60,
-          "swapping": null,
-          "waiting": 60,
+          "swapping": 60,
+          "waiting": null,
           "writing": 60
         },
         "using": 1,
-        "video": "tmp/id-6_00001_.png",
+        "video": "still.png",
         "waiting_for": [],
         "wording": "written"
       }

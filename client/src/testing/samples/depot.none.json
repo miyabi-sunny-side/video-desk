@@ -1,8 +1,0 @@
-{
-  "asked": "GET /api/depot/pictures?label=default&from=default",
-  "body": {
-    "pictures": []
-  },
-  "status": 200,
-  "type": "application/json"
-}

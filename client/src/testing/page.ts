@@ -233,11 +233,11 @@ export const takePill = (panel: HTMLElement, n: number) =>
   within(panel).getByRole("radio", { name: new RegExp(`^テイク ${n}・`) });
 
 export const slot = (name: string) => screen.getByRole("group", { name });
-/** A tab by its whole name: an R18 label's ends in "R18". */
+/** A tab by its whole name. */
 export const tab = (name: string) => screen.getByRole("tab", { name });
 
-/** Adds a label through the window the "+" opens: an R18 one with `r18`. Its tab is opened. */
-export async function addLabel(name: string, r18: boolean) {
+/** Adds a label through the window the "+" opens. Its tab is opened. */
+export async function addLabel(name: string) {
   await fireEvent.click(
     await screen.findByRole("button", { name: "ラベルを足す" }),
   );
@@ -245,10 +245,6 @@ export async function addLabel(name: string, r18: boolean) {
   await fill(
     within(dialog).getByRole("textbox", { name: "ラベルの名前" }),
     name,
-  );
-  await fireEvent.change(
-    within(dialog).getByRole("combobox", { name: "種類" }),
-    { target: { value: String(r18) } },
   );
   await fireEvent.click(within(dialog).getByRole("button", { name: "足す" }));
   await waitFor(() =>
@@ -690,7 +686,7 @@ export const dialog = (name: string) => screen.getByRole("dialog", { name });
 /** Waits until the window called `name` is gone. */
 export const closed = (name: string) =>
   waitFor(() => expect(screen.queryByRole("dialog", { name })).toBeNull());
-/** A tab of the window a reference picture is chosen in: 同ラベル, 別ラベル or depot. */
+/** A tab of the window a reference picture is chosen in: 同ラベル, 別ラベル or すべて. */
 export const stockTab = (picker: HTMLElement, name: string) =>
   within(picker).getByRole("tab", { name });
 

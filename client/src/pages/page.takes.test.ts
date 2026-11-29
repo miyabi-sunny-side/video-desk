@@ -183,7 +183,7 @@ it("作る pressed again on the same form gives its job another take; a change m
   expect(orders(desk)[5].get("instruction")).toBe("同じ内容の静止画。");
   expect(takesAsked(desk.jobs[5].id)).toEqual([{ model: "画像 A" }]);
 
-  await addLabel("別のラベル", false);
+  await addLabel("別のラベル");
   await fireEvent.click(tab("別のラベル"));
   await waitFor(() => expect(cards()).toHaveLength(0));
   await fill(words(), "同じ内容の動画。");

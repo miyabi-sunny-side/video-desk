@@ -6,7 +6,6 @@
     "default_model": "本体 A",
     "default_rough_upscale": null,
     "default_seconds": 5,
-    "depot": true,
     "ffmpeg": true,
     "fps": 24,
     "image_models": [

@@ -74,8 +74,8 @@ const kindMark = (card: HTMLElement) =>
 
 it("a video is put under another label from its detail stage", async () => {
   await ready(desk);
-  await addLabel("解説", false);
-  await addLabel("別室", true);
+  await addLabel("解説");
+  await addLabel("別室");
   await fireEvent.click(tab("未分類"));
   const job = await order(desk, "猫が窓の外を見る");
   await made(desk, job.id);
@@ -89,7 +89,7 @@ it("a video is put under another label from its detail stage", async () => {
     within(dialog("ラベルを移す"))
       .getAllByRole("button")
       .map((one) => one.textContent?.replace(/\s+/g, " ").trim()),
-  ).toEqual(["", "解説", "別室 R18"]);
+  ).toEqual(["", "解説", "別室"]);
   await press("Escape");
   await closed("ラベルを移す");
   await focusOn(moreBtn);
@@ -97,15 +97,15 @@ it("a video is put under another label from its detail stage", async () => {
 
   await jobMenuAct(detail(), "ラベルを移す");
   await click(
-    within(dialog("ラベルを移す")).getByRole("button", { name: "別室 R18" }),
+    within(dialog("ラベルを移す")).getByRole("button", { name: "別室" }),
   );
   await closed("ラベルを移す");
   await waitFor(() => expect(cards()).toHaveLength(0));
   await focusOn(words);
-  const zone = desk.labels.find((one) => one.name === "別室")!;
-  expect(moves()).toEqual([[job.id, zone.id]]);
+  const target = desk.labels.find((one) => one.name === "別室")!;
+  expect(moves()).toEqual([[job.id, target.id]]);
 
-  await fireEvent.click(tab("別室 R18"));
+  await fireEvent.click(tab("別室"));
   await waitFor(() => expect(listed()).toEqual(["猫が窓の外を見る"]));
   const video = cards()[0].querySelector("video");
   expect(video).not.toBeNull();

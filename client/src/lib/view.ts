@@ -49,14 +49,14 @@ import {
 } from "./workbench";
 
 /**
- * A picture chosen for a slot: a file the page holds, one in the depot, or one that is gone.
- * A picture of an earlier job, or a still it made, is held as a file of its own: the form
- * goes on with it when that job is deleted. Such a file names the depot item it came from
- * (`<source>/<path>`), where there is one. A picture the depot no longer has is gone.
+ * A picture chosen for a slot: a file the page holds, an asset from the local library, or one
+ * that is gone. A picture of an earlier job, or a still it made, is held as a file of its own:
+ * the form goes on with it when that job is deleted. A library asset deleted since it was
+ * picked is gone.
  */
 export type Pick =
-  | { kind: "file"; file: File; url: string; depot?: string }
-  | { kind: "depot"; source: string; path: string }
+  | { kind: "file"; file: File; url: string }
+  | { kind: "asset"; id: string; name?: string }
   | { kind: "gone" };
 
 /** A picture that is there to be shown: one that is not gone. */
@@ -70,11 +70,10 @@ export interface Pictures<T> {
   steps?: T[][];
 }
 
-/** A picture of a job the form takes a copy of: where it is served, the name the copy has, and the depot item it came from. */
+/** A picture of a job the form takes a copy of: where it is served and the name the copy has. */
 export interface Wanted {
   url: string;
   name: string;
-  depot: string | null;
 }
 
 /** What the form holds. */
@@ -393,14 +392,12 @@ export function followFrom(
 /**
  * The pictures of a job the form takes copies of, in the slots they go in: a still began
  * from the picture it changed. Each copy is named as its picture was handed in (a picture
- * of an earlier version, which kept no name, by its file), and names the depot item it
- * came from, so that the desk gives that item its label rather than a copy of it.
+ * of an earlier version, which kept no name, by its file).
  */
 export function wanted(job: Job): Pictures<Wanted> {
   const want = (picture: Picture): Wanted => ({
     url: `/api/jobs/${job.id}/pictures/${picture.file}`,
     name: picture.name ?? picture.file,
-    depot: picture.depot ?? null,
   });
   const begun = job.pictures.first ?? job.pictures.base;
   return {
@@ -478,17 +475,13 @@ export function thumbName(file: string): string {
   return `${dot < 0 ? file : file.slice(0, dot)}.thumb.jpg`;
 }
 
-function encodePath(path: string): string {
-  return path.split("/").map(encodeURIComponent).join("/");
-}
-
 /** Where the small copy of a chosen picture is. */
 export function pickThumb(pick: Shown): string {
   switch (pick.kind) {
     case "file":
       return pick.url;
-    case "depot":
-      return `/api/depot/thumb/${encodeURIComponent(pick.source)}/${encodePath(pick.path)}`;
+    case "asset":
+      return `/api/assets/${encodeURIComponent(pick.id)}/thumb`;
   }
 }
 
@@ -497,8 +490,8 @@ function pickValue(pick: Pick): File | string {
   switch (pick.kind) {
     case "file":
       return pick.file;
-    case "depot":
-      return `depot:${pick.source}/${pick.path}`;
+    case "asset":
+      return `asset:${pick.id}`;
     case "gone":
       return "gone";
   }
@@ -558,12 +551,8 @@ function told(
   if (draft.seed.trim() !== "") {
     fields.push(["seed", draft.seed.trim()]);
   }
-  // a file that came from the depot names its item right after it
   const picture = (field: string, pick: Pick) => {
     fields.push([field, value(pick)]);
-    if (pick.kind === "file" && pick.depot) {
-      fields.push([`${field}_depot`, pick.depot]);
-    }
   };
   for (const place of ["first", "last"] as const) {
     const field = fieldOf(place, draft.kind);
@@ -922,19 +911,15 @@ export interface Standing {
   kind: Kind;
 }
 
-/** What a take waits for, among the tenants it names, while gpu-switch does not answer. */
-const GPU_SWITCH = "gpu-switch";
 /** What a take waits for while ComfyUI, stuck with it, is started anew. */
 const RESTART = "ComfyUI restart";
 
-/** What a waiting take says that it waits for: those that are busy, gpu-switch's answer, or ComfyUI started anew. */
+/** What a waiting take says that it waits for: busy jobs or ComfyUI restarting. */
 function waitingFor(names: string[]): string {
   if (names.includes(RESTART)) {
     return "ComfyUI を起こし直しています";
   }
-  return names.includes(GPU_SWITCH)
-    ? `${GPU_SWITCH} の応答を待っています`
-    : `${names.join("・")} の仕事が終わるのを待っています`;
+  return `${names.join("・")} の仕事が終わるのを待っています`;
 }
 
 /** Where a job or a take stands, in a few words. `usualSeconds` is how long such a video usually takes. */
@@ -949,10 +934,9 @@ export function status(
     case "writing":
       return { text: "prompt を書いています", tone: "busy" };
     case "waiting": {
-      // a job that swaps says so from the moment ComfyUI is asked to let go
       const handing =
         job.took.swapping === null
-          ? "GPU を切り替えています"
+          ? "準備しています"
           : "モデルを入れ替えています";
       return {
         text:
@@ -1052,10 +1036,6 @@ export function refusalText(
       return `${slotName(slot)}を読めません（PNG・JPEG・WebP の絵を選んでください）`;
     case "picture_gone":
       return goneText(slot);
-    case "depot_unavailable":
-      return `depot から${slotName(slot)}を取れませんでした。少し待って、もう一度試してください`;
-    case "label_zoned":
-      return `${slotName(slot)}は R18 のラベルの絵です。このラベルでは使えません`;
     case "not_refinable":
       return "この候補は清書できません（標準ステップ数より少ない下書きの完成動画で使えます）";
     case "upscale_not_offered":

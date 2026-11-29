@@ -60,50 +60,6 @@ export function menuPlace(
   };
 }
 
-/** What a tab says of the depot's label its label, made R18, still owes it to make R18 too. */
-export interface ZoneLine {
-  text: string;
-  tone: "busy" | "danger";
-}
-
-/** The depot's label a label owes, as the page names it: by its name only when the label has another one by now. */
-function depotLabel(label: Label): string {
-  const name = label.depot_mark?.name;
-  return name === undefined || name === label.name
-    ? "depot のラベル"
-    : `depot のラベル「${name}」`;
-}
-
-/** What a tab says of the rename of the depot's label it still owes, once the depot failed it; `null` otherwise. */
-function renameFailed(label: Label): string | null {
-  return label.depot_rename?.failure != null
-    ? `depot のラベル「${label.depot_rename.name}」を付け替えられていません`
-    : null;
-}
-
-/** Where making the depot's label R18 stands for a label that was made R18, or else a rename of the depot's label that failed; `null` once it owes the depot nothing. */
-export function zoneLine(label: Label): ZoneLine | null {
-  if (!label.depot_mark) {
-    const renaming = renameFailed(label);
-    return renaming
-      ? { text: `${renaming}。やり直しています`, tone: "danger" }
-      : null;
-  }
-  return label.depot_mark.failure === null
-    ? { text: `${depotLabel(label)}を R18 にしています`, tone: "busy" }
-    : {
-        text: `${depotLabel(label)}を R18 にできていません。やり直しています`,
-        tone: "danger",
-      };
-}
-
-/** What the tab of a label says while the depot failed to make its label R18 too, or to rename it; `null` otherwise. */
-export function zoneWarning(label: Label): string | null {
-  return label.depot_mark?.failure != null
-    ? `${depotLabel(label)}を R18 にできていません`
-    : renameFailed(label);
-}
-
 /** Moves `fromId` to the `before` or `after` side of `targetId`; returns `null` when unchanged or invalid. */
 export function dropLabelIds(
   ids: readonly string[],

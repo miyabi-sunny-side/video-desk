@@ -193,19 +193,19 @@ it("played again after the list was changed at its end, the player begins anew",
   await waitFor(() => expect(state()).toBe("ended"));
 });
 
-it("the videos of an R18 label play under its tab, and are gone with it", async () => {
+it("the videos of another label play under its tab, and are gone with it", async () => {
   let held: Promise<void> | null = null;
   const { asked } = films(
     () => 1,
     () => held ?? Promise.resolve(),
   );
   await ready(desk);
-  await addLabel("別室", true);
+  await addLabel("別室");
   for (const text of ["猫が窓の外を見る", "猫がこちらを向く"]) {
     const job = await order(desk, text);
     await made(desk, job.id);
   }
-  await play("別室 R18");
+  await play("別室");
   await waitFor(() => expect(state()).toBe("playing"));
   await waitFor(() => expect(current(0)).toBe("true"));
   await click(tab("未分類"));
@@ -213,13 +213,13 @@ it("the videos of an R18 label play under its tab, and are gone with it", async 
   expect(document.querySelectorAll("video")).toHaveLength(0);
   expect(drawn(words())).toBe(true);
 
-  await click(tab("別室 R18"));
+  await click(tab("別室"));
   await waitFor(() => expect(cards()).toHaveLength(2));
   let letGo = () => {};
   held = new Promise<void>((go) => (letGo = go));
   const files = () => asked.filter((url) => url.includes("/takes/"));
   const before = files().length;
-  await play("別室 R18");
+  await play("別室");
   await waitFor(() => expect(files().length).toBeGreaterThan(before));
   await click(tab("未分類"));
   await waitFor(() => expect(player()).toBeNull());
@@ -238,7 +238,7 @@ it("the cross in the top right corner of the player closes it, and the form is a
   await fireEvent.click(within(slot("開始画")).getByRole("button"));
   await fireEvent.click(
     await within(dialog("開始画を選ぶ")).findByRole("button", {
-      name: "執務室",
+      name: "office.png",
     }),
   );
   const picture = () => slot("開始画").querySelector("img");

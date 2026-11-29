@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { fetchDepot, type DepotPicture, type Label } from "./api";
+  import { deleteAsset, fetchAssets, type Asset, type Label } from "./api";
+  import Icon from "./Icon.svelte";
   import { stepTab } from "./labels";
   import Modal from "./Modal.svelte";
-  import { depotQuery, otherLabels, type Stock } from "./picker";
+  import { assetsQuery, otherLabels, type Stock } from "./picker";
   import { images, pickThumb, type Pick } from "./view";
 
   let {
@@ -20,7 +21,7 @@
     title: string;
     /** How many pictures can be taken. With more than one, several are marked and then put in together. */
     room?: number;
-    /** The pictures are offered by tabs: those under the depot's label of the open label's name, of another label's name, and the whole depot. Without, the whole depot. */
+    /** The pictures are offered by tabs: those under the open label, another label, and the whole library. Without, the whole library. */
     stocks?: boolean;
     /** The labels of the desk, and the id of the open one. */
     labels?: Label[];
@@ -35,43 +36,42 @@
     onclose: () => void;
   } = $props();
 
-  type DepotPick = Extract<Pick, { kind: "depot" }>;
+  type AssetPick = Extract<Pick, { kind: "asset" }>;
 
   const TABS: { id: Stock; name: string }[] = [
     { id: "same", name: "同ラベル" },
     { id: "other", name: "別ラベル" },
-    { id: "depot", name: "depot" },
+    { id: "all", name: "すべて" },
   ];
 
   /** The tab that was opened; the first one until one is. */
   let opened = $state<Stock>("same");
-  const stock = $derived<Stock>(stocks ? opened : "depot");
+  const stock = $derived<Stock>(stocks ? opened : "all");
   let tabs = $state<HTMLButtonElement[]>([]);
   const others = $derived(otherLabels(labels, current));
+  const labelNames = $derived(new Map(labels.map((l) => [l.id, l.name])));
   /** The other label that was chosen; the first one until one is. */
   let chosen = $state<string | null>(null);
   const other = $derived(
     others.find((label) => label.id === chosen)?.id ?? others[0]?.id ?? null,
   );
-  const query = $derived(depotQuery(stock, current, other));
+  const query = $derived(assetsQuery(stock, current, other));
 
-  let pictures = $state<DepotPicture[] | null>(null);
+  let assets = $state<Asset[] | null>(null);
   let failed = $state(false);
   /** Counts the readings: only the answer to the newest one is shown. */
   let reading = 0;
   let words = $state("");
   /** The pictures marked so far, in the order they were marked. */
-  let marked = $state<DepotPick[]>([]);
+  let marked = $state<AssetPick[]>([]);
 
   const many = $derived(room > 1);
 
-  function place(pick: DepotPick): number {
-    return marked.findIndex(
-      (other) => other.source === pick.source && other.path === pick.path,
-    );
+  function place(pick: AssetPick): number {
+    return marked.findIndex((other) => other.id === pick.id);
   }
 
-  function choose(pick: DepotPick) {
+  function choose(pick: AssetPick) {
     if (!many) {
       onpick([pick]);
       return;
@@ -84,13 +84,25 @@
     }
   }
 
+  async function removeAsset(asset: Asset) {
+    try {
+      await deleteAsset(asset.id);
+      assets = (assets ?? []).filter((one) => one.id !== asset.id);
+      const at = marked.findIndex((one) => one.id === asset.id);
+      if (at >= 0) {
+        marked.splice(at, 1);
+      }
+    } catch {
+      failed = true;
+    }
+  }
+
   const shown = $derived(
-    (pictures ?? []).filter((picture) => {
+    (assets ?? []).filter((asset) => {
       const text = [
-        picture.source,
-        picture.path,
-        picture.title,
-        ...picture.labels,
+        asset.name,
+        asset.file,
+        ...asset.labels.map((id) => labelNames.get(id) ?? id),
       ]
         .join(" ")
         .toLowerCase();
@@ -104,14 +116,14 @@
   async function load(asked: string | null) {
     const mine = ++reading;
     failed = false;
-    pictures = asked === null ? [] : null;
+    assets = asked === null ? [] : null;
     if (asked === null) {
       return;
     }
     try {
-      const got = await fetchDepot(asked);
+      const got = await fetchAssets(asked);
       if (mine === reading) {
-        pictures = got;
+        assets = got;
       }
     } catch {
       if (mine === reading) {
@@ -133,10 +145,6 @@
     event.preventDefault();
     opened = TABS[to].id;
     tabs[to]?.focus();
-  }
-
-  function name(picture: DepotPicture): string {
-    return picture.title ?? `${picture.source}/${picture.path}`;
   }
 
   /** A paste while the window is open, wherever its focus is: the pictures in it go in. A paste without one is left to the browser, which puts words into the filter. */
@@ -185,9 +193,7 @@
           onchange={(event) => (chosen = event.currentTarget.value)}
         >
           {#each others as label (label.id)}
-            <option value={label.id}
-              >{label.r18 ? `${label.name}（R18）` : label.name}</option
-            >
+            <option value={label.id}>{label.name}</option>
           {/each}
         </select>
       </label>
@@ -204,8 +210,8 @@
       </button>
       <input
         type="search"
-        placeholder="depot の絵を絞る"
-        aria-label="depot の絵を絞る"
+        placeholder="素材を絞る"
+        aria-label="素材を絞る"
         bind:value={words}
       />
       {#if many}
@@ -223,33 +229,34 @@
       <p class="state">ほかのラベルがありません</p>
     {:else if failed}
       <div class="state-wrap">
-        <p class="state error">depot の絵を読み込めませんでした</p>
+        <p class="state error">素材を読み込めませんでした</p>
         <button class="btn" type="button" onclick={() => void load(query)}>
           再試行
         </button>
       </div>
-    {:else if !pictures}
+    {:else if !assets}
       <p class="state">
         <span class="spinner" aria-hidden="true"></span>読み込み中…
       </p>
-    {:else if pictures.length === 0 && stock !== "depot"}
+    {:else if assets.length === 0 && stock !== "all"}
       <p class="state">まだありません</p>
     {:else if shown.length === 0}
       <p class="state">絵がありません</p>
     {:else}
       <ul class="grid">
-        {#each shown as picture (`${picture.source}/${picture.path}`)}
+        {#each shown as asset (asset.id)}
           {@const pick = {
-            kind: "depot",
-            source: picture.source,
-            path: picture.path,
+            kind: "asset",
+            id: asset.id,
+            name: asset.name,
           } satisfies Pick}
           {@const at = place(pick)}
           <li>
             <button
+              class="card"
               type="button"
-              title={name(picture)}
-              aria-label={name(picture)}
+              title={asset.name}
+              aria-label={asset.name}
               aria-pressed={many ? at >= 0 : undefined}
               disabled={many && at < 0 && marked.length >= room}
               onclick={() => choose(pick)}
@@ -258,6 +265,15 @@
               {#if at >= 0}
                 <span class="order">{at + 1}</span>
               {/if}
+            </button>
+            <button
+              class="remove"
+              type="button"
+              title="素材から消す"
+              aria-label={`${asset.name}を素材から消す`}
+              onclick={() => void removeAsset(asset)}
+            >
+              <Icon name="x" />
             </button>
           </li>
         {/each}
@@ -351,7 +367,13 @@
     overflow-y: auto
     list-style: none
 
-    button
+    li
+      position: relative
+
+      &:hover .remove, &:focus-within .remove
+        opacity: 1
+
+    .card
       position: relative
       display: block
       width: 100%
@@ -373,6 +395,32 @@
       &:disabled
         opacity: 0.4
         cursor: default
+
+    .remove
+      position: absolute
+      top: 2px
+      right: 2px
+      display: inline-flex
+      align-items: center
+      justify-content: center
+      width: 22px
+      height: 22px
+      padding: 0
+      border: 1px solid var(--c-border)
+      border-radius: var(--radius-full)
+      background: var(--c-surface-raised)
+      color: var(--c-muted)
+      opacity: 0
+      cursor: pointer
+      transition: opacity 0.12s ease
+
+      &:hover
+        color: var(--c-danger)
+        border-color: var(--c-danger)
+
+      :global(.icon)
+        width: 12px
+        height: 12px
 
     .order
       position: absolute

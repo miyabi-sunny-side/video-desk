@@ -313,16 +313,11 @@ mod tests {
 
     #[test]
     fn a_hold_is_asked_for_by_a_name_and_for_a_reason() {
-        let asked = asked(
-            "  three-live\n",
-            " 描画の\t書き出し ",
-            &Minutes::Unsaid,
-            NOW,
-        );
+        let asked = asked("  renderer\n", " 描画の\t書き出し ", &Minutes::Unsaid, NOW);
         assert_eq!(
             asked,
             Ok(Hold {
-                by: "three-live".into(),
+                by: "renderer".into(),
                 reason: "描画の 書き出し".into(),
                 since_unix: NOW,
                 until_unix: Some(NOW + 30 * 60),

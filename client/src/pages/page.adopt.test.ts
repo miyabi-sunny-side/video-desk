@@ -147,7 +147,7 @@ it("made again, compared, adopted and joined: the player and the export take the
   expect(await played()).toEqual([takeFile(job.id, 3), takeFile(other.id, 1)]);
 
   await fireEvent.click(
-    within(player()!).getByRole("button", { name: "depot に書き出す" }),
+    within(player()!).getByRole("button", { name: "MP4 を書き出す" }),
   );
   await waitFor(() =>
     expect(
@@ -159,7 +159,7 @@ it("made again, compared, adopted and joined: the player and the export take the
   );
   desk.exported("default", "done");
   await poll();
-  const row = () => screen.getByRole("group", { name: "depot への書き出し" });
+  const row = () => screen.getByRole("group", { name: "動画の書き出し" });
   await waitFor(() =>
     expect(within(row()).getByRole("status").textContent?.trim()).toBe(
       "書き出しました",

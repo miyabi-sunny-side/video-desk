@@ -2,13 +2,8 @@
 //! picture. Each has a name, the prompt its image model was sent as it is (no LLM writes it
 //! again), the model, and the reference pictures that went with it.
 //!
-//! The templates of a label lie in a file of their own, beside the label's zone: those of an
-//! R18 label under the zone's directory, the others outside it ([`place`]), so that what was
-//! written for an R18 label never lies where a tool that reads files goes. Their pictures lie
-//! in a directory beside that file ([`shelf`]), one directory to a template. The file keeps
-//! the place and the form of the phrases of the versions before, which are templates without
-//! a model or pictures: those versions read the templates as phrases, and these the phrases as
-//! templates. Nothing here touches a file.
+//! The templates of a label lie under `<state_dir>/phrases/<label>.json`, and their pictures
+//! lie in `<state_dir>/phrases/<label>/`, one directory to a template. Nothing here touches a file.
 use crate::{
     job::{self, Job, Kind, Phase, Picture},
     model::{self, Offer},
@@ -153,26 +148,16 @@ pub fn head(text: &str) -> String {
     one_line(text).chars().take(NAME_MAX).collect()
 }
 
-/// The file the templates of label `label` are kept in, under the state directory `state`:
-/// within the zone (`zone`, the directory under it that holds what belongs to R18 labels)
-/// when the label is R18. `label` is an id ([`job::is_id`]), which is a name of a file.
+/// The file the templates of `label` are kept in, under `state`: `<state>/phrases/<label>.json`.
 #[must_use]
-pub fn place(state: &Path, zone: &str, label: &str, r18: bool) -> PathBuf {
-    home(state, zone, r18).join(format!("{label}.json"))
+pub fn place(state: &Path, label: &str) -> PathBuf {
+    state.join(DIR).join(format!("{label}.json"))
 }
 
-/// The directory the pictures of the templates of label `label` lie in, beside [`place`].
+/// The directory the pictures of the templates of `label` lie in, beside [`place`].
 #[must_use]
-pub fn shelf(state: &Path, zone: &str, label: &str, r18: bool) -> PathBuf {
-    home(state, zone, r18).join(label)
-}
-
-fn home(state: &Path, zone: &str, r18: bool) -> PathBuf {
-    if r18 {
-        state.join(zone).join(DIR)
-    } else {
-        state.join(DIR)
-    }
+pub fn shelf(state: &Path, label: &str) -> PathBuf {
+    state.join(DIR).join(label)
 }
 
 /// What a template takes from a still that came out well: the prompt its take was sent, in
@@ -690,7 +675,7 @@ mod tests {
             width: 64,
             height: 48,
             name: Some("hat.png".into()),
-            depot: None,
+            asset: None,
         };
         templates
             .add(
@@ -893,7 +878,7 @@ mod tests {
             width: 64,
             height: 48,
             name: None,
-            depot: None,
+            asset: None,
         };
         let one = templates
             .add("c".into(), "帽子", "x", model("q"), vec![picture])
@@ -912,7 +897,7 @@ mod tests {
             width: 64,
             height: 48,
             name: None,
-            depot: None,
+            asset: None,
         }
     }
 
@@ -996,24 +981,16 @@ mod tests {
     }
 
     #[test]
-    fn the_templates_of_an_r18_label_lie_in_the_zone_and_the_others_outside_it() {
+    fn the_templates_of_a_label_lie_under_phrases() {
         let state = Path::new("/state");
         let label = "20261127-101500-2abc";
         assert_eq!(
-            place(state, "r18", label, false),
+            place(state, label),
             Path::new("/state/phrases/20261127-101500-2abc.json")
         );
         assert_eq!(
-            place(state, "r18", label, true),
-            Path::new("/state/r18/phrases/20261127-101500-2abc.json")
-        );
-        assert_eq!(
-            shelf(state, "r18", label, false),
+            shelf(state, label),
             Path::new("/state/phrases/20261127-101500-2abc")
-        );
-        assert_eq!(
-            shelf(state, "r18", label, true),
-            Path::new("/state/r18/phrases/20261127-101500-2abc")
         );
     }
 

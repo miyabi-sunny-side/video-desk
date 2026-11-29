@@ -68,7 +68,7 @@
     previewing?: boolean;
     /** Opens a keyframe or cut in the detail stage. */
     onselect: (job: Job) => void;
-    /** Opens image picker to directly import a hand-held/depot image as a keyframe. */
+    /** Opens image picker to directly import a local or library image as a keyframe. */
     onimport: () => void;
     /** Starts a 0.4MP 2step ラフ動画 from a keyframe (or fresh ラフ動画 when null). */
     ongacha: (fromKeyframe: Job | null) => void;

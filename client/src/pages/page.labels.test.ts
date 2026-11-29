@@ -1,6 +1,5 @@
-// The labels: each a tab, an R18 one a side of its own, and the menu of a tab. In jsdom, on
-// the stand-in for the desk: what the desk keeps of a label, and that the jobs of an R18 one
-// are listed under its name alone, is the desk's (tests/desk.rs); here, what the page shows,
+// The labels: each a tab, and the menu of a tab. In jsdom, on the stand-in for the desk:
+// what the desk keeps of a label is the desk's (tests/desk.rs); here, what the page shows,
 // asks for and keeps apart.
 import {
   cleanup,
@@ -96,7 +95,7 @@ it("a label is a tab: its videos are listed under it and new ones go into it", a
     expect(screen.queryByRole("dialog", { name: "ラベルを移す" })).toBeNull(),
   );
 
-  await addLabel("解説", false);
+  await addLabel("解説");
   await waitFor(() => expect(selected("解説")).toBe("true"));
   expect(drawn(screen.getByRole("tabpanel", { name: "解説" }))).toBe(true);
   await waitFor(() => expect(cards()).toHaveLength(0));
@@ -121,50 +120,26 @@ it("a label is a tab: its videos are listed under it and new ones go into it", a
   expect(cards()).toHaveLength(1);
 });
 
-it("the videos of an R18 label show under its tab and nowhere else", async () => {
+it("what is written under one tab does not show under another tab", async () => {
   await ready(desk);
-  await ordered("猫が窓の外を見る");
-  await addLabel("別室", true);
-  // the mark is said in letters, not by a colour
-  await waitFor(() => expect(selected("別室 R18")).toBe("true"));
-  await ordered("犬が庭を走る");
-  expect(orders(desk).at(-1)!.get("label")).toBe(labelOf("別室").id);
-
-  await click(tab("未分類"));
-  await waitFor(() => expect(cards()).toHaveLength(1));
-  expect(cards().at(-1)!.textContent).toContain("猫が窓の外を見る");
-  // the list of the default label is what the page asked for there
-  expect(
-    desk.asked.filter((one) => one.path.startsWith("/api/jobs?")).at(-1)?.path,
-  ).toBe("/api/jobs?label=default");
-  // what was added was asked for as R18: the desk keeps it in its zone
-  expect(
-    desk.asked.find(
-      (one) => one.method === "POST" && one.path === "/api/labels",
-    )?.body,
-  ).toEqual({ name: "別室", r18: true });
-});
-
-it("what is written under an R18 tab does not show under the other tabs", async () => {
-  await ready(desk);
-  await addLabel("別室", true);
+  await addLabel("別室");
   await fill(words(), "犬が庭を走る");
   await fireEvent.click(within(slot("開始画")).getByRole("button"));
   await fireEvent.click(
     await within(dialog("開始画を選ぶ")).findByRole("button", {
-      name: "執務室",
+      name: "office.png",
     }),
   );
   const picture = () => slot("開始画").querySelector("img");
   await waitFor(() => expect(picture()).not.toBeNull());
   expect(drawn(picture()!)).toBe(true);
 
-  // each side keeps what was written for it
+  // each tab keeps what was written for it
   await click(tab("未分類"));
   await waitFor(() => expect(words()).toHaveProperty("value", ""));
   expect(picture()).toBeNull();
   await fill(words(), "猫が窓の外を見る");
-  await click(tab("別室 R18"));
+  await click(tab("別室"));
   await waitFor(() => expect(words()).toHaveProperty("value", "犬が庭を走る"));
   expect(picture() && drawn(picture()!)).toBe(true);
   await click(tab("未分類"));
@@ -172,8 +147,7 @@ it("what is written under an R18 tab does not show under the other tabs", async 
     expect(words()).toHaveProperty("value", "猫が窓の外を見る"),
   );
 
-  // every label keeps its own creation workbench draft (ordinary tabs never bleed into each other either)
-  await addLabel("解説", false);
+  await addLabel("解説");
   await waitFor(() => expect(selected("解説")).toBe("true"));
   expect(words()).toHaveProperty("value", "");
   await fill(words(), "解説の下書き");
@@ -216,9 +190,9 @@ it("a change that fails after its tab was left is still said", async () => {
   await waitFor(() => expect(listed()).toEqual(["一本目", "二本目"]));
 });
 
-it("the menu of a tab renames the label, makes it R18 or not, and deletes it", async () => {
+it("the menu of a tab renames the label and deletes it", async () => {
   await ready(desk);
-  await addLabel("解説", false);
+  await addLabel("解説");
   await waitFor(() => expect(selected("解説")).toBe("true"));
   await ordered("猫が窓の外を見る");
   const lessons = labelOf("解説").id;
@@ -231,12 +205,8 @@ it("the menu of a tab renames the label, makes it R18 or not, and deletes it", a
     "名前を変える",
     "左へ移動",
     expect.stringMatching(/^右へ移動/),
-    "R18 にする",
     expect.stringMatching(/^消す/),
   ]);
-  expect(
-    within(menu()!).queryByRole("menuitem", { name: /depot に書き出す/ }),
-  ).toBeNull();
   await fireEvent.click(item(/^名前を変える$/));
   const rename = () => screen.queryByRole("dialog", { name: "名前を変える" });
   const field = () => within(rename()!).getByRole("textbox");
@@ -259,21 +229,6 @@ it("the menu of a tab renames the label, makes it R18 or not, and deletes it", a
   await waitFor(() => expect(rename()).toBeNull());
   await focusOn(() => tab("講座"));
 
-  // the keyboard: R18, at once
-  await press("F10", { shiftKey: true });
-  await waitFor(() => expect(menu()).not.toBeNull());
-  await focusOn(() => within(menu()!).getAllByRole("menuitem")[0]);
-  await press("ArrowDown");
-  await press("ArrowDown");
-  await press("ArrowDown");
-  await press("ArrowDown");
-  expect(document.activeElement).toBe(item(/^R18 にする$/));
-  await press("Enter");
-  await focusOn(() => tab("講座 R18"));
-  expect(
-    desk.asked.filter((one) => one.method === "PATCH").map((one) => one.body),
-  ).toEqual([{ name: "未分類" }, { name: "講座" }, { r18: true }]);
-
   // a label with videos is not deleted, and the menu says why
   await press("ContextMenu");
   await waitFor(() => expect(menu()).not.toBeNull());
@@ -285,24 +240,8 @@ it("the menu of a tab renames the label, makes it R18 or not, and deletes it", a
   expect(menu()).not.toBeNull();
   await press("Escape");
   await waitFor(() => expect(menu()).toBeNull());
-  await focusOn(() => tab("講座 R18"));
+  await focusOn(() => tab("講座"));
   expect(desk.asked.some((one) => one.method === "DELETE")).toBe(false);
-
-  // back to an ordinary label: asked first, because its videos show everywhere again
-  await fireEvent.contextMenu(tab("講座 R18"));
-  await waitFor(() => expect(menu()).not.toBeNull());
-  await fireEvent.click(item(/^普通のラベルにする$/));
-  const asked = () =>
-    screen.queryByRole("dialog", { name: "普通のラベルにする" });
-  await focusOn(() => within(asked()!).getByRole("button", { name: "やめる" }));
-  await fireEvent.click(
-    within(asked()!).getByRole("button", { name: "普通にする" }),
-  );
-  await waitFor(() => expect(asked()).toBeNull());
-  expect(drawn(tab("講座"))).toBe(true);
-  expect(
-    desk.asked.filter((one) => one.method === "PATCH").at(-1)?.body,
-  ).toEqual({ r18: false });
 
   // emptied, it is deleted, and the default label takes its place
   await unfold(cards().at(-1)!);
@@ -383,8 +322,8 @@ const finger = (target: Element, type: string, x = 8) =>
 
 it("the tabs are worked with the keyboard and with a long press", async () => {
   await ready(desk);
-  await addLabel("解説", false);
-  await addLabel("別室", true);
+  await addLabel("解説");
+  await addLabel("別室");
   await click(tab("未分類"));
   await waitFor(() => expect(selected("未分類")).toBe("true"));
 
@@ -392,13 +331,13 @@ it("the tabs are worked with the keyboard and with a long press", async () => {
   await press("ArrowRight");
   expect(document.activeElement).toBe(tab("解説"));
   await press("End");
-  expect(document.activeElement).toBe(tab("別室 R18"));
+  expect(document.activeElement).toBe(tab("別室"));
   expect(selected("未分類")).toBe("true");
   await press("ArrowRight");
   expect(document.activeElement).toBe(tab("未分類"));
   await press("ArrowLeft");
   await press("Enter");
-  await waitFor(() => expect(selected("別室 R18")).toBe("true"));
+  await waitFor(() => expect(selected("別室")).toBe("true"));
 
   // a finger that rests on a tab opens its menu and does not open the tab
   const clock = fingers();
@@ -426,8 +365,8 @@ it("the tabs are worked with the keyboard and with a long press", async () => {
 
 it("reorders label tabs via menu, Alt+Arrow keys, and drag-and-drop, and rolls back on failure", async () => {
   await ready(desk);
-  await addLabel("解説", false);
-  await addLabel("本番", false);
+  await addLabel("解説");
+  await addLabel("本番");
   const tabNames = () =>
     screen.getAllByRole("tab").map((el) => el.textContent?.trim());
   await waitFor(() => expect(tabNames()).toEqual(["未分類", "解説", "本番"]));

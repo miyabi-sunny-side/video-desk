@@ -1,121 +1,38 @@
-//! The labels as tabs, and what the page says of their exports to the depot.
+//! The labels as tabs, and what the page says of their MP4 exports.
 use serde_json::{Value, json};
 use std::sync::Arc;
 
 use super::{
-    Group, LOOKS_AT_800, PAUSE, Page, Rig, box_of, click, in_sight, label, made, nothing_spills,
-    number, open_desk, play, press, sent, shows, to_list, within,
+    Group, PAUSE, Page, Rig, box_of, click, in_sight, label, made, nothing_spills, number,
+    open_desk, play, press, shows,
 };
 
-/// What the page says, under the open tab, about making the depot's label R18 with its label.
-const ZONING: &str = "desk.one('group', 'depot のラベル')";
-
-async fn a_depot_that_does_not_make_the_label_r18_is_told(page: Arc<Page>, desk: Arc<Rig>) {
-    // what the tab and the row say, and asking again, is page.export.test.ts's (jsdom); here,
-    // that the row, with the reason open, stays in the window
-    page.open(&desk.url("/")).await;
-    click(
-        &page,
-        "desk.tab('講座 R18 depot のラベルを R18 にできていません')",
-        Value::Null,
-    )
-    .await;
-    click(
-        &page,
-        &format!("desk.text('詳しく', {ZONING})"),
-        Value::Null,
-    )
-    .await;
-    page.until(
-        "the reason is told",
-        &format!("return {ZONING}?.textContent.includes('HTTP 500');"),
-        Value::Null,
-    )
-    .await;
-    for (theme, width) in LOOKS_AT_800 {
-        let at = format!("{theme}, {width}px");
-        page.look(theme, width, 800).await;
-        to_list(&page).await;
-        nothing_spills(&page, &at).await;
-        let row = box_of(&page, ZONING, Value::Null).await;
-        within(row, 0.0, f64::from(width), &at);
-        page.shot(&format!("zoning-failed-{theme}-{width}"), true)
-            .await;
-    }
-}
-
-async fn a_depot_that_does_not_rename_its_label_is_told(page: Arc<Page>, desk: Arc<Rig>) {
-    // what the tab and the row say, and asking again, is page.export.test.ts's (jsdom); here,
-    // that the row, with the reason open, stays in the window
-    page.open(&desk.url("/")).await;
-    click(
-        &page,
-        "desk.tab('講座 depot のラベル「旧講座」を付け替えられていません')",
-        Value::Null,
-    )
-    .await;
-    click(
-        &page,
-        &format!("desk.text('詳しく', {ZONING})"),
-        Value::Null,
-    )
-    .await;
-    page.until(
-        "the reason is told",
-        &format!("return {ZONING}?.textContent.includes('HTTP 500');"),
-        Value::Null,
-    )
-    .await;
-    for (theme, width) in [
-        ("light", 1280),
-        ("dark", 1280),
-        ("light", 800),
-        ("dark", 800),
-    ] {
-        let at = format!("{theme}, {width}px");
-        page.look(theme, width, 800).await;
-        to_list(&page).await;
-        nothing_spills(&page, &at).await;
-        let row = box_of(&page, ZONING, Value::Null).await;
-        within(row, 0.0, f64::from(width), &at);
-        page.shot(&format!("rename-failed-{theme}-{width}"), true)
-            .await;
-    }
-}
-
-async fn without_a_depot_or_ffmpeg_the_reason_is_beside_the_button(
-    page: Arc<Page>,
-    _desk: Arc<Rig>,
-) {
+async fn without_ffmpeg_the_reason_is_beside_the_button(page: Arc<Page>, _desk: Arc<Rig>) {
     // what the player says is page.export.test.ts's (jsdom); here, where it says it
-    for (depot, ffmpeg, why) in [
-        (false, true, "depot の設定がありません"),
-        (true, false, "サーバーに ffmpeg がありません"),
-    ] {
-        let other = open_desk(depot, ffmpeg).await;
-        made(&other, &[("instruction", "猫が窓の外を見る")]).await;
-        page.open(&other.url("/")).await;
-        play(&page, "未分類").await;
-        shows(&page, PAUSE, Value::Null).await;
-        let reason = format!("desk.text({}, desk.player())", json!(why));
-        let said = box_of(&page, &reason, Value::Null).await;
-        let button = box_of(
-            &page,
-            "desk.one('button', 'depot に書き出す', desk.player())",
-            Value::Null,
-        )
-        .await;
-        // on the same line, just before the button
-        assert!(said[0] + said[2] <= button[0], "{why}: {said:?} {button:?}");
-        assert!(
-            button[0] - (said[0] + said[2]) <= 16.0,
-            "{why}: {said:?} {button:?}"
-        );
-        assert!(
-            (said[1] + said[3] / 2.0 - (button[1] + button[3] / 2.0)).abs() <= 4.0,
-            "{why}: {said:?} {button:?}"
-        );
-    }
+    let why = "サーバーに ffmpeg がありません";
+    let other = open_desk(false).await;
+    made(&other, &[("instruction", "猫が窓の外を見る")]).await;
+    page.open(&other.url("/")).await;
+    play(&page, "未分類").await;
+    shows(&page, PAUSE, Value::Null).await;
+    let reason = format!("desk.text({}, desk.player())", json!(why));
+    let said = box_of(&page, &reason, Value::Null).await;
+    let button = box_of(
+        &page,
+        "desk.one('button', 'MP4 を書き出す', desk.player())",
+        Value::Null,
+    )
+    .await;
+    // on the same line, just before the button
+    assert!(said[0] + said[2] <= button[0], "{why}: {said:?} {button:?}");
+    assert!(
+        button[0] - (said[0] + said[2]) <= 16.0,
+        "{why}: {said:?} {button:?}"
+    );
+    assert!(
+        (said[1] + said[3] / 2.0 - (button[1] + button[3] / 2.0)).abs() <= 4.0,
+        "{why}: {said:?} {button:?}"
+    );
 }
 
 async fn tabs_moved_by_hand_stay_where_they_were_put(page: Arc<Page>, desk: Arc<Rig>) {
@@ -163,11 +80,11 @@ async fn what_the_export_says_is_in_sight_once_the_player_is_gone(page: Arc<Page
     play(&page, "解説").await;
     click(
         &page,
-        "desk.one('button', 'depot に書き出す', desk.player())",
+        "desk.one('button', 'MP4 を書き出す', desk.player())",
         Value::Null,
     )
     .await;
-    // ffmpeg joins the videos, and the depot is sent the file
+    // ffmpeg joins the videos, and offers the joined MP4 for download
     page.until_within(
         "the export is done",
         "return desk.exportRow()?.textContent.includes('書き出しました');",
@@ -253,60 +170,16 @@ async fn label_tabs_can_be_reordered_and_persist_across_reload(page: Arc<Page>, 
 
 pub(super) const GROUPS: &[Group] = &[
     (
-        set_up!(|desk| {
-            let course = label(&desk, "講座", false).await;
-            made(
-                &desk,
-                &[("instruction", "猫が窓の外を見る"), ("label", &course)],
-            )
-            .await;
-            label(&desk, "別の棚", false).await;
-            desk.set(
-                "depot_catalog.json",
-                &json!({"labels": {"講座": false}, "items": []}).to_string(),
-            );
-            desk.set("depot_label_refused", "");
-            let path = format!("/api/labels/{course}");
-            sent(&desk, reqwest::Method::PATCH, &path, json!({"r18": true})).await;
-        }),
-        &[test!(
-            "a depot that does not make the label R18 is told on the tab and under it, and is asked again",
-            a_depot_that_does_not_make_the_label_r18_is_told
-        )],
-    ),
-    (
-        set_up!(|desk| {
-            let course = label(&desk, "旧講座", false).await;
-            desk.set(
-                "depot_catalog.json",
-                &json!({"labels": {"旧講座": false}, "items": []}).to_string(),
-            );
-            desk.set("depot_label_refused", "");
-            let path = format!("/api/labels/{course}");
-            sent(
-                &desk,
-                reqwest::Method::PATCH,
-                &path,
-                json!({"name": "講座"}),
-            )
-            .await;
-        }),
-        &[test!(
-            "a depot that does not rename its label of the old name is told on the tab and under it",
-            a_depot_that_does_not_rename_its_label_is_told
-        )],
-    ),
-    (
         set_up!(|_desk| {}),
         &[test!(
-            "without a depot or without ffmpeg the player says why nothing can be written, beside its button",
-            without_a_depot_or_ffmpeg_the_reason_is_beside_the_button
+            "without ffmpeg the player says why nothing can be written, beside its button",
+            without_ffmpeg_the_reason_is_beside_the_button
         )],
     ),
     (
         set_up!(|desk| {
             for name in ["解説", "下書き", "保管", "資料", "練習"] {
-                label(&desk, name, false).await;
+                label(&desk, name).await;
             }
         }),
         &[test!(
@@ -316,19 +189,19 @@ pub(super) const GROUPS: &[Group] = &[
     ),
     (
         set_up!(|desk| {
-            let explained = label(&desk, "解説", false).await;
+            let explained = label(&desk, "解説").await;
             for words in ["一本目の動画", "二本目の動画", "三本目の動画"] {
                 made(&desk, &[("instruction", words), ("label", &explained)]).await;
             }
         }),
         &[test!(
-            "from the player the videos are written to the depot; another tab closes it",
+            "from the player the videos are written to a joined MP4; another tab closes it",
             what_the_export_says_is_in_sight_once_the_player_is_gone
         )],
     ),
     (
         set_up!(|desk| {
-            label(&desk, "解説", false).await;
+            label(&desk, "解説").await;
         }),
         &[test!(
             "the menu of a tab has no line and no room between its items",
@@ -337,8 +210,8 @@ pub(super) const GROUPS: &[Group] = &[
     ),
     (
         set_up!(|desk| {
-            label(&desk, "解説", false).await;
-            label(&desk, "本番", false).await;
+            label(&desk, "解説").await;
+            label(&desk, "本番").await;
         }),
         &[test!(
             "label tabs can be reordered via the tab menu and persist across reload",

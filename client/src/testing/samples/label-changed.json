@@ -1,15 +1,9 @@
 {
   "asked": "PATCH /api/labels/id-1",
   "body": {
-    "depot_mark": null,
-    "depot_rename": {
-      "failure": null,
-      "name": "解説"
-    },
     "id": "id-1",
     "jobs": 0,
     "name": "解説 2",
-    "r18": false,
     "videos": 0
   },
   "status": 200,

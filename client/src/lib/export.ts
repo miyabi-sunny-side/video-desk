@@ -1,14 +1,10 @@
 import type { Export, ExportStage, Info, Label } from "./api";
 
-const NO_DEPOT = "depot の設定がありません";
 const NO_FFMPEG = "サーバーに ffmpeg がありません";
 export const NO_VIDEOS = "出来た動画がありません";
 
-/** Why the videos of a label cannot be written to the depot now; `null` when they can. */
+/** Why the videos of a label cannot be joined for download now; `null` when they can. */
 export function exportBlock(info: Info | null, label: Label): string | null {
-  if (info && !info.depot) {
-    return NO_DEPOT;
-  }
   if (info && !info.ffmpeg) {
     return NO_FFMPEG;
   }
@@ -17,7 +13,7 @@ export function exportBlock(info: Info | null, label: Label): string | null {
 
 /** Whether an export is still under way. */
 export function exportRunning(exported: Export | null): boolean {
-  return exported?.phase === "joining" || exported?.phase === "sending";
+  return exported?.phase === "joining";
 }
 
 export interface ExportLine {
@@ -28,8 +24,6 @@ export interface ExportLine {
 const STOPPED: Record<ExportStage, string> = {
   join: "動画をつなげませんでした",
   changed: "動画かラベルが変わったので、書き出しを止めました",
-  label: "depot のラベルを R18 にできませんでした",
-  upload: "depot へ送れませんでした",
 };
 
 /** Where an export stands, in a few words. */
@@ -40,8 +34,6 @@ export function exportLine(exported: Export): ExportLine {
         text: `動画をつないでいます（${exported.videos} 本）`,
         tone: "busy",
       };
-    case "sending":
-      return { text: "depot へ送っています", tone: "busy" };
     case "done":
       return { text: "書き出しました", tone: "done" };
     case "failed":
@@ -55,8 +47,6 @@ export function exportLine(exported: Export): ExportLine {
 /** Why an export did not begin, as something the user can act on. */
 export function exportRefusal(error: string, message: string): string {
   switch (error) {
-    case "no_depot":
-      return NO_DEPOT;
     case "no_ffmpeg":
       return NO_FFMPEG;
     case "no_videos":

@@ -1,14 +1,13 @@
 #![allow(clippy::missing_errors_doc, clippy::missing_panics_doc)]
 
+pub mod assets;
 pub mod check;
 pub mod cli;
 pub mod comfy;
 pub mod config;
 pub mod depict;
-pub mod depot;
 pub mod desk;
 pub mod follow;
-pub mod gpu;
 pub mod hold;
 pub mod http;
 pub mod job;

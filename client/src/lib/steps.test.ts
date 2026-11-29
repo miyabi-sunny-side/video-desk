@@ -12,8 +12,8 @@ import {
 } from "./steps";
 import type { Pick } from "./view";
 
-const hat: Pick = { kind: "depot", source: "comfyui", path: "hat.png" };
-const sea: Pick = { kind: "depot", source: "comfyui", path: "sea.png" };
+const hat: Pick = { kind: "asset", id: "0000000000000001", name: "hat.png" };
+const sea: Pick = { kind: "asset", id: "0000000000000002", name: "sea.png" };
 const row = (instruction: string, refs: Pick[] = []) => ({
   instruction,
   refs,

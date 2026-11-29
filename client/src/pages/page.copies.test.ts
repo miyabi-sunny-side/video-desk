@@ -10,7 +10,7 @@ import {
 } from "@testing-library/svelte";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import type { DepotPicture } from "../lib/api";
+import type { Asset } from "../lib/api";
 import { fakeDesk, sample, type Desk } from "../testing/desk";
 import {
   addLabel,
@@ -59,10 +59,10 @@ function shown(name: string): string | null {
   return pictures[0]?.getAttribute("src") ?? null;
 }
 
-async function fromDepot(name: string) {
+async function fromLibrary(name: string) {
   await fireEvent.click(within(slot("設定画")).getAllByRole("button")[0]);
   const picker = screen.getByRole("dialog", { name: "設定画を選ぶ" });
-  await fireEvent.click(within(picker).getByRole("tab", { name: "depot" }));
+  await fireEvent.click(within(picker).getByRole("tab", { name: "すべて" }));
   await fireEvent.click(await within(picker).findByRole("button", { name }));
   await fireEvent.click(
     within(picker).getByRole("button", { name: "1 枚を入れる" }),
@@ -110,7 +110,7 @@ async function putBackThree() {
   await fill(words(), "三枚の絵の動画");
   await pictureInto("開始画", "開始画を選ぶ");
   await pictureInto("終了画", "終了画を選ぶ");
-  await fromDepot("執務室");
+  await fromLibrary("office.png");
   await order(desk, "三枚の絵の動画");
   await made("三枚の絵の動画");
   cleanup();
@@ -144,7 +144,6 @@ it("a job put back into the form, ordered with other words and deleted, leaves t
   expect(named(sent, "first")).toEqual(["file picture.png"]);
   expect(named(sent, "last")).toEqual(["file picture.png"]);
   expect(named(sent, "ref")).toEqual(["file office.png"]);
-  expect(sent.get("ref_depot")).toBe("threejs/office.png");
   const panel = await unfold(third);
   for (const name of ["開始画", "終了画", "設定画 1"]) {
     expect(within(panel).getByAltText(name)).toBeTruthy();
@@ -232,10 +231,10 @@ it("a still used next stays in the form when its take is deleted", async () => {
   expect(named(orders(desk).at(-1)!, "base")).toEqual([`file ${id}-2.png`]);
 });
 
-it("a picture the depot no longer has says so in its slot, stops the order, and is chosen again", async () => {
+it("an asset the library no longer has says so in its slot, stops the order, and is chosen again", async () => {
   await ready(desk);
   await fill(words(), "執務室の猫");
-  await fromDepot("執務室");
+  await fromLibrary("office.png");
   desk.fails("POST /api/jobs", sample("refused.gone"));
   await fireEvent.click(make());
 
@@ -273,13 +272,13 @@ it("a picture the depot no longer has says so in its slot, stops the order, and 
   expect(document.querySelector(".problem")).toBeNull();
 });
 
-it("under an R18 label a job put back into the form and deleted leaves the form its pictures, and they stay in the zone", async () => {
+it("under another label a job put back into the form and deleted leaves the form its pictures", async () => {
   await ready(desk);
-  await addLabel("別室", true);
+  await addLabel("別室");
   await waitFor(() =>
-    expect(tab("別室 R18").getAttribute("aria-selected")).toBe("true"),
+    expect(tab("別室").getAttribute("aria-selected")).toBe("true"),
   );
-  const zone = desk.labels.find((label) => label.name === "別室")!.id;
+  const other = desk.labels.find((label) => label.name === "別室")!.id;
   await pickMode("本動画カット");
   await fill(words(), "別室の一本目");
   await pictureInto("開始画", "開始画を選ぶ");
@@ -311,26 +310,25 @@ it("under an R18 label a job put back into the form and deleted leaves the form 
     expect(within(thirdPanel).getByAltText(name)).toBeTruthy();
   }
   const sent = orders(desk).at(-1)!;
-  expect(sent.get("label")).toBe(zone);
+  expect(sent.get("label")).toBe(other);
   expect(named(sent, "first")).toEqual(["file picture.png"]);
   expect(named(sent, "last")).toEqual(["file picture.png"]);
   expect(named(sent, "ref")).toEqual(["file picture.png"]);
 });
 
-it("under an R18 tab a picture of the label in the depot's zone is ordered, put back with the pencil and ordered again", async () => {
+it("under another tab an asset tagged with that label is ordered, put back, and ordered again", async () => {
   await ready(desk);
-  await addLabel("別室", true);
+  await addLabel("別室");
   await waitFor(() =>
-    expect(tab("別室 R18").getAttribute("aria-selected")).toBe("true"),
+    expect(tab("別室").getAttribute("aria-selected")).toBe("true"),
   );
-  const zone = desk.labels.find((label) => label.name === "別室")!.id;
+  const other = desk.labels.find((label) => label.name === "別室")!.id;
   await fill(words(), "別室の一本目");
   await pictureInto("設定画", "設定画を選ぶ");
   await order(desk, "別室の一本目");
   await made("別室の一本目");
-  const zoned = sample<{ pictures: DepotPicture[] }>("depot.zone").body
-    .pictures;
-  desk.stocks(zone, zoned);
+  const tagged = sample<{ assets: Asset[] }>("assets.label").body.assets;
+  desk.stocks(other, tagged);
 
   await toWorkbench();
   await fireEvent.click(
@@ -344,7 +342,7 @@ it("under an R18 tab a picture of the label in the depot's zone is ordered, put 
   await fireEvent.click(within(slot("設定画")).getAllByRole("button")[0]);
   const picker = screen.getByRole("dialog", { name: "設定画を選ぶ" });
   await fireEvent.click(
-    await within(picker).findByRole("button", { name: "picture.png" }),
+    await within(picker).findByRole("button", { name: "猫.png" }),
   );
   await fireEvent.click(
     within(picker).getByRole("button", { name: "1 枚を入れる" }),
@@ -353,10 +351,8 @@ it("under an R18 tab a picture of the label in the depot's zone is ordered, put 
   await waitFor(() => expect(cards()).toHaveLength(2));
   await made("別室の二本目");
   const sent = orders(desk).at(-1)!;
-  expect(sent.get("label")).toBe(zone);
-  expect(named(sent, "ref")).toEqual([
-    expect.stringMatching(/^depot:video-desk\/r18\/refs\//),
-  ]);
+  expect(sent.get("label")).toBe(other);
+  expect(named(sent, "ref")).toEqual([`asset:${tagged[0].id}`]);
 
   const second = cardOf("別室の二本目");
   const panel = await unfold(second);
@@ -364,19 +360,16 @@ it("under an R18 tab a picture of the label in the depot's zone is ordered, put 
   await waitFor(() => expect(shown("設定画")).toMatch(/^blob:/));
   await order(desk, "別室の三本目");
   const again = orders(desk).at(-1)!;
-  expect(again.get("label")).toBe(zone);
-  expect(named(again, "ref")).toEqual([
-    `file ${zoned[0].path.split("/").at(-1)}`,
-  ]);
-  expect(again.get("ref_depot")).toMatch(/^video-desk\/r18\/refs\//);
+  expect(again.get("label")).toBe(other);
+  expect(named(again, "ref")).toEqual([`file ${tagged[0].name}`]);
   quiet();
 });
 
-it("a job or a still sent on under an R18 tab goes into the R18 form when another tab is opened before its copies come", async () => {
+it("a job or a still sent on under one tab goes into that tab's form when another tab is opened before its copies come", async () => {
   await ready(desk);
-  await addLabel("別室", true);
+  await addLabel("別室");
   await waitFor(() =>
-    expect(tab("別室 R18").getAttribute("aria-selected")).toBe("true"),
+    expect(tab("別室").getAttribute("aria-selected")).toBe("true"),
   );
   await fill(words(), "別室の一本目");
   await pictureInto("設定画", "設定画を選ぶ");
@@ -396,7 +389,7 @@ it("a job or a still sent on under an R18 tab goes into the R18 form when anothe
   await letGo("GET /api/jobs/{}/pictures/{}");
   expect((words() as HTMLTextAreaElement).value).toBe("");
   expect(shown("設定画")).toBeNull();
-  await fireEvent.click(tab("別室 R18"));
+  await fireEvent.click(tab("別室"));
   await waitFor(() =>
     expect((words() as HTMLTextAreaElement).value).toBe("別室の一本目"),
   );
@@ -418,6 +411,6 @@ it("a job or a still sent on under an R18 tab goes into the R18 form when anothe
     screen.getByRole<HTMLInputElement>("radio", { name: "ラフ動画" }).checked,
   ).toBe(true);
   expect(shown("開始画")).toBeNull();
-  await fireEvent.click(tab("別室 R18"));
+  await fireEvent.click(tab("別室"));
   await waitFor(() => expect(shown("元画像")).toMatch(/^blob:/));
 });

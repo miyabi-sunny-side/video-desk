@@ -136,19 +136,13 @@ async function pick(select: HTMLSelectElement, text: string) {
   await fireEvent.change(select);
 }
 
-/** Adds a label through the window the "+" opens, of the kind `r18` says. */
-async function addLabel(name: string, r18: boolean) {
+/** Adds a label through the window the "+" opens. */
+async function addLabel(name: string) {
   await click(await screen.findByRole("button", { name: "ラベルを足す" }));
   const adding = dialog("ラベルを足す");
   await fill(
     within(adding).getByRole("textbox", { name: "ラベルの名前" }),
     name,
-  );
-  await fireEvent.change(
-    within(adding).getByRole("combobox", { name: "種類" }),
-    {
-      target: { value: String(r18) },
-    },
   );
   await click(button(adding, "足す"));
   await closed("ラベルを足す");
@@ -156,14 +150,14 @@ async function addLabel(name: string, r18: boolean) {
 
 it("the window of a picture gives the focus back to its slot, however it is closed", async () => {
   // other labels, for the tab of the window that shows another label's pictures
-  for (const [name, r18] of [
-    ["解説", false],
-    ["長い名前のラベルを横に並べて確かめる", false],
-    ["別室", true],
-    ["下書き", false],
-    ["保管", false],
-  ] as const) {
-    desk.label(name, r18);
+  for (const name of [
+    "解説",
+    "長い名前のラベルを横に並べて確かめる",
+    "別室",
+    "下書き",
+    "保管",
+  ]) {
+    desk.label(name);
   }
   await ready(desk);
   expect(await screen.findByRole("tab", { name: "保管" })).toBeTruthy();
@@ -191,9 +185,9 @@ it("the window of a picture gives the focus back to its slot, however it is clos
   // the tabs opened first, and another label chosen
   const refs = "設定画を選ぶ";
   await click(more());
-  await click(stockTab(dialog(refs), "depot"));
+  await click(stockTab(dialog(refs), "すべて"));
   expect(
-    await within(dialog(refs)).findByRole("button", { name: "執務室" }),
+    await within(dialog(refs)).findByRole("button", { name: "office.png" }),
   ).toBeTruthy();
   await closeBy(refs, "Escape");
   await focusOn(more);
@@ -206,7 +200,7 @@ it("the window of a picture gives the focus back to its slot, however it is clos
   await closeBy(refs, "×");
   await focusOn(more);
   await click(more());
-  await click(stockTab(dialog(refs), "depot"));
+  await click(stockTab(dialog(refs), "すべて"));
   await click(stockTab(dialog(refs), "同ラベル"));
   await closeBy(refs, "scrim");
   await focusOn(more);
@@ -216,11 +210,11 @@ it("a picture that goes into a slot, from the window, from a file, pasted or dro
   await ready(desk);
   await pickMode("本動画カット");
   const room = desk.info.max_refs;
-  // one picture from the depot: the slot is the one that changes it now
+  // one picture from the asset library: the slot is the one that changes it now
   await click(button(slot("開始画")));
   await click(
     await within(dialog("開始画を選ぶ")).findByRole("button", {
-      name: "執務室",
+      name: "office.png",
     }),
   );
   await closed("開始画を選ぶ");
@@ -243,10 +237,10 @@ it("a picture that goes into a slot, from the window, from a file, pasted or dro
 
   // reference pictures put in together: the empty slot after them, where more go in
   await click(button(empty()));
-  await click(stockTab(dialog("設定画を選ぶ"), "depot"));
+  await click(stockTab(dialog("設定画を選ぶ"), "すべて"));
   await click(
     await within(dialog("設定画を選ぶ")).findByRole("button", {
-      name: "執務室",
+      name: "office.png",
     }),
   );
   await click(button(dialog("設定画を選ぶ"), "1 枚を入れる"));
@@ -258,10 +252,10 @@ it("a picture that goes into a slot, from the window, from a file, pasted or dro
   expect(paste(pngs(room - 3), button(empty()))).toBe(true);
   await waitFor(() => expect(refSlots()).toHaveLength(room - 1));
   await click(button(empty()));
-  await click(stockTab(dialog("設定画を選ぶ"), "depot"));
+  await click(stockTab(dialog("設定画を選ぶ"), "すべて"));
   const refs = dialog("設定画を選ぶ");
-  await click(await within(refs).findByRole("button", { name: "執務室" }));
-  await click(button(refs, "threejs/other.png"));
+  await click(await within(refs).findByRole("button", { name: "office.png" }));
+  await click(button(refs, "other.png"));
   await click(button(refs, "2 枚を入れる"));
   await closed("設定画を選ぶ");
   expect(refSlots()).toHaveLength(room);
@@ -278,10 +272,10 @@ it("a picture that goes into a slot, from the window, from a file, pasted or dro
 
   // the last place filled from a file: the picture that went in
   await click(button(empty()));
-  await click(stockTab(dialog("設定画を選ぶ"), "depot"));
+  await click(stockTab(dialog("設定画を選ぶ"), "すべて"));
   await click(
     await within(dialog("設定画を選ぶ")).findByRole("button", {
-      name: "執務室",
+      name: "office.png",
     }),
   );
   await click(filesOf("設定画を選ぶ"));
@@ -291,10 +285,10 @@ it("a picture that goes into a slot, from the window, from a file, pasted or dro
 
   // a filled one changed: the same slot
   await click(button(slot("設定画 1"), "設定画 1を替える"));
-  await click(stockTab(dialog("設定画を選ぶ"), "depot"));
+  await click(stockTab(dialog("設定画を選ぶ"), "すべて"));
   await click(
     await within(dialog("設定画を選ぶ")).findByRole("button", {
-      name: "threejs/other.png",
+      name: "other.png",
     }),
   );
   await closed("設定画を選ぶ");
@@ -348,15 +342,15 @@ it("pictures pasted while the window of a slot is open go in as files chosen fro
 
   // reference pictures: those marked go in first, then the one pasted
   await click(button(empty()));
-  await click(stockTab(dialog("設定画を選ぶ"), "depot"));
+  await click(stockTab(dialog("設定画を選ぶ"), "すべて"));
   const office = await within(dialog("設定画を選ぶ")).findByRole("button", {
-    name: "執務室",
+    name: "office.png",
   });
   await click(office);
   await focusOn(() => office);
   expect(paste([png()], office)).toBe(true);
   await closed("設定画を選ぶ");
-  expect(shown("設定画 1")).toBe("/api/depot/thumb/threejs/office.png");
+  expect(shown("設定画 1")).toBe("/api/assets/06cea122f3543d97/thumb");
   expect(shown("設定画 2")).toMatch(/^blob:/);
   // a place is left: the empty slot after them, where more go in
   await focusOn(() => button(empty(), "設定画"));
@@ -387,16 +381,16 @@ it("pictures pasted while the window of a slot is open go in as files chosen fro
   filter.focus();
   // words alone are not the page's: the browser puts them into the filter, as the keys do
   expect(paste([], filter)).toBe(false);
-  await fill(filter, "執務室");
-  expect((filter as HTMLInputElement).value).toBe("執務室");
+  await fill(filter, "office");
+  expect((filter as HTMLInputElement).value).toBe("office");
   expect(
     await within(dialog("終了画を選ぶ")).findByRole("button", {
-      name: "執務室",
+      name: "office.png",
     }),
   ).toBeTruthy();
   expect(
     within(dialog("終了画を選ぶ")).queryByRole("button", {
-      name: "threejs/other.png",
+      name: "other.png",
     }),
   ).toBeNull();
   expect(shown("終了画")).toBeNull();
@@ -411,11 +405,11 @@ it("pictures pasted while the window of a slot is open go in as files chosen fro
   await click(button(slot("開始画"), "開始画を替える"));
   await click(
     await within(dialog("開始画を選ぶ")).findByRole("button", {
-      name: "執務室",
+      name: "office.png",
     }),
   );
   await closed("開始画を選ぶ");
-  // the depot loses it before the order is made: the desk refuses the order
+  // the library loses it before the order is made: the desk refuses the order
   desk.fails("POST /api/jobs", sample("refused.gone-first"));
   await fireEvent.click(make());
   const again = await within(slot("開始画")).findByRole("button", {
@@ -438,10 +432,10 @@ it("pictures pasted while the window of a slot is open go in as files chosen fro
   );
   expect(document.querySelector(".problem")).toBeNull();
 
-  // under an R18 tab the picture goes into the form of that tab
-  await addLabel("別室", true);
+  // under another tab the picture goes into the form of that tab
+  await addLabel("別室");
   await waitFor(() =>
-    expect(tab("別室 R18").getAttribute("aria-selected")).toBe("true"),
+    expect(tab("別室").getAttribute("aria-selected")).toBe("true"),
   );
   expect(shown("開始画")).toBeNull();
   await click(button(slot("開始画")));
@@ -450,7 +444,7 @@ it("pictures pasted while the window of a slot is open go in as files chosen fro
   expect(fileIn("開始画")).toBe("tall.png");
   await click(tab("未分類"));
   await waitFor(() => expect(fileIn("開始画")).toBe("again.png"));
-  await click(tab("別室 R18"));
+  await click(tab("別室"));
   await waitFor(() => expect(fileIn("開始画")).toBe("tall.png"));
 });
 
@@ -524,13 +518,15 @@ it("the windows of pictures and of deleting are opened, used and closed with the
   await press("Enter");
   await focusOn(() => filesOf("開始画を選ぶ"));
   await press("Tab");
-  await fill(document.activeElement as HTMLElement, "執務");
+  await fill(document.activeElement as HTMLElement, "office");
   await press("Escape");
   await closed("開始画を選ぶ");
   await focusOn(first);
   await press("Enter");
-  await within(dialog("開始画を選ぶ")).findByRole("button", { name: "執務室" });
-  await pressUntil(() => button(dialog("開始画を選ぶ"), "執務室"));
+  await within(dialog("開始画を選ぶ")).findByRole("button", {
+    name: "office.png",
+  });
+  await pressUntil(() => button(dialog("開始画を選ぶ"), "office.png"));
   await press("Enter");
   await closed("開始画を選ぶ");
   await focusOn(() => button(slot("開始画"), "開始画を替える"));
@@ -562,7 +558,7 @@ it("the windows of pictures and of deleting are opened, used and closed with the
   await press("Tab", { shiftKey: true });
   await focusOn(() => stockTab(dialog(refs), "同ラベル"));
   await press("ArrowLeft");
-  await focusOn(() => stockTab(dialog(refs), "depot"));
+  await focusOn(() => stockTab(dialog(refs), "すべて"));
   await press("Escape");
   await closed(refs);
   await focusOn(emptyRef);
@@ -570,8 +566,8 @@ it("the windows of pictures and of deleting are opened, used and closed with the
   await focusOn(() => filesOf(refs));
   await press("Tab", { shiftKey: true });
   await press("ArrowLeft");
-  await within(dialog(refs)).findByRole("button", { name: "執務室" });
-  await pressUntil(() => button(dialog(refs), "執務室"));
+  await within(dialog(refs)).findByRole("button", { name: "office.png" });
+  await pressUntil(() => button(dialog(refs), "office.png"));
   await press(" ");
   await pressUntil(() => button(dialog(refs), "1 枚を入れる"), "Tab", {
     shiftKey: true,
@@ -625,7 +621,7 @@ it("the windows of pictures and of deleting are opened, used and closed with the
 it("a label deleted from the menu of its tab, with the mouse or the keys, hands the focus on to the open tab", async () => {
   await ready(desk);
   for (const keys of [false, true]) {
-    await addLabel("棚", false);
+    await addLabel("棚");
     await click(tab("未分類"));
     await waitFor(() =>
       expect(tab("未分類").getAttribute("aria-selected")).toBe("true"),
@@ -662,13 +658,11 @@ it("an export put away hands the focus on to the first job of the list, or to th
   desk.exported("default", "done");
   // read now and then while nothing is under way
   await vi.advanceTimersByTimeAsync(10 * 1500);
-  const put = () => screen.getByRole("group", { name: "depot への書き出し" });
+  const put = () => screen.getByRole("group", { name: "動画の書き出し" });
   await waitFor(() => expect(put()).toBeTruthy());
   await click(within(put()).getByRole("button", { name: "閉じる" }));
   await waitFor(() =>
-    expect(
-      screen.queryByRole("group", { name: "depot への書き出し" }),
-    ).toBeNull(),
+    expect(screen.queryByRole("group", { name: "動画の書き出し" })).toBeNull(),
   );
   await focusOn(() => opener(cards()[0]));
 });

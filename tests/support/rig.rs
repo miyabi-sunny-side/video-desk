@@ -1,5 +1,5 @@
-//! The real binary of the desk, against stand-ins for ComfyUI, gpu-switch, the LLM and the
-//! depot (`fakes.py`), each rig in a directory of its own, on ports nothing else held.
+//! The real binary of the desk, against stand-ins for ComfyUI and the LLM (`fakes.py`), each rig
+//! in a directory of its own, on ports nothing else held.
 use std::{
     ffi::OsString,
     io::Cursor,
@@ -79,11 +79,9 @@ pub struct Rig {
     fakes: Child,
     server: Option<Child>,
     pub port: u16,
-    /// The ports of the stand-ins for ComfyUI, gpu-switch, the LLM and the depot.
+    /// The ports of the stand-ins for ComfyUI and the LLM.
     pub comfy: u16,
-    pub switch: u16,
     pub llm: u16,
-    pub depot: u16,
     /// The `PATH` the desk is started with, when it is not the one of the tests.
     pub tools: Option<OsString>,
     pub http: reqwest::Client,
@@ -105,7 +103,7 @@ impl Rig {
         let mut tries = 0..TRIES;
         let (ports, fakes) = loop {
             assert!(tries.next().is_some(), "the stand-ins did not start");
-            let ports: Vec<u16> = (0..4).map(|_| free_port()).collect();
+            let ports: Vec<u16> = (0..2).map(|_| free_port()).collect();
             let mut fakes = Command::new("python3")
                 .arg(format!("{SUPPORT}/fakes.py"))
                 .arg(dir.path())
@@ -125,9 +123,7 @@ impl Rig {
             server: None,
             port: free_port(),
             comfy: ports[0],
-            switch: ports[1],
-            llm: ports[2],
-            depot: ports[3],
+            llm: ports[1],
             tools: None,
             http: reqwest::Client::new(),
         }

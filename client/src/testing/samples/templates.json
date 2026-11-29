@@ -10,6 +10,7 @@
         "prompt": "Make the cat in <Picture 1> white like <Picture 2>.",
         "refs": [
           {
+            "asset": "efaccb605558a0b5",
             "file": "ref1.png",
             "height": 40,
             "name": "white.png",
@@ -25,6 +26,7 @@
         "prompt": "Thicken the lines.",
         "refs": [
           {
+            "asset": "efaccb605558a0b5",
             "file": "ref1.png",
             "height": 40,
             "name": "white.png",

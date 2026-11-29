@@ -1,26 +1,11 @@
-//! Writing the videos of a label to depot-server as one video.
+//! Joining the finished videos of a label into one MP4 for direct browser download.
 //!
-//! [`join::sequence`] says which videos and in which order, [`join::plan`] how `ffmpeg`
-//! joins them, and [`depot`] how the result is named and sent. This file runs those steps
-//! and keeps, for each label, where its last export stands.
-//!
-//! What comes from an R18 label stays in the zone on the way: the joined file is made under
-//! [`ZONE`], and the depot is told to make the label R18 before the file is sent. An export
-//! is broken off the moment its label or one of its videos is changed ([`Desk::stop_exports`]):
-//! what was joined may belong in a zone from then on. Another take chosen for a job it joins
-//! changes its video, and so does the take it joins being deleted.
-//!
-//! What an export was begun with is kept beside the file it joins into, for as long as it is
-//! under way: a desk that stops in the middle begins it anew when it starts again, and sends
-//! the file under the same name, so the depot holds it once.
-use super::{Desk, ZONE, keep_file, now, stamp};
-use crate::{
-    depot,
-    join::{self, Facts, Plan},
-};
-use reqwest::header;
-use serde::{Deserialize, Deserializer, Serialize, de::IgnoredAny};
-use serde_json::{Value, json};
+//! [`join::sequence`] chooses which videos and in which order, and [`join::plan`] builds the
+//! `ffmpeg` invocation. Finished exports are kept under `<state_dir>/exports/{label}.mp4` until
+//! dismissed, replaced by a new export, invalidated by label/video edits, or cleaned up on restart.
+use super::{Desk, now, stamp};
+use crate::join::{self, Facts, Plan};
+use serde::Serialize;
 use std::{
     collections::HashMap,
     ffi::OsString,
@@ -32,18 +17,12 @@ use std::{
 use tokio::sync::Notify;
 use tracing::{info, warn};
 
-/// The directory, under the state directory and under [`ZONE`] in it, the joined files are
-/// made in, beside what each export was begun with ([`Kept`]). Nothing stays there: the files
-/// of an export are removed when it was sent, or could not be.
+/// Directory under `state_dir` where joined MP4 files are written for download.
 pub(super) const DIR: &str = "exports";
 /// How long `ffprobe` may take to look at one video.
 const PROBING: Duration = Duration::from_secs(30);
 /// How long `ffmpeg` may take to join the videos of a label.
 const JOINING: Duration = Duration::from_mins(30);
-/// How long the depot may take to mark a label.
-const MARKING: Duration = Duration::from_secs(30);
-/// How long the depot may take to take the file.
-const SENDING: Duration = Duration::from_mins(30);
 /// The most characters of a reason that are kept.
 const REASON: usize = 400;
 
@@ -53,8 +32,6 @@ const REASON: usize = 400;
 pub enum Step {
     /// `ffmpeg` is joining the videos.
     Joining,
-    /// The depot is being told of the label and sent the file.
-    Sending,
     Done,
     Failed,
 }
@@ -65,12 +42,8 @@ pub enum Step {
 pub enum At {
     /// Reading the videos or joining them.
     Join,
-    /// The label, or a video that was joined, was changed in the meantime: nothing was sent.
+    /// The label, or a video that was joined, was changed in the meantime.
     Changed,
-    /// Making the depot's label R18.
-    Label,
-    /// Sending the file to the depot.
-    Upload,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -86,8 +59,12 @@ pub struct Export {
     /// How many videos are joined.
     pub videos: usize,
     pub started_unix: u64,
-    /// The page of the item in the depot, once it is there.
-    pub page: Option<String>,
+    /// Download path once `phase == Step::Done` (`/api/labels/{id}/export/video`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub download: Option<String>,
+    /// Suggested download filename once `phase == Step::Done`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filename: Option<String>,
     pub failure: Option<Stopped>,
 }
 
@@ -95,13 +72,11 @@ pub struct Export {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unstarted {
     NoSuchLabel,
-    /// The settings name no depot.
-    NoDepot,
     /// `ffmpeg` and `ffprobe` were not found when the desk started.
     NoFfmpeg,
     /// No video under the label is finished.
     NoVideos,
-    /// The label's videos are being written already.
+    /// The label's videos are being joined already.
     Running,
 }
 
@@ -119,48 +94,11 @@ pub(super) struct Order {
     /// The id of the label.
     pub(super) label: String,
     name: String,
-    r18: bool,
     /// The videos that are joined, in order, as the jobs were when the export began.
     parts: Vec<Part>,
-    depot: String,
     /// The moment the file is named after: when the export began.
     stamp: String,
     started_unix: u64,
-}
-
-/// What an export was begun with, as it is kept while it is under way. An export of an R18
-/// label keeps it in the zone: it names the jobs.
-#[derive(Debug, Serialize, Deserialize)]
-struct Kept {
-    label: String,
-    name: String,
-    r18: bool,
-    stamp: String,
-    started_unix: u64,
-    /// The jobs whose videos are joined, in order: the id of each, and the number of its take
-    /// that is joined, as `[id, take]`.
-    #[serde(deserialize_with = "jobs_of")]
-    parts: Vec<(String, u32)>,
-}
-
-/// Reads the jobs of a kept export. The versions before there were takes kept each as its
-/// id, and version 0.1.18 as `[id, pause]`, with whether the joined video paused after it:
-/// the video was that of the job's one take, and the pause is let go of.
-fn jobs_of<'de, D: Deserializer<'de>>(parts: D) -> Result<Vec<(String, u32)>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Part {
-        Take(String, u32),
-        Job(String),
-        Paused(String, IgnoredAny),
-    }
-    let parts = Vec::<Part>::deserialize(parts)?.into_iter();
-    Ok(parts
-        .map(|part| match part {
-            Part::Take(job, take) => (job, take),
-            Part::Job(job) | Part::Paused(job, _) => (job, 1),
-        })
-        .collect())
 }
 
 impl Order {
@@ -174,11 +112,12 @@ impl Order {
 /// An export under way.
 struct Run {
     order: Order,
-    /// The file the videos are joined into, the list `ffmpeg` reads when it copies them, and
-    /// what the export was begun with.
+    /// Final MP4 served by `GET /api/labels/{id}/export/video`.
     video: PathBuf,
+    /// Temporary MP4 path written while `ffmpeg` runs.
+    part_video: PathBuf,
+    /// Concat list file read by `ffmpeg` when copying streams.
     list: PathBuf,
-    kept: PathBuf,
     /// Told when the label or one of the videos is changed: the export ends there.
     stop: Notify,
 }
@@ -191,6 +130,43 @@ pub(super) struct Ledger {
     running: HashMap<String, Arc<Run>>,
     /// The moment the last file of each label was named after, by the label's name.
     stamps: HashMap<String, String>,
+}
+
+/// Builds a safe, portable MP4 download filename from a label name and timestamp.
+#[must_use]
+pub fn download_filename(label_name: &str, stamp: &str) -> String {
+    let cleaned: String = label_name
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+    let stem = if trimmed.is_empty() {
+        "video-desk"
+    } else {
+        trimmed
+    };
+    format!("{stem}-{stamp}.mp4")
+}
+
+/// Ensures consecutive exports of the same label within one second get distinct stamps.
+#[must_use]
+pub fn stamp_after(current: &str, previous: Option<&str>) -> String {
+    let Some(prev) = previous else {
+        return current.to_owned();
+    };
+    if prev == current {
+        return format!("{current}-2");
+    }
+    if let Some(suffix) = prev.strip_prefix(current).and_then(|s| s.strip_prefix('-'))
+        && let Ok(n) = suffix.parse::<u32>()
+    {
+        return format!("{current}-{}", n + 1);
+    }
+    current.to_owned()
 }
 
 /// Whether `ffmpeg` and `ffprobe` answer on this machine.
@@ -206,16 +182,11 @@ pub(super) fn tools() -> bool {
     })
 }
 
-/// Removes what a stopped server left half-made. What its exports under way were begun with
-/// stays, for [`Desk::resume_exports`].
+/// Removes files left in `exports/` by a previous run.
 pub(super) fn clear(state: &Path) {
-    for dir in [state.join(DIR), state.join(ZONE).join(DIR)] {
-        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if path.extension().is_none_or(|ext| ext != "json") {
-                let _ = std::fs::remove_file(path);
-            }
-        }
+    let dir = state.join(DIR);
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let _ = std::fs::remove_file(entry.path());
     }
 }
 
@@ -286,49 +257,6 @@ pub(crate) async fn concat_chain(clips: &[PathBuf], out: &Path) -> Result<(), St
     })
 }
 
-/// Writes down what an export was begun with, beside the file it joins into.
-fn write_down(run: &Run) -> std::io::Result<()> {
-    let order = &run.order;
-    let kept = Kept {
-        label: order.label.clone(),
-        name: order.name.clone(),
-        r18: order.r18,
-        stamp: order.stamp.clone(),
-        started_unix: order.started_unix,
-        parts: (order.parts.iter())
-            .map(|part| (part.job.clone(), part.take))
-            .collect(),
-    };
-    if let Some(home) = run.kept.parent() {
-        std::fs::create_dir_all(home)?;
-    }
-    keep_file(&run.kept, &serde_json::to_vec(&kept)?)
-}
-
-/// Why the depot did not answer, with what lay behind it, and without the address: it names
-/// a label or a picture.
-pub(super) fn unanswered(e: reqwest::Error) -> String {
-    let e = e.without_url();
-    let mut said = vec![format!("the depot did not answer: {e}")];
-    let mut cause = std::error::Error::source(&e);
-    while let Some(behind) = cause {
-        said.push(behind.to_string());
-        cause = behind.source();
-    }
-    said.join(": ")
-}
-
-/// What the depot answered to a request it did not carry out.
-pub(super) async fn refused(response: reqwest::Response) -> String {
-    let status = response.status();
-    let body = response.text().await.unwrap_or_default();
-    let said = serde_json::from_str::<Value>(&body)
-        .ok()
-        .and_then(|body| body["error"].as_str().map(str::to_owned))
-        .unwrap_or(body);
-    format!("the depot answered HTTP {status}: {said}")
-}
-
 impl Desk {
     pub(super) fn exports(&self) -> MutexGuard<'_, Ledger> {
         self.exports
@@ -349,7 +277,21 @@ impl Desk {
         Some(self.exports().last.get(label).cloned())
     }
 
-    /// Puts away the result of a label's last export.
+    /// Path and suggested download filename of a finished label export MP4.
+    #[must_use]
+    pub fn export_video(&self, label: &str) -> Option<(PathBuf, String)> {
+        self.lock().shelf.get(label)?;
+        let exports = self.exports();
+        let export = exports.last.get(label)?;
+        if export.phase != Step::Done {
+            return None;
+        }
+        let filename = export.filename.clone()?;
+        let path = self.exports_dir.join(format!("{label}.mp4"));
+        path.is_file().then_some((path, filename))
+    }
+
+    /// Puts away the result and file of a label's last export.
     pub fn forget_export(&self, label: &str) -> Result<(), Unstarted> {
         self.lock().shelf.get(label).ok_or(Unstarted::NoSuchLabel)?;
         let mut exports = self.exports();
@@ -357,17 +299,16 @@ impl Desk {
             return Err(Unstarted::Running);
         }
         exports.last.remove(label);
+        let _ = std::fs::remove_file(self.exports_dir.join(format!("{label}.mp4")));
         Ok(())
     }
 
     /// Breaks off the exports under way that `touched` holds for, because their label or one
-    /// of their videos is being changed. Called before the change moves any file, with the
-    /// book locked: what was joined so far is removed here and now, since it may belong in a
-    /// zone once the change is made. The export itself ends a moment later, as `changed`.
+    /// of their videos is being changed.
     pub(super) fn stop_exports(&self, touched: impl Fn(&Order) -> bool) {
         for run in self.exports().running.values() {
             if touched(&run.order) {
-                for file in [&run.video, &run.list, &run.kept] {
+                for file in [&run.part_video, &run.video, &run.list] {
                     let _ = std::fs::remove_file(file);
                 }
                 run.stop.notify_one();
@@ -379,16 +320,14 @@ impl Desk {
     pub(super) fn drop_exports(&self, label: &str) {
         self.stop_exports(|order| order.label == label);
         self.exports().last.remove(label);
+        let _ = std::fs::remove_file(self.exports_dir.join(format!("{label}.mp4")));
     }
 
-    /// Begins to join the finished videos of a label and to write the result to the depot.
+    /// Begins to join the finished videos of a label into one MP4 for download.
     /// Answers at once; [`Desk::exported`] tells how it goes on.
     pub fn export(self: &Arc<Self>, label: &str) -> Result<Export, Unstarted> {
-        // the book stays locked until the export is noted: a change to the label or its
-        // videos either comes before, and is in what is joined, or after, and breaks it off
         let book = self.lock();
         let kept = book.shelf.get(label).ok_or(Unstarted::NoSuchLabel)?;
-        let depot = self.config.depot.clone().ok_or(Unstarted::NoDepot)?;
         if !self.ffmpeg {
             return Err(Unstarted::NoFfmpeg);
         }
@@ -409,43 +348,34 @@ impl Desk {
         let order = Order {
             label: kept.id.clone(),
             name: kept.name.clone(),
-            r18: kept.r18,
             parts,
-            depot,
-            stamp: depot::stamp_after(&stamp(), last.as_deref()),
+            stamp: stamp_after(&stamp(), last.as_deref()),
             started_unix: now(),
         };
-        let export = self.begin(self.run_of(order), true);
+        let export = self.begin(self.run_of(order));
         drop(book);
         export.ok_or(Unstarted::Running)
     }
 
-    /// The export of `order`, with its files where its label has them.
     fn run_of(&self, order: Order) -> Arc<Run> {
-        let home = if order.r18 {
-            &self.zone_exports_dir
-        } else {
-            &self.exports_dir
-        };
         let label = &order.label;
         Arc::new(Run {
-            video: home.join(format!("{label}.mp4")),
-            list: home.join(format!("{label}.txt")),
-            kept: home.join(format!("{label}.json")),
+            video: self.exports_dir.join(format!("{label}.mp4")),
+            part_video: self.exports_dir.join(format!("{label}.mp4.part")),
+            list: self.exports_dir.join(format!("{label}.txt")),
             stop: Notify::new(),
             order,
         })
     }
 
-    /// Notes an export as under way and sets it going; `keep`: writes down what it was begun
-    /// with first. `None` while the label is being written already.
-    fn begin(self: &Arc<Self>, run: Arc<Run>, keep: bool) -> Option<Export> {
+    fn begin(self: &Arc<Self>, run: Arc<Run>) -> Option<Export> {
         let label = run.order.label.clone();
         let export = Export {
             phase: Step::Joining,
             videos: run.order.parts.len(),
             started_unix: run.order.started_unix,
-            page: None,
+            download: None,
+            filename: None,
             failure: None,
         };
         {
@@ -453,9 +383,7 @@ impl Desk {
             if exports.running.contains_key(&label) {
                 return None;
             }
-            if keep && let Err(e) = write_down(&run) {
-                warn!(%label, "the export is not kept across a restart: {e}");
-            }
+            let _ = std::fs::remove_file(&run.video);
             exports.running.insert(label.clone(), run.clone());
             exports.last.insert(label.clone(), export.clone());
             let order = &run.order;
@@ -469,88 +397,36 @@ impl Desk {
         Some(export)
     }
 
-    /// Begins anew the exports a stopped server left under way, as they were begun: the same
-    /// videos in the same order, sent under the same name. One whose label or videos are no
-    /// longer what they were, a job using another take among them, is given up.
-    pub(super) fn resume_exports(self: &Arc<Self>) {
-        for (home, zoned) in [(&self.exports_dir, false), (&self.zone_exports_dir, true)] {
-            for entry in std::fs::read_dir(home).into_iter().flatten().flatten() {
-                let path = entry.path();
-                if path.extension().is_none_or(|ext| ext != "json") {
-                    continue;
-                }
-                let kept = std::fs::read(&path).ok();
-                let kept = kept.and_then(|kept| serde_json::from_slice::<Kept>(&kept).ok());
-                // in its own place: an export of an R18 label in the zone, and only that
-                let order = kept.filter(|kept| kept.r18 == zoned).and_then(|kept| {
-                    let book = self.lock();
-                    let parts = kept.parts.iter().map(|(job, n)| {
-                        let job = book.jobs.iter().find(|known| known.id == *job)?;
-                        let take = job.using().filter(|take| take.n == *n)?;
-                        Some(Part {
-                            job: job.id.clone(),
-                            take: take.n,
-                            file: self.video_of(job, take)?,
-                        })
-                    });
-                    Some(Order {
-                        parts: parts.collect::<Option<Vec<Part>>>()?,
-                        depot: self.config.depot.clone()?,
-                        label: kept.label,
-                        name: kept.name,
-                        r18: kept.r18,
-                        stamp: kept.stamp,
-                        started_unix: kept.started_unix,
-                    })
-                });
-                let order = order.filter(|order| {
-                    self.ffmpeg && !order.parts.is_empty() && self.unchanged(order)
-                });
-                let Some(order) = order else {
-                    warn!(file = %path.display(), "an export a stopped server left is given up");
-                    let _ = std::fs::remove_file(&path);
-                    continue;
-                };
-                let run = self.run_of(order);
-                if run.kept != path {
-                    let _ = std::fs::remove_file(&path);
-                    continue;
-                }
-                info!(label = %run.order.label, "an export a stopped server left begins anew");
-                self.begin(run, false);
-            }
-        }
-    }
-
-    /// Runs an export to its end, or to the moment it is broken off, and notes how it ended.
-    /// The joined file is removed either way.
     async fn carry_out(&self, run: &Run) {
         let order = &run.order;
         let outcome = tokio::select! {
             biased;
-            () = run.stop.notified() => Err(self.broken_off(order).await),
+            () = run.stop.notified() => Err(stopped(At::Changed)(
+                "the label or one of its videos was changed while they were joined".into(),
+            )),
             outcome = self.write_out(run) => outcome,
         };
-        for file in [&run.video, &run.list, &run.kept] {
-            let _ = tokio::fs::remove_file(file).await;
+        let _ = tokio::fs::remove_file(&run.list).await;
+        let _ = tokio::fs::remove_file(&run.part_video).await;
+        if outcome.is_err() {
+            let _ = tokio::fs::remove_file(&run.video).await;
         }
         match &outcome {
-            Ok(_) => info!(label = %order.label, "written to the depot"),
-            // as with the jobs: what went wrong under an R18 label is on the page, not in the log
-            Err(stopped) if self.quiet(order, stopped.at) => {
-                warn!(label = %order.label, at = ?stopped.at, "export failed");
+            Ok((download, filename)) => {
+                info!(label = %order.label, %download, %filename, "export ready for download");
             }
             Err(stopped) => {
-                warn!(label = %order.label, at = ?stopped.at, "export failed: {}", stopped.message);
+                warn!(label = %order.label, at = ?stopped.at, "export failed");
             }
         }
         let mut exports = self.exports();
         exports.running.remove(&order.label);
         if let Some(export) = exports.last.get_mut(&order.label) {
             match outcome {
-                Ok(page) => {
+                Ok((download, filename)) => {
                     export.phase = Step::Done;
-                    export.page = page;
+                    export.download = Some(download);
+                    export.filename = Some(filename);
                 }
                 Err(stopped) => {
                     export.phase = Step::Failed;
@@ -560,55 +436,14 @@ impl Desk {
         }
     }
 
-    /// Whether the log leaves out why an export failed: under a label that is R18, was R18
-    /// when the export began, or is gone, and whenever something was changed under way.
-    fn quiet(&self, order: &Order, at: At) -> bool {
-        order.r18
-            || at == At::Changed
-            || self
-                .lock()
-                .shelf
-                .get(&order.label)
-                .is_none_or(|label| label.r18)
-    }
-
-    /// What is told of an export that was broken off. While the file was being sent, the
-    /// depot may have had all of it already: when the label is R18 by now, the depot's label
-    /// is made R18 as well, so that whatever arrived is in the zone there. If the depot does
-    /// not do that, this is what went wrong.
-    async fn broken_off(&self, order: &Order) -> Stopped {
-        let changed = "the label or one of its videos was changed while they were written out";
-        let sending = self
-            .exports()
-            .last
-            .get(&order.label)
-            .is_some_and(|export| export.phase == Step::Sending);
-        if !sending {
-            return stopped(At::Changed)(format!("{changed}: nothing was sent"));
-        }
-        let zoned = !order.r18 && self.lock().shelf.r18(&order.label);
-        if !zoned {
-            return stopped(At::Changed)(format!("{changed}: the upload was broken off"));
-        }
-        match self
-            .mark(&order.depot, &depot::label_name(&order.name))
-            .await
-        {
-            Ok(_) => stopped(At::Changed)(format!(
-                "{changed}: the upload was broken off, and the depot's label was made R18"
-            )),
-            Err(e) => stopped(At::Label)(format!(
-                "the label was made R18 while its videos were sent. The upload was broken off, \
-                 but the depot may have taken the file, and its label could not be made R18: \
-                 {e}. Make the label R18 in the depot"
-            )),
-        }
-    }
-
-    /// Joins the videos and sends the result. Answers with the page of the item.
-    async fn write_out(&self, run: &Run) -> Result<Option<String>, Stopped> {
+    /// Joins the videos into `run.video` and answers with `(download_url, filename)`.
+    async fn write_out(&self, run: &Run) -> Result<(String, String), Stopped> {
         let Run {
-            order, video, list, ..
+            order,
+            video,
+            part_video,
+            list,
+            ..
         } = run;
         let join = stopped(At::Join);
         {
@@ -633,45 +468,33 @@ impl Desk {
                     tokio::fs::write(list, join::list(&files))
                         .await
                         .map_err(|e| join(e.to_string()))?;
-                    join::copy_args(list, video)
+                    join::copy_args(list, part_video)
                 }
-                Plan::Fit(frame) => join::fit_args(&clips, &frame, video),
+                Plan::Fit(frame) => join::fit_args(&clips, &frame, part_video),
             };
             let joined = run_tool("ffmpeg", args, JOINING).await;
             let _ = tokio::fs::remove_file(list).await;
             joined.map_err(&join)?;
         }
 
-        if let Some(export) = self.exports().last.get_mut(&order.label) {
-            export.phase = Step::Sending;
-        }
         if !self.unchanged(order) {
             return Err(stopped(At::Changed)(
-                "the label or one of its videos was changed while they were written out: nothing was sent"
-                    .into(),
+                "the label or one of its videos was changed while they were joined".into(),
             ));
         }
-        let name = depot::label_name(&order.name);
-        let name = if order.r18 {
-            self.mark(&order.depot, &name)
-                .await
-                .map_err(stopped(At::Label))?
-        } else {
-            name
-        };
-        self.send(order, &name, video)
+        tokio::fs::rename(part_video, video)
             .await
-            .map_err(stopped(At::Upload))
+            .map_err(|e| join(e.to_string()))?;
+        let download = format!("/api/labels/{}/export/video", order.label);
+        let filename = download_filename(&order.name, &order.stamp);
+        Ok((download, filename))
     }
 
-    /// Whether the label is what it was when the export began, and every video that was
-    /// joined is still under it, the take its job uses. [`Desk::stop_exports`] breaks an
-    /// export off when that changes; this is asked once more before anything is sent.
     fn unchanged(&self, order: &Order) -> bool {
         let book = self.lock();
         book.shelf
             .get(&order.label)
-            .is_some_and(|label| label.r18 == order.r18 && label.name == order.name)
+            .is_some_and(|label| label.name == order.name)
             && order.parts.iter().all(|part| {
                 book.jobs.iter().any(|job| {
                     job.id == part.job
@@ -680,98 +503,42 @@ impl Desk {
                 })
             })
     }
-
-    /// Makes the depot's label R18 and answers with its name as the depot keeps it.
-    pub(super) async fn mark(&self, depot: &str, name: &str) -> Result<String, String> {
-        let response = self
-            .http
-            .put(depot::label_url(depot, name)?)
-            .json(&json!({"r18": true}))
-            .timeout(MARKING)
-            .send()
-            .await
-            .map_err(unanswered)?;
-        if !response.status().is_success() {
-            return Err(refused(response).await);
-        }
-        let label: Value = response.json().await.map_err(|e| e.to_string())?;
-        match (label["name"].as_str(), label["r18"].as_bool()) {
-            (Some(name), Some(true)) => Ok(name.to_owned()),
-            _ => Err("the depot did not make the label R18".into()),
-        }
-    }
-
-    /// Sends the joined video to the depot, under `label` there.
-    async fn send(
-        &self,
-        order: &Order,
-        label: &str,
-        video: &Path,
-    ) -> Result<Option<String>, String> {
-        let path = depot::item_path(&depot::file_name(&order.name, &order.stamp), order.r18);
-        let url = depot::upload_url(&order.depot, &path, label, order.r18, None)?;
-        let file = tokio::fs::File::open(video)
-            .await
-            .map_err(|e| e.to_string())?;
-        let size = file.metadata().await.map_err(|e| e.to_string())?.len();
-        let response = self
-            .http
-            .put(url)
-            .header(header::CONTENT_TYPE, "video/mp4")
-            .header(header::CONTENT_LENGTH, size)
-            .body(file)
-            .timeout(SENDING)
-            .send()
-            .await
-            .map_err(|e| format!("the depot did not answer: {e}"))?;
-        if !response.status().is_success() {
-            return Err(refused(response).await);
-        }
-        let placed: Value = response.json().await.map_err(|e| e.to_string())?;
-        Ok(placed["page"].as_str().map(str::to_owned))
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn kept(parts: &Value) -> Value {
-        json!({
-            "label": "study", "name": "解説", "r18": false, "stamp": "20261126-101500",
-            "started_unix": 1_795_000_000_u64, "parts": parts,
-        })
-    }
-
-    fn parts(parts: &[(&str, u32)]) -> Vec<(String, u32)> {
-        parts
-            .iter()
-            .map(|(job, take)| ((*job).to_owned(), *take))
-            .collect()
-    }
-
     #[test]
-    fn what_an_export_was_begun_with_is_written_as_its_jobs_and_their_takes_in_order() {
-        let read: Kept =
-            serde_json::from_value(kept(&json!([["a", 1], ["b", 3]]))).expect("readable");
-        assert_eq!(read.parts, parts(&[("a", 1), ("b", 3)]));
-        let written = serde_json::to_value(&read).expect("JSON");
-        assert_eq!(written, kept(&json!([["a", 1], ["b", 3]])));
-    }
-
-    #[test]
-    fn an_export_an_earlier_version_kept_is_read_as_the_first_takes_of_its_jobs() {
-        let before = kept(&json!(["a", "b"]));
-        let read: Kept = serde_json::from_value(before).expect("readable");
-        assert_eq!(read.parts, parts(&[("a", 1), ("b", 1)]));
-        let earlier = kept(&json!([["a", true], ["b", false], ["c", true]]));
-        let read: Kept = serde_json::from_value(earlier).expect("readable");
+    fn download_filename_sanitizes_label_names() {
         assert_eq!(
-            read.parts,
-            parts(&[("a", 1), ("b", 1), ("c", 1)]),
-            "the pauses are let go of"
+            download_filename("モカダンス", "20261130-050000"),
+            "モカダンス-20261130-050000.mp4"
         );
-        let written = serde_json::to_value(&read).expect("JSON");
-        assert_eq!(written["parts"], json!([["a", 1], ["b", 1], ["c", 1]]));
+        assert_eq!(
+            download_filename("a/b:c*?", "20261130-050000"),
+            "a_b_c__-20261130-050000.mp4"
+        );
+        assert_eq!(
+            download_filename("...", "20261130-050000"),
+            "video-desk-20261130-050000.mp4"
+        );
+    }
+
+    #[test]
+    fn stamp_after_deduplicates_within_same_second() {
+        assert_eq!(stamp_after("20261130-050000", None), "20261130-050000");
+        assert_eq!(
+            stamp_after("20261130-050000", Some("20261130-050000")),
+            "20261130-050000-2"
+        );
+        assert_eq!(
+            stamp_after("20261130-050000", Some("20261130-050000-2")),
+            "20261130-050000-3"
+        );
+        assert_eq!(
+            stamp_after("20261130-050001", Some("20261130-050000-3")),
+            "20261130-050001"
+        );
     }
 }

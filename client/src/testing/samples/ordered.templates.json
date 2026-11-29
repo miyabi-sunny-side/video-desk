@@ -37,6 +37,7 @@
       "last": null,
       "refs": [
         {
+          "asset": "efaccb605558a0b5",
           "file": "ref1.png",
           "height": 40,
           "name": "white.png",
@@ -76,6 +77,7 @@
         "prompt": "Thin the lines.",
         "refs": [
           {
+            "asset": "efaccb605558a0b5",
             "file": "step2-ref1.png",
             "height": 40,
             "name": "white.png",

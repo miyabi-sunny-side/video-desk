@@ -59,11 +59,11 @@
         "sends": 1,
         "took": {
           "generating": 60,
-          "swapping": null,
-          "waiting": 60,
+          "swapping": 60,
+          "waiting": null,
           "writing": 60
         },
-        "video": "tmp/id-6_00001_.mp4",
+        "video": "video.mp4",
         "waiting_for": []
       },
       {
@@ -87,10 +87,10 @@
         "took": {
           "generating": 60,
           "swapping": null,
-          "waiting": 60,
+          "waiting": null,
           "writing": null
         },
-        "video": "tmp/id-6-t2_00001_.mp4",
+        "video": "video-2.mp4",
         "waiting_for": []
       },
       {
@@ -123,12 +123,12 @@
     ],
     "took": {
       "generating": 60,
-      "swapping": null,
-      "waiting": 60,
+      "swapping": 60,
+      "waiting": null,
       "writing": 60
     },
     "using": 1,
-    "video": "tmp/id-6_00001_.mp4",
+    "video": "video.mp4",
     "waiting_for": [],
     "wording": "written"
   },

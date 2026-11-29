@@ -112,14 +112,14 @@ it("a video in the making shows where it stands and can be stopped", async () =>
   expect(stopped()).toEqual([second.id, first.id]);
 });
 
-it("waiting for the GPU names who is busy", async () => {
+it("waiting for ComfyUI shows who is busy", async () => {
   await ready(desk);
   const job = await order(desk, "猫");
   desk.becomes(job.id, "waiting");
   await poll();
   await waitFor(() =>
     expect(standing(cardOf("猫"))).toBe(
-      "Render の仕事が終わるのを待っています",
+      "ComfyUI の仕事が終わるのを待っています",
     ),
   );
   desk.becomes(job.id, "done");

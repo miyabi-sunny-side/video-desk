@@ -171,47 +171,52 @@ const IMAGE_B: &str = "画像 B（名前の長い、もう 1 つの系統のも�
 const IMAGE_Q: &str = "画像 Q";
 const IMAGE_Q_FULL: &str = "画像 Q 35（多い step で丁寧に作る、名前の長いもの）";
 
-/// Starts a desk for the page tests, with a depot of two pictures and ffmpeg.
+/// Starts a desk for the page tests, with two local assets and ffmpeg.
 async fn start_desk() -> Rig {
-    open_desk(true, true).await
+    open_desk(true).await
 }
 
-/// Starts a desk for the page tests: with a depot of two pictures or none, and with ffmpeg on
-/// its path or none.
-async fn open_desk(depot: bool, ffmpeg: bool) -> Rig {
+/// Starts a desk for the page tests, with two local assets and ffmpeg on its path or none.
+async fn open_desk(ffmpeg: bool) -> Rig {
     let mut desk = Rig::stand_ins();
-    let place = if depot {
-        format!("depot: http://127.0.0.1:{}\n", desk.depot)
-    } else {
-        String::new()
-    };
     let settings = format!(
-        "comfyui: http://127.0.0.1:{comfy}\noutput_dir: {output}\ngpu:\n  switch: http://127.0.0.1:{switch}\n  tenant: video\nllm:\n  url: http://127.0.0.1:{llm}/v1\n{place}model:\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n{MODELS}",
+        "comfyui: http://127.0.0.1:{comfy}\nllm:\n  url: http://127.0.0.1:{llm}/v1\nmodel:\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n{MODELS}",
         comfy = desk.comfy,
-        output = desk.path("output").display(),
-        switch = desk.switch,
         llm = desk.llm,
     );
-    std::fs::create_dir_all(desk.path("depot/threejs")).unwrap();
-    for name in ["office.png", "other.png"] {
-        std::fs::write(desk.path(&format!("depot/threejs/{name}")), png(32, 18)).unwrap();
-    }
-    let picture = |path: &str, modified: u64, title: Value, labels: Value| {
-        json!({"kind": "image", "source": "threejs", "path": path, "modified_ms": modified,
-            "trashed_ms": null, "title": title, "labels": labels, "width": 2, "height": 1})
-    };
-    let catalog = json!({"items": [
-        picture("office.png", 2, json!("執務室"), json!(["moca"])),
-        picture("other.png", 1, Value::Null, json!([])),
-    ]});
-    desk.set("depot.json", &catalog.to_string());
     if !ffmpeg {
         let tools = desk.path("tools");
         std::fs::create_dir(&tools).unwrap();
         desk.tools = Some(tools.into_os_string());
     }
     desk.start(&settings).await;
+    // Two distinct reusable assets available in the "すべて" tab (not tagged to "default" so
+    // the default label's own tab starts empty).
+    add_asset(&desk, "other.png", None, png(32, 18)).await;
+    add_asset(&desk, "office.png", None, png(34, 18)).await;
     desk
+}
+
+/// Uploads one image into the local asset library, optionally tagging `label_id`, and returns its id.
+async fn add_asset(desk: &Rig, name: &str, label_id: Option<&str>, bytes: Vec<u8>) -> String {
+    let part = reqwest::multipart::Part::bytes(bytes)
+        .file_name(name.to_owned())
+        .mime_str("image/png")
+        .unwrap();
+    let mut form = reqwest::multipart::Form::new().part("file", part);
+    if let Some(label_id) = label_id {
+        form = form.text("label", label_id.to_owned());
+    }
+    let answer = desk
+        .http
+        .post(desk.url("/api/assets"))
+        .multipart(form)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status(), 201, "add asset {name}");
+    let body: Value = answer.json().await.unwrap();
+    body["id"].as_str().unwrap().to_owned()
 }
 
 // ---- the desk's API: what a group begins with ----
@@ -304,11 +309,11 @@ async fn arrange(desk: &Rig, ids: &[String]) {
 }
 
 /// Adds a label, and answers with its id.
-async fn label(desk: &Rig, name: &str, r18: bool) -> String {
+async fn label(desk: &Rig, name: &str) -> String {
     let answer = desk
         .http
         .post(desk.url("/api/labels"))
-        .json(&json!({"name": name, "r18": r18}))
+        .json(&json!({"name": name}))
         .send()
         .await
         .unwrap();

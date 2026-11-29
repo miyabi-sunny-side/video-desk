@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use super::{
     Group, Hand, LOOKS, MARK_SHOWS, MODEL_B, Page, Rig, box_of, cards_are, choose_model, click,
-    enable_reorder, fill, job, long_words, made, nothing_spills, number, photo_on_its_side, play,
-    press, shows, to_list, to_workbench, unfold, until_is, wholly_in_sight, within,
+    enable_reorder, fill, job, jobs, long_words, made, nothing_spills, number, photo_on_its_side,
+    play, press, shows, to_list, to_workbench, unfold, until_is, wholly_in_sight, within,
 };
 
 /// The cards of an empty desk become one: the words are ordered with the form.
@@ -130,26 +130,26 @@ async fn the_form_spills_nothing(page: &Page) {
     fill(page, "desk.words()", &long_words()).await;
     let first = "desk.one('button', undefined, desk.slot('開始画'))";
     click(page, first, Value::Null).await;
-    let pick_first = "desk.one('button', '執務室', desk.dialog('開始画を選ぶ'))";
+    let pick_first = "desk.one('button', 'office.png', desk.dialog('開始画を選ぶ'))";
     click(page, pick_first, Value::Null).await;
     let add_ref = "desk.one('button', undefined, desk.slot('設定画'))";
     click(page, add_ref, Value::Null).await;
     let refs = "desk.dialog('設定画を選ぶ')";
     click(
         page,
-        &format!("desk.one('tab', 'depot', {refs})"),
+        &format!("desk.one('tab', 'すべて', {refs})"),
         Value::Null,
     )
     .await;
     click(
         page,
-        &format!("desk.one('button', '執務室', {refs})"),
+        &format!("desk.one('button', 'office.png', {refs})"),
         Value::Null,
     )
     .await;
     click(
         page,
-        &format!("desk.one('button', 'threejs/other.png', {refs})"),
+        &format!("desk.one('button', 'other.png', {refs})"),
         Value::Null,
     )
     .await;
@@ -366,14 +366,24 @@ async fn what_opens_spills_nothing(page: &Page, theme: &str, width: u32) {
     click(page, "desk.tab('未分類')", Value::Null).await;
 }
 
-/// Writing a label's videos to the depot: a failure with its reason, then the result.
+/// Joining a label's videos into a downloadable MP4: a failure with its reason, then the result.
 async fn the_export_spills_nothing(page: &Page, desk: &Rig) {
     page.look("dark", 1280, 800).await;
-    desk.set("depot_full", "");
     play(page, "未分類").await;
+    let done = jobs(desk, "default")
+        .await
+        .into_iter()
+        .find(|j| j["phase"] == "done")
+        .unwrap();
+    let video_path = desk.path(&format!(
+        "state/jobs/{}/video.mp4",
+        done["id"].as_str().unwrap()
+    ));
+    let original = std::fs::read(&video_path).unwrap();
+    std::fs::write(&video_path, b"not a valid video").unwrap();
     click(
         page,
-        "desk.one('button', 'depot に書き出す', desk.player())",
+        "desk.one('button', 'MP4 を書き出す', desk.player())",
         Value::Null,
     )
     .await;
@@ -382,7 +392,7 @@ async fn the_export_spills_nothing(page: &Page, desk: &Rig) {
         "the export fails",
         "return desk.one('status', undefined, desk.exportRow())?.textContent.trim();",
         Value::Null,
-        json!("depot へ送れませんでした"),
+        json!("動画をつなげませんでした"),
     )
     .await;
     click(page, "desk.text('詳しく', desk.exportRow())", Value::Null).await;
@@ -394,7 +404,7 @@ async fn the_export_spills_nothing(page: &Page, desk: &Rig) {
             .await;
     }
     page.look("dark", 1280, 800).await;
-    desk.clear("depot_full");
+    std::fs::write(&video_path, &original).unwrap();
     click(
         page,
         "desk.one('button', 'もう一度書き出す', desk.exportRow())",
@@ -403,7 +413,7 @@ async fn the_export_spills_nothing(page: &Page, desk: &Rig) {
     .await;
     shows(
         page,
-        "desk.one('link', undefined, desk.exportRow())",
+        "desk.one('link', 'MP4 をダウンロード', desk.exportRow())",
         Value::Null,
     )
     .await;
@@ -416,19 +426,19 @@ async fn the_export_spills_nothing(page: &Page, desk: &Rig) {
     }
 }
 
-/// Five labels, one of them R18, and one with a long name.
+/// Five labels, including one with a long name.
 async fn five_labels(desk: &Rig) {
-    for (name, r18) in [
-        ("解説", false),
-        ("長い名前のラベルを横に並べて確かめる", false),
-        ("別室", true),
-        ("下書き", false),
-        ("保管", false),
+    for name in [
+        "解説",
+        "長い名前のラベルを横に並べて確かめる",
+        "別室",
+        "下書き",
+        "保管",
     ] {
         let answer = desk
             .http
             .post(desk.url("/api/labels"))
-            .json(&json!({"name": name, "r18": r18}))
+            .json(&json!({"name": name}))
             .send()
             .await
             .unwrap();

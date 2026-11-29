@@ -3,10 +3,9 @@
   "body": {
     "export": {
       "failure": {
-        "at": "label",
-        "message": "the depot answered HTTP 500 Internal Server Error: the catalog could not be written"
+        "at": "changed",
+        "message": "the label or one of its videos was changed while they were joined"
       },
-      "page": null,
       "phase": "failed",
       "started_unix": 1800000000,
       "videos": 1

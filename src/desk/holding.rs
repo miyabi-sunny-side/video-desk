@@ -5,11 +5,7 @@
 //! a hold that ran out while it was stopped.
 use super::{Desk, keep_file, now};
 use crate::hold::{self, Holds, Minutes, Put, Standing};
-use std::{
-    path::Path,
-    sync::{MutexGuard, atomic::Ordering},
-    time::Duration,
-};
+use std::{path::Path, sync::MutexGuard, time::Duration};
 use tracing::{info, warn};
 
 /// The file, under the state directory, the holds are kept in.
@@ -96,7 +92,7 @@ impl Desk {
         self.held();
         let holds = self.holding();
         let book = self.lock();
-        Standing::of(&holds, &book.jobs, self.borrowed.load(Ordering::SeqCst))
+        Standing::of(&holds, &book.jobs, false)
     }
 
     /// Where the queue stands once the desk is idle, or once `wait` has gone by.

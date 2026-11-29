@@ -3,7 +3,6 @@
   "body": {
     "export": {
       "failure": null,
-      "page": null,
       "phase": "joining",
       "started_unix": 1800000000,
       "videos": 2

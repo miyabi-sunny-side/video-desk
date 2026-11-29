@@ -26,7 +26,7 @@
     videos: string[];
     /** Where each video is served, by its id: the file of the take its job uses. */
     sources?: Record<string, string>;
-    /** Why the videos cannot be written to the depot now; `null` when they can. */
+    /** Why the videos cannot be joined for download now; `null` when they can. */
     blocked: string | null;
     /** The id of the video on the stage; `null` until one is there. */
     current?: string | null;
@@ -677,7 +677,7 @@
       disabled={blocked !== null}
       onclick={onexport}
     >
-      depot に書き出す
+      MP4 を書き出す
     </button>
   </div>
 </div>

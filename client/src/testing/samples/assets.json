@@ -1,0 +1,29 @@
+{
+  "asked": "GET /api/assets",
+  "body": {
+    "assets": [
+      {
+        "created_unix": 1800000000,
+        "file": "06cea122f3543d97.png",
+        "height": 1,
+        "id": "06cea122f3543d97",
+        "labels": [
+          "default"
+        ],
+        "name": "office.png",
+        "width": 2
+      },
+      {
+        "created_unix": 1800000000,
+        "file": "dcba40d46c60bb7c.png",
+        "height": 1,
+        "id": "dcba40d46c60bb7c",
+        "labels": [],
+        "name": "other.png",
+        "width": 3
+      }
+    ]
+  },
+  "status": 200,
+  "type": "application/json"
+}

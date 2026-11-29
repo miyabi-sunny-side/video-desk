@@ -2,30 +2,26 @@
 //! the stills.
 use crate::tags::Tags;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::PathBuf};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     /// ComfyUI, for example `http://127.0.0.1:8188`.
     pub comfyui: String,
-    /// The directory ComfyUI saves into. The videos are read from here.
-    pub output_dir: PathBuf,
     /// Run pure upscale takes on a dedicated worker lane in parallel with video/still generation
-    /// (for multi-GPU ComfyUI routers such as `comfy-router`). Defaults to `false`.
+    /// (for multi-GPU ComfyUI routers). Defaults to `false`.
     #[serde(default)]
     pub parallel_upscale: bool,
     /// Have the desk call `POST /free` when switching models. Set `false` when a ComfyUI reverse
     /// proxy manages per-backend model unloading itself. Defaults to `true`.
     #[serde(default = "default_true")]
     pub manage_models: bool,
-    /// The switch that hands the GPU out. Without it the GPU is taken to be free.
+    /// Delete ComfyUI prompt history entries and overwrite uploaded input files after each take
+    /// finishes. Useful for privacy-focused instances. Defaults to `false`.
     #[serde(default)]
-    pub gpu: Option<Gpu>,
+    pub clean_comfyui: bool,
     pub llm: Llm,
-    /// depot-server, to pick pictures that are already there.
-    #[serde(default)]
-    pub depot: Option<String>,
     pub model: Model,
     #[serde(default)]
     pub video: Video,
@@ -282,27 +278,8 @@ const fn upscale_temporal_overlap() -> u32 {
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-pub struct Gpu {
-    /// gpu-switch, for example `http://127.0.0.1:5017`.
-    pub switch: String,
-    /// The tenant that ComfyUI's video work runs as.
-    pub tenant: String,
-    /// How long ComfyUI may go without moving on with a take, its log standing still or no
-    /// answer coming, before it is taken for stuck and started anew; 0 never takes it so.
-    #[serde(default = "stall_seconds")]
-    pub stall_seconds: u64,
-}
-
-/// Twice the longest that ComfyUI's log stood still while it made a video, measured on the
-/// machine it runs on.
-const fn stall_seconds() -> u64 {
-    900
-}
-
-#[derive(Debug, Clone, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
 pub struct Llm {
-    /// The root of an OpenAI-compatible API, for example `http://192.168.1.102:8000/v1`.
+    /// The root of an OpenAI-compatible API, for example `http://127.0.0.1:8000/v1`.
     pub url: String,
     /// The model to name in the request; servers with one model need none.
     #[serde(default)]
@@ -1158,35 +1135,11 @@ const fn default_true() -> bool {
     true
 }
 
-/// Reads the file. `home` replaces a leading `~/` in `output_dir`.
-pub fn parse(yaml: &str, home: Option<&str>) -> Result<Config, String> {
+/// Reads the YAML settings file.
+pub fn parse(yaml: &str) -> Result<Config, String> {
     let mut config: Config = serde_norway::from_str(yaml).map_err(|e| e.to_string())?;
     url("comfyui", &mut config.comfyui)?;
     url("llm.url", &mut config.llm.url)?;
-    if let Some(gpu) = &mut config.gpu {
-        url("gpu.switch", &mut gpu.switch)?;
-        if gpu.tenant.is_empty() {
-            return Err("gpu.tenant is empty".into());
-        }
-        if config.parallel_upscale {
-            return Err(
-                "parallel_upscale cannot be enabled together with single-GPU gpu-switch".into(),
-            );
-        }
-    }
-    if let Some(depot) = &mut config.depot {
-        url("depot", depot)?;
-    }
-    if let Ok(rest) = config.output_dir.strip_prefix("~") {
-        let home = home.ok_or("output_dir starts with ~ but HOME is not set")?;
-        config.output_dir = PathBuf::from(home).join(rest);
-    }
-    if !config.output_dir.is_absolute() {
-        return Err(format!(
-            "output_dir: {} is not an absolute path",
-            config.output_dir.display()
-        ));
-    }
     let video = &config.video;
     if !(0.1..=2.0).contains(&video.megapixels) {
         return Err(format!(
@@ -1227,13 +1180,8 @@ pub fn parse(yaml: &str, home: Option<&str>) -> Result<Config, String> {
 #[cfg(test)]
 pub(crate) const SAMPLE: &str = "
 comfyui: http://127.0.0.1:8188/
-output_dir: ~/comfy/output
-gpu:
-  switch: http://127.0.0.1:5017
-  tenant: video
 llm:
-  url: http://192.168.1.102:8000/v1/
-depot: http://127.0.0.1:5015
+  url: http://127.0.0.1:8000/v1/
 model:
   unet: unet.safetensors
   text_encoder: te.safetensors
@@ -1250,42 +1198,21 @@ mod tests {
 
     #[test]
     fn a_file_is_read_with_the_defaults_for_the_video() {
-        let config = parse(SAMPLE, Some("/home/u")).expect("the sample is valid");
+        let config = parse(SAMPLE).expect("the sample is valid");
         assert_eq!(config.comfyui, "http://127.0.0.1:8188", "trailing slash");
         assert!(
             !config.parallel_upscale,
             "parallel_upscale defaults to false"
         );
         assert!(config.manage_models, "manage_models defaults to true");
-        let dual = format!(
-            "{}parallel_upscale: true\nmanage_models: false\n",
-            SAMPLE.replace(
-                "gpu:\n  switch: http://127.0.0.1:5017\n  tenant: video\n",
-                ""
-            )
-        );
-        let dual = parse(&dual, Some("/home/u")).expect("dual-lane settings parse");
+        assert!(!config.clean_comfyui, "clean_comfyui defaults to false");
+        let dual =
+            format!("{SAMPLE}parallel_upscale: true\nmanage_models: false\nclean_comfyui: true\n");
+        let dual = parse(&dual).expect("dual-lane settings parse");
         assert!(dual.parallel_upscale, "parallel_upscale enabled");
         assert!(!dual.manage_models, "manage_models disabled");
-        let conflict = format!("{SAMPLE}parallel_upscale: true\n");
-        assert!(
-            parse(&conflict, Some("/home/u")).is_err(),
-            "parallel_upscale with single-GPU gpu-switch is rejected"
-        );
-        assert_eq!(config.llm.url, "http://192.168.1.102:8000/v1");
-        assert_eq!(config.output_dir, PathBuf::from("/home/u/comfy/output"));
-        assert_eq!(
-            config.gpu,
-            Some(Gpu {
-                switch: "http://127.0.0.1:5017".into(),
-                tenant: "video".into(),
-                stall_seconds: 900,
-            }),
-            "a take ComfyUI does not move on with for 15 minutes is taken for stuck"
-        );
-        let never = SAMPLE.replace("  tenant: video\n", "  tenant: video\n  stall_seconds: 0\n");
-        let never = parse(&never, Some("/home/u")).expect("valid");
-        assert_eq!(never.gpu.map(|gpu| gpu.stall_seconds), Some(0));
+        assert!(dual.clean_comfyui, "clean_comfyui enabled");
+        assert_eq!(config.llm.url, "http://127.0.0.1:8000/v1");
         assert_eq!(config.video, Video::default());
         assert_eq!(config.model.text_encoder, "te.safetensors");
         assert_eq!(
@@ -1329,7 +1256,7 @@ mod tests {
 
     #[test]
     fn several_models_are_offered_in_the_order_they_are_written() {
-        let config = parse(&offering(TWO), Some("/h")).expect("two models");
+        let config = parse(&offering(TWO)).expect("two models");
         assert_eq!(config.model.video_vae, "vae.safetensors", "shared");
         assert_eq!(
             config.model.choices,
@@ -1357,49 +1284,37 @@ mod tests {
 
     #[test]
     fn mistakes_in_the_models_on_offer_are_named() {
-        let home = Some("/h");
-        refused(&offering("    []\n"), home, "model.choices is empty");
+        refused(&offering("    []\n"), "model.choices is empty");
         refused(
             &SAMPLE.replace("  steps: 8\n", &format!("  steps: 8\n  choices:\n{TWO}")),
-            home,
             "not both",
         );
-        refused(
-            &SAMPLE.replace("  sampler: euler\n", ""),
-            home,
-            "model.sampler",
-        );
-        refused(&offering(""), home, "model.choices is missing");
+        refused(&SAMPLE.replace("  sampler: euler\n", ""), "model.sampler");
+        refused(&offering(""), "model.choices is missing");
         refused(
             &offering(&TWO.replace("steps: 20", "steps: 0")),
-            home,
             "model.choices[2].steps",
         );
         refused(
             &offering(&TWO.replace("unet: model-a.safetensors", "unet: ''")),
-            home,
             "model.choices[1].unet",
         );
         refused(
             &offering(&TWO.replace("name: 本体 A", "name: ' '")),
-            home,
             "model.choices[1].name",
         );
         refused(
             &offering(&TWO.replace("name: 本体 A", "name: model-b")),
-            home,
             "two models are named \"model-b\"",
         );
         refused(
             &offering(&TWO.replace("      sampler: lcm\n", "      sampler: lcm\n      cfg: 1\n")),
-            home,
             "cfg",
         );
         let same_file = TWO.replace("sub/model-b.safetensors", "model-a.safetensors");
-        let config = parse(
-            &offering(&same_file.replace("- unet", "- name: 本体 A 20\n      unet")),
-            home,
-        )
+        let config = parse(&offering(
+            &same_file.replace("- unet", "- name: 本体 A 20\n      unet"),
+        ))
         .expect("one file may be offered with other settings");
         assert_eq!(config.model.choices[1].unet, config.model.choices[0].unet);
     }
@@ -1414,17 +1329,15 @@ mod tests {
 
     #[test]
     fn a_model_is_known_by_the_names_it_had_before() {
-        let home = Some("/h");
         for (yaml, form) in [(SAMPLE.to_owned(), "one model"), (offering(TWO), "a list")] {
-            let config = parse(&yaml, home).expect(form);
+            let config = parse(&yaml).expect(form);
             assert_eq!(
                 config.model.formerly,
                 Formerly::new(),
                 "none written: {form}"
             );
         }
-        let config =
-            parse(&offering(&renamed("[本体 A, ' 本体 A1 ']")), home).expect("names before");
+        let config = parse(&offering(&renamed("[本体 A, ' 本体 A1 ']"))).expect("names before");
         assert_eq!(config.model.choices[0].name, "本体 A2");
         assert_eq!(
             config.model.formerly,
@@ -1438,14 +1351,14 @@ mod tests {
             "    - name: 画像 A\n",
             "    - name: 画像 A2\n      formerly: [画像 A]\n",
         );
-        let image = parse(&with_images(&stills), home).unwrap().image.unwrap();
+        let image = parse(&with_images(&stills)).unwrap().image.unwrap();
         assert_eq!(
             image.formerly,
             Formerly::from([("画像 A".to_owned(), "画像 A2".to_owned())])
         );
         // a video model's name before may be an image model's name: they are not mixed
         let across = with_images(&STILLS.replace("name: 画像 A", "name: 本体 A"));
-        let config = parse(&offering_in(&across, &renamed("[本体 A]")), home).expect("two kinds");
+        let config = parse(&offering_in(&across, &renamed("[本体 A]"))).expect("two kinds");
         assert_eq!(config.model.formerly.len(), 1);
     }
 
@@ -1460,15 +1373,12 @@ mod tests {
 
     #[test]
     fn mistakes_in_the_names_before_are_named() {
-        let home = Some("/h");
         refused(
             &offering(&renamed("[model-b]")),
-            home,
             "model.choices[1].formerly: \"model-b\" is the name of a model on offer",
         );
         refused(
             &offering(&renamed("[本体 A2]")),
-            home,
             "model.choices[1].formerly: \"本体 A2\" is the name of a model on offer",
         );
         refused(
@@ -1476,12 +1386,10 @@ mod tests {
                 &renamed("[本体 X]")
                     .replace("    - unet:", "    - formerly: [本体 X]\n      unet:"),
             ),
-            home,
             "model.choices[2].formerly: \"本体 X\" was the name of \"本体 A2\" as well",
         );
         refused(
             &offering(&renamed("['']")),
-            home,
             "model.choices[1].formerly: a name is empty",
         );
         let stills = STILLS.replace(
@@ -1490,69 +1398,48 @@ mod tests {
         );
         refused(
             &with_images(&stills),
-            home,
             "image.choices[1].formerly: \"image-b\" is the name of a model on offer",
         );
     }
 
     #[test]
     fn a_model_turns_the_sound_of_its_videos_down_by_the_decibels_it_is_given() {
-        let home = Some("/h");
         let quiet = TWO.replace(
             "      scheduler: beta\n",
             "      scheduler: beta\n      volume_db: -6\n",
         );
-        let config = parse(&offering(&quiet), home).expect("a volume");
+        let config = parse(&offering(&quiet)).expect("a volume");
         let volumes: Vec<i32> = config.model.choices.iter().map(|c| c.volume_db).collect();
         assert_eq!(volumes, [0, -6], "as it is, where none is written");
         for edge in ["-100", "100"] {
             let yaml = offering(&quiet.replace("-6", edge));
-            assert!(parse(&yaml, home).is_ok(), "{edge}");
+            assert!(parse(&yaml).is_ok(), "{edge}");
         }
         for outside in ["-101", "101"] {
             refused(
                 &offering(&quiet.replace("-6", outside)),
-                home,
                 &format!("model.choices[2].volume_db: {outside} is outside -100 to 100"),
             );
         }
-        refused(&offering(&quiet.replace("-6", "-6.5")), home, "volume_db");
+        refused(&offering(&quiet.replace("-6", "-6.5")), "volume_db");
 
         // the one model written directly under `model`
         let alone = SAMPLE.replace("  steps: 8\n", "  steps: 8\n  volume_db: -6\n");
-        let config = parse(&alone, home).expect("a volume beside unet");
+        let config = parse(&alone).expect("a volume beside unet");
         assert_eq!(config.model.choices[0].volume_db, -6);
-        assert_eq!(
-            parse(SAMPLE, home).expect("valid").model.choices[0].volume_db,
-            0
-        );
+        assert_eq!(parse(SAMPLE).expect("valid").model.choices[0].volume_db, 0);
         refused(
             &alone.replace("-6", "101"),
-            home,
             "model.volume_db: 101 is outside",
         );
         refused(
             &offering(TWO).replace("  text_encoder", "  volume_db: -6\n  text_encoder"),
-            home,
             "not both",
         );
     }
 
-    #[test]
-    fn the_switch_and_the_depot_are_optional() {
-        let yaml = SAMPLE
-            .replace(
-                "gpu:\n  switch: http://127.0.0.1:5017\n  tenant: video\n",
-                "",
-            )
-            .replace("depot: http://127.0.0.1:5015\n", "");
-        let config = parse(&yaml, Some("/h")).expect("valid without them");
-        assert_eq!(config.gpu, None);
-        assert_eq!(config.depot, None);
-    }
-
-    fn refused(yaml: &str, home: Option<&str>, part: &str) {
-        let error = parse(yaml, home).expect_err(part);
+    fn refused(yaml: &str, part: &str) {
+        let error = parse(yaml).expect_err(part);
         assert!(error.contains(part), "{error:?} does not name {part:?}");
     }
 
@@ -1560,50 +1447,39 @@ mod tests {
     fn mistakes_are_named() {
         refused(
             &SAMPLE.replace("http://127.0.0.1:8188/", "127.0.0.1:8188"),
-            Some("/h"),
             "comfyui",
         );
-        refused(SAMPLE, None, "HOME");
-        refused(
-            &SAMPLE.replace("~/comfy/output", "comfy/output"),
-            Some("/h"),
-            "absolute",
-        );
-        refused(&SAMPLE.replace("steps: 8", "steps: 0"), Some("/h"), "steps");
+        refused(&SAMPLE.replace("steps: 8", "steps: 0"), "steps");
         refused(
             &SAMPLE.replace("unet: unet.safetensors", "unet: ''"),
-            Some("/h"),
             "model.unet",
         );
+        refused(&format!("{SAMPLE}surprise: 1\n"), "surprise");
+        refused(&format!("{SAMPLE}output_dir: /tmp\n"), "output_dir");
+        refused(&format!("{SAMPLE}depot: http://127.0.0.1:5015\n"), "depot");
         refused(
-            &SAMPLE.replace("tenant: video", "tenant: ''"),
-            Some("/h"),
-            "gpu.tenant",
+            &format!("{SAMPLE}gpu:\n  switch: http://127.0.0.1:5017\n"),
+            "gpu",
         );
-        refused(&format!("{SAMPLE}surprise: 1\n"), Some("/h"), "surprise");
     }
 
     #[test]
     fn the_lengths_on_offer_are_checked() {
         let with = |video: &str| format!("{SAMPLE}video:\n{video}");
-        refused(&with("  seconds: []\n"), Some("/h"), "seconds is empty");
-        refused(&with("  seconds: [5, 61]\n"), Some("/h"), "61 is outside");
-        refused(&with("  seconds: [0, 5]\n"), Some("/h"), "0 is outside");
-        refused(&with("  seconds: [3, 8]\n"), Some("/h"), "default_seconds");
-        refused(&with("  megapixels: 4\n"), Some("/h"), "megapixels");
-        refused(&with("  max_refs: 10\n"), Some("/h"), "max_refs");
-        let config = parse(
-            &with("  seconds: [4, 10, 22, 60]\n  default_seconds: 10\n  max_refs: 2\n"),
-            Some("/h"),
-        )
+        refused(&with("  seconds: []\n"), "seconds is empty");
+        refused(&with("  seconds: [5, 61]\n"), "61 is outside");
+        refused(&with("  seconds: [0, 5]\n"), "0 is outside");
+        refused(&with("  seconds: [3, 8]\n"), "default_seconds");
+        refused(&with("  megapixels: 4\n"), "megapixels");
+        refused(&with("  max_refs: 10\n"), "max_refs");
+        let config = parse(&with(
+            "  seconds: [4, 10, 22, 60]\n  default_seconds: 10\n  max_refs: 2\n",
+        ))
         .expect("valid lengths");
         assert_eq!(config.video.seconds, vec![4, 10, 22, 60]);
         assert_eq!(config.video.max_refs, 2);
-        let short = parse(
-            &with("  seconds: [1, 15]\n  default_seconds: 1\n"),
-            Some("/h"),
-        )
-        .expect("one second is a length");
+        let short = parse(&with("  seconds: [1, 15]\n  default_seconds: 1\n"))
+            .expect("one second is a length");
         assert_eq!(short.video.default_seconds, 1);
     }
 
@@ -1633,13 +1509,13 @@ mod tests {
 
     #[test]
     fn a_file_without_image_models_makes_videos_only() {
-        let config = parse(SAMPLE, Some("/h")).expect("the sample is valid");
+        let config = parse(SAMPLE).expect("the sample is valid");
         assert_eq!(config.image, None, "no stills on offer");
     }
 
     #[test]
     fn image_models_are_offered_in_the_order_they_are_written() {
-        let config = parse(&with_images(STILLS), Some("/h")).expect("two image models");
+        let config = parse(&with_images(STILLS)).expect("two image models");
         let image = config.image.expect("stills are on offer");
         assert_eq!(
             image.choices,
@@ -1691,7 +1567,7 @@ mod tests {
       sampler: euler
       sigmas: [1, 0]
 ";
-        let image = parse(&with_images(one), Some("/h"))
+        let image = parse(&with_images(one))
             .expect("one image model")
             .image
             .expect("stills are on offer");
@@ -1705,17 +1581,12 @@ mod tests {
 
     #[test]
     fn mistakes_in_the_image_models_on_offer_are_named() {
-        let home = Some("/h");
         let bad = |from: &str, to: &str, part: &str| {
             assert!(STILLS.contains(from), "{from:?} is in the sample");
-            refused(&with_images(&STILLS.replace(from, to)), home, part);
+            refused(&with_images(&STILLS.replace(from, to)), part);
         };
-        refused(&with_images("  megapixels: 2\n"), home, "choices");
-        refused(
-            &with_images("  choices: []\n"),
-            home,
-            "image.choices is empty",
-        );
+        refused(&with_images("  megapixels: 2\n"), "choices");
+        refused(&with_images("  choices: []\n"), "image.choices is empty");
         bad("family: p-h3-image", "family: other", "family");
         bad(
             "unet: image-a.safetensors",
@@ -1807,7 +1678,7 @@ mod tests {
 
     #[test]
     fn a_model_of_the_third_family_is_sampled_along_sigmas_or_in_steps() {
-        let image = parse(&with_images(QWEN), Some("/h"))
+        let image = parse(&with_images(QWEN))
             .expect("two models of the third family")
             .image
             .expect("stills are on offer");
@@ -1844,10 +1715,9 @@ mod tests {
 
     #[test]
     fn mistakes_in_a_model_of_the_third_family_are_named() {
-        let home = Some("/h");
         let bad = |from: &str, to: &str, part: &str| {
             assert!(QWEN.contains(from), "{from:?} is in the sample");
-            refused(&with_images(&QWEN.replace(from, to)), home, part);
+            refused(&with_images(&QWEN.replace(from, to)), part);
         };
         // sigmas, or steps and a scheduler: one of the two
         bad(
@@ -1911,7 +1781,7 @@ mod tests {
                 "      pixel_head: head.safetensors\n",
                 &format!("      pixel_head: head.safetensors\n      megapixels: {megapixels}\n"),
             );
-            let image = parse(&with_images(&yaml), Some("/h")).expect("valid").image;
+            let image = parse(&with_images(&yaml)).expect("valid").image;
             image.expect("stills").choices.swap_remove(0)
         };
         for small in ["0.25", "0.5", "0.99"] {
@@ -1934,7 +1804,7 @@ mod tests {
     #[test]
     fn a_model_of_the_third_family_is_no_larger_than_the_family_makes() {
         let yaml = QWEN.replace("megapixels: 1\n", "megapixels: 16\n");
-        let image = parse(&with_images(&yaml), Some("/h")).expect("valid").image;
+        let image = parse(&with_images(&yaml)).expect("valid").image;
         let choices = image.expect("stills").choices;
         assert!(
             (choices[1].megapixels - 4.0).abs() < f64::EPSILON,
@@ -1944,13 +1814,12 @@ mod tests {
         assert_eq!(resolution(choices[1].megapixels), LARGEST_SIDE);
         // the other families are as large as they are written
         let yaml = STILLS.replace("megapixels: 1.5", "megapixels: 16");
-        let image = parse(&with_images(&yaml), Some("/h")).expect("valid").image;
+        let image = parse(&with_images(&yaml)).expect("valid").image;
         assert!((image.expect("stills").choices[1].megapixels - 16.0).abs() < f64::EPSILON);
     }
 
     #[test]
     fn what_only_the_third_family_takes_is_refused_for_the_others() {
-        let home = Some("/h");
         for (key, written) in [
             ("cfg", "      cfg: 1\n"),
             ("pixel_head", "      pixel_head: head.safetensors\n"),
@@ -1962,11 +1831,7 @@ mod tests {
             ] {
                 assert!(STILLS.contains(sampler), "{sampler:?} is in the sample");
                 let yaml = STILLS.replace(sampler, &format!("{written}{sampler}"));
-                refused(
-                    &with_images(&yaml),
-                    home,
-                    &format!("image.choices[{n}].{key}"),
-                );
+                refused(&with_images(&yaml), &format!("image.choices[{n}].{key}"));
             }
         }
     }
@@ -1996,9 +1861,7 @@ mod tests {
 
     #[test]
     fn a_model_is_written_down_without_what_its_family_does_not_take() {
-        let image = parse(&with_images(STILLS), Some("/h"))
-            .expect("valid")
-            .image;
+        let image = parse(&with_images(STILLS)).expect("valid").image;
         let kept = serde_json::to_value(&image.expect("stills").choices[1]).expect("JSON");
         let keys: Vec<&str> = kept
             .as_object()
@@ -2029,7 +1892,7 @@ mod tests {
             (None, None, 0)
         );
 
-        let image = parse(&with_images(QWEN), Some("/h")).expect("valid").image;
+        let image = parse(&with_images(QWEN)).expect("valid").image;
         let choices = image.expect("stills").choices;
         let kept = serde_json::to_value(&choices[1]).expect("JSON");
         assert_eq!(kept["family"], "qwen-image-2.1");
@@ -2051,7 +1914,7 @@ mod tests {
         let yaml = format!(
             "{SAMPLE}upscale:\n  unet: seedvr2_7b_int8_convrot.safetensors\n  vae: seedvr2_ema_vae_fp16.safetensors\n"
         );
-        let config = parse(&yaml, Some("/h")).expect("valid");
+        let config = parse(&yaml).expect("valid");
         let expected = Upscale {
             unet: "seedvr2_7b_int8_convrot.safetensors".into(),
             draft_unet: None,
@@ -2076,10 +1939,7 @@ mod tests {
         let with_draft = format!(
             "{SAMPLE}upscale:\n  unet: seedvr2_7b_int8_convrot.safetensors\n  draft_unet: seedvr2_3b_int8_convrot.safetensors\n  vae: seedvr2_ema_vae_fp16.safetensors\n"
         );
-        let parsed = parse(&with_draft, Some("/h"))
-            .expect("valid")
-            .upscale
-            .expect("upscale");
+        let parsed = parse(&with_draft).expect("valid").upscale.expect("upscale");
         assert_eq!(
             parsed.draft_unet.as_deref(),
             Some("seedvr2_3b_int8_convrot.safetensors")
@@ -2106,7 +1966,7 @@ mod tests {
                 "{SAMPLE}upscale:\n  unet: u.safetensors\n  vae: v.safetensors\n  color_correction: bogus\n"
             ),
         ] {
-            assert!(parse(&bad, Some("/h")).is_err(), "{bad}");
+            assert!(parse(&bad).is_err(), "{bad}");
         }
     }
 
@@ -2136,7 +1996,7 @@ mod tests {
       detail: 0.8
 "
         );
-        let up = parse(&yaml, Some("/h"))
+        let up = parse(&yaml)
             .expect("valid presets")
             .upscale
             .expect("upscale");
@@ -2210,7 +2070,7 @@ mod tests {
                 "{SAMPLE}upscale:\n  unet: u.safetensors\n  vae: v.safetensors\n  choices:\n    - name: BadDetail\n      kind: relay_vsr\n      unet: r.safetensors\n      vae: rv.safetensors\n      detail: 1.5\n"
             ),
         ] {
-            assert!(parse(&bad, Some("/h")).is_err(), "{bad}");
+            assert!(parse(&bad).is_err(), "{bad}");
         }
     }
 
@@ -2227,7 +2087,7 @@ mod tests {
       vae: minimax_h3_video_vae_fp16.safetensors
 "
         );
-        let up = parse(&yaml, Some("/h"))
+        let up = parse(&yaml)
             .expect("valid h3_latent preset")
             .upscale
             .expect("upscale");
@@ -2254,7 +2114,7 @@ mod tests {
                 "{SAMPLE}upscale:\n  unet: u.safetensors\n  vae: v.safetensors\n  choices:\n    - name: ExtraField\n      kind: h3_latent\n      model: h3_up.safetensors\n      vae: h3_vae.safetensors\n      detail: 0.5\n"
             ),
         ] {
-            assert!(parse(&bad, Some("/h")).is_err(), "{bad}");
+            assert!(parse(&bad).is_err(), "{bad}");
         }
     }
 }

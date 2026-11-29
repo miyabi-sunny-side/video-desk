@@ -11,8 +11,7 @@ const STOP_GRACE: Duration = Duration::from_secs(2);
 
 fn read(path: &std::path::Path) -> Result<config::Config, String> {
     let yaml = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    config::parse(&yaml, std::env::var("HOME").ok().as_deref())
-        .map_err(|e| format!("{}: {e}", path.display()))
+    config::parse(&yaml).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 #[tokio::main]

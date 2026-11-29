@@ -63,7 +63,7 @@
             "took": {
               "generating": null,
               "swapping": null,
-              "waiting": 60,
+              "waiting": null,
               "writing": 60
             },
             "video": null,
@@ -73,7 +73,7 @@
         "took": {
           "generating": null,
           "swapping": null,
-          "waiting": 60,
+          "waiting": null,
           "writing": 60
         },
         "using": null,

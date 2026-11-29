@@ -1,4 +1,4 @@
-// The form of the page: its pictures (from files, from the depot, cut out of a video), a job
+// The form of the page: its pictures (from files, from the local asset library, cut out of a video), a job
 // put back into it, its models and its keys. In jsdom, on the stand-in for the desk. What the
 // desk does with what it is sent (the LLM, ComfyUI, the pictures it keeps) is tests/desk.rs's.
 import {
@@ -82,14 +82,14 @@ async function pick(select: HTMLSelectElement, name: string) {
   await fireEvent.change(select);
 }
 
-it("pictures are chosen from files and from the depot, and go with the order", async () => {
+it("pictures are chosen from files and from the library, and go with the order", async () => {
   await ready(desk);
   await fill(words(), "彼女が振り向く");
 
   await fireEvent.click(within(slot("開始画")).getByRole("button"));
   const first = dialog("開始画を選ぶ");
   expect(
-    await within(first).findByRole("button", { name: "執務室" }),
+    await within(first).findByRole("button", { name: "office.png" }),
   ).toBeTruthy();
   await fireEvent.click(
     within(first).getByRole("button", { name: "ファイルから" }),
@@ -102,12 +102,14 @@ it("pictures are chosen from files and from the depot, and go with the order", a
 
   await fireEvent.click(within(slot("設定画")).getByRole("button"));
   const refs = dialog("設定画を選ぶ");
-  await fireEvent.click(stockTab(refs, "depot"));
-  await fill(within(refs).getByRole("searchbox"), "moca");
+  await fireEvent.click(stockTab(refs, "すべて"));
+  await fill(within(refs).getByRole("searchbox"), "office");
   await waitFor(() =>
     expect(within(refs).getAllByRole("listitem")).toHaveLength(1),
   );
-  await fireEvent.click(within(refs).getByRole("button", { name: "執務室" }));
+  await fireEvent.click(
+    within(refs).getByRole("button", { name: "office.png" }),
+  );
   await fireEvent.click(
     within(refs).getByRole("button", { name: "1 枚を入れる" }),
   );
@@ -129,7 +131,7 @@ it("pictures are chosen from files and from the depot, and go with the order", a
   // given of them is the desk's
   const sent = orders(desk)[0];
   expect((sent.get("first") as File).name).toBe("first.png");
-  expect(sent.getAll("ref")).toEqual(["depot:threejs/office.png"]);
+  expect(sent.getAll("ref")).toEqual(["asset:06cea122f3543d97"]);
   expect([sent.get("seconds"), sent.get("shape")]).toEqual(["8", "tall"]);
 
   await made(desk, job.id);
@@ -149,23 +151,24 @@ it("pictures are chosen from files and from the depot, and go with the order", a
   ).toBeNull();
 });
 
-it("several reference pictures go in at once, from the depot and from files", async () => {
+it("several reference pictures go in at once, from the library and from files", async () => {
   // as many as the desk takes: one more is left out
   const most = desk.info.max_refs;
   await ready(desk);
   await fill(words(), "彼女が執務室で振り向く");
 
-  // Two from the depot, marked in the order they will be numbered.
+  // Two from the library, marked in the order they will be numbered.
   await fireEvent.click(within(slot("設定画")).getByRole("button"));
   const window = () => dialog("設定画を選ぶ");
-  await fireEvent.click(stockTab(window(), "depot"));
+  await fireEvent.click(stockTab(window(), "すべて"));
   const put = () =>
     within(window()).getByRole<HTMLButtonElement>("button", {
       name: /枚を入れる$/,
     });
-  const office = () => within(window()).getByRole("button", { name: "執務室" });
+  const office = () =>
+    within(window()).getByRole("button", { name: "office.png" });
   const other = () =>
-    within(window()).getByRole("button", { name: "threejs/other.png" });
+    within(window()).getByRole("button", { name: "other.png" });
   expect(put().disabled).toBe(true);
   await waitFor(() => expect(other()).toBeTruthy());
   await fireEvent.click(other());
@@ -214,9 +217,9 @@ it("several reference pictures go in at once, from the depot and from files", as
   expect(
     within(window()).queryByRole("button", { name: /枚を入れる$/ }),
   ).toBeNull();
-  await fireEvent.click(stockTab(window(), "depot"));
+  await fireEvent.click(stockTab(window(), "すべて"));
   await fireEvent.click(
-    await within(window()).findByRole("button", { name: "執務室" }),
+    await within(window()).findByRole("button", { name: "office.png" }),
   );
   await closed("設定画を選ぶ");
   expect(screen.getAllByRole("group", { name: /^設定画/ })).toHaveLength(most);
@@ -225,7 +228,7 @@ it("several reference pictures go in at once, from the depot and from files", as
   expect(screen.queryByRole("alert")).toBeNull();
   // the pictures go in their order: what the LLM is told of each is the desk's
   const refs = orders(desk)[0].getAll("ref");
-  expect(refs[0]).toBe("depot:threejs/office.png");
+  expect(refs[0]).toBe("asset:06cea122f3543d97");
   expect(refs.slice(1).map((one) => (one as File).name)).toEqual(
     Array.from({ length: most - 1 }, (_, n) => `file-${n + 1}.png`),
   );
@@ -396,7 +399,9 @@ it("a job is put back into the form by its words, with its pictures", async () =
   await pickMode("本動画カット");
   await fill(words(), "猫が振り向く");
   await fireEvent.click(within(slot("終了画")).getByRole("button"));
-  await fireEvent.click(await screen.findByRole("button", { name: "執務室" }));
+  await fireEvent.click(
+    await screen.findByRole("button", { name: "office.png" }),
+  );
   const job = await send(desk);
   // the desk has the LLM write the prompt: none goes with the order
   expect(orders(desk)[0].has("prompt")).toBe(false);
@@ -576,13 +581,9 @@ it("a video is made with the model chosen in the form, which keeps it, and a pag
     within(adding).getByRole("textbox", { name: "ラベルの名前" }),
     "別室",
   );
-  await pick(
-    within(adding).getByRole<HTMLSelectElement>("combobox", { name: "種類" }),
-    "R18",
-  );
   await fireEvent.click(within(adding).getByRole("button", { name: "足す" }));
   await waitFor(() =>
-    expect(tab("別室 R18").getAttribute("aria-selected")).toBe("true"),
+    expect(tab("別室").getAttribute("aria-selected")).toBe("true"),
   );
   await waitFor(() => expect((words() as HTMLTextAreaElement).value).toBe(""));
   // Brand-new label starts from the desk default model, not the previous tab's draft

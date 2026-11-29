@@ -2,11 +2,11 @@
 // answers are copies of samples of the real desk (samples/*.json: tests/desk.rs fails when the
 // desk answers otherwise, and desk.test.ts when this does), with the fields a test names put
 // in. It follows none of the desk's rules: where a job stands is what a test says (`has`,
-// `becomes`), and the rules of the desk (the order of a list, the take a job uses, the R18
-// zone) are for tests/desk.rs to keep.
+// `becomes`), and the rules of the desk (the order of a list, the take a job uses) are for
+// tests/desk.rs to keep.
 import {
   PAGE_VERSION,
-  type DepotPicture,
+  type Asset,
   type Export,
   type Flow,
   type Hold,
@@ -226,7 +226,9 @@ const ROUTES = [
   "GET /api/jobs/{}/pictures/{}",
   "GET /api/jobs/{}/takes/{}/still",
   "GET /api/jobs/{}/takes/{}/midway/{}",
-  "GET /api/depot/pictures",
+  "GET /api/assets",
+  "POST /api/assets",
+  "DELETE /api/assets/{}",
   "GET /api/hold",
   "PUT /api/hold",
   "DELETE /api/hold",
@@ -329,10 +331,10 @@ const PICTURE: Picture = kept("jobs.pictures").pictures.first!;
 /** The fields of an order that hand in a picture, each for its slot. */
 const SLOTS = ["first", "last", "base", "ref"];
 
-/** A picture of the depot as the desk lists it, put there by another program: a copy of the first of the samples, with `fields` put in. */
-export function depotPicture(fields: Partial<DepotPicture>): DepotPicture {
+/** An asset of the local library as the desk lists it: a copy of the first of the samples, with `fields` put in. */
+export function assetItem(fields: Partial<Asset>): Asset {
   return {
-    ...sample<{ pictures: DepotPicture[] }>("depot").body.pictures[0],
+    ...sample<{ assets: Asset[] }>("assets").body.assets[0],
     ...fields,
   };
 }
@@ -349,10 +351,9 @@ export function fakeDesk(options: { info?: string } = {}) {
   const labels: Label[] = sample<{ labels: Label[] }>("labels").body.labels;
   const jobs: Job[] = [];
   const exports: Record<string, Export> = {};
-  const pictures: DepotPicture[] = sample<{ pictures: DepotPicture[] }>("depot")
-    .body.pictures;
-  /** What the depot holds under the name of each label, by the label's id: nothing until a test says (`stocks`). */
-  const stocked = new Map<string, DepotPicture[]>();
+  const assets: Asset[] = sample<{ assets: Asset[] }>("assets").body.assets;
+  /** Per-label asset overrides when a test explicitly calls `stocks(id, list)`. */
+  const stocked = new Map<string, Asset[]>();
   const asked: Asked[] = [];
   const strays: string[] = [];
   /** The templates of each label, by its id. */
@@ -362,6 +363,7 @@ export function fakeDesk(options: { info?: string } = {}) {
   let templatesMade = 0;
   /** How many pictures were added to templates: each is named by its number. */
   let picturesAdded = 0;
+  let assetsMade = 0;
   /** Those who hold the queue, in the order they began to. */
   const holds: Hold[] = [];
   const held = new Map<string, (() => void)[]>();
@@ -441,10 +443,9 @@ export function fakeDesk(options: { info?: string } = {}) {
   }
 
   /**
-   * The pictures of the job `form` orders: each file it hands in, or item of the depot it
+   * The pictures of the job `form` orders: each file it hands in, or asset of the library it
    * names, in its slot (src/http.rs reads them so), under the name of its file in the job
-   * (as the samples name them: first.png, ref1.png…), with the name it was handed in as and
-   * the item of the depot it came from (`<slot>_depot` right after a file).
+   * (as the samples name them: first.png, ref1.png…).
    */
   function picturesOf(form: FormData): Job["pictures"] & {
     steps: NonNullable<Job["steps"]>;
@@ -457,13 +458,7 @@ export function fakeDesk(options: { info?: string } = {}) {
     };
     // a still's steps after the first: each `step` begins one, and the refs after it are its own
     const steps: NonNullable<Job["steps"]> = [];
-    let filed: Picture | null = null;
     for (const [field, value] of form.entries()) {
-      if (field.endsWith("_depot") && filed) {
-        filed.depot = String(value);
-        continue;
-      }
-      filed = null;
       if (field === "step") {
         steps.push({
           instruction: String(value),
@@ -476,16 +471,21 @@ export function fakeDesk(options: { info?: string } = {}) {
       if (!SLOTS.includes(field)) {
         continue;
       }
-      const depot =
-        typeof value === "string" && value.startsWith("depot:")
-          ? value.slice("depot:".length)
+      const asset =
+        typeof value === "string" && value.startsWith("asset:")
+          ? value.slice("asset:".length)
           : null;
-      if (typeof value === "string" && depot === null) {
+      if (typeof value === "string" && asset === null) {
         // a picture the desk cannot read refuses the order: a test says so with `fails`
         strays.push(`a picture the stand-in cannot keep: ${field} ${value}`);
         continue;
       }
       const step = field === "ref" ? steps.at(-1) : undefined;
+      const foundAsset =
+        asset !== null
+          ? (assets.find((a) => a.id === asset) ??
+            [...stocked.values()].flat().find((a) => a.id === asset))
+          : undefined;
       const one: Picture = {
         ...structuredClone(PICTURE),
         file: step
@@ -493,10 +493,13 @@ export function fakeDesk(options: { info?: string } = {}) {
           : field === "ref"
             ? `ref${pictures.refs.length + 1}.png`
             : `${field}.png`,
-        name: depot === null ? (value as File).name : depot.split("/").at(-1),
+        name:
+          asset === null
+            ? (value as File).name
+            : (foundAsset?.name ?? `${asset}.png`),
       };
-      if (depot !== null) {
-        one.depot = depot;
+      if (asset !== null) {
+        one.asset = asset;
       }
       if (step) {
         step.refs.push(one);
@@ -505,16 +508,15 @@ export function fakeDesk(options: { info?: string } = {}) {
       } else {
         pictures[field as "first" | "last" | "base"] = one;
       }
-      filed = one;
     }
     return { ...pictures, steps };
   }
 
   /** Adds a label after the others, as the real desk makes one. */
-  function label(name: string, r18 = false): Label {
+  function label(name: string): Label {
     labelsMade += 1;
     const added = sample<Label>("label-added").body;
-    const one = { ...added, id: `label-${labelsMade}`, name, r18 };
+    const one = { ...added, id: `label-${labelsMade}`, name };
     labels.push(one);
     return one;
   }
@@ -718,8 +720,8 @@ export function fakeDesk(options: { info?: string } = {}) {
         labels: labels.map(counted),
       }),
     "POST /api/labels": ({ body }) => {
-      const { name, r18 } = body as { name: string; r18?: boolean };
-      return answer(status("label-added"), counted(label(name, r18)));
+      const { name } = body as { name: string };
+      return answer(status("label-added"), counted(label(name)));
     },
     "PUT /api/labels/order": ({ body }) => {
       const { labels: ids } = body as { labels: string[] };
@@ -734,18 +736,8 @@ export function fakeDesk(options: { info?: string } = {}) {
     },
     "PATCH /api/labels/{}": (call) => {
       const one = labels.find((each) => each.id === labelOf(call));
-      const before = one?.name;
       Object.assign(one ?? {}, call.body);
-      // a label renamed owes the depot the rename of its label of the old name, which the
-      // depot here has done by the time the labels are read again
-      const owing =
-        one && info.depot && before !== one.name && one.depot_rename === null
-          ? { name: before!, failure: null }
-          : one?.depot_rename;
-      return answer(
-        status("label-changed"),
-        one && { ...counted(one), depot_rename: owing },
-      );
+      return answer(status("label-changed"), one && counted(one));
     },
     "DELETE /api/labels/{}": (call) => {
       labels.splice(
@@ -869,12 +861,12 @@ export function fakeDesk(options: { info?: string } = {}) {
       }
       for (const given of (call.body as FormData).getAll("ref")) {
         picturesAdded += 1;
-        const depot = typeof given === "string" ? given.split("/").pop() : null;
+        const tail = typeof given === "string" ? given.split("/").pop() : null;
         one.refs.push({
           file: `ref-${picturesAdded}.png`,
           width: 80,
           height: 40,
-          name: typeof given === "string" ? (depot ?? given) : given.name,
+          name: typeof given === "string" ? (tail ?? given) : given.name,
         });
       }
       return templatesAnswer("template-pictures-added", list);
@@ -1366,13 +1358,48 @@ export function fakeDesk(options: { info?: string } = {}) {
     "GET /api/jobs/{}/pictures/{}": () => png(status("picture")),
     "GET /api/jobs/{}/takes/{}/still": () => png(status("still")),
     "GET /api/jobs/{}/takes/{}/midway/{}": () => png(status("midway")),
-    "GET /api/depot/pictures": ({ query }) => {
-      // the whole depot, or what it holds under the name of one label
+    "GET /api/assets": ({ query }) => {
       const label = query.get("label");
-      return answer(status(label === null ? "depot" : "depot.none"), {
-        ...sample("depot").body!,
-        pictures: label === null ? pictures : (stocked.get(label) ?? []),
+      const list =
+        label === null
+          ? assets
+          : stocked.has(label)
+            ? stocked.get(label)!
+            : assets.filter((a) => a.labels.includes(label));
+      return answer(status(label === null ? "assets" : "assets.none"), {
+        ...sample("assets").body!,
+        assets: structuredClone(list),
       });
+    },
+    "POST /api/assets": ({ body }) => {
+      const form = body as FormData;
+      const file = (form.get("file") ?? form.get("picture")) as File | null;
+      const label = form.get("label");
+      assetsMade += 1;
+      const id = assetsMade.toString(16).padStart(16, "0");
+      const one: Asset = {
+        ...sample<Asset>("asset-added").body,
+        id,
+        file: `${id}.png`,
+        name: file?.name ?? `${id}.png`,
+        labels: typeof label === "string" && label.trim() !== "" ? [label] : [],
+      };
+      assets.unshift(one);
+      return answer(status("asset-added"), one);
+    },
+    "DELETE /api/assets/{}": ({ parts }) => {
+      const id = decodeURIComponent(parts[3]);
+      const at = assets.findIndex((a) => a.id === id);
+      if (at !== -1) {
+        assets.splice(at, 1);
+      }
+      for (const [k, list] of stocked) {
+        stocked.set(
+          k,
+          list.filter((a) => a.id !== id),
+        );
+      }
+      return answer(status("asset-removed"));
     },
     "GET /api/hold": () => standing("hold"),
     "PUT /api/hold": ({ body }) => {
@@ -1491,10 +1518,10 @@ export function fakeDesk(options: { info?: string } = {}) {
     labels,
     /** The jobs of every label, in their order. */
     jobs,
-    /** The pictures of the depot. */
-    pictures,
-    /** Has the depot hold `held` (pictures of samples: `depot`, `depot.refs`…) under the name of label `id`: what the desk lists under that label from then on. Besides, the depot holds `pictures` under no label of the page. */
-    stocks(id: string, held: DepotPicture[]) {
+    /** The assets of the local library. */
+    assets,
+    /** Overrides what the local asset library lists for label `id`. */
+    stocks(id: string, held: Asset[]) {
       stocked.set(id, held);
     },
     /** Those who hold the queue. */
@@ -1548,37 +1575,6 @@ export function fakeDesk(options: { info?: string } = {}) {
       exports[id] = stamped(
         sample<{ export: Export }>(`export.${phase}`).body,
       ).export;
-    },
-    /**
-     * Has the label `id` owe the depot what the label the desk owed it in sample
-     * `labels.<state>` did (zoning: the depot is being asked to make its label of the name R18;
-     * zone-refused: it refused), under the label's own name; `null` puts it out of debt.
-     */
-    owes(id: string, state: string | null) {
-      const one = labels.find((each) => each.id === id);
-      if (!one) {
-        throw new Error(`there is no label ${id}`);
-      }
-      const owing = state
-        ? sample<{ labels: Label[] }>(`labels.${state}`).body.labels.find(
-            (each) => each.depot_mark !== null,
-          )!.depot_mark!
-        : null;
-      one.depot_mark = owing && { ...owing, name: one.name };
-    },
-    /**
-     * Has the label `id` owe the depot the rename of its label of the name `from`, which the
-     * depot refused as it did in sample `labels.rename-refused`; `null` puts it out of debt.
-     */
-    renameOwed(id: string, from: string | null) {
-      const one = labels.find((each) => each.id === id);
-      if (!one) {
-        throw new Error(`there is no label ${id}`);
-      }
-      const failed = sample<{ labels: Label[] }>(
-        "labels.rename-refused",
-      ).body.labels.find((each) => each.depot_rename !== null)!.depot_rename!;
-      one.depot_rename = from === null ? null : { ...failed, name: from };
     },
     /** Holds the answers to `key` ("METHOD /path", a route, or "*" for all) until `release`. */
     hold(key: string) {

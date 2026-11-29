@@ -10,8 +10,8 @@ import {
 } from "@testing-library/svelte";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { depotPicture, fakeDesk, sample, type Desk } from "../testing/desk";
-import type { DepotPicture } from "../lib/api";
+import { assetItem, fakeDesk, sample, type Desk } from "../testing/desk";
+import type { Asset } from "../lib/api";
 import {
   cardOf,
   cards,
@@ -73,10 +73,9 @@ function inFrontOfAll(window: HTMLElement, others: Element[]): boolean {
 
 /** The names of the pictures a window to choose them in shows, in their order. */
 const pictureNames = (picker: HTMLElement) =>
-  within(picker)
-    .queryAllByRole("listitem")
-    .flatMap((item) => within(item).queryAllByRole("button"))
-    .map((button) => button.getAttribute("aria-label") ?? "");
+  [...picker.querySelectorAll<HTMLButtonElement>("li button.card")].map(
+    (button) => button.getAttribute("aria-label") ?? "",
+  );
 
 /** Opens the window of the empty slot of the reference pictures. */
 async function openRefs() {
@@ -160,13 +159,14 @@ it("every other window opens in front of the videos, and closes on Escape", asyn
 });
 
 it("the window of a reference picture opens on the pictures of the open label, in three tabs", async () => {
+  desk.stocks("default", []);
   await ready(desk);
   const picker = await openRefs();
   expect(
     within(picker)
       .getAllByRole("tab")
       .map((one) => one.textContent?.trim()),
-  ).toEqual(["同ラベル", "別ラベル", "depot"]);
+  ).toEqual(["同ラベル", "別ラベル", "すべて"]);
   expect(stockTab(picker, "同ラベル").getAttribute("aria-selected")).toBe(
     "true",
   );
@@ -195,22 +195,22 @@ it("the window of a reference picture opens on the pictures of the open label, i
     ),
   );
   await press("ArrowRight");
-  expect(document.activeElement).toBe(stockTab(picker, "depot"));
+  expect(document.activeElement).toBe(stockTab(picker, "すべて"));
   expect(
-    await within(picker).findByRole("button", { name: "執務室" }),
+    await within(picker).findByRole("button", { name: "office.png" }),
   ).toBeTruthy();
   await press("ArrowRight");
   expect(document.activeElement).toBe(stockTab(picker, "同ラベル"));
   await press("ArrowLeft");
-  expect(document.activeElement).toBe(stockTab(picker, "depot"));
+  expect(document.activeElement).toBe(stockTab(picker, "すべて"));
   await press("Escape");
   await closed("設定画を選ぶ");
 
-  // the window of the first frame is as it was: no tabs, the depot's pictures
+  // the window of the first frame is as it was: no tabs, all assets in the library
   await click(within(slot("開始画")).getAllByRole("button")[0]);
   const first = dialog("開始画を選ぶ");
   expect(
-    await within(first).findByRole("button", { name: "執務室" }),
+    await within(first).findByRole("button", { name: "office.png" }),
   ).toBeTruthy();
   expect(within(first).queryByRole("tablist")).toBeNull();
   expect(within(first).queryAllByRole("tab")).toHaveLength(0);
@@ -233,14 +233,12 @@ it("a file that was a reference picture of an order is offered under its label t
   const job = await order(desk, "猫が振り向く");
   await made(desk, job.id);
   expect(cardOf("猫が振り向く").getAttribute("data-phase")).toBe("done");
-  // the file went with the order, under the open label: the desk leaves it in the depot under
-  // the label's name, titled after the file (tests/desk.rs)
   const sent = orders(desk)[0];
   expect(sent.get("label")).toBe("default");
   expect((sent.getAll("ref") as File[]).map((one) => one.name)).toEqual([
     "猫.png",
   ]);
-  const refs = sample<{ pictures: DepotPicture[] }>("depot.refs").body.pictures;
+  const refs = sample<{ assets: Asset[] }>("assets.label").body.assets;
   desk.stocks("default", refs);
 
   // the next window of a reference picture has it under the label
@@ -253,10 +251,8 @@ it("a file that was a reference picture of an order is offered under its label t
     within(picker).getByRole("button", { name: "1 枚を入れる" }),
   );
   await closed("設定画を選ぶ");
-  expect(shown("設定画 2")).toMatch(
-    /^\/api\/depot\/thumb\/video-desk\/refs\/%E7%8C%AB-[0-9a-f]{8}\.png$/,
-  );
-  // ordered with it, the picture goes as the item of the depot it is, not as a file
+  expect(shown("設定画 2")).toBe(`/api/assets/${refs[0].id}/thumb`);
+  // ordered with it, the picture goes as an asset reference, not re-uploaded as a file
   await fireEvent.click(make());
   await waitFor(() => expect(desk.jobs).toHaveLength(2));
   await waitFor(() => expect(cards()).toHaveLength(2));
@@ -266,39 +262,46 @@ it("a file that was a reference picture of an order is offered under its label t
   const pictures = again.getAll("ref");
   expect(pictures).toHaveLength(2);
   expect((pictures[0] as File).name).toBe("猫.png");
-  expect(pictures[1]).toBe(`depot:video-desk/${refs[0].path}`);
+  expect(pictures[1]).toBe(`asset:${refs[0].id}`);
   expect(desk.jobs[1].pictures.refs).toHaveLength(2);
 });
 
-it("the depot tab lists the pictures the window listed before, in the same order", async () => {
+it("the all tab lists the assets the single picker lists, in the same order", async () => {
   await ready(desk);
   await click(within(slot("開始画")).getAllByRole("button")[0]);
   const first = dialog("開始画を選ぶ");
-  await within(first).findByRole("button", { name: "執務室" });
+  await within(first).findByRole("button", { name: "office.png" });
   const before = pictureNames(first);
-  expect(before).toEqual(["執務室", "threejs/other.png"]);
+  expect(before).toEqual(["office.png", "other.png"]);
   await press("Escape");
   await closed("開始画を選ぶ");
 
   const refs = await openRefs();
-  await fireEvent.click(stockTab(refs, "depot"));
-  await within(refs).findByRole("button", { name: "執務室" });
+  await fireEvent.click(stockTab(refs, "すべて"));
+  await within(refs).findByRole("button", { name: "office.png" });
   expect(pictureNames(refs)).toEqual(before);
 });
 
-it("another label's pictures are chosen by its name, and an ordinary label offers no R18 one", async () => {
+it("another label's assets are chosen by its name", async () => {
   const apple = desk.label("りんご");
-  const night = desk.label("別室", true);
+  const night = desk.label("別室");
   desk.label("猫の部屋");
+  desk.stocks("default", []);
   desk.stocks(apple.id, [
-    depotPicture({
-      path: "apple.png",
-      title: "りんごの絵",
-      labels: ["りんご"],
+    assetItem({
+      id: "1111111111111111",
+      file: "1111111111111111.png",
+      name: "りんごの絵.png",
+      labels: [apple.id],
     }),
   ]);
   desk.stocks(night.id, [
-    depotPicture({ path: "night.png", title: "夜の絵", labels: ["別室"] }),
+    assetItem({
+      id: "2222222222222222",
+      file: "2222222222222222.png",
+      name: "夜の絵.png",
+      labels: [night.id],
+    }),
   ]);
   await ready(desk);
   await fireEvent.click(await screen.findByRole("tab", { name: "猫の部屋" }));
@@ -310,12 +313,12 @@ it("another label's pictures are chosen by its name, and an ordinary label offer
   const which = within(picker).getByRole<HTMLSelectElement>("combobox", {
     name: "ラベル",
   });
-  // the labels besides the open one, without the R18 one
   expect([...which.options].map((one) => one.textContent?.trim())).toEqual([
     "未分類",
     "りんご",
+    "別室",
   ]);
-  // the first of them has no picture in the depot
+  // the first of them has no asset yet
   await waitFor(() =>
     expect(within(picker).getByRole("tabpanel").textContent).toContain(
       "まだありません",
@@ -323,64 +326,57 @@ it("another label's pictures are chosen by its name, and an ordinary label offer
   );
   await fireEvent.change(which, { target: { value: apple.id } });
   expect(
-    await within(picker).findByRole("button", { name: "りんごの絵" }),
+    await within(picker).findByRole("button", { name: "りんごの絵.png" }),
   ).toBeTruthy();
-  expect(pictureNames(picker)).toEqual(["りんごの絵"]);
+  expect(pictureNames(picker)).toEqual(["りんごの絵.png"]);
   await press("Escape");
   await closed("設定画を選ぶ");
 
-  // under the R18 label: its own pictures, and every other label to choose from
-  await fireEvent.click(tab("別室 R18"));
+  await fireEvent.click(tab("別室"));
   await waitFor(() =>
-    expect(tab("別室 R18").getAttribute("aria-selected")).toBe("true"),
+    expect(tab("別室").getAttribute("aria-selected")).toBe("true"),
   );
-  const zoned = await openRefs();
+  const next = await openRefs();
   expect(
-    await within(zoned).findByRole("button", { name: "夜の絵" }),
+    await within(next).findByRole("button", { name: "夜の絵.png" }),
   ).toBeTruthy();
-  await fireEvent.click(stockTab(zoned, "別ラベル"));
-  expect(
-    [
-      ...within(zoned).getByRole<HTMLSelectElement>("combobox", {
-        name: "ラベル",
-      }).options,
-    ].map((one) => one.textContent?.trim()),
-  ).toEqual(["未分類", "りんご", "猫の部屋"]);
 });
 
-it("the filter works on the open tab, and pictures marked under two tabs go in together", async () => {
-  const cat = depotPicture({
-    path: "cat.png",
-    title: "猫の絵",
-    labels: ["未分類"],
+it("the filter works on the open tab, and assets marked under two tabs go in together", async () => {
+  const cat = assetItem({
+    id: "3333333333333333",
+    file: "3333333333333333.png",
+    name: "猫の絵.png",
+    labels: ["default"],
   });
-  desk.pictures.unshift(cat);
+  desk.assets.unshift(cat);
   desk.stocks("default", [cat]);
   await ready(desk);
   const picker = await openRefs();
   const catButton = () =>
-    within(picker).getByRole("button", { name: "猫の絵" });
-  const office = () => within(picker).getByRole("button", { name: "執務室" });
-  await within(picker).findByRole("button", { name: "猫の絵" });
-  expect(pictureNames(picker)).toEqual(["猫の絵"]);
-  // a word of a picture that is under another tab finds nothing here
-  await fill(within(picker).getByRole("searchbox"), "執務");
+    within(picker).getByRole("button", { name: "猫の絵.png" });
+  const office = () =>
+    within(picker).getByRole("button", { name: "office.png" });
+  await within(picker).findByRole("button", { name: "猫の絵.png" });
+  expect(pictureNames(picker)).toEqual(["猫の絵.png"]);
+  // a word of an asset that is under another tab finds nothing here
+  await fill(within(picker).getByRole("searchbox"), "office");
   expect(within(picker).getByRole("tabpanel").textContent).toContain(
     "絵がありません",
   );
-  await fireEvent.click(stockTab(picker, "depot"));
-  await within(picker).findByRole("button", { name: "執務室" });
-  expect(pictureNames(picker)).toEqual(["執務室"]);
+  await fireEvent.click(stockTab(picker, "すべて"));
+  await within(picker).findByRole("button", { name: "office.png" });
+  expect(pictureNames(picker)).toEqual(["office.png"]);
   await fill(within(picker).getByRole("searchbox"), "");
 
-  // one under the depot tab, one under the label's: both go in, in the order they were marked
+  // one under the all tab, one under the label's: both go in, in the order they were marked
   await fireEvent.click(office());
   await fireEvent.click(stockTab(picker, "同ラベル"));
   await fireEvent.click(
-    await within(picker).findByRole("button", { name: "猫の絵" }),
+    await within(picker).findByRole("button", { name: "猫の絵.png" }),
   );
   expect(catButton().textContent?.trim()).toBe("2");
-  await fireEvent.click(stockTab(picker, "depot"));
+  await fireEvent.click(stockTab(picker, "すべて"));
   await waitFor(() =>
     expect(office().getAttribute("aria-pressed")).toBe("true"),
   );
@@ -388,6 +384,6 @@ it("the filter works on the open tab, and pictures marked under two tabs go in t
     within(picker).getByRole("button", { name: "2 枚を入れる" }),
   );
   await closed("設定画を選ぶ");
-  expect(shown("設定画 1")).toBe("/api/depot/thumb/threejs/office.png");
-  expect(shown("設定画 2")).toBe("/api/depot/thumb/threejs/cat.png");
+  expect(shown("設定画 1")).toBe("/api/assets/06cea122f3543d97/thumb");
+  expect(shown("設定画 2")).toBe("/api/assets/3333333333333333/thumb");
 });

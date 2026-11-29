@@ -120,8 +120,8 @@ pub enum Mark {
     /// The desk has not looked since it started, or ComfyUI did not show its work: others
     /// may have used it.
     Blind,
-    /// gpu-switch has just started ComfyUI, or had it let go of what it held: what it shows
-    /// of its work came before.
+    /// ComfyUI has just restarted or unloaded what it held: what it shows of its work came
+    /// before.
     Emptied,
     /// The newest prompt of ComfyUI's history (`None`: an empty history), and the prompt the
     /// desk queued after it looked.
@@ -143,9 +143,9 @@ pub enum Since {
     Queued,
 }
 
-/// What the desk saw, once it has taken prompt `id` out of ComfyUI's history, as it does for
-/// an R18 label: when that is the prompt it queued after it looked, what it saw is on top
-/// again.
+/// What the desk saw, once it has taken prompt `id` out of ComfyUI's history (when
+/// `clean_comfyui` is enabled): when that is the prompt it queued after it looked, what it saw is
+/// on top again.
 #[must_use]
 pub fn took_out(mark: Mark, id: &str) -> Mark {
     match mark {
@@ -319,7 +319,7 @@ mod tests {
 
     #[test]
     fn an_entry_the_desk_took_out_of_the_history_leaves_the_one_it_saw_on_top() {
-        // an R18 take: its entry is taken out, and the one below is on top again
+        // a cleaned take: its entry is taken out, and the one below is on top again
         let mark = seen(Some("x0"), Some("d3"));
         let mark = took_out(mark, "d3");
         assert_eq!(since(&mark, &work(Some("x0"), &[]), own), Since::Nobody);

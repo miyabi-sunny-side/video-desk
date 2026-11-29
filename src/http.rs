@@ -1,9 +1,8 @@
 //! The JSON API and the compiled page.
 use crate::{
-    depot,
     desk::{
         self, Desk, Export, Missing, NewSeed, NewTakes, Order, OrderStep, RefineUpscale, Refusal,
-        Source, Taking, Templated, Told, Unchanged, Unheld, Unlisted, Unstarted,
+        Source, Taking, Templated, Told, Unchanged, Unheld, Unstarted,
     },
     hold,
     job::{self, Job, Kind},
@@ -20,7 +19,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 use tower::ServiceExt;
 use tower_http::{services::ServeFile, trace::TraceLayer};
 
@@ -28,8 +27,6 @@ static UI: include_dir::Dir<'_> = include_dir::include_dir!("$CARGO_MANIFEST_DIR
 
 /// The most one order may carry: a handful of pictures.
 const BODY_LIMIT: usize = 128 * 1024 * 1024;
-/// The most pictures of the depot the picker lists.
-const DEPOT_LIST: usize = 300;
 /// The version of video-desk that answers, and whose page it serves.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The header every answer names [`VERSION`] in: a page that is open while another version
@@ -47,6 +44,7 @@ pub fn app(desk: Arc<Desk>) -> Router {
             "/labels/{id}/export",
             get(exported).post(export).delete(forget_export),
         )
+        .route("/labels/{id}/export/video", get(export_video))
         .route("/labels/{id}/order", get(arranged).put(rearrange))
         .route("/labels/{id}/templates", get(templates).post(add_template))
         .route("/labels/{id}/templates/order", put(arrange_templates))
@@ -84,8 +82,9 @@ pub fn app(desk: Arc<Desk>) -> Router {
         .route("/jobs/{id}/takes/{n}/still", get(take_still))
         .route("/jobs/{id}/takes/{n}/midway/{k}", get(take_midway))
         .route("/jobs/{id}/pictures/{file}", get(picture))
-        .route("/depot/pictures", get(depot_pictures))
-        .route("/depot/thumb/{source}/{*path}", get(depot_thumb))
+        .route("/assets", get(assets_list).post(upload_asset))
+        .route("/assets/{id}", get(asset_image).delete(delete_asset))
+        .route("/assets/{id}/thumb", get(asset_thumb))
         .route("/hold", get(standing).put(hold_queue).delete(resume_queue))
         .fallback(api_not_found);
 
@@ -282,7 +281,6 @@ async fn info(State(desk): State<Arc<Desk>>) -> Json<Value> {
         "video_megapixels": video.megapixels,
         "max_refs": video.max_refs,
         "fps": crate::shot::FPS,
-        "depot": desk.config.depot.is_some(),
         "ffmpeg": desk.joins(),
         "upscale": desk.config.upscale.is_some(),
         "upscale_presets": upscale_presets,
@@ -297,12 +295,10 @@ fn no_such_label() -> Response {
 }
 
 /// A label as the API shows it, with the number of jobs under it and the number of
-/// finished videos among them, and the depot's label it still owes it to make R18 or to rename.
-fn shown(desk: &Desk, label: &Label, jobs: usize, videos: usize) -> Value {
+/// finished videos among them.
+fn shown(label: &Label, jobs: usize, videos: usize) -> Value {
     json!({
-        "id": label.id, "name": label.name, "r18": label.r18, "jobs": jobs, "videos": videos,
-        "depot_mark": desk.depot_mark(label),
-        "depot_rename": desk.depot_rename(label),
+        "id": label.id, "name": label.name, "jobs": jobs, "videos": videos,
     })
 }
 
@@ -346,7 +342,7 @@ fn unchanged(unchanged: Unchanged, named: bool) -> Response {
         Unchanged::Label(R::DefaultLabel) => (
             StatusCode::CONFLICT,
             "default_label",
-            "the default label is never R18 and is never removed",
+            "the default label is never removed",
         ),
         Unchanged::Label(R::NotEmpty) => (
             StatusCode::CONFLICT,
@@ -577,7 +573,7 @@ async fn arrange_templates(
 }
 
 /// Adds reference pictures to a template: the `ref` parts of a form, each a file or a picture
-/// named as an order names it, and after a file the depot item it came from (`ref_depot`).
+/// named as an order names it.
 async fn add_template_pictures(
     State(desk): State<Arc<Desk>>,
     Path((id, one)): Path<(String, String)>,
@@ -592,7 +588,7 @@ async fn add_template_pictures(
             Err(e) => return invalid(e.to_string()),
         };
         let name = part.name().unwrap_or("").to_owned();
-        if !matches!(name.as_str(), "ref" | "ref_depot") {
+        if name != "ref" {
             return invalid(format!("unknown field {name:?}: a template is given ref"));
         }
         let read = match part.file_name().map(str::to_owned) {
@@ -660,7 +656,7 @@ async fn labels(State(desk): State<Arc<Desk>>) -> Json<Value> {
     let labels: Vec<Value> = desk
         .labels()
         .iter()
-        .map(|(label, jobs, videos)| shown(&desk, label, *jobs, *videos))
+        .map(|(label, jobs, videos)| shown(label, *jobs, *videos))
         .collect();
     Json(json!({"labels": labels}))
 }
@@ -669,13 +665,11 @@ async fn labels(State(desk): State<Arc<Desk>>) -> Json<Value> {
 #[serde(deny_unknown_fields)]
 struct NewLabel {
     name: String,
-    #[serde(default)]
-    r18: bool,
 }
 
 async fn add_label(State(desk): State<Arc<Desk>>, Json(new): Json<NewLabel>) -> Response {
-    match desk.add_label(&new.name, new.r18) {
-        Ok(label) => (StatusCode::CREATED, Json(shown(&desk, &label, 0, 0))).into_response(),
+    match desk.add_label(&new.name) {
+        Ok(label) => (StatusCode::CREATED, Json(shown(&label, 0, 0))).into_response(),
         Err(refused) => unchanged(refused, false),
     }
 }
@@ -684,7 +678,6 @@ async fn add_label(State(desk): State<Arc<Desk>>, Json(new): Json<NewLabel>) -> 
 #[serde(deny_unknown_fields)]
 struct LabelChange {
     name: Option<String>,
-    r18: Option<bool>,
 }
 
 async fn change_label(
@@ -692,14 +685,14 @@ async fn change_label(
     Path(id): Path<String>,
     Json(change): Json<LabelChange>,
 ) -> Response {
-    match desk.change_label(&id, change.name.as_deref(), change.r18) {
+    match desk.change_label(&id, change.name.as_deref()) {
         Ok(label) => {
             let (jobs, videos) = desk
                 .labels()
                 .into_iter()
                 .find(|(other, ..)| other.id == label.id)
                 .map_or((0, 0), |(_, jobs, videos)| (jobs, videos));
-            Json(shown(&desk, &label, jobs, videos)).into_response()
+            Json(shown(&label, jobs, videos)).into_response()
         }
         Err(refused) => unchanged(refused, true),
     }
@@ -716,7 +709,7 @@ async fn rearrange_labels(State(desk): State<Arc<Desk>>, Json(new): Json<LabelOr
         Ok(list) => {
             let labels: Vec<Value> = list
                 .iter()
-                .map(|(label, jobs, videos)| shown(&desk, label, *jobs, *videos))
+                .map(|(label, jobs, videos)| shown(label, *jobs, *videos))
                 .collect();
             Json(json!({"labels": labels})).into_response()
         }
@@ -735,7 +728,6 @@ async fn remove_label(State(desk): State<Arc<Desk>>, Path(id): Path<String>) -> 
 fn unstarted(unstarted: Unstarted) -> Response {
     let (error, message) = match unstarted {
         Unstarted::NoSuchLabel => return no_such_label(),
-        Unstarted::NoDepot => ("no_depot", "no depot is set"),
         Unstarted::NoFfmpeg => (
             "no_ffmpeg",
             "ffmpeg and ffprobe were not found when the desk started",
@@ -743,48 +735,78 @@ fn unstarted(unstarted: Unstarted) -> Response {
         Unstarted::NoVideos => ("no_videos", "no video under the label is finished"),
         Unstarted::Running => (
             "export_running",
-            "the videos of the label are being written already",
+            "the videos of the label are being joined already",
         ),
     };
     problem(StatusCode::CONFLICT, error, message)
 }
 
-/// An export as the API shows it: the page of the item is one the browser that asks can open.
-fn shown_export(export: Option<Export>, headers: &HeaderMap) -> Value {
-    let asked = headers
-        .get(header::HOST)
-        .and_then(|host| host.to_str().ok());
-    let export = export.map(|mut export| {
-        export.page = export.page.map(|page| depot::reachable(&page, asked));
-        export
-    });
+fn shown_export(export: Option<&Export>) -> Value {
     json!({"export": export})
 }
 
-async fn exported(
-    State(desk): State<Arc<Desk>>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-) -> Response {
+async fn exported(State(desk): State<Arc<Desk>>, Path(id): Path<String>) -> Response {
     match desk.exported(&id) {
-        Some(export) => Json(shown_export(export, &headers)).into_response(),
+        Some(export) => Json(shown_export(export.as_ref())).into_response(),
         None => no_such_label(),
     }
 }
 
-async fn export(
-    State(desk): State<Arc<Desk>>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-) -> Response {
+async fn export(State(desk): State<Arc<Desk>>, Path(id): Path<String>) -> Response {
     match desk.export(&id) {
-        Ok(export) => (
-            StatusCode::ACCEPTED,
-            Json(shown_export(Some(export), &headers)),
-        )
-            .into_response(),
+        Ok(export) => (StatusCode::ACCEPTED, Json(shown_export(Some(&export)))).into_response(),
         Err(refused) => unstarted(refused),
     }
+}
+
+async fn export_video(
+    State(desk): State<Arc<Desk>>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    let Some((path, filename)) = desk.export_video(&id) else {
+        return problem(
+            StatusCode::NOT_FOUND,
+            "no_export",
+            "no joined export video is ready for this label",
+        );
+    };
+    let mut response = serve(path, request).await;
+    if let Ok(value) = HeaderValue::from_str(&content_disposition(&filename)) {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_DISPOSITION, value);
+    }
+    response
+}
+
+fn content_disposition(filename: &str) -> String {
+    use std::fmt::Write as _;
+    let fallback: String = filename
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ' ') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let fallback = fallback.trim();
+    let fallback = if fallback.is_empty() || fallback == ".mp4" {
+        "video-desk.mp4"
+    } else {
+        fallback
+    };
+    let mut encoded = String::with_capacity(filename.len());
+    for byte in filename.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(char::from(*byte));
+        } else {
+            let _ = write!(encoded, "%{byte:02X}");
+        }
+    }
+    format!("attachment; filename=\"{fallback}\"; filename*=UTF-8''{encoded}")
 }
 
 async fn forget_export(State(desk): State<Arc<Desk>>, Path(id): Path<String>) -> Response {
@@ -1203,9 +1225,6 @@ struct Form {
     cut: bool,
     between_first: Option<String>,
     between_last: Option<String>,
-    /// The slot of the file that was the part read just before: the depot item it came from
-    /// may follow it.
-    just_filed: Option<&'static str>,
 }
 
 impl Form {
@@ -1223,50 +1242,13 @@ fn file_field(form: &mut Form, name: &str, bytes: Vec<u8>, handed: String) -> Re
     let upload = Source::Upload {
         bytes,
         name: Some(handed),
-        depot: None,
     };
-    let slot = match name {
-        "first" => {
-            form.first = Some(upload);
-            "first"
-        }
-        "last" => {
-            form.last = Some(upload);
-            "last"
-        }
-        "base" => {
-            form.base = Some(upload);
-            "base"
-        }
-        "ref" => {
-            form.refs().push(upload);
-            "ref"
-        }
+    match name {
+        "first" => form.first = Some(upload),
+        "last" => form.last = Some(upload),
+        "base" => form.base = Some(upload),
+        "ref" => form.refs().push(upload),
         _ => return Err(format!("unknown file field {name:?}")),
-    };
-    form.just_filed = Some(slot);
-    Ok(())
-}
-
-/// Gives the file of `slot` that was read just before (`filed`) the depot item `value` it
-/// came from (`<source>/<path>`); a `ref` the last reference picture.
-fn came_from(form: &mut Form, filed: Option<&str>, slot: &str, value: &str) -> Result<(), String> {
-    let name = format!("{slot}_depot");
-    let item = match Source::parse(&format!("depot:{value}")) {
-        Some(Source::Depot { source, path }) => format!("{source}/{path}"),
-        _ => return Err(format!("{name}: {value:?} is not understood")),
-    };
-    if filed != Some(slot) {
-        return Err(format!("{name}: no {slot} file just before it"));
-    }
-    let file = match slot {
-        "first" => form.first.as_mut(),
-        "last" => form.last.as_mut(),
-        "base" => form.base.as_mut(),
-        _ => form.refs().last_mut(),
-    };
-    if let Some(Source::Upload { depot, .. }) = file {
-        *depot = Some(item);
     }
     Ok(())
 }
@@ -1276,8 +1258,6 @@ fn field(form: &mut Form, name: &str, value: &str) -> Result<(), String> {
     let bad = || format!("{name}: {value:?} is not understood");
     // a browser sends the line breaks of a form as CR LF: the user typed LF
     let typed = || value.replace("\r\n", "\n");
-    // the file just before is followed by this field only
-    let filed = form.just_filed.take();
     match name {
         "kind" => form.kind = Kind::parse(value).ok_or_else(bad)?,
         "instruction" => form.instruction = typed(),
@@ -1321,17 +1301,13 @@ fn field(form: &mut Form, name: &str, value: &str) -> Result<(), String> {
                 form.between_last = Some(trimmed.to_owned());
             }
         }
-        "first_depot" | "last_depot" | "base_depot" | "ref_depot" => {
-            let slot = name.trim_end_matches("_depot");
-            came_from(form, filed, slot, value)?;
-        }
         _ => return Err(format!("unknown field {name:?}")),
     }
     Ok(())
 }
 
 fn refusal(refusal: Refusal) -> Response {
-    let mut status = StatusCode::BAD_REQUEST;
+    let status = StatusCode::BAD_REQUEST;
     let (error, message, slot) = match refusal {
         Refusal::InstructionEmpty => (
             "instruction_empty",
@@ -1356,15 +1332,6 @@ fn refusal(refusal: Refusal) -> Response {
         ),
         Refusal::Picture { slot, message } => ("picture_unusable", message, Some(slot)),
         Refusal::PictureGone { slot, message } => ("picture_gone", message, Some(slot)),
-        Refusal::DepotUnavailable { slot, message } => {
-            status = StatusCode::BAD_GATEWAY;
-            ("depot_unavailable", message, Some(slot))
-        }
-        Refusal::LabelZoned { slot } => (
-            "label_zoned",
-            "the pictures of an R18 label are not used under an ordinary one".to_owned(),
-            Some(slot),
-        ),
         Refusal::NoSuchLabel => ("no_such_label", "no such label".to_owned(), None),
         Refusal::NoSuchModel => (
             "no_such_model",
@@ -1576,7 +1543,7 @@ async fn order(State(desk): State<Arc<Desk>>, multipart: Multipart) -> Response 
     }
 }
 
-/// Imports an existing picture (uploaded file or `depot:<source>/<path>`) straight into the
+/// Imports an existing picture (uploaded file or `asset:<id>`) straight into the
 /// label as a finished keyframe still (confirmed Storyboard asset by default, or workbench
 /// candidate when `milestone=false`), optionally carrying provenance (`source_job`, `source_take`,
 /// `source_time`).
@@ -1606,7 +1573,6 @@ async fn import_keyframe(State(desk): State<Arc<Desk>>, mut multipart: Multipart
             picture = Some(Source::Upload {
                 bytes: bytes.to_vec(),
                 name: Some(handed),
-                depot: None,
             });
             continue;
         }
@@ -1825,122 +1791,101 @@ async fn picture(
     }
 }
 
-/// The pictures of the depot's list, newest first, with what the picker shows.
-#[must_use]
-pub fn pictures_of(items: &Value) -> Vec<Value> {
-    let mut pictures: Vec<&Value> = items["items"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|item| item["kind"] == "image" && item["trashed_ms"].is_null())
-        .collect();
-    pictures.sort_by_key(|item| std::cmp::Reverse(item["modified_ms"].as_u64().unwrap_or(0)));
-    pictures
-        .into_iter()
-        .take(DEPOT_LIST)
-        .map(|item| {
-            json!({
-                "source": item["source"],
-                "path": item["path"],
-                "title": item["title"],
-                "labels": item["labels"],
-                "width": item["width"],
-                "height": item["height"],
-            })
-        })
-        .collect()
-}
-
-fn depot_unavailable(message: String) -> Response {
-    problem(StatusCode::BAD_GATEWAY, "depot_unavailable", message)
-}
-
-/// The answer when the settings name no depot.
-fn no_depot() -> Response {
-    problem(StatusCode::NOT_FOUND, "no_depot", "no depot is set")
-}
-
-/// Asks the depot; any answer it gives.
-async fn ask_depot(url: reqwest::Url) -> Result<reqwest::Response, Response> {
-    reqwest::Client::new()
-        .get(url)
-        .timeout(Duration::from_secs(30))
-        .send()
-        .await
-        .map_err(|e| depot_unavailable(e.to_string()))
-}
-
-async fn depot(desk: &Desk, segments: &[&str]) -> Result<reqwest::Response, Response> {
-    let mut url = reqwest::Url::parse(desk.config.depot.as_deref().ok_or_else(no_depot)?)
-        .map_err(|e| depot_unavailable(e.to_string()))?;
-    url.path_segments_mut()
-        .map_err(|()| depot_unavailable("the depot URL cannot hold a path".into()))?
-        .extend(segments);
-    let response = ask_depot(url).await?;
-    if response.status().is_success() {
-        Ok(response)
-    } else {
-        Err(depot_unavailable(format!("HTTP {}", response.status())))
-    }
-}
-
-/// What a list of the depot's pictures is asked for: those under the depot's label that has
-/// the name of label `label`, when it is given, by a page that is under label `from`.
 #[derive(Deserialize)]
-struct Labelled {
+struct AssetsQuery {
     label: Option<String>,
-    from: Option<String>,
 }
 
-/// The pictures of the depot's label `name`; none when the depot has no such label, or when
-/// it is R18 there and `r18`, which says whether the label it is listed for is, is not.
-async fn labelled_pictures(desk: &Desk, name: &str, r18: bool) -> Result<Value, Response> {
-    let base = desk.config.depot.as_deref().ok_or_else(no_depot)?;
-    let none = json!({"items": []});
-    if !r18 {
-        // an ordinary label lists no picture of the depot's zone
-        let labels = depot(desk, &["api", "labels"]).await?;
-        let labels: Value = labels
-            .json()
-            .await
-            .map_err(|e| depot_unavailable(e.to_string()))?;
-        if depot::zoned(&labels, name) != Some(false) {
-            return Ok(none);
+async fn assets_list(State(desk): State<Arc<Desk>>, Query(asked): Query<AssetsQuery>) -> Response {
+    if let Some(label_id) = asked.label.as_deref()
+        && !desk.labels().iter().any(|(label, ..)| label.id == label_id)
+    {
+        return no_such_label();
+    }
+    let assets = desk.assets(asked.label.as_deref());
+    Json(json!({"assets": assets})).into_response()
+}
+
+async fn upload_asset(State(desk): State<Arc<Desk>>, mut multipart: Multipart) -> Response {
+    let invalid = |message: String| problem(StatusCode::BAD_REQUEST, "invalid", message);
+    let mut label: Option<String> = None;
+    let mut file: Option<(Vec<u8>, Option<String>)> = None;
+    while let Some(part) = match multipart.next_field().await {
+        Ok(part) => part,
+        Err(e) => return invalid(e.to_string()),
+    } {
+        let name = part.name().unwrap_or("").to_owned();
+        if let Some(handed) = part.file_name().map(str::to_owned) {
+            if !matches!(name.as_str(), "file" | "picture") {
+                return invalid(format!("unknown file field {name:?}"));
+            }
+            let bytes = match part.bytes().await {
+                Ok(bytes) => bytes,
+                Err(e) => return invalid(e.to_string()),
+            };
+            file = Some((bytes.to_vec(), Some(handed)));
+            continue;
+        }
+        let value = match part.text().await {
+            Ok(value) => value,
+            Err(e) => return invalid(e.to_string()),
+        };
+        match name.as_str() {
+            "label" => {
+                let trimmed = value.trim();
+                if !trimmed.is_empty() {
+                    label = Some(trimmed.to_owned());
+                }
+            }
+            _ => return invalid(format!("unknown field {name:?}")),
         }
     }
-    let response = ask_depot(depot::items_url(base, name).map_err(depot_unavailable)?).await?;
-    match response.status() {
-        reqwest::StatusCode::NOT_FOUND => Ok(none),
-        status if status.is_success() => response
-            .json()
-            .await
-            .map_err(|e| depot_unavailable(e.to_string())),
-        status => Err(depot_unavailable(format!("HTTP {status}"))),
+    let Some((bytes, name)) = file else {
+        return invalid("file is required".to_owned());
+    };
+    match desk.add_asset(bytes, name, label.as_deref()).await {
+        Ok(asset) => (StatusCode::CREATED, Json(asset)).into_response(),
+        Err(refused) => refusal(refused),
     }
 }
 
-async fn depot_pictures(State(desk): State<Arc<Desk>>, Query(asked): Query<Labelled>) -> Response {
-    let items = match asked.label {
-        None => match depot(&desk, &["api", "items"]).await {
-            Ok(response) => response
-                .json::<Value>()
-                .await
-                .map_err(|e| depot_unavailable(e.to_string())),
-            Err(problem) => Err(problem),
-        },
-        Some(label) => match desk.depot_label(&label, asked.from.as_deref()) {
-            Ok((name, r18)) => labelled_pictures(&desk, &depot::label_name(&name), r18).await,
-            Err(Unlisted::NoSuchLabel) => Err(no_such_label()),
-            Err(Unlisted::Zoned) => Err(problem(
-                StatusCode::BAD_REQUEST,
-                "label_zoned",
-                "the pictures of an R18 label are not listed under an ordinary one",
-            )),
-        },
+async fn asset_image(
+    State(desk): State<Arc<Desk>>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    let Some(path) = desk.asset_file(&id, false) else {
+        return problem(StatusCode::NOT_FOUND, "not_found", "no such asset");
     };
-    match items {
-        Ok(items) => Json(json!({"pictures": pictures_of(&items)})).into_response(),
-        Err(problem) => problem,
+    let mut response = serve(path, request).await;
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=31536000, immutable"),
+    );
+    response
+}
+
+async fn asset_thumb(
+    State(desk): State<Arc<Desk>>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    let Some(path) = desk.asset_file(&id, true) else {
+        return problem(StatusCode::NOT_FOUND, "not_found", "no such asset");
+    };
+    let mut response = serve(path, request).await;
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=31536000, immutable"),
+    );
+    response
+}
+
+async fn delete_asset(State(desk): State<Arc<Desk>>, Path(id): Path<String>) -> Response {
+    match desk.delete_asset(&id) {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => problem(StatusCode::NOT_FOUND, "not_found", "no such asset"),
+        Err(message) => problem(StatusCode::INTERNAL_SERVER_ERROR, "storage", message),
     }
 }
 
@@ -2029,38 +1974,6 @@ async fn resume_queue(State(desk): State<Arc<Desk>>, Query(lifting): Query<Lifti
     }
 }
 
-async fn depot_thumb(
-    State(desk): State<Arc<Desk>>,
-    Path((source, path)): Path<(String, String)>,
-) -> Response {
-    let mut segments = vec!["thumbs", source.as_str()];
-    segments.extend(path.split('/'));
-    if segments.iter().any(|part| matches!(*part, "" | "." | "..")) {
-        return not_found();
-    }
-    let response = match depot(&desk, &segments).await {
-        Ok(response) => response,
-        Err(problem) => return problem,
-    };
-    let content_type = response
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("image/jpeg")
-        .to_owned();
-    match response.bytes().await {
-        Ok(bytes) => (
-            [
-                (header::CONTENT_TYPE, content_type),
-                (header::CACHE_CONTROL, "private, max-age=3600".to_owned()),
-            ],
-            bytes,
-        )
-            .into_response(),
-        Err(e) => problem(StatusCode::BAD_GATEWAY, "depot_unavailable", e.to_string()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2130,7 +2043,7 @@ mod tests {
             ("shape", "tall"),
             ("seed", " 42 "),
             ("first", "job:20261124-153012-2abc/first.png"),
-            ("ref", "depot:comfyui/a.png"),
+            ("ref", "asset:0123456789abcdef"),
             ("ref", "job:20261124-153012-2abc/ref1.png"),
             ("label", "20261125-101500-2abc"),
             ("model", "本体 B"),
@@ -2183,12 +2096,11 @@ mod tests {
             ("instruction", "猫を白くする"),
             ("ref", "job:20261124-153012-2abc/ref1.png"),
             ("step", "帽子を\r\nかぶせる"),
-            ("ref", "depot:comfyui/hat.png"),
+            ("ref", "asset:0123456789abcdef"),
         ] {
             field(&mut form, name, value).expect(name);
         }
         file_field(&mut form, "ref", png(), "b.png".into()).expect("ref");
-        field(&mut form, "ref_depot", "video-desk/refs/b-0123abcd.png").expect("ref_depot");
         field(&mut form, "step", "背景を夜にする").expect("step");
         assert_eq!(form.instruction, "猫を白くする");
         assert_eq!(form.refs.len(), 1, "the first step's");
@@ -2198,11 +2110,6 @@ mod tests {
             "as the user typed it"
         );
         assert_eq!(form.steps[0].refs.len(), 2);
-        assert_eq!(
-            came_from(form.steps[0].refs.last()),
-            Some("video-desk/refs/b-0123abcd.png"),
-            "the reference picture just before it, of its step"
-        );
         assert_eq!(form.steps[1].instruction, "背景を夜にする");
         assert!(form.steps[1].refs.is_empty());
     }
@@ -2238,78 +2145,8 @@ mod tests {
         }
     }
 
-    /// The depot item the picture of `source` names, where it is a file that was handed in.
-    fn came_from(source: Option<&Source>) -> Option<&str> {
-        match source {
-            Some(Source::Upload { depot, .. }) => depot.as_deref(),
-            _ => None,
-        }
-    }
-
-    #[test]
-    fn a_file_names_the_depot_item_it_came_from_right_after_it() {
-        let mut form = Form::default();
-        let png = || b"a picture".to_vec();
-        file_field(&mut form, "first", png(), "始め.png".into()).expect("first");
-        field(&mut form, "first_depot", "threejs/office.png").expect("first_depot");
-        file_field(&mut form, "last", png(), "終わり.png".into()).expect("last");
-        file_field(&mut form, "ref", png(), "a.png".into()).expect("ref");
-        file_field(&mut form, "ref", png(), "b.png".into()).expect("ref");
-        field(&mut form, "ref_depot", "video-desk/refs/b-0123abcd.png").expect("ref_depot");
-        file_field(&mut form, "ref", png(), "c.png".into()).expect("ref");
-        assert_eq!(came_from(form.first.as_ref()), Some("threejs/office.png"));
-        assert_eq!(came_from(form.last.as_ref()), None, "a file of its own");
-        let refs: Vec<Option<&str>> = form.refs.iter().map(|r| came_from(Some(r))).collect();
-        assert_eq!(
-            refs,
-            [None, Some("video-desk/refs/b-0123abcd.png"), None],
-            "the reference picture just before it"
-        );
-        assert!(
-            matches!(&form.first, Some(Source::Upload { name, .. }) if name.as_deref() == Some("始め.png")),
-            "the name it was handed in as"
-        );
-        let mut still = Form::default();
-        file_field(&mut still, "base", png(), "元.png".into()).expect("base");
-        field(&mut still, "base_depot", "comfyui/a.png").expect("base_depot");
-        assert_eq!(came_from(still.base.as_ref()), Some("comfyui/a.png"));
-    }
-
-    #[test]
-    fn a_depot_item_that_follows_no_file_of_its_slot_or_cannot_be_read_is_refused() {
-        let png = || b"a picture".to_vec();
-        let refused = |steps: &[(&str, &str)], name: &str, value: &str| {
-            let mut form = Form::default();
-            for (step, value) in steps {
-                if value.is_empty() {
-                    file_field(&mut form, step, png(), "a.png".into()).expect(step);
-                } else {
-                    field(&mut form, step, value).expect(step);
-                }
-            }
-            let error = field(&mut form, name, value).expect_err(name);
-            assert!(error.contains(name), "{error}");
-        };
-        let item = "threejs/office.png";
-        refused(&[], "first_depot", item);
-        refused(&[("first", "depot:threejs/a.png")], "first_depot", item);
-        refused(&[("first", ""), ("instruction", "猫")], "first_depot", item);
-        refused(&[("first", "")], "ref_depot", item);
-        refused(&[("ref", "")], "first_depot", item);
-        refused(&[("ref", ""), ("ref_depot", item)], "ref_depot", item);
-        for bad in [
-            "office.png",
-            "threejs/",
-            "/office.png",
-            "threejs/../x.png",
-            "a//b.png",
-        ] {
-            refused(&[("ref", "")], "ref_depot", bad);
-        }
-    }
-
     #[tokio::test]
-    async fn a_picture_that_is_gone_or_out_of_reach_is_told_with_its_slot() {
+    async fn a_picture_that_is_gone_or_unusable_is_told_with_its_slot() {
         let answer = |refused: Refusal| async move {
             let response = refusal(refused);
             let status = response.status();
@@ -2329,18 +2166,6 @@ mod tests {
                 StatusCode::BAD_REQUEST,
                 json!("picture_gone"),
                 json!("ref1")
-            )
-        );
-        assert_eq!(
-            answer(Refusal::DepotUnavailable {
-                slot: "first".into(),
-                message: "the depot did not answer".into()
-            })
-            .await,
-            (
-                StatusCode::BAD_GATEWAY,
-                json!("depot_unavailable"),
-                json!("first")
             )
         );
         assert_eq!(
@@ -2477,7 +2302,7 @@ mod tests {
             ("shape", "round"),
             ("seed", "-1"),
             ("first", "/etc/passwd"),
-            ("ref", "depot:x/../y.png"),
+            ("ref", "asset:invalid"),
             ("colour", "red"),
         ] {
             let error = field(&mut form, name, value).expect_err(name);
@@ -2486,20 +2311,10 @@ mod tests {
     }
 
     #[test]
-    fn the_picker_lists_the_depots_pictures_newest_first() {
-        let items = json!({"items": [
-            {"kind": "video", "source": "comfyui", "path": "a.mp4", "modified_ms": 9, "trashed_ms": null},
-            {"kind": "image", "source": "comfyui", "path": "old.png", "modified_ms": 1, "trashed_ms": null, "title": null, "labels": [], "width": 4, "height": 2},
-            {"kind": "image", "source": "threejs", "path": "new.png", "modified_ms": 5, "trashed_ms": null, "title": "場面", "labels": ["moca"], "width": 8, "height": 6},
-            {"kind": "image", "source": "threejs", "path": "gone.png", "modified_ms": 7, "trashed_ms": 8},
-        ]});
-        let pictures = pictures_of(&items);
-        assert_eq!(pictures.len(), 2, "{pictures:?}");
-        assert_eq!(
-            pictures[0],
-            json!({"source": "threejs", "path": "new.png", "title": "場面", "labels": ["moca"], "width": 8, "height": 6})
-        );
-        assert_eq!(pictures[1]["path"], "old.png");
-        assert!(pictures_of(&json!({})).is_empty(), "an empty answer");
+    fn export_content_disposition_encodes_utf8_filename() {
+        let header = content_disposition("モカダンス-20261130-050000.mp4");
+        assert!(header.starts_with("attachment; filename=\""));
+        assert!(header.contains("filename*=UTF-8''%E3%83%A2%E3%82%AB"));
+        assert!(header.ends_with("-20261130-050000.mp4"));
     }
 }

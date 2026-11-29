@@ -38,9 +38,9 @@ pub struct Picture {
     /// The name of the file it was handed in as. `None` in the records of older versions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// The item of the depot it was chosen from, as `<source>/<path>`.
+    /// The local asset ID this picture was chosen from or registered as.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub depot: Option<String>,
+    pub asset: Option<String>,
 }
 
 /// The name of the small copy the page shows for `file`.
@@ -242,8 +242,7 @@ pub struct Owed {
     /// To let it go once it ends, however it ends: it was under way when it was deleted.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub discard: bool,
-    /// To take its prompt and what it saved back out of ComfyUI: it has ended under an R18
-    /// label.
+    /// To take its prompt and uploaded inputs back out of ComfyUI when `clean_comfyui` is enabled.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub leftovers: bool,
 }
@@ -260,8 +259,7 @@ pub struct Take {
     pub seed: u64,
     pub phase: Phase,
     pub phase_since_unix: u64,
-    /// While waiting: the tenants in the middle of a job on the GPU, `ComfyUI` while prompts
-    /// of others are queued there, or `gpu-switch` while it does not answer.
+    /// While waiting: `ComfyUI` while prompts of others are queued there.
     #[serde(default)]
     pub waiting_for: Vec<String>,
     #[serde(default)]
@@ -653,15 +651,10 @@ pub struct Job {
     pub chosen: Option<u32>,
     /// The number the newest take was given.
     pub last_take: u32,
-    /// What its takes uploaded to ComfyUI is still to be written over: it is under an R18
-    /// label. Done once no take of it is under way or waits.
+    /// What its takes uploaded to ComfyUI is still to be overwritten when `clean_comfyui` is
+    /// enabled. Done once no take of it is under way or waits.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub pictures_left: bool,
-    /// The files of its reference pictures that are still to be left in the depot, under the
-    /// name of its label: written down when the job is ordered, and put away one by one as
-    /// they are sent, or all at once when the depot did not take one.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub filing: Vec<String>,
     /// The prompts of a still written again for the takes whose image model reads its
     /// pictures under tags of another form than the job's model ([`Job::told_in`]): one for
     /// each such form, written once the first take of it asks. Empty in the records from
@@ -688,9 +681,6 @@ pub struct Job {
     /// Video take this keyframe candidate/still was extracted from, when created directly from a video.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<FrameSource>,
-    /// The job's files are in the R18 place. Not written down: it is where the job was found.
-    #[serde(skip)]
-    pub zoned: bool,
 }
 
 /// A job as it lies on the disk: as this version writes it, with its takes, or as the
@@ -742,8 +732,6 @@ struct Record {
     last_take: u32,
     #[serde(default)]
     pictures_left: bool,
-    #[serde(default)]
-    filing: Vec<String>,
     #[serde(default)]
     templates: Vec<String>,
     #[serde(default)]
@@ -840,7 +828,6 @@ impl TryFrom<Record> for Job {
             last_take: record.last_take.max(numbered),
             // what a job owed then was its pictures as well
             pictures_left: record.pictures_left || (earlier && record.owed.leftovers),
-            filing: record.filing,
             others: record.others,
             takes,
             templates: record.templates,
@@ -849,7 +836,6 @@ impl TryFrom<Record> for Job {
             cut: record.cut,
             between: record.between,
             source: record.source,
-            zoned: false,
         })
     }
 }
@@ -1600,19 +1586,13 @@ pub fn card(job: &Job) -> serde_json::Value {
     card
 }
 
-/// Hidden ComfyUI output subfolder for intermediate clips of chained videos (dot-prefixed so
-/// `depot-server`'s watcher skips it).
+/// Hidden ComfyUI output subfolder for intermediate clips of chained videos.
 pub const CHAIN_CLIPS_DIR: &str = ".video-desk-clips";
-/// Hidden ComfyUI output subfolder for portable `H3-Motion-Context` latents (dot-prefixed so
-/// `depot-server`'s watcher skips it).
+/// Hidden ComfyUI output subfolder for portable `H3-Motion-Context` latents.
 pub const CHAIN_LATENTS_DIR: &str = ".video-desk-latents";
 
-/// The directories of ComfyUI's output this desk has ComfyUI save in: [`prefix`] gives the
-/// first under a label that is not R18 and the second under an R18 label, the versions
-/// before 0.1.70 gave the third under every label, and [`CHAIN_CLIPS_DIR`] holds intermediate
-/// clips of chained videos before concatenation. What lies in any of them for a take is the
-/// take's.
-pub const SAVED_IN: [&str; 4] = ["tmp", "tmp-r18", "video/desk", CHAIN_CLIPS_DIR];
+/// The ComfyUI output subfolders this desk writes into before fetching via `GET /view`.
+pub const SAVED_IN: [&str; 2] = ["video-desk", CHAIN_CLIPS_DIR];
 
 /// Output `filename_prefix` for clip `k` (from 1) of a chained video take with [`stem`].
 #[must_use]
@@ -1645,14 +1625,13 @@ pub fn is_chain_latent(file: &str) -> bool {
 }
 
 /// Where ComfyUI saves what a take makes, without the counter and the extension: `stem` is
-/// the take's [`stem`], and `r18` whether the take's job is under an R18 label as it is sent.
-/// A still is saved beside the videos.
+/// the take's [`stem`]. A still is saved beside the videos.
 #[must_use]
-pub fn prefix(stem: &str, r18: bool) -> String {
-    format!("{}/{stem}", SAVED_IN[usize::from(r18)])
+pub fn prefix(stem: &str) -> String {
+    format!("{}/{stem}", SAVED_IN[0])
 }
 
-/// Whether `video` is a file this desk had ComfyUI save: only those are served and deleted.
+/// Whether `video` is a ComfyUI output relative path that this desk wrote.
 #[must_use]
 pub fn owns(video: &str) -> bool {
     let inside = video
@@ -1675,15 +1654,6 @@ pub const KEPT: &str = "video.mp4";
 /// The name of the still the first take of a job has once it lies with its job.
 pub const KEPT_STILL: &str = "still.png";
 
-/// Where a take's video lies.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Place {
-    /// In ComfyUI's output directory, where ComfyUI saved it.
-    Output,
-    /// In the job's directory.
-    Kept,
-}
-
 /// Whether `name` is one [`kept`] gives.
 fn is_kept(name: &str) -> bool {
     let numbered = |rest: &str, ext: &str| {
@@ -1702,14 +1672,10 @@ fn is_kept(name: &str) -> bool {
             .is_some_and(|rest| numbered(rest, ".png"))
 }
 
-/// Where the video a take names lies. `None` for a name this desk never gives.
+/// Whether `name` is a safe kept output filename belonging inside a job's directory.
 #[must_use]
-pub fn place(video: &str) -> Option<Place> {
-    if is_kept(video) || is_kept_midway(video) || is_kept_chain(video) {
-        Some(Place::Kept)
-    } else {
-        owns(video).then_some(Place::Output)
-    }
+pub fn is_kept_output(name: &str) -> bool {
+    is_kept(name) || is_kept_midway(name) || is_kept_chain(name)
 }
 
 /// Local filename inside the job directory for clip `k` (from 1) of chained take `n`.
@@ -1774,8 +1740,8 @@ pub fn made_for(stem: &str, file: &str) -> bool {
 /// What ComfyUI's files of the picture step `k` (from 1) of a still's take makes on the way
 /// begin with: they lie beside the take's still, and are saved for the take ([`saved_for`]).
 #[must_use]
-pub fn midway_prefix(stem: &str, k: usize, r18: bool) -> String {
-    prefix(&format!("{stem}{MIDWAY}{k}"), r18)
+pub fn midway_prefix(stem: &str, k: usize) -> String {
+    prefix(&format!("{stem}{MIDWAY}{k}"))
 }
 
 /// The step (from 1) that made `file`, relative to ComfyUI's output directory, on the way to
@@ -1869,7 +1835,6 @@ pub(crate) fn sample(id: &str, phase: Phase) -> Job {
         chosen: None,
         last_take: 1,
         pictures_left: false,
-        filing: Vec::new(),
         others: Vec::new(),
         templates: Vec::new(),
         milestone: false,
@@ -1877,7 +1842,6 @@ pub(crate) fn sample(id: &str, phase: Phase) -> Job {
         cut: false,
         between: None,
         source: None,
-        zoned: false,
     }
 }
 
@@ -1973,7 +1937,7 @@ mod tests {
             width: 1,
             height: 1,
             name: None,
-            depot: None,
+            asset: None,
         };
         let pictures = Pictures {
             first: Some(picture("first.png")),
@@ -2420,7 +2384,7 @@ mod tests {
     fn the_files_of_a_take_after_the_first_are_numbered() {
         assert_eq!(stem("j1", 1), "j1", "as before there were takes");
         assert_eq!(stem("j1", 2), "j1-t2");
-        assert_eq!(prefix(&stem("j1", 12), false), "tmp/j1-t12");
+        assert_eq!(prefix(&stem("j1", 12)), "video-desk/j1-t12");
         assert!(saved_for(&stem("j1", 2), "j1-t2_00001_.mp4"));
         assert!(
             !saved_for("j1", "j1-t2_00001_.mp4"),
@@ -2433,7 +2397,7 @@ mod tests {
         assert_eq!(kept(Kind::Video, 3), "video-3.mp4");
         assert_eq!(kept(Kind::Still, 10), "still-10.png");
         for name in ["video-3.mp4", "still-10.png", KEPT, KEPT_STILL] {
-            assert_eq!(place(name), Some(Place::Kept), "{name}");
+            assert!(is_kept_output(name), "{name}");
         }
         for other in [
             "video-1.mp4",
@@ -2446,7 +2410,7 @@ mod tests {
             "../video-3.mp4",
             "job.json",
         ] {
-            assert_eq!(place(other), None, "{other}");
+            assert!(!is_kept_output(other), "{other}");
         }
     }
 
@@ -2608,45 +2572,38 @@ mod tests {
     }
 
     #[test]
-    fn what_is_left_to_send_to_the_depot_and_where_a_picture_came_from_are_kept() {
+    fn where_a_picture_came_from_is_kept_and_legacy_fields_are_ignored() {
         let mut job = sample("a", Phase::Queued);
-        job.filing = vec!["ref1.png".into(), "ref2.jpg".into()];
         job.pictures.refs = vec![
             Picture {
                 file: "ref1.png".into(),
                 width: 1,
                 height: 1,
                 name: Some("猫.png".into()),
-                depot: None,
+                asset: None,
             },
             Picture {
                 file: "ref2.jpg".into(),
                 width: 1,
                 height: 1,
                 name: Some("a.jpg".into()),
-                depot: Some("threejs/b/a.jpg".into()),
+                asset: Some("0123456789abcdef".into()),
             },
         ];
         let kept = serde_json::to_value(&job).expect("a job is JSON");
-        assert_eq!(kept["filing"], serde_json::json!(["ref1.png", "ref2.jpg"]));
         assert_eq!(kept["pictures"]["refs"][0]["name"], "猫.png");
-        assert!(kept["pictures"]["refs"][0].get("depot").is_none(), "{kept}");
-        assert_eq!(kept["pictures"]["refs"][1]["depot"], "threejs/b/a.jpg");
+        assert!(kept["pictures"]["refs"][0].get("asset").is_none(), "{kept}");
+        assert_eq!(kept["pictures"]["refs"][1]["asset"], "0123456789abcdef");
         let read: Job = serde_json::from_value(kept).expect("readable");
         assert_eq!(read, job);
 
-        // as the versions before wrote them: nothing left to send, pictures of no known name
+        // legacy records with filing / depot fields deserialize cleanly
         let mut earlier = serde_json::to_value(sample("b", Phase::Done)).expect("JSON");
-        assert!(
-            earlier.get("filing").is_none(),
-            "while it is owed only: {earlier}"
-        );
-        earlier["pictures"]["first"] =
-            serde_json::json!({"file": "first.png", "width": 2, "height": 1});
+        earlier["filing"] = serde_json::json!(["ref1.png"]);
+        earlier["pictures"]["first"] = serde_json::json!({"file": "first.png", "width": 2, "height": 1, "depot": "legacy/a.png"});
         let read: Job = serde_json::from_value(earlier).expect("readable");
-        assert!(read.filing.is_empty());
         let first = read.pictures.first.expect("a picture");
-        assert_eq!((first.name, first.depot), (None, None));
+        assert_eq!((first.name, first.asset), (None, None));
     }
 
     #[test]
@@ -2808,25 +2765,22 @@ mod tests {
 
     #[test]
     fn only_videos_saved_for_the_desk_are_its_own() {
-        assert_eq!(prefix("j1", false), "tmp/j1");
-        assert_eq!(prefix("j1", true), "tmp-r18/j1");
-        // and where the versions before 0.1.70 had every label's saved
+        assert_eq!(prefix("j1"), "video-desk/j1");
         for own in [
-            "tmp/j1_00001_.mp4",
-            "tmp-r18/j1_00001_.png",
-            "video/desk/j1_00001_.mp4",
+            "video-desk/j1_00001_.mp4",
+            "video-desk/j1_00001_.png",
+            ".video-desk-clips/j1_step1_00001_.mp4",
         ] {
             assert!(owns(own), "{own}");
         }
         for other in [
             "video/other/a.mp4",
-            "video/desk/../../etc/passwd",
-            "/video/desk/a.mp4",
-            "video/desk//a.mp4",
-            "video/desk/a\\b.mp4",
-            "tmp-r18x/a.png",
-            "tmp/../a.png",
-            "tmp",
+            "video-desk/../../etc/passwd",
+            "/video-desk/a.mp4",
+            "video-desk//a.mp4",
+            "video-desk/a\\b.mp4",
+            "tmp/a.png",
+            "video-desk",
             "",
         ] {
             assert!(!owns(other), "{other:?}");
@@ -2903,13 +2857,16 @@ mod tests {
     }
 
     #[test]
-    fn a_video_lies_in_comfyuis_output_or_with_its_job() {
-        assert_eq!(place("video/desk/j1_00001_.mp4"), Some(Place::Output));
-        assert_eq!(place("tmp/j1_00001_.mp4"), Some(Place::Output));
-        assert_eq!(place("tmp-r18/j1_00001_.mp4"), Some(Place::Output));
-        assert_eq!(place(KEPT), Some(Place::Kept));
-        for other in ["", "video/other/a.mp4", "../video.mp4", "jobs/video.mp4"] {
-            assert_eq!(place(other), None, "{other:?}");
+    fn a_video_is_kept_with_its_job() {
+        assert!(is_kept_output(KEPT));
+        for other in [
+            "",
+            "video/desk/j1_00001_.mp4",
+            "video/other/a.mp4",
+            "../video.mp4",
+            "jobs/video.mp4",
+        ] {
+            assert!(!is_kept_output(other), "{other:?}");
         }
     }
 
@@ -2928,17 +2885,6 @@ mod tests {
         ] {
             assert!(!saved_for(id, file), "{id:?} {file:?}");
         }
-    }
-
-    #[test]
-    fn where_the_files_are_is_not_written_into_the_job() {
-        let mut job = sample("a", Phase::Done);
-        job.zoned = true;
-        let kept = serde_json::to_value(&job).expect("a job is JSON");
-        assert!(kept.get("zoned").is_none(), "{kept}");
-        assert_eq!(kept["label"], label::DEFAULT);
-        let read: Job = serde_json::from_value(kept).expect("readable");
-        assert!(!read.zoned, "found again by its place");
     }
 
     fn image_choice() -> ImageChoice {
@@ -2979,7 +2925,7 @@ mod tests {
             width: 864,
             height: 480,
             name: None,
-            depot: None,
+            asset: None,
         });
         job.prompt = Some("Make the cat in <Picture 1> white.".into());
         job.gist = Some("猫を白くします。".into());
@@ -3167,7 +3113,7 @@ mod tests {
             width: 864,
             height: 480,
             name: None,
-            depot: None,
+            asset: None,
         });
         let kept = serde_json::to_value(&job).expect("a job is JSON");
         assert_eq!(kept["kind"], "still");
@@ -3196,7 +3142,7 @@ mod tests {
             width: 1,
             height: 1,
             name: None,
-            depot: None,
+            asset: None,
         };
         let pictures = Pictures {
             base: Some(picture("base.png")),
@@ -3211,10 +3157,10 @@ mod tests {
     }
 
     #[test]
-    fn a_still_lies_in_comfyuis_output_or_with_its_job_like_a_video() {
-        assert_eq!(place("video/desk/j1_00001_.png"), Some(Place::Output));
-        assert_eq!(place(KEPT_STILL), Some(Place::Kept));
-        assert_eq!(place("jobs/still.png"), None);
+    fn a_still_is_kept_with_its_job_like_a_video() {
+        assert!(is_kept_output(KEPT_STILL));
+        assert!(!is_kept_output("video/desk/j1_00001_.png"));
+        assert!(!is_kept_output("jobs/still.png"));
         assert!(saved_for("j1", "j1_00001_.png"));
     }
 
@@ -3503,7 +3449,7 @@ mod tests {
         still["pictures"] = serde_json::json!({
             "first": null, "last": null,
             "base": {"file": "base.png", "width": 864, "height": 480, "name": "猫.png"},
-            "refs": [{"file": "ref1.png", "width": 80, "height": 40, "depot": "comfyui/a.png"}]
+            "refs": [{"file": "ref1.png", "width": 80, "height": 40, "asset": "0123456789abcdef"}]
         });
         still["image_model"] = serde_json::to_value(image_choice()).expect("JSON");
         still["takes"][0]["video"] = "video/desk/20261127-091500-1aaa_00001_.png".into();
@@ -3640,19 +3586,19 @@ mod tests {
 
     #[test]
     fn the_pictures_on_the_way_are_saved_and_kept_apart_from_the_still_of_a_take() {
-        assert_eq!(midway_prefix("j1", 2, false), "tmp/j1_step2");
-        assert_eq!(midway_prefix("j1-t3", 1, true), "tmp-r18/j1-t3_step1");
+        assert_eq!(midway_prefix("j1", 2), "video-desk/j1_step2");
+        assert_eq!(midway_prefix("j1-t3", 1), "video-desk/j1-t3_step1");
         for dir in SAVED_IN {
             let file = format!("{dir}/j1_step2_00001_.png");
             assert_eq!(midway_step("j1", &file), Some(2), "{file}");
         }
         for file in [
-            "tmp/x/j1_step1_00001_.png",
-            "video/desk/j1_00001_.png",
-            "video/desk/j1-t2_step1_00001_.png",
-            "video/desk/j10_step1_00001_.png",
-            "video/desk/j1_step0_00001_.png",
-            "video/desk/j1_stepx_00001_.png",
+            "video-desk/x/j1_step1_00001_.png",
+            "video-desk/j1_00001_.png",
+            "video-desk/j1-t2_step1_00001_.png",
+            "video-desk/j10_step1_00001_.png",
+            "video-desk/j1_step0_00001_.png",
+            "video-desk/j1_stepx_00001_.png",
             "j1_step1_00001_.png",
         ] {
             assert_eq!(midway_step("j1", file), None, "{file}");
@@ -3666,7 +3612,7 @@ mod tests {
         assert_eq!(kept_midway(1, 1), "still-step1.png");
         assert_eq!(kept_midway(3, 2), "still-3-step2.png");
         for name in ["still-step1.png", "still-3-step2.png"] {
-            assert_eq!(place(name), Some(Place::Kept), "{name}");
+            assert!(is_kept_output(name), "{name}");
         }
         for name in [
             "still-1-step1.png",
@@ -3674,7 +3620,7 @@ mod tests {
             "still-2-step.png",
             "video-step1.mp4",
         ] {
-            assert_eq!(place(name), None, "{name}");
+            assert!(!is_kept_output(name), "{name}");
         }
     }
 
@@ -3804,7 +3750,7 @@ mod tests {
             name: Some("end.png".into()),
             width: 864,
             height: 480,
-            depot: None,
+            asset: None,
         });
         assert!(paired.is_cut(), "video with last picture is a cut");
 
@@ -3884,7 +3830,7 @@ mod tests {
             width: 864,
             height: 480,
             name: None,
-            depot: None,
+            asset: None,
         });
         still_repair.prompt = Some("still repair".into());
         still_repair.takes[0].asked_micros = 400;
@@ -3979,7 +3925,7 @@ mod tests {
             width: 864,
             height: 480,
             name: None,
-            depot: None,
+            asset: None,
         });
         still_repair.takes[0].asked_micros = 400;
 
@@ -4011,7 +3957,7 @@ mod tests {
             width: 864,
             height: 480,
             name: None,
-            depot: None,
+            asset: None,
         });
         waiting_still.takes[0].asked_micros = 500;
         assert_eq!(
@@ -4076,11 +4022,11 @@ mod tests {
         ));
         assert!(!is_chain_latent(".video-desk-latents/../x.safetensors"));
         assert!(!owns(".video-desk-latents/long1_00002.safetensors"));
-        assert_eq!(place(&kept_chain_clip(1, 3)), Some(Place::Kept));
-        assert_eq!(place(&kept_chain_latent(2, 1)), Some(Place::Kept));
-        assert_eq!(place(&kept_chain_joined(1)), Some(Place::Kept));
-        assert_eq!(place("chain-t0-c1.mp4"), None);
-        assert_eq!(place("chain-t1-c0.mp4"), None);
+        assert!(is_kept_output(&kept_chain_clip(1, 3)));
+        assert!(is_kept_output(&kept_chain_latent(2, 1)));
+        assert!(is_kept_output(&kept_chain_joined(1)));
+        assert!(!is_kept_output("chain-t0-c1.mp4"));
+        assert!(!is_kept_output("chain-t1-c0.mp4"));
     }
 
     #[test]

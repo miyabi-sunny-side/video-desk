@@ -352,7 +352,7 @@ window.desk = (() => {
     /** The toggle button that enables/disables explicit reorder mode. */
     reorderBtn: () => one("button", "並び替え"),
     slot: (name) => one("group", name),
-    /** A tab by its whole name: an R18 label's ends in "R18". */
+    /** A tab by its whole name. */
     tab: (name) => one("tab", name),
     dialog: (name) => one("dialog", name),
     menu: () => one("menu"),
@@ -363,7 +363,7 @@ window.desk = (() => {
     /** The mark on the `n`th card (from 0) that plays from its video on. */
     fromMark: (n) => one("button", "この動画から再生する", cards()[n]),
     /** What the page says about the export of the open tab's label. */
-    exportRow: () => one("group", "depot への書き出し"),
+    exportRow: () => one("group", "動画の書き出し"),
     /**
      * The colour of the test videos (or black) the middle of the stage shows: what is drawn
      * there on its canvas, where nothing lies over the canvas. Null while something does.

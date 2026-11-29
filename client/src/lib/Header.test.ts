@@ -117,7 +117,6 @@ describe("Header menu and theme flow", () => {
       default_seconds: 5,
       max_refs: 3,
       fps: 24,
-      depot: false,
       ffmpeg: true,
       models: [],
       default_model: "本体 A",

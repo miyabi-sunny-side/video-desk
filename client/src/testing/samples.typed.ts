@@ -2,7 +2,7 @@
 // as: `npm run check` fails where the desk answers in a shape src/lib/api.ts does not say.
 // Nothing runs this file. Answers without a body (204, pictures) have nothing to check.
 import type {
-  DepotPicture,
+  Asset,
   Export,
   Holding,
   Info,
@@ -39,18 +39,14 @@ import jobsTakesFive from "./samples/jobs.takes-five.json";
 import jobsTakesThree from "./samples/jobs.takes-three.json";
 import settledSecond from "./samples/settled.second.json";
 import settledStopping from "./samples/settled.stopping.json";
-import depot from "./samples/depot.json";
-import depotNone from "./samples/depot.none.json";
-import depotRefs from "./samples/depot.refs.json";
-import depotZone from "./samples/depot.zone.json";
+import assetAdded from "./samples/asset-added.json";
+import assets from "./samples/assets.json";
+import assetsLabel from "./samples/assets.label.json";
+import assetsNone from "./samples/assets.none.json";
 import exportStarted from "./samples/export-started.json";
 import exportDone from "./samples/export.done.json";
 import exportNone from "./samples/export.none.json";
 import exportFailed from "./samples/export.failed.json";
-import exportSending from "./samples/export.sending.json";
-import exportDoneZone from "./samples/export.done-zone.json";
-import labelsZoning from "./samples/labels.zoning.json";
-import labelsZoneRefused from "./samples/labels.zone-refused.json";
 import refusedExportRunning from "./samples/refused.export-running.json";
 import refusedNameTaken from "./samples/refused.name-taken.json";
 import holdLifted from "./samples/hold-lifted.json";
@@ -114,18 +110,14 @@ export const checked = [
   labelsArranged.body satisfies Read<{ labels: Label[] }>,
   labelAdded.body satisfies Read<Label>,
   labelChanged.body satisfies Read<Label>,
-  depot.body satisfies Read<{ pictures: DepotPicture[] }>,
-  depotNone.body satisfies Read<{ pictures: DepotPicture[] }>,
-  depotRefs.body satisfies Read<{ pictures: DepotPicture[] }>,
-  depotZone.body satisfies Read<{ pictures: DepotPicture[] }>,
+  assetAdded.body satisfies Read<Asset>,
+  assets.body satisfies Read<{ assets: Asset[] }>,
+  assetsNone.body satisfies Read<{ assets: Asset[] }>,
+  assetsLabel.body satisfies Read<{ assets: Asset[] }>,
   exportNone.body satisfies Read<{ export: Export | null }>,
   exportDone.body satisfies Read<{ export: Export | null }>,
   exportStarted.body satisfies Read<{ export: Export }>,
   exportFailed.body satisfies Read<{ export: Export | null }>,
-  exportSending.body satisfies Read<{ export: Export | null }>,
-  exportDoneZone.body satisfies Read<{ export: Export | null }>,
-  labelsZoning.body satisfies Read<{ labels: Label[] }>,
-  labelsZoneRefused.body satisfies Read<{ labels: Label[] }>,
   refusedExportRunning.body satisfies Read<{ error: string; message: string }>,
   refusedNameTaken.body satisfies Read<{ error: string; message: string }>,
   order.body satisfies Read<{ jobs: string[]; videos: string[] }>,

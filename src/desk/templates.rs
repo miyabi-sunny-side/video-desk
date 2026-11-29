@@ -1,12 +1,8 @@
 //! The templates of the labels ([`template`]): read, taken from a still, changed, removed and
-//! put in order under the lock of the book, so that a label that is made R18 or ordinary
-//! meanwhile takes them along whole, with their pictures.
-//!
-//! The names and the prompts never go into the log: what an R18 label keeps is told to a
-//! request that names it, and to nothing else.
+//! put in order under the lock of the book.
 use super::{
-    Desk, Order, Refusal, Source, Templated, Unchanged, ZONE, carry, fresh_seed, keep_file, noise,
-    now, now_micros, stamp,
+    Desk, Order, Refusal, Source, Templated, Unchanged, fresh_seed, keep_file, noise, now,
+    now_micros, stamp,
 };
 use crate::{
     config::{ImageChoice, STILL_PICTURES, STILL_STEPS},
@@ -45,24 +41,22 @@ pub struct Taking<'a> {
 }
 
 impl Desk {
-    /// The file the templates of `label` are kept in, while it is R18 or not.
-    fn templates_file(&self, label: &str, r18: bool) -> PathBuf {
-        template::place(&self.state_dir, ZONE, label, r18)
+    fn templates_file(&self, label: &str) -> PathBuf {
+        template::place(&self.state_dir, label)
     }
 
-    /// The directory the pictures of the templates of `label` lie in, while it is R18 or not.
-    fn templates_shelf(&self, label: &str, r18: bool) -> PathBuf {
-        template::shelf(&self.state_dir, ZONE, label, r18)
+    fn templates_shelf(&self, label: &str) -> PathBuf {
+        template::shelf(&self.state_dir, label)
     }
 
     /// The templates kept for label `id`, which `labels` has: none while no file is there.
     fn kept_templates(&self, labels: &Shelf, id: &str) -> Result<Templates, Unchanged> {
-        let label = labels.get(id).ok_or(label::Refusal::NoSuchLabel)?;
-        read_templates(&self.templates_file(id, label.r18))
+        labels.get(id).ok_or(label::Refusal::NoSuchLabel)?;
+        read_templates(&self.templates_file(id))
     }
 
-    fn keep_templates(&self, id: &str, r18: bool, templates: &Templates) -> Result<(), Unchanged> {
-        let file = self.templates_file(id, r18);
+    fn keep_templates(&self, id: &str, templates: &Templates) -> Result<(), Unchanged> {
+        let file = self.templates_file(id);
         let kept = file
             .parent()
             .map_or(Ok(()), std::fs::create_dir_all)
@@ -114,7 +108,7 @@ impl Desk {
         let book = self.lock();
         let mut templates = self.kept_templates(&book.shelf, id)?;
         let answer = change(&mut templates).map_err(Unchanged::Template)?;
-        self.keep_templates(id, book.shelf.r18(id), &templates)?;
+        self.keep_templates(id, &templates)?;
         Ok((answer, self.told(&templates)))
     }
 
@@ -151,11 +145,10 @@ impl Desk {
         let added = templates
             .add(fresh, taking.name, text, model, drawn.refs)
             .map_err(Unchanged::Template)?;
-        let r18 = book.shelf.r18(id);
-        let dir = added.dir(&self.templates_shelf(id, r18));
+        let dir = added.dir(&self.templates_shelf(id));
         let copied = copy_pictures(&self.dir(job), &dir, &added)
             .map_err(|e| Unchanged::Storage(e.to_string()))
-            .and_then(|()| self.keep_templates(id, r18, &templates));
+            .and_then(|()| self.keep_templates(id, &templates));
         if let Err(e) = copied {
             let _ = std::fs::remove_dir_all(&dir);
             return Err(e);
@@ -185,9 +178,8 @@ impl Desk {
         let book = self.lock();
         let mut templates = self.kept_templates(&book.shelf, id)?;
         let removed = templates.remove(one).map_err(Unchanged::Template)?;
-        let r18 = book.shelf.r18(id);
-        self.keep_templates(id, r18, &templates)?;
-        let dir = removed.dir(&self.templates_shelf(id, r18));
+        self.keep_templates(id, &templates)?;
+        let dir = removed.dir(&self.templates_shelf(id));
         match std::fs::remove_dir_all(dir) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 warn!(label = %id, "the pictures of a removed template are left: {e}");
@@ -198,8 +190,7 @@ impl Desk {
     }
 
     /// Adds the pictures of `sources` after the reference pictures of template `one` of label
-    /// `id`, read as an order reads its own: a picture of the zone is refused under an
-    /// ordinary label. With the picture it changes, a still takes [`STILL_PICTURES`].
+    /// `id`. With the picture it changes, a still takes [`STILL_PICTURES`].
     pub async fn add_template_pictures(
         &self,
         id: &str,
@@ -207,13 +198,13 @@ impl Desk {
         sources: Vec<Source>,
     ) -> Result<Vec<Told>, Unchanged> {
         let most = STILL_PICTURES - 1;
-        let (r18, had) = {
+        let had = {
             let book = self.lock();
             let templates = self.kept_templates(&book.shelf, id)?;
             let template = templates
                 .get(one)
                 .ok_or(Unchanged::Template(template::Refusal::NoSuchTemplate))?;
-            (book.shelf.r18(id), template.refs.len())
+            template.refs.len()
         };
         if had + sources.len() > most {
             return Err(Unchanged::Template(template::Refusal::TooManyRefs(most)));
@@ -222,8 +213,7 @@ impl Desk {
         for (n, source) in sources.into_iter().enumerate() {
             let slot = Slot::Reference(had + n + 1).name();
             let (bytes, origin) = self
-                .bytes(source, r18)
-                .await
+                .bytes(source)
                 .map_err(|unread| Unchanged::Picture(unread.refusal(slot.clone())))?;
             let seen = tokio::task::spawn_blocking(move || {
                 let kind = picture::inspect(&bytes)?;
@@ -238,20 +228,11 @@ impl Desk {
         }
         let book = self.lock();
         let mut templates = self.kept_templates(&book.shelf, id)?;
-        // read for an R18 label that is ordinary now, they may be of the zone: told so, and
-        // added again they are read as the label is
-        if r18 && !book.shelf.r18(id) {
-            let slot = Slot::Reference(had + 1).name();
-            return Err(Unchanged::Picture(Refusal::LabelZoned { slot }));
-        }
-        let r18 = book.shelf.r18(id);
-        // the template as it is now, with the pictures named so far: each is named apart from
-        // them
         let mut named = templates
             .get(one)
             .cloned()
             .ok_or(Unchanged::Template(template::Refusal::NoSuchTemplate))?;
-        let dir = named.dir(&self.templates_shelf(id, r18));
+        let dir = named.dir(&self.templates_shelf(id));
         let (mut fresh, mut written) = (Vec::new(), Vec::new());
         let wrote = std::fs::create_dir_all(&dir).and_then(|()| {
             for ((bytes, small, kind), origin) in read {
@@ -266,7 +247,7 @@ impl Desk {
                     width: kind.width,
                     height: kind.height,
                     name: origin.name,
-                    depot: origin.depot,
+                    asset: origin.asset,
                 };
                 named.refs.push(picture.clone());
                 fresh.push(picture);
@@ -280,7 +261,7 @@ impl Desk {
                     .add_refs(one, fresh, most)
                     .map_err(Unchanged::Template)
             })
-            .and_then(|_| self.keep_templates(id, r18, &templates));
+            .and_then(|_| self.keep_templates(id, &templates));
         if let Err(e) = kept {
             for file in written {
                 let _ = std::fs::remove_file(file);
@@ -303,11 +284,10 @@ impl Desk {
         let removed = templates
             .remove_ref(one, file)
             .map_err(Unchanged::Template)?;
-        let r18 = book.shelf.r18(id);
-        self.keep_templates(id, r18, &templates)?;
+        self.keep_templates(id, &templates)?;
         let dir = templates
             .get(one)
-            .map(|template| template.dir(&self.templates_shelf(id, r18)));
+            .map(|template| template.dir(&self.templates_shelf(id)));
         for file in [removed.file.clone(), job::thumb(&removed.file)] {
             let gone = dir
                 .as_ref()
@@ -358,24 +338,23 @@ impl Desk {
         let kept = templates
             .set_flow(flow, STILL_STEPS)
             .map_err(Unchanged::Flow)?;
-        self.keep_templates(id, book.shelf.r18(id), &templates)?;
+        self.keep_templates(id, &templates)?;
         Ok(kept)
     }
 
     /// The templates order `ids` of `label` names, in their order, as they are now, each with
-    /// its model on offer and where its pictures lie; and whether the label is R18.
-    fn ordered_templates(&self, label: &str, ids: &[String]) -> Result<(bool, Chosen), Refusal> {
+    /// its model on offer and where its pictures lie.
+    fn ordered_templates(&self, label: &str, ids: &[String]) -> Result<Chosen, Refusal> {
         let image = self.config.image.as_ref();
         let image = image.ok_or(Refusal::StillsNotOffered)?;
         let book = self.lock();
-        let zoned = book.shelf.get(label).ok_or(Refusal::NoSuchLabel)?.r18;
         let templates = self
             .kept_templates(&book.shelf, label)
             .map_err(|e| match e {
                 Unchanged::Storage(message) => Refusal::Storage(message),
                 _ => Refusal::NoSuchLabel,
             })?;
-        let kept_in = self.templates_shelf(label, zoned);
+        let kept_in = self.templates_shelf(label);
         let chosen = templates
             .chosen(ids, &image.choices, STILL_STEPS)
             .map_err(|untaken| match untaken {
@@ -388,7 +367,7 @@ impl Desk {
             .into_iter()
             .map(|(one, model)| (one.clone(), model.clone(), one.dir(&kept_in)))
             .collect();
-        Ok((zoned, chosen))
+        Ok(chosen)
     }
 
     /// Keeps the picture `base` of an order of the templates `chosen` in `dir`, and copies of
@@ -398,10 +377,9 @@ impl Desk {
         dir: &Path,
         base: Source,
         chosen: &Chosen,
-        zoned: bool,
     ) -> Result<(Pictures, Vec<Step>), Refusal> {
         let storage = |e: std::io::Error| Refusal::Storage(e.to_string());
-        let base = self.keep(dir, Slot::Base, base, zoned).await?;
+        let base = self.keep(dir, Slot::Base, base, None).await?;
         let mut pictures = Pictures {
             base: Some(base),
             ..Pictures::default()
@@ -460,11 +438,9 @@ impl Desk {
             return Err(Refusal::Templates(Templated::Takes(template::TAKES)));
         }
         let label = order.label.unwrap_or_else(label::default_id);
-        let (zoned, chosen) = self.ordered_templates(&label, &order.templates)?;
-        let (id, dir) = self
-            .room(zoned)
-            .map_err(|e| Refusal::Storage(e.to_string()))?;
-        let (pictures, steps) = match self.keep_templated(&dir, base, &chosen, zoned).await {
+        let chosen = self.ordered_templates(&label, &order.templates)?;
+        let (id, dir) = self.room().map_err(|e| Refusal::Storage(e.to_string()))?;
+        let (pictures, steps) = match self.keep_templated(&dir, base, &chosen).await {
             Ok(kept) => kept,
             Err(refusal) => {
                 let _ = std::fs::remove_dir_all(&dir);
@@ -502,8 +478,6 @@ impl Desk {
             chosen: None,
             last_take: 0,
             pictures_left: false,
-            // their pictures were left in the depot with the jobs they were taken from
-            filing: Vec::new(),
             others: Vec::new(),
             templates: order.templates,
             milestone: false,
@@ -511,7 +485,6 @@ impl Desk {
             cut: false,
             between: None,
             source: None,
-            zoned,
         };
         let more = vec![(None, None); takes as usize - 1];
         job.add_takes(vec![(None, None)], order.seed, fresh_seed, micros, now());
@@ -527,56 +500,24 @@ impl Desk {
         let book = self.lock();
         let templates = self.kept_templates(&book.shelf, id).ok()?;
         let template = templates.get(one).filter(|template| template.has(file))?;
-        let kept_in = self.templates_shelf(id, book.shelf.r18(id));
+        let kept_in = self.templates_shelf(id);
         Some(template.dir(&kept_in).join(file))
     }
 
-    /// Moves the templates of label `id`, and their pictures, into the zone (`r18`) or out of
-    /// it. Called under the lock of the book, in the order [`Desk::change_label`] moves the
-    /// files of its jobs.
-    pub(super) fn lodge_templates(&self, id: &str, r18: bool) -> std::io::Result<()> {
-        let (from, to) = (self.templates_file(id, !r18), self.templates_file(id, r18));
-        if from.is_file() {
-            if let Some(dir) = to.parent() {
-                std::fs::create_dir_all(dir)?;
-            }
-            carry(&from, &to)?;
-        }
-        let (from, to) = (
-            self.templates_shelf(id, !r18),
-            self.templates_shelf(id, r18),
-        );
-        if from.is_dir() {
-            std::fs::rename(&from, &to)?;
-        }
-        Ok(())
-    }
-
-    /// What a stopped server left: the templates of an R18 label outside the zone, in the
-    /// middle of a move, go into it, and the models the settings call by another name now are
-    /// called so in the templates.
+    /// Renames models inside kept templates when `formerly` aliases are present.
     pub(super) fn tidy_templates(&self, labels: &Shelf) {
-        for label in labels.all().iter().filter(|label| label.r18) {
-            if let Err(e) = self.lodge_templates(&label.id, true) {
-                warn!(label = %label.id, "the templates of an R18 label are not in its zone: {e}");
-            }
-        }
         let Some(image) = self.config.image.as_ref() else {
             return;
         };
         let mut renamed = 0;
         for label in labels.all() {
-            let file = self.templates_file(&label.id, label.r18);
+            let file = self.templates_file(&label.id);
             let Ok(mut templates) = read_templates(&file) else {
                 warn!(label = %label.id, "the templates of the label cannot be read");
                 continue;
             };
             let these = templates.rename(&image.choices, &image.formerly);
-            if these > 0
-                && self
-                    .keep_templates(&label.id, label.r18, &templates)
-                    .is_ok()
-            {
+            if these > 0 && self.keep_templates(&label.id, &templates).is_ok() {
                 renamed += these;
             }
         }
@@ -588,17 +529,14 @@ impl Desk {
         }
     }
 
-    /// The templates of a label that was removed go with it, and their pictures. Its id is
-    /// never given again, so what is left behind when this fails is read by no label.
+    /// The templates of a label that was removed go with it, and their pictures.
     pub(super) fn drop_templates(&self, id: &str) {
-        for r18 in [false, true] {
-            let gone = std::fs::remove_file(self.templates_file(id, r18))
-                .or_else(not_there)
-                .and_then(|()| std::fs::remove_dir_all(self.templates_shelf(id, r18)))
-                .or_else(not_there);
-            if let Err(e) = gone {
-                warn!(label = %id, "the templates of a removed label are left: {e}");
-            }
+        let gone = std::fs::remove_file(self.templates_file(id))
+            .or_else(not_there)
+            .and_then(|()| std::fs::remove_dir_all(self.templates_shelf(id)))
+            .or_else(not_there);
+        if let Err(e) = gone {
+            warn!(label = %id, "the templates of a removed label are left: {e}");
         }
     }
 }

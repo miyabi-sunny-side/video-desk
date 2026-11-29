@@ -1,6 +1,6 @@
 //! How fast the desk looks again at what it waits for. It runs at tempo 1 unless
 //! `DESK_TEMPO` names another: the tests start it at a higher one, so that the waits between
-//! two looks (at ComfyUI, the GPU, the depot) take so many times less. How long anything may
+//! two looks (at ComfyUI, the queue) take so many times less. How long anything may
 //! take before it is given up is not changed.
 use std::{sync::OnceLock, time::Duration};
 

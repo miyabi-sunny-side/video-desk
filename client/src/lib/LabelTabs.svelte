@@ -17,7 +17,6 @@
     labelProblem,
     stepLabelIds,
     stepTab,
-    zoneWarning,
   } from "./labels";
   import Menu, { type MenuItem } from "./Menu.svelte";
   import Modal from "./Modal.svelte";
@@ -26,11 +25,7 @@
   import { askPreview, refreshLabels, select, shelf } from "./shelf.svelte";
 
   type Dialog =
-    | { kind: "add" }
-    | { kind: "rename"; label: Label }
-    /** Making an R18 label an ordinary one puts its jobs back into every list: asked first. */
-    | { kind: "open"; label: Label }
-    | { kind: "failed" };
+    { kind: "add" } | { kind: "rename"; label: Label } | { kind: "failed" };
 
   let strip = $state<HTMLElement | undefined>();
   /** On which sides tabs are out of sight: the row fades out there. */
@@ -42,7 +37,6 @@
   );
   let dialog = $state<Dialog | null>(null);
   let name = $state("");
-  let r18 = $state(false);
   let problem = $state<string | null>(null);
   let busy = $state(false);
   let dragging = $state<string | null>(null);
@@ -125,7 +119,6 @@
 
   function show(next: Dialog) {
     name = next.kind === "rename" ? next.label.name : "";
-    r18 = false;
     problem = null;
     dialog = next;
   }
@@ -293,7 +286,7 @@
   async function add() {
     let made: Label | undefined;
     const done = await make(async () => {
-      made = await addLabel(name, r18);
+      made = await addLabel(name);
     });
     if (done) {
       closeDialog();
@@ -304,7 +297,7 @@
   }
 
   /** A change made from the dialog: a refusal is told there. */
-  async function save(label: Label, change: { name?: string; r18?: boolean }) {
+  async function save(label: Label, change: { name?: string }) {
     if (await make(() => changeLabel(label.id, change))) {
       closeDialog();
     }
@@ -370,16 +363,6 @@
       return list;
     }
     list.push(
-      label.r18
-        ? {
-            text: "普通のラベルにする",
-            onselect: () => show({ kind: "open", label }),
-          }
-        : {
-            text: "R18 にする",
-            onselect: () =>
-              void straight(() => changeLabel(label.id, { r18: true })),
-          },
       label.jobs > 0
         ? {
             text: "消す",
@@ -435,15 +418,6 @@
         use:menuOpener={() => openMenu(label)}
       >
         <span class="name">{label.name}</span>
-        {#if label.r18}
-          <span class="r18-mark">R18</span>
-        {/if}
-        {#if zoneWarning(label)}
-          {@const warning = zoneWarning(label)}
-          <span class="unzoned" role="img" aria-label={warning} title={warning}>
-            <Icon name="alert-triangle" />
-          </span>
-        {/if}
       </button>
     {/each}
   </div>
@@ -487,14 +461,6 @@
         data-autofocus
         bind:value={name}
       />
-      <select
-        aria-label="種類"
-        title="R18 のラベルの動画は、そのラベルを選んだ時にだけ出ます"
-        bind:value={r18}
-      >
-        <option value={false}>普通</option>
-        <option value={true}>R18</option>
-      </select>
       {#if problem}
         <p class="problem" role="alert">{problem}</p>
       {/if}
@@ -528,29 +494,6 @@
         <button class="btn" type="submit" disabled={busy}>変える</button>
       </div>
     </form>
-  </Modal>
-{:else if dialog?.kind === "open"}
-  {@const label = dialog.label}
-  <Modal title="普通のラベルにする" onclose={closeDialog}>
-    <p class="confirm">
-      「{label.name}」の動画が、ラベルを選ばない一覧にも出るようになります。
-    </p>
-    {#if problem}
-      <p class="problem" role="alert">{problem}</p>
-    {/if}
-    <div class="actions">
-      <button class="btn" type="button" data-autofocus onclick={closeDialog}>
-        やめる
-      </button>
-      <button
-        class="btn"
-        type="button"
-        disabled={busy}
-        onclick={() => void save(label, { r18: false })}
-      >
-        普通にする
-      </button>
-    </div>
   </Modal>
 {:else if dialog?.kind === "failed"}
   <Modal title="できませんでした" onclose={closeDialog}>
@@ -642,12 +585,6 @@
     overflow: hidden
     text-overflow: ellipsis
 
-  // the depot did not make its label of the name R18 yet
-  .unzoned
-    display: inline-flex
-    flex-shrink: 0
-    color: var(--c-danger)
-
   .add
     flex-shrink: 0
 
@@ -656,7 +593,7 @@
     flex-direction: column
     gap: var(--sp-3)
 
-  input, select
+  input
     width: 100%
     padding: var(--sp-2)
     border: 1px solid var(--c-border)
@@ -667,10 +604,6 @@
 
     &::placeholder
       color: var(--c-muted)
-
-  .confirm
-    margin: 0 0 var(--sp-4)
-    font-size: var(--fs-sm)
 
   .problem
     margin: 0 0 var(--sp-3)

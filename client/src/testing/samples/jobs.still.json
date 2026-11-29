@@ -69,22 +69,22 @@
             "sends": 1,
             "took": {
               "generating": 60,
-              "swapping": null,
-              "waiting": 60,
+              "swapping": 60,
+              "waiting": null,
               "writing": 60
             },
-            "video": "tmp/id-3_00001_.png",
+            "video": "still.png",
             "waiting_for": []
           }
         ],
         "took": {
           "generating": 60,
-          "swapping": null,
-          "waiting": 60,
+          "swapping": 60,
+          "waiting": null,
           "writing": 60
         },
         "using": 1,
-        "video": "tmp/id-3_00001_.png",
+        "video": "still.png",
         "waiting_for": [],
         "wording": "written"
       }

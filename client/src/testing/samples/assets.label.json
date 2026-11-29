@@ -1,0 +1,20 @@
+{
+  "asked": "GET /api/assets?label=default",
+  "body": {
+    "assets": [
+      {
+        "created_unix": 1800000000,
+        "file": "50497b2131787e42.png",
+        "height": 32,
+        "id": "50497b2131787e42",
+        "labels": [
+          "default"
+        ],
+        "name": "猫.png",
+        "width": 18
+      }
+    ]
+  },
+  "status": 200,
+  "type": "application/json"
+}

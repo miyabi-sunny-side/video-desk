@@ -198,7 +198,7 @@ it("a row is opened with the keyboard and focuses cleanly in order", async () =>
 it("selection persists via URL across reload and per label when switching tabs", async () => {
   six();
   await sixShown();
-  await addLabel("解説", false);
+  await addLabel("解説");
   await fireEvent.click(tab("未分類"));
   await waitFor(() => expect(cards()).toHaveLength(6));
   await unfold(cards()[0]);

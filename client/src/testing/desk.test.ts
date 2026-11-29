@@ -3,7 +3,7 @@
 // the samples to what the desk answers, and these keep the stand-in to the samples.
 import { describe, expect, it } from "vitest";
 
-import type { DepotPicture, Job, Label } from "../lib/api";
+import type { Asset, Job } from "../lib/api";
 import api from "../lib/api.ts?raw";
 import {
   fakeDesk,
@@ -20,7 +20,7 @@ describe("the routes a source asks of the desk", () => {
     const source = `
       export async function fetchInfo() { return json(await fetch("/api/info")); }
       async function one(label) { await fetch(\`/api/jobs?label=\${encodeURIComponent(label)}\`); }
-      async function two(query = "") { await fetch(\`/api/depot/pictures\${query}\`); }
+      async function two(query = "") { await fetch(\`/api/assets\${query}\`); }
       async function three(label, jobs) { return send("PUT", \`/api/labels/\${label}/order\`, { jobs }); }
       async function four(id) { return (await send<Job | undefined>("DELETE", \`/api/jobs/\${id}\`)) ?? null; }
       async function five(id, seed) {
@@ -36,7 +36,7 @@ describe("the routes a source asks of the desk", () => {
     expect(routesOf(source)).toEqual([
       "GET /api/info",
       "GET /api/jobs",
-      "GET /api/depot/pictures",
+      "GET /api/assets",
       "PUT /api/labels/{}/order",
       "DELETE /api/jobs/{}",
       "POST /api/jobs/{}/takes",
@@ -93,7 +93,13 @@ describe("the skeleton of an answer", () => {
 });
 
 /** A reference picture, as the samples of the real desk have it. */
-const PICTURE = { file: "ref1.png", width: 80, height: 40, name: "white.png" };
+const PICTURE = {
+  file: "ref1.png",
+  width: 80,
+  height: 40,
+  name: "white.png",
+  asset: "06cea122f3543d97",
+};
 
 /** A made still of one step that changes a picture with a reference picture, under the default label. */
 function madeStill(desk: ReturnType<typeof fakeDesk>): Job {
@@ -114,21 +120,25 @@ const situations: Record<
   info: (desk) => desk.fetch("/api/info"),
   "info.one": () => fakeDesk({ info: "info.one" }).fetch("/api/info"),
   labels: (desk) => desk.fetch("/api/labels"),
-  depot: (desk) => desk.fetch("/api/depot/pictures"),
-  "depot.zone": (desk) => {
-    // the depot holds what an order under an R18 label left in its zone
-    const zone = sample<{ pictures: DepotPicture[] }>("depot.zone");
-    const label = desk.label("別室", true).id;
-    desk.stocks(label, zone.body.pictures);
-    return desk.fetch(`/api/depot/pictures?label=${label}&from=${label}`);
+  assets: (desk) => desk.fetch("/api/assets"),
+  "assets.none": (desk) => {
+    desk.stocks("default", []);
+    return desk.fetch("/api/assets?label=default");
   },
-  "depot.none": (desk) =>
-    desk.fetch("/api/depot/pictures?label=default&from=default"),
-  "depot.refs": (desk) => {
-    // the depot holds what an order left under the name of its label
-    const refs = sample<{ pictures: DepotPicture[] }>("depot.refs");
-    desk.stocks("default", refs.body.pictures);
-    return desk.fetch("/api/depot/pictures?label=default&from=default");
+  "assets.label": (desk) => {
+    const kept = sample<{ assets: Asset[] }>("assets.label");
+    desk.stocks("default", kept.body.assets);
+    return desk.fetch("/api/assets?label=default");
+  },
+  "asset-added": (desk) => {
+    const form = new FormData();
+    form.set("label", "default");
+    form.append("file", new File(["png"], "猫.png", { type: "image/png" }));
+    return desk.fetch("/api/assets", { method: "POST", body: form });
+  },
+  "asset-removed": (desk) => {
+    const id = desk.assets[0].id;
+    return desk.fetch(`/api/assets/${id}`, { method: "DELETE" });
   },
   "export.none": (desk) => desk.fetch("/api/labels/default/export"),
   "export.done": (desk) => {
@@ -143,38 +153,14 @@ const situations: Record<
     desk.exported("default", "done");
     return desk.fetch("/api/labels/default/export", { method: "DELETE" });
   },
-  // an export of an R18 label: the depot did not make its label R18, the upload is under
-  // way, and it is done, in the depot's zone
   "export.failed": (desk) => {
     desk.exported("default", "failed");
-    return desk.fetch("/api/labels/default/export");
-  },
-  "export.sending": (desk) => {
-    desk.exported("default", "sending");
-    return desk.fetch("/api/labels/default/export");
-  },
-  "export.done-zone": (desk) => {
-    desk.exported("default", "done-zone");
     return desk.fetch("/api/labels/default/export");
   },
   "refused.export-running": (desk) => {
     // another export is asked for while one is under way
     desk.fails("POST /api/labels/{}/export", sample("refused.export-running"));
     return desk.fetch("/api/labels/default/export", { method: "POST" });
-  },
-  // the depot is asked to make its label of the name R18, and refuses
-  "labels.zoning": (desk) => {
-    desk.owes(desk.label("講座", true).id, "zoning");
-    return desk.fetch("/api/labels");
-  },
-  "labels.zone-refused": (desk) => {
-    desk.owes(desk.label("講座", true).id, "zone-refused");
-    return desk.fetch("/api/labels");
-  },
-  // a label renamed, which the depot refuses to follow
-  "labels.rename-refused": (desk) => {
-    desk.renameOwed(desk.label("戸棚").id, "棚");
-    return desk.fetch("/api/labels");
   },
   "refused.name-taken": (desk) => {
     // another label has the name
@@ -187,7 +173,7 @@ const situations: Record<
   "label-added": (desk) =>
     desk.fetch("/api/labels", {
       method: "POST",
-      body: JSON.stringify({ name: "解説", r18: false }),
+      body: JSON.stringify({ name: "解説" }),
     }),
   "label-changed": (desk) =>
     desk.fetch(`/api/labels/${desk.label("解説").id}`, {
@@ -353,11 +339,11 @@ const situations: Record<
     return desk.fetch("/api/jobs", { method: "POST", body: new FormData() });
   },
   "refused.gone": (desk) => {
-    // the depot no longer has the picture the order names
+    // the library no longer has the asset the order names
     desk.fails("POST /api/jobs", sample("refused.gone"));
     const form = new FormData();
     form.set("instruction", "一本目");
-    form.set("ref", "depot:threejs/office.png");
+    form.set("ref", "asset:0000000000000000");
     return desk.fetch("/api/jobs", { method: "POST", body: form });
   },
   "refused.gone-first": (desk) => {
@@ -365,7 +351,7 @@ const situations: Record<
     desk.fails("POST /api/jobs", sample("refused.gone-first"));
     const form = new FormData();
     form.set("instruction", "一本目");
-    form.set("first", "depot:threejs/office.png");
+    form.set("first", "asset:0000000000000000");
     return desk.fetch("/api/jobs", { method: "POST", body: form });
   },
   ordered: (desk) => {
@@ -520,6 +506,8 @@ const situations: Record<
   },
   milestone: (desk) => {
     const one = desk.has("一本目");
+    one.took.swapping = 60;
+    one.takes[0].took.swapping = 60;
     one.takes[0].sample_steps = 2;
     (one as unknown as Record<string, unknown>).sample_steps = 2;
     return desk.fetch(`/api/jobs/${one.id}`, {
@@ -530,6 +518,8 @@ const situations: Record<
   refined: (desk) => {
     const one = desk.has("一本目");
     one.milestone = true;
+    one.took.swapping = 60;
+    one.takes[0].took.swapping = 60;
     one.takes[0].sample_steps = 2;
     (one as unknown as Record<string, unknown>).sample_steps = 2;
     return desk.fetch(`/api/jobs/${one.id}/takes/1/refine`, {
@@ -539,6 +529,8 @@ const situations: Record<
   upscaled: (desk) => {
     const one = desk.has("一本目", "done-again");
     one.milestone = true;
+    one.took.swapping = 60;
+    one.takes[0].took.swapping = 60;
     one.takes[0].sample_steps = 2;
     delete one.takes[1].sample_steps;
     one.takes[1].refined_from = 1;
@@ -668,14 +660,14 @@ describe("what a test makes the stand-in do", () => {
     const desk = fakeDesk();
     await desk.fetch("/api/labels", {
       method: "POST",
-      body: JSON.stringify({ name: "解説", r18: false }),
+      body: JSON.stringify({ name: "解説" }),
     });
     await desk.fetch("/api/nothing");
     expect(desk.asked.map(({ method, path }) => `${method} ${path}`)).toEqual([
       "POST /api/labels",
       "GET /api/nothing",
     ]);
-    expect(desk.asked[0].body).toEqual({ name: "解説", r18: false });
+    expect(desk.asked[0].body).toEqual({ name: "解説" });
     expect(desk.strays).toEqual(["GET /api/nothing"]);
   });
 
@@ -701,25 +693,6 @@ describe("what a test makes the stand-in do", () => {
     expect(desk.holds).toEqual([]);
   });
 
-  it("has a label owe the depot as the label of a sample did, under its own name, until it owes nothing", async () => {
-    const desk = fakeDesk();
-    const id = desk.label("棚", true).id;
-    const listed = async () =>
-      ((await (await desk.fetch("/api/labels")).json()) as { labels: Label[] })
-        .labels;
-    desk.owes(id, "zone-refused");
-    const [, owing] = await listed();
-    expect(owing.depot_mark?.name).toBe("棚");
-    expect(owing.depot_mark?.failure).toContain("HTTP 500");
-    desk.owes(id, "zoning");
-    expect((await listed())[1].depot_mark).toEqual({
-      name: "棚",
-      failure: null,
-    });
-    desk.owes(id, null);
-    expect((await listed())[1].depot_mark).toBeNull();
-  });
-
   it("makes a job of a state with the words and the fields it is given", () => {
     const desk = fakeDesk();
     const job = desk.has("一本目", "generating", { seconds: 1 });
@@ -734,6 +707,6 @@ describe("what a test makes the stand-in do", () => {
       1,
       "一本目",
     ]);
-    expect(job.video).toContain(job.id);
+    expect(job.video).toBe("video.mp4");
   });
 });

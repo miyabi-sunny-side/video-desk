@@ -672,7 +672,6 @@ const INFO: Info = {
   default_seconds: 5,
   max_refs: 3,
   fps: 24,
-  depot: false,
   ffmpeg: true,
   models: [MODEL_A, { ...MODEL_B, volume_db: 0 }],
   default_model: "本体 A",

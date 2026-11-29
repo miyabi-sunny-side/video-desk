@@ -194,7 +194,6 @@ const INFO = {
   default_seconds: 5,
   max_refs: 4,
   fps: 24,
-  depot: true,
   ffmpeg: true,
   models: [MODEL_A, MODEL_B],
   default_model: "本体 B",
@@ -467,22 +466,15 @@ describe("status", () => {
       tone: "busy",
     });
     expect(status(job({ phase: "waiting" }), 1010, null).text).toBe(
-      "GPU を切り替えています",
+      "準備しています",
     );
     expect(
       status(
-        job({ phase: "waiting", waiting_for: ["three-live", "画像"] }),
+        job({ phase: "waiting", waiting_for: ["ComfyUI", "画像"] }),
         1010,
         null,
       ).text,
-    ).toBe("three-live・画像 の仕事が終わるのを待っています");
-    expect(
-      status(
-        job({ phase: "waiting", waiting_for: ["gpu-switch"] }),
-        1010,
-        null,
-      ),
-    ).toEqual({ text: "gpu-switch の応答を待っています", tone: "busy" });
+    ).toBe("ComfyUI・画像 の仕事が終わるのを待っています");
     expect(
       status(
         job({ phase: "waiting", waiting_for: ["ComfyUI restart"] }),
@@ -621,24 +613,12 @@ describe("refusalText", () => {
     expect(refusalText("storage", null, "disk full")).toBe("disk full");
   });
 
-  it("tells a picture that is gone from a depot that did not answer", () => {
+  it("tells when a referenced picture is gone", () => {
     expect(refusalText("picture_gone", "ref1", "x")).toBe(
       "設定画 1 の絵が無くなっています。選び直すか、外してください",
     );
     expect(refusalText("picture_gone", "base", "x", "still")).toBe(
       "元画像の絵が無くなっています。選び直すか、外してください",
-    );
-    expect(refusalText("depot_unavailable", "first", "x")).toBe(
-      "depot から開始画を取れませんでした。少し待って、もう一度試してください",
-    );
-  });
-
-  it("tells a picture of an R18 label that an ordinary label does not take", () => {
-    expect(refusalText("label_zoned", "ref2", "x")).toBe(
-      "設定画 2 は R18 のラベルの絵です。このラベルでは使えません",
-    );
-    expect(refusalText("label_zoned", "base", "x", "still")).toBe(
-      "元画像は R18 のラベルの絵です。このラベルでは使えません",
     );
   });
 });
@@ -667,7 +647,11 @@ describe("drafts", () => {
       "what is chosen from a list is not written",
     ).toBe(true);
     expect(untouched({ ...empty, instruction: "  \n" })).toBe(true);
-    const picture: Pick = { kind: "depot", source: "comfyui", path: "a.png" };
+    const picture: Pick = {
+      kind: "asset",
+      id: "0000000000000001",
+      name: "a.png",
+    };
     for (const touched of [
       { instruction: "猫" },
       { setting: "海辺" },
@@ -810,7 +794,11 @@ describe("drafts", () => {
 
 describe("unready", () => {
   it("says how many reference pictures are too many for what is ordered", () => {
-    const picture: Pick = { kind: "depot", source: "comfyui", path: "a.png" };
+    const picture: Pick = {
+      kind: "asset",
+      id: "0000000000000001",
+      name: "a.png",
+    };
     const refs = (n: number) => Array.from({ length: n }, () => picture);
     const draft: Draft = { ...emptyDraft(INFO), instruction: "猫" };
     // the pictures stay in the form when what is ordered is changed: a video takes 4 here
@@ -829,7 +817,11 @@ describe("unready", () => {
 
   it("names the first slot whose picture is gone, as the server would, and is not sent", () => {
     const gone: Pick = { kind: "gone" };
-    const there: Pick = { kind: "depot", source: "comfyui", path: "a.png" };
+    const there: Pick = {
+      kind: "asset",
+      id: "0000000000000001",
+      name: "a.png",
+    };
     const draft: Draft = { ...emptyDraft(INFO), instruction: "猫" };
     const said = (place: string) =>
       `${place}の絵が無くなっています。選び直すか、外してください`;
@@ -919,7 +911,7 @@ describe("a video that goes on from where a job's video ends", () => {
 });
 
 describe("copies of a job's pictures", () => {
-  it("are fetched from the pictures of the job, named as they were handed in, with the depot item they came from", () => {
+  it("are fetched from the pictures of the job, named as they were handed in", () => {
     const made = job({
       id: "20261124-153012-2abc",
       pictures: {
@@ -928,7 +920,7 @@ describe("copies of a job's pictures", () => {
           width: 1,
           height: 1,
           name: "始め.png",
-          depot: "threejs/office.png",
+          asset: "0000000000000001",
         },
         last: { file: "last.webp", width: 1, height: 1, name: "終わり.webp" },
         base: null,
@@ -940,7 +932,7 @@ describe("copies of a job's pictures", () => {
             width: 1,
             height: 1,
             name: "猫.png",
-            depot: "video-desk/refs/猫-0123abcd.png",
+            asset: "0000000000000002",
           },
         ],
       },
@@ -950,15 +942,13 @@ describe("copies of a job's pictures", () => {
       first: {
         url: `${at}/first.png`,
         name: "始め.png",
-        depot: "threejs/office.png",
       },
-      last: { url: `${at}/last.webp`, name: "終わり.webp", depot: null },
+      last: { url: `${at}/last.webp`, name: "終わり.webp" },
       refs: [
-        { url: `${at}/ref1.jpg`, name: "ref1.jpg", depot: null },
+        { url: `${at}/ref1.jpg`, name: "ref1.jpg" },
         {
           url: `${at}/ref2.png`,
           name: "猫.png",
-          depot: "video-desk/refs/猫-0123abcd.png",
         },
       ],
     });
@@ -968,9 +958,9 @@ describe("copies of a job's pictures", () => {
   it("of a still begin from the picture it changed", () => {
     const at = "/api/jobs/20261124-153012-2abc/pictures";
     expect(wanted(still())).toEqual({
-      first: { url: `${at}/base.png`, name: "base.png", depot: null },
+      first: { url: `${at}/base.png`, name: "base.png" },
       last: null,
-      refs: [{ url: `${at}/ref1.jpg`, name: "ref1.jpg", depot: null }],
+      refs: [{ url: `${at}/ref1.jpg`, name: "ref1.jpg" }],
     });
   });
 
@@ -1029,7 +1019,7 @@ describe("sameness", () => {
     ...emptyDraft(INFO),
     instruction: "猫が振り向く",
     first: { kind: "file", file, url: "blob:a" },
-    refs: [{ kind: "depot", source: "threejs", path: "office.png" }],
+    refs: [{ kind: "asset", id: "0000000000000001", name: "office.png" }],
   };
   const same = sameness(draft, "default");
 
@@ -1054,7 +1044,9 @@ describe("sameness", () => {
       { first: { kind: "gone" } },
       { last: { kind: "file", file, url: "blob:c" } },
       { refs: [] },
-      { refs: [{ kind: "depot", source: "threejs", path: "other.png" }] },
+      {
+        refs: [{ kind: "asset", id: "0000000000000002", name: "other.png" }],
+      },
     ];
     for (const change of changes) {
       expect(
@@ -1085,8 +1077,8 @@ describe("sameness", () => {
 });
 
 describe("a still of steps", () => {
-  const hat: Pick = { kind: "depot", source: "comfyui", path: "hat.png" };
-  const sea: Pick = { kind: "depot", source: "comfyui", path: "sea.png" };
+  const hat: Pick = { kind: "asset", id: "0000000000000001", name: "hat.png" };
+  const sea: Pick = { kind: "asset", id: "0000000000000002", name: "sea.png" };
   const draft: Draft = {
     ...emptyDraft(INFO),
     kind: "still",
@@ -1107,22 +1099,22 @@ describe("a still of steps", () => {
   it("is ordered row by row, each with its reference pictures, without the rows that say nothing", () => {
     expect(fields(orderForm(draft, "default"))).toEqual([
       ["instruction", "猫の毛を白くする"],
-      ["ref", "depot:comfyui/hat.png"],
+      ["ref", "asset:0000000000000001"],
       ["step", "帽子をかぶせる"],
-      ["ref", "depot:comfyui/sea.png"],
+      ["ref", "asset:0000000000000002"],
       ["step", "背景を夜にする"],
     ]);
     // one row: as a still always was
     const one: Draft = { ...draft, steps: [{ instruction: " ", refs: [] }] };
     expect(fields(orderForm(one, "default"))).toEqual([
       ["instruction", "猫の毛を白くする"],
-      ["ref", "depot:comfyui/hat.png"],
+      ["ref", "asset:0000000000000001"],
     ]);
     // a first row that says nothing is left out as well, its pictures with it
     const later: Draft = { ...draft, instruction: " " };
     expect(fields(orderForm(later, "default"))).toEqual([
       ["instruction", "帽子をかぶせる"],
-      ["ref", "depot:comfyui/sea.png"],
+      ["ref", "asset:0000000000000002"],
       ["step", "背景を夜にする"],
     ]);
     // so is a row of pictures alone after one that says something: they go into no other
@@ -1132,7 +1124,7 @@ describe("a still of steps", () => {
     };
     expect(fields(orderForm(after, "default"))).toEqual([
       ["instruction", "猫の毛を白くする"],
-      ["ref", "depot:comfyui/hat.png"],
+      ["ref", "asset:0000000000000001"],
       ["step", "背景を夜にする"],
     ]);
     // no row says anything: words that say nothing, and no picture, which the desk refuses
@@ -1195,7 +1187,7 @@ describe("a still of steps", () => {
     ]);
     const at = "/api/jobs/20261124-153012-2abc/pictures";
     expect(wanted(made).steps).toEqual([
-      [{ url: `${at}/step2-ref1.png`, name: "帽子.png", depot: null }],
+      [{ url: `${at}/step2-ref1.png`, name: "帽子.png" }],
       [],
     ]);
     expect(draftFrom(still(), INFO, "本体 A").steps).toEqual([]);
@@ -1260,11 +1252,11 @@ describe("pickThumb", () => {
   it("points at the small copy of each kind of picture", () => {
     expect(
       pickThumb({
-        kind: "depot",
-        source: "comfyui",
-        path: "sub dir/絵 #1.png",
+        kind: "asset",
+        id: "0123456789abcdef",
+        name: "絵 #1.png",
       }),
-    ).toBe("/api/depot/thumb/comfyui/sub%20dir/%E7%B5%B5%20%231.png");
+    ).toBe("/api/assets/0123456789abcdef/thumb");
     const file = new File(["x"], "a.png");
     expect(pickThumb({ kind: "file", file, url: "blob:1" })).toBe("blob:1");
   });
@@ -1288,15 +1280,13 @@ describe("orderForm", () => {
       kind: "file",
       file: other,
       url: "blob:2",
-      depot: "threejs/end.png",
     },
     refs: [
-      { kind: "depot", source: "comfyui", path: "a/b.png" },
+      { kind: "asset", id: "0123456789abcdef", name: "b.png" },
       {
         kind: "file",
         file: sheet,
         url: "blob:3",
-        depot: "video-desk/refs/b.png",
       },
     ],
     steps: [],
@@ -1333,17 +1323,15 @@ describe("orderForm", () => {
     expect(orderForm(still, "default").has("setting")).toBe(false);
   });
 
-  it("names the depot item a file came from right after the file, and for no other", () => {
+  it("sends files and asset references in their slots", () => {
     const pictures = fields(orderForm(draft, "default")).filter(([name]) =>
       /^(first|last|base|ref)/.test(name as string),
     );
     expect(pictures).toEqual([
       ["first", "file:a.png"],
       ["last", "file:end.png"],
-      ["last_depot", "threejs/end.png"],
-      ["ref", "depot:comfyui/a/b.png"],
+      ["ref", "asset:0123456789abcdef"],
       ["ref", "file:b.png"],
-      ["ref_depot", "video-desk/refs/b.png"],
     ]);
     // a still sends the picture a video begins with as the one it changes
     const changed = orderForm(
@@ -1352,10 +1340,7 @@ describe("orderForm", () => {
     );
     expect(
       fields(changed).filter(([name]) => /^(base|last)/.test(name as string)),
-    ).toEqual([
-      ["base", "file:end.png"],
-      ["base_depot", "threejs/end.png"],
-    ]);
+    ).toEqual([["base", "file:end.png"]]);
   });
 
   it("leaves out what was not given", () => {
@@ -1369,25 +1354,29 @@ describe("orderForm", () => {
 });
 
 describe("addRefs", () => {
-  const depot = (path: string): Pick => ({ kind: "depot", source: "a", path });
+  const asset = (n: string): Pick => ({
+    kind: "asset",
+    id: n.padStart(16, "0"),
+    name: `${n}.png`,
+  });
 
   it("puts new pictures after the ones already there", () => {
-    expect(addRefs([depot("1")], [depot("2"), depot("3")], 9)).toEqual({
-      refs: [depot("1"), depot("2"), depot("3")],
+    expect(addRefs([asset("1")], [asset("2"), asset("3")], 9)).toEqual({
+      refs: [asset("1"), asset("2"), asset("3")],
       left: [],
     });
   });
 
   it("stops at the most one video takes and hands back the rest", () => {
     expect(
-      addRefs([depot("1")], [depot("2"), depot("3"), depot("4")], 2),
+      addRefs([asset("1")], [asset("2"), asset("3"), asset("4")], 2),
     ).toEqual({
-      refs: [depot("1"), depot("2")],
-      left: [depot("3"), depot("4")],
+      refs: [asset("1"), asset("2")],
+      left: [asset("3"), asset("4")],
     });
-    expect(addRefs([depot("1"), depot("2")], [depot("3")], 2)).toEqual({
-      refs: [depot("1"), depot("2")],
-      left: [depot("3")],
+    expect(addRefs([asset("1"), asset("2")], [asset("3")], 2)).toEqual({
+      refs: [asset("1"), asset("2")],
+      left: [asset("3")],
     });
   });
 });
@@ -1516,7 +1505,11 @@ describe("stills", () => {
   });
 
   it("are ordered with the picture to change and the image model, and without a length", () => {
-    const last: Pick = { kind: "depot", source: "threejs", path: "end.png" };
+    const last: Pick = {
+      kind: "asset",
+      id: "0000000000000003",
+      name: "end.png",
+    };
     const draft: Draft = {
       ...emptyDraft(INFO),
       kind: "still",
@@ -1565,7 +1558,11 @@ describe("stills", () => {
   });
 
   it("change the picture a video begins with: the form holds one picture for the two", () => {
-    const last: Pick = { kind: "depot", source: "threejs", path: "end.png" };
+    const last: Pick = {
+      kind: "asset",
+      id: "0000000000000003",
+      name: "end.png",
+    };
     const draft: Draft = {
       ...emptyDraft(INFO),
       instruction: "猫",
@@ -1574,7 +1571,7 @@ describe("stills", () => {
     };
     const video = fields(orderForm(draft, "default"));
     expect(video).toContainEqual(["first", "file:frame.png"]);
-    expect(video).toContainEqual(["last", "depot:threejs/end.png"]);
+    expect(video).toContainEqual(["last", "asset:0000000000000003"]);
     expect(video.map(([name]) => name)).not.toContain("base");
     const still = fields(orderForm({ ...draft, kind: "still" }, "default"));
     expect(still).toContainEqual(["base", "file:frame.png"]);

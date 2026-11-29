@@ -3,12 +3,9 @@
   "body": {
     "labels": [
       {
-        "depot_mark": null,
-        "depot_rename": null,
         "id": "default",
         "jobs": 0,
         "name": "未分類",
-        "r18": false,
         "videos": 0
       }
     ]

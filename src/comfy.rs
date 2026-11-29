@@ -548,8 +548,7 @@ impl Comfy {
         answered.is_ok_and(|response| response.status().is_success())
     }
 
-    /// Downloads a saved output file via standard ComfyUI `GET /view`, used when the file is
-    /// not present in the local `output_dir` (e.g. remote ComfyUI or multi-host router).
+    /// Downloads a saved output file via standard ComfyUI `GET /view`.
     pub async fn fetch_view(&self, relative: &str) -> Result<Vec<u8>, String> {
         let query = view_query(relative);
         let response = self

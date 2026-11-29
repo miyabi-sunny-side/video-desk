@@ -47,7 +47,7 @@
   import JobDetail from "../lib/JobDetail.svelte";
   import JobList from "../lib/JobList.svelte";
   import { keeper } from "../lib/keep";
-  import { labelProblem, zoneLine } from "../lib/labels";
+  import { labelProblem } from "../lib/labels";
   import Modal from "../lib/Modal.svelte";
   import Picker from "../lib/Picker.svelte";
   import { closesStage, sequence, sources, taken } from "../lib/preview";
@@ -220,15 +220,6 @@
       ? exportBlock(info, { ...label, videos: played.length })
       : null;
   });
-  const opened = $derived(
-    shelf.labels?.find((label) => label.id === shelf.current) ?? null,
-  );
-  const zoning = $derived(opened ? zoneLine(opened) : null);
-  const zoningReason = $derived(
-    opened?.depot_mark
-      ? opened.depot_mark.failure
-      : opened?.depot_rename?.failure,
-  );
   let orderProblem = $state<string | null>(null);
   let newer = $state<string | null>(null);
   let failed = $state(false);
@@ -697,16 +688,10 @@
       if (document.hidden) {
         return;
       }
-      const asking = shelf.labels?.some(
-        (label) =>
-          (label.depot_mark !== null && label.depot_mark.failure === null) ||
-          (label.depot_rename !== null && label.depot_rename.failure === null),
-      );
       if (
         !jobs ||
         unfinished(jobs) ||
         exportRunning(exported) ||
-        asking ||
         polls % IDLE_EVERY === 0
       ) {
         void load();
@@ -770,17 +755,15 @@
     return { kind: "file", file, url: URL.createObjectURL(file) };
   }
 
-  type Got = { file: File; depot: string | null } | "gone";
+  type Got = { file: File } | "gone";
 
   function held(got: Got): Pick {
     if (got === "gone") {
       return { kind: "gone" };
     }
-    const { file, depot } = got;
+    const { file } = got;
     const url = URL.createObjectURL(file);
-    return depot
-      ? { kind: "file", file, url, depot }
-      : { kind: "file", file, url };
+    return { kind: "file", file, url };
   }
 
   function goneFrom(into: Draft, slot: string | null) {
@@ -830,11 +813,7 @@
   function choose(target: PickTarget) {
     choosing = target;
     chosenFor = target;
-    if (info?.depot) {
-      pickerOpen = true;
-    } else {
-      openFiles();
-    }
+    pickerOpen = true;
   }
 
   function startKeyframeImport() {
@@ -847,8 +826,8 @@
       const source =
         pick.kind === "file"
           ? { file: pick.file }
-          : pick.kind === "depot"
-            ? { depot: `${pick.source}/${pick.path}` }
+          : pick.kind === "asset"
+            ? { asset: pick.id }
             : null;
       if (!source) {
         return;
@@ -1713,7 +1692,7 @@
 
   async function copyOf(want: Wanted): Promise<Got> {
     const file = await fetchPicture(want.url, want.name);
-    return file ? { file, depot: want.depot } : "gone";
+    return file ? { file } : "gone";
   }
 
   async function copiesOf(job: Job): Promise<Pictures<Got>> {
@@ -2772,28 +2751,9 @@
           </div>
         </div>
 
-        {#if zoning}
-          <div class="zoning" role="group" aria-label="depot のラベル">
-            <p class="export-line" class:danger={zoning.tone === "danger"}>
-              {#if zoning.tone === "busy"}
-                <span class="spinner" aria-hidden="true"></span>
-              {:else}
-                <Icon name="alert-triangle" />
-              {/if}
-              <span role="status">{zoning.text}</span>
-            </p>
-            {#if zoningReason}
-              <details>
-                <summary>詳しく</summary>
-                <p class="reason">{zoningReason}</p>
-              </details>
-            {/if}
-          </div>
-        {/if}
-
         {#if exportShown}
           {@const { line, reason } = exportShown}
-          <div class="export" role="group" aria-label="depot への書き出し">
+          <div class="export" role="group" aria-label="動画の書き出し">
             <p class="export-line" class:danger={line.tone === "danger"}>
               {#if line.tone === "busy"}
                 <span class="spinner" aria-hidden="true"></span>
@@ -2801,9 +2761,12 @@
                 <Icon name="alert-triangle" />
               {/if}
               <span role="status">{line.text}</span>
-              {#if line.tone === "done" && exported?.page}
-                <a href={exported.page} target="_blank" rel="noreferrer">
-                  depot で見る
+              {#if line.tone === "done" && exported?.download}
+                <a
+                  href={exported.download}
+                  download={exported.filename ?? "video-desk.mp4"}
+                >
+                  MP4 をダウンロード
                 </a>
               {/if}
             </p>
@@ -2985,9 +2948,6 @@
           onclick={() => void move(job, label.id)}
         >
           <span class="place">{label.name}</span>
-          {#if label.r18}
-            <span class="r18-mark">R18</span>
-          {/if}
         </button>
       {/each}
     </div>
@@ -3471,7 +3431,7 @@
     p
       margin: 0
 
-  .export, .zoning
+  .export
     display: flex
     flex-wrap: wrap
     align-items: center
@@ -3514,12 +3474,6 @@
 
     &.danger
       color: var(--c-danger)
-
-  .zoning .export-line
-    flex-wrap: nowrap
-
-    :global(.icon)
-      flex-shrink: 0
 
   .export-actions
     display: flex

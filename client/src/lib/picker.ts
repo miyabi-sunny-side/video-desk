@@ -1,22 +1,15 @@
 import type { Label } from "./api";
 
-/** Where the pictures a reference picture is chosen from are: under the depot's label of the open label's name, of another label's name, or anywhere in the depot. */
-export type Stock = "same" | "other" | "depot";
+/** Where the pictures a reference picture is chosen from are: under the open label, under another label, or across the whole local asset library. */
+export type Stock = "same" | "other" | "all";
 
-/**
- * The labels whose pictures are offered besides the open label's: under an ordinary label the
- * other ordinary ones, so that no picture of an R18 label goes into its jobs; under an R18
- * label every other one.
- */
+/** Every label besides the currently open one. */
 export function otherLabels(labels: Label[], current: string): Label[] {
-  const zoned = labels.some((label) => label.id === current && label.r18);
-  return labels.filter(
-    (label) => label.id !== current && (zoned || !label.r18),
-  );
+  return labels.filter((label) => label.id !== current);
 }
 
-/** The query of `GET /api/depot/pictures` for a stock; `null` while there is nothing to list. */
-export function depotQuery(
+/** The query of `GET /api/assets` for a stock; `null` while there is nothing to list. */
+export function assetsQuery(
   stock: Stock,
   current: string,
   other: string | null,
@@ -28,5 +21,5 @@ export function depotQuery(
   if (listed === "") {
     return "";
   }
-  return `?${new URLSearchParams({ label: listed, from: current }).toString()}`;
+  return `?${new URLSearchParams({ label: listed }).toString()}`;
 }

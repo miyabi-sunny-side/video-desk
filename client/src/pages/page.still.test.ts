@@ -453,7 +453,7 @@ it("a still is ordered and refined with the keyboard alone", async () => {
   await waitFor(() => expect(document.activeElement).not.toBe(document.body));
 });
 
-it("a still under an R18 label shows under its tab alone", async () => {
+it("a still under another label shows under its tab alone", async () => {
   await ready(desk);
   await fireEvent.click(
     await screen.findByRole("button", { name: "ラベルを足す" }),
@@ -463,37 +463,28 @@ it("a still under an R18 label shows under its tab alone", async () => {
     within(dialog).getByRole("textbox", { name: "ラベルの名前" }),
     "別室",
   );
-  const r18 = within(dialog).getByRole<HTMLOptionElement>("option", {
-    name: "R18",
-  });
-  r18.selected = true;
-  await fireEvent.change(
-    within(dialog).getByRole("combobox", { name: "種類" }),
-  );
   await fireEvent.click(within(dialog).getByRole("button", { name: "足す" }));
   await waitFor(() =>
-    expect(tab("別室 R18").getAttribute("aria-selected")).toBe("true"),
+    expect(tab("別室").getAttribute("aria-selected")).toBe("true"),
   );
-  // the label the page asked for is an R18 one
   expect(
     desk.asked.find(
       (one) => one.method === "POST" && one.path === "/api/labels",
     )?.body,
-  ).toEqual({ name: "別室", r18: true });
-  const zone = desk.labels.find((one) => one.name === "別室")!;
+  ).toEqual({ name: "別室" });
+  const other = desk.labels.find((one) => one.name === "別室")!;
   await orderStill(desk, "窓辺で眠る猫");
-  // ordered under the label: the list that names no label leaves it out (tests/desk.rs)
-  expect(sent().get("label")).toBe(zone.id);
-  // the form of the other side holds nothing of it
+  expect(sent().get("label")).toBe(other.id);
+  // the form of the other tab holds nothing of it
   await fireEvent.click(tab("未分類"));
   await waitFor(() => expect(kind("動画").checked).toBe(true));
   await waitFor(() => expect(cards()).toHaveLength(0));
   expect((words() as HTMLTextAreaElement).value).toBe("");
-  await fireEvent.click(tab("別室 R18"));
+  await fireEvent.click(tab("別室"));
   await waitFor(() =>
     expect(cards().at(-1)?.getAttribute("data-phase")).toBe("done"),
   );
-  // Returning to 別室 R18 restores its open detail stage; switching to 作成窓口 shows its KF候補 draft
+  // Returning to 別室 restores its open detail stage; switching to 作成窓口 shows its KF候補 draft
   await toWorkbench();
   expect(kind("静止画").checked).toBe(true);
 });

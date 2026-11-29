@@ -1,33 +1,23 @@
-//! The desk: the jobs, the labels they are under, their files, and the one worker that makes
-//! the videos and the stills in turn.
-//!
-//! The jobs of an R18 label lie apart from the others, under [`ZONE`], with what they made: a
-//! tool that reads files can leave that directory alone without opening it.
+//! The desk: the jobs, the labels they are under, the local asset library, and the workers
+//! that make videos and stills through ComfyUI and an OpenAI-compatible LLM.
 mod export;
 mod holding;
-mod leasing;
-mod refs;
 mod templates;
-mod zoning;
 
 pub use export::{At, Export, Step, Stopped, Unstarted};
 pub use holding::Unheld;
-pub use refs::Unlisted;
 pub use templates::{Taking, Told};
-pub use zoning::DepotMark;
-
-use leasing::Asking;
 
 use crate::{
+    assets::{self, Asset, Library},
     check,
     comfy::{Comfy, Progress, Unsent, Work},
     config::{Choice, Config, ImageChoice, ResolvedUpscale, STILL_PICTURES, STILL_STEPS},
-    depict, depot,
-    follow::{self, Moving, Next, Shown, Stall},
-    gpu::{Leasing, Switch},
+    depict,
+    follow::{self, Next},
     job::{
-        self, Failure, Job, Kind, Part, Phase, Picture, Pictures, Place, Slot, Stage,
-        Step as Stepped, Take, Which, Wording, Words,
+        self, Failure, Job, Kind, Part, Phase, Picture, Pictures, Slot, Stage, Step as Stepped,
+        Take, Which, Wording, Words,
     },
     join,
     label::{self, Label, Shelf},
@@ -42,10 +32,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex, MutexGuard,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::Notify;
@@ -62,51 +49,30 @@ const WRITING: Duration = Duration::from_mins(3);
 /// How long the LLM may take to read a prompt against the request ([`check`]): a prompt it
 /// does not read in time is used as it was written.
 const CHECKING: Duration = Duration::from_mins(1);
-/// The directory, under the state directory, that holds the jobs of the R18 labels.
-pub const ZONE: &str = "r18";
 /// The file, under the state directory, the labels are kept in.
 const LABELS: &str = "labels.json";
-/// The file, under the state directory, that is there while the desk has a GPU to give back.
-const BORROWED: &str = "gpu.json";
-/// The directory, under [`ZONE`], that holds what deleted jobs of R18 labels still owe ComfyUI.
+/// The directory, under the state directory, that holds what deleted jobs still owe ComfyUI
+/// cleanup when `clean_comfyui` is enabled.
 const OWED: &str = "owed";
-/// The directory, under the state directory, that holds the takes of other labels that went
-/// while what ComfyUI saved for them is still to be removed from its output directory.
-const LEFT: &str = "left";
-/// How long a worker waits before it asks again what failed once, and the most it waits.
-const FIRST_RETRY: Duration = Duration::from_secs(2);
-const LAST_RETRY: Duration = Duration::from_mins(1);
 
-/// How long a worker waits before it asks again, after `failures` tries in a row that failed:
-/// twice as long after each, up to a minute.
-fn retry_after(failures: u32) -> Duration {
-    let doubled = 2_u32.saturating_pow(failures.saturating_sub(1));
-    FIRST_RETRY.saturating_mul(doubled).min(LAST_RETRY)
-}
-
-/// What a job, or a take, of an R18 label that was deleted before it was taken back out of
-/// ComfyUI still owes it. Kept in the zone, under [`OWED`], until that is done.
+/// What a deleted job or take still owes ComfyUI cleanup when `clean_comfyui` is enabled.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Owing {
     /// The prompts to take out of ComfyUI's queue and history.
     prompts: Vec<String>,
-    /// The [`job::stem`]s of the takes whose saved files are to be removed.
-    stems: Vec<String>,
-    /// The names the job's pictures were uploaded under, to be written over.
+    /// The names the job's pictures were uploaded under, to be overwritten.
     uploads: Vec<String>,
 }
 
 impl Owing {
-    /// What a job of an R18 label owes ComfyUI: its takes that are still to be taken back,
-    /// and its pictures while they are. `uploads` are the names of its pictures.
     fn of(job: &Job, takes: &[&Take], uploads: impl FnOnce() -> Vec<String>) -> Self {
-        let owing = takes.iter().filter(|take| take.owed.leftovers);
-        let (prompts, stems) = owing
-            .map(|take| (take.prompt_id.clone(), job::stem(&job.id, take.n)))
-            .unzip::<_, _, Vec<_>, Vec<_>>();
+        let prompts = takes
+            .iter()
+            .filter(|take| take.owed.leftovers)
+            .filter_map(|take| take.prompt_id.clone())
+            .collect();
         Self {
-            prompts: prompts.into_iter().flatten().collect(),
-            stems,
+            prompts,
             uploads: if job.pictures_left {
                 uploads()
             } else {
@@ -116,12 +82,12 @@ impl Owing {
     }
 
     fn is_empty(&self) -> bool {
-        self.prompts.is_empty() && self.stems.is_empty() && self.uploads.is_empty()
+        self.prompts.is_empty() && self.uploads.is_empty()
     }
 }
 
-/// The names the pictures of `job` (and any uploaded source videos or portable motion-context
-/// latents) are uploaded to ComfyUI under, read from the job's directory `dir`.
+/// The names the pictures of `job` (and any uploaded source videos, midway stills, or portable
+/// motion-context latents) are uploaded to ComfyUI under, read from the job's directory `dir`.
 fn upload_names(dir: &Path, job: &Job) -> Vec<String> {
     let read = |file: &str| std::fs::read(dir.join(file)).ok();
     let mut names: Vec<String> = job
@@ -136,6 +102,14 @@ fn upload_names(dir: &Path, job: &Job) -> Vec<String> {
         .collect();
     let clips = job.chain_clips();
     for take in &job.takes {
+        for midway in &take.midway {
+            if let Some(bytes) = read(midway) {
+                let name = picture::upload_name(&bytes, picture::ext(midway));
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
         if take.uses_upscale() {
             names.push(upscale::upload_name(&job.id, take.n));
         }
@@ -154,13 +128,6 @@ fn made_files(take: &Take) -> impl Iterator<Item = &str> {
     take.video.as_deref().into_iter().chain(midway)
 }
 
-/// What is kept of a GPU the desk borrowed, until it is given back.
-#[derive(Debug, Serialize, Deserialize)]
-struct Borrowed {
-    /// The tenant that had the GPU before the desk asked for it, `None` for nobody.
-    from: Option<String>,
-}
-
 /// Optional `SeedVR2` upscaling chained onto the end of a refined take.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RefineUpscale {
@@ -173,24 +140,21 @@ pub enum RefineUpscale {
 /// Where a picture comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
-    /// A file handed in with the order, the name it was handed in as, and the item of the
-    /// depot it came from (`<source>/<path>`) where the order names one.
+    /// A file handed in with the order, with the name it was handed in as.
     Upload {
         bytes: Vec<u8>,
         name: Option<String>,
-        depot: Option<String>,
     },
     /// A picture of an earlier job.
     Job { id: String, file: String },
-    /// A picture in depot-server.
-    Depot { source: String, path: String },
+    /// A picture in the local asset library.
+    Asset { id: String },
     /// The still an earlier job made: that of its take `take`, or of the take it uses.
     Still { id: String, take: Option<u32> },
 }
 
 impl Source {
-    /// Reads `job:<id>/<file>`, `still:<id>`, `still:<id>/<take>` and
-    /// `depot:<source>/<path>`.
+    /// Reads `job:<id>/<file>`, `still:<id>`, `still:<id>/<take>` and `asset:<id>`.
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         if let Some(rest) = text.strip_prefix("still:") {
@@ -212,91 +176,28 @@ impl Source {
                 }
             });
         }
-        let (source, path) = text.strip_prefix("depot:")?.split_once('/')?;
-        let clean = |part: &str| !part.is_empty() && part != "." && part != "..";
-        (clean(source) && path.split('/').all(clean)).then(|| Self::Depot {
-            source: source.to_owned(),
-            path: path.to_owned(),
-        })
+        let id = text.strip_prefix("asset:")?;
+        assets::is_id(id).then(|| Self::Asset { id: id.to_owned() })
     }
 }
 
-/// Whether the picture of `source` would leave the zone if an order under a label that is R18
-/// (`r18`), or is not, used it: it is a picture of the zone, and the order's label is
-/// ordinary. Of the zone are the pictures of a job that is under an R18 label now, as
-/// `in_zone` tells by the job's id, and the depot's items in the desk's zone: named as the
-/// picture, as the item a file came from, or as the item a job's picture came from, as
-/// `came_from` tells by the job's id and the picture's file, also once the job has left the
-/// zone; and so are the depot's items under one of its R18 labels, wherever they lie, as
-/// `labelled` tells by the item. Pictures go on being used within the zone, among the others,
-/// and from the others into the zone.
-fn leaves_zone(
-    source: &Source,
-    r18: bool,
-    in_zone: impl Fn(&str) -> bool,
-    came_from: impl Fn(&str, &str) -> Option<String>,
-    labelled: impl Fn(&str) -> bool,
-) -> bool {
-    if r18 {
-        return false;
-    }
-    match source {
-        // the job first: of a job in the zone, nothing more is looked at
-        Source::Job { id, .. } if in_zone(id) => true,
-        Source::Still { id, .. } => in_zone(id),
-        _ => depot_item(source, came_from).is_some_and(|item| {
-            let (source, path) = item.split_once('/').unwrap_or_default();
-            depot::in_zone(source, path) || labelled(&item)
-        }),
-    }
-}
-
-/// The item of the depot a picture of `source` is, or came from, as `<source>/<path>`: named
-/// as the picture, as the item a file came from, or as the item a job's picture came from, as
-/// `came_from` tells by the job's id and the picture's file.
-fn depot_item(source: &Source, came_from: impl Fn(&str, &str) -> Option<String>) -> Option<String> {
-    match source {
-        Source::Job { id, file } => came_from(id, file),
-        Source::Still { .. } => None,
-        Source::Depot { source, path } => Some(format!("{source}/{path}")),
-        Source::Upload { depot, .. } => depot.clone(),
-    }
-}
-
-/// Where a picture of an order came from: the name of the file it was handed in as, and the
-/// item of the depot it was chosen from, as `<source>/<path>`.
+/// Where a picture of an order came from: original filename and optional local asset ID.
 struct Origin {
     name: Option<String>,
-    depot: Option<String>,
+    asset: Option<String>,
 }
 
 /// Why the picture of a source was not had.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Unread {
-    /// It is not there any more: the job, its picture or its still was deleted, or the depot
-    /// does not have it.
+    /// It is not there any more: the job, its picture, its still, or the asset was deleted.
     Gone(String),
-    /// The depot was not reached, or answered with another failure.
-    Unreached(String),
     /// It is there, and could not be read as a picture.
     Unusable(String),
-    /// It is of the zone, and the order is not ([`leaves_zone`]). Nothing else is looked at:
-    /// from outside the zone, an answer does not tell whether a picture of it is there.
-    Zoned,
 }
 
 impl Unread {
-    /// What the depot's answer `status` to the request for a file says of it.
-    fn of_depot(status: reqwest::StatusCode) -> Self {
-        let said = format!("the depot answered HTTP {status}");
-        if status == reqwest::StatusCode::NOT_FOUND {
-            Self::Gone(said)
-        } else {
-            Self::Unreached(said)
-        }
-    }
-
-    /// What a file of a job that could not be read says of its picture.
+    /// What a file that could not be read says of its picture.
     fn of_file(error: &std::io::Error) -> Self {
         if error.kind() == std::io::ErrorKind::NotFound {
             Self::Gone(error.to_string())
@@ -309,9 +210,7 @@ impl Unread {
     fn refusal(self, slot: String) -> Refusal {
         match self {
             Self::Gone(message) => Refusal::PictureGone { slot, message },
-            Self::Unreached(message) => Refusal::DepotUnavailable { slot, message },
             Self::Unusable(message) => Refusal::Picture { slot, message },
-            Self::Zoned => Refusal::LabelZoned { slot },
         }
     }
 }
@@ -558,20 +457,10 @@ pub enum Refusal {
         slot: String,
         message: String,
     },
-    /// The picture for `slot` is not there any more: the job, the still or the depot's item
-    /// it names is gone.
+    /// The picture for `slot` is not there any more: the job, still, or asset it names is gone.
     PictureGone {
         slot: String,
         message: String,
-    },
-    /// The depot did not give the picture for `slot`: it was not reached, or failed.
-    DepotUnavailable {
-        slot: String,
-        message: String,
-    },
-    /// The picture for `slot` is of the zone, and the order's label is ordinary.
-    LabelZoned {
-        slot: String,
     },
     NoSuchLabel,
     /// No model of that name is on offer for what is ordered.
@@ -716,8 +605,6 @@ struct Gone {
     job: Job,
     takes: Vec<Take>,
     whole: bool,
-    /// Where they are written down until their files are gone ([`LEFT`]).
-    left: PathBuf,
 }
 
 /// Why a label was not changed, or a job not put under another one.
@@ -796,19 +683,15 @@ pub struct Desk {
     /// Where the desk keeps what it keeps.
     state_dir: PathBuf,
     jobs_dir: PathBuf,
-    /// Where the jobs of the R18 labels lie.
-    zone_dir: PathBuf,
     labels_file: PathBuf,
     book: Mutex<Book>,
-    /// The jobs of R18 labels whose finished takes the worker takes out of ComfyUI between
-    /// two takes.
+    /// Local reusable reference image library under `<state_dir>/assets/`.
+    assets_dir: PathBuf,
+    assets: Mutex<Library>,
+    /// Jobs whose finished takes owe ComfyUI cleanup when `clean_comfyui` is enabled.
     traces: Mutex<Vec<String>>,
-    /// Where what deleted jobs of R18 labels owe ComfyUI is kept, and the files the worker
-    /// is to see to between two takes.
+    /// Where what deleted jobs owe ComfyUI cleanup is kept until ComfyUI answers.
     owed_dir: PathBuf,
-    /// Where the takes of other labels that went are written down until their files are gone
-    /// from ComfyUI's output directory ([`LEFT`]).
-    left_dir: PathBuf,
     owing: Mutex<Vec<PathBuf>>,
     /// Wakes the worker that makes the takes (generation / single lane).
     wake: Notify,
@@ -818,35 +701,15 @@ pub struct Desk {
     /// Wakes the worker that has the LLM write the prompts.
     words: Notify,
     writing: Mutex<Option<Writing>>,
-    /// Wakes the worker that leaves the reference pictures of new jobs in the depot.
-    filings: Notify,
-    /// Wakes the worker that makes the depot's labels R18 after the labels that were made R18,
-    /// and why the depot did not do so the last time it was asked, by the label's id.
-    zonings: Notify,
-    zoning_failures: Mutex<zoning::Failures>,
     http: reqwest::Client,
     comfy: Comfy,
-    switch: Option<Switch>,
-    /// The GPU was not ours before a job asked for it, so it is given back when the queue is
-    /// empty. Kept in [`BORROWED`] as well: a desk that starts again gives it back too.
-    borrowed: AtomicBool,
-    borrowed_file: PathBuf,
-    /// The lease the take under way holds on the GPU ([`leasing`]).
-    lease: Mutex<Leasing>,
-    /// Wakes the worker that renews the lease: one was taken.
-    leases: Notify,
-    /// Held while the lease is renewed, and while the take is said to be done: a lease is
-    /// never renewed after that.
-    lease_line: tokio::sync::Mutex<()>,
     /// The video model ComfyUI holds, as far as the desk knows.
     held: Mutex<Held>,
     /// What the desk saw of ComfyUI's work before it queued its last prompt: what others have
     /// made since shows against it.
     seen: Mutex<Mark>,
-    /// Where the videos of a label are joined before they are sent to the depot, and where
-    /// those of an R18 label are.
+    /// Where the videos of a label are joined for browser download.
     exports_dir: PathBuf,
-    zone_exports_dir: PathBuf,
     /// The exports of the labels: the ones under way, and where the last of each stands.
     exports: Mutex<export::Ledger>,
     /// Held while the videos of a label are joined: one label at a time.
@@ -857,8 +720,7 @@ pub struct Desk {
     /// [`holding::HOLDS`] as well.
     queue_holds: Mutex<crate::hold::Holds>,
     holds_file: PathBuf,
-    /// Told when a take ends and when the GPU is given back: what waits for the desk to be
-    /// idle looks again.
+    /// Told when a take ends: what waits for the desk to be idle looks again.
     stirs: tokio::sync::watch::Sender<()>,
 }
 
@@ -902,22 +764,6 @@ fn noise() -> u32 {
     std::process::id() ^ u32::try_from(fresh_seed() & 0xffff_ffff).unwrap_or(0)
 }
 
-/// Copies `from` to `to` and removes `from`: a move that also crosses filesystems.
-fn copy_over(from: &Path, to: &Path) -> std::io::Result<()> {
-    let unfinished = to.with_extension("part");
-    std::fs::copy(from, &unfinished)?;
-    std::fs::rename(&unfinished, to)?;
-    std::fs::remove_file(from)
-}
-
-/// The stems ([`job::stem`]) of the takes of `left` (a job's id and a take's number) that a
-/// deletion took out of their job, as `has` tells by the job's id and the take's number: a
-/// deletion that stopped before the record was written down left the take, and its files.
-fn left_behind(left: &[(String, u32)], has: impl Fn(&str, u32) -> bool) -> Vec<String> {
-    let went = left.iter().filter(|(id, n)| !has(id, *n));
-    went.map(|(id, n)| job::stem(id, *n)).collect()
-}
-
 /// Writes `bytes` to `file` whole or not at all: into a file beside it, which is flushed to
 /// the disk and then put in its place. A stop at any moment leaves the old file or the new one.
 fn keep_file(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -931,12 +777,7 @@ fn keep_file(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&unfinished, file)
 }
 
-/// Moves a file.
-fn carry(from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::rename(from, to).or_else(|_| copy_over(from, to))
-}
-
-/// The files in `dir` that say what deleted jobs owe ComfyUI.
+/// The files in `dir` that say what deleted jobs owe ComfyUI cleanup.
 fn owed(dir: &Path) -> Vec<PathBuf> {
     let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
     let files = entries.map(|entry| entry.path());
@@ -946,7 +787,7 @@ fn owed(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// The jobs kept in `dir`. One that cannot be read is left out, and said.
-fn kept(dir: &Path, zoned: bool) -> std::io::Result<Vec<Job>> {
+fn kept(dir: &Path) -> std::io::Result<Vec<Job>> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -959,10 +800,7 @@ fn kept(dir: &Path, zoned: bool) -> std::io::Result<Vec<Job>> {
             continue;
         };
         match serde_json::from_str::<Job>(&text) {
-            Ok(mut job) => {
-                job.zoned = zoned;
-                jobs.push(job);
-            }
+            Ok(job) => jobs.push(job),
             Err(e) => warn!(file = %file.display(), "unreadable job: {e}"),
         }
     }
@@ -974,16 +812,16 @@ impl Desk {
     /// the worker runs ([`Desk::run`]).
     pub fn open(config: Config, state: &Path) -> std::io::Result<Arc<Self>> {
         let jobs_dir = state.join("jobs");
-        let zone_dir = state.join(ZONE).join("jobs");
+        let assets_dir = state.join(assets::DIR);
         let labels_file = state.join(LABELS);
-        let borrowed_file = state.join(BORROWED);
         let holds_file = state.join(holding::HOLDS);
+        let owed_dir = state.join(OWED);
         std::fs::create_dir_all(&jobs_dir)?;
         let holds = holding::kept(&holds_file)?;
         export::clear(state);
         let ffmpeg = export::tools();
-        if !ffmpeg && config.depot.is_some() {
-            info!("ffmpeg or ffprobe was not found: videos are not joined for the depot");
+        if !ffmpeg {
+            info!("ffmpeg or ffprobe was not found: label export joining is unavailable");
         }
         let shelf = match std::fs::read_to_string(&labels_file) {
             Ok(text) => Shelf::read(&text).map_err(|e| {
@@ -995,8 +833,15 @@ impl Desk {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Shelf::new(),
             Err(e) => return Err(e),
         };
-        let mut jobs = kept(&jobs_dir, false)?;
-        jobs.extend(kept(&zone_dir, true)?);
+        let assets_lib = match std::fs::read_to_string(assets_dir.join(assets::INDEX)) {
+            Ok(text) => Library::read(&text).unwrap_or_else(|e| {
+                warn!("unreadable asset index: {e}");
+                Library::new()
+            }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Library::new(),
+            Err(e) => return Err(e),
+        };
+        let mut jobs = kept(&jobs_dir)?;
         jobs.sort_by(|a, b| {
             (a.created_unix, a.created_micros, &a.id).cmp(&(
                 b.created_unix,
@@ -1007,35 +852,25 @@ impl Desk {
         let http = reqwest::Client::new();
         let desk = Self {
             comfy: Comfy::new(http.clone(), &config.comfyui),
-            switch: config.gpu.clone().map(|gpu| Switch::new(http.clone(), gpu)),
             config,
             state_dir: state.to_owned(),
             jobs_dir,
-            zone_dir,
             labels_file,
             book: Mutex::new(Book { jobs, shelf }),
+            assets_dir,
+            assets: Mutex::new(assets_lib),
             traces: Mutex::new(Vec::new()),
-            owing: Mutex::new(owed(&state.join(ZONE).join(OWED))),
-            owed_dir: state.join(ZONE).join(OWED),
-            left_dir: state.join(LEFT),
+            owing: Mutex::new(owed(&owed_dir)),
+            owed_dir,
             wake: Notify::new(),
             wake_upscale: Notify::new(),
             running: Mutex::new(Vec::new()),
             words: Notify::new(),
             writing: Mutex::new(None),
-            filings: Notify::new(),
-            zonings: Notify::new(),
-            zoning_failures: Mutex::new(zoning::Failures::new()),
             http,
-            borrowed: AtomicBool::new(borrowed_file.is_file()),
-            borrowed_file,
-            lease: Mutex::new(Leasing::default()),
-            leases: Notify::new(),
-            lease_line: tokio::sync::Mutex::new(()),
             held: Mutex::new(Held::Unknown),
             seen: Mutex::new(Mark::Blind),
             exports_dir: state.join(export::DIR),
-            zone_exports_dir: state.join(ZONE).join(export::DIR),
             exports: Mutex::new(export::Ledger::default()),
             joining: tokio::sync::Mutex::new(()),
             ffmpeg,
@@ -1045,8 +880,127 @@ impl Desk {
         };
         desk.tidy()?;
         desk.let_go_of_ended();
-        desk.sweep_left();
         Ok(Arc::new(desk))
+    }
+
+    fn assets_lock(&self) -> MutexGuard<'_, Library> {
+        self.assets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn keep_assets(&self, lib: &Library) -> std::io::Result<()> {
+        std::fs::create_dir_all(&self.assets_dir)?;
+        keep_file(&self.assets_dir.join(assets::INDEX), lib.json().as_bytes())
+    }
+
+    /// Lists local reusable reference images, optionally filtered by `label`.
+    #[must_use]
+    pub fn assets(&self, label: Option<&str>) -> Vec<Asset> {
+        self.assets_lock().list(label)
+    }
+
+    /// Returns the path of an asset image or its JPEG thumbnail.
+    #[must_use]
+    pub fn asset_file(&self, id: &str, thumb: bool) -> Option<PathBuf> {
+        if !assets::is_id(id) {
+            return None;
+        }
+        let lib = self.assets_lock();
+        let asset = lib.get(id)?;
+        let file = if thumb {
+            asset.thumb()
+        } else {
+            asset.file.clone()
+        };
+        Some(self.assets_dir.join(file))
+    }
+
+    /// Adds a picture to the local asset library (deduplicating by SHA-256 content ID) and
+    /// optionally tags it under `label`.
+    pub async fn add_asset(
+        &self,
+        bytes: Vec<u8>,
+        name: Option<String>,
+        label: Option<&str>,
+    ) -> Result<Asset, Refusal> {
+        if let Some(label_id) = label
+            && self.lock().shelf.get(label_id).is_none()
+        {
+            return Err(Refusal::NoSuchLabel);
+        }
+        let prepared = tokio::task::spawn_blocking(move || -> Result<_, String> {
+            let kind = picture::inspect(&bytes)?;
+            let small = picture::jpeg(&bytes, picture::THUMB_EDGE)?;
+            let id = assets::id_of(&bytes);
+            let file = format!("{id}.{}", kind.ext);
+            let display = assets::clean_name(name.as_deref(), &file);
+            Ok((id, file, display, kind, bytes, small))
+        })
+        .await
+        .map_err(|e| Refusal::Picture {
+            slot: "file".into(),
+            message: e.to_string(),
+        })?
+        .map_err(|message| Refusal::Picture {
+            slot: "file".into(),
+            message,
+        })?;
+        let (id, file, display, kind, bytes, small) = prepared;
+        self.register_asset_prepared(id, file, display, kind, &bytes, &small, label)
+            .map_err(|e| Refusal::Storage(e.to_string()))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn register_asset_prepared(
+        &self,
+        id: String,
+        file: String,
+        display: String,
+        kind: picture::Kind,
+        bytes: &[u8],
+        small: &[u8],
+        label: Option<&str>,
+    ) -> std::io::Result<Asset> {
+        let mut lib = self.assets_lock();
+        let before = lib.clone();
+        let (asset, is_new, changed) =
+            lib.upsert(id, file, display, kind.width, kind.height, label, now());
+        if is_new {
+            std::fs::create_dir_all(&self.assets_dir)?;
+            let main_path = self.assets_dir.join(&asset.file);
+            let thumb_path = self.assets_dir.join(asset.thumb());
+            if !main_path.is_file() {
+                keep_file(&main_path, bytes)?;
+            }
+            if !thumb_path.is_file() {
+                keep_file(&thumb_path, small)?;
+            }
+        }
+        if changed && let Err(e) = self.keep_assets(&lib) {
+            *lib = before;
+            return Err(e);
+        }
+        Ok(asset)
+    }
+
+    /// Removes an asset from the local library and deletes its image and thumbnail files.
+    pub fn delete_asset(&self, id: &str) -> Result<bool, String> {
+        if !assets::is_id(id) {
+            return Ok(false);
+        }
+        let mut lib = self.assets_lock();
+        let before = lib.clone();
+        let Some(removed) = lib.remove(id) else {
+            return Ok(false);
+        };
+        if let Err(e) = self.keep_assets(&lib) {
+            *lib = before;
+            return Err(e.to_string());
+        }
+        let _ = std::fs::remove_file(self.assets_dir.join(&removed.file));
+        let _ = std::fs::remove_file(self.assets_dir.join(removed.thumb()));
+        Ok(true)
     }
 
     /// Lets go of the takes that were deleted while they were under way, and have ended
@@ -1069,36 +1023,25 @@ impl Desk {
         }
     }
 
-    /// Puts in order what a stopped server left: a job under a label that is gone gets one,
-    /// every job's files lie where its label says, and what finished takes of R18 labels left
-    /// in ComfyUI is to be taken back. Takes under way are left as they are: they go on.
+    /// Puts in order what a stopped server left: a job under a label that is gone falls back to
+    /// the default label, `formerly` model aliases are migrated, and unfinished ComfyUI cleanups
+    /// are scheduled.
     fn tidy(&self) -> std::io::Result<()> {
         let mut book = self.lock();
         let Book { jobs, shelf } = &mut *book;
         let known = shelf.clone();
-        // by the name before and the name now: how many jobs' own models, and takes', had it
         let mut renamed = std::collections::BTreeMap::<(String, String), (usize, usize)>::new();
         for job in jobs.iter_mut() {
             let mut changed = false;
-            // a model the settings call by another name now is called so in the records
             for model in job.rename(&self.config.model, self.config.image.as_ref()) {
                 let (jobs, takes) = renamed.entry((model.before, model.now)).or_default();
                 *if model.take { takes } else { jobs } += 1;
                 changed = true;
             }
-            if job.zoned && !shelf.r18(&job.label) {
-                // In the R18 place under a label that is gone or is not R18: a move was kept
-                // and its label was not. The job stays in the zone; taking it out is the
-                // user's to do.
-                warn!(job = %job.id, "in the R18 place without an R18 label: kept in the zone");
-                job.label = shelf.recover(&job.label);
-                changed = true;
-            } else if shelf.get(&job.label).is_none() {
+            if shelf.get(&job.label).is_none() {
                 job.label = label::default_id();
                 changed = true;
             }
-            // A take a stopped server left showing that the LLM wrote for it, after its
-            // prompts were written down, waits for its turn: shown so, not written down.
             let ready: Vec<u32> = job
                 .takes
                 .iter()
@@ -1110,8 +1053,6 @@ impl Desk {
                     take.phase = Phase::Queued;
                 }
             }
-            let r18 = shelf.r18(&job.label);
-            // the server stopped while it took back what the job left in ComfyUI
             if job.pictures_left
                 || job
                     .takes
@@ -1122,11 +1063,6 @@ impl Desk {
             }
             if changed {
                 self.save(job);
-            }
-            if (r18 || job.zoned)
-                && let Err(e) = self.lodge(job, r18)
-            {
-                warn!(job = %job.id, "the job's files are not where its label says: {e}");
             }
         }
         for ((before, now), (jobs, takes)) in renamed {
@@ -1139,9 +1075,9 @@ impl Desk {
         Ok(())
     }
 
-    /// Notes that a job of an R18 label is to be taken out of ComfyUI. The worker does it
-    /// between two jobs: a picture written over while ComfyUI makes another video with it
-    /// would spoil that video.
+    /// Notes that a job's traces are to be taken out of ComfyUI when `clean_comfyui` is enabled.
+    /// The worker does it between two jobs: a picture written over while ComfyUI makes another
+    /// video with it would spoil that video.
     fn owe(&self, job: &Job) {
         self.traces
             .lock()
@@ -1156,7 +1092,7 @@ impl Desk {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// The jobs outside the R18 labels, newest first: the list that names no label.
+    /// All jobs, newest first: the list that names no label.
     #[must_use]
     pub fn jobs(&self) -> Vec<Job> {
         let book = self.lock();
@@ -1183,7 +1119,7 @@ impl Desk {
 
     /// Puts the jobs under a label in the order asked for, as far as it names them
     /// ([`order::settled`]), and answers with the order they have then. The places are
-    /// written into the jobs' own records, so those of an R18 label stay in the zone.
+    /// written into the jobs' own records.
     pub fn rearrange(&self, label: &str, asked: &[String]) -> Result<Arrangement, Unchanged> {
         let mut book = self.lock();
         let Book { jobs, shelf } = &mut *book;
@@ -1322,10 +1258,10 @@ impl Desk {
         keep_file(&self.labels_file, labels.json().as_bytes())
     }
 
-    pub fn add_label(&self, name: &str, r18: bool) -> Result<Label, Unchanged> {
+    pub fn add_label(&self, name: &str) -> Result<Label, Unchanged> {
         let mut book = self.lock();
         let id = book.shelf.fresh_id(&stamp(), noise());
-        let label = book.shelf.add(id, name, r18)?;
+        let label = book.shelf.add(id, name)?;
         if let Err(e) = self.keep_shelf(&book.shelf) {
             let _ = book.shelf.remove(&label.id, 0);
             return Err(Unchanged::Storage(e.to_string()));
@@ -1333,73 +1269,19 @@ impl Desk {
         Ok(label)
     }
 
-    /// Gives a label another name, or makes it R18 or not. The files of its jobs, and its
-    /// templates, follow.
-    pub fn change_label(
-        &self,
-        id: &str,
-        name: Option<&str>,
-        r18: Option<bool>,
-    ) -> Result<Label, Unchanged> {
+    /// Gives a label another name.
+    pub fn change_label(&self, id: &str, name: Option<&str>) -> Result<Label, Unchanged> {
         let mut book = self.lock();
-        let Book { jobs, shelf } = &mut *book;
-        let before = shelf.clone();
-        let label = shelf.change(id, name, r18, self.config.depot.is_some())?;
+        let before = book.shelf.clone();
+        let label = book.shelf.change(id, name)?;
         if before.get(id) != Some(&label) {
-            // before a file is moved: what an export has joined may belong in a zone now
             self.stop_exports(|order| order.label == id);
         }
-        let was = before.r18(id);
-        let follow = |jobs: &mut Vec<Job>, r18: bool| {
-            jobs.iter_mut()
-                .filter(|job| job.label == id)
-                .try_for_each(|job| self.lodge(job, r18))
-                .and_then(|()| self.lodge_templates(id, r18))
-        };
-        // Whatever stops the server in between, a start finds the jobs in the zone: into the
-        // zone the label goes first and the files follow, out of it the files go first.
-        let moved = if label.r18 == was {
-            self.keep_shelf(shelf)
-        } else if label.r18 {
-            self.keep_shelf(shelf).and_then(|()| follow(jobs, true))
-        } else {
-            follow(jobs, false).and_then(|()| self.keep_shelf(shelf))
-        };
-        if let Err(e) = moved {
-            *shelf = before;
-            let _ = self.keep_shelf(shelf);
-            let _ = follow(jobs, was);
+        if let Err(e) = self.keep_shelf(&book.shelf) {
+            book.shelf = before;
             return Err(Unchanged::Storage(e.to_string()));
         }
-        if label.r18 && !was {
-            for job in jobs.iter_mut().filter(|job| job.label == id) {
-                self.owe_if_made(job);
-            }
-        }
-        // what the label owes the depot, or no longer owes it, is seen to
-        self.rezone();
         Ok(label)
-    }
-
-    /// A job whose takes were made before it came under an R18 label has left their prompts,
-    /// and its pictures, in ComfyUI: they are taken out as well. Each take owes that until it
-    /// is done, and the job its pictures, also across a restart. A take under way comes to
-    /// owe it when it ends.
-    fn owe_if_made(&self, job: &mut Job) {
-        let mut owes = false;
-        for take in &mut job.takes {
-            if take.prompt_id.is_some() {
-                owes = true;
-                if take.phase.finished() {
-                    take.owed.leftovers = true;
-                }
-            }
-        }
-        if owes {
-            job.pictures_left = true;
-            self.save(job);
-            self.owe(job);
-        }
     }
 
     /// Reorders the labels by id and persists the new tab order.
@@ -1439,108 +1321,43 @@ impl Desk {
         }
         self.drop_exports(id);
         self.drop_templates(id);
+        drop(book);
+        let mut lib = self.assets_lock();
+        if lib.drop_label(id)
+            && let Err(e) = self.keep_assets(&lib)
+        {
+            warn!(label = %id, "asset labels could not be updated after label removal: {e}");
+        }
         Ok(())
     }
 
-    /// Puts a job under another label, after the jobs that are under it. Its files follow.
+    /// Puts a job under another label, after the jobs that are under it.
     pub fn relabel(&self, id: &str, label: &str) -> Result<Job, Unchanged> {
         let mut book = self.lock();
         let Book { jobs, shelf } = &mut *book;
-        let r18 = shelf.get(label).ok_or(label::Refusal::NoSuchLabel)?.r18;
+        shelf.get(label).ok_or(label::Refusal::NoSuchLabel)?;
         let last = order::entering(jobs, label);
         let job = jobs
             .iter_mut()
             .find(|job| job.id == id)
             .ok_or(Unchanged::NoSuchJob)?;
-        let (from, was, place) = (job.label.clone(), shelf.r18(&job.label), job.place);
+        let (from, place) = (job.label.clone(), job.place);
         if from != label {
-            // before a file is moved: an export that has joined this video is void
             self.stop_exports(|order| order.joins(id).is_some());
-            // it goes after the jobs that are under the label, as a new job does
             job.place = last;
         }
-        // As in `change_label`: into the zone the label goes first, out of it the files.
-        let moved = if r18 {
-            label.clone_into(&mut job.label);
-            self.record(job).and_then(|()| self.lodge(job, true))
-        } else {
-            self.lodge(job, false).and_then(|()| {
-                label.clone_into(&mut job.label);
-                self.record(job)
-            })
-        };
-        if let Err(e) = moved {
+        label.clone_into(&mut job.label);
+        if let Err(e) = self.record(job) {
             job.label = from;
             job.place = place;
-            let _ = self.lodge(job, was);
-            self.save(job);
             return Err(Unchanged::Storage(e.to_string()));
-        }
-        if r18 && !was {
-            self.owe_if_made(job);
         }
         Ok(job.clone())
     }
 
     /// Where a job's files are.
     fn dir(&self, job: &Job) -> PathBuf {
-        let home = if job.zoned {
-            &self.zone_dir
-        } else {
-            &self.jobs_dir
-        };
-        home.join(&job.id)
-    }
-
-    /// Removes what ComfyUI saved for these takes, by their [`job::stem`]s, and the desk did
-    /// not take in (including portable motion-context latents).
-    fn sweep(&self, stems: &[String]) {
-        if stems.is_empty() {
-            return;
-        }
-        for dir in job::SAVED_IN
-            .into_iter()
-            .chain(std::iter::once(job::CHAIN_LATENTS_DIR))
-        {
-            let saved = self.config.output_dir.join(dir);
-            for entry in std::fs::read_dir(&saved).into_iter().flatten().flatten() {
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
-                if stems.iter().any(|stem| job::saved_for(stem, &name)) {
-                    let _ = std::fs::remove_file(entry.path());
-                }
-            }
-        }
-    }
-
-    /// Removes what ComfyUI saved for the take whose [`job::stem`] is `stem` from its step
-    /// `from` (from 1) on: what the parts before that made stays.
-    fn sweep_from(&self, stem: &str, from: usize) {
-        for dir in job::SAVED_IN {
-            let saved = self.config.output_dir.join(dir);
-            for entry in std::fs::read_dir(&saved).into_iter().flatten().flatten() {
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
-                let before =
-                    job::midway_step(stem, &format!("{dir}/{name}")).is_some_and(|k| k < from);
-                if job::saved_for(stem, &name) && !before {
-                    let _ = std::fs::remove_file(entry.path());
-                }
-            }
-        }
-        let latents = self.config.output_dir.join(job::CHAIN_LATENTS_DIR);
-        for entry in std::fs::read_dir(&latents).into_iter().flatten().flatten() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            let clip_no = name
-                .strip_prefix(stem)
-                .and_then(|s| s.strip_prefix('_'))
-                .and_then(|s| s.strip_suffix(".safetensors"))
-                .and_then(|s| s.parse::<usize>().ok());
-            if job::saved_for(stem, &name) && clip_no.is_none_or(|k| k >= from) {
-                let _ = std::fs::remove_file(entry.path());
-            }
-        }
+        self.jobs_dir.join(&job.id)
     }
 
     /// Removes local intermediate clip/latent/joined files kept in `job`'s directory for take `n`.
@@ -1554,91 +1371,6 @@ impl Desk {
                 let _ = std::fs::remove_file(entry.path());
             }
         }
-    }
-
-    /// Puts a job's files where a label that is R18, or is not, has them: in the R18 place
-    /// together with what its takes made, so that nothing of the job is left in ComfyUI's
-    /// output directory, or back among the other jobs. What was taken in stays with its job.
-    fn lodge(&self, job: &mut Job, r18: bool) -> std::io::Result<()> {
-        if r18 {
-            let dir = self.dir(job);
-            let kind = job.kind;
-            let mut moved = false;
-            // what ComfyUI saved is taken in under the name it has with the job
-            let take_in = |made: &mut String, name: String, moved: &mut bool| {
-                if job::place(made) != Some(Place::Output) {
-                    return Ok(());
-                }
-                let from = self.config.output_dir.join(&*made);
-                let kept = dir.join(&name);
-                match carry(&from, &kept) {
-                    Ok(()) => {
-                        *made = name;
-                        *moved = true;
-                        Ok(())
-                    }
-                    // it was taken in before, and the server stopped before the job said so
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound && kept.is_file() => {
-                        *made = name;
-                        *moved = true;
-                        Ok(())
-                    }
-                    // nothing to take in: someone removed it
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                    Err(e) => Err(e),
-                }
-            };
-            let mut failed = None;
-            'takes: for take in &mut job.takes {
-                let n = take.n;
-                if let Some(video) = &mut take.video
-                    && let Err(e) = take_in(video, job::kept(kind, n), &mut moved)
-                {
-                    failed = Some(e);
-                    break;
-                }
-                // what the parts of a take under way made stays where the next part finds it
-                if !take.phase.finished() {
-                    continue;
-                }
-                for (k, made) in take.midway.iter_mut().enumerate() {
-                    if let Err(e) = take_in(made, job::kept_midway(n, k + 1), &mut moved) {
-                        failed = Some(e);
-                        break 'takes;
-                    }
-                }
-            }
-            if moved {
-                self.save(job);
-            }
-            if let Some(e) = failed {
-                return Err(e);
-            }
-            // what ComfyUI saves for a take under way is the video the take is about to take in
-            let ended: Vec<String> = job
-                .takes
-                .iter()
-                .filter(|take| take.phase.finished())
-                .map(|take| job::stem(&job.id, take.n))
-                .collect();
-            if !ended.is_empty() {
-                self.sweep(&ended);
-            }
-        }
-        if job.zoned != r18 {
-            let from = self.dir(job);
-            job.zoned = r18;
-            let to = self.dir(job);
-            let moved = to
-                .parent()
-                .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| std::fs::rename(&from, &to));
-            if let Err(e) = moved {
-                job.zoned = !r18;
-                return Err(e);
-            }
-        }
-        Ok(())
     }
 
     /// Reads one of a job's files, wherever the job lies at the moment.
@@ -1707,13 +1439,9 @@ impl Desk {
         self.lies(job, take.video.as_deref()?)
     }
 
-    /// Where a file a take made lies: one it names, as [`Take::video`] or among
-    /// [`Take::midway`].
+    /// Where a file a take made lies: always inside the job's directory.
     fn lies(&self, job: &Job, made: &str) -> Option<PathBuf> {
-        Some(match job::place(made)? {
-            Place::Output => self.config.output_dir.join(made),
-            Place::Kept => self.dir(job).join(made),
-        })
+        job::is_kept_output(made).then(|| self.dir(job).join(made))
     }
 
     /// The picture step `k` (from 1) of a still of steps made on the way to the still of its
@@ -1726,41 +1454,18 @@ impl Desk {
         self.lies(&job, made)
     }
 
-    /// The picture a source gives to an order under a label that is R18 (`r18`), or is not,
-    /// and where it came from: the name of its file, and the item of the depot it was chosen
-    /// from. A picture of an earlier job came from where that one did. One that would leave
-    /// the zone is not looked for.
-    async fn bytes(&self, source: Source, r18: bool) -> Result<(Vec<u8>, Origin), Unread> {
-        let came_from = |id: &str, file: &str| {
-            let job = self.job(id)?;
-            let all = job.every_picture();
-            let (_, picture) = all.iter().find(|(_, p)| p.file == file)?;
-            picture.depot.clone()
-        };
-        // an item of the depot outside the desk's zone may be in the depot's: asked first
-        let labelled = match depot_item(&source, came_from) {
-            Some(item)
-                if !r18
-                    && !leaves_zone(&source, r18, |id| self.in_zone(id), came_from, |_| false) =>
-            {
-                self.under_r18_label(&item).await?.then_some(item)
-            }
-            _ => None,
-        };
-        let labelled = |item: &str| labelled.as_deref() == Some(item);
-        if leaves_zone(&source, r18, |id| self.in_zone(id), came_from, labelled) {
-            return Err(Unread::Zoned);
-        }
+    /// Reads picture bytes and origin metadata from an upload, earlier job, still, or local asset.
+    fn bytes(&self, source: Source) -> Result<(Vec<u8>, Origin), Unread> {
         let gone = |what: &str| Unread::Gone(format!("that {what} is gone"));
         match source {
-            Source::Upload { bytes, name, depot } => Ok((bytes, Origin { name, depot })),
+            Source::Upload { bytes, name } => Ok((bytes, Origin { name, asset: None })),
             Source::Job { id, file } => {
                 let known = self.job(&id).and_then(|job| {
                     let all = job.every_picture();
                     let (_, picture) = all.iter().find(|(_, p)| p.file == file)?;
                     Some(Origin {
                         name: picture.name.clone(),
-                        depot: picture.depot.clone(),
+                        asset: picture.asset.clone(),
                     })
                 });
                 let origin = known.ok_or_else(|| gone("picture"))?;
@@ -1771,7 +1476,6 @@ impl Desk {
                 let made = self
                     .made(&id, take, Kind::Still)
                     .ok_or_else(|| gone("still"))?;
-                // named as it is saved from the page
                 let n = take.or_else(|| Some(self.job(&id)?.using()?.n));
                 let name = match n {
                     Some(n) if n > 1 => format!("{id}-{n}.png"),
@@ -1782,121 +1486,97 @@ impl Desk {
                     bytes,
                     Origin {
                         name: Some(name),
-                        depot: None,
+                        asset: None,
                     },
                 ))
             }
-            Source::Depot { source, path } => {
-                let origin = Origin {
-                    name: path.rsplit('/').next().map(str::to_owned),
-                    depot: Some(format!("{source}/{path}")),
-                };
-                let unreached = |message: &str| Unread::Unreached(message.to_owned());
-                let depot = self
-                    .config
-                    .depot
-                    .as_ref()
-                    .ok_or_else(|| unreached("no depot is set"))?;
-                let mut url = reqwest::Url::parse(depot).map_err(|e| unreached(&e.to_string()))?;
-                url.path_segments_mut()
-                    .map_err(|()| unreached("the depot URL cannot hold a path"))?
-                    .push("files")
-                    .push(&source)
-                    .extend(path.split('/'));
-                let response = self
-                    .http
-                    .get(url)
-                    .timeout(Duration::from_mins(1))
-                    .send()
-                    .await
-                    .map_err(|e| unreached(&format!("the depot did not answer: {e}")))?;
-                if !response.status().is_success() {
-                    return Err(Unread::of_depot(response.status()));
-                }
-                let bytes = response
-                    .bytes()
-                    .await
-                    .map_err(|e| unreached(&format!("the depot did not answer: {e}")))?
-                    .to_vec();
-                Ok((bytes, origin))
+            Source::Asset { id } => {
+                let asset = self
+                    .assets_lock()
+                    .get(&id)
+                    .cloned()
+                    .ok_or_else(|| gone("asset"))?;
+                let path = self.assets_dir.join(&asset.file);
+                let bytes = std::fs::read(path).map_err(|e| Unread::of_file(&e))?;
+                Ok((
+                    bytes,
+                    Origin {
+                        name: Some(asset.name),
+                        asset: Some(asset.id),
+                    },
+                ))
             }
         }
     }
 
-    /// Whether the depot's item `item` (`<source>/<path>`) carries one of the depot's R18
-    /// labels. An item the depot does not have does not: what the order asks of it says so.
-    /// Without a depot, none does.
-    async fn under_r18_label(&self, item: &str) -> Result<bool, Unread> {
-        let Some(depot) = self.config.depot.as_deref() else {
-            return Ok(false);
-        };
-        let (source, path) = item.split_once('/').unwrap_or_default();
-        let unreached = |message: String| Unread::Unreached(message);
-        let ask = |url: reqwest::Url| async move {
-            let response = self
-                .http
-                .get(url)
-                .timeout(Duration::from_secs(30))
-                .send()
-                .await
-                .map_err(|e| unreached(format!("the depot did not answer: {e}")))?;
-            let status = response.status();
-            if status == reqwest::StatusCode::NOT_FOUND {
-                return Ok(None);
-            }
-            if !status.is_success() {
-                return Err(Unread::of_depot(status));
-            }
-            let answer: serde_json::Value = response
-                .json()
-                .await
-                .map_err(|e| unreached(format!("the depot did not answer: {e}")))?;
-            Ok(Some(answer))
-        };
-        let Some(answer) = ask(depot::item_url(depot, source, path).map_err(unreached)?).await?
-        else {
-            return Ok(false);
-        };
-        let labels = ask(depot::labels_url(depot).map_err(unreached)?).await?;
-        let labels = labels.unwrap_or_default();
-        Ok(depot::under_r18_label(&answer, &labels))
-    }
-
-    /// Keeps the picture of `source` for `slot` of a new job in `dir`, the job's under a label
-    /// that is R18 (`r18`), or is not.
+    /// Keeps the picture of `source` for `slot` of a new job in `dir`. When `register_label` is
+    /// `Some(label_id)` (for reference pictures), also registers the image in the local asset
+    /// library under that label.
     async fn keep(
         &self,
         dir: &Path,
         slot: Slot,
         source: Source,
-        r18: bool,
+        register_label: Option<&str>,
     ) -> Result<Picture, Refusal> {
         let refuse = |message: String| Refusal::Picture {
             slot: slot.name(),
             message,
         };
         let (bytes, origin) = self
-            .bytes(source, r18)
-            .await
+            .bytes(source)
             .map_err(|unread| unread.refusal(slot.name()))?;
         let dir = dir.to_owned();
-        tokio::task::spawn_blocking(move || -> Result<Picture, String> {
-            let kind = picture::inspect(&bytes)?;
-            let small = picture::jpeg(&bytes, picture::THUMB_EDGE)?;
-            let file = slot.file(kind.ext);
-            std::fs::write(dir.join(&file), &bytes).map_err(|e| e.to_string())?;
-            std::fs::write(dir.join(job::thumb(&file)), small).map_err(|e| e.to_string())?;
-            Ok(Picture {
-                file,
-                width: kind.width,
-                height: kind.height,
-                name: origin.name,
-                depot: origin.depot,
+        let need_asset = register_label.is_some();
+        let (picture, prepared_asset) =
+            tokio::task::spawn_blocking(move || -> Result<_, String> {
+                let kind = picture::inspect(&bytes)?;
+                let small = picture::jpeg(&bytes, picture::THUMB_EDGE)?;
+                let file = slot.file(kind.ext);
+                std::fs::write(dir.join(&file), &bytes).map_err(|e| e.to_string())?;
+                std::fs::write(dir.join(job::thumb(&file)), &small).map_err(|e| e.to_string())?;
+                let asset_prep = if need_asset {
+                    let id = assets::id_of(&bytes);
+                    let asset_file = format!("{id}.{}", kind.ext);
+                    let display = assets::clean_name(origin.name.as_deref(), &asset_file);
+                    Some((id, asset_file, display, kind, bytes, small))
+                } else {
+                    None
+                };
+                Ok((
+                    Picture {
+                        file,
+                        width: kind.width,
+                        height: kind.height,
+                        name: origin.name,
+                        asset: origin.asset,
+                    },
+                    asset_prep,
+                ))
             })
-        })
-        .await
-        .map_err(|e| refuse(e.to_string()))?
-        .map_err(refuse)
+            .await
+            .map_err(|e| refuse(e.to_string()))?
+            .map_err(refuse)?;
+        let mut picture = picture;
+        if let (Some(label_id), Some((id, asset_file, display, kind, bytes, small))) =
+            (register_label, prepared_asset)
+        {
+            match self.register_asset_prepared(
+                id,
+                asset_file,
+                display,
+                kind,
+                &bytes,
+                &small,
+                Some(label_id),
+            ) {
+                Ok(asset) => picture.asset = Some(asset.id),
+                Err(e) => {
+                    warn!(label = %label_id, "could not register reference picture in local asset library: {e}");
+                }
+            }
+        }
+        Ok(picture)
     }
 
     /// Keeps the reference pictures of the steps of a new still after its first in `dir`, as
@@ -1905,14 +1585,14 @@ impl Desk {
         &self,
         dir: &Path,
         ordered: Vec<OrderStep>,
-        zoned: bool,
+        label: &str,
     ) -> Result<Vec<Stepped>, Refusal> {
         let mut steps = Vec::with_capacity(ordered.len());
         for (k, step) in ordered.into_iter().enumerate() {
             let mut refs = Vec::with_capacity(step.refs.len());
             for (n, source) in step.refs.into_iter().enumerate() {
                 let slot = Slot::StepReference(k + 2, n + 1);
-                refs.push(self.keep(dir, slot, source, zoned).await?);
+                refs.push(self.keep(dir, slot, source, Some(label)).await?);
             }
             steps.push(Stepped {
                 instruction: step.instruction.trim().to_owned(),
@@ -2045,32 +1725,29 @@ impl Desk {
         }
         let (model, image_model) = chosen.remove(0);
         let label = order.label.unwrap_or_else(label::default_id);
-        let zoned = self
-            .lock()
-            .shelf
-            .get(&label)
-            .ok_or(Refusal::NoSuchLabel)?
-            .r18;
+        if self.lock().shelf.get(&label).is_none() {
+            return Err(Refusal::NoSuchLabel);
+        }
         let storage = |e: std::io::Error| Refusal::Storage(e.to_string());
-        let (id, dir) = self.room(zoned).map_err(storage)?;
+        let (id, dir) = self.room().map_err(storage)?;
         let kept = async {
             let mut pictures = Pictures::default();
             if let Some(source) = order.first {
-                pictures.first = Some(self.keep(&dir, Slot::First, source, zoned).await?);
+                pictures.first = Some(self.keep(&dir, Slot::First, source, None).await?);
             }
             if let Some(source) = order.last {
-                pictures.last = Some(self.keep(&dir, Slot::Last, source, zoned).await?);
+                pictures.last = Some(self.keep(&dir, Slot::Last, source, None).await?);
             }
             if let Some(source) = order.base {
-                pictures.base = Some(self.keep(&dir, Slot::Base, source, zoned).await?);
+                pictures.base = Some(self.keep(&dir, Slot::Base, source, None).await?);
             }
             for (n, source) in order.refs.into_iter().enumerate() {
                 let slot = Slot::Reference(n + 1);
                 pictures
                     .refs
-                    .push(self.keep(&dir, slot, source, zoned).await?);
+                    .push(self.keep(&dir, slot, source, Some(&label)).await?);
             }
-            let steps = self.keep_steps(&dir, order.steps, zoned).await?;
+            let steps = self.keep_steps(&dir, order.steps, &label).await?;
             Ok::<_, Refusal>((pictures, steps))
         }
         .await;
@@ -2117,7 +1794,6 @@ impl Desk {
             chosen: None,
             last_take: 0,
             pictures_left: false,
-            filing: Vec::new(),
             others: Vec::new(),
             templates: Vec::new(),
             milestone: false,
@@ -2125,12 +1801,7 @@ impl Desk {
             cut: order.kind == Kind::Video && (order.cut || order.between.is_some()),
             between: order.between,
             source: None,
-            zoned,
         };
-        // its reference pictures go to the depot once: its takes have the same pictures
-        if self.config.depot.is_some() {
-            job.filing = job.refs().map(|kept| kept.file.clone()).collect();
-        }
         // the first take is made with the job's models, the others with their own
         let takes = std::iter::once((None, None)).chain(chosen).collect();
         let added = job.add_takes(takes, order.seed, fresh_seed, micros, now());
@@ -2140,7 +1811,6 @@ impl Desk {
         self.admit(&mut job)?;
         self.words.notify_one();
         self.wake_workers();
-        self.filings.notify_one();
         Ok(job)
     }
 
@@ -2276,11 +1946,8 @@ impl Desk {
             *job = before;
             return Err(Missing::Storage(e.to_string()));
         }
-        // what the making before saved in ComfyUI's output directory (or locally for a chained
-        // video), before it begins anew: a still's steps on the way, or what a take that stopped
-        // or failed left
+        // clean up local intermediate files for a chained video before it begins anew
         self.remove_chain_files(job, n);
-        self.sweep(&[job::stem(id, n)]);
         let again = job.clone();
         drop(book);
         self.words.notify_one();
@@ -2297,50 +1964,35 @@ impl Desk {
             .is_some_and(|writing| writing.id == id)
     }
 
-    /// Makes the directory of a new job, among the others or in the R18 place, and answers
-    /// with the job's id.
-    fn room(&self, zoned: bool) -> std::io::Result<(String, PathBuf)> {
-        let home = if zoned {
-            &self.zone_dir
-        } else {
-            &self.jobs_dir
-        };
-        std::fs::create_dir_all(home)?;
+    /// Makes the directory of a new job and answers with the job's id.
+    fn room(&self) -> std::io::Result<(String, PathBuf)> {
+        std::fs::create_dir_all(&self.jobs_dir)?;
         let stamp = stamp();
         let mut noise = noise();
         loop {
             let id = job::id(&stamp, noise);
-            let dir = home.join(&id);
-            // an id names one job, whichever of the two places it lies in
-            let taken = self.jobs_dir.join(&id).exists() || self.zone_dir.join(&id).exists();
-            match (!taken).then(|| std::fs::create_dir(&dir)) {
-                Some(Ok(())) => return Ok((id, dir)),
-                None => noise = noise.wrapping_add(1),
-                Some(Err(e)) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            let dir = self.jobs_dir.join(&id);
+            match std::fs::create_dir(&dir) {
+                Ok(()) => return Ok((id, dir)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                     noise = noise.wrapping_add(1);
                 }
-                Some(Err(e)) => return Err(e),
+                Err(e) => return Err(e),
             }
         }
     }
 
     /// Puts a new job at the end of the queue, and after the jobs that are under its label.
-    /// The label may have gone, or have become R18 or not, while the pictures were kept: the
-    /// job is refused, or its files follow.
     fn admit(&self, job: &mut Job) -> Result<(), Refusal> {
         let mut book = self.lock();
-        let known = book.shelf.get(&job.label).map(|label| label.r18);
-        job.place = order::entering(&book.jobs, &job.label);
-        self.save(job);
-        let placed = match known {
-            Some(r18) => self
-                .lodge(job, r18)
-                .map_err(|e| Refusal::Storage(e.to_string())),
-            None => Err(Refusal::NoSuchLabel),
-        };
-        if let Err(refusal) = placed {
+        if book.shelf.get(&job.label).is_none() {
             let _ = std::fs::remove_dir_all(self.dir(job));
-            return Err(refusal);
+            return Err(Refusal::NoSuchLabel);
+        }
+        job.place = order::entering(&book.jobs, &job.label);
+        if let Err(e) = self.record(job) {
+            let _ = std::fs::remove_dir_all(self.dir(job));
+            return Err(Refusal::Storage(e.to_string()));
         }
         book.jobs.push(job.clone());
         Ok(())
@@ -2415,8 +2067,8 @@ impl Desk {
 
     /// Deletes a job, with its pictures and what its takes made. A take that waits goes at
     /// once; one under way is stopped, and the job goes once it has ended. Answers with the job
-    /// until then, and with `None` once it is gone. What a job of an R18 label still owes
-    /// ComfyUI is kept apart first, and done by the worker as for a job that is there.
+    /// until then, and with `None` once it is gone. When `clean_comfyui` is enabled, what the
+    /// job still owes ComfyUI is kept apart first, and cleaned by the worker between jobs.
     pub fn delete(&self, id: &str) -> Result<Option<Job>, Missing> {
         self.forget(id, Which::All).map(|(job, _)| job)
     }
@@ -2487,10 +2139,8 @@ impl Desk {
         Ok((job, stopping))
     }
 
-    /// Writes down that `takes` went out of the job at `at`, which was `before`: first what
-    /// they owe ComfyUI under an R18 label, then the job, or when no take of it is left, that
-    /// it is gone. An export that joins a take that went, or one the job no longer uses, is
-    /// broken off. Nothing changes when this answers with why not.
+    /// Writes down that `takes` went out of the job at `at`, which was `before`: first any
+    /// ComfyUI cleanup owed when `clean_comfyui` is enabled, then the job (or its deletion).
     fn put_down(
         &self,
         book: &mut Book,
@@ -2498,33 +2148,17 @@ impl Desk {
         before: Job,
         takes: Vec<Take>,
     ) -> Result<Gone, Missing> {
-        let Book { jobs, shelf } = book;
+        let jobs = &mut book.jobs;
         let job = &mut jobs[at];
         let id = job.id.clone();
         let whole = job.takes.is_empty();
-        // kept apart under the job's id when it goes, or after the first take that went
         let owed = match takes.first() {
             Some(first) if !whole => format!("{id}-t{}", first.n),
             _ => id.clone(),
         };
-        let zoned = shelf.r18(&job.label);
-        // what ComfyUI saved for them goes after the record: written down first, so that a
-        // start finds it when the server stops in between
-        let left = self.left_dir.join(format!("{owed}.json"));
-        if !zoned {
-            let went: Vec<(&str, u32)> = takes.iter().map(|take| (id.as_str(), take.n)).collect();
-            let kept = std::fs::create_dir_all(&self.left_dir)
-                .and_then(|()| serde_json::to_vec(&went).map_err(std::io::Error::from))
-                .and_then(|bytes| keep_file(&left, &bytes));
-            if let Err(e) = kept {
-                *job = before;
-                return Err(Missing::Storage(e.to_string()));
-            }
-        }
-        if zoned {
+        if self.config.clean_comfyui {
             let went: Vec<&Take> = takes.iter().collect();
             let dir = self.dir(job);
-            // the job keeps what it owes for its pictures while it stays
             let uploads = || {
                 if whole {
                     upload_names(&dir, job)
@@ -2532,6 +2166,11 @@ impl Desk {
                     let clips = job.chain_clips();
                     let mut names = Vec::new();
                     for take in &takes {
+                        for midway in &take.midway {
+                            if let Ok(bytes) = std::fs::read(dir.join(midway)) {
+                                names.push(picture::upload_name(&bytes, picture::ext(midway)));
+                            }
+                        }
                         if take.uses_upscale() {
                             names.push(upscale::upload_name(&id, take.n));
                         }
@@ -2552,28 +2191,18 @@ impl Desk {
         }
         let undone = |job: &mut Job, e: std::io::Error| {
             *job = before;
-            // the takes are there again: nothing of them is to be taken back
             self.drop_owing(&owed);
-            let _ = std::fs::remove_file(&left);
             Missing::Storage(e.to_string())
         };
         if whole {
-            // once its record is gone, the job is not read again, whatever else stays
             match std::fs::remove_file(self.dir(job).join("job.json")) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(undone(job, e)),
                 _ => {}
             }
             self.stop_exports(|order| order.joins(&id).is_some());
             let job = jobs.remove(at);
-            return Ok(Gone {
-                job,
-                takes,
-                whole,
-                left,
-            });
+            return Ok(Gone { job, takes, whole });
         }
-        // written down before their files go: a stop in between leaves a file, not a take
-        // without one
         if let Err(e) = self.record(job) {
             return Err(undone(job, e));
         }
@@ -2583,80 +2212,27 @@ impl Desk {
             job: job.clone(),
             takes,
             whole,
-            left,
         })
     }
 
-    /// Removes what takes that went left: the job's directory when the job went with them,
-    /// else their files that lay with it; and what they made in ComfyUI's output directory.
+    /// Removes what takes that went left inside the job's directory.
     fn clear_out(&self, gone: &Gone) {
         let dir = self.dir(&gone.job);
         if gone.whole {
             let _ = std::fs::remove_dir_all(&dir);
         } else {
             for made in gone.takes.iter().flat_map(made_files) {
-                if job::place(made) == Some(Place::Kept) {
+                if job::is_kept_output(made) {
                     let _ = std::fs::remove_file(dir.join(made));
                 }
             }
-        }
-        for take in &gone.takes {
-            if !gone.whole {
+            for take in &gone.takes {
                 self.remove_chain_files(&gone.job, take.n);
             }
-            self.remove_made(&gone.job, take);
-        }
-        let _ = std::fs::remove_file(&gone.left);
-    }
-
-    /// Removes from ComfyUI's output directory what was saved for the takes of other labels
-    /// that a stopped server had let go of, and had not removed yet ([`LEFT`]).
-    fn sweep_left(&self) {
-        for entry in std::fs::read_dir(&self.left_dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            let file = entry.path();
-            let left: Vec<(String, u32)> = std::fs::read(&file)
-                .ok()
-                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-                .unwrap_or_default();
-            let stems = {
-                let book = self.lock();
-                let has = |id: &str, n: u32| {
-                    book.jobs
-                        .iter()
-                        .any(|job| job.id == id && job.take(n).is_some())
-                };
-                left_behind(&left, has)
-            };
-            if !stems.is_empty() {
-                self.sweep(&stems);
-                info!(
-                    takes = stems.len(),
-                    "what deleted takes left in ComfyUI's output was removed"
-                );
-            }
-            let _ = std::fs::remove_file(&file);
         }
     }
 
-    /// Removes what a take made from ComfyUI's output directory. Under an R18 label, every file
-    /// ComfyUI saved for it goes as well.
-    fn remove_made(&self, job: &Job, take: &Take) {
-        for made in made_files(take) {
-            if job::place(made) == Some(Place::Output) {
-                let _ = std::fs::remove_file(self.config.output_dir.join(made));
-            }
-        }
-        if job.zoned {
-            self.sweep(&[job::stem(&job.id, take.n)]);
-        }
-    }
-
-    /// Keeps what a deleted job, or take, of an R18 label owes ComfyUI, under `name` in the
-    /// zone, for the worker to see to. Nothing is kept when nothing is owed.
+    /// Keeps what a deleted job or take owes ComfyUI cleanup until ComfyUI answers.
     fn keep_owing(&self, name: &str, owing: &Owing) -> Result<(), Missing> {
         if owing.is_empty() {
             return Ok(());
@@ -2684,9 +2260,8 @@ impl Desk {
         let _ = std::fs::remove_file(file);
     }
 
-    /// Takes back out of ComfyUI what deleted jobs of R18 labels owed it. A debt ComfyUI did
-    /// not take stays, on the disk and in the list: it is tried again between the next two
-    /// takes, and when the server starts again.
+    /// Cleans up ComfyUI history and uploaded inputs owed by deleted jobs when `clean_comfyui` is
+    /// enabled.
     async fn pay_owing(&self) {
         let files = std::mem::take(
             &mut *self
@@ -2705,7 +2280,6 @@ impl Desk {
             for prompt in &owing.prompts {
                 paid &= self.take_out(prompt).await;
             }
-            self.sweep(&owing.stems);
             for name in &owing.uploads {
                 paid &= self.comfy.upload(name, picture::blank()).await.is_ok();
             }
@@ -2819,33 +2393,19 @@ impl Desk {
         Ok(job.clone())
     }
 
-    /// Imports an existing picture (upload or depot item) directly as a finished keyframe still
+    /// Imports an existing picture (upload or local asset) directly as a finished keyframe still
     /// (confirmed Storyboard asset when `milestone: true`, or workbench candidate when `false`)
     /// without invoking ComfyUI or the LLM.
     pub async fn import_keyframe(&self, import: KeyframeImport) -> Result<Job, Refusal> {
         let label = import.label.unwrap_or_else(label::default_id);
-        let zoned = self
-            .lock()
-            .shelf
-            .get(&label)
-            .ok_or(Refusal::NoSuchLabel)?
-            .r18;
-        if !zoned
-            && import
-                .source_frame
-                .as_ref()
-                .is_some_and(|frame| self.in_zone(&frame.job_id))
-        {
-            return Err(Refusal::LabelZoned {
-                slot: "source_job".to_owned(),
-            });
+        if self.lock().shelf.get(&label).is_none() {
+            return Err(Refusal::NoSuchLabel);
         }
         let (bytes, origin) = self
-            .bytes(import.source, zoned)
-            .await
+            .bytes(import.source)
             .map_err(|unread| unread.refusal("picture".to_owned()))?;
         let storage = |e: std::io::Error| Refusal::Storage(e.to_string());
-        let (id, dir) = self.room(zoned).map_err(storage)?;
+        let (id, dir) = self.room().map_err(storage)?;
         let saved = tokio::task::spawn_blocking({
             let dir = dir.clone();
             move || -> Result<(u32, u32), String> {
@@ -2892,7 +2452,6 @@ impl Desk {
             Shape::of(width, height),
             import.milestone,
             import.source_frame,
-            zoned,
         );
         self.admit(&mut job)?;
         Ok(job)
@@ -3158,6 +2717,14 @@ impl Desk {
         }
         let clips = job.chain_clips();
         for take in &job.takes {
+            for midway in &take.midway {
+                if let Ok(bytes) = self.read(&job.id, midway) {
+                    let name = picture::upload_name(&bytes, picture::ext(midway));
+                    if !names.contains(&name) {
+                        names.push(name);
+                    }
+                }
+            }
             if take.uses_upscale() {
                 names.push(upscale::upload_name(&job.id, take.n));
             }
@@ -3171,18 +2738,9 @@ impl Desk {
     }
 
     /// The workers: one has the LLM write the prompts of the jobs, one at a time, as soon as
-    /// they are ordered; one leaves their reference pictures in the depot; one makes the
-    /// depot's labels R18 after the labels that were made R18; one renews the lease on the
-    /// GPU while a take holds one; the last makes the takes one at a time, for as long as the
-    /// server runs and the queue is not held. Each begins with what a stopped server left
-    /// under way: the prompts and the pictures still to send, the depot's labels still to make
-    /// R18, the exports, and the take it was making.
+    /// they are ordered; the other(s) run the takes in priority order while the queue is not held.
     pub async fn run(self: Arc<Self>) {
         tokio::spawn(self.clone().word());
-        tokio::spawn(self.clone().file());
-        tokio::spawn(self.clone().zone_depot());
-        tokio::spawn(self.clone().keep_lease());
-        self.resume_exports();
         if self.config.parallel_upscale {
             tokio::spawn(self.clone().run_lane(job::Lane::Upscale));
             self.run_lane(job::Lane::Generate).await;
@@ -3198,33 +2756,18 @@ impl Desk {
         } else {
             &self.wake
         };
-        // how often in a row gpu-switch did not take the GPU back
-        let mut refusals = 0;
         loop {
-            // A take a stopped server left under way may still be in ComfyUI, waiting to load
-            // a picture that taking another job out would write over.
             if primary && !self.under_way() && self.running_empty() {
                 self.clear_traces().await;
             }
             let Some((job, take, cancel, resumed)) = self.claim(lane) else {
-                let mut refused = false;
-                if primary && self.running_empty() {
-                    self.sweep_zone();
-                    // a GPU that was borrowed is kept for a take whose prompt is being written,
-                    // unless the queue is held
-                    let held = self.held();
-                    refused = (held || !self.wording()) && !self.settle(&mut refusals).await;
-                }
                 let hold_ends = self.until_a_hold_ends();
                 tokio::select! {
                     () = wake.notified() => {}
-                    () = crate::pace::wait(retry_after(refusals)), if refused => {}
                     () = tokio::time::sleep(hold_ends.unwrap_or_default()), if hold_ends.is_some() => {}
                 }
                 continue;
             };
-            // the GPU is asked back anew when nothing is left to make again
-            refusals = 0;
             let n = take.n;
             if resumed {
                 info!(job = %job.id, take = n, phase = ?take.phase, ?lane, "goes on from where it was");
@@ -3250,8 +2793,7 @@ impl Desk {
                     self.finish(&job.id, n, made, ran.began);
                 }
                 Some(Err(failure)) => {
-                    if self.in_zone(&job.id) {
-                        // the reason may quote the job: it is on the job, not in the log
+                    if self.config.clean_comfyui {
                         warn!(job = %job.id, take = n, at = ?failure.at, "failed");
                     } else {
                         warn!(job = %job.id, take = n, at = ?failure.at, "failed: {}", failure.message);
@@ -3275,10 +2817,7 @@ impl Desk {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .retain(|r| !(r.id == job.id && r.take == n));
             self.stir();
-            // nothing of the job is under way now, but the takes that wait for their turn
             self.take_back(&job.id).await;
-            // what it made is kept, and what it left in ComfyUI taken out
-            self.say_done(&job.id, n).await;
         }
     }
 
@@ -3358,7 +2897,7 @@ impl Desk {
         seconds: f64,
     ) {
         let mut book = self.lock();
-        let Book { jobs, shelf } = &mut *book;
+        let Book { jobs, .. } = &mut *book;
         if let Some(job) = jobs.iter_mut().find(|job| job.id == id) {
             // the takes that waited for what was written: all of them for the job's own prompts
             let waited: Vec<u32> = job
@@ -3418,8 +2957,7 @@ impl Desk {
                     }
                 }
                 Some(Err(message)) => {
-                    if shelf.r18(&job.label) {
-                        // the reason may quote the job: it is on the job, not in the log
+                    if self.config.clean_comfyui {
                         warn!(job = %id, at = ?Stage::Llm, "failed");
                     } else {
                         warn!(job = %id, at = ?Stage::Llm, "failed: {message}");
@@ -3441,17 +2979,6 @@ impl Desk {
         self.wake_workers();
     }
 
-    /// Whether a take waits for the prompt of its job: the LLM writes it, or is to.
-    fn wording(&self) -> bool {
-        let book = self.lock();
-        let writing = self
-            .writing
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_some();
-        writing || job::to_word(&book.jobs).is_some()
-    }
-
     /// Whether take `n` of a job is written down as generating.
     fn generating(&self, id: &str, n: u32) -> bool {
         self.job(id)
@@ -3467,28 +2994,16 @@ impl Desk {
             .any(|job| job.takes.iter().any(Take::under_way))
     }
 
-    /// Whether the job is under an R18 label now.
-    fn in_zone(&self, id: &str) -> bool {
-        let book = self.lock();
-        book.jobs
-            .iter()
-            .any(|job| job.id == id && book.shelf.r18(&job.label))
-    }
-
-    /// Puts take `n` in its end with `change`. A take under an R18 label that put anything
-    /// into ComfyUI (`began`) owes from then on that it is taken back out, and its job that its
-    /// pictures are: written down with the end, so that a server that stops before that is
-    /// done does it when it starts again.
-    ///
-    /// A take that was deleted while it was under way goes in the same write, as a take that
-    /// has ended goes when it is deleted.
+    /// Puts take `n` in its end with `change`. When `clean_comfyui` is enabled, marks the take's
+    /// ComfyUI prompt history and the job's uploaded pictures for cleanup.
     fn end(&self, id: &str, n: u32, began: bool, change: impl FnOnce(&mut Take)) {
         let mut book = self.lock();
         let Some(at) = book.jobs.iter().position(|job| job.id == id) else {
             return;
         };
-        let owes = began && book.shelf.r18(&book.jobs[at].label);
+        let owes = began && self.config.clean_comfyui;
         let job = &mut book.jobs[at];
+        let dir = self.dir(job);
         let steps = !job.steps.is_empty();
         let chained = job.chain_clips() > 1;
         let Some(take) = job.take_mut(n) else {
@@ -3496,15 +3011,15 @@ impl Desk {
         };
         change(take);
         take.owed.leftovers = owes;
-        // what the steps of a still, the clips of a chained video, or stage 1 of a two-stage
-        // video upscale that was not made saved on the way goes: it is made anew from step 1
         let unmade = (steps || chained || take.two_stage_upscale())
             && matches!(take.phase, Phase::Failed | Phase::Cancelled);
         if unmade {
-            take.midway.clear();
+            for midway in take.midway.drain(..) {
+                if job::is_kept_output(&midway) {
+                    let _ = std::fs::remove_file(dir.join(midway));
+                }
+            }
         }
-        let swept = unmade.then(|| [job::stem(id, n)]);
-        let swept = swept.as_ref().map_or(&[][..], |stem| &stem[..]);
         let discard = take.owed.discard;
         if owes {
             job.pictures_left = true;
@@ -3514,7 +3029,6 @@ impl Desk {
         }
         if !discard {
             self.save(job);
-            self.sweep(swept);
             return;
         }
         let ended = job.clone();
@@ -3529,45 +3043,27 @@ impl Desk {
                 self.clear_out(&gone);
             }
             Err(e) => {
-                // kept as it ended: a server that starts again lets it go
                 warn!(job = %id, take = n, "a take that ended stays, though it was deleted: {e:?}");
                 self.save(&book.jobs[at]);
             }
         }
-        self.sweep(swept);
     }
 
-    /// The take is made. Under an R18 label what it made is taken out of ComfyUI's output
-    /// directory at once.
+    /// The take is made: records its kept video/still and midway pictures.
     fn finish(&self, id: &str, n: u32, made: Made, began: bool) {
         self.end(id, n, began, |take| {
             take.video = Some(made.file);
             take.midway = made.midway;
             take.enter(Phase::Done, now());
         });
-        let mut book = self.lock();
-        let Book { jobs, shelf } = &mut *book;
-        let Some(job) = jobs.iter_mut().find(|job| job.id == id) else {
-            return;
-        };
-        if shelf.r18(&job.label)
-            && let Err(e) = self.lodge(job, true)
-        {
-            warn!(job = %job.id, take = n, "the video stays in ComfyUI's output directory: {e}");
-        }
     }
 
-    /// Takes a finished take of a job of an R18 label out of ComfyUI: what ComfyUI still runs
-    /// or queues for it is stopped, its entry in the history goes, and so does a file ComfyUI
-    /// saved with nobody to take it in. Answers whether ComfyUI was reached.
-    async fn wipe(&self, id: &str, n: u32, prompt: Option<&str>) -> bool {
-        // the id is written down before the graph is sent: a prompt without one was never sent
-        let reached = match prompt {
+    /// Takes a finished take's prompt out of ComfyUI's history when `clean_comfyui` is enabled.
+    async fn wipe(&self, prompt: Option<&str>) -> bool {
+        match prompt {
             Some(prompt) => self.take_out(prompt).await,
             None => true,
-        };
-        self.sweep(&[job::stem(id, n)]);
-        reached
+        }
     }
 
     /// Takes prompt `id` out of ComfyUI: what it still runs or queues of it is stopped, and its
@@ -3602,9 +3098,8 @@ impl Desk {
         model::since(&mark, &work, |id| self.ours(id)) == Since::Nobody
     }
 
-    /// Writes the pictures a job of an R18 label uploaded to ComfyUI over with an empty one
-    /// (ComfyUI has no way to remove them). Answers whether ComfyUI took every empty picture:
-    /// a ComfyUI that does not answer is taken for one that did not.
+    /// Overwrites uploaded input files in ComfyUI with a 1x1 transparent PNG when `clean_comfyui`
+    /// is enabled.
     async fn blank(&self, job: &Job) -> bool {
         let mut stay = 0;
         for name in self.uploads_of(job) {
@@ -3618,30 +3113,26 @@ impl Desk {
         stay == 0
     }
 
-    /// Takes what a job of an R18 label owes out of ComfyUI: what its finished takes left, and
-    /// once none of its takes is under way or waits, its pictures. A job that is no longer
-    /// under an R18 label owes nothing any more. What did not reach ComfyUI stays owed: it is
-    /// tried again when the server starts again.
+    /// Takes what a job owes out of ComfyUI when `clean_comfyui` is enabled: finished takes'
+    /// history entries and, once no take is underway or waiting, uploaded pictures.
     async fn take_back(&self, id: &str) {
         let Some(job) = self.job(id) else {
             return;
         };
-        let zoned = self.in_zone(id);
+        let clean = self.config.clean_comfyui;
         for take in job
             .takes
             .iter()
             .filter(|take| take.owed.leftovers && take.phase.finished())
         {
-            if !zoned || self.wipe(id, take.n, take.prompt_id.as_deref()).await {
+            if !clean || self.wipe(take.prompt_id.as_deref()).await {
                 self.update_take(id, take.n, |take| take.owed.leftovers = false);
             }
         }
-        // the takes that wait for their turn upload the same pictures again
         if job.pictures_left && !job.unfinished() {
-            let blanked = !zoned || self.blank(&job).await;
+            let blanked = !clean || self.blank(&job).await;
             if blanked {
                 self.update(id, |job| {
-                    // a take that was added meanwhile uploads them anew
                     if !job.unfinished() {
                         job.pictures_left = false;
                     }
@@ -3650,9 +3141,7 @@ impl Desk {
         }
     }
 
-    /// Takes out of ComfyUI what the jobs of R18 labels that were noted for it owe: the ones
-    /// that came under an R18 label after they were made, the ones whose last take was
-    /// stopped while it waited, and the ones a stopped server had not taken out yet.
+    /// Cleans up ComfyUI traces recorded for finished or deleted jobs.
     async fn clear_traces(&self) {
         let traces = std::mem::take(
             &mut *self
@@ -3664,85 +3153,6 @@ impl Desk {
             self.take_back(&id).await;
         }
         self.pay_owing().await;
-    }
-
-    /// Removes the videos ComfyUI saved for finished takes of R18 labels after they had ended:
-    /// one it went on making while it could not be reached, for one.
-    fn sweep_zone(&self) {
-        let book = self.lock();
-        let stems: Vec<String> = book
-            .jobs
-            .iter()
-            .filter(|job| book.shelf.r18(&job.label))
-            .flat_map(|job| {
-                let ended = job.takes.iter().filter(|take| take.phase.finished());
-                ended.map(|take| job::stem(&job.id, take.n))
-            })
-            .collect();
-        if !stems.is_empty() {
-            self.sweep(&stems);
-        }
-    }
-
-    /// With nothing left to make, or while the queue is held, gives back a GPU that was
-    /// borrowed: also one a stopped server had borrowed. Answers `false` when gpu-switch did
-    /// not take it back, which `refusals` counts: the tenant is in the middle of a job, as
-    /// while a take that was stopped leaves ComfyUI's queue, or gpu-switch did not answer. The
-    /// GPU is then still borrowed, across a restart as well, and ComfyUI goes on as it is.
-    async fn settle(&self, refusals: &mut u32) -> bool {
-        if !self.borrowed.load(Ordering::SeqCst) {
-            return true;
-        }
-        if let Some(switch) = &self.switch {
-            let kept = std::fs::read(&self.borrowed_file).ok();
-            let from = kept.and_then(|kept| serde_json::from_slice::<Borrowed>(&kept).ok());
-            let from = from.and_then(|borrowed| borrowed.from);
-            let kept = match switch.give_back().await {
-                Ok(kept) => kept,
-                Err(e) => {
-                    *refusals = refusals.saturating_add(1);
-                    if *refusals == 1 {
-                        warn!("the GPU was not given back: {e}; it is asked again");
-                    }
-                    return false;
-                }
-            };
-            info!(
-                from = from.as_deref().unwrap_or("nobody"),
-                refused = *refusals,
-                kept,
-                "gave the GPU back"
-            );
-            *refusals = 0;
-            // Whoever has the GPU next may load any model. gpu-switch that keeps the tenant
-            // the owner keeps ComfyUI and its model too: a tenant that has it next is told so
-            // when it asks (`changed`), and others that use ComfyUI meanwhile are seen there.
-            if !kept {
-                self.holds(Held::Unknown);
-            }
-        }
-        self.borrowed.store(false, Ordering::SeqCst);
-        if let Err(e) = std::fs::remove_file(&self.borrowed_file)
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            warn!("{}: {e}", self.borrowed_file.display());
-        }
-        self.stir();
-        true
-    }
-
-    /// Notes that the GPU was borrowed from `from`: it is given back when the queue is empty,
-    /// also by a desk that starts again in between.
-    fn borrow(&self, from: Option<String>) {
-        if self.borrowed.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        let kept = serde_json::to_vec(&Borrowed { from })
-            .map_err(std::io::Error::from)
-            .and_then(|bytes| keep_file(&self.borrowed_file, &bytes));
-        if let Err(e) = kept {
-            warn!("that the GPU was borrowed is not kept across a restart: {e}");
-        }
     }
 
     /// Has ComfyUI let go of the model it holds when that is, or may be, another one than
@@ -3992,7 +3402,7 @@ impl Desk {
             };
             (written, found) = (other, then);
         }
-        // nothing of the prompt, the instruction or the differences: an R18 job comes this way
+        // keep prompt text, instructions, and check differences out of logs
         info!(
             job = job.map(tracing::field::display),
             found = first,
@@ -4431,7 +3841,7 @@ impl Desk {
                 with,
             };
             let with = &piece.with;
-            let (id, unasked) = if let Some(id) = queued.take() {
+            let id = if let Some(id) = queued.take() {
                 // ComfyUI went on with it while the server was stopped
                 let since = Duration::from_secs(now().saturating_sub(take.phase_since_unix));
                 started = Some(
@@ -4439,40 +3849,20 @@ impl Desk {
                         .checked_sub(since)
                         .unwrap_or_else(Instant::now),
                 );
-                // The lease it held is taken again, or found held still, before ComfyUI is
-                // followed: gpu-switch may have handed the GPU on meanwhile, and stopped
-                // ComfyUI. A gpu-switch older than leases is asked once ComfyUI does not
-                // answer, and so is one that does not answer now: ComfyUI is followed
-                // meanwhile.
-                if let Some(switch) = &self.switch
-                    && let Err(e) = self.take_gpu(job, take, switch, Asking::Resumed).await
-                {
-                    warn!(job = %job.id, take = take.n, "{e}: the GPU is asked for once ComfyUI does not answer");
-                }
-                (id, !self.leasing().taken)
+                id
             } else {
-                // the GPU is asked for once a take: the parts after the first have it
-                if started.is_none()
-                    && let Some(switch) = &self.switch
-                {
-                    self.take_gpu(job, take, switch, Asking::ToMake)
-                        .await
-                        .map_err(failure(Stage::Gpu))?;
-                }
                 self.make_room(job, take, with.unet())
                     .await
                     .map_err(&comfyui)?;
                 started.get_or_insert_with(Instant::now);
                 self.update_take(&job.id, take.n, |take| take.enter(Phase::Generating, now()));
                 let id = job::prompt_id(&job::stem(&job.id, take.n), now_nanos());
-                let id = self
-                    .queue(job, take, &prompts, &id, ran, &piece)
+                self.queue(job, take, &prompts, &id, ran, &piece)
                     .await
-                    .map_err(|failure| in_steps(failure, *part, parts.len()))?;
-                (id, false)
+                    .map_err(|failure| in_steps(failure, *part, parts.len()))?
             };
             let made = self
-                .followed(job, take, &prompts, &id, ran, unasked, &piece)
+                .followed(job, take, &prompts, &id, ran, &piece)
                 .await
                 .map_err(|failure| in_steps(failure, *part, parts.len()))?;
             if let Some((clip_idx, total)) = piece.chain {
@@ -4555,9 +3945,6 @@ impl Desk {
                     latent: None,
                 });
             }
-            // The picture of its last step is the one the next part changes. Its entry goes
-            // first: a server that stops before the part is written down finds the pictures
-            // in the output directory, as for a prompt ComfyUI forgot.
             self.take_out(&id).await;
             midway.push(made.file);
             let on = midway.clone();
@@ -4571,8 +3958,8 @@ impl Desk {
         Err(comfyui("the take has no step left to make".into()))
     }
 
-    /// Moves or downloads a ComfyUI output file (`relative`) for a chained video clip or latent
-    /// into the job directory under `kept_name`, removing the ComfyUI output copy when local.
+    /// Downloads a ComfyUI output file (`relative`) for a chained video clip or latent via
+    /// `GET /view` into the job directory under `kept_name`.
     async fn take_chain_file(
         &self,
         job: &Job,
@@ -4580,18 +3967,12 @@ impl Desk {
         kept_name: &str,
     ) -> Result<(), String> {
         let dest = self.dir(job).join(kept_name);
-        let local = self.config.output_dir.join(relative);
-        if local.is_file() {
-            carry(&local, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
-            return Ok(());
-        }
         let bytes = self.comfy.fetch_view(relative).await?;
         keep_file(&dest, &bytes).map_err(|e| format!("{}: {e}", dest.display()))
     }
 
-    /// Ensures output files reported by ComfyUI exist locally: when a file is absent from
-    /// `output_dir` (for example behind a remote ComfyUI or `comfy-router`), downloads it via
-    /// standard `GET /view` into the job directory (`Place::Kept`).
+    /// Downloads all ComfyUI output files reported for a part via standard `GET /view` into the
+    /// job directory.
     async fn ensure_made_local(
         &self,
         job: &Job,
@@ -4608,6 +3989,8 @@ impl Desk {
         made.midway = fetched_midway;
         let kept_main = if is_final {
             job::kept(job.kind, take_n)
+        } else if job.kind == Kind::Video {
+            job::kept_chain_clip(take_n, midway_offset + 1)
         } else {
             job::kept_midway(take_n, midway_offset + made.midway.len() + 1)
         };
@@ -4621,16 +4004,36 @@ impl Desk {
         relative: String,
         kept_name: String,
     ) -> Result<String, String> {
-        if job::place(&relative) != Some(Place::Output) {
-            return Ok(relative);
-        }
-        if self.config.output_dir.join(&relative).is_file() {
+        if job::is_kept_output(&relative) {
             return Ok(relative);
         }
         let bytes = self.comfy.fetch_view(&relative).await?;
         let dest = self.dir(job).join(&kept_name);
         keep_file(&dest, &bytes).map_err(|e| format!("{}: {e}", dest.display()))?;
         Ok(kept_name)
+    }
+
+    /// Uploads a locally kept file from `job`'s directory (e.g. a midway still from a previous
+    /// model part) to ComfyUI's `input/` directory via `/upload/image`.
+    async fn hand_over_kept_image(
+        &self,
+        job: &Job,
+        file: &str,
+        ran: &Mutex<Ran>,
+    ) -> Result<String, String> {
+        let path = self.dir(job).join(file);
+        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let name = picture::upload_name(&bytes, picture::ext(file));
+        {
+            let mut guard = ran
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.began = true;
+            if !guard.uploads.contains(&name) {
+                guard.uploads.push(name.clone());
+            }
+        }
+        self.comfy.upload(&name, bytes).await
     }
 
     /// Builds the ComfyUI upscale graph for a resolved upscaler preset, probing the source video
@@ -4669,7 +4072,7 @@ impl Desk {
             .await
             .map_err(&comfyui)?;
         let stem = job::stem(&job.id, take.n);
-        let prefix = job::prefix(&stem, self.in_zone(&job.id));
+        let prefix = job::prefix(&stem);
         let multiplier = take
             .upscale_megapixels
             .map_or(upscale.multiplier(), |target| {
@@ -4699,9 +4102,7 @@ impl Desk {
 
     /// Uploads a job's pictures and queues its graph under prompt `id`, and counts that on the
     /// job. The id is written down before the graph is sent, so a server that stops in
-    /// between finds the prompt by it. A graph ComfyUI refused fails the job; one it did not
-    /// answer for is followed like any other, for ComfyUI may have queued it. Answers with
-    /// the id to follow: `id`, unless ComfyUI queued the graph under one of its own.
+    /// between finds the prompt by it.
     async fn queue(
         &self,
         job: &Job,
@@ -4725,13 +4126,28 @@ impl Desk {
                     ),
                     _ => None,
                 };
-                self.graph(job, take, prompts, names, prev_latent.as_deref(), piece)
+                let handed_image = match (&piece.with, piece.handed.as_deref()) {
+                    (With::Still(_), Some(file)) => Some(
+                        self.hand_over_kept_image(job, file, ran)
+                            .await
+                            .map_err(&comfyui)?,
+                    ),
+                    _ => None,
+                };
+                self.graph(
+                    job,
+                    take,
+                    prompts,
+                    names,
+                    prev_latent.as_deref(),
+                    handed_image.as_deref(),
+                    piece,
+                )
             }
         };
         // from here on ComfyUI holds this model, or is about to, and the prompt is the desk's
         self.holds(Held::Unet(with.unet().to_owned()));
         self.note_queued(id);
-        self.leasing().sent();
         {
             let mut book = self.lock();
             let kept = book.jobs.iter_mut().find(|kept| kept.id == job.id);
@@ -4773,11 +4189,6 @@ impl Desk {
         Ok(queued)
     }
 
-    /// The graph ComfyUI is asked for a job with: that of a video, or that of a still of
-    /// the family of its image model, in each of the steps of `piece`. `prompts` are those of
-    /// the steps, and `names` the job's pictures as ComfyUI knows them, in the order of
-    /// [`Job::every_picture`]. A part after the first changes the picture the part before it
-    /// made, where ComfyUI saved it.
     #[allow(clippy::too_many_arguments)]
     fn video_graph(
         &self,
@@ -4791,7 +4202,6 @@ impl Desk {
         prev_latent: Option<&str>,
         piece: &Piece,
         stem: &str,
-        r18: bool,
     ) -> Value {
         let mut effective = choice.clone();
         if let Some(steps) = take.sample_steps {
@@ -4835,9 +4245,9 @@ impl Desk {
             .background
             .apply_video(prompts.first().map_or("", String::as_str));
         let video_prefix = if piece.part.from == piece.of {
-            job::prefix(stem, r18)
+            job::prefix(stem)
         } else {
-            job::midway_prefix(stem, piece.part.from, r18)
+            job::midway_prefix(stem, piece.part.from)
         };
         shot::graph(
             &self.config.model,
@@ -4856,6 +4266,7 @@ impl Desk {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn graph(
         &self,
         job: &Job,
@@ -4863,6 +4274,7 @@ impl Desk {
         prompts: &[String],
         names: Vec<String>,
         prev_latent: Option<&str>,
+        handed_image: Option<&str>,
         piece: &Piece,
     ) -> Value {
         let mut names = names.into_iter();
@@ -4877,8 +4289,6 @@ impl Desk {
             .collect();
         let stem = job::stem(&job.id, take.n);
         let prompt = prompts.first().map_or("", String::as_str);
-        // what is made under an R18 label is saved apart from the first
-        let r18 = self.in_zone(&job.id);
         let Part { from, to } = piece.part;
         match &piece.with {
             With::Video(choice) => self.video_graph(
@@ -4892,22 +4302,19 @@ impl Desk {
                 prev_latent,
                 piece,
                 &stem,
-                r18,
             ),
             With::Still(choice) => {
-                // every step saves its picture; the last one's is the take's
                 let count = 1 + steps.len();
                 let prefixes: Vec<String> = (1..=count)
                     .map(|k| {
                         if k == count {
-                            job::prefix(&stem, r18)
+                            job::prefix(&stem)
                         } else {
-                            job::midway_prefix(&stem, k, r18)
+                            job::midway_prefix(&stem, k)
                         }
                     })
                     .collect();
                 let prefix = &prefixes[from - 1];
-                // the steps of the part after its first: each changes the picture of the one before
                 let then: Vec<Then> = (from + 1..=to)
                     .map(|k| Then {
                         prompt: prompts.get(k - 1).map_or("", String::as_str),
@@ -4915,22 +4322,19 @@ impl Desk {
                         prefix: &prefixes[k - 1],
                     })
                     .collect();
-                // the first step of a part after the first changes the picture the part before made
-                let handed = piece.handed.as_deref().map(still::from_output);
                 let (prompt, base, refs) = if from == 1 {
-                    (prompt, base, &refs)
+                    (prompt, base.as_deref(), &refs)
                 } else {
                     let prompt = prompts.get(from - 1).map_or("", String::as_str);
-                    (prompt, handed, &steps[from - 2])
+                    (prompt, handed_image, &steps[from - 2])
                 };
                 still::graph(
                     choice,
                     &Still {
                         prompt,
-                        // each step from a noise of its own, counted from the first of the take
                         seed: still::step_seed(take.seed, from),
                         shape: job.shape,
-                        base: base.as_deref(),
+                        base,
                         refs,
                         prefix,
                         then: &then,
@@ -4941,26 +4345,8 @@ impl Desk {
         }
     }
 
-    /// Follows prompt `id` until what it made is taken in, and answers with that file,
-    /// relative to ComfyUI's output directory. ComfyUI is looked at every second: its history,
-    /// its queue, and while it knows nothing of the prompt, its output directory
-    /// ([`follow::next`]). A prompt it lost is queued again, as a new job is: the GPU is asked
-    /// for and room is made for the model first. That is done once, and once more each time
-    /// the GPU came back from another tenant since the prompt was sent: gpu-switch started
-    /// ComfyUI anew then. When ComfyUI does not answer for a job a stopped server left under
-    /// way without the GPU being asked for since (`unasked`), the GPU is asked for first as
-    /// well: gpu-switch starts ComfyUI when it hands the GPU over. A take that took a lease
-    /// asks for the GPU whenever ComfyUI does not answer: it waits in line while gpu-switch
-    /// has ComfyUI stopped for another tenant. Each time the GPU is asked for, the take waits
-    /// while gpu-switch does not answer.
-    ///
-    /// A take that holds a lease is not given up while ComfyUI does not answer. Instead, once
-    /// ComfyUI has not moved on with it for the stall of the settings ([`follow::Moving`]),
-    /// ComfyUI is taken for stuck: it is started anew through gpu-switch and the take is sent
-    /// again. So is a take that gpu-switch took the GPU back from because ComfyUI gave no
-    /// answer. The second time ComfyUI gets stuck with the take, the take fails.
-    #[allow(clippy::too_many_arguments)] // the take, and where it stands
-    #[allow(clippy::too_many_lines)] // one loop over what ComfyUI says
+    /// Follows prompt `id` via ComfyUI's `/history` and `/queue` until finished, failed, or
+    /// re-queued once when ComfyUI restarts and forgets the prompt.
     async fn followed(
         &self,
         job: &Job,
@@ -4968,111 +4354,37 @@ impl Desk {
         prompts: &[String],
         id: &str,
         ran: &Mutex<Ran>,
-        unasked: bool,
         piece: &Piece,
     ) -> Result<Made, Failure> {
         let comfyui = failure(Stage::Comfyui);
         let mut id = id.to_owned();
         let mut misses = 0;
         let mut unknown = 0;
-        let mut woken = !unasked;
-        // how often in a row gpu-switch did not answer while the GPU was asked for again
-        let mut unanswered = 0;
         let n = take.n;
         let stem = job::stem(&job.id, n);
-        // a take a stopped server left asking for the GPU again, or one that waited for its
-        // lease, is generating once ComfyUI answers
         let mut shown = self.generating(&job.id, n);
-        let stall = self.stall();
-        let mut moving = Moving::new(Instant::now());
-        // whether the GPU had come back from another tenant at the last look
-        let mut was_anew = self.leasing().anew;
-        // how often ComfyUI got stuck with the take, whether it was started anew for it, and
-        // when the take was sent last
-        let mut stops = 0;
-        let mut restarted = false;
-        let mut sent_unix = self
-            .job(&job.id)
-            .and_then(|job| job.take(n).map(|take| take.phase_since_unix))
-            .unwrap_or_else(now);
         loop {
-            let seen = match self.comfy.look(&id).await {
+            match self.comfy.look(&id).await {
                 Err(e) => {
                     misses += 1;
-                    if let Some(switch) = self.switch.as_ref().filter(|_| !woken) {
-                        woken = true;
-                        self.take_gpu(job, take, switch, Asking::ToMake)
-                            .await
-                            .map_err(failure(Stage::Gpu))?;
-                        if !self.generating(&job.id, n) {
-                            self.update_take(&job.id, n, |take| {
-                                take.enter(Phase::Generating, now());
-                            });
-                        }
-                        shown = true;
-                    } else {
-                        // while gpu-switch has ComfyUI stopped for another tenant: the GPU is
-                        // waited for, and ComfyUI is started when it comes back; ComfyUI is
-                        // not counted as gone while gpu-switch does not answer. A take that
-                        // holds a lease waits for it as long as it does not move on.
-                        let leased = self.switch.as_ref().filter(|_| self.leasing().taken);
-                        if let Some(switch) = leased
-                            && self.regain(job, take, switch, &mut unanswered).await
-                        {
-                            misses = 0;
-                        }
-                        shown = self.generating(&job.id, n);
-                        if leased.is_none() && misses >= MISSES {
-                            return Err(comfyui(format!("ComfyUI stopped answering: {e}")));
-                        }
+                    if misses >= MISSES {
+                        return Err(comfyui(format!("ComfyUI stopped answering: {e}")));
                     }
-                    Shown::Nothing
                 }
                 Ok(told) => {
                     misses = 0;
-                    woken = true;
                     if !shown {
                         self.update_take(&job.id, n, |take| take.enter(Phase::Generating, now()));
                         shown = true;
                     }
-                    // while ComfyUI makes the take, its log tells whether it moves on
-                    let seen =
-                        if told == Progress::Working && !stall.is_zero() && self.leasing().taken {
-                            match self.comfy.log().await {
-                                Ok(Some(line)) => Shown::Log(line),
-                                Ok(None) => Shown::NoLog,
-                                Err(_) => Shown::Nothing,
-                            }
-                        } else {
-                            Shown::NoLog
-                        };
-                    // what the steps of a still saved on the way is kept apart from the still
                     let (told, midway, latent) = apart(told, &stem, piece);
                     let lost = told == Progress::Unknown;
                     unknown = if lost { unknown + 1 } else { 0 };
-                    let saved = if lost {
-                        let dir = self.config.output_dir.clone();
-                        let of = stem.clone();
-                        let (part, count, chain) = (piece.part, piece.of, piece.chain);
-                        tokio::task::spawn_blocking(move || saved(&dir, &of, part, count, chain))
-                            .await
-                            .ok()
-                            .flatten()
-                    } else {
-                        None
-                    };
-                    let (saved, midway, latent) = match saved {
-                        Some(made) => (Some(made.file), made.midway, made.latent),
-                        None => (None, midway, latent),
-                    };
-                    // a prompt lost to a ComfyUI that gpu-switch started anew was sent once
-                    let anew = self.leasing().anew;
-                    let resent = !anew
-                        && self
-                            .job(&job.id)
-                            .and_then(|job| job.take(n).map(|take| take.sends > 1))
-                            .unwrap_or(false);
-                    match follow::next(&told, unknown, saved.as_deref(), resent) {
+                    let resent = self
+                        .job(&job.id)
+                        .and_then(|job| job.take(n).map(|take| take.sends > 1))
+                        .unwrap_or(false);
+                    match follow::next(&told, unknown, None, resent) {
                         Next::Take(file) => {
                             return Ok(Made {
                                 file,
@@ -5081,80 +4393,19 @@ impl Desk {
                             });
                         }
                         Next::Fail(message) => return Err(comfyui(message)),
-                        Next::Wait => seen,
+                        Next::Wait => {}
                         Next::Resend => {
-                            // gpu-switch started ComfyUI anew because it gave no answer
-                            if anew
-                                && let Some(switch) = &self.switch
-                                && switch.hung_at().await.is_some_and(|at| at >= sent_unix)
-                            {
-                                stops += 1;
-                                let what = "gpu-switch took the GPU back, ComfyUI giving no answer on the take";
-                                if stops > 1 {
-                                    return Err(comfyui(again(what, restarted)));
-                                }
-                                restarted = true;
-                                warn!(job = %job.id, take = n, "{what}");
-                            }
                             warn!(job = %job.id, take = n, "ComfyUI has lost the take: it is queued again");
-                            if let Some(switch) = &self.switch {
-                                self.take_gpu(job, take, switch, Asking::ToMake)
-                                    .await
-                                    .map_err(failure(Stage::Gpu))?;
-                            }
                             id = self.send_again(job, take, prompts, &id, ran, piece).await?;
                             unknown = 0;
-                            sent_unix = now();
-                            moving.begin(Instant::now());
-                            Shown::NoLog
                         }
                     }
                 }
-            };
-            // ComfyUI was started anew, by gpu-switch: it is counted from then
-            let anew = self.leasing().anew;
-            if anew && !was_anew {
-                moving.begin(Instant::now());
-            }
-            was_anew = anew;
-            if let Some(switch) = self.switch.as_ref().filter(|_| self.leasing().taken)
-                && let Some(why) = moving.look(seen, Instant::now(), stall)
-            {
-                stops += 1;
-                let seconds = stall.as_secs();
-                let what = match why {
-                    Stall::Silent => format!("ComfyUI gave no answer for {seconds} s"),
-                    Stall::Unmoved => {
-                        format!("ComfyUI did not move on with the take for {seconds} s")
-                    }
-                };
-                if stops > 1 {
-                    return Err(comfyui(again(&what, restarted)));
-                }
-                warn!(job = %job.id, take = n, "{what}: it is started anew, and the take is sent again");
-                if self
-                    .restart(job, take, switch)
-                    .await
-                    .map_err(failure(Stage::Gpu))?
-                {
-                    restarted = true;
-                    id = self.send_again(job, take, prompts, &id, ran, piece).await?;
-                    unknown = 0;
-                    misses = 0;
-                    sent_unix = now();
-                }
-                shown = self.generating(&job.id, n);
-                moving.begin(Instant::now());
-                was_anew = self.leasing().anew;
             }
             crate::pace::wait(POLL).await;
         }
     }
 
-    /// Sends the graph of a part of a take to ComfyUI once more under prompt `id`, once the
-    /// GPU is the tenant's: room is made for its model, what ComfyUI was saving of the part
-    /// when it stopped is swept away (what the parts before it made stays), and the take is
-    /// generating anew. Answers with the id to follow.
     async fn send_again(
         &self,
         job: &Job,
@@ -5167,30 +4418,10 @@ impl Desk {
         self.make_room(job, take, piece.with.unet())
             .await
             .map_err(failure(Stage::Comfyui))?;
-        self.sweep_from(&job::stem(&job.id, take.n), piece.part.from);
         self.update_take(&job.id, take.n, |take| {
             take.enter(Phase::Generating, now());
         });
         self.queue(job, take, prompts, id, ran, piece).await
-    }
-
-    /// How long ComfyUI may not move on with a take before it is taken for stuck: zero
-    /// without gpu-switch, which starts it anew.
-    fn stall(&self) -> Duration {
-        self.config
-            .gpu
-            .as_ref()
-            .map_or(Duration::ZERO, |gpu| Duration::from_secs(gpu.stall_seconds))
-    }
-}
-
-/// Why a take fails that ComfyUI got stuck with a second time: `what` happened, after
-/// ComfyUI was started anew for the first time, or could not be (`restarted`).
-fn again(what: &str, restarted: bool) -> String {
-    if restarted {
-        format!("{what}, also after it was started anew")
-    } else {
-        format!("{what}, and gpu-switch did not start it anew")
     }
 }
 
@@ -5250,54 +4481,6 @@ fn apart(told: Progress, stem: &str, piece: &Piece) -> (Progress, Vec<String>, O
     (Progress::Done(made), midway, latents.into_iter().next())
 }
 
-/// What ComfyUI saved and finished for part `part` of the `count` steps of the take whose
-/// [`job::stem`] is `id` in its output directory `output`, relative to that directory: the
-/// still or the video, or the picture of the part's last step, the pictures its steps made on
-/// the way, and (for an intermediate chained clip) its saved motion-context latent if present.
-fn saved(
-    output: &Path,
-    id: &str,
-    part: Part,
-    count: usize,
-    chain: Option<(usize, usize)>,
-) -> Option<Made> {
-    // the directory and the name of each file
-    let mut names: Vec<(&str, String)> = job::SAVED_IN
-        .into_iter()
-        .flat_map(|dir| {
-            std::fs::read_dir(output.join(dir))
-                .into_iter()
-                .flatten()
-                .flatten()
-                .map(move |entry| (dir, entry.file_name().to_string_lossy().into_owned()))
-        })
-        .filter(|(_, name)| job::saved_for(id, name))
-        .collect();
-    names.sort();
-    let whole = |(dir, name): &&(&str, String)| {
-        std::fs::read(output.join(dir).join(name)).is_ok_and(|bytes| follow::whole(name, &bytes))
-    };
-    let files = names
-        .iter()
-        .filter(whole)
-        .map(|(dir, name)| format!("{dir}/{name}"))
-        .collect();
-    let (made, midway) = part_made(files, id, part, count);
-    let file = made.into_iter().next()?;
-    let latent = chain.and_then(|(clip_idx, total)| {
-        if clip_idx >= total {
-            return None;
-        }
-        let rel = format!("{}/{id}_{clip_idx:05}.safetensors", job::CHAIN_LATENTS_DIR);
-        output.join(&rel).is_file().then_some(rel)
-    });
-    Some(Made {
-        file,
-        midway,
-        latent,
-    })
-}
-
 /// A failure of the part `part` of a take of `parts`: where there are several, it says which
 /// steps it made.
 fn in_steps(failure: Failure, part: Part, parts: usize) -> Failure {
@@ -5323,7 +4506,6 @@ fn imported_keyframe_job(
     shape: Shape,
     milestone: bool,
     source: Option<job::FrameSource>,
-    zoned: bool,
 ) -> Job {
     let micros = now_micros();
     let unix = now();
@@ -5377,7 +4559,6 @@ fn imported_keyframe_job(
         chosen: Some(1),
         last_take: 1,
         pictures_left: false,
-        filing: Vec::new(),
         others: Vec::new(),
         templates: Vec::new(),
         milestone,
@@ -5385,7 +4566,6 @@ fn imported_keyframe_job(
         cut: false,
         between: None,
         source,
-        zoned,
     }
 }
 
@@ -5410,33 +4590,6 @@ impl With {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn what_a_stopped_deletion_left_in_the_output_is_that_of_the_takes_that_went() {
-        let left = [
-            ("20261127-101500-2abc".to_owned(), 2),
-            ("20261127-101500-2abc".to_owned(), 3),
-            ("20261127-101600-3def".to_owned(), 1),
-        ];
-        // take 3 was not written down without it: the stop came first
-        let has = |id: &str, n: u32| id == "20261127-101500-2abc" && n != 2;
-        assert_eq!(
-            left_behind(&left, has),
-            [
-                job::stem("20261127-101500-2abc", 2),
-                job::stem("20261127-101600-3def", 1)
-            ]
-        );
-        assert!(left_behind(&[], has).is_empty());
-    }
-
-    #[test]
-    fn what_failed_is_asked_again_later_and_later_up_to_a_minute() {
-        let waits: Vec<u64> = (1..=8).map(|n| retry_after(n).as_secs()).collect();
-        assert_eq!(waits, [2, 4, 8, 16, 32, 60, 60, 60]);
-        assert_eq!(retry_after(u32::MAX), LAST_RETRY, "no overflow");
-        assert_eq!(retry_after(0), FIRST_RETRY);
-    }
 
     #[test]
     fn an_order_is_worded_by_its_prompt_when_it_brings_one() {
@@ -5564,7 +4717,7 @@ mod tests {
     }
 
     #[test]
-    fn a_picture_can_come_from_an_earlier_job_or_from_the_depot() {
+    fn a_picture_can_come_from_an_earlier_job_or_from_a_local_asset() {
         assert_eq!(
             Source::parse("job:20261124-153012-2abc/first.png"),
             Some(Source::Job {
@@ -5573,97 +4726,11 @@ mod tests {
             })
         );
         assert_eq!(
-            Source::parse("depot:comfyui/video/a b.png"),
-            Some(Source::Depot {
-                source: "comfyui".into(),
-                path: "video/a b.png".into()
+            Source::parse("asset:0123456789abcdef"),
+            Some(Source::Asset {
+                id: "0123456789abcdef".into(),
             })
         );
-    }
-
-    #[test]
-    fn a_picture_of_the_zone_is_used_under_r18_labels_alone() {
-        const ZONED: &str = "20261126-101500-2abc";
-        const OPEN: &str = "20261126-101600-3def";
-        // a job taken out of the zone, whose reference picture came from the depot's zone
-        const LEFT: &str = "20261126-101700-4abc";
-        let in_zone = |id: &str| id == ZONED;
-        let came_from = |id: &str, file: &str| match (id, file) {
-            (LEFT, "ref1.png") => Some("video-desk/r18/refs/猫-ba7816bf.png".to_owned()),
-            (OPEN | LEFT, "ref2.png") => Some("threejs/office.png".to_owned()),
-            (OPEN, "ref3.png") => Some("threejs/night.png".to_owned()),
-            _ => None,
-        };
-        // an item of the depot outside its directory, under one of the depot's R18 labels
-        let labelled = |item: &str| item == "threejs/night.png";
-        let leaves =
-            |source: &Source, r18: bool| leaves_zone(source, r18, in_zone, came_from, labelled);
-        let job = |id: &str, file: &str| Source::Job {
-            id: id.into(),
-            file: file.into(),
-        };
-        let upload = |depot: Option<&str>| Source::Upload {
-            bytes: Vec::new(),
-            name: None,
-            depot: depot.map(str::to_owned),
-        };
-        let zoned = [
-            Source::Job {
-                id: ZONED.into(),
-                file: "ref1.png".into(),
-            },
-            Source::Still {
-                id: ZONED.into(),
-                take: None,
-            },
-            Source::Still {
-                id: ZONED.into(),
-                take: Some(2),
-            },
-            Source::Depot {
-                source: depot::SOURCE.into(),
-                path: "r18/refs/猫-ba7816bf.png".into(),
-            },
-            upload(Some("video-desk/r18/refs/猫-ba7816bf.png")),
-            job(LEFT, "ref1.png"),
-            Source::Depot {
-                source: "threejs".into(),
-                path: "night.png".into(),
-            },
-            upload(Some("threejs/night.png")),
-            job(OPEN, "ref3.png"),
-        ];
-        let open = [
-            job(OPEN, "ref2.png"),
-            job(LEFT, "ref2.png"),
-            job(LEFT, "first.png"),
-            Source::Job {
-                id: OPEN.into(),
-                file: "ref1.png".into(),
-            },
-            Source::Still {
-                id: OPEN.into(),
-                take: Some(1),
-            },
-            Source::Depot {
-                source: depot::SOURCE.into(),
-                path: "refs/猫-ba7816bf.png".into(),
-            },
-            Source::Depot {
-                source: "threejs".into(),
-                path: "r18/office.png".into(),
-            },
-            upload(Some("threejs/office.png")),
-            upload(None),
-        ];
-        for source in &zoned {
-            assert!(leaves(source, false), "out of the zone: {source:?}");
-            assert!(!leaves(source, true), "within it: {source:?}");
-        }
-        for source in &open {
-            assert!(!leaves(source, false), "among the others: {source:?}");
-            assert!(!leaves(source, true), "into the zone: {source:?}");
-        }
     }
 
     #[test]
@@ -5709,12 +4776,11 @@ mod tests {
             "job:a/",
             "job:../x/first.png",
             "job:a/b/first.png",
-            "depot:",
-            "depot:comfyui",
-            "depot:comfyui/",
-            "depot:comfyui/../secret.png",
-            "depot:../comfyui/a.png",
-            "depot:comfyui//a.png",
+            "asset:",
+            "asset:short",
+            "asset:0123456789ABCDEF",
+            "asset:../0123456789abc",
+            "depot:comfyui/a.png",
             "http://example.com/a.png",
         ] {
             assert_eq!(Source::parse(bad), None, "{bad:?}");
@@ -5722,50 +4788,8 @@ mod tests {
     }
 
     #[test]
-    fn a_file_is_moved_across_filesystems_by_copying_it() {
-        let dir = tempfile::tempdir().expect("a directory");
-        let (from, to) = (dir.path().join("saved.mp4"), dir.path().join("video.mp4"));
-        std::fs::write(&from, b"a video").expect("written");
-        std::fs::write(&to, b"an older one").expect("written");
-        copy_over(&from, &to).expect("moved");
-        assert_eq!(std::fs::read(&to).expect("there"), b"a video");
-        let left: Vec<_> = std::fs::read_dir(dir.path())
-            .expect("listed")
-            .map(|entry| entry.expect("an entry").file_name())
-            .collect();
-        assert_eq!(
-            left,
-            ["video.mp4"],
-            "the source and the half-made copy are gone"
-        );
-        let gone = copy_over(&from, &to).expect_err("nothing to move");
-        assert_eq!(gone.kind(), std::io::ErrorKind::NotFound);
-    }
-
-    #[test]
-    fn a_picture_that_is_not_had_is_gone_out_of_reach_or_no_picture() {
+    fn a_picture_that_is_not_had_is_gone_or_no_picture() {
         let slot = || "ref1".to_owned();
-        assert_eq!(
-            Unread::of_depot(reqwest::StatusCode::NOT_FOUND).refusal(slot()),
-            Refusal::PictureGone {
-                slot: slot(),
-                message: "the depot answered HTTP 404 Not Found".into()
-            },
-            "the depot no longer has it"
-        );
-        for status in [
-            reqwest::StatusCode::INTERNAL_SERVER_ERROR,
-            reqwest::StatusCode::FORBIDDEN,
-            reqwest::StatusCode::BAD_GATEWAY,
-        ] {
-            assert!(
-                matches!(
-                    Unread::of_depot(status).refusal(slot()),
-                    Refusal::DepotUnavailable { slot, .. } if slot == "ref1"
-                ),
-                "{status}"
-            );
-        }
         let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
         assert_eq!(
             Unread::of_file(&missing),
@@ -5779,13 +4803,6 @@ mod tests {
                 Refusal::Picture { .. }
             ),
             "there, and not read"
-        );
-        assert_eq!(
-            Unread::Unreached("the depot did not answer".into()).refusal("first".into()),
-            Refusal::DepotUnavailable {
-                slot: "first".into(),
-                message: "the depot did not answer".into()
-            }
         );
         assert_eq!(
             Unread::Unusable("not a picture".into()).refusal("base".into()),
