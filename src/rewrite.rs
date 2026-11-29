@@ -237,7 +237,7 @@ impl Written {
             clock(end),
             sentence(&step.does)
         );
-        if step.how.is_empty() {
+        if step.how.is_empty() || is_redundant_detail(&step.does, &step.how) {
             line
         } else {
             format!("{line} {}", step.how)
@@ -514,6 +514,105 @@ pub(crate) fn one_line(text: Option<&str>) -> String {
 /// line with the bracket it stood in.
 pub(crate) fn english(text: Option<&str>) -> String {
     one_line(text).replace(['「', '」'], "\"")
+}
+
+/// Whether `detail` (such as a video step's `how`, a still part's `looks`, or a repeated `style`)
+/// adds no substantial new information beyond `base` and is merely a paraphrase of it.
+pub(crate) fn is_redundant_detail(base: &str, detail: &str) -> bool {
+    let normalize = |text: &str| {
+        text.trim()
+            .trim_end_matches(['.', '!', '?', '。', '！', '？'])
+            .to_lowercase()
+    };
+    let detail_clean = normalize(detail);
+    if detail_clean.is_empty() || detail_clean == normalize(base) {
+        return true;
+    }
+    let detail_tokens = content_tokens(detail);
+    if detail_tokens.is_empty() {
+        return true;
+    }
+    let base_tokens = content_tokens(base);
+    let overlap = detail_tokens
+        .iter()
+        .filter(|token| base_tokens.contains(token))
+        .count();
+    overlap == detail_tokens.len()
+        || (detail_tokens.len() >= 4 && overlap * 4 >= detail_tokens.len() * 3)
+}
+
+/// Normalized content words of `text`, with image tags and English function words removed and
+/// simple English inflections folded so near-duplicate paraphrases match.
+fn content_tokens(text: &str) -> Vec<String> {
+    const STOP_WORDS: &[&str] = &[
+        "a", "an", "the", "is", "are", "was", "were", "be", "been", "being", "am", "of", "in",
+        "on", "at", "to", "for", "with", "by", "from", "as", "into", "onto", "that", "this",
+        "these", "those", "it", "its", "he", "him", "his", "she", "her", "hers", "they", "them",
+        "their", "and", "or", "but", "then", "also", "very", "just", "now", "here", "there", "has",
+        "have", "had", "does", "do", "did", "show", "shows", "shown", "picture", "image",
+    ];
+    let mut stripped = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(letter) = rest.chars().next() {
+        if let Some(tag) = crate::tags::at(rest) {
+            stripped.push(' ');
+            rest = &rest[tag.len()..];
+        } else {
+            stripped.push(letter);
+            rest = &rest[letter.len_utf8()..];
+        }
+    }
+    let mut tokens = Vec::new();
+    let mut word = String::new();
+    let flush = |word: &mut String, tokens: &mut Vec<String>| {
+        if word.is_empty() {
+            return;
+        }
+        let lower = word.to_lowercase();
+        word.clear();
+        let trimmed = lower.strip_suffix("'s").unwrap_or(&lower);
+        if trimmed.is_empty() || STOP_WORDS.contains(&trimmed) {
+            return;
+        }
+        let stemmed = stem_ascii(trimmed);
+        if !stemmed.is_empty() && !STOP_WORDS.contains(&stemmed) {
+            tokens.push(stemmed.to_owned());
+        }
+    };
+    for letter in stripped.chars() {
+        if letter.is_alphanumeric() || letter == '\'' {
+            word.push(letter);
+        } else {
+            flush(&mut word, &mut tokens);
+        }
+    }
+    flush(&mut word, &mut tokens);
+    tokens
+}
+
+/// Folds regular ASCII English inflections without collapsing short stems.
+fn stem_ascii(word: &str) -> &str {
+    if !word.is_ascii() || word.len() < 4 {
+        return word;
+    }
+    let stem = if word.len() >= 6 && word.ends_with("ing") {
+        &word[..word.len() - 3]
+    } else if word.len() >= 5 && word.ends_with("ed") {
+        &word[..word.len() - 2]
+    } else if word.len() == 4 && word.ends_with("ed") {
+        &word[..word.len() - 1]
+    } else if word.len() >= 5 && word.ends_with("es") {
+        &word[..word.len() - 2]
+    } else if word.ends_with('s') && !word.ends_with("ss") {
+        &word[..word.len() - 1]
+    } else {
+        word
+    };
+    if stem.len() >= 4 && stem.ends_with('e') {
+        &stem[..stem.len() - 1]
+    } else {
+        stem
+    }
 }
 
 /// The user's words an answer copied, trimmed, without the empty ones.
@@ -1325,5 +1424,47 @@ mod tests {
         assert!(clips[2].contains("[0.9s-"));
         assert!(clips[2].contains("-5.9s]"));
         assert!(clips[2].contains("She strikes a finishing pose."));
+    }
+
+    #[test]
+    fn redundant_how_paraphrases_are_omitted_while_new_physical_details_stay() {
+        assert!(is_redundant_detail(
+            "The cat turns its head.",
+            "The cat turns its head."
+        ));
+        assert!(is_redundant_detail(
+            "The white cat turns its head to look at the camera.",
+            "The white cat turns its head toward the camera."
+        ));
+        assert!(is_redundant_detail(
+            "A boy stands up from the chair, raises his right hand, and says \"おはよう\".",
+            "He stands up from the chair and raises his right hand."
+        ));
+        assert!(!is_redundant_detail(
+            "The cat turns its head.",
+            "Its ears follow."
+        ));
+        assert!(!is_redundant_detail(
+            "She walks three steps toward the camera.",
+            "Her arms swing."
+        ));
+
+        let prompt = written(vec![
+            step(
+                "The white cat turns its head to look at the camera.",
+                "The white cat turns its head toward the camera.",
+                2.5,
+            ),
+            step("It steps forward.", "Its tail stays upright.", 2.5),
+        ])
+        .prompt(5);
+        assert!(
+            prompt.contains("- [0s-2.5s] The white cat turns its head to look at the camera.\n"),
+            "redundant paraphrase should be dropped:\n{prompt}"
+        );
+        assert!(
+            prompt.contains("- [2.5s-5s] It steps forward. Its tail stays upright.\n"),
+            "distinct physical detail should stay:\n{prompt}"
+        );
     }
 }

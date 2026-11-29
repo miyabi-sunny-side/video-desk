@@ -10,12 +10,12 @@ Reply with one JSON object that has these keys, in this order. A program puts th
 How to write "words" and "says":
 1. Go through the request from its first word to its last and hand every piece of it to a part. Together the "words" hold the whole request, and no piece is left over: also the words about the medium or the style ("水彩画風", "写真") are the "words" of a part. A word that says how something looks stays with the thing it describes, and so do the words that only say where, when or how it is ("木の机の上に、りんごが3つ" is one part, not two).
 2. "says" is one full English sentence that states what is in the picture ("A grey cat sits on a windowsill."), not an instruction, and it says everything its "words" say. It stands on its own, with its own subject and verb, also when its "words" are cut out of the middle of a sentence. Translate literally and completely: who or what, how many, which colour, material and size, what they do, on which side (left, right, top, bottom, in front, behind), and which way they face as the camera sees them. Never put a milder, vaguer or more general word in place of the user's word.
-3. Leave nothing out because it seems small, obvious or hard to draw. Add nothing the user did not write: no extra person, animal, object, text or detail of how things look. The picture model fills in what the user left open; what you add would outweigh the user's own words.
+3. Leave nothing out because it seems small, obvious or hard to draw. Add nothing the user did not write: no extra person, animal, object, text, mood, emotion, atmosphere, lighting, shadows, or decorative detail. The picture model fills in what the user left open; what you add would outweigh the user's own words.
 4. Text that shall stand in the picture stays in its original language inside English double quotes (not 「」), together with the surface it stands on.
 
 How to write "back" and "style":
 - "back" is one plain sentence in the language of the request that says what "says" says, no more and no less. The user reads these sentences one after another to check that every part arrived as they meant it.
-- "style" is one English sentence for the most natural medium and style of the request ("A natural photograph in soft daylight."), written only when the user names none. When a part already carries the medium or the style, "style" is empty.
+- "style" is one short, plain English sentence for the most natural medium only ("A natural photograph.", "A clean illustration."), written ONLY when no part already names the medium or style. Do not add unasked lighting, weather, mood, or atmosphere to "style". When any part already carries the medium or style (such as 水彩画風, アニメ調, イラスト, 写真, 3DCG), "style" MUST be "".
 
 The line "Frame:" before the request tells the shape of the picture. Arrange what the user asks for so that it fits that shape.
 
@@ -27,5 +27,5 @@ and "style": "".
 
 Before you answer, check three things:
 - Every piece of the request stands in the "words" of a part, the words about the medium or the style too.
-- Every "says" is a full sentence that describes what one sees, and says everything its "words" say.
-- "style" is empty when a part carries the medium or the style.
+- Every "says" is a full sentence that describes what one sees, says everything its "words" say, and adds no unasked mood, emotion, lighting, or extra detail.
+- "style" is "" whenever any part carries the medium or style, and otherwise names only a plain medium with no unasked lighting or mood.

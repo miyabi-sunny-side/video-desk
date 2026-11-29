@@ -316,16 +316,23 @@ impl Written {
         // a style the LLM names once more, after a part that carries the user's own
         let said = |text: &str| text.trim_end_matches(['.', ' ']).to_lowercase();
         let style = said(&self.style);
-        let again = self
-            .parts
-            .iter()
-            .any(|part| said(&part.says).ends_with(&style));
+        let again = !style.is_empty()
+            && self.parts.iter().any(|part| {
+                let part_said = said(&part.says);
+                part_said.ends_with(&style)
+                    || (names_picture_style(&part_said)
+                        && rewrite::is_redundant_detail(&part.says, &self.style))
+            });
         let style = if again { "" } else { self.style.as_str() };
         let mut sentences = Vec::new();
         // a part cut off before its sentence ends leads into the next one: what it looks
         // like is told after the sentence they make together
         let (mut lead, mut held) = (String::new(), Vec::new());
-        let looks = |text: &str| (Line::Looks, text.to_owned());
+        let push_looks = |sentences: &mut Vec<(Line, String)>, says: &str, text: &str| {
+            if !text.is_empty() && !rewrite::is_redundant_detail(says, text) {
+                sentences.push((Line::Looks, text.to_owned()));
+            }
+        };
         for part in &self.parts {
             let says = format!("{lead}{}", part.says);
             if part.says.ends_with(',') {
@@ -334,12 +341,17 @@ impl Written {
                 continue;
             }
             lead.clear();
-            sentences.push((Line::Order, says));
-            sentences.extend(held.drain(..).map(looks));
-            sentences.push(looks(&part.looks));
+            sentences.push((Line::Order, says.clone()));
+            for look in held.drain(..) {
+                push_looks(&mut sentences, &says, look);
+            }
+            push_looks(&mut sentences, &says, &part.looks);
         }
-        sentences.push((Line::Order, lead.trim_end_matches([',', ' ']).to_owned()));
-        sentences.extend(held.into_iter().map(looks));
+        let trailing = lead.trim_end_matches([',', ' ']).to_owned();
+        sentences.push((Line::Order, trailing.clone()));
+        for look in held {
+            push_looks(&mut sentences, &trailing, look);
+        }
         sentences.extend([
             (Line::Stays, self.keeps.clone()),
             (Line::Style, style.to_owned()),
@@ -381,6 +393,31 @@ impl Written {
     pub fn said(&self) -> String {
         rewrite::said(self.parts.iter().map(|part| part.back.as_str()))
     }
+}
+
+/// Whether a lowercased `part.says` sentence declares the medium or visual style of the picture
+/// itself (as opposed to mentioning an object such as "a man holds a photograph").
+fn names_picture_style(lower_says: &str) -> bool {
+    [
+        "the picture is ",
+        "the image is ",
+        "this picture is ",
+        "this image is ",
+        "it is a ",
+        "it is in ",
+    ]
+    .iter()
+    .any(|prefix| lower_says.starts_with(prefix))
+        || [
+            " style",
+            "-style",
+            "drawn in ",
+            "painted in ",
+            "rendered in ",
+            "illustrated in ",
+        ]
+        .iter()
+        .any(|marker| lower_says.contains(marker))
 }
 
 /// `text` as a sentence of the paragraph: closed with a full stop unless it ends in a mark
@@ -1359,5 +1396,85 @@ mod tests {
             },
         );
         assert_eq!(body["messages"][0]["content"], CHANGE_QWEN);
+    }
+
+    #[test]
+    fn redundant_looks_and_paraphrased_styles_are_omitted_without_losing_real_details() {
+        let change = Written {
+            parts: vec![
+                part(
+                    "Tie a blue ribbon around the neck of the cat.",
+                    "A simple blue ribbon is tied around the neck of the cat silhouette.",
+                    "",
+                ),
+                part(
+                    "Remove the vase from the shelf.",
+                    "The vase is gone with its shadow, and the bare shelf and wall continue where it stood.",
+                    "",
+                ),
+                part(
+                    "Change the color of the wall to light green.",
+                    "The wall is light green.",
+                    "",
+                ),
+            ],
+            keeps: "Keep everything else in the image unchanged.".into(),
+            style: String::new(),
+            shows: Vec::new(),
+            quoted: Vec::new(),
+        };
+        assert_eq!(
+            change.laid(),
+            [
+                (
+                    Line::Order,
+                    "Tie a blue ribbon around the neck of the cat.".to_owned()
+                ),
+                (Line::Order, "Remove the vase from the shelf.".to_owned()),
+                (
+                    Line::Looks,
+                    "The vase is gone with its shadow, and the bare shelf and wall continue where it stood."
+                        .to_owned()
+                ),
+                (
+                    Line::Order,
+                    "Change the color of the wall to light green.".to_owned()
+                ),
+                (
+                    Line::Stays,
+                    "Keep everything else in the image unchanged.".to_owned()
+                ),
+            ]
+        );
+
+        let watercolor = Written {
+            parts: vec![
+                part("Three red apples lie on a wooden desk.", "", ""),
+                part("The picture is in a watercolor painting style.", "", ""),
+            ],
+            keeps: String::new(),
+            style: "A watercolor painting.".into(),
+            shows: Vec::new(),
+            quoted: Vec::new(),
+        };
+        assert_eq!(
+            watercolor.prompt(),
+            "Three red apples lie on a wooden desk. The picture is in a watercolor painting style."
+        );
+
+        let anime = Written {
+            parts: vec![
+                part("A book lies open on a desk.", "", ""),
+                part("The picture is an anime-style illustration.", "", ""),
+            ],
+            keeps: String::new(),
+            style: "An anime illustration.".into(),
+            shows: Vec::new(),
+            quoted: Vec::new(),
+        };
+        assert_eq!(
+            anime.prompt(),
+            "A book lies open on a desk. The picture is an anime-style illustration."
+        );
     }
 }
