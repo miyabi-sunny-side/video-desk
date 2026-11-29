@@ -256,7 +256,7 @@ export interface Export {
 
 export interface UpscalePreset {
   name: string;
-  kind: "seedvr2" | "model" | "relay_vsr";
+  kind: "seedvr2" | "model" | "relay_vsr" | "h3_latent";
 }
 
 export interface Info {

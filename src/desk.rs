@@ -4193,6 +4193,70 @@ impl Desk {
         Err(comfyui("the take has no step left to make".into()))
     }
 
+    /// Builds the ComfyUI upscale graph for a resolved upscaler preset, probing the source video
+    /// when `ffmpeg` is available so `SeedVR2` segments and `H3Latent` target dimensions stay exact.
+    async fn upscale_graph(
+        &self,
+        job: &Job,
+        take: &Take,
+        piece: &Piece,
+        upscale: &ResolvedUpscale,
+        ran: &Mutex<Ran>,
+    ) -> Result<Value, Failure> {
+        let comfyui = failure(Stage::Comfyui);
+        let path = if let Some(handed) = &piece.handed {
+            self.lies(job, handed)
+                .ok_or_else(|| comfyui("stage 1 video file is missing".into()))?
+        } else {
+            let src_n = take
+                .upscaled_from
+                .ok_or_else(|| comfyui("upscale take has no source".into()))?;
+            self.made(&job.id, Some(src_n), Kind::Video)
+                .ok_or_else(|| comfyui(format!("source take {src_n} has no video")))?
+        };
+        let probed = if self.ffmpeg {
+            export::probe(&path).await.ok()
+        } else {
+            None
+        };
+        let declared_mp = take.megapixels.unwrap_or(self.config.video.megapixels);
+        let actual_mp = probed.as_ref().map_or(declared_mp, join::Facts::megapixels);
+        let total_frames = probed
+            .as_ref()
+            .map_or_else(|| shot::frames(job.seconds), join::Facts::frame_count);
+        let video = self
+            .hand_over_video_file(job, take.n, &path, ran)
+            .await
+            .map_err(&comfyui)?;
+        let stem = job::stem(&job.id, take.n);
+        let prefix = job::prefix(&stem, self.in_zone(&job.id));
+        let multiplier = take
+            .upscale_megapixels
+            .map_or(upscale.multiplier(), |target| {
+                upscale::multiplier_for(declared_mp, target)
+            });
+        let target_mp = take
+            .upscale_megapixels
+            .unwrap_or(actual_mp * multiplier * multiplier);
+        let (src_w, src_h) = probed.as_ref().map_or_else(
+            || upscale::fallback_size(job.shape, declared_mp),
+            |facts| (facts.frames.width, facts.frames.height),
+        );
+        Ok(upscale::graph_for_resolved(
+            upscale,
+            &video,
+            multiplier,
+            upscale::VideoSpec {
+                width: src_w,
+                height: src_h,
+                total_frames,
+                target_mp,
+            },
+            take.seed,
+            &prefix,
+        ))
+    }
+
     /// Uploads a job's pictures and queues its graph under prompt `id`, and counts that on the
     /// job. The id is written down before the graph is sent, so a server that stops in
     /// between finds the prompt by it. A graph ComfyUI refused fails the job; one it did not
@@ -4210,51 +4274,7 @@ impl Desk {
         let comfyui = failure(Stage::Comfyui);
         let with = &piece.with;
         let graph = match with {
-            With::Upscale(upscale) => {
-                let path = if let Some(handed) = &piece.handed {
-                    self.lies(job, handed)
-                        .ok_or_else(|| comfyui("stage 1 video file is missing".into()))?
-                } else {
-                    let src_n = take
-                        .upscaled_from
-                        .ok_or_else(|| comfyui("upscale take has no source".into()))?;
-                    self.made(&job.id, Some(src_n), Kind::Video)
-                        .ok_or_else(|| comfyui(format!("source take {src_n} has no video")))?
-                };
-                let probed = if self.ffmpeg {
-                    export::probe(&path).await.ok()
-                } else {
-                    None
-                };
-                let declared_mp = take.megapixels.unwrap_or(self.config.video.megapixels);
-                let actual_mp = probed.as_ref().map_or(declared_mp, join::Facts::megapixels);
-                let total_frames = probed
-                    .as_ref()
-                    .map_or_else(|| shot::frames(job.seconds), join::Facts::frame_count);
-                let video = self
-                    .hand_over_video_file(job, take.n, &path, ran)
-                    .await
-                    .map_err(&comfyui)?;
-                let stem = job::stem(&job.id, take.n);
-                let prefix = job::prefix(&stem, self.in_zone(&job.id));
-                let multiplier = take
-                    .upscale_megapixels
-                    .map_or(upscale.multiplier(), |target| {
-                        upscale::multiplier_for(declared_mp, target)
-                    });
-                let target_mp = take
-                    .upscale_megapixels
-                    .unwrap_or(actual_mp * multiplier * multiplier);
-                upscale::graph_for_resolved(
-                    upscale,
-                    &video,
-                    multiplier,
-                    total_frames,
-                    target_mp,
-                    take.seed,
-                    &prefix,
-                )
-            }
+            With::Upscale(upscale) => self.upscale_graph(job, take, piece, upscale, ran).await?,
             With::Video(_) | With::Still(_) => {
                 let names = self.hand_over(job, ran).await.map_err(&comfyui)?;
                 self.graph(job, take, prompts, names, piece)

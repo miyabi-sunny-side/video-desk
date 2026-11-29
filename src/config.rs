@@ -41,6 +41,9 @@ pub enum UpscaleKind {
     Model,
     /// Native ComfyUI `RelayVSR` sparse-keyframe one-step diffusion + Flash decoder.
     RelayVsr,
+    /// Native ComfyUI `MiniMaxH3LatentUpscaleWithModel` 3D convolutional latent upscaler
+    /// (`VAEEncode` -> `MiniMaxH3LatentUpscaleWithModel` -> `VAEDecode`).
+    H3Latent,
 }
 
 /// One named upscaling preset offered in the UI's `清書設定` modal.
@@ -54,8 +57,8 @@ pub struct UpscaleChoice {
     /// for `seedvr2`, required for `relay_vsr`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unet: Option<String>,
-    /// For `seedvr2` / `relay_vsr`: VAE / Flash decoder filename (defaults to parent `upscale.vae`
-    /// for `seedvr2`, required for `relay_vsr`).
+    /// For `seedvr2` / `relay_vsr` / `h3_latent`: VAE or Flash decoder filename (defaults to
+    /// parent `upscale.vae` for `seedvr2`, required for `relay_vsr` and `h3_latent`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vae: Option<String>,
     /// For `seedvr2`: color correction (`"none"`, `"wavelet"`, `"lab"`, `"adain"`).
@@ -65,6 +68,7 @@ pub struct UpscaleChoice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale_method: Option<String>,
     /// For `model`: filename inside ComfyUI's `models/upscale_models/`.
+    /// For `h3_latent`: filename inside ComfyUI's `models/latent_upscale_models/`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     /// For `model` / `relay_vsr`: native upscale factor of the checkpoint (default `2.0`).
@@ -97,6 +101,11 @@ pub enum ResolvedUpscale {
         model_scale: f64,
         detail: f64,
     },
+    H3Latent {
+        model: String,
+        vae: String,
+        multiplier: f64,
+    },
 }
 
 impl ResolvedUpscale {
@@ -105,7 +114,7 @@ impl ResolvedUpscale {
     pub fn model_file(&self) -> &str {
         match self {
             Self::Seedvr2 { unet, .. } | Self::RelayVsr { unet, .. } => unet,
-            Self::Model { model, .. } => model,
+            Self::Model { model, .. } | Self::H3Latent { model, .. } => model,
         }
     }
 
@@ -115,7 +124,8 @@ impl ResolvedUpscale {
         match self {
             Self::Seedvr2 { multiplier, .. }
             | Self::Model { multiplier, .. }
-            | Self::RelayVsr { multiplier, .. } => *multiplier,
+            | Self::RelayVsr { multiplier, .. }
+            | Self::H3Latent { multiplier, .. } => *multiplier,
         }
     }
 }
@@ -232,6 +242,11 @@ impl Upscale {
                     multiplier: self.multiplier,
                     model_scale: choice.model_scale.unwrap_or(2.0),
                     detail: choice.detail.unwrap_or(1.0),
+                },
+                UpscaleKind::H3Latent => ResolvedUpscale::H3Latent {
+                    model: choice.model.clone().unwrap_or_default(),
+                    vae: choice.vae.clone().unwrap_or_default(),
+                    multiplier: self.multiplier,
                 },
             };
         }
@@ -1033,6 +1048,33 @@ fn validate_relay_vsr_choice(choice: &UpscaleChoice) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_h3_latent_choice(choice: &UpscaleChoice) -> Result<(), String> {
+    if choice.model.as_deref().is_none_or(|s| s.trim().is_empty()) {
+        return Err(format!(
+            "upscale.choices {:?}: model is required for kind: h3_latent",
+            choice.name
+        ));
+    }
+    if choice.vae.as_deref().is_none_or(|s| s.trim().is_empty()) {
+        return Err(format!(
+            "upscale.choices {:?}: vae is required for kind: h3_latent",
+            choice.name
+        ));
+    }
+    if choice.unet.is_some()
+        || choice.color_correction.is_some()
+        || choice.scale_method.is_some()
+        || choice.model_scale.is_some()
+        || choice.detail.is_some()
+    {
+        return Err(format!(
+            "upscale.choices {:?}: unet/color_correction/scale_method/model_scale/detail are not valid for kind: h3_latent",
+            choice.name
+        ));
+    }
+    Ok(())
+}
+
 fn validate_upscale_choice<'a>(
     choice: &'a UpscaleChoice,
     seen: &mut std::collections::HashSet<&'a str>,
@@ -1050,6 +1092,7 @@ fn validate_upscale_choice<'a>(
         UpscaleKind::Seedvr2 => validate_seedvr2_choice(choice),
         UpscaleKind::Model => validate_model_choice(choice),
         UpscaleKind::RelayVsr => validate_relay_vsr_choice(choice),
+        UpscaleKind::H3Latent => validate_h3_latent_choice(choice),
     }
 }
 
@@ -2127,6 +2170,50 @@ mod tests {
             ),
             format!(
                 "{SAMPLE}upscale:\n  unet: u.safetensors\n  vae: v.safetensors\n  choices:\n    - name: BadDetail\n      kind: relay_vsr\n      unet: r.safetensors\n      vae: rv.safetensors\n      detail: 1.5\n"
+            ),
+        ] {
+            assert!(parse(&bad, Some("/h")).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn h3_latent_upscale_preset_parses_resolves_and_validates() {
+        let yaml = format!(
+            "{SAMPLE}upscale:
+  unet: seedvr2_3b_int8_convrot.safetensors
+  vae: seedvr2_ema_vae_fp16.safetensors
+  choices:
+    - name: MiniMax H3 Latent 2x
+      kind: h3_latent
+      model: minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors
+      vae: minimax_h3_video_vae_fp16.safetensors
+"
+        );
+        let up = parse(&yaml, Some("/h"))
+            .expect("valid h3_latent preset")
+            .upscale
+            .expect("upscale");
+        assert_eq!(
+            up.resolve(Some("MiniMax H3 Latent 2x"), None),
+            ResolvedUpscale::H3Latent {
+                model: "minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors".into(),
+                vae: "minimax_h3_video_vae_fp16.safetensors".into(),
+                multiplier: 2.0,
+            }
+        );
+        assert!(
+            up.validate_preset(Some("MiniMax H3 Latent 2x"), false)
+                .is_ok()
+        );
+        for bad in [
+            format!(
+                "{SAMPLE}upscale:\n  unet: u.safetensors\n  vae: v.safetensors\n  choices:\n    - name: NoModel\n      kind: h3_latent\n      vae: h3_vae.safetensors\n"
+            ),
+            format!(
+                "{SAMPLE}upscale:\n  unet: u.safetensors\n  vae: v.safetensors\n  choices:\n    - name: NoVae\n      kind: h3_latent\n      model: h3_up.safetensors\n"
+            ),
+            format!(
+                "{SAMPLE}upscale:\n  unet: u.safetensors\n  vae: v.safetensors\n  choices:\n    - name: ExtraField\n      kind: h3_latent\n      model: h3_up.safetensors\n      vae: h3_vae.safetensors\n      detail: 0.5\n"
             ),
         ] {
             assert!(parse(&bad, Some("/h")).is_err(), "{bad}");
