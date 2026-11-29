@@ -201,7 +201,17 @@ pub fn body(model: Option<&str>, text: &str, seed: u64) -> depict::Body {
         {"role": "user", "content": text},
     ]);
     let schema = RawValue::from_string(SCHEMA.trim().to_owned()).expect("the schema is JSON");
-    depict::Body::new(model, messages, 0.0, seed, "prompt_check", schema)
+    let max_tokens =
+        depict::token_budget(1024 + text.chars().count().saturating_mul(2), 2048, 8192);
+    depict::Body::new(
+        model,
+        messages,
+        0.0,
+        seed,
+        "prompt_check",
+        schema,
+        max_tokens,
+    )
 }
 
 /// Where a prompt does not say what the user said.

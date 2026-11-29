@@ -560,7 +560,7 @@ class Llm(Base):
         # the keys of the answer, then those of one of its parts (a still) or steps (a video)
         properties = schema.get("properties", {})
         order = list(properties) + [key for many in ("parts", "steps") for key in properties.get(many, {}).get("items", {}).get("properties", {})]
-        noted = {"texts": texts, "images": images, "pictures": urls, "seed": data.get("seed"), "model": data.get("model"), "asked": asked, "order": order,
+        noted = {"texts": texts, "images": images, "pictures": urls, "seed": data.get("seed"), "model": data.get("model"), "max_tokens": data.get("max_tokens"), "asked": asked, "order": order,
                  "system": data["messages"][0]["content"].split(".")[0]}
         note(self.service, "POST", self.path, noted)
         while flag("llm_hold"):

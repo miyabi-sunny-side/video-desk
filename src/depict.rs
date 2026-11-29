@@ -190,6 +190,25 @@ pub fn body(model: Option<&str>, ask: &Ask) -> Body {
         ask.seed,
         "still_prompt",
         schema(pictures, ask.tags),
+        output_tokens(ask.instruction),
+    )
+}
+
+/// Rounds `estimate` up to a 1024-token boundary and clamps it within `floor..=ceil`.
+#[must_use]
+pub(crate) fn token_budget(estimate: usize, floor: u32, ceil: u32) -> u32 {
+    let estimate = u32::try_from(estimate).unwrap_or(ceil);
+    let rounded = estimate.div_ceil(1024).saturating_mul(1024);
+    rounded.clamp(floor, ceil)
+}
+
+/// Output token cap for still prompt writing: scales up for detailed multi-clause instructions.
+#[must_use]
+pub(crate) fn output_tokens(instruction: &str) -> u32 {
+    token_budget(
+        2048 + instruction.chars().count().saturating_mul(4),
+        4096,
+        16384,
     )
 }
 
@@ -203,11 +222,12 @@ impl Body {
         seed: u64,
         name: &'static str,
         schema: Box<RawValue>,
+        max_tokens: u32,
     ) -> Self {
         Self {
             model: model.map(str::to_owned),
             messages,
-            max_tokens: 2048,
+            max_tokens,
             temperature,
             seed,
             // llama.cpp hands this to the chat template: answer without thinking first
@@ -221,6 +241,17 @@ impl Body {
                 },
             },
         }
+    }
+
+    #[must_use]
+    pub(crate) const fn max_tokens(&self) -> u32 {
+        self.max_tokens
+    }
+
+    #[must_use]
+    pub(crate) const fn with_max_tokens(mut self, max_tokens: u32) -> Self {
+        self.max_tokens = max_tokens;
+        self
     }
 }
 
@@ -607,8 +638,19 @@ mod tests {
             "the user's own words, their translation, and nothing the LLM adds"
         );
         assert_eq!(body["seed"], 11);
+        assert_eq!(body["max_tokens"], 4096);
         assert_eq!(body["chat_template_kwargs"]["enable_thinking"], false);
         assert!(body.get("model").is_none(), "no model unless one is set");
+        let long = "あ".repeat(2000);
+        let (big, _) = sent(
+            None,
+            &Ask {
+                instruction: &long,
+                ..ask(Some(Shape::Tall), &[])
+            },
+        );
+        let budget = big["max_tokens"].as_u64().expect("max_tokens");
+        assert!((10240..=16384).contains(&budget), "got {budget}");
     }
 
     #[test]

@@ -1379,6 +1379,46 @@ async fn words_the_llm_left_out_are_asked_for_again_and_fail_the_take_when_they_
 }
 
 #[tokio::test]
+async fn a_long_30s_japanese_prompt_gets_enough_llm_tokens_without_json_truncation() {
+    let mut rig = Rig::stand_ins();
+    let yaml = format!(
+        "comfyui: http://127.0.0.1:{}\nllm:\n  url: http://127.0.0.1:{}/v1\nmodel:\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n{ONE}video:\n  seconds: [1, 3, 5, 8, 15, 22, 30]\n  default_seconds: 5\n",
+        rig.comfy, rig.llm,
+    );
+    rig.start(&yaml).await;
+    let setting = "3Dアニメ調のセルシェーディング表現。".repeat(25);
+    let instruction = "白いタイル床の上で激しいダンスを踊り、ターンとジャンプを決める。".repeat(30);
+    let id = rig
+        .ordered(
+            reqwest::multipart::Form::new()
+                .text("setting", setting)
+                .text("instruction", instruction)
+                .text("seconds", "30"),
+        )
+        .await;
+    let job = rig.reaches(&id, "done").await;
+    assert_eq!(
+        job["chain_clips"], 7,
+        "30s video chains into 7 clips: {job}"
+    );
+    assert_eq!(
+        job["clip_prompts"].as_array().map(Vec::len),
+        Some(7),
+        "all 7 clip prompts were produced: {job}"
+    );
+    let asked = rig.posts("llm", "/v1/chat/completions");
+    assert_eq!(
+        asked.len(),
+        1,
+        "completed on the first attempt without truncation"
+    );
+    assert!(
+        asked[0]["max_tokens"].as_u64().unwrap_or(0) >= 8192,
+        "30s long prompt must request >= 8192 max_tokens: {asked:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_failure_says_where_it_happened() {
     let rig = Rig::new().await;
     rig.set("llm_down", "");

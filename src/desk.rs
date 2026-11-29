@@ -45,7 +45,7 @@ const COMFYUI: &str = "ComfyUI";
 /// How many polls in a row ComfyUI may leave unanswered before the job is given up.
 const MISSES: u32 = 20;
 /// How long the LLM may take to write a prompt.
-const WRITING: Duration = Duration::from_mins(3);
+const WRITING: Duration = Duration::from_mins(5);
 /// How long the LLM may take to read a prompt against the request ([`check`]): a prompt it
 /// does not read in time is used as it was written.
 const CHECKING: Duration = Duration::from_mins(1);
@@ -3453,16 +3453,22 @@ impl Desk {
     /// leaves words out is never used: when the tries run out, the error names what the last
     /// answer read left out ([`rewrite::unfinished`]), or, with none read, why not. An LLM
     /// that does not answer ends the tries with its error.
-    async fn carried<W, B: Serialize>(
+    async fn carried<W>(
         &self,
-        body: impl Fn(u64, &[String]) -> B,
+        body: impl Fn(u64, &[String]) -> depict::Body,
         read: impl Fn(&Value) -> Result<W, String>,
         left_out: impl Fn(&W) -> Vec<String>,
     ) -> Result<W, String> {
         let mut last = String::new();
         let mut missed = Vec::new();
+        let mut min_tokens = 0_u32;
         for attempt in 0..rewrite::TRIES {
-            let reply = self.chat(&body(attempt, &missed), WRITING).await?;
+            let mut req = body(attempt, &missed);
+            if min_tokens > req.max_tokens() {
+                req = req.with_max_tokens(min_tokens);
+            }
+            let sent_tokens = req.max_tokens();
+            let reply = self.chat(&req, WRITING).await?;
             match read(&reply) {
                 Ok(written) => {
                     missed = left_out(&written);
@@ -3470,7 +3476,12 @@ impl Desk {
                         return Ok(written);
                     }
                 }
-                Err(e) => last = e,
+                Err(e) => {
+                    if e.contains("finish_reason: length") {
+                        min_tokens = sent_tokens.saturating_mul(2).min(16384);
+                    }
+                    last = e;
+                }
             }
         }
         Err(if missed.is_empty() {

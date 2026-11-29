@@ -141,7 +141,29 @@ pub fn body(model: Option<&str>, ask: &Ask) -> Body {
         {"role": "user", "content": content},
     ]);
     // low: the user's words are carried over, not retold
-    Body::new(model, messages, 0.3, ask.seed, "video_prompt", schema(refs))
+    Body::new(
+        model,
+        messages,
+        0.3,
+        ask.seed,
+        "video_prompt",
+        schema(refs),
+        output_tokens(ask),
+    )
+}
+
+/// Output token cap for video prompt writing: chained long videos (> 8 s) and long prompts need
+/// more than 2048 tokens because the structured JSON carries verbatim quotes, English translations,
+/// and Japanese back-translations for every step.
+#[must_use]
+pub(crate) fn output_tokens(ask: &Ask) -> u32 {
+    let floor = if ask.seconds > crate::shot::SINGLE_CLIP_MAX_SECONDS {
+        8192
+    } else {
+        4096
+    };
+    let chars = ask.setting.chars().count() + ask.instruction.chars().count();
+    crate::depict::token_budget(2048 + chars.saturating_mul(4), floor, 16384)
 }
 
 /// What the LLM answers with. The keys come in the order it has to think in, as the LLM writes
@@ -401,6 +423,111 @@ fn says(letter: char) -> bool {
         || "、。，．・：；？！「」『』（）［］【】〈〉《》…‥〜～“”‘’".contains(letter))
 }
 
+/// Case-insensitive comparison for ASCII letters while keeping non-ASCII characters exact.
+fn same_letter(a: char, b: char) -> bool {
+    a.eq_ignore_ascii_case(&b)
+}
+
+/// Marks every exact (ASCII case-insensitive) occurrence of `needle` inside `letters`.
+/// Returns `true` when at least one occurrence matched.
+fn mark_exact(letters: &[(usize, char)], needle: &[char], held: &mut [bool]) -> bool {
+    if needle.len() < 2 || needle.len() > letters.len() {
+        return false;
+    }
+    let mut found = false;
+    for at in 0..=letters.len() - needle.len() {
+        if (0..needle.len()).all(|n| same_letter(letters[at + n].1, needle[n])) {
+            held[at..at + needle.len()].fill(true);
+            found = true;
+        }
+    }
+    found
+}
+
+/// Marks characters matched by a near-verbatim single-window LCS alignment of `piece` against
+/// `letters` when at least 80% of `piece` aligns in order inside a tight window (`piece.len() + 4`).
+/// Only matched positions are marked, so genuine omissions of >= [`LEAST_LEFT_OUT`] characters
+/// still surface while 1–3 character copy typos inside a long clause do not fail the whole block.
+fn mark_near_verbatim(letters: &[(usize, char)], piece: &[char], held: &mut [bool]) {
+    const ANCHOR: usize = 4;
+    const SLACK: usize = 4;
+    if piece.len() < ANCHOR * 2 || letters.len() < ANCHOR * 2 {
+        return;
+    }
+    let prefix = &piece[..ANCHOR];
+    let suffix = &piece[piece.len() - ANCHOR..];
+    let mut starts = Vec::new();
+    for at in 0..=letters.len() - ANCHOR {
+        if (0..ANCHOR).all(|n| same_letter(letters[at + n].1, prefix[n])) {
+            starts.push(at);
+        } else if (0..ANCHOR).all(|n| same_letter(letters[at + n].1, suffix[n])) {
+            let start = (at + ANCHOR).saturating_sub(piece.len() + SLACK);
+            starts.push(start);
+        }
+    }
+    starts.sort_unstable();
+    starts.dedup();
+    let m = piece.len();
+    for win_start in starts {
+        let win_end = (win_start + m + SLACK).min(letters.len());
+        let w = win_end - win_start;
+        if w < m.saturating_sub(SLACK) {
+            continue;
+        }
+        // Standard LCS DP over the tight candidate window (bounded to a single clause).
+        let cols = w + 1;
+        let mut dp = vec![0_u16; (m + 1) * cols];
+        for i in 0..m {
+            for j in 0..w {
+                let diag = dp[i * cols + j];
+                let up = dp[i * cols + (j + 1)];
+                let left = dp[(i + 1) * cols + j];
+                dp[(i + 1) * cols + (j + 1)] = if same_letter(piece[i], letters[win_start + j].1) {
+                    diag + 1
+                } else {
+                    up.max(left)
+                };
+            }
+        }
+        let matched = usize::from(dp[m * cols + w]);
+        if matched * 10 < m * 8 {
+            continue;
+        }
+        let (mut i, mut j) = (m, w);
+        while i > 0 && j > 0 {
+            if same_letter(piece[i - 1], letters[win_start + j - 1].1) {
+                held[win_start + j - 1] = true;
+                i -= 1;
+                j -= 1;
+            } else if dp[(i - 1) * cols + j] >= dp[i * cols + (j - 1)] {
+                i -= 1;
+            } else {
+                j -= 1;
+            }
+        }
+        break;
+    }
+}
+
+/// Marks matching characters of one `raw_quote` in `held`: first tries exact match of the whole
+/// quote, then splits on sentence/clause boundaries with near-verbatim fallback so a 1–3 char
+/// typo in a long paragraph does not reject sibling sentences or the whole block.
+fn mark_quote(letters: &[(usize, char)], raw_quote: &str, held: &mut [bool]) {
+    let quote: Vec<char> = raw_quote.chars().filter(|&letter| says(letter)).collect();
+    if mark_exact(letters, &quote, held) {
+        return;
+    }
+    for clause in raw_quote.split(['。', '！', '？', '\n', '、', '，', '.', '!', '?', ',']) {
+        let piece: Vec<char> = clause.chars().filter(|&letter| says(letter)).collect();
+        if piece.len() < LEAST_LEFT_OUT {
+            continue;
+        }
+        if !mark_exact(letters, &piece, held) {
+            mark_near_verbatim(letters, &piece, held);
+        }
+    }
+}
+
 /// The parts of `request` that none of `quotes` holds: what the LLM handed to no step. Spaces
 /// and marks do not count, and neither do a few letters between two parts. A part is given as
 /// the user wrote it, with the brackets it stands in.
@@ -413,15 +540,7 @@ pub fn left_out(request: &str, quotes: &[String]) -> Vec<String> {
         .collect();
     let mut held = vec![false; letters.len()];
     for quote in quotes {
-        let quote: Vec<char> = quote.chars().filter(|&letter| says(letter)).collect();
-        if quote.len() < 2 || quote.len() > letters.len() {
-            continue;
-        }
-        for at in 0..=letters.len() - quote.len() {
-            if (0..quote.len()).all(|n| letters[at + n].1 == quote[n]) {
-                held[at..at + quote.len()].fill(true);
-            }
-        }
+        mark_quote(&letters, quote, &mut held);
     }
     let (mut parts, mut at) = (Vec::new(), 0);
     while at < letters.len() {
@@ -665,6 +784,7 @@ pub fn read(reply: &Value) -> Result<Written, String> {
 /// The JSON object of a reply, and the reply's text for a message about it.
 pub(crate) fn answer(reply: &Value) -> Result<(Value, String), String> {
     let choice = &reply["choices"][0];
+    let finish = choice["finish_reason"].as_str().unwrap_or("");
     let text = choice["message"]["content"].as_str().unwrap_or("").trim();
     if text.is_empty() {
         return Err(format!(
@@ -672,10 +792,34 @@ pub(crate) fn answer(reply: &Value) -> Result<(Value, String), String> {
             choice["finish_reason"]
         ));
     }
-    let start = text.find('{').ok_or_else(|| brief("no JSON in", text))?;
-    let end = text.rfind('}').ok_or_else(|| brief("no JSON in", text))?;
-    let data = serde_json::from_str(text.get(start..=end).unwrap_or(""))
-        .map_err(|e| brief(&format!("unreadable JSON ({e}) in"), text))?;
+    let truncated = || {
+        let head: String = text.chars().take(200).collect();
+        format!(
+            "the LLM reply was cut off before finishing JSON (finish_reason: length, {} chars): {head}",
+            text.chars().count()
+        )
+    };
+    let Some(start) = text.find('{') else {
+        return Err(if finish == "length" {
+            truncated()
+        } else {
+            brief("no JSON in", text)
+        });
+    };
+    let Some(end) = text.rfind('}') else {
+        return Err(if finish == "length" {
+            truncated()
+        } else {
+            brief("no JSON in", text)
+        });
+    };
+    let data = serde_json::from_str(text.get(start..=end).unwrap_or("")).map_err(|e| {
+        if finish == "length" {
+            truncated()
+        } else {
+            brief(&format!("unreadable JSON ({e}) in"), text)
+        }
+    })?;
     Ok((data, text.to_owned()))
 }
 
@@ -1139,6 +1283,47 @@ mod tests {
             read(&json!({"choices": [{"message": {"content": null}, "finish_reason": "length"}]}))
                 .expect_err("no text");
         assert!(error.contains("length"), "{error}");
+
+        let truncated = read(&json!({
+            "choices": [{
+                "message": {"content": "{\"pictures\":{},\"steps\":[{\"words\":\"猫\",\"does\":\"A cat"},
+                "finish_reason": "length"
+            }]
+        }))
+        .expect_err("truncated JSON");
+        assert!(
+            truncated.contains("finish_reason: length"),
+            "truncated JSON should report length limit: {truncated}"
+        );
+    }
+
+    #[test]
+    fn output_token_budget_scales_with_duration_and_prompt_length() {
+        let short = sent(None, &ask(&[]));
+        assert_eq!(short["max_tokens"], 4096);
+
+        let chained = sent(
+            None,
+            &Ask {
+                seconds: 30,
+                ..ask(&[])
+            },
+        );
+        assert_eq!(chained["max_tokens"], 8192);
+
+        let long_setting = "あ".repeat(500);
+        let long_instruction = "あ".repeat(2000);
+        let huge = sent(
+            None,
+            &Ask {
+                setting: &long_setting,
+                instruction: &long_instruction,
+                seconds: 60,
+                ..ask(&[])
+            },
+        );
+        let budget = huge["max_tokens"].as_u64().expect("max_tokens");
+        assert!((12288..=16384).contains(&budget), "got {budget}");
     }
 
     #[test]
@@ -1195,6 +1380,34 @@ mod tests {
             "words that are not the request's, and single letters, cover nothing"
         );
         assert!(left_out("", &all).is_empty());
+    }
+
+    #[test]
+    fn a_tiny_copy_typo_or_ascii_case_in_a_long_quote_does_not_fail_the_whole_block() {
+        let setting = "3Dアニメ調のセルシェーディング表現。衣装は濃いグレーの袖口と縁取りがある白いクロップド丈のジップアップパーカー。室内に大音量で鳴る140 BPMのJ-POPダンスミュージック。";
+        // Two-character kanji typo ("縁取り" -> "縁立ち") and ASCII case change ("J-POP" -> "J-Pop")
+        let copied = "3Dアニメ調のセルシェーディング表現。衣装は濃いグレーの袖口と縁立ちがある白いクロップド丈のジップアップパーカー。室内に大音量で鳴る140 BPMのJ-Popダンスミュージック。";
+        assert!(
+            left_out(setting, &strings(&[copied])).is_empty(),
+            "tiny copy slip in a long quote should not invalidate the whole block"
+        );
+        // Genuine omission of a clause inside a multi-sentence quote is still caught
+        let skipped = "3Dアニメ調のセルシェーディング表現。室内に大音量で鳴る140 BPMのJ-POPダンスミュージック。";
+        assert_eq!(
+            left_out(setting, &strings(&[skipped])),
+            ["衣装は濃いグレーの袖口と縁取りがある白いクロップド丈のジップアップパーカー"],
+            "a genuinely omitted sentence is still reported"
+        );
+        // Dropping a 6+ char phrase from the middle of a single clause is still caught
+        let clause = "左足を軸に踏み込みながら右脚を大きく振り上げてハイキックを決める。";
+        let truncated_mid = "左足を軸に踏み込みながらハイキックを決める。";
+        let missed = left_out(clause, &strings(&[truncated_mid]));
+        assert!(
+            missed
+                .iter()
+                .any(|part| part.contains("右脚を大きく振り上げて")),
+            "omitted middle phrase inside a clause must still be reported: {missed:?}"
+        );
     }
 
     #[test]
