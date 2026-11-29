@@ -199,29 +199,8 @@ pub struct Written {
 }
 
 impl Written {
-    /// The prompt for a video of `seconds`: the scene, a timeline with a line for every step,
-    /// the constraints, and the line that rules background music out.
-    #[must_use]
-    pub fn prompt(&self, seconds: u32) -> String {
-        let times: Vec<f64> = self.steps.iter().map(|step| step.seconds).collect();
-        let timeline: Vec<String> = self
-            .steps
-            .iter()
-            .zip(spans(&times, seconds))
-            .map(|(step, (start, end))| {
-                let line = format!(
-                    "- [{}-{}] {}",
-                    clock(start),
-                    clock(end),
-                    sentence(&step.does)
-                );
-                if step.how.is_empty() {
-                    line
-                } else {
-                    format!("{line} {}", step.how)
-                }
-            })
-            .collect();
+    /// Formats one prompt from a scene header and timeline lines with shared constraints.
+    fn render(&self, scene: String, timeline: &[String]) -> String {
         let camera = if self.camera.is_empty() {
             STILL_CAMERA
         } else {
@@ -237,7 +216,7 @@ impl Written {
         .map(|(label, text)| format!("- {label}: {text}"))
         .collect();
         let blocks = [
-            self.scene.clone(),
+            scene,
             format!("Timeline:\n{}", timeline.join("\n")),
             format!("Style & Constraints:\n{}", constraints.join("\n")),
             NO_MUSIC.to_owned(),
@@ -248,6 +227,111 @@ impl Written {
             .filter(|block| !block.is_empty())
             .collect();
         filled.join("\n\n")
+    }
+
+    /// Formats one timeline entry for `step` spanning `start..end` (in tenths of a second).
+    fn timeline_line(step: &Step, start: u32, end: u32) -> String {
+        let line = format!(
+            "- [{}-{}] {}",
+            clock(start),
+            clock(end),
+            sentence(&step.does)
+        );
+        if step.how.is_empty() {
+            line
+        } else {
+            format!("{line} {}", step.how)
+        }
+    }
+
+    /// The prompt for a video of `seconds`: the scene, a timeline with a line for every step,
+    /// the constraints, and the line that rules background music out.
+    #[must_use]
+    pub fn prompt(&self, seconds: u32) -> String {
+        let times: Vec<f64> = self.steps.iter().map(|step| step.seconds).collect();
+        let timeline: Vec<String> = self
+            .steps
+            .iter()
+            .zip(spans(&times, seconds))
+            .map(|(step, (start, end))| Self::timeline_line(step, start, end))
+            .collect();
+        self.render(self.scene.clone(), &timeline)
+    }
+
+    /// Splits the timeline across `clip_count` sequential `H3-Motion-Context` clips while keeping
+    /// the shared scene, camera, consistency and audio constraints on every clip.
+    ///
+    /// Clip 1 maps its share onto `0s..5.9s` (141 frames); continuation clips (`2..=clip_count`)
+    /// open with a seamless handoff line and map their new action onto `0.9s..5.9s` (after the
+    /// 22-frame masked motion-context hold).
+    #[must_use]
+    pub fn chain_prompts(
+        &self,
+        clip_count: usize,
+        total_seconds: u32,
+        has_last_frame: bool,
+    ) -> Vec<String> {
+        const CLIP_TENTHS: u32 = 59; // 141 frames / 24 fps = 5.875s -> 5.9s
+        const HOLD_TENTHS: u32 = 9; // 22 context frames / 24 fps = 0.917s -> 0.9s
+        if clip_count <= 1 {
+            return vec![self.prompt(total_seconds)];
+        }
+        let times: Vec<f64> = self.steps.iter().map(|step| step.seconds).collect();
+        let step_spans = spans(&times, total_seconds);
+        let clip_weights: Vec<f64> = (1..=clip_count)
+            .map(|k| {
+                f64::from(crate::shot::chain_clip_effective_frames(
+                    k,
+                    clip_count,
+                    has_last_frame,
+                ))
+            })
+            .collect();
+        let clip_spans = spans(&clip_weights, total_seconds);
+        let mut prompts = Vec::with_capacity(clip_count);
+        for (c, (c_start, c_end)) in clip_spans.into_iter().enumerate() {
+            let mut active: Vec<(&Step, f64)> = self
+                .steps
+                .iter()
+                .zip(&step_spans)
+                .filter_map(|(step, &(s_start, s_end))| {
+                    let lo = s_start.max(c_start);
+                    let hi = s_end.min(c_end);
+                    hi.checked_sub(lo)
+                        .filter(|&span| span > 0)
+                        .map(|span| (step, f64::from(span)))
+                })
+                .collect();
+            if active.is_empty()
+                && let Some(fallback) = self.steps.last()
+            {
+                active.push((fallback, 1.0));
+            }
+            let (win_start, win_len) = if c == 0 {
+                (0_u32, CLIP_TENTHS)
+            } else {
+                (HOLD_TENTHS, CLIP_TENTHS - HOLD_TENTHS)
+            };
+            let weights: Vec<f64> = active.iter().map(|&(_, w)| w).collect();
+            let local = spans_in_tenths(&weights, win_len);
+            let timeline: Vec<String> = active
+                .iter()
+                .zip(local)
+                .map(|(&(step, _), (s, e))| Self::timeline_line(step, win_start + s, win_start + e))
+                .collect();
+            let scene = if c == 0 {
+                self.scene.clone()
+            } else if self.scene.is_empty() {
+                "Continuing seamlessly in the same shot from the previous motion.".to_owned()
+            } else {
+                format!(
+                    "{} Continuing seamlessly in the same shot from the previous motion.",
+                    self.scene
+                )
+            };
+            prompts.push(self.render(scene, &timeline));
+        }
+        prompts
     }
 
     /// The parts of the user's `setting` and `timeline` this answer carries nowhere: of the
@@ -361,6 +445,12 @@ fn within_brackets(request: &str, mut start: usize, mut end: usize) -> &str {
 /// proportion to the time the LLM gave them: its seconds seldom add up to the length.
 #[must_use]
 pub fn spans(seconds: &[f64], length: u32) -> Vec<(u32, u32)> {
+    spans_in_tenths(seconds, length * 10)
+}
+
+/// Shares `whole` tenths of a second across `seconds` weights, ensuring every entry spans at
+/// least one tenth when room permits.
+fn spans_in_tenths(seconds: &[f64], whole: u32) -> Vec<(u32, u32)> {
     let weights: Vec<f64> = seconds
         .iter()
         .map(|&time| {
@@ -372,7 +462,6 @@ pub fn spans(seconds: &[f64], length: u32) -> Vec<(u32, u32)> {
         })
         .collect();
     let total: f64 = weights.iter().sum();
-    let whole = length * 10;
     let (mut spans, mut start, mut passed) = (Vec::new(), 0, 0.0);
     for (n, weight) in weights.iter().enumerate() {
         passed += weight;
@@ -1182,5 +1271,59 @@ mod tests {
              The look of the subject follows <Picture 3>.\n\nA cat.",
             "a picture the LLM did not describe"
         );
+    }
+
+    #[test]
+    fn chain_prompts_splits_steps_across_clips_with_shared_scene_and_handoff() {
+        let written = Written {
+            scene: "Anime girl standing in the office.".into(),
+            steps: vec![
+                Step {
+                    does: "She waves at the camera".into(),
+                    how: "with a bright smile.".into(),
+                    seconds: 5.0,
+                    back: "手を振る".into(),
+                },
+                Step {
+                    does: "She spins around quickly".into(),
+                    how: "her pleated skirt flaring.".into(),
+                    seconds: 5.0,
+                    back: "素早く回る".into(),
+                },
+                Step {
+                    does: "She strikes a finishing pose".into(),
+                    how: "raising her right hand.".into(),
+                    seconds: 5.0,
+                    back: "決めポーズをする".into(),
+                },
+            ],
+            camera: "Static wide camera.".into(),
+            keeps: "Same outfit and room.".into(),
+            sounds: "Crisp footsteps.".into(),
+            shows: vec!["the girl".into()],
+            setting: Vec::new(),
+            quoted: Vec::new(),
+        };
+        assert_eq!(written.chain_prompts(1, 5, false), vec![written.prompt(5)]);
+
+        let clips = written.chain_prompts(3, 15, true);
+        assert_eq!(clips.len(), 3);
+        assert!(clips[0].contains("Anime girl standing in the office."));
+        assert!(clips[0].contains("[0s-"));
+        assert!(clips[0].contains("She waves at the camera."));
+        assert!(!clips[0].contains("Continuing seamlessly"));
+        assert!(clips[0].contains("Static wide camera."));
+        assert!(clips[0].contains("Same outfit and room."));
+        assert!(clips[0].contains(NO_MUSIC));
+
+        assert!(clips[1].contains("Anime girl standing in the office."));
+        assert!(clips[1].contains("Continuing seamlessly"));
+        assert!(clips[1].contains("[0.9s-"));
+        assert!(clips[1].contains("She spins around quickly."));
+
+        assert!(clips[2].contains("Continuing seamlessly"));
+        assert!(clips[2].contains("[0.9s-"));
+        assert!(clips[2].contains("-5.9s]"));
+        assert!(clips[2].contains("She strikes a finishing pose."));
     }
 }

@@ -293,9 +293,17 @@ pub fn plan(clips: &[Facts]) -> Plan {
     if copies {
         return Plan::Copy;
     }
+    Plan::Fit(fit_frame(clips).expect("non-empty clips"))
+}
+
+/// The common output frame format derived from the first clip's video dimensions/rate and the
+/// first available audio stream's sample rate and channel layout.
+#[must_use]
+pub fn fit_frame(clips: &[Facts]) -> Option<Frame> {
+    let first = clips.first()?;
     // the encoder takes even sizes only
     let even = |n: u32| (n - n % 2).max(2);
-    Plan::Fit(Frame {
+    Some(Frame {
         width: even(first.frames.width),
         height: even(first.frames.height),
         rate: first.frames.rate.clone(),

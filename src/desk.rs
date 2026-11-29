@@ -120,8 +120,8 @@ impl Owing {
     }
 }
 
-/// The names the pictures of `job` (and any uploaded source videos for upscale takes) are
-/// uploaded to ComfyUI under, read from the job's directory `dir`.
+/// The names the pictures of `job` (and any uploaded source videos or portable motion-context
+/// latents) are uploaded to ComfyUI under, read from the job's directory `dir`.
 fn upload_names(dir: &Path, job: &Job) -> Vec<String> {
     let read = |file: &str| std::fs::read(dir.join(file)).ok();
     let mut names: Vec<String> = job
@@ -134,9 +134,15 @@ fn upload_names(dir: &Path, job: &Job) -> Vec<String> {
             ))
         })
         .collect();
+    let clips = job.chain_clips();
     for take in &job.takes {
         if take.uses_upscale() {
             names.push(upscale::upload_name(&job.id, take.n));
+        }
+        if clips > 1 && !take.is_pure_upscale() {
+            for k in 1..clips {
+                names.push(shot::chain_latent_upload_name(&job.id, take.n, k));
+            }
         }
     }
     names
@@ -345,6 +351,8 @@ pub struct Order {
     pub models: Vec<String>,
     /// The prompt for the model, to be used as it is; the LLM writes one when none comes.
     pub prompt: Option<String>,
+    /// Per-clip prompts for a chained long video, to be used as they are without the LLM.
+    pub clip_prompts: Vec<String>,
     /// For a still, the steps after the first, in their order: the first is the order's own
     /// words and reference pictures.
     pub steps: Vec<OrderStep>,
@@ -426,29 +434,83 @@ struct Worded {
     raw: bool,
     /// The prompt the order came with, beside its instruction.
     prompt: Option<String>,
+    /// Per-clip prompts for a chained video, when two or more were given directly.
+    clip_prompts: Vec<String>,
 }
 
 impl Worded {
-    /// Reads the words of `order` ([`Self::of`]).
+    /// Reads the words of `order` ([`Self::of_with_clips`]).
     fn of_order(order: &Order) -> Result<Self, Refusal> {
         let prompt = order.prompt.as_deref();
-        Self::of(&order.setting, &order.instruction, order.raw, prompt)
+        Self::of_with_clips(
+            &order.setting,
+            &order.instruction,
+            order.raw,
+            prompt,
+            &order.clip_prompts,
+        )
     }
 
-    /// Reads the words of an order. A prompt that comes with an instruction is used as it is
-    /// and the instruction stays what the user wrote; one that comes alone is words used as
-    /// they are. A setting is words for the LLM: it goes with a timeline or alone, and never
-    /// with a prompt used as it is, which would leave it out. Refused when there is nothing
-    /// to make a video of.
+    /// Reads the words of an order without per-clip prompts.
+    #[cfg(test)]
     fn of(
         setting: &str,
         instruction: &str,
         raw: bool,
         prompt: Option<&str>,
     ) -> Result<Self, Refusal> {
+        Self::of_with_clips(setting, instruction, raw, prompt, &[])
+    }
+
+    /// Reads the words of an order. A prompt (or per-clip prompts) that comes with an instruction
+    /// is used as it is and the instruction stays what the user wrote; one that comes alone is
+    /// words used as they are. A setting is words for the LLM: it goes with a timeline or alone,
+    /// and never with a prompt used as it is, which would leave it out. Refused when there is
+    /// nothing to make a video of.
+    fn of_with_clips(
+        setting: &str,
+        instruction: &str,
+        raw: bool,
+        prompt: Option<&str>,
+        clip_prompts: &[String],
+    ) -> Result<Self, Refusal> {
         let setting = setting.trim();
         let words = instruction.trim();
         let prompt = prompt.map(str::trim).filter(|prompt| !prompt.is_empty());
+        if !clip_prompts.is_empty() {
+            if prompt.is_some() {
+                return Err(Refusal::ClipPromptsConflict);
+            }
+            if !setting.is_empty() {
+                return Err(Refusal::SettingNotTaken);
+            }
+            if clip_prompts.len() > shot::MAX_CHAIN_CLIPS {
+                return Err(Refusal::TooManyClips(shot::MAX_CHAIN_CLIPS));
+            }
+            let mut trimmed = Vec::with_capacity(clip_prompts.len());
+            for (i, clip) in clip_prompts.iter().enumerate() {
+                let text = clip.trim();
+                if text.is_empty() {
+                    return Err(Refusal::ClipPromptEmpty(i + 1));
+                }
+                trimmed.push(text.to_owned());
+            }
+            if trimmed.len() == 1 {
+                return Self::of_with_clips("", words, raw, Some(&trimmed[0]), &[]);
+            }
+            let first = trimmed[0].clone();
+            return Ok(Self {
+                instruction: if words.is_empty() {
+                    first.clone()
+                } else {
+                    words.to_owned()
+                },
+                setting: String::new(),
+                raw: false,
+                prompt: Some(first),
+                clip_prompts: trimmed,
+            });
+        }
         if !setting.is_empty() && (raw || prompt.is_some()) {
             return Err(Refusal::SettingNotTaken);
         }
@@ -459,12 +521,14 @@ impl Worded {
                 setting: String::new(),
                 raw: true,
                 prompt: None,
+                clip_prompts: Vec::new(),
             }),
             (false, prompt) => Ok(Self {
                 instruction: words.to_owned(),
                 setting: setting.to_owned(),
                 raw: raw && prompt.is_none(),
                 prompt: prompt.map(str::to_owned),
+                clip_prompts: Vec::new(),
             }),
         }
     }
@@ -540,6 +604,12 @@ pub enum Refusal {
     CountOutOfRange(u32),
     /// Total batch takes (`models * count`) exceeds `MAX_BATCH_TAKES`.
     TooManyBatchTakes(usize),
+    /// Clip prompt `n` (from 1) is empty.
+    ClipPromptEmpty(usize),
+    /// More clip prompts were given than a chain allows.
+    TooManyClips(usize),
+    /// Both `prompt` and `clip_prompt` were given together.
+    ClipPromptsConflict,
     Storage(String),
 }
 
@@ -1422,12 +1492,15 @@ impl Desk {
     }
 
     /// Removes what ComfyUI saved for these takes, by their [`job::stem`]s, and the desk did
-    /// not take in.
+    /// not take in (including portable motion-context latents).
     fn sweep(&self, stems: &[String]) {
         if stems.is_empty() {
             return;
         }
-        for dir in job::SAVED_IN {
+        for dir in job::SAVED_IN
+            .into_iter()
+            .chain(std::iter::once(job::CHAIN_LATENTS_DIR))
+        {
             let saved = self.config.output_dir.join(dir);
             for entry in std::fs::read_dir(&saved).into_iter().flatten().flatten() {
                 let name = entry.file_name();
@@ -1452,6 +1525,32 @@ impl Desk {
                 if job::saved_for(stem, &name) && !before {
                     let _ = std::fs::remove_file(entry.path());
                 }
+            }
+        }
+        let latents = self.config.output_dir.join(job::CHAIN_LATENTS_DIR);
+        for entry in std::fs::read_dir(&latents).into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let clip_no = name
+                .strip_prefix(stem)
+                .and_then(|s| s.strip_prefix('_'))
+                .and_then(|s| s.strip_suffix(".safetensors"))
+                .and_then(|s| s.parse::<usize>().ok());
+            if job::saved_for(stem, &name) && clip_no.is_none_or(|k| k >= from) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+
+    /// Removes local intermediate clip/latent/joined files kept in `job`'s directory for take `n`.
+    fn remove_chain_files(&self, job: &Job, n: u32) {
+        let dir = self.dir(job);
+        let prefix = format!("chain-t{n}-");
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with(&prefix) {
+                let _ = std::fs::remove_file(entry.path());
             }
         }
     }
@@ -1834,7 +1933,12 @@ impl Desk {
                 if order.base.is_some() {
                     return Err(Refusal::Misplaced("base"));
                 }
-                if !self.config.video.seconds.contains(&order.seconds) {
+                let seconds_ok = if order.clip_prompts.len() >= 2 {
+                    (1..=crate::config::MAX_SECONDS).contains(&order.seconds)
+                } else {
+                    self.config.video.seconds.contains(&order.seconds)
+                };
+                if !seconds_ok {
                     return Err(Refusal::SecondsNotOffered(order.seconds));
                 }
                 if order.refs.len() > self.config.video.max_refs {
@@ -1856,6 +1960,7 @@ impl Desk {
                     || order.megapixels.is_some()
                     || order.cut
                     || order.between.is_some()
+                    || !order.clip_prompts.is_empty()
                 {
                     return Err(Refusal::VideoOptionsNotOffered);
                 }
@@ -1992,12 +2097,13 @@ impl Desk {
             seconds,
             shape,
             pictures,
-            wording: if worded.prompt.is_some() {
+            wording: if worded.prompt.is_some() || !worded.clip_prompts.is_empty() {
                 Wording::Given
             } else {
                 Wording::Written
             },
             prompt: worded.prompt,
+            clip_prompts: worded.clip_prompts,
             gist: None,
             label,
             place: 0,
@@ -2168,8 +2274,10 @@ impl Desk {
             *job = before;
             return Err(Missing::Storage(e.to_string()));
         }
-        // what the making before saved in ComfyUI's output directory, before it begins anew:
-        // a still's steps on the way, or what a take that stopped or failed left
+        // what the making before saved in ComfyUI's output directory (or locally for a chained
+        // video), before it begins anew: a still's steps on the way, or what a take that stopped
+        // or failed left
+        self.remove_chain_files(job, n);
         self.sweep(&[job::stem(id, n)]);
         let again = job.clone();
         drop(book);
@@ -2419,11 +2527,19 @@ impl Desk {
                 if whole {
                     upload_names(&dir, job)
                 } else {
-                    takes
-                        .iter()
-                        .filter(|take| take.uses_upscale())
-                        .map(|take| upscale::upload_name(&id, take.n))
-                        .collect()
+                    let clips = job.chain_clips();
+                    let mut names = Vec::new();
+                    for take in &takes {
+                        if take.uses_upscale() {
+                            names.push(upscale::upload_name(&id, take.n));
+                        }
+                        if clips > 1 && !take.is_pure_upscale() {
+                            for k in 1..clips {
+                                names.push(shot::chain_latent_upload_name(&id, take.n, k));
+                            }
+                        }
+                    }
+                    names
                 }
             };
             let owing = Owing::of(job, &went, uploads);
@@ -2483,6 +2599,9 @@ impl Desk {
             }
         }
         for take in &gone.takes {
+            if !gone.whole {
+                self.remove_chain_files(&gone.job, take.n);
+            }
             self.remove_made(&gone.job, take);
         }
         let _ = std::fs::remove_file(&gone.left);
@@ -3026,8 +3145,8 @@ impl Desk {
         }
     }
 
-    /// The names a job's pictures (and any uploaded source videos for upscale takes) are
-    /// uploaded to ComfyUI under.
+    /// The names a job's pictures (and any uploaded source videos or portable motion-context
+    /// latents) are uploaded to ComfyUI under.
     fn uploads_of(&self, job: &Job) -> Vec<String> {
         let mut names = Vec::new();
         for (_, kept) in job.every_picture() {
@@ -3035,9 +3154,15 @@ impl Desk {
                 names.push(picture::upload_name(&bytes, picture::ext(&kept.file)));
             }
         }
+        let clips = job.chain_clips();
         for take in &job.takes {
             if take.uses_upscale() {
                 names.push(upscale::upload_name(&job.id, take.n));
+            }
+            if clips > 1 && !take.is_pure_upscale() {
+                for k in 1..clips {
+                    names.push(shot::chain_latent_upload_name(&job.id, take.n, k));
+                }
             }
         }
         names
@@ -3258,6 +3383,13 @@ impl Desk {
                             prompts,
                             gists,
                         });
+                    } else if job.kind == Kind::Video && worded.len() > 1 {
+                        let gist = worded.first().and_then(|(_, gist)| said(gist.clone()));
+                        let clip_prompts: Vec<String> =
+                            worded.into_iter().map(|(prompt, _)| prompt).collect();
+                        job.prompt = clip_prompts.first().cloned();
+                        job.clip_prompts = clip_prompts;
+                        job.gist = gist;
                     } else {
                         let mut worded = worded.into_iter();
                         let (prompt, gist) = worded.next().unwrap_or_default();
@@ -3356,14 +3488,15 @@ impl Desk {
         let owes = began && book.shelf.r18(&book.jobs[at].label);
         let job = &mut book.jobs[at];
         let steps = !job.steps.is_empty();
+        let chained = job.chain_clips() > 1;
         let Some(take) = job.take_mut(n) else {
             return;
         };
         change(take);
         take.owed.leftovers = owes;
-        // what the steps of a still (or stage 1 of a two-stage video upscale) that was not made
-        // saved on the way goes: it is made anew from its first step, if at all
-        let unmade = (steps || take.two_stage_upscale())
+        // what the steps of a still, the clips of a chained video, or stage 1 of a two-stage
+        // video upscale that was not made saved on the way goes: it is made anew from step 1
+        let unmade = (steps || chained || take.two_stage_upscale())
             && matches!(take.phase, Phase::Failed | Phase::Cancelled);
         if unmade {
             take.midway.clear();
@@ -3373,6 +3506,9 @@ impl Desk {
         let discard = take.owed.discard;
         if owes {
             job.pictures_left = true;
+        }
+        if unmade && chained {
+            self.remove_chain_files(job, n);
         }
         if !discard {
             self.save(job);
@@ -3958,8 +4094,26 @@ impl Desk {
                 };
                 let written = self.write(&ask).await?;
                 let refs = job.pictures.refs.len();
-                let prompt = rewrite::with_tags(&written.prompt(job.seconds), refs, &written.shows);
-                Ok(vec![(prompt, written.said())])
+                let clips = job.chain_clips();
+                if clips > 1 {
+                    let split =
+                        written.chain_prompts(clips, job.seconds, job.pictures.last.is_some());
+                    let gist = written.said();
+                    Ok(split
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, clip)| {
+                            (
+                                rewrite::with_tags(&clip, refs, &written.shows),
+                                if i == 0 { gist.clone() } else { String::new() },
+                            )
+                        })
+                        .collect())
+                } else {
+                    let prompt =
+                        rewrite::with_tags(&written.prompt(job.seconds), refs, &written.shows);
+                    Ok(vec![(prompt, written.said())])
+                }
             }
             Kind::Still => {
                 let count = 1 + job.steps.len();
@@ -4097,6 +4251,31 @@ impl Desk {
         self.comfy.upload(&name, bytes).await
     }
 
+    /// Uploads the locally saved portable motion-context latent of clip `clip_index` (from 1)
+    /// to ComfyUI's `input/` directory so clip `clip_index + 1` can load it via `folder="input"`.
+    async fn hand_over_latent(
+        &self,
+        job: &Job,
+        take_n: u32,
+        clip_index: usize,
+        ran: &Mutex<Ran>,
+    ) -> Result<String, String> {
+        let kept = job::kept_chain_latent(take_n, clip_index);
+        let path = self.dir(job).join(&kept);
+        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let name = shot::chain_latent_upload_name(&job.id, take_n, clip_index);
+        {
+            let mut guard = ran
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.began = true;
+            if !guard.uploads.contains(&name) {
+                guard.uploads.push(name.clone());
+            }
+        }
+        self.comfy.upload(&name, bytes).await
+    }
+
     /// Makes one take, a video or a still, and answers with its file, relative to ComfyUI's
     /// output directory. A take a stopped server left under way goes on from where its record
     /// says it was: one that was queued is followed.
@@ -4111,6 +4290,8 @@ impl Desk {
     async fn make(&self, job: &Job, take: &Take, ran: &Mutex<Ran>) -> Result<Made, Failure> {
         let pure_upscale = take.upscaled_from.is_some();
         let two_stage = take.two_stage_upscale();
+        let chain_clips = if pure_upscale { 1 } else { job.chain_clips() };
+        let is_chain = job.kind == Kind::Video && chain_clips > 1;
         let (video, _) = job.made_with(take);
         let models = job.step_models(Some(take));
         let prompts: Vec<String> = if pure_upscale {
@@ -4144,20 +4325,29 @@ impl Desk {
                     )
                 }
             };
-            self.update(&job.id, |job| {
-                let mut kept = kept.into_iter();
-                job.prompt = kept.next();
-                for (step, prompt) in job.steps.iter_mut().zip(kept) {
-                    step.prompt = Some(prompt);
-                }
-            });
+            if job.kind == Kind::Still || job.clip_prompts.is_empty() {
+                self.update(&job.id, |job| {
+                    let mut kept = kept.into_iter();
+                    job.prompt = kept.next();
+                    for (step, prompt) in job.steps.iter_mut().zip(kept) {
+                        step.prompt = Some(prompt);
+                    }
+                });
+            }
             prompts
         };
 
         let comfyui = failure(Stage::Comfyui);
+        if is_chain && !self.ffmpeg {
+            return Err(comfyui(
+                "ffmpeg and ffprobe are required to join chained long videos".into(),
+            ));
+        }
         let parts = job.parts(take);
         let count = if pure_upscale {
             1
+        } else if is_chain {
+            chain_clips + usize::from(two_stage)
         } else if two_stage {
             2
         } else {
@@ -4173,10 +4363,28 @@ impl Desk {
             if part.to <= midway.len() {
                 continue;
             }
-            let stage_upscale = pure_upscale || (two_stage && i == 1);
-            if two_stage && i == 1 {
+            let stage_upscale = pure_upscale || (two_stage && i + 1 == parts.len());
+            if two_stage && i + 1 == parts.len() {
                 self.update_take(&job.id, take.n, |t| t.upscaling = true);
             }
+            let chain = (is_chain && !stage_upscale).then_some((part.from, chain_clips));
+            let handed = if stage_upscale && is_chain {
+                let joined_name = job::kept_chain_joined(take.n);
+                let joined_path = self.dir(job).join(&joined_name);
+                if !joined_path.is_file() {
+                    let clip_paths: Vec<PathBuf> = midway
+                        .iter()
+                        .take(chain_clips)
+                        .map(|file| self.dir(job).join(file))
+                        .collect();
+                    export::concat_chain(&clip_paths, &joined_path)
+                        .await
+                        .map_err(&comfyui)?;
+                }
+                Some(joined_name)
+            } else {
+                (part.from.checked_sub(2)).and_then(|k| midway.get(k).cloned())
+            };
             let with = if stage_upscale {
                 let upscale = self
                     .config
@@ -4203,7 +4411,8 @@ impl Desk {
             let piece = Piece {
                 part: *part,
                 of: count,
-                handed: (part.from.checked_sub(2)).and_then(|k| midway.get(k).cloned()),
+                handed,
+                chain,
                 with,
             };
             let with = &piece.with;
@@ -4251,18 +4460,74 @@ impl Desk {
                 .followed(job, take, &prompts, &id, ran, unasked, &piece)
                 .await
                 .map_err(|failure| in_steps(failure, *part, parts.len()))?;
+            if let Some((clip_idx, total)) = piece.chain {
+                let kept_clip = job::kept_chain_clip(take.n, clip_idx);
+                self.take_chain_file(job, &made.file, &kept_clip)
+                    .await
+                    .map_err(&comfyui)?;
+                if clip_idx < total {
+                    let latent = made.latent.as_deref().ok_or_else(|| {
+                        comfyui(format!(
+                            "clip {clip_idx} of {total}: ComfyUI finished without saving its motion-context latent"
+                        ))
+                    })?;
+                    let kept_latent = job::kept_chain_latent(take.n, clip_idx);
+                    self.take_chain_file(job, latent, &kept_latent)
+                        .await
+                        .map_err(&comfyui)?;
+                }
+                self.take_out(&id).await;
+                midway.push(kept_clip);
+                if i + 1 == parts.len() {
+                    let clip_paths: Vec<PathBuf> =
+                        midway.iter().map(|file| self.dir(job).join(file)).collect();
+                    let final_name = job::kept(Kind::Video, take.n);
+                    let final_path = self.dir(job).join(&final_name);
+                    export::concat_chain(&clip_paths, &final_path)
+                        .await
+                        .map_err(&comfyui)?;
+                    self.remove_chain_files(job, take.n);
+                    midway.clear();
+                    let started = started.unwrap_or_else(Instant::now);
+                    self.update_take(&job.id, take.n, |take| {
+                        take.took.generating = Some(started.elapsed().as_secs_f64());
+                    });
+                    return Ok(Made {
+                        file: final_name,
+                        midway,
+                        latent: None,
+                    });
+                }
+                let on = midway.clone();
+                self.update_take(&job.id, take.n, |take| {
+                    take.midway = on;
+                    take.prompt_id = None;
+                    take.sends = 0;
+                });
+                info!(
+                    job = %job.id,
+                    take = take.n,
+                    clip = clip_idx,
+                    total,
+                    "chained clip finished"
+                );
+                continue;
+            }
             let made = self
                 .ensure_made_local(job, take.n, made, midway.len(), i + 1 == parts.len())
                 .await
                 .map_err(&comfyui)?;
             midway.extend(made.midway);
             if i + 1 == parts.len() {
-                // Reclaim the intermediate Stage 1 video file after two-stage SeedVR2 finishes.
+                // Reclaim intermediate Stage 1 / chained clip files after two-stage SeedVR2 finishes.
                 if two_stage {
                     for temp in midway.drain(..) {
                         if let Some(path) = self.lies(job, &temp) {
                             let _ = std::fs::remove_file(path);
                         }
+                    }
+                    if is_chain {
+                        self.remove_chain_files(job, take.n);
                     }
                 }
                 let started = started.unwrap_or_else(Instant::now);
@@ -4272,6 +4537,7 @@ impl Desk {
                 return Ok(Made {
                     file: made.file,
                     midway,
+                    latent: None,
                 });
             }
             // The picture of its last step is the one the next part changes. Its entry goes
@@ -4288,6 +4554,24 @@ impl Desk {
             info!(job = %job.id, take = take.n, steps = part.to, "the steps of one model are made");
         }
         Err(comfyui("the take has no step left to make".into()))
+    }
+
+    /// Moves or downloads a ComfyUI output file (`relative`) for a chained video clip or latent
+    /// into the job directory under `kept_name`, removing the ComfyUI output copy when local.
+    async fn take_chain_file(
+        &self,
+        job: &Job,
+        relative: &str,
+        kept_name: &str,
+    ) -> Result<(), String> {
+        let dest = self.dir(job).join(kept_name);
+        let local = self.config.output_dir.join(relative);
+        if local.is_file() {
+            carry(&local, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+            return Ok(());
+        }
+        let bytes = self.comfy.fetch_view(relative).await?;
+        keep_file(&dest, &bytes).map_err(|e| format!("{}: {e}", dest.display()))
     }
 
     /// Ensures output files reported by ComfyUI exist locally: when a file is absent from
@@ -4418,7 +4702,15 @@ impl Desk {
             With::Upscale(upscale) => self.upscale_graph(job, take, piece, upscale, ran).await?,
             With::Video(_) | With::Still(_) => {
                 let names = self.hand_over(job, ran).await.map_err(&comfyui)?;
-                self.graph(job, take, prompts, names, piece)
+                let prev_latent = match piece.chain {
+                    Some((clip_idx, _)) if clip_idx > 1 => Some(
+                        self.hand_over_latent(job, take.n, clip_idx - 1, ran)
+                            .await
+                            .map_err(&comfyui)?,
+                    ),
+                    _ => None,
+                };
+                self.graph(job, take, prompts, names, prev_latent.as_deref(), piece)
             }
         };
         // from here on ComfyUI holds this model, or is about to, and the prompt is the desk's
@@ -4471,12 +4763,87 @@ impl Desk {
     /// the steps, and `names` the job's pictures as ComfyUI knows them, in the order of
     /// [`Job::every_picture`]. A part after the first changes the picture the part before it
     /// made, where ComfyUI saved it.
+    #[allow(clippy::too_many_arguments)]
+    fn video_graph(
+        &self,
+        job: &Job,
+        take: &Take,
+        choice: &Choice,
+        prompts: &[String],
+        first: Option<&str>,
+        last: Option<&str>,
+        refs: &[String],
+        prev_latent: Option<&str>,
+        piece: &Piece,
+        stem: &str,
+        r18: bool,
+    ) -> Value {
+        let mut effective = choice.clone();
+        if let Some(steps) = take.sample_steps {
+            effective.steps = steps;
+        }
+        let megapixels = take.megapixels.unwrap_or(self.config.video.megapixels);
+        if let Some((clip_idx, total)) = piece.chain {
+            let clip_prompt = prompts
+                .get(clip_idx - 1)
+                .or_else(|| prompts.first())
+                .map_or("", String::as_str);
+            let video_prefix = job::chain_clip_prefix(stem, clip_idx);
+            let save_latent_prefix = (clip_idx < total).then(|| job::chain_latent_prefix(stem));
+            let keep_tail = clip_idx == total && last.is_some();
+            return shot::chain_graph(
+                &self.config.model,
+                &effective,
+                &Shot {
+                    prompt: clip_prompt,
+                    seed: shot::chain_seed(take.seed, clip_idx),
+                    seconds: job.seconds,
+                    shape: job.shape,
+                    megapixels,
+                    first,
+                    last,
+                    refs,
+                    prefix: &video_prefix,
+                },
+                &shot::ChainClip {
+                    index: clip_idx,
+                    total,
+                    prev_latent,
+                    save_latent_prefix: save_latent_prefix.as_deref(),
+                    keep_tail,
+                },
+            );
+        }
+        let prompt = prompts.first().map_or("", String::as_str);
+        let video_prefix = if piece.part.from == piece.of {
+            job::prefix(stem, r18)
+        } else {
+            job::midway_prefix(stem, piece.part.from, r18)
+        };
+        shot::graph(
+            &self.config.model,
+            &effective,
+            &Shot {
+                prompt,
+                seed: take.seed,
+                seconds: job.seconds,
+                shape: job.shape,
+                megapixels,
+                first,
+                last,
+                refs,
+                prefix: &video_prefix,
+            },
+        )
+    }
+
     fn graph(
         &self,
         job: &Job,
         take: &Take,
         prompts: &[String],
         names: Vec<String>,
+        prev_latent: Option<&str>,
         piece: &Piece,
     ) -> Value {
         let mut names = names.into_iter();
@@ -4493,75 +4860,64 @@ impl Desk {
         let prompt = prompts.first().map_or("", String::as_str);
         // what is made under an R18 label is saved apart from the first
         let r18 = self.in_zone(&job.id);
-        // every step saves its picture; the last one's is the take's
-        let count = 1 + steps.len();
-        let prefixes: Vec<String> = (1..=count)
-            .map(|k| {
-                if k == count {
-                    job::prefix(&stem, r18)
-                } else {
-                    job::midway_prefix(&stem, k, r18)
-                }
-            })
-            .collect();
         let Part { from, to } = piece.part;
-        let prefix = &prefixes[from - 1];
-        // the steps of the part after its first: each changes the picture of the one before
-        let then: Vec<Then> = (from + 1..=to)
-            .map(|k| Then {
-                prompt: prompts.get(k - 1).map_or("", String::as_str),
-                refs: &steps[k - 2],
-                prefix: &prefixes[k - 1],
-            })
-            .collect();
-        // the first step of a part after the first changes the picture the part before made
-        let handed = piece.handed.as_deref().map(still::from_output);
-        let (prompt, base, refs) = if from == 1 {
-            (prompt, base, &refs)
-        } else {
-            let prompt = prompts.get(from - 1).map_or("", String::as_str);
-            (prompt, handed, &steps[from - 2])
-        };
         match &piece.with {
-            With::Video(choice) => {
-                let mut effective = choice.clone();
-                if let Some(steps) = take.sample_steps {
-                    effective.steps = steps;
-                }
-                let video_prefix = if piece.part.from == piece.of {
-                    job::prefix(&stem, r18)
+            With::Video(choice) => self.video_graph(
+                job,
+                take,
+                choice,
+                prompts,
+                first.as_deref(),
+                last.as_deref(),
+                &refs,
+                prev_latent,
+                piece,
+                &stem,
+                r18,
+            ),
+            With::Still(choice) => {
+                // every step saves its picture; the last one's is the take's
+                let count = 1 + steps.len();
+                let prefixes: Vec<String> = (1..=count)
+                    .map(|k| {
+                        if k == count {
+                            job::prefix(&stem, r18)
+                        } else {
+                            job::midway_prefix(&stem, k, r18)
+                        }
+                    })
+                    .collect();
+                let prefix = &prefixes[from - 1];
+                // the steps of the part after its first: each changes the picture of the one before
+                let then: Vec<Then> = (from + 1..=to)
+                    .map(|k| Then {
+                        prompt: prompts.get(k - 1).map_or("", String::as_str),
+                        refs: &steps[k - 2],
+                        prefix: &prefixes[k - 1],
+                    })
+                    .collect();
+                // the first step of a part after the first changes the picture the part before made
+                let handed = piece.handed.as_deref().map(still::from_output);
+                let (prompt, base, refs) = if from == 1 {
+                    (prompt, base, &refs)
                 } else {
-                    job::midway_prefix(&stem, piece.part.from, r18)
+                    let prompt = prompts.get(from - 1).map_or("", String::as_str);
+                    (prompt, handed, &steps[from - 2])
                 };
-                shot::graph(
-                    &self.config.model,
-                    &effective,
-                    &Shot {
+                still::graph(
+                    choice,
+                    &Still {
                         prompt,
-                        seed: take.seed,
-                        seconds: job.seconds,
+                        // each step from a noise of its own, counted from the first of the take
+                        seed: still::step_seed(take.seed, from),
                         shape: job.shape,
-                        megapixels: take.megapixels.unwrap_or(self.config.video.megapixels),
-                        first: first.as_deref(),
-                        last: last.as_deref(),
+                        base: base.as_deref(),
                         refs,
-                        prefix: &video_prefix,
+                        prefix,
+                        then: &then,
                     },
                 )
             }
-            With::Still(choice) => still::graph(
-                choice,
-                &Still {
-                    prompt,
-                    // each step from a noise of its own, counted from the first of the take
-                    seed: still::step_seed(take.seed, from),
-                    shape: job.shape,
-                    base: base.as_deref(),
-                    refs,
-                    prefix,
-                    then: &then,
-                },
-            ),
             With::Upscale(_) => unreachable!("upscale graphs are built in Desk::queue"),
         }
     }
@@ -4672,23 +5028,23 @@ impl Desk {
                             Shown::NoLog
                         };
                     // what the steps of a still saved on the way is kept apart from the still
-                    let (told, midway) = apart(told, &stem, piece);
+                    let (told, midway, latent) = apart(told, &stem, piece);
                     let lost = told == Progress::Unknown;
                     unknown = if lost { unknown + 1 } else { 0 };
                     let saved = if lost {
                         let dir = self.config.output_dir.clone();
                         let of = stem.clone();
-                        let (part, count) = (piece.part, piece.of);
-                        tokio::task::spawn_blocking(move || saved(&dir, &of, part, count))
+                        let (part, count, chain) = (piece.part, piece.of, piece.chain);
+                        tokio::task::spawn_blocking(move || saved(&dir, &of, part, count, chain))
                             .await
                             .ok()
                             .flatten()
                     } else {
                         None
                     };
-                    let (saved, midway) = match saved {
-                        Some(made) => (Some(made.file), made.midway),
-                        None => (None, midway),
+                    let (saved, midway, latent) = match saved {
+                        Some(made) => (Some(made.file), made.midway, made.latent),
+                        None => (None, midway, latent),
                     };
                     // a prompt lost to a ComfyUI that gpu-switch started anew was sent once
                     let anew = self.leasing().anew;
@@ -4698,7 +5054,13 @@ impl Desk {
                             .and_then(|job| job.take(n).map(|take| take.sends > 1))
                             .unwrap_or(false);
                     match follow::next(&told, unknown, saved.as_deref(), resent) {
-                        Next::Take(file) => return Ok(Made { file, midway }),
+                        Next::Take(file) => {
+                            return Ok(Made {
+                                file,
+                                midway,
+                                latent,
+                            });
+                        }
                         Next::Fail(message) => return Err(comfyui(message)),
                         Next::Wait => seen,
                         Next::Resend => {
@@ -4814,19 +5176,22 @@ fn again(what: &str, restarted: bool) -> String {
 }
 
 /// What a take made: the file of its video or still, relative to ComfyUI's output directory
-/// as ComfyUI names it, and the pictures the steps of a still made on the way, in their order.
+/// as ComfyUI names it, the pictures the steps of a still made on the way, and (for an
+/// intermediate clip of a chained video) the portable motion-context latent ComfyUI saved.
 struct Made {
     file: String,
     midway: Vec<String>,
+    latent: Option<String>,
 }
 
 /// One graph of a take: the steps of its part, of how many the take has, the picture its first
-/// step changes, where the part before it saved that in ComfyUI's output directory, and the
-/// model it is made with. A video, or a still of one model, is one part of all of its steps.
+/// step changes, where the part before it saved that in ComfyUI's output directory, optional
+/// chained-video clip position `(clip_index, total_clips)`, and the model it is made with.
 struct Piece {
     part: Part,
     of: usize,
     handed: Option<String>,
+    chain: Option<(usize, usize)>,
     with: With,
 }
 
@@ -4853,20 +5218,30 @@ fn part_made(
 }
 
 /// What ComfyUI says of the prompt of a part of the take whose [`job::stem`] is `stem`: what
-/// it made, and the pictures its steps saved on the way to it, in their order.
-fn apart(told: Progress, stem: &str, piece: &Piece) -> (Progress, Vec<String>) {
+/// it made, the pictures its steps saved on the way to it, and any portable motion-context
+/// latent saved for a chained clip.
+fn apart(told: Progress, stem: &str, piece: &Piece) -> (Progress, Vec<String>, Option<String>) {
     let Progress::Done(files) = told else {
-        return (told, Vec::new());
+        return (told, Vec::new(), None);
     };
-    let (made, midway) = part_made(files, stem, piece.part, piece.of);
-    (Progress::Done(made), midway)
+    let (latents, rest): (Vec<String>, Vec<String>) = files
+        .into_iter()
+        .partition(|file| job::is_chain_latent(file));
+    let (made, midway) = part_made(rest, stem, piece.part, piece.of);
+    (Progress::Done(made), midway, latents.into_iter().next())
 }
 
 /// What ComfyUI saved and finished for part `part` of the `count` steps of the take whose
 /// [`job::stem`] is `id` in its output directory `output`, relative to that directory: the
-/// still or the video, or the picture of the part's last step, and the pictures its steps
-/// made on the way.
-fn saved(output: &Path, id: &str, part: Part, count: usize) -> Option<Made> {
+/// still or the video, or the picture of the part's last step, the pictures its steps made on
+/// the way, and (for an intermediate chained clip) its saved motion-context latent if present.
+fn saved(
+    output: &Path,
+    id: &str,
+    part: Part,
+    count: usize,
+    chain: Option<(usize, usize)>,
+) -> Option<Made> {
     // the directory and the name of each file
     let mut names: Vec<(&str, String)> = job::SAVED_IN
         .into_iter()
@@ -4890,7 +5265,18 @@ fn saved(output: &Path, id: &str, part: Part, count: usize) -> Option<Made> {
         .collect();
     let (made, midway) = part_made(files, id, part, count);
     let file = made.into_iter().next()?;
-    Some(Made { file, midway })
+    let latent = chain.and_then(|(clip_idx, total)| {
+        if clip_idx >= total {
+            return None;
+        }
+        let rel = format!("{}/{id}_{clip_idx:05}.safetensors", job::CHAIN_LATENTS_DIR);
+        output.join(&rel).is_file().then_some(rel)
+    });
+    Some(Made {
+        file,
+        midway,
+        latent,
+    })
 }
 
 /// A failure of the part `part` of a take of `parts`: where there are several, it says which
@@ -4959,6 +5345,7 @@ fn imported_keyframe_job(
         pictures: Pictures::default(),
         wording: Wording::Given,
         prompt: None,
+        clip_prompts: Vec::new(),
         gist: None,
         label,
         place: 0,
@@ -5113,6 +5500,46 @@ mod tests {
         assert_eq!(
             set("夕方の海辺。", "", false, Some("A cat.")),
             Err(Refusal::SettingNotTaken)
+        );
+    }
+
+    #[test]
+    fn clip_prompts_bypass_llm_validate_entries_and_keep_title() {
+        let clips = vec![" Clip 1 ".to_owned(), "Clip 2\n".to_owned()];
+        let worded = Worded::of_with_clips("", "長いダンス", false, None, &clips).expect("valid");
+        assert_eq!(worded.instruction, "長いダンス");
+        assert_eq!(worded.prompt.as_deref(), Some("Clip 1"));
+        assert_eq!(worded.clip_prompts, vec!["Clip 1", "Clip 2"]);
+        assert!(!worded.raw);
+
+        // Without an instruction title, clip 1 becomes the displayed title.
+        let untitled = Worded::of_with_clips("", "  ", false, None, &clips).expect("valid");
+        assert_eq!(untitled.instruction, "Clip 1");
+        assert_eq!(untitled.clip_prompts, vec!["Clip 1", "Clip 2"]);
+
+        // A single clip_prompt behaves like a single direct prompt.
+        let one =
+            Worded::of_with_clips("", "タイトル", false, None, &["Only".into()]).expect("one");
+        assert_eq!(one.prompt.as_deref(), Some("Only"));
+        assert!(one.clip_prompts.is_empty());
+
+        // Conflicts, settings, empties, and excess clip counts are refused.
+        assert_eq!(
+            Worded::of_with_clips("", "タイトル", false, Some("single"), &clips),
+            Err(Refusal::ClipPromptsConflict)
+        );
+        assert_eq!(
+            Worded::of_with_clips("背景", "タイトル", false, None, &clips),
+            Err(Refusal::SettingNotTaken)
+        );
+        assert_eq!(
+            Worded::of_with_clips("", "", false, None, &["Clip 1".into(), "  ".into()]),
+            Err(Refusal::ClipPromptEmpty(2))
+        );
+        let too_many = vec!["x".to_owned(); shot::MAX_CHAIN_CLIPS + 1];
+        assert_eq!(
+            Worded::of_with_clips("", "", false, None, &too_many),
+            Err(Refusal::TooManyClips(shot::MAX_CHAIN_CLIPS))
         );
     }
 

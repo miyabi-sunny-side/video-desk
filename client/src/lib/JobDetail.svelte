@@ -265,7 +265,11 @@
     if (atMade) {
       return null;
     }
-    const said = status({ ...at, kind: job.kind }, now, usual(at));
+    const said = status(
+      { ...at, kind: job.kind, chain_clips: job.chain_clips },
+      now,
+      usual(at),
+    );
     const reason = at.failure?.message ?? null;
     return said.text || reason
       ? { text: said.text ? said : null, reason }
@@ -295,7 +299,11 @@
   });
 
   function nameOf(take: Take): string {
-    const said = status({ ...take, kind: job.kind }, now, usual(take)).text;
+    const said = status(
+      { ...take, kind: job.kind, chain_clips: job.chain_clips },
+      now,
+      usual(take),
+    ).text;
     return takeName(
       take,
       said || "出来た",
@@ -1286,7 +1294,7 @@
       {/if}
 
       <!-- 4. Technical details & reference pictures (collapsed by default) -->
-      {#if pictures.length > 0 || job.failure || job.prompt || job.gist || with_ || several}
+      {#if pictures.length > 0 || job.failure || job.prompt || (job.clip_prompts?.length ?? 0) > 0 || job.gist || with_ || several}
         <details>
           <summary>詳しく</summary>
           {#if pictures.length > 0}
@@ -1318,7 +1326,7 @@
                 <pre>{step.prompt}</pre>
               {/if}
             {/each}
-            {#if midway.length > 0}
+            {#if still && midway.length > 0}
               <div class="midway">
                 {#each midway as url, k (url)}
                   <a href={url} target="_blank" rel="noopener">
@@ -1327,6 +1335,14 @@
                 {/each}
               </div>
             {/if}
+          {:else if !still && job.clip_prompts && job.clip_prompts.length > 1}
+            {#if (finished || anyMade) && job.gist}
+              <p class="said">{job.gist}</p>
+            {/if}
+            {#each job.clip_prompts as clipPrompt, k (k)}
+              <p class="said">クリップ {k + 1}</p>
+              <pre>{clipPrompt}</pre>
+            {/each}
           {:else}
             {#if (finished || anyMade) && job.gist}
               <p class="said">{job.gist}</p>

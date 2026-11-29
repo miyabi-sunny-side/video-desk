@@ -330,6 +330,13 @@ def held_for(pid):
     """Whether prompt `pid` stays unfinished."""
     if held_back():
         return True
+    if flag("hold_from"):
+        try:
+            limit = int(open(path("hold_from")).read().strip())
+            if pid in entries and entries.index(pid) + 1 >= limit:
+                return True
+        except (OSError, ValueError):
+            pass
     return flag("hold_generate") and not is_upscale_graph(graphs.get(pid, {}))
 
 
@@ -392,9 +399,18 @@ class Comfy(Base):
             note(self.service, "GET", self.path)
             qs = urllib.parse.parse_qs(url.query)
             filename = (qs.get("filename") or [""])[0]
+            subfolder = (qs.get("subfolder") or [""])[0]
             if filename.endswith(".png"):
                 data = png(64, 36, (200, 120, 30))
                 ct = "image/png"
+            elif filename.endswith(".safetensors"):
+                stored = path(os.path.join("output", subfolder, filename))
+                if os.path.isfile(stored):
+                    with open(stored, "rb") as f:
+                        data = f.read()
+                else:
+                    data = b"FAKE_H3_LATENT:" + filename.encode()
+                ct = "application/octet-stream"
             else:
                 sample = path(open(path("sample")).read().strip()) if flag("sample") else SAMPLE
                 with open(sample, "rb") as f:
@@ -461,6 +477,17 @@ class Comfy(Base):
             if not flag("remote_only"):
                 shutil.copyfile(sample, path(os.path.join("output", folder, name + "_00001_.mp4")))
             outputs = {"92": {"images": [{"filename": name + "_00001_.mp4", "subfolder": folder, "type": "output"}], "animated": [True]}}
+            for node_id, node in graph.items():
+                if node.get("class_type") == "MiniMaxH3MotionContextSaveLatent":
+                    lat_prefix = node["inputs"]["filename_prefix"]
+                    clip_idx = int(node["inputs"].get("clip_index", 1))
+                    lat_folder, lat_stem = os.path.split(lat_prefix)
+                    lat_name = f"{lat_stem}_{clip_idx:05d}.safetensors"
+                    if not flag("remote_only"):
+                        os.makedirs(path(os.path.join("output", lat_folder)), exist_ok=True)
+                        with open(path(os.path.join("output", lat_folder, lat_name)), "wb") as f:
+                            f.write(f"FAKE_H3_LATENT:{lat_name}".encode())
+                    outputs[node_id] = {"latents": [{"filename": lat_name, "subfolder": lat_folder, "type": "output"}]}
             return self.answer({pid: {"status": {"status_str": "success", "completed": True, "messages": []}, "outputs": outputs}})
         if self.path == "/queue":
             # what has not ended: everything while held, and a stopped prompt until it has left
@@ -557,7 +584,11 @@ class Comfy(Base):
                 queued[0] += 1
                 pid = pid or f"p{queued[0]}"
                 entries.append(pid)
-                prompts[pid] = one(data["prompt"], "filename_prefix")
+                prompts[pid] = (
+                    one(data["prompt"], "filename_prefix", "SaveVideo")
+                    or one(data["prompt"], "filename_prefix", "SaveImage")
+                    or one(data["prompt"], "filename_prefix")
+                )
                 graphs[pid] = data["prompt"]
                 if any(node["class_type"] == "SaveImage" for node in data["prompt"].values()):
                     stills.add(pid)

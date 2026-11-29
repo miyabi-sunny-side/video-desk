@@ -441,6 +441,7 @@ impl Desk {
             && order.instruction.trim().is_empty()
             && !order.raw
             && order.prompt.is_none()
+            && order.clip_prompts.is_empty()
             && order.steps.is_empty()
             && order.refs.is_empty()
             && order.models.is_empty()
@@ -487,6 +488,7 @@ impl Desk {
             shape,
             pictures,
             prompt: Some(first.text.clone()),
+            clip_prompts: Vec::new(),
             wording: Wording::Given,
             gist: None,
             label,

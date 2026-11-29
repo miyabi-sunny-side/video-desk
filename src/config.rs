@@ -939,8 +939,9 @@ impl Default for Video {
     }
 }
 
-/// H3 makes up to about 15 seconds.
-pub const MAX_SECONDS: u32 = 15;
+/// Maximum video length offered, in seconds (lengths over 8 seconds are chained with
+/// `ComfyUI-H3-Motion-Context`).
+pub const MAX_SECONDS: u32 = 60;
 /// H3 takes up to nine reference pictures.
 pub const MAX_REFS: usize = 9;
 
@@ -1586,17 +1587,17 @@ mod tests {
     fn the_lengths_on_offer_are_checked() {
         let with = |video: &str| format!("{SAMPLE}video:\n{video}");
         refused(&with("  seconds: []\n"), Some("/h"), "seconds is empty");
-        refused(&with("  seconds: [5, 16]\n"), Some("/h"), "16 is outside");
+        refused(&with("  seconds: [5, 61]\n"), Some("/h"), "61 is outside");
         refused(&with("  seconds: [0, 5]\n"), Some("/h"), "0 is outside");
         refused(&with("  seconds: [3, 8]\n"), Some("/h"), "default_seconds");
         refused(&with("  megapixels: 4\n"), Some("/h"), "megapixels");
         refused(&with("  max_refs: 10\n"), Some("/h"), "max_refs");
         let config = parse(
-            &with("  seconds: [4, 10]\n  default_seconds: 10\n  max_refs: 2\n"),
+            &with("  seconds: [4, 10, 22, 60]\n  default_seconds: 10\n  max_refs: 2\n"),
             Some("/h"),
         )
         .expect("valid lengths");
-        assert_eq!(config.video.seconds, vec![4, 10]);
+        assert_eq!(config.video.seconds, vec![4, 10, 22, 60]);
         assert_eq!(config.video.max_refs, 2);
         let short = parse(
             &with("  seconds: [1, 15]\n  default_seconds: 1\n"),

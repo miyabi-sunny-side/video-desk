@@ -1061,6 +1061,7 @@
       ...draft,
       setting: "",
       instruction: "",
+      raw: false,
       seed: "",
       count: 1,
       between: null,
@@ -2437,19 +2438,23 @@
               {onkeydown}
             />
           {:else}
-            <textarea
-              bind:this={setting}
-              bind:value={draft.setting}
-              rows="2"
-              aria-label="設定"
-              placeholder="設定：場所・見た目・カメラなど（省略可）"
-              {onkeydown}></textarea>
+            {#if !draft.raw}
+              <textarea
+                bind:this={setting}
+                bind:value={draft.setting}
+                rows="2"
+                aria-label="設定"
+                placeholder="設定：場所・見た目・カメラなど（省略可）"
+                {onkeydown}></textarea>
+            {/if}
             <textarea
               bind:this={words}
               bind:value={draft.instruction}
-              rows="3"
+              rows={draft.raw ? 5 : 3}
               aria-label="タイムライン"
-              placeholder="タイムライン：起きる事を順に（動き・セリフ。日本語で書けます）"
+              placeholder={draft.raw
+                ? "英語プロンプトをそのまま入力（クリップ別に分けるときは --- の行で区切る）"
+                : "タイムライン：起きる事を順に（動き・セリフ。日本語で書けます）"}
               {onkeydown}></textarea>
           {/if}
 
@@ -2605,6 +2610,23 @@
                   bind:value={draft.seed}
                 />
               </label>
+              {#if !still}
+                <label class="direct">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(draft.raw)}
+                    onchange={(event) => {
+                      if (draft) {
+                        draft.raw = event.currentTarget.checked;
+                      }
+                    }}
+                  />
+                  <span
+                    >LLM を使わずプロンプトをそのまま送る（---
+                    行でクリップ分割）</span
+                  >
+                </label>
+              {/if}
             </div>
           </details>
         </form>
@@ -3371,6 +3393,14 @@
         background: var(--c-surface-raised)
         color: var(--c-on-surface)
         font-size: var(--fs-sm)
+
+    .direct
+      display: flex
+      align-items: center
+      gap: var(--sp-2)
+      color: var(--c-muted)
+      font-size: var(--fs-sm)
+      cursor: pointer
 
   .problem
     margin: 0

@@ -255,6 +255,37 @@ pub(crate) async fn probe(file: &Path) -> Result<Facts, String> {
     join::facts(&serde_json::from_slice(&told).map_err(|e| e.to_string())?)
 }
 
+/// Concatenates the trimmed clips of a single chained video take into `out` via `ffmpeg`'s
+/// decode-and-concat filtergraph, preserving the clips' sample rate (e.g. 32 kHz) without AAC
+/// packet-boundary clicks, then atomically renames the finished MP4 into place.
+pub(crate) async fn concat_chain(clips: &[PathBuf], out: &Path) -> Result<(), String> {
+    if clips.is_empty() {
+        return Err("no clips to join".into());
+    }
+    let mut probed = Vec::with_capacity(clips.len());
+    for file in clips {
+        let facts = probe(file)
+            .await
+            .map_err(|e| format!("{}: {e}", file.display()))?;
+        probed.push((file.clone(), facts));
+    }
+    let all_facts: Vec<Facts> = probed.iter().map(|(_, facts)| facts.clone()).collect();
+    let frame = join::fit_frame(&all_facts).ok_or("no clips to join")?;
+    let mut tmp_name = out.file_name().unwrap_or_default().to_owned();
+    tmp_name.push(".part");
+    let tmp = out.with_file_name(tmp_name);
+    let args = join::fit_args(&probed, &frame, &tmp);
+    let ran = run_tool("ffmpeg", args, JOINING).await;
+    if let Err(e) = ran {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    std::fs::rename(&tmp, out).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("{}: {e}", out.display())
+    })
+}
+
 /// Writes down what an export was begun with, beside the file it joins into.
 fn write_down(run: &Run) -> std::io::Result<()> {
     let order = &run.order;

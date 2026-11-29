@@ -17056,4 +17056,217 @@ model:
             "8-step refine preempts still repair, which preempts rough gacha, which preempts cut gacha"
         );
     }
+
+    #[tokio::test]
+    async fn chained_clip_prompts_runs_without_llm_transfers_portable_latents_and_joins_video() {
+        let rig = Rig::set_up(Setup::default()).await;
+        rig.set("llm_down", "");
+        let id = rig
+            .ordered(
+                words("シャーレ執務室で踊る（3クリップ）")
+                    .text("clip_prompt", "Clip 1 opening dance move.")
+                    .text("clip_prompt", "Clip 2 spinning jump.")
+                    .text("clip_prompt", "Clip 3 finishing pose.")
+                    .part("first", file(png(64, 36), "kf1.png"))
+                    .part("last", file(png(64, 36), "kf2.png"))
+                    .part("ref", file(png(64, 36), "sheet.png")),
+            )
+            .await;
+
+        let job = rig.reaches(&id, "done").await;
+        assert_eq!(job["wording"], "given");
+        assert_eq!(job["chain_clips"], 3);
+        assert_eq!(job["clip_prompts"].as_array().map(Vec::len), Some(3));
+        assert!(job["takes"][0].get("midway").is_none());
+        assert!(rig.calls("llm").is_empty(), "offline LLM never contacted");
+
+        let prompts = rig.posts("comfyui", "/prompt");
+        assert_eq!(prompts.len(), 3, "ran 3 sequential Motion Context clips");
+        let (g1, g2, g3) = (
+            &prompts[0]["prompt"],
+            &prompts[1]["prompt"],
+            &prompts[2]["prompt"],
+        );
+        assert_eq!(g1["133"]["inputs"]["prompt"], "Clip 1 opening dance move.");
+        assert_eq!(g1["133"]["inputs"]["length"], 141);
+        assert!(g1.get("pin_first").is_some() && g1.get("pin_last").is_none());
+        assert_eq!(g1["load_lat"]["inputs"]["clip_index"], 0);
+        assert_eq!(g1["mc"]["inputs"]["hold"], "masked");
+        assert_eq!(g1["mc"]["inputs"]["geiru_drop"], true);
+        assert_eq!(
+            g1["save_lat"]["inputs"]["filename_prefix"],
+            format!(".video-desk-latents/{id}")
+        );
+        assert!(g1["trim"]["inputs"].get("geiru_drop").is_some());
+
+        assert_eq!(g2["133"]["inputs"]["prompt"], "Clip 2 spinning jump.");
+        assert!(g2.get("pin_first").is_none() && g2.get("pin_last").is_none());
+        assert_eq!(g2["load_lat"]["inputs"]["clip_index"], 1);
+        assert_eq!(g2["load_lat"]["inputs"]["folder"], "input");
+        assert_eq!(
+            g2["load_lat"]["inputs"]["latent_path"],
+            format!("vd-lat-{id}-c1.safetensors")
+        );
+        assert!(g2.get("save_lat").is_some());
+
+        assert_eq!(g3["133"]["inputs"]["prompt"], "Clip 3 finishing pose.");
+        assert!(g3.get("pin_first").is_none() && g3.get("pin_last").is_some());
+        assert_eq!(g3["load_lat"]["inputs"]["clip_index"], 2);
+        assert_eq!(
+            g3["load_lat"]["inputs"]["latent_path"],
+            format!("vd-lat-{id}-c2.safetensors")
+        );
+        assert!(g3.get("save_lat").is_none());
+        assert!(g3["trim"]["inputs"].get("geiru_drop").is_none());
+
+        let uploads: Vec<String> = rig
+            .posts("comfyui", "/upload/image")
+            .into_iter()
+            .filter_map(|body| body["filename"].as_str().map(str::to_owned))
+            .collect();
+        assert!(uploads.contains(&format!("vd-lat-{id}-c1.safetensors")));
+        assert!(uploads.contains(&format!("vd-lat-{id}-c2.safetensors")));
+
+        let (status, bytes) = rig.bytes(&format!("/api/jobs/{id}/video")).await;
+        assert_eq!(status, 200);
+        assert!(video_desk::follow::whole("video.mp4", &bytes));
+        for dir in [
+            rig.path("output/.video-desk-clips"),
+            rig.path("output/.video-desk-latents"),
+        ] {
+            let any = std::fs::read_dir(&dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .next();
+            assert!(any.is_none(), "no leftovers in {}", dir.display());
+        }
+        let job_files: Vec<String> = std::fs::read_dir(rig.path(&format!("state/jobs/{id}")))
+            .expect("job dir")
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(job_files.iter().all(|name| !name.starts_with("chain-t")));
+    }
+
+    #[tokio::test]
+    async fn chained_video_works_with_remote_only_comfyui_via_get_view() {
+        let mut rig = Rig::stand_ins();
+        let yaml = format!(
+            "{}parallel_upscale: false\nmanage_models: false\n",
+            upscale_presets_yaml(&rig)
+        );
+        rig.start(&yaml).await;
+        rig.set("remote_only", "");
+        rig.set("llm_down", "");
+
+        let id = rig
+            .ordered(
+                words("リモート長尺")
+                    .text("clip_prompt", "Remote clip 1.")
+                    .text("clip_prompt", "Remote clip 2."),
+            )
+            .await;
+        rig.reaches(&id, "done").await;
+
+        let view_paths: Vec<String> = rig
+            .calls("comfyui")
+            .into_iter()
+            .filter(|c| c["method"] == "GET")
+            .filter_map(|c| c["path"].as_str().map(str::to_owned))
+            .filter(|p| p.starts_with("/view?"))
+            .collect();
+        assert!(
+            view_paths.iter().any(|p| p.contains(".mp4")),
+            "fetched clips via GET /view: {view_paths:?}"
+        );
+        assert!(
+            view_paths.iter().any(|p| p.contains(".safetensors")),
+            "fetched portable latent via GET /view: {view_paths:?}"
+        );
+        let (status, bytes) = rig.bytes(&format!("/api/jobs/{id}/video")).await;
+        assert_eq!(status, 200);
+        assert!(video_desk::follow::whole("video.mp4", &bytes));
+    }
+
+    #[tokio::test]
+    async fn chained_video_resumes_from_next_clip_after_server_restart() {
+        let mut rig = Rig::set_up(Setup::default()).await;
+        rig.set("llm_down", "");
+        // Let clip 1 finish cleanly, then hold clip 2 in ComfyUI so we can stop the server mid-chain.
+        rig.set("hold_from", "2");
+
+        let id = rig
+            .ordered(
+                words("再起動テスト")
+                    .text("clip_prompt", "Resume clip 1.")
+                    .text("clip_prompt", "Resume clip 2."),
+            )
+            .await;
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        loop {
+            let job = rig.job(&id).await;
+            let midway = job["takes"][0]["midway"].as_array().map_or(0, Vec::len);
+            if midway == 1 && rig.posts("comfyui", "/prompt").len() == 2 {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for clip 2 to be held: {job}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+
+        // Abruptly restart both video-desk and ComfyUI while clip 2 is running.
+        rig.stop_server();
+        rig.set("comfy_restarted", "");
+        rig.clear("hold_from");
+        rig.start_server().await;
+
+        rig.reaches(&id, "done").await;
+        let prompts = rig.posts("comfyui", "/prompt");
+        let clip1_calls = prompts
+            .iter()
+            .filter(|body| body["prompt"]["133"]["inputs"]["prompt"] == "Resume clip 1.")
+            .count();
+        let clip2_calls = prompts
+            .iter()
+            .filter(|body| body["prompt"]["133"]["inputs"]["prompt"] == "Resume clip 2.")
+            .count();
+        assert_eq!(clip1_calls, 1, "clip 1 was never regenerated after restart");
+        assert_eq!(
+            clip2_calls, 2,
+            "clip 2 was resent cleanly after ComfyUI restart"
+        );
+        let (status, bytes) = rig.bytes(&format!("/api/jobs/{id}/video")).await;
+        assert_eq!(status, 200);
+        assert!(video_desk::follow::whole("video.mp4", &bytes));
+    }
+
+    #[tokio::test]
+    async fn long_video_over_8s_splits_llm_timeline_into_chained_clips() {
+        let mut rig = Rig::stand_ins();
+        let yaml = format!(
+            "{}video:\n  seconds: [1, 3, 5, 8, 15, 22]\n  default_seconds: 5\n",
+            upscale_presets_yaml(&rig)
+        );
+        rig.start(&yaml).await;
+
+        let id = rig
+            .ordered(words("猫が廊下を歩いて振り向き、窓の外を見て笑う").text("seconds", "15"))
+            .await;
+        let job = rig.reaches(&id, "done").await;
+        assert_eq!(job["seconds"], 15);
+        assert_eq!(job["chain_clips"], 4, "15s without last frame uses 4 clips");
+        assert_eq!(
+            job["clip_prompts"].as_array().map(Vec::len),
+            Some(4),
+            "LLM timeline split into 4 clip prompts"
+        );
+        assert_eq!(rig.posts("comfyui", "/prompt").len(), 4);
+        let (status, bytes) = rig.bytes(&format!("/api/jobs/{id}/video")).await;
+        assert_eq!(status, 200);
+        assert!(video_desk::follow::whole("video.mp4", &bytes));
+    }
 }
