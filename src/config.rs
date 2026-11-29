@@ -11,6 +11,14 @@ pub struct Config {
     pub comfyui: String,
     /// The directory ComfyUI saves into. The videos are read from here.
     pub output_dir: PathBuf,
+    /// Run pure upscale takes on a dedicated worker lane in parallel with video/still generation
+    /// (for multi-GPU ComfyUI routers such as `comfy-router`). Defaults to `false`.
+    #[serde(default)]
+    pub parallel_upscale: bool,
+    /// Have the desk call `POST /free` when switching models. Set `false` when a ComfyUI reverse
+    /// proxy manages per-backend model unloading itself. Defaults to `true`.
+    #[serde(default = "default_true")]
+    pub manage_models: bool,
     /// The switch that hands the GPU out. Without it the GPU is taken to be free.
     #[serde(default)]
     pub gpu: Option<Gpu>,
@@ -1145,6 +1153,10 @@ fn validate_upscale(upscale: &Upscale) -> Result<(), String> {
     Ok(())
 }
 
+const fn default_true() -> bool {
+    true
+}
+
 /// Reads the file. `home` replaces a leading `~/` in `output_dir`.
 pub fn parse(yaml: &str, home: Option<&str>) -> Result<Config, String> {
     let mut config: Config = serde_norway::from_str(yaml).map_err(|e| e.to_string())?;
@@ -1154,6 +1166,11 @@ pub fn parse(yaml: &str, home: Option<&str>) -> Result<Config, String> {
         url("gpu.switch", &mut gpu.switch)?;
         if gpu.tenant.is_empty() {
             return Err("gpu.tenant is empty".into());
+        }
+        if config.parallel_upscale {
+            return Err(
+                "parallel_upscale cannot be enabled together with single-GPU gpu-switch".into(),
+            );
         }
     }
     if let Some(depot) = &mut config.depot {
@@ -1234,6 +1251,26 @@ mod tests {
     fn a_file_is_read_with_the_defaults_for_the_video() {
         let config = parse(SAMPLE, Some("/home/u")).expect("the sample is valid");
         assert_eq!(config.comfyui, "http://127.0.0.1:8188", "trailing slash");
+        assert!(
+            !config.parallel_upscale,
+            "parallel_upscale defaults to false"
+        );
+        assert!(config.manage_models, "manage_models defaults to true");
+        let dual = format!(
+            "{}parallel_upscale: true\nmanage_models: false\n",
+            SAMPLE.replace(
+                "gpu:\n  switch: http://127.0.0.1:5017\n  tenant: video\n",
+                ""
+            )
+        );
+        let dual = parse(&dual, Some("/home/u")).expect("dual-lane settings parse");
+        assert!(dual.parallel_upscale, "parallel_upscale enabled");
+        assert!(!dual.manage_models, "manage_models disabled");
+        let conflict = format!("{SAMPLE}parallel_upscale: true\n");
+        assert!(
+            parse(&conflict, Some("/home/u")).is_err(),
+            "parallel_upscale with single-GPU gpu-switch is rejected"
+        );
         assert_eq!(config.llm.url, "http://192.168.1.102:8000/v1");
         assert_eq!(config.output_dir, PathBuf::from("/home/u/comfy/output"));
         assert_eq!(

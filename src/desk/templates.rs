@@ -514,7 +514,7 @@ impl Desk {
         job.add_takes(vec![(None, None)], order.seed, fresh_seed, micros, now());
         job.add_takes(more, None, fresh_seed, micros, now());
         self.admit(&mut job)?;
-        self.wake.notify_one();
+        self.wake_workers();
         Ok(job)
     }
 

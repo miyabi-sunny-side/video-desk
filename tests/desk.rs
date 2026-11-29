@@ -16912,4 +16912,81 @@ model:
             "0.2MP cut falls back to default_cut_upscale, not rough"
         );
     }
+
+    #[tokio::test]
+    async fn parallel_upscale_finishes_while_video_generation_is_still_running() {
+        let mut rig = Rig::stand_ins();
+        let yaml = format!(
+            "{}parallel_upscale: true\nmanage_models: false\n",
+            upscale_presets_yaml(&rig)
+        );
+        rig.start(&yaml).await;
+
+        // 1. Produce a finished source video first
+        let src_id = rig.ordered(words("元動画").text("steps", "2")).await;
+        rig.reaches(&src_id, "done").await;
+
+        // 2. Hold video generation in ComfyUI and start a new video job
+        rig.set("hold_generate", "");
+        let slow_id = rig.ordered(words("生成中の動画").text("steps", "2")).await;
+        rig.reaches(&slow_id, "generating").await;
+
+        // 3. Queue a standalone upscale while slow_id is still generating: upscale lane completes
+        //    in parallel without waiting for slow_id to finish
+        let (status, upscaled) = rig
+            .send(
+                Method::POST,
+                &format!("/api/jobs/{src_id}/takes/1/upscale"),
+                json!({"upscale_preset": "SPAN 2x"}),
+            )
+            .await;
+        assert_eq!(status, 201, "{upscaled}");
+        let up_done = rig.take_reaches(&src_id, 2, "done").await;
+        assert_eq!(up_done["phase"], "done", "upscale finished in parallel");
+
+        let slow_still = rig.job(&slow_id).await;
+        assert_eq!(
+            slow_still["takes"][0]["phase"], "generating",
+            "video generation was still running when upscale completed"
+        );
+
+        // 4. Release video generation and confirm it finishes cleanly too
+        rig.clear("hold_generate");
+        rig.reaches(&slow_id, "done").await;
+        assert!(
+            rig.posts("comfyui", "/free").is_empty(),
+            "manage_models: false delegates /free to the ComfyUI proxy"
+        );
+    }
+
+    #[tokio::test]
+    async fn remote_comfyui_output_is_fetched_via_view_when_absent_from_output_dir() {
+        let mut rig = Rig::stand_ins();
+        let yaml = format!(
+            "{}parallel_upscale: false\nmanage_models: false\n",
+            upscale_presets_yaml(&rig)
+        );
+        rig.start(&yaml).await;
+        rig.set("remote_only", "");
+
+        let id = rig.ordered(words("リモート生成").text("steps", "2")).await;
+        rig.reaches(&id, "done").await;
+
+        let views: Vec<_> = rig
+            .calls("comfyui")
+            .into_iter()
+            .filter(|c| {
+                c["method"] == "GET" && c["path"].as_str().unwrap_or("").starts_with("/view?")
+            })
+            .collect();
+        assert_eq!(
+            views.len(),
+            1,
+            "fetched remote output via GET /view: {views:?}"
+        );
+
+        let (status, bytes) = rig.bytes(&format!("/api/jobs/{id}/video")).await;
+        assert_eq!(status, 200, "serves fetched video from job directory");
+        assert!(!bytes.is_empty(), "downloaded video is non-empty");
+    }
 }

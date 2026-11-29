@@ -139,7 +139,7 @@ impl Desk {
         }
         // the worker looks again: it gives the GPU back once nothing is made, and wakes when
         // the hold runs out
-        self.wake.notify_one();
+        self.wake_workers();
         Ok(self.standing())
     }
 
@@ -161,7 +161,7 @@ impl Desk {
                 }
             }
         }
-        self.wake.notify_one();
+        self.wake_workers();
         Ok(self.standing())
     }
 }

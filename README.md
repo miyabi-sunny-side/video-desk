@@ -235,8 +235,10 @@ usage: video-desk <DESK.yaml> [--state DIR]
 ## The settings file
 
 ```yaml
-comfyui: http://127.0.0.1:8188       # ComfyUI
-output_dir: ~/ComfyUI/output         # where ComfyUI saves; ~/ is the home directory
+comfyui: http://127.0.0.1:8188       # ComfyUI (or a standard ComfyUI proxy such as comfy-router)
+output_dir: ~/ComfyUI/output         # where ComfyUI saves; files absent here are fetched via GET /view
+parallel_upscale: false              # optional: run standalone upscales in parallel with generation
+manage_models: true                  # optional: call POST /free on model swap (false when a proxy manages it)
 
 gpu:                                 # optional: ask gpu-switch for the GPU before a job
   switch: http://127.0.0.1:5017

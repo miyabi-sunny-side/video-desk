@@ -370,6 +370,12 @@ impl Take {
         }
     }
 
+    /// Whether this take is a standalone upscale of an already-finished take.
+    #[must_use]
+    pub fn is_pure_upscale(&self) -> bool {
+        self.upscaled_from.is_some()
+    }
+
     /// Whether this take runs two stages in ComfyUI: standard video generation, then `SeedVR2`.
     #[must_use]
     pub fn two_stage_upscale(&self) -> bool {
@@ -1212,16 +1218,55 @@ pub fn id(stamp: &str, noise: u32) -> String {
     format!("{stamp}-{:04x}", noise & 0xffff)
 }
 
+/// Which kind of takes a worker lane is allowed to claim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lane {
+    /// Single-lane mode: claim any ready take (default).
+    Any,
+    /// Generation lane: claim video and still generation takes (non-pure-upscale).
+    Generate,
+    /// Upscale lane: claim standalone upscale takes in parallel with generation.
+    Upscale,
+}
+
+impl Lane {
+    #[must_use]
+    pub fn accepts(self, take: &Take) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Generate => !take.is_pure_upscale(),
+            Self::Upscale => take.is_pure_upscale(),
+        }
+    }
+}
+
 /// The take to make next, and its job: one the server was making when it stopped, which goes
 /// on from where it was; else, of the takes whose job has its prompt, the one that was asked
 /// for first. A take that waits for the prompt of its job lets the ones behind it go first.
 /// While the queue is `held`, the take under way alone. `jobs` is oldest first.
 #[must_use]
 pub fn next(jobs: &[Job], held: bool) -> Option<(&Job, &Take)> {
+    next_in(jobs, held, Lane::Any, &[])
+}
+
+/// Like [`next`], restricted to takes accepted by `lane` and skipping any `(job_id, take_n)`
+/// currently owned by an active worker.
+#[must_use]
+pub fn next_in<'a>(
+    jobs: &'a [Job],
+    held: bool,
+    lane: Lane,
+    skip: &[(String, u32)],
+) -> Option<(&'a Job, &'a Take)> {
     let takes = || {
-        jobs.iter()
-            .enumerate()
-            .flat_map(|(at, job)| job.takes.iter().map(move |take| (at, job, take)))
+        jobs.iter().enumerate().flat_map(|(at, job)| {
+            job.takes
+                .iter()
+                .filter(move |take| {
+                    lane.accepts(take) && !skip.iter().any(|(id, n)| id == &job.id && *n == take.n)
+                })
+                .map(move |take| (at, job, take))
+        })
     };
     let under_way = takes().find(|(_, _, take)| take.under_way());
     let turn = || {
@@ -3452,5 +3497,47 @@ mod tests {
         still.milestone = true;
         assert!(!still.is_cut(), "stills are neither cut nor rough video");
         assert!(!still.is_rough_video(), "stills are not rough videos");
+    }
+
+    #[test]
+    fn lanes_separate_generation_from_pure_upscale_without_head_of_line_blocking() {
+        let mut gen_job = sample("g1", Phase::Queued);
+        gen_job.prompt = Some("scene one".into());
+        gen_job.takes[0].asked_micros = 100;
+        let mut gen_job2 = sample("g2", Phase::Queued);
+        gen_job2.prompt = Some("scene two".into());
+        gen_job2.takes[0].asked_micros = 200;
+
+        let mut up_job = sample("u1", Phase::Done);
+        let mut up_take = up_job.takes[0].clone();
+        up_take.n = 2;
+        up_take.phase = Phase::Queued;
+        up_take.asked_micros = 300;
+        up_take.upscaled_from = Some(1);
+        up_job.takes.push(up_take);
+
+        let jobs = [gen_job, gen_job2, up_job];
+
+        let (gj, gt) = next_in(&jobs, false, Lane::Generate, &[]).expect("generate lane");
+        assert_eq!(
+            (gj.id.as_str(), gt.n),
+            ("g1", 1),
+            "earliest generation take"
+        );
+
+        let (uj, ut) = next_in(&jobs, false, Lane::Upscale, &[]).expect("upscale lane");
+        assert_eq!(
+            (uj.id.as_str(), ut.n),
+            ("u1", 2),
+            "upscale lane bypasses queued generation takes"
+        );
+
+        let skip = vec![("g1".to_owned(), 1)];
+        let (gj2, gt2) = next_in(&jobs, false, Lane::Generate, &skip).expect("skip active");
+        assert_eq!((gj2.id.as_str(), gt2.n), ("g2", 1), "skips active take");
+        assert!(
+            next_in(&jobs, false, Lane::Upscale, &[("u1".to_owned(), 2)]).is_none(),
+            "skips active upscale take"
+        );
     }
 }

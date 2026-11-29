@@ -739,9 +739,11 @@ pub struct Desk {
     /// from ComfyUI's output directory ([`LEFT`]).
     left_dir: PathBuf,
     owing: Mutex<Vec<PathBuf>>,
-    /// Wakes the worker that makes the takes.
+    /// Wakes the worker that makes the takes (generation / single lane).
     wake: Notify,
-    running: Mutex<Option<Running>>,
+    /// Wakes the dedicated upscale worker when `parallel_upscale` is enabled.
+    wake_upscale: Notify,
+    running: Mutex<Vec<Running>>,
     /// Wakes the worker that has the LLM write the prompts.
     words: Notify,
     writing: Mutex<Option<Writing>>,
@@ -946,7 +948,8 @@ impl Desk {
             owed_dir: state.join(ZONE).join(OWED),
             left_dir: state.join(LEFT),
             wake: Notify::new(),
-            running: Mutex::new(None),
+            wake_upscale: Notify::new(),
+            running: Mutex::new(Vec::new()),
             words: Notify::new(),
             writing: Mutex::new(None),
             filings: Notify::new(),
@@ -1073,7 +1076,7 @@ impl Desk {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(job.id.clone());
-        self.wake.notify_one();
+        self.wake_workers();
     }
 
     fn lock(&self) -> MutexGuard<'_, Book> {
@@ -2028,7 +2031,7 @@ impl Desk {
         }
         self.admit(&mut job)?;
         self.words.notify_one();
-        self.wake.notify_one();
+        self.wake_workers();
         self.filings.notify_one();
         Ok(job)
     }
@@ -2135,7 +2138,7 @@ impl Desk {
         let added = job.clone();
         drop(book);
         self.words.notify_one();
-        self.wake.notify_one();
+        self.wake_workers();
         Ok(added)
     }
 
@@ -2171,7 +2174,7 @@ impl Desk {
         let again = job.clone();
         drop(book);
         self.words.notify_one();
-        self.wake.notify_one();
+        self.wake_workers();
         Ok(again)
     }
 
@@ -2286,11 +2289,11 @@ impl Desk {
         }
         let job = job.clone();
         drop(book);
-        if let Some(running) = running
-            .as_ref()
-            .filter(|running| running.id == id && stopping.contains(&running.take))
+        for active in running
+            .iter()
+            .filter(|active| active.id == id && stopping.contains(&active.take))
         {
-            running.cancel.notify_one();
+            active.cancel.notify_one();
         }
         drop(running);
         // what the job's takes left in ComfyUI waited for the last of them
@@ -2355,11 +2358,11 @@ impl Desk {
         }
         drop(book);
         let stopping = forgotten.stopping;
-        if let Some(running) = running
-            .as_ref()
-            .filter(|running| running.id == id && stopping.contains(&running.take))
+        for active in running
+            .iter()
+            .filter(|active| active.id == id && stopping.contains(&active.take))
         {
-            running.cancel.notify_one();
+            active.cancel.notify_one();
         }
         drop(running);
         let job = (!gone.whole).then(|| gone.job.clone());
@@ -2546,7 +2549,7 @@ impl Desk {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(file);
-        self.wake.notify_one();
+        self.wake_workers();
         Ok(())
     }
 
@@ -2898,7 +2901,7 @@ impl Desk {
         let updated = job.clone();
         drop(book);
         self.words.notify_one();
-        self.wake.notify_one();
+        self.wake_workers();
         Ok(updated)
     }
 
@@ -2957,23 +2960,38 @@ impl Desk {
         }
         let updated = job.clone();
         drop(book);
-        self.wake.notify_one();
+        self.wake_workers();
         Ok(updated)
     }
 
-    /// Takes the next take: the one a stopped server left under way, which goes on from where
-    /// it was, or, unless the queue is held, the next one from the queue whose job has its
+    /// Wakes every take worker lane (generation and, when enabled, parallel upscale).
+    pub(super) fn wake_workers(&self) {
+        self.wake.notify_one();
+        self.wake_upscale.notify_one();
+    }
+
+    fn running_empty(&self) -> bool {
+        self.running
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
+    }
+
+    /// Takes the next take for `lane`: one a stopped server left under way, which goes on from
+    /// where it was, or, unless the queue is held, the next one from the queue whose job has its
     /// prompt.
-    fn claim(&self) -> Option<(Job, Take, Arc<Notify>, bool)> {
+    fn claim(&self, lane: job::Lane) -> Option<(Job, Take, Arc<Notify>, bool)> {
         let held = self.held();
         let mut running = self
             .running
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let skip: Vec<(String, u32)> = running.iter().map(|r| (r.id.clone(), r.take)).collect();
         let mut book = self.lock();
-        let (id, n) = job::next(&book.jobs, held).map(|(job, take)| (job.id.clone(), take.n))?;
+        let (id, n) = job::next_in(&book.jobs, held, lane, &skip)
+            .map(|(job, take)| (job.id.clone(), take.n))?;
         let cancel = Arc::new(Notify::new());
-        *running = Some(Running {
+        running.push(Running {
             id: id.clone(),
             take: n,
             cancel: cancel.clone(),
@@ -3037,23 +3055,41 @@ impl Desk {
         tokio::spawn(self.clone().zone_depot());
         tokio::spawn(self.clone().keep_lease());
         self.resume_exports();
+        if self.config.parallel_upscale {
+            tokio::spawn(self.clone().run_lane(job::Lane::Upscale));
+            self.run_lane(job::Lane::Generate).await;
+        } else {
+            self.run_lane(job::Lane::Any).await;
+        }
+    }
+
+    async fn run_lane(self: Arc<Self>, lane: job::Lane) {
+        let primary = lane != job::Lane::Upscale;
+        let wake = if lane == job::Lane::Upscale {
+            &self.wake_upscale
+        } else {
+            &self.wake
+        };
         // how often in a row gpu-switch did not take the GPU back
         let mut refusals = 0;
         loop {
             // A take a stopped server left under way may still be in ComfyUI, waiting to load
             // a picture that taking another job out would write over.
-            if !self.under_way() {
+            if primary && !self.under_way() && self.running_empty() {
                 self.clear_traces().await;
             }
-            let Some((job, take, cancel, resumed)) = self.claim() else {
-                self.sweep_zone();
-                // a GPU that was borrowed is kept for a take whose prompt is being written,
-                // unless the queue is held
-                let held = self.held();
-                let refused = (held || !self.wording()) && !self.settle(&mut refusals).await;
+            let Some((job, take, cancel, resumed)) = self.claim(lane) else {
+                let mut refused = false;
+                if primary && self.running_empty() {
+                    self.sweep_zone();
+                    // a GPU that was borrowed is kept for a take whose prompt is being written,
+                    // unless the queue is held
+                    let held = self.held();
+                    refused = (held || !self.wording()) && !self.settle(&mut refusals).await;
+                }
                 let hold_ends = self.until_a_hold_ends();
                 tokio::select! {
-                    () = self.wake.notified() => {}
+                    () = wake.notified() => {}
                     () = crate::pace::wait(retry_after(refusals)), if refused => {}
                     () = tokio::time::sleep(hold_ends.unwrap_or_default()), if hold_ends.is_some() => {}
                 }
@@ -3063,9 +3099,9 @@ impl Desk {
             refusals = 0;
             let n = take.n;
             if resumed {
-                info!(job = %job.id, take = n, phase = ?take.phase, "goes on from where it was");
+                info!(job = %job.id, take = n, phase = ?take.phase, ?lane, "goes on from where it was");
             } else {
-                info!(job = %job.id, take = n, "started");
+                info!(job = %job.id, take = n, ?lane, "started");
             }
             let ran = Mutex::new(self.ran_before(&job, &take));
             // a take that was to be stopped when the server stopped ends here
@@ -3106,10 +3142,10 @@ impl Desk {
                     });
                 }
             }
-            *self
-                .running
+            self.running
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .retain(|r| !(r.id == job.id && r.take == n));
             self.stir();
             // nothing of the job is under way now, but the takes that wait for their turn
             self.take_back(&job.id).await;
@@ -3267,7 +3303,7 @@ impl Desk {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         drop(book);
-        self.wake.notify_one();
+        self.wake_workers();
     }
 
     /// Whether a take waits for the prompt of its job: the LLM writes it, or is to.
@@ -3580,7 +3616,7 @@ impl Desk {
     /// since: prompts of others are waited for while they are queued, and one that ended on
     /// top of the history leaves the model not known ([`model::since`]).
     async fn make_room(&self, job: &Job, take: &Take, unet: &str) -> Result<(), String> {
-        if self.on_offer() < 2 {
+        if !self.config.manage_models || self.on_offer() < 2 {
             return Ok(());
         }
         loop {
@@ -4214,6 +4250,10 @@ impl Desk {
                 .followed(job, take, &prompts, &id, ran, unasked, &piece)
                 .await
                 .map_err(|failure| in_steps(failure, *part, parts.len()))?;
+            let made = self
+                .ensure_made_local(job, take.n, made, midway.len(), i + 1 == parts.len())
+                .await
+                .map_err(&comfyui)?;
             midway.extend(made.midway);
             if i + 1 == parts.len() {
                 // Reclaim the intermediate Stage 1 video file after two-stage SeedVR2 finishes.
@@ -4247,6 +4287,50 @@ impl Desk {
             info!(job = %job.id, take = take.n, steps = part.to, "the steps of one model are made");
         }
         Err(comfyui("the take has no step left to make".into()))
+    }
+
+    /// Ensures output files reported by ComfyUI exist locally: when a file is absent from
+    /// `output_dir` (for example behind a remote ComfyUI or `comfy-router`), downloads it via
+    /// standard `GET /view` into the job directory (`Place::Kept`).
+    async fn ensure_made_local(
+        &self,
+        job: &Job,
+        take_n: u32,
+        mut made: Made,
+        midway_offset: usize,
+        is_final: bool,
+    ) -> Result<Made, String> {
+        let mut fetched_midway = Vec::with_capacity(made.midway.len());
+        for (idx, file) in made.midway.into_iter().enumerate() {
+            let kept = job::kept_midway(take_n, midway_offset + idx + 1);
+            fetched_midway.push(self.ensure_local_file(job, file, kept).await?);
+        }
+        made.midway = fetched_midway;
+        let kept_main = if is_final {
+            job::kept(job.kind, take_n)
+        } else {
+            job::kept_midway(take_n, midway_offset + made.midway.len() + 1)
+        };
+        made.file = self.ensure_local_file(job, made.file, kept_main).await?;
+        Ok(made)
+    }
+
+    async fn ensure_local_file(
+        &self,
+        job: &Job,
+        relative: String,
+        kept_name: String,
+    ) -> Result<String, String> {
+        if job::place(&relative) != Some(Place::Output) {
+            return Ok(relative);
+        }
+        if self.config.output_dir.join(&relative).is_file() {
+            return Ok(relative);
+        }
+        let bytes = self.comfy.fetch_view(&relative).await?;
+        let dest = self.dir(job).join(&kept_name);
+        keep_file(&dest, &bytes).map_err(|e| format!("{}: {e}", dest.display()))?;
+        Ok(kept_name)
     }
 
     /// Builds the ComfyUI upscale graph for a resolved upscaler preset, probing the source video

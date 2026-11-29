@@ -14,6 +14,41 @@ pub enum Progress {
     Unknown,
 }
 
+/// Splits a ComfyUI output path relative to its output directory into `(subfolder, filename)`
+/// for `GET /view`.
+#[must_use]
+pub fn view_parts(relative: &str) -> (&str, &str) {
+    match relative.rsplit_once('/') {
+        Some((folder, file)) => (folder, file),
+        None => ("", relative),
+    }
+}
+
+/// Percent-encodes a `GET /view` query component (RFC 3986 unreserved bytes stay literal).
+fn encode_query_component(input: &str) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
+/// Builds the `GET /view?...` query string for a ComfyUI output path relative to `output/`.
+#[must_use]
+pub fn view_query(relative: &str) -> String {
+    let (subfolder, filename) = view_parts(relative);
+    format!(
+        "filename={}&subfolder={}&type=output",
+        encode_query_component(filename),
+        encode_query_component(subfolder)
+    )
+}
+
 /// Reads `GET /history/{id}`.
 #[must_use]
 pub fn progress(history: &Value, id: &str) -> Progress {
@@ -513,6 +548,30 @@ impl Comfy {
         answered.is_ok_and(|response| response.status().is_success())
     }
 
+    /// Downloads a saved output file via standard ComfyUI `GET /view`, used when the file is
+    /// not present in the local `output_dir` (e.g. remote ComfyUI or multi-host router).
+    pub async fn fetch_view(&self, relative: &str) -> Result<Vec<u8>, String> {
+        let query = view_query(relative);
+        let response = self
+            .http
+            .get(format!("{}/view?{query}", self.base))
+            .timeout(Duration::from_mins(5))
+            .send()
+            .await
+            .map_err(|e| format!("ComfyUI did not serve {relative}: {e}"))?;
+        if !response.status().is_success() {
+            return Err(format!(
+                "ComfyUI did not serve {relative}: HTTP {}",
+                response.status()
+            ));
+        }
+        response
+            .bytes()
+            .await
+            .map(|b| b.to_vec())
+            .map_err(|e| format!("reading {relative} from ComfyUI failed: {e}"))
+    }
+
     /// Takes prompt `id` out of the queue, and interrupts it when it is the one running.
     pub async fn stop(&self, id: &str) {
         let _ = self
@@ -781,5 +840,22 @@ mod tests {
         assert!(running(&queue, "p1"), "p1 runs");
         assert!(!running(&queue, "p2"), "p2 only waits");
         assert!(!running(&json!({}), "p1"), "an empty answer");
+    }
+
+    #[test]
+    fn splits_relative_output_paths_into_view_query_parts() {
+        assert_eq!(
+            view_parts("tmp/clip_00001_.mp4"),
+            ("tmp", "clip_00001_.mp4")
+        );
+        assert_eq!(
+            view_parts("video/desk/clip_00001_.mp4"),
+            ("video/desk", "clip_00001_.mp4")
+        );
+        assert_eq!(view_parts("flat.png"), ("", "flat.png"));
+        assert_eq!(
+            view_query("video/desk/a b.mp4"),
+            "filename=a%20b.mp4&subfolder=video%2Fdesk&type=output"
+        );
     }
 }

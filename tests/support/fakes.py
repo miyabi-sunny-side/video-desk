@@ -317,6 +317,22 @@ def restarted():
     forget()
 
 
+def is_upscale_graph(graph):
+    """Whether `graph` is an upscale workflow rather than video/still generation."""
+    return any(
+        node.get("class_type") in ("UpscaleModelLoader", "SeedVR2Conditioning", "RelayVSRConditioning", "MiniMaxH3LatentUpscaleWithModel")
+        for node in graph.values()
+        if isinstance(node, dict)
+    )
+
+
+def held_for(pid):
+    """Whether prompt `pid` stays unfinished."""
+    if held_back():
+        return True
+    return flag("hold_generate") and not is_upscale_graph(graphs.get(pid, {}))
+
+
 def end():
     """Puts the prompts that have ended into the history, in the order they ended: a stopped one
     once it has left the queue, the others once nothing holds them."""
@@ -325,7 +341,7 @@ def end():
         for pid in entries:
             if pid in ended or pid not in prompts:
                 continue
-            if pid in stopped and now >= stopped[pid] or pid not in stopped and not held_back():
+            if pid in stopped and now >= stopped[pid] or pid not in stopped and not held_for(pid):
                 ended.append(pid)
 
 
@@ -372,6 +388,24 @@ class Comfy(Base):
                 line = newest_line[0]
             return self.answer({"entries": [line], "size": {"cols": 80, "rows": 24}})
         url = urllib.parse.urlsplit(self.path)
+        if url.path == "/view":
+            note(self.service, "GET", self.path)
+            qs = urllib.parse.parse_qs(url.query)
+            filename = (qs.get("filename") or [""])[0]
+            if filename.endswith(".png"):
+                data = png(64, 36, (200, 120, 30))
+                ct = "image/png"
+            else:
+                sample = path(open(path("sample")).read().strip()) if flag("sample") else SAMPLE
+                with open(sample, "rb") as f:
+                    data = f.read()
+                ct = "video/mp4"
+            self.send_response(200)
+            self.send_header("Content-Type", ct)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if url.path == "/history":
             note(self.service, "GET", self.path)
             count = urllib.parse.parse_qs(url.query).get("max_items")
@@ -398,7 +432,7 @@ class Comfy(Base):
                     return self.answer({})
                 messages = [["execution_start", {}], ["execution_interrupted", {}]]
                 return self.answer({pid: {"status": {"status_str": "error", "completed": False, "messages": messages}, "outputs": {}}})
-            if held_back() and not over:
+            if held_for(pid) and not over:
                 return self.answer({})
             if flag("comfy_error"):
                 messages = [["execution_start", {}], ["execution_error", {"node_type": "SamplerCustomAdvanced", "exception_message": "CUDA out of memory\n"}]]
@@ -424,17 +458,17 @@ class Comfy(Base):
                     outputs[number] = {"images": [{"filename": name + "_00001_.png", "subfolder": folder, "type": "output"}]}
                 return self.answer({pid: {"status": {"status_str": "success", "completed": True, "messages": []}, "outputs": outputs}})
             sample = path(open(path("sample")).read().strip()) if flag("sample") else SAMPLE
-            shutil.copyfile(sample, path(os.path.join("output", folder, name + "_00001_.mp4")))
+            if not flag("remote_only"):
+                shutil.copyfile(sample, path(os.path.join("output", folder, name + "_00001_.mp4")))
             outputs = {"92": {"images": [{"filename": name + "_00001_.mp4", "subfolder": folder, "type": "output"}], "animated": [True]}}
             return self.answer({pid: {"status": {"status_str": "success", "completed": True, "messages": []}, "outputs": outputs}})
         if self.path == "/queue":
             # what has not ended: everything while held, and a stopped prompt until it has left
             now = time.time()
-            holding = held_back()
             with lock:
                 running = [[n, pid, graphs.get(pid, {}), {}, []] for n, pid in enumerate(entries)
                            if pid in prompts and pid not in ended
-                           and (holding or now < stopped.get(pid, now))]
+                           and (held_for(pid) or now < stopped.get(pid, now))]
             return self.answer({"queue_running": running, "queue_pending": []})
         self.answer({}, 404)
 
