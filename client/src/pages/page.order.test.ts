@@ -59,7 +59,7 @@ it("a video of one second is chosen and ordered", async () => {
   await ready(desk);
   await fill(words(), "猫がゆっくり瞬きする");
   const lengths = within(screen.getByRole("group", { name: "長さ" }));
-  expect(lengths.getAllByRole("radio")).toHaveLength(4);
+  expect(lengths.getAllByRole("radio")).toHaveLength(5);
   await fireEvent.click(screen.getByText("1 秒", { exact: true }));
   expect(
     screen.getByRole<HTMLInputElement>("radio", { name: "1 秒" }).checked,

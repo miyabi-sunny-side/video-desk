@@ -221,6 +221,8 @@ export interface Job {
   refmods?: string[];
   /** Named video LoRAs applied to this video job (`LoraLoaderModelOnly`). */
   loras?: string[];
+  /** Whether the video length was chosen automatically by the LLM (`seconds=auto`). */
+  auto_seconds?: boolean;
 }
 
 /** A tab the jobs are sorted under. */

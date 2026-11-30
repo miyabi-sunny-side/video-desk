@@ -270,6 +270,7 @@ const ORDERED = [
   "between",
   "refmods",
   "loras",
+  "auto_seconds",
 ];
 
 /** The words the jobs of the samples were ordered with. */
@@ -987,7 +988,13 @@ export function fakeDesk(options: { info?: string } = {}) {
         one.setting = String(form.get("setting"));
       }
       if (form.has("seconds")) {
-        one.seconds = Number(form.get("seconds"));
+        const rawSec = String(form.get("seconds"));
+        if (rawSec === "auto") {
+          one.auto_seconds = true;
+          one.seconds = info.default_seconds;
+        } else {
+          one.seconds = Number(rawSec);
+        }
       }
       if (form.has("shape")) {
         one.shape = form.get("shape") as Shape;

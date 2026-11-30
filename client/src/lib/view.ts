@@ -87,7 +87,7 @@ export interface Draft {
   instruction: string;
   /** Of a video, send prompt(s) directly without calling the LLM (`---` lines split per-clip prompts). */
   raw?: boolean;
-  seconds: number;
+  seconds: number | "auto";
   shape: Shape;
   /** Background mode (`scene` default, or `green`/`white` solid backdrop). */
   background?: Background;
@@ -345,9 +345,13 @@ export function draftFrom(
     ...(directClips ? { raw: true } : {}),
     // a still or unoffered chained length falls back to an offered radio value
     seconds:
-      job.kind === "still" || !info.seconds.includes(job.seconds)
+      job.kind === "still"
         ? info.default_seconds
-        : job.seconds,
+        : job.auto_seconds && !directClips
+          ? "auto"
+          : !info.seconds.includes(job.seconds)
+            ? info.default_seconds
+            : job.seconds,
     shape: job.shape,
     ...(job.background && job.background !== "scene"
       ? { background: job.background }
@@ -1101,6 +1105,8 @@ export function refusalText(
       return "同じ名前の RefMod がすでにあります";
     case "no_such_lora":
       return "指定した LoRA は設定にありません";
+    case "auto_seconds_needs_llm":
+      return "長さの「おまかせ」は AI プロンプト作成時のみ使えます（そのまま送るをオフにしてください）";
     default:
       return message;
   }

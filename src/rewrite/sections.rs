@@ -665,6 +665,7 @@ impl SettingPart {
             shows: self.shows,
             setting: self.setting,
             quoted,
+            recommended_seconds: None,
         }
     }
 
@@ -704,6 +705,7 @@ pub struct SettingAsk<'a> {
     pub setting: &'a str,
     pub opening: &'a str,
     pub seconds: u32,
+    pub auto_seconds: bool,
     pub shape: Shape,
     pub background: Background,
     pub sights: &'a [Sight],
@@ -736,16 +738,23 @@ fn setting_schema(with_pictures: bool, refs: usize) -> Box<RawValue> {
 /// Builds the `/chat/completions` body for one Setting chunk (`video_setting`).
 #[must_use]
 pub fn setting_body(model: Option<&str>, ask: &SettingAsk<'_>) -> Body {
-    let mut header = format!(
-        "Length of the video: {} {}. Frame: {}.",
-        ask.seconds,
-        if ask.seconds == 1 {
-            "second"
-        } else {
-            "seconds"
-        },
-        ask.shape.words()
-    );
+    let mut header = if ask.auto_seconds {
+        format!(
+            "Length of the video: to be determined from the timeline. Frame: {}.",
+            ask.shape.words()
+        )
+    } else {
+        format!(
+            "Length of the video: {} {}. Frame: {}.",
+            ask.seconds,
+            if ask.seconds == 1 {
+                "second"
+            } else {
+                "seconds"
+            },
+            ask.shape.words()
+        )
+    };
     if let Some(hint) = ask.background.video_hint() {
         header.push(' ');
         header.push_str(hint);
@@ -926,6 +935,7 @@ pub struct SectionAsk<'a> {
     pub section_total: usize,
     pub section_timing: SectionTiming,
     pub total_seconds: u32,
+    pub auto_seconds: bool,
     pub shape: Shape,
     pub background: Background,
     pub last_frame: Option<&'a Sight>,
@@ -996,13 +1006,22 @@ pub fn section_body(model: Option<&str>, ask: &SectionAsk<'_>) -> Body {
             ask.section_timing.seconds
         )
     };
-    let mut header = format!(
-        "{dur} (section {} of {} in a {} seconds video). Frame: {}.",
-        ask.section_index,
-        ask.section_total,
-        ask.total_seconds,
-        ask.shape.words()
-    );
+    let mut header = if ask.auto_seconds && !ask.section_timing.explicit {
+        format!(
+            "Estimate each step's natural real-time duration in \"seconds\" without rushing or cutting off motion (section {} of {}). Frame: {}.",
+            ask.section_index,
+            ask.section_total,
+            ask.shape.words()
+        )
+    } else {
+        format!(
+            "{dur} (section {} of {} in a {} seconds video). Frame: {}.",
+            ask.section_index,
+            ask.section_total,
+            ask.total_seconds,
+            ask.shape.words()
+        )
+    };
     if let Some(hint) = ask.background.video_hint() {
         header.push(' ');
         header.push_str(hint);
@@ -1403,6 +1422,7 @@ mod tests {
             setting: "明るいスタジオ。彼女は白いパーカーを着ている。",
             opening: "椅子からゆっくり立ち上がる。",
             seconds: 30,
+            auto_seconds: false,
             shape: Shape::Wide,
             background: Background::Scene,
             sights: &sights,
@@ -1499,6 +1519,7 @@ mod tests {
             shows: vec!["the girl".into()],
             setting: vec!["明るいスタジオ。".into()],
             quoted: vec!["右足を一歩前に踏み出す。".into()],
+            recommended_seconds: None,
         };
         let ctx = SectionContext::from_written(&written);
         assert_eq!(
@@ -1519,6 +1540,7 @@ mod tests {
                 explicit: false,
             },
             total_seconds: 15,
+            auto_seconds: false,
             shape: Shape::Wide,
             background: Background::Scene,
             last_frame: Some(&last),
@@ -1585,6 +1607,7 @@ mod tests {
             setting: "",
             instruction: "猫が歩く。",
             seconds: 5,
+            allowed_seconds: &[],
             shape: Shape::Wide,
             background: Background::Scene,
             sights: &[],

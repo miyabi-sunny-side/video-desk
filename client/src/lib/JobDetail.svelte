@@ -653,7 +653,11 @@
     <span class="meta">
       {when(job.created_unix, new Date(now * 1000))}・{still
         ? "静止画"
-        : `${job.seconds} 秒`}
+        : job.auto_seconds
+          ? job.prompt || job.phase === "done"
+            ? `${job.seconds} 秒（おまかせ）`
+            : "おまかせ（選定中）"
+          : `${job.seconds} 秒`}
     </span>
     <span class="role-chip" class:primary={keyframe || cutVideo}
       >{jobRoleLabel(job)}</span

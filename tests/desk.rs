@@ -13151,4 +13151,62 @@ model:
             .await;
         assert_eq!(status, 409, "{again}");
     }
+
+    #[tokio::test]
+    async fn auto_seconds_picks_duration_from_llm_and_refuses_raw_or_still() {
+        let rig = Rig::stills().await;
+        // Ask fake LLM to pick 8s when `recommended_seconds` is requested.
+        std::fs::write(rig.path("llm_seconds"), "8").unwrap();
+
+        let (status, ordered) = rig
+            .order(words("ゆっくり立ち上がって1回転してから手を振る").text("seconds", "auto"))
+            .await;
+        assert_eq!(status, 201, "{ordered}");
+        assert_eq!(ordered["auto_seconds"], true);
+        let id = ordered["id"].as_str().expect("id");
+        let done = rig.reaches(id, "done").await;
+        assert_eq!(done["auto_seconds"], true);
+        assert_eq!(done["seconds"], 8);
+
+        let llm_call = rig
+            .posts("llm", "/v1/chat/completions")
+            .into_iter()
+            .find(|p| p["asked"] == "video_prompt")
+            .expect("video_prompt");
+        let order = llm_call["order"].as_array().expect("schema order");
+        assert!(
+            order.iter().any(|k| k == "recommended_seconds"),
+            "expected recommended_seconds in LLM schema: {order:?}"
+        );
+        // ComfyUI graph received 8s frame count (192 frames for MiniMax H3).
+        let graph = &rig.posts("comfyui", "/prompt")[0]["prompt"];
+        let i2v = graph
+            .as_object()
+            .expect("graph object")
+            .values()
+            .find(|node| node["class_type"] == "MiniMaxH3ImageToVideo")
+            .expect("MiniMaxH3ImageToVideo node");
+        assert_eq!(i2v["inputs"]["length"], 192);
+
+        // Raw prompt and still orders reject seconds=auto.
+        let (status, raw_bad) = rig
+            .order(
+                words("A girl waves.")
+                    .text("raw", "true")
+                    .text("seconds", "auto"),
+            )
+            .await;
+        assert_eq!(status, 400, "{raw_bad}");
+        assert_eq!(raw_bad["error"], "auto_seconds_needs_llm");
+
+        let (status, still_bad) = rig
+            .order(
+                words("静止画")
+                    .text("kind", "still")
+                    .text("seconds", "auto"),
+            )
+            .await;
+        assert_eq!(status, 400, "{still_bad}");
+        assert_eq!(still_bad["error"], "video_options_not_offered");
+    }
 }

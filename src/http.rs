@@ -1218,6 +1218,7 @@ struct Form {
     setting: String,
     raw: bool,
     seconds: Option<u32>,
+    auto_seconds: bool,
     shape: Shape,
     background: crate::job::Background,
     seed: Option<u64>,
@@ -1286,7 +1287,14 @@ fn field(form: &mut Form, name: &str, value: &str) -> Result<(), String> {
         "instruction" => form.instruction = typed(),
         "setting" => form.setting = typed(),
         "raw" => form.raw = matches!(value, "true" | "1" | "on"),
-        "seconds" => form.seconds = Some(value.parse().map_err(|_| bad())?),
+        "seconds" if value.trim().eq_ignore_ascii_case("auto") => {
+            form.auto_seconds = true;
+            form.seconds = None;
+        }
+        "seconds" => {
+            form.auto_seconds = false;
+            form.seconds = Some(value.parse().map_err(|_| bad())?);
+        }
         "shape" => form.shape = Shape::parse(value).ok_or_else(bad)?,
         "background" => {
             form.background = crate::job::Background::parse(value).ok_or_else(bad)?;
@@ -1475,6 +1483,11 @@ fn refusal_option(refusal: &Refusal) -> (&'static str, String, Option<String>) {
             format!("no video LoRA named {name:?}"),
             None,
         ),
+        Refusal::AutoSecondsNeedsLlm => (
+            "auto_seconds_needs_llm",
+            "seconds=auto requires LLM prompt writing (not raw or given prompts)".to_owned(),
+            None,
+        ),
         _ => unreachable!("handled in refusal"),
     }
 }
@@ -1560,6 +1573,7 @@ async fn read_order(desk: &Desk, mut multipart: Multipart) -> Result<Order, Resp
         setting: form.setting,
         raw: form.raw,
         seconds,
+        auto_seconds: form.auto_seconds,
         shape: form.shape,
         background: form.background,
         seed: form.seed,

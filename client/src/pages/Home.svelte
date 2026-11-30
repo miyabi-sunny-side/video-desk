@@ -1712,6 +1712,12 @@
     const file = await fetchPicture(takeFile(kf, n), stillName(kf.id, n));
     const firstPick: Pick = file ? fromFile(file) : { kind: "gone" };
     const lastPick: Pick = file ? fromFile(file) : { kind: "gone" };
+    const inheritedRefmods = kf.source?.job_id
+      ? (
+          (jobs ?? []).find((one) => one.id === kf.source?.job_id)?.refmods ??
+          []
+        ).filter((name) => shelf.refmods.includes(name))
+      : [];
     const apply = (target: Draft) => {
       target.between = null;
       put("first", firstPick, target);
@@ -1722,6 +1728,8 @@
       target.setting = "";
       target.instruction = ORBIT_360_PROMPT;
       target.loras = [orbitLora.name];
+      target.refmods =
+        inheritedRefmods.length > 0 ? [...inheritedRefmods] : undefined;
       target.quality = "full";
     };
     if (shelf.current !== targetLabel) {
@@ -2814,6 +2822,20 @@
             {#if !still}
               <fieldset>
                 <legend>長さ</legend>
+                <label
+                  title={draft.raw
+                    ? "プロンプトをそのまま送る場合は長さを明示してください"
+                    : "AI がプロンプト作成時に動きに合う最適な長さを自動で選びます"}
+                >
+                  <input
+                    type="radio"
+                    name="seconds"
+                    value="auto"
+                    disabled={Boolean(draft.raw)}
+                    bind:group={draft.seconds}
+                  />
+                  <span>おまかせ</span>
+                </label>
                 {#each info.seconds as seconds (seconds)}
                   <label>
                     <input
@@ -3056,6 +3078,9 @@
                     onchange={(event) => {
                       if (draft) {
                         draft.raw = event.currentTarget.checked;
+                        if (draft.raw && draft.seconds === "auto" && info) {
+                          draft.seconds = info.default_seconds;
+                        }
                       }
                     }}
                   />

@@ -85,6 +85,9 @@ pub struct Ask<'a> {
     /// The timeline: what happens, in its order. Empty for a video of its setting alone.
     pub instruction: &'a str,
     pub seconds: u32,
+    /// When non-empty, the LLM selects the optimal video length from these allowed options
+    /// (`seconds=auto` / 「おまかせ」 mode) instead of using fixed `seconds`.
+    pub allowed_seconds: &'a [u32],
     pub shape: Shape,
     pub background: Background,
     pub sights: &'a [Sight],
@@ -111,8 +114,9 @@ pub(crate) fn format_refmod_hints(hints: &[(String, String)]) -> Option<String> 
     }
     Some(format!(
         "Active RefMod character/subject references (these appearance details are locked in \
-         the video model; weave them naturally into \"scene\" and \"keeps\" in English, and \
-         do NOT copy these lines into \"setting\" or any step's \"words\"):\n{}",
+         the video model; weave them directly as visual facts into \"scene\" and \"keeps\" in \
+         English without mentioning \"RefMod\" or \"the description\", and do NOT copy these \
+         lines into \"setting\" or any step's \"words\"):\n{}",
         lines.join("\n")
     ))
 }
@@ -160,19 +164,73 @@ pub fn read_refmod_description(reply: &Value) -> Result<String, String> {
     Ok(desc)
 }
 
+/// Resolves the final video duration (in seconds) for `seconds=auto` mode from the LLM's
+/// `recommended_seconds` (if valid in `allowed`) or by snapping the natural sum of `steps`
+/// durations up to the shortest choice in `allowed` that fits without cutting off motion.
+#[must_use]
+pub fn pick_auto_seconds(
+    recommended: Option<u32>,
+    steps: &[Step],
+    allowed: &[u32],
+    fallback: u32,
+) -> u32 {
+    if allowed.is_empty() {
+        return fallback;
+    }
+    let mut choices: Vec<u32> = allowed.iter().copied().filter(|&s| s > 0).collect();
+    if choices.is_empty() {
+        return fallback;
+    }
+    choices.sort_unstable();
+    choices.dedup();
+    if let Some(sec) = recommended
+        && choices.contains(&sec)
+    {
+        return sec;
+    }
+    let total: f64 = steps
+        .iter()
+        .map(|s| {
+            if s.seconds.is_finite() && s.seconds > 0.0 {
+                s.seconds
+            } else {
+                SHORTEST
+            }
+        })
+        .sum();
+    let target = total.max(1.0);
+    choices
+        .iter()
+        .copied()
+        .find(|&sec| f64::from(sec) >= target - 0.2)
+        .unwrap_or_else(|| *choices.last().expect("non-empty"))
+}
+
 /// The body for `POST /chat/completions`.
 #[must_use]
 pub fn body(model: Option<&str>, ask: &Ask) -> Body {
-    let mut header = format!(
-        "Length of the video: {} {}. Frame: {}.",
-        ask.seconds,
-        if ask.seconds == 1 {
-            "second"
-        } else {
-            "seconds"
-        },
-        ask.shape.words()
-    );
+    let mut header = if ask.allowed_seconds.is_empty() {
+        format!(
+            "Length of the video: {} {}. Frame: {}.",
+            ask.seconds,
+            if ask.seconds == 1 {
+                "second"
+            } else {
+                "seconds"
+            },
+            ask.shape.words()
+        )
+    } else {
+        let choices: Vec<String> = ask.allowed_seconds.iter().map(u32::to_string).collect();
+        format!(
+            "Choose the best video length from these allowed options (in seconds): [{}]. \
+             Estimate each step's natural real-time duration in \"seconds\" so no action starts \
+             and gets cut off awkwardly, then set \"recommended_seconds\" to the shortest allowed \
+             option that fits the full timeline comfortably. Frame: {}.",
+            choices.join(", "),
+            ask.shape.words()
+        )
+    };
     if let Some(hint) = ask.background.video_hint() {
         header.push(' ');
         header.push_str(hint);
@@ -220,7 +278,7 @@ pub fn body(model: Option<&str>, ask: &Ask) -> Body {
         0.3,
         ask.seed,
         "video_prompt",
-        schema(refs),
+        schema(refs, ask.allowed_seconds),
         output_tokens(ask),
     )
 }
@@ -230,7 +288,13 @@ pub fn body(model: Option<&str>, ask: &Ask) -> Body {
 /// and Japanese back-translations for every step.
 #[must_use]
 pub(crate) fn output_tokens(ask: &Ask) -> u32 {
-    let floor = if ask.seconds > crate::shot::SINGLE_CLIP_MAX_SECONDS {
+    let max_seconds = ask
+        .allowed_seconds
+        .iter()
+        .copied()
+        .max()
+        .unwrap_or(ask.seconds);
+    let floor = if max_seconds > crate::shot::SINGLE_CLIP_MAX_SECONDS {
         8192
     } else {
         4096
@@ -244,7 +308,7 @@ pub(crate) fn output_tokens(ask: &Ask) -> u32 {
 /// in a plain list it loses count with many pictures), which of the user's words are not steps,
 /// the first moment, then the steps one by one, each from the user's own words to their
 /// translation and back.
-fn schema(refs: usize) -> Box<RawValue> {
+fn schema(refs: usize, allowed_seconds: &[u32]) -> Box<RawValue> {
     const TEXT: &str = r#"{"type":"string"}"#;
     let text = |key| (key, TEXT.to_owned());
     let tags: Vec<String> = (1..=refs).map(tag).collect();
@@ -256,7 +320,7 @@ fn schema(refs: usize) -> Box<RawValue> {
         ("seconds", r#"{"type":"number"}"#.to_owned()),
         text("back"),
     ]);
-    let schema = object(&[
+    let mut fields: Vec<(&str, String)> = vec![
         ("pictures", object(&shown)),
         ("setting", format!(r#"{{"type":"array","items":{TEXT}}}"#)),
         text("scene"),
@@ -264,11 +328,19 @@ fn schema(refs: usize) -> Box<RawValue> {
             "steps",
             format!(r#"{{"type":"array","minItems":1,"items":{step}}}"#),
         ),
-        text("camera"),
-        text("keeps"),
-        text("sounds"),
-    ]);
-    RawValue::from_string(schema).expect("the schema is JSON")
+    ];
+    if !allowed_seconds.is_empty() {
+        let mut sorted: Vec<u32> = allowed_seconds.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        let nums: Vec<String> = sorted.iter().map(u32::to_string).collect();
+        fields.push((
+            "recommended_seconds",
+            format!(r#"{{"type":"integer","enum":[{}]}}"#, nums.join(",")),
+        ));
+    }
+    fields.extend([text("camera"), text("keeps"), text("sounds")]);
+    RawValue::from_string(object(&fields)).expect("the schema is JSON")
 }
 
 /// One thing that happens in the video, carried over from the user's words.
@@ -302,6 +374,8 @@ pub struct Written {
     pub setting: Vec<String>,
     /// The user's words the LLM copied into the steps, those of each step.
     pub quoted: Vec<String>,
+    /// Optimal video length selected by the LLM in `seconds=auto` mode.
+    pub recommended_seconds: Option<u32>,
 }
 
 impl Written {
@@ -842,6 +916,10 @@ pub fn read(reply: &Value) -> Result<Written, String> {
     let setting = data["setting"].as_array().into_iter().flatten();
     let setting = copies(setting.filter_map(Value::as_str));
     let quoted = copies(told.iter().map(|(words, _)| words.as_str()));
+    let recommended_seconds = data["recommended_seconds"]
+        .as_u64()
+        .and_then(|v| u32::try_from(v).ok())
+        .filter(|&v| v > 0);
     Ok(Written {
         scene: data["scene"].as_str().unwrap_or("").trim().to_owned(),
         steps: told.into_iter().map(|(_, step)| step).collect(),
@@ -851,6 +929,7 @@ pub fn read(reply: &Value) -> Result<Written, String> {
         shows: shows(&data["pictures"], Tags::Picture),
         setting,
         quoted,
+        recommended_seconds,
     })
 }
 
@@ -985,6 +1064,7 @@ mod tests {
             setting: "",
             instruction: "猫が振り向く",
             seconds: 5,
+            allowed_seconds: &[],
             shape: Shape::Wide,
             background: Background::Scene,
             sights,
@@ -1042,6 +1122,7 @@ mod tests {
             shows: Vec::new(),
             setting: Vec::new(),
             quoted: Vec::new(),
+            recommended_seconds: None,
         }
     }
 
@@ -1701,6 +1782,7 @@ mod tests {
             shows: vec!["the girl".into()],
             setting: Vec::new(),
             quoted: Vec::new(),
+            recommended_seconds: None,
         };
         assert_eq!(written.chain_prompts(1, 5, false), vec![written.prompt(5)]);
 
@@ -1812,5 +1894,61 @@ mod tests {
             read_refmod_description(&reply).expect("desc"),
             "Anime girl with dark jacket and twin-cat choker."
         );
+    }
+
+    #[test]
+    fn auto_seconds_adds_enum_schema_and_picks_without_cutting_motion_short() {
+        let allowed = [1, 3, 5, 8, 15];
+        let req = Ask {
+            allowed_seconds: &allowed,
+            ..ask(&[])
+        };
+        let raw = serde_json::to_string(&body(Some("gemma"), &req)).expect("json");
+        let val: Value = serde_json::from_str(&raw).expect("value");
+        assert!(
+            val["messages"][1]["content"][0]["text"]
+                .as_str()
+                .expect("header")
+                .contains("[1, 3, 5, 8, 15]")
+        );
+        assert_eq!(
+            val["response_format"]["json_schema"]["schema"]["properties"]["recommended_seconds"]["enum"],
+            json!([1, 3, 5, 8, 15])
+        );
+        named_in_order(
+            &raw[raw.find("\"schema\":").expect("schema")..],
+            &["steps", "recommended_seconds", "camera", "keeps", "sounds"],
+        );
+
+        let reply = json!({
+            "choices": [{"message": {"content": json!({
+                "pictures": {},
+                "setting": [],
+                "scene": "A cat turns.",
+                "steps": [
+                    {"words": "猫が振り向く", "does": "The cat turns.", "how": "Slowly.", "seconds": 2.4, "back": "猫が振り向く"}
+                ],
+                "recommended_seconds": 3,
+                "camera": "Static.",
+                "keeps": "Same cat.",
+                "sounds": "None."
+            }).to_string()}}]
+        });
+        let parsed = read(&reply).expect("read");
+        assert_eq!(parsed.recommended_seconds, Some(3));
+        assert_eq!(
+            pick_auto_seconds(parsed.recommended_seconds, &parsed.steps, &allowed, 5),
+            3
+        );
+        // Falls back to snapping step sum up when recommended_seconds is absent or out of allowed.
+        let long_steps = vec![step("A", "", 2.5), step("B", "", 3.5)];
+        assert_eq!(pick_auto_seconds(None, &long_steps, &allowed, 5), 8);
+        assert_eq!(pick_auto_seconds(Some(99), &long_steps, &allowed, 5), 8);
+        // Slight 0.1s overrun fits within 5s without jumping unnecessarily to 8s.
+        let snug_steps = vec![step("A", "", 5.1)];
+        assert_eq!(pick_auto_seconds(None, &snug_steps, &allowed, 5), 5);
+        // Very long actions clamp to max allowed option.
+        let huge_steps = vec![step("A", "", 30.0)];
+        assert_eq!(pick_auto_seconds(None, &huge_steps, &allowed, 5), 15);
     }
 }

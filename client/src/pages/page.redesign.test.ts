@@ -1325,3 +1325,65 @@ it("offers 1-tap 2 倍化 button on finished stills when still_upscale is config
     ),
   ).toBe(true);
 });
+
+it("supports おまかせ (auto) video duration, disables it on raw prompt, and inherits source RefMod on 360° 回転", async () => {
+  desk.info.video_loras = [{ name: "360° ターンテーブル", orbit: true }];
+  desk.refmodsAvailable = true;
+  desk.refmods.push("miyamai_moka");
+  const srcVideo = desk.has("元動画ダンス", "done", {
+    refmods: ["miyamai_moka"],
+  });
+  const kf = desk.has("切り出しKF", "still", {
+    source: { job_id: srcVideo.id, take: 1, time_secs: 4.0 },
+  });
+  await ready(desk);
+  await waitFor(() => expect(cards()).toHaveLength(2));
+
+  // 1. Select おまかせ duration -> submits seconds=auto and displays おまかせ in detail.
+  const autoRadio = screen.getByRole("radio", {
+    name: "おまかせ",
+  }) as HTMLInputElement;
+  await fireEvent.click(autoRadio);
+  expect(autoRadio.checked).toBe(true);
+
+  await fill(words(), "ゆっくり歩いて振り返る");
+  await fireEvent.click(screen.getByRole("button", { name: "ラフ動画を撮る" }));
+  await waitFor(() => expect(desk.jobs).toHaveLength(3));
+  const autoJob = desk.jobs[2];
+  expect(autoJob.auto_seconds).toBe(true);
+  const postOrder = desk.asked.find(
+    (one) => one.method === "POST" && one.path === "/api/jobs",
+  );
+  expect((postOrder?.body as FormData).get("seconds")).toBe("auto");
+  await waitFor(() => expect(detail().textContent).toContain("おまかせ"));
+
+  // 2. Enabling raw prompt switches away from おまかせ and disables the auto radio.
+  await toWorkbench();
+  const autoAgain = screen.getByRole("radio", {
+    name: "おまかせ",
+  }) as HTMLInputElement;
+  await fireEvent.click(autoAgain);
+  const more = document.querySelector<HTMLDetailsElement>("details.more")!;
+  more.open = true;
+  const rawCheck = screen.getByRole("checkbox", {
+    name: /LLM を使わずプロンプトをそのまま送る/,
+  }) as HTMLInputElement;
+  await fireEvent.click(rawCheck);
+  expect(autoAgain.disabled).toBe(true);
+  expect(autoAgain.checked).toBe(false);
+  await fireEvent.click(rawCheck);
+
+  // 3. Clicking 360° 回転 on the extracted keyframe inherits RefMod from its source video.
+  const d = await unfold(cardOf(kf.instruction));
+  await fireEvent.click(within(d).getByRole("button", { name: "360° 回転" }));
+  await waitFor(() => {
+    const moreNow = document.querySelector<HTMLDetailsElement>("details.more")!;
+    expect(moreNow.querySelector("summary")?.textContent).toContain("RefMod 1");
+  });
+  const moreNow = document.querySelector<HTMLDetailsElement>("details.more")!;
+  moreNow.open = true;
+  const refmodCheck = screen.getByRole("checkbox", {
+    name: "miyamai_moka",
+  }) as HTMLInputElement;
+  expect(refmodCheck.checked).toBe(true);
+});

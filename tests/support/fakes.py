@@ -739,8 +739,13 @@ class Llm(Base):
             steps = [{"words": words[0], "does": "It begins.", "how": "Slowly.", "seconds": 2, "back": f"「{request}」の動画です。"},
                      {"words": words[-1] if len(words) > 1 else "", "does": "It happens.", "how": "", "seconds": 3, "back": ""}]
             scene = f"A video of: {request}" + (f" Set in: {setting}" if setting else "")
-            reply = json.dumps({"pictures": shows, "setting": [setting] if setting else [], "scene": scene, "steps": steps,
-                                "camera": "A static camera.", "keeps": "Everything else.", "sounds": "A soft thud. No speech."}, ensure_ascii=False)
+            payload = {"pictures": shows, "setting": [setting] if setting else [], "scene": scene, "steps": steps,
+                       "camera": "A static camera.", "keeps": "Everything else.", "sounds": "A soft thud. No speech."}
+            if "recommended_seconds" in properties:
+                allowed = properties["recommended_seconds"].get("enum") or [5]
+                chosen = int(open(path("llm_seconds")).read().strip()) if flag("llm_seconds") else allowed[-1]
+                payload["recommended_seconds"] = chosen
+            reply = json.dumps(payload, ensure_ascii=False)
         room = data.get("max_tokens") or len(reply)
         self.answer({"choices": [{"message": {"content": reply[:room]}, "finish_reason": "stop" if len(reply) <= room else "length"}]})
 

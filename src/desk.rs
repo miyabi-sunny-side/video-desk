@@ -43,6 +43,9 @@ use tracing::{info, warn};
 
 /// How often ComfyUI is asked where a video stands.
 const POLL: Duration = Duration::from_secs(1);
+
+/// Pairs of `(prompt, gist)` produced by the LLM, plus an optional auto-selected video duration.
+type WordedOutput = (Vec<(String, String)>, Option<u32>);
 /// Who a take waits for while prompts of others are in ComfyUI's queue.
 const COMFYUI: &str = "ComfyUI";
 /// How many polls in a row ComfyUI may leave unanswered before the job is given up.
@@ -238,6 +241,8 @@ pub struct Order {
     pub setting: String,
     pub raw: bool,
     pub seconds: u32,
+    /// When true, the LLM selects the optimal duration from `video.seconds` while writing the prompt.
+    pub auto_seconds: bool,
     pub shape: Shape,
     pub background: crate::job::Background,
     pub seed: Option<u64>,
@@ -581,6 +586,8 @@ pub enum Refusal {
     InvalidRefmod,
     /// A requested video `LoRA` name is not configured in `video.loras`.
     NoSuchLora(String),
+    /// `seconds=auto` requires LLM prompt writing (incompatible with `raw` or explicit prompts).
+    AutoSecondsNeedsLlm,
     Storage(String),
 }
 
@@ -2197,7 +2204,14 @@ impl Desk {
                 if order.base.is_some() {
                     return Err(Refusal::Misplaced("base"));
                 }
-                let seconds_ok = if order.clip_prompts.len() >= 2 {
+                if order.auto_seconds
+                    && (order.raw || order.prompt.is_some() || !order.clip_prompts.is_empty())
+                {
+                    return Err(Refusal::AutoSecondsNeedsLlm);
+                }
+                let seconds_ok = if order.auto_seconds {
+                    true
+                } else if order.clip_prompts.len() >= 2 {
                     (1..=crate::config::MAX_SECONDS).contains(&order.seconds)
                 } else {
                     self.config.video.seconds.contains(&order.seconds)
@@ -2249,6 +2263,7 @@ impl Desk {
                     || order.cut
                     || order.between.is_some()
                     || !order.clip_prompts.is_empty()
+                    || order.auto_seconds
                 {
                     return Err(Refusal::VideoOptionsNotOffered);
                 }
@@ -2394,6 +2409,7 @@ impl Desk {
             setting: worded.setting,
             raw: worded.raw,
             seconds,
+            auto_seconds: order.kind == Kind::Video && order.auto_seconds,
             shape,
             background: order.background,
             pictures,
@@ -3571,7 +3587,7 @@ impl Desk {
         &self,
         id: &str,
         words: Words,
-        written: Option<Result<Vec<(String, String)>, String>>,
+        written: Option<Result<WordedOutput, String>>,
         seconds: f64,
     ) {
         let mut book = self.lock();
@@ -3588,8 +3604,11 @@ impl Desk {
                 .map(|take| take.n)
                 .collect();
             match written {
-                Some(Ok(worded)) => {
-                    info!(job = %id, seconds, ?words, "the prompt is written");
+                Some(Ok((worded, chosen_seconds))) => {
+                    if let Some(chosen) = chosen_seconds {
+                        job.seconds = chosen;
+                    }
+                    info!(job = %id, seconds, ?words, chosen_seconds, "the prompt is written");
                     let said = |gist: String| Some(gist).filter(|gist| !gist.is_empty());
                     if let Words::In(tags) = words {
                         let (prompts, gists) = worded
@@ -4065,6 +4084,7 @@ impl Desk {
                 setting: ask.setting,
                 instruction: &timeline_sections[0],
                 seconds: timings[0].seconds,
+                allowed_seconds: &[],
                 shape: ask.shape,
                 background: ask.background,
                 sights: &run.first_and_refs,
@@ -4105,6 +4125,14 @@ impl Desk {
                 &mut run,
             )
             .await?;
+        }
+        if !ask.allowed_seconds.is_empty() {
+            written.recommended_seconds = Some(rewrite::pick_auto_seconds(
+                None,
+                &written.steps,
+                ask.allowed_seconds,
+                ask.seconds,
+            ));
         }
 
         // keep prompt text and instructions out of logs
@@ -4161,6 +4189,7 @@ impl Desk {
                 setting: "",
                 instruction: &head,
                 seconds: head_timing.seconds,
+                allowed_seconds: &[],
                 shape: run.ask.shape,
                 background: run.ask.background,
                 sights: &sights,
@@ -4215,6 +4244,7 @@ impl Desk {
                             setting: &chunk,
                             opening: if is_first { opening } else { "" },
                             seconds: run.ask.seconds,
+                            auto_seconds: !run.ask.allowed_seconds.is_empty(),
                             shape: run.ask.shape,
                             background: run.ask.background,
                             sights: if is_first { &run.first_and_refs } else { &[] },
@@ -4281,6 +4311,7 @@ impl Desk {
                             section_total: total_sections.max(sec_idx),
                             section_timing: timing,
                             total_seconds: run.ask.seconds,
+                            auto_seconds: !run.ask.allowed_seconds.is_empty(),
                             shape: run.ask.shape,
                             background: run.ask.background,
                             last_frame: section_last,
@@ -4486,12 +4517,7 @@ impl Desk {
     /// Has the LLM write the prompt of a job, and answers with it and with what the user
     /// reads to check it: for a still of steps, those of each step, in their order. `seed` is
     /// the seed of the take that asked for it.
-    async fn worded(
-        &self,
-        job: &Job,
-        words: Words,
-        seed: u64,
-    ) -> Result<Vec<(String, String)>, String> {
+    async fn worded(&self, job: &Job, words: Words, seed: u64) -> Result<WordedOutput, String> {
         let seed = seed % 0xffff_ffff;
         match job.kind {
             Kind::Video => {
@@ -4499,10 +4525,16 @@ impl Desk {
                 let pictures = pictures.into_iter().map(|(slot, kept)| (role(slot), kept));
                 let sights = self.sights(job, pictures.collect()).await?;
                 let refmod_hints = self.refmod_hints(&job.refmods).await;
+                let allowed: &[u32] = if job.auto_seconds {
+                    &self.config.video.seconds
+                } else {
+                    &[]
+                };
                 let ask = rewrite::Ask {
                     setting: &job.setting,
                     instruction: &job.instruction,
                     seconds: job.seconds,
+                    allowed_seconds: allowed,
                     shape: job.shape,
                     background: job.background,
                     sights: &sights,
@@ -4511,13 +4543,31 @@ impl Desk {
                     refmod_hints: &refmod_hints,
                 };
                 let written = self.write_video(&ask).await?;
+                let effective_seconds = if job.auto_seconds {
+                    rewrite::pick_auto_seconds(
+                        written.recommended_seconds,
+                        &written.steps,
+                        &self.config.video.seconds,
+                        job.seconds,
+                    )
+                } else {
+                    job.seconds
+                };
+                let chosen = job.auto_seconds.then_some(effective_seconds);
                 let refs = job.pictures.refs.len();
-                let clips = job.chain_clips();
+                let clips = shot::chain_clips(
+                    effective_seconds,
+                    job.pictures.last.is_some(),
+                    job.clip_prompts.len(),
+                );
                 if clips > 1 {
-                    let split =
-                        written.chain_prompts(clips, job.seconds, job.pictures.last.is_some());
+                    let split = written.chain_prompts(
+                        clips,
+                        effective_seconds,
+                        job.pictures.last.is_some(),
+                    );
                     let gist = written.said();
-                    Ok(split
+                    let pairs = split
                         .into_iter()
                         .enumerate()
                         .map(|(i, clip)| {
@@ -4527,12 +4577,16 @@ impl Desk {
                                 if i == 0 { gist.clone() } else { String::new() },
                             )
                         })
-                        .collect())
+                        .collect();
+                    Ok((pairs, chosen))
                 } else {
-                    let tagged =
-                        rewrite::with_tags(&written.prompt(job.seconds), refs, &written.shows);
+                    let tagged = rewrite::with_tags(
+                        &written.prompt(effective_seconds),
+                        refs,
+                        &written.shows,
+                    );
                     let prompt = job.background.apply_video(&tagged);
-                    Ok(vec![(prompt, written.said())])
+                    Ok((vec![(prompt, written.said())], chosen))
                 }
             }
             Kind::Still => {
@@ -4560,7 +4614,7 @@ impl Desk {
                         }
                     })?);
                 }
-                Ok(worded)
+                Ok((worded, None))
             }
         }
     }
@@ -5615,6 +5669,7 @@ fn imported_keyframe_job(
         setting: String::new(),
         raw: true,
         seconds: 0,
+        auto_seconds: false,
         shape,
         background: crate::job::Background::Scene,
         pictures: Pictures::default(),

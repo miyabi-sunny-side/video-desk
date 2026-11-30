@@ -418,6 +418,7 @@ impl Desk {
         let alone = order.kind == Kind::Still
             && order.instruction.trim().is_empty()
             && !order.raw
+            && !order.auto_seconds
             && order.prompt.is_none()
             && order.clip_prompts.is_empty()
             && order.steps.is_empty()
@@ -464,6 +465,7 @@ impl Desk {
             setting: String::new(),
             raw: false,
             seconds: 0,
+            auto_seconds: false,
             shape,
             background: crate::job::Background::Scene,
             pictures,

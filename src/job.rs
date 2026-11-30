@@ -614,6 +614,9 @@ pub struct Job {
     /// The instruction is the prompt as it is; the LLM is not asked.
     pub raw: bool,
     pub seconds: u32,
+    /// When true, the LLM selects the optimal duration from `video.seconds` while writing the prompt.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_seconds: bool,
     pub shape: Shape,
     /// Background mode (`scene` default, or `green`/`white` character-focused solid backdrop).
     #[serde(default, skip_serializing_if = "Background::is_scene")]
@@ -706,6 +709,8 @@ struct Record {
     setting: String,
     raw: bool,
     seconds: u32,
+    #[serde(default)]
+    auto_seconds: bool,
     shape: Shape,
     #[serde(default)]
     background: Background,
@@ -825,6 +830,7 @@ impl TryFrom<Record> for Job {
             setting: record.setting,
             raw: record.raw,
             seconds: record.seconds,
+            auto_seconds: record.auto_seconds,
             shape: record.shape,
             background: record.background,
             pictures: record.pictures,
@@ -1813,6 +1819,7 @@ pub(crate) fn sample(id: &str, phase: Phase) -> Job {
         setting: String::new(),
         raw: false,
         seconds: 5,
+        auto_seconds: false,
         shape: Shape::Wide,
         background: Background::Scene,
         pictures: Pictures::default(),
