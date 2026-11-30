@@ -86,6 +86,7 @@
     onopenjob,
     onrefineStill,
     ongachaFromStill,
+    onorbitFromStill,
     oncopystyle,
     onedit,
     oncancel,
@@ -138,6 +139,8 @@
     onrefineStill: (n: number) => void;
     /** Send finished still take `n` to ラフ動画 mode as starting frame. */
     ongachaFromStill: (n: number) => void;
+    /** Send finished still take `n` to 本動画カット mode as a 360° frozen-instant camera orbit turnaround. */
+    onorbitFromStill?: (n: number) => void;
     /** Copy prompt, setting and reference pictures into the workbench without wiping start/end frames. */
     oncopystyle?: () => void;
     onedit: () => void;
@@ -1132,6 +1135,20 @@
               <Icon name="sparkles" />
               <span>ここからラフ動画</span>
             </button>
+            {#if onorbitFromStill && info.video_loras?.some((lora) => lora.orbit)}
+              <button
+                class="act-btn"
+                type="button"
+                disabled={!atMade}
+                title={atMade
+                  ? "この静止画の周囲をカメラが 360° 回転するターンテーブル動画の条件をセットする"
+                  : "出来たテイクで使えます"}
+                onclick={() => onorbitFromStill(at.n)}
+              >
+                <Icon name="refresh-cw" />
+                <span>360° 回転</span>
+              </button>
+            {/if}
             {#if atMade}
               <a
                 class="act-btn"
@@ -1287,7 +1304,7 @@
       {/if}
 
       <!-- 4. Technical details & reference pictures (collapsed by default) -->
-      {#if pictures.length > 0 || job.failure || job.prompt || (job.clip_prompts?.length ?? 0) > 0 || (job.refmods?.length ?? 0) > 0 || job.gist || with_ || several}
+      {#if pictures.length > 0 || job.failure || job.prompt || (job.clip_prompts?.length ?? 0) > 0 || (job.refmods?.length ?? 0) > 0 || (job.loras?.length ?? 0) > 0 || job.gist || with_ || several}
         <details>
           <summary>詳しく</summary>
           {#if pictures.length > 0}
@@ -1358,6 +1375,9 @@
           {/if}
           {#if job.refmods && job.refmods.length > 0}
             <p class="lines meta">RefMod：{job.refmods.join("・")}</p>
+          {/if}
+          {#if job.loras && job.loras.length > 0}
+            <p class="lines meta">LoRA：{job.loras.join("・")}</p>
           {/if}
           {#if with_}
             <p class="lines meta made">{with_}</p>

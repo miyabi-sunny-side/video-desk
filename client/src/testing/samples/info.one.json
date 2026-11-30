@@ -32,6 +32,7 @@
     "upscale": false,
     "upscale_presets": [],
     "version": "0.0.0",
+    "video_loras": [],
     "video_megapixels": 0.4
   },
   "status": 200,

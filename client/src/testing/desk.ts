@@ -258,6 +258,7 @@ const ORDERED = [
   "cut",
   "between",
   "refmods",
+  "loras",
 ];
 
 /** The words the jobs of the samples were ordered with. */
@@ -1000,6 +1001,13 @@ export function fakeDesk(options: { info?: string } = {}) {
         .filter((v) => v !== "");
       if (!still && refmodNames.length > 0) {
         one.refmods = [...new Set(refmodNames)];
+      }
+      const loraNames = form
+        .getAll("lora")
+        .map((v) => String(v).trim())
+        .filter((v) => v !== "");
+      if (!still && loraNames.length > 0) {
+        one.loras = [...new Set(loraNames)];
       }
       const betweenFirst = form.get("between_first");
       const betweenLast = form.get("between_last");

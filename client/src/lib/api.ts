@@ -219,6 +219,8 @@ export interface Job {
   upscale_preset?: string;
   /** Pre-encoded RefMod names applied to this video job (`MiniMaxH3RefModsLoader`). */
   refmods?: string[];
+  /** Named video LoRAs applied to this video job (`LoraLoaderModelOnly`). */
+  loras?: string[];
 }
 
 /** A tab the jobs are sorted under. */
@@ -274,6 +276,11 @@ export interface UpscalePreset {
   kind: "seedvr2" | "model" | "relay_vsr" | "h3_latent";
 }
 
+export interface VideoLora {
+  name: string;
+  orbit: boolean;
+}
+
 export interface Info {
   seconds: number[];
   default_seconds: number;
@@ -300,6 +307,8 @@ export interface Info {
   video_megapixels: number;
   /** Whether 2x SeedVR2 video upscaling is configured on this desk. */
   upscale: boolean;
+  /** Optional video LoRAs configured on this desk (`video.loras`). */
+  video_loras?: VideoLora[];
   /** Named upscaling presets offered in the `清書設定` modal (empty when none configured). */
   upscale_presets?: UpscalePreset[];
   /** Default preset name for rough-video (`1MP 化`) upscaling. */

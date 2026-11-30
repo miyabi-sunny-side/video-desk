@@ -687,6 +687,9 @@ pub struct Job {
     /// Pre-encoded `RefMod` names applied to video takes (`MiniMaxH3RefModsLoader`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refmods: Vec<String>,
+    /// Named video `LoRAs` applied via `LoraLoaderModelOnly`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub loras: Vec<String>,
 }
 
 /// A job as it lies on the disk: as this version writes it, with its takes, or as the
@@ -752,6 +755,8 @@ struct Record {
     source: Option<FrameSource>,
     #[serde(default)]
     refmods: Vec<String>,
+    #[serde(default)]
+    loras: Vec<String>,
     // the take of a record from before there were takes
     #[serde(default)]
     seed: Option<u64>,
@@ -846,6 +851,7 @@ impl TryFrom<Record> for Job {
             between: record.between,
             source: record.source,
             refmods: record.refmods,
+            loras: record.loras,
         })
     }
 }
@@ -1855,6 +1861,7 @@ pub(crate) fn sample(id: &str, phase: Phase) -> Job {
         between: None,
         source: None,
         refmods: Vec::new(),
+        loras: Vec::new(),
     }
 }
 

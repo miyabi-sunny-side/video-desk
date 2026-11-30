@@ -893,6 +893,23 @@ impl TryFrom<ImageFile> for Image {
     }
 }
 
+/// One selectable video `LoRA` (for example a 360° orbit turnaround `LoRA`).
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct VideoLora {
+    pub name: String,
+    pub file: String,
+    #[serde(default = "default_one")]
+    pub strength: f64,
+    /// Marks this `LoRA` as the 360° orbit turnaround `LoRA` offered as a 1-tap preset on stills.
+    #[serde(default)]
+    pub orbit: bool,
+}
+
+const fn default_one() -> f64 {
+    1.0
+}
+
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, default)]
 pub struct Video {
@@ -903,6 +920,8 @@ pub struct Video {
     pub default_seconds: u32,
     /// How many reference pictures one video may take.
     pub max_refs: usize,
+    /// Optional `LoRAs` selectable per video order.
+    pub loras: Vec<VideoLora>,
 }
 
 impl Default for Video {
@@ -912,6 +931,7 @@ impl Default for Video {
             seconds: vec![1, 3, 5, 8],
             default_seconds: 5,
             max_refs: MAX_REFS,
+            loras: Vec::new(),
         }
     }
 }
@@ -1170,6 +1190,28 @@ pub fn parse(yaml: &str) -> Result<Config, String> {
             "video.max_refs: {} is more than {MAX_REFS}",
             video.max_refs
         ));
+    }
+    let mut seen_loras = std::collections::HashSet::new();
+    for (n, lora) in config.video.loras.iter_mut().enumerate() {
+        let at = format!("video.loras[{}]", n + 1);
+        lora.name = lora.name.trim().to_owned();
+        if lora.name.is_empty() {
+            return Err(format!("{at}.name is empty"));
+        }
+        if !seen_loras.insert(lora.name.clone()) {
+            return Err(format!("video.loras: duplicate lora name {:?}", lora.name));
+        }
+        if lora.file.trim().is_empty() {
+            return Err(format!("{at}.file is empty"));
+        }
+        if !(lora.strength.is_finite() && STRENGTH.contains(&lora.strength)) {
+            return Err(format!(
+                "{at}.strength: {} is outside {} to {}",
+                lora.strength,
+                STRENGTH.start(),
+                STRENGTH.end()
+            ));
+        }
     }
     if let Some(upscale) = &config.upscale {
         validate_upscale(upscale)?;
@@ -2112,6 +2154,41 @@ mod tests {
             ),
             format!(
                 "{SAMPLE}upscale:\n  unet: u.safetensors\n  vae: v.safetensors\n  choices:\n    - name: ExtraField\n      kind: h3_latent\n      model: h3_up.safetensors\n      vae: h3_vae.safetensors\n      detail: 0.5\n"
+            ),
+        ] {
+            assert!(parse(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn video_loras_parse_and_validate() {
+        let yaml = format!(
+            "{SAMPLE}video:
+  loras:
+    - name: 360° ターンテーブル
+      file: minimax_h3_flf2v_lora_v1.safetensors
+      orbit: true
+    - name: Soft Style
+      file: soft_style.safetensors
+      strength: 0.65
+"
+        );
+        let cfg = parse(&yaml).expect("valid video.loras");
+        assert_eq!(cfg.video.loras.len(), 2);
+        assert_eq!(cfg.video.loras[0].name, "360° ターンテーブル");
+        assert!((cfg.video.loras[0].strength - 1.0).abs() < f64::EPSILON);
+        assert!(cfg.video.loras[0].orbit);
+        assert!(!cfg.video.loras[1].orbit);
+        assert!((cfg.video.loras[1].strength - 0.65).abs() < f64::EPSILON);
+
+        for bad in [
+            format!("{SAMPLE}video:\n  loras:\n    - name: \"\"\n      file: a.safetensors\n"),
+            format!("{SAMPLE}video:\n  loras:\n    - name: A\n      file: \"\"\n"),
+            format!(
+                "{SAMPLE}video:\n  loras:\n    - name: A\n      file: a.safetensors\n    - name: A\n      file: b.safetensors\n"
+            ),
+            format!(
+                "{SAMPLE}video:\n  loras:\n    - name: A\n      file: a.safetensors\n      strength: 999\n"
             ),
         ] {
             assert!(parse(&bad).is_err(), "{bad}");

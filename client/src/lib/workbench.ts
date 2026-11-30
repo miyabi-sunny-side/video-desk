@@ -67,6 +67,26 @@ export const STEPS_OPTIONS: readonly StepsOption[] = [
 /** Gacha rounds presets for queuing multiple variations in one tap. */
 export const ROUNDS_OPTIONS = [1, 3, 5] as const;
 
+/** Verbatim trigger prompt for `MiniMax-H3-360-Orbit-LoRA` (360° frozen-instant camera orbit). */
+export const ORBIT_360_PROMPT =
+  "One frozen instant. Only the camera moves. In a continuous 360 orbit. Preserve every person and object in exactly the same world position, orientation, shape and pose throughout the shot. Airborne objects remain suspended at the captured height and angle: no wobbling, shaking, spinning, drifting, falling or continued action. Keep faces, hands, clothing, liquids and the background motionless while retaining their natural appearance. Camera parallax is the only source of apparent movement. No cuts, zoom, morphing or added objects.";
+
+/** Preferred duration (3s / 73 frames) for a 360° orbit turnaround, falling back to the closest offered length. */
+export function orbitSeconds(
+  offered: readonly number[],
+  fallback: number,
+): number {
+  if (offered.includes(3)) {
+    return 3;
+  }
+  if (offered.length === 0) {
+    return fallback;
+  }
+  return offered.reduce((best, cur) =>
+    Math.abs(cur - 3) < Math.abs(best - 3) ? cur : best,
+  );
+}
+
 /** Default video quality preset for each director creation mode. */
 export function defaultQualityFor(mode: CreateMode): QualityPreset {
   switch (mode) {

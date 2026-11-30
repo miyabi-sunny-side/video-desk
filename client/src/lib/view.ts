@@ -109,6 +109,8 @@ export interface Draft {
   ref_image_size?: RefImageSize;
   /** Pre-encoded RefMod bundle names attached to a video order (`MiniMaxH3RefModsLoader`). */
   refmods?: string[];
+  /** Named video LoRAs attached to a video order (`video.loras`). */
+  loras?: string[];
   /** How many rounds of the checked model(s) to queue at once (1, 3, or 5). */
   count?: number;
   /** When creating a Storyboard video cut bridging two keyframes: `[start_kf_id, end_kf_id]`. */
@@ -213,7 +215,8 @@ export function untouched(draft: Draft): boolean {
     draft.first ||
     draft.last ||
     draft.refs.length > 0 ||
-    (draft.refmods?.length ?? 0) > 0;
+    (draft.refmods?.length ?? 0) > 0 ||
+    (draft.loras?.length ?? 0) > 0;
   return !written && !picked && draft.steps.every(blank);
 }
 
@@ -365,6 +368,15 @@ export function draftFrom(
       : {}),
     ...(job.kind === "video" && job.refmods && job.refmods.length > 0
       ? { refmods: [...job.refmods] }
+      : {}),
+    ...(job.kind === "video" && job.loras && job.loras.length > 0
+      ? {
+          loras: info.video_loras
+            ? job.loras.filter((name) =>
+                info.video_loras!.some((lora) => lora.name === name),
+              )
+            : [...job.loras],
+        }
       : {}),
     count: 1,
     between: job.between ?? null,
@@ -712,6 +724,9 @@ function ordered(
     }
     for (const name of draft.refmods ?? []) {
       fields.push(["refmod", name]);
+    }
+    for (const name of draft.loras ?? []) {
+      fields.push(["lora", name]);
     }
   }
   if ((draft.count ?? 1) > 1) {
@@ -1078,6 +1093,8 @@ export function refusalText(
       return "RefMod 名は半角英数字・_・- のみ 64 文字以内で入力してください";
     case "refmod_empty":
       return "RefMod を作るには設定画を 1 枚以上入れてください";
+    case "no_such_lora":
+      return "指定した LoRA は設定にありません";
     default:
       return message;
   }

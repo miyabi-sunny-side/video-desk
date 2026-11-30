@@ -129,6 +129,8 @@
     isRoughVideo,
     linkedCutsOf,
     normalizeModels,
+    ORBIT_360_PROMPT,
+    orbitSeconds,
     qualityLabel,
     qualityParams,
     REF_IMAGE_SIZE_OPTIONS,
@@ -1054,6 +1056,19 @@
     }
   }
 
+  function toggleVideoLora(name: string) {
+    if (!draft) {
+      return;
+    }
+    const cur = draft.loras ?? [];
+    if (cur.includes(name)) {
+      const next = cur.filter((item) => item !== name);
+      draft.loras = next.length > 0 ? next : undefined;
+    } else {
+      draft.loras = [...cur, name];
+    }
+  }
+
   function openCreateRefmod() {
     refmodName = "";
     refmodResolution = 1024;
@@ -1124,6 +1139,7 @@
       raw: false,
       background: undefined,
       refmods: undefined,
+      loras: undefined,
       seed: "",
       count: 1,
       between: null,
@@ -1455,6 +1471,44 @@
     put("first", pick, other);
     put("last", null, other);
     other.shape = kf.shape;
+  }
+
+  /** 1-tap from still detail: set up a 360° frozen-instant camera orbit turnaround video using the configured orbit LoRA. */
+  async function startOrbitFrom(kf: Job, takeN?: number) {
+    if (!draft || !info) {
+      return;
+    }
+    const orbitLora = info.video_loras?.find((lora) => lora.orbit);
+    if (!orbitLora) {
+      return;
+    }
+    const targetLabel = kf.label;
+    const n = takeN ?? kf.using ?? kf.take;
+    const file = await fetchPicture(takeFile(kf, n), stillName(kf.id, n));
+    const firstPick: Pick = file ? fromFile(file) : { kind: "gone" };
+    const lastPick: Pick = file ? fromFile(file) : { kind: "gone" };
+    const apply = (target: Draft) => {
+      target.between = null;
+      put("first", firstPick, target);
+      put("last", lastPick, target);
+      target.shape = kf.shape;
+      target.seconds = orbitSeconds(info.seconds, info.default_seconds);
+      target.raw = true;
+      target.setting = "";
+      target.instruction = ORBIT_360_PROMPT;
+      target.loras = [orbitLora.name];
+      target.quality = "full";
+    };
+    if (shelf.current !== targetLabel) {
+      const other = workspaceDraftFor(targetLabel, info, "cut");
+      apply(other);
+      return;
+    }
+    switchCreateMode("cut");
+    apply(draft);
+    problem = null;
+    await showForm();
+    words?.focus({ preventScroll: true });
   }
 
   /** 1-tap from Storyboard gap `KF i -> KF i+1`: set up a 2step 本動画カット bridging both keyframes. */
@@ -1854,6 +1908,8 @@
             job.refmods && job.refmods.length > 0
               ? [...job.refmods]
               : undefined;
+          target.loras =
+            job.loras && job.loras.length > 0 ? [...job.loras] : undefined;
         }
         target.instruction = job.instruction;
       } else {
@@ -2352,6 +2408,7 @@
             onopenjob={(id) => selectJobById(id)}
             onrefineStill={(n) => void refineStill(selectedJob, n)}
             ongachaFromStill={(n) => void startGachaFrom(selectedJob, n)}
+            onorbitFromStill={(n) => void startOrbitFrom(selectedJob, n)}
             oncopystyle={() => void copyStyleFrom(selectedJob)}
             onedit={() => void edit(selectedJob)}
             oncancel={() => void cancel(selectedJob)}
@@ -2629,6 +2686,9 @@
                   ...((draft.refmods?.length ?? 0) > 0
                     ? [`RefMod ${draft.refmods!.length}`]
                     : []),
+                  ...((draft.loras?.length ?? 0) > 0
+                    ? [`LoRA ${draft.loras!.length}`]
+                    : []),
                 ]}
                 {`詳しい設定（${parts.join("・")}）`}
               {/if}
@@ -2725,6 +2785,21 @@
                         設定画から作成…
                       </button>
                     {/if}
+                  </fieldset>
+                {/if}
+                {#if (info.video_loras?.length ?? 0) > 0}
+                  <fieldset class="video-loras">
+                    <legend>LoRA</legend>
+                    {#each info.video_loras ?? [] as lora (lora.name)}
+                      <label title={`動画 LoRA「${lora.name}」を適用する`}>
+                        <input
+                          type="checkbox"
+                          checked={draft.loras?.includes(lora.name) ?? false}
+                          onchange={() => toggleVideoLora(lora.name)}
+                        />
+                        <span>{lora.name}</span>
+                      </label>
+                    {/each}
                   </fieldset>
                 {/if}
               {/if}

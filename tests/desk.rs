@@ -41,6 +41,8 @@ struct Setup {
     upscale: bool,
     /// Whether ComfyUI history and uploaded inputs are cleaned after each take.
     clean_comfyui: bool,
+    /// Whether an optional 360° orbit video `LoRA` is configured under `video.loras`.
+    video_loras: bool,
 }
 
 /// The models the desk under test offers.
@@ -70,6 +72,7 @@ impl Default for Setup {
             offer: Offer::One,
             upscale: false,
             clean_comfyui: false,
+            video_loras: false,
         }
     }
 }
@@ -220,8 +223,13 @@ impl Rig {
         } else {
             ""
         };
+        let video_loras = if setup.video_loras {
+            "video:\n  loras:\n    - name: 360° ターンテーブル\n      file: minimax_h3_flf2v_lora_v1.safetensors\n      strength: 1.0\n      orbit: true\n"
+        } else {
+            ""
+        };
         let yaml = format!(
-            "comfyui: http://127.0.0.1:{comfy}\n{clean}llm:\n  url: http://127.0.0.1:{llm}/v1\nmodel:\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n{video}{stills}{upscale}",
+            "comfyui: http://127.0.0.1:{comfy}\n{clean}llm:\n  url: http://127.0.0.1:{llm}/v1\nmodel:\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n{video}{video_loras}{stills}{upscale}",
             video = if matches!(setup.offer, Offer::Two | Offer::All) {
                 TWO
             } else {
@@ -1742,6 +1750,7 @@ async fn the_page_is_told_what_can_be_ordered() {
             "max_refs": 9, "fps": 24,
             "ffmpeg": true, "upscale": false,
             "upscale_presets": [], "default_rough_upscale": null, "default_cut_upscale": null,
+            "video_loras": [],
             "models": [{"name": "unet", "unet": "unet.safetensors", "steps": 8, "sampler": "euler", "scheduler": "simple", "volume_db": 0}],
             "default_model": "unet",
             "image_models": [], "default_image_model": null, "max_still_pictures": 8,
@@ -12806,5 +12815,61 @@ model:
             .await;
         assert_eq!(status, 400, "{still_refmod}");
         assert_eq!(still_refmod["error"], "video_options_not_offered");
+    }
+
+    #[tokio::test]
+    async fn video_lora_lists_in_info_wires_lora_loader_and_rejects_unknown() {
+        let rig = Rig::set_up(Setup {
+            offer: Offer::Stills,
+            video_loras: true,
+            ..Setup::default()
+        })
+        .await;
+
+        let (status, info) = rig.get("/api/info").await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            info["video_loras"],
+            json!([{"name": "360° ターンテーブル", "orbit": true}])
+        );
+
+        let (status, job) = rig
+            .order(
+                words("One frozen instant. In a continuous 360 orbit.")
+                    .text("raw", "true")
+                    .text("seconds", "3")
+                    .text("lora", "360° ターンテーブル")
+                    .part("first", file(png(80, 80), "pose.png"))
+                    .part("last", file(png(80, 80), "pose.png")),
+            )
+            .await;
+        assert_eq!(status, 201, "{job}");
+        assert_eq!(job["loras"], json!(["360° ターンテーブル"]));
+        let id = job["id"].as_str().expect("id");
+        rig.reaches(id, "done").await;
+
+        let graph = &rig.posts("comfyui", "/prompt")[0]["prompt"];
+        assert_eq!(graph["lora_1"]["class_type"], "LoraLoaderModelOnly");
+        assert_eq!(
+            graph["lora_1"]["inputs"]["lora_name"],
+            "minimax_h3_flf2v_lora_v1.safetensors"
+        );
+        assert_eq!(graph["lora_1"]["inputs"]["strength_model"], 1.0);
+        assert_eq!(graph["130"]["inputs"]["model"], json!(["lora_1", 0]));
+        assert_eq!(graph["128"]["inputs"]["model"], json!(["lora_1", 0]));
+
+        let (status, bad) = rig.order(words("猫").text("lora", "no-such")).await;
+        assert_eq!(status, 400, "{bad}");
+        assert_eq!(bad["error"], "no_such_lora");
+
+        let (status, still_bad) = rig
+            .order(
+                words("静止画")
+                    .text("kind", "still")
+                    .text("lora", "360° ターンテーブル"),
+            )
+            .await;
+        assert_eq!(status, 400, "{still_bad}");
+        assert_eq!(still_bad["error"], "video_options_not_offered");
     }
 }

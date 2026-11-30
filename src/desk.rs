@@ -270,6 +270,8 @@ pub struct Order {
     pub ref_image_size: RefImageSize,
     /// For a video, pre-encoded `RefMod` names loaded via `MiniMaxH3RefModsLoader`.
     pub refmods: Vec<String>,
+    /// For a video, named `LoRAs` from `video.loras` loaded via `LoraLoaderModelOnly`.
+    pub loras: Vec<String>,
     /// How many rounds of the selected model(s) to queue at once (`1..=MAX_ROUNDS`; default 1).
     pub count: u32,
     /// For a video, explicitly ordered in `本動画カット` (production cut) mode rather than `ラフ動画`.
@@ -575,6 +577,8 @@ pub enum Refusal {
     TooManyRefmods(usize),
     /// A `RefMod` name is empty or contains invalid path characters.
     InvalidRefmod,
+    /// A requested video `LoRA` name is not configured in `video.loras`.
+    NoSuchLora(String),
     Storage(String),
 }
 
@@ -1814,12 +1818,25 @@ impl Desk {
                 if order.refmods.iter().any(|r| !shot::valid_refmod_name(r)) {
                     return Err(Refusal::InvalidRefmod);
                 }
+                for name in &order.loras {
+                    let trimmed = name.trim();
+                    if !self
+                        .config
+                        .video
+                        .loras
+                        .iter()
+                        .any(|lora| lora.name == trimmed)
+                    {
+                        return Err(Refusal::NoSuchLora(trimmed.to_owned()));
+                    }
+                }
             }
             Kind::Still => {
                 if order.sample_steps.is_some()
                     || order.megapixels.is_some()
                     || !order.ref_image_size.is_default()
                     || !order.refmods.is_empty()
+                    || !order.loras.is_empty()
                     || order.cut
                     || order.between.is_some()
                     || !order.clip_prompts.is_empty()
@@ -1952,6 +1969,13 @@ impl Desk {
                 refmods.push(trimmed);
             }
         }
+        let mut loras = Vec::with_capacity(order.loras.len());
+        for name in order.loras {
+            let trimmed = name.trim().to_owned();
+            if !loras.contains(&trimmed) {
+                loras.push(trimmed);
+            }
+        }
         let micros = now_micros();
         let mut job = Job {
             id,
@@ -1990,6 +2014,7 @@ impl Desk {
             between: order.between,
             source: None,
             refmods,
+            loras,
         };
         // the first take is made with the job's models, the others with their own
         let takes = std::iter::once((None, None)).chain(chosen).collect();
@@ -4741,6 +4766,21 @@ impl Desk {
             effective.steps = steps;
         }
         let megapixels = take.megapixels.unwrap_or(self.config.video.megapixels);
+        let loras: Vec<crate::config::Lora> = job
+            .loras
+            .iter()
+            .filter_map(|name| {
+                self.config
+                    .video
+                    .loras
+                    .iter()
+                    .find(|lora| lora.name == *name)
+                    .map(|lora| crate::config::Lora {
+                        file: lora.file.clone(),
+                        strength: lora.strength,
+                    })
+            })
+            .collect();
         if let Some((clip_idx, total)) = piece.chain {
             let clip_prompt = job.background.apply_video(
                 prompts
@@ -4765,6 +4805,7 @@ impl Desk {
                     last,
                     refs,
                     refmods: &job.refmods,
+                    loras: &loras,
                     prefix: &video_prefix,
                 },
                 &shot::ChainClip {
@@ -4798,6 +4839,7 @@ impl Desk {
                 last,
                 refs,
                 refmods: &job.refmods,
+                loras: &loras,
                 prefix: &video_prefix,
             },
         )
@@ -5105,6 +5147,7 @@ fn imported_keyframe_job(
         between: None,
         source,
         refmods: Vec::new(),
+        loras: Vec::new(),
     }
 }
 

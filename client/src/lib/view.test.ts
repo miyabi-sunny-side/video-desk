@@ -1947,6 +1947,32 @@ describe("chained videos and direct prompts", () => {
     );
     expect(restored.refmods).toEqual(["miyamai_moka"]);
   });
+
+  it("serializes and restores video loras on video drafts", () => {
+    const infoWithLoras = {
+      ...INFO,
+      video_loras: [{ name: "360° ターンテーブル", orbit: true }],
+    };
+    const base = emptyDraft(infoWithLoras);
+    expect(untouched({ ...base, loras: ["360° ターンテーブル"] })).toBe(false);
+    const withLora = {
+      ...base,
+      instruction: "orbit",
+      loras: ["360° ターンテーブル"],
+    };
+    expect(orderForm(withLora, "default").getAll("lora")).toEqual([
+      "360° ターンテーブル",
+    ]);
+    expect(
+      orderForm({ ...withLora, kind: "still" }, "default").getAll("lora"),
+    ).toEqual([]);
+    const restored = draftFrom(
+      job({ loras: ["360° ターンテーブル", "removed_lora"] }),
+      infoWithLoras,
+      infoWithLoras.default_model,
+    );
+    expect(restored.loras).toEqual(["360° ターンテーブル"]);
+  });
 });
 
 describe("quoted", () => {

@@ -1,5 +1,5 @@
 //! One video as ComfyUI is asked for it: the graph of nodes, wired like the saved workflows.
-use crate::config::{Choice, Model};
+use crate::config::{Choice, Lora, Model};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -245,6 +245,8 @@ pub struct Shot<'a> {
     pub refs: &'a [String],
     /// Pre-encoded `RefMod` names loaded from `ComfyUI/models/refmods/` via `MiniMaxH3RefModsLoader`.
     pub refmods: &'a [String],
+    /// Optional `LoRAs` chained onto the video model via `LoraLoaderModelOnly`.
+    pub loras: &'a [Lora],
     /// Where ComfyUI saves, without the counter and the extension.
     pub prefix: &'a str,
 }
@@ -311,14 +313,26 @@ fn frame(graph: &mut Map<String, Value>, key: &str, image: &str) -> Value {
     link(&fit, 0)
 }
 
-/// The models and the size of the frame.
-fn loaders(g: &mut Map<String, Value>, model: &Model, choice: &Choice, shot: &Shot) {
+/// The models and the size of the frame. Returns the link to the final model output
+/// (`UNET` directly, or the tail `LoraLoaderModelOnly` when `shot.loras` is non-empty).
+fn loaders(g: &mut Map<String, Value>, model: &Model, choice: &Choice, shot: &Shot) -> Value {
     node(
         g,
         UNET,
         "UNETLoader",
         json!({"unet_name": choice.unet, "weight_dtype": "default"}),
     );
+    let mut loaded = link(UNET, 0);
+    for (n, lora) in shot.loras.iter().enumerate() {
+        let id = format!("lora_{}", n + 1);
+        node(
+            g,
+            &id,
+            "LoraLoaderModelOnly",
+            json!({"model": loaded, "lora_name": lora.file, "strength_model": lora.strength}),
+        );
+        loaded = link(&id, 0);
+    }
     node(
         g,
         TEXT_ENCODER,
@@ -343,6 +357,7 @@ fn loaders(g: &mut Map<String, Value>, model: &Model, choice: &Choice, shot: &Sh
         "ResolutionSelector",
         json!({"aspect_ratio": shot.shape.aspect(), "megapixels": shot.megapixels, "multiple": 32}),
     );
+    loaded
 }
 
 fn attach_refmods(g: &mut Map<String, Value>, conditioning: Value, refmods: &[String]) -> Value {
@@ -505,6 +520,7 @@ fn sound(g: &mut Map<String, Value>, volume_db: i32, decoded: Value) -> Value {
 fn sample_and_decode(
     g: &mut Map<String, Value>,
     choice: &Choice,
+    loaded_model: &Value,
     seed: u64,
     conditioning: &Value,
     latent_image: &Value,
@@ -513,13 +529,13 @@ fn sample_and_decode(
         g,
         "130",
         "BasicGuider",
-        json!({"model": link(UNET, 0), "conditioning": conditioning}),
+        json!({"model": loaded_model, "conditioning": conditioning}),
     );
     node(
         g,
         "128",
         "BasicScheduler",
-        json!({"model": link(UNET, 0), "scheduler": choice.scheduler, "steps": choice.steps, "denoise": 1.0}),
+        json!({"model": loaded_model, "scheduler": choice.scheduler, "steps": choice.steps, "denoise": 1.0}),
     );
     node(
         g,
@@ -582,9 +598,16 @@ fn save_video(
 #[must_use]
 pub fn graph(model: &Model, choice: &Choice, shot: &Shot) -> Value {
     let mut g = Map::new();
-    loaders(&mut g, model, choice, shot);
+    let loaded_model = loaders(&mut g, model, choice, shot);
     let conditioning = take(&mut g, shot);
-    sample_and_decode(&mut g, choice, shot.seed, &conditioning, &link(TAKE, 1));
+    sample_and_decode(
+        &mut g,
+        choice,
+        &loaded_model,
+        shot.seed,
+        &conditioning,
+        &link(TAKE, 1),
+    );
     save_video(
         &mut g,
         choice.volume_db,
@@ -605,7 +628,7 @@ pub fn graph(model: &Model, choice: &Choice, shot: &Shot) -> Value {
 #[must_use]
 pub fn chain_graph(model: &Model, choice: &Choice, shot: &Shot, clip: &ChainClip<'_>) -> Value {
     let mut g = Map::new();
-    loaders(&mut g, model, choice, shot);
+    let loaded_model = loaders(&mut g, model, choice, shot);
     let first = (clip.index == 1).then_some(shot.first).flatten();
     let last = (clip.index == clip.total).then_some(shot.last).flatten();
     let conditioning = take_with_length(&mut g, shot, CHAIN_CLIP_FRAMES, first, last);
@@ -639,6 +662,7 @@ pub fn chain_graph(model: &Model, choice: &Choice, shot: &Shot, clip: &ChainClip
     sample_and_decode(
         &mut g,
         choice,
+        &loaded_model,
         shot.seed,
         &link(MOTION_CONTEXT, 0),
         &link(MOTION_CONTEXT, 2),
@@ -724,6 +748,7 @@ mod tests {
             last,
             refs,
             refmods: &[],
+            loras: &[],
             prefix: "video/desk/j1",
         }
     }
@@ -1248,5 +1273,40 @@ mod tests {
         assert!(valid_new_refmod_name("miyamai_moka-v1"));
         assert!(!valid_new_refmod_name("bad/name"));
         assert!(!valid_new_refmod_name("bad name"));
+    }
+
+    #[test]
+    fn video_loras_chain_lora_loader_model_only_into_guider_and_scheduler() {
+        let loras = [
+            Lora {
+                file: "minimax_h3_flf2v_lora_v1.safetensors".into(),
+                strength: 1.0,
+            },
+            Lora {
+                file: "style_extra.safetensors".into(),
+                strength: 0.75,
+            },
+        ];
+        let mut s = shot(Some("first.png"), Some("last.png"), &[]);
+        s.loras = &loras;
+        let g = graph(&s);
+        assert_eq!(g["lora_1"]["class_type"], "LoraLoaderModelOnly");
+        assert_eq!(g["lora_1"]["inputs"]["model"], json!([UNET, 0]));
+        assert_eq!(
+            g["lora_1"]["inputs"]["lora_name"],
+            "minimax_h3_flf2v_lora_v1.safetensors"
+        );
+        assert_eq!(g["lora_1"]["inputs"]["strength_model"], 1.0);
+        assert_eq!(g["lora_2"]["inputs"]["model"], json!(["lora_1", 0]));
+        assert_eq!(
+            g["lora_2"]["inputs"]["lora_name"],
+            "style_extra.safetensors"
+        );
+        assert_eq!(g["lora_2"]["inputs"]["strength_model"], 0.75);
+        assert_eq!(g["130"]["inputs"]["model"], json!(["lora_2", 0]));
+        assert_eq!(g["128"]["inputs"]["model"], json!(["lora_2", 0]));
+        for (from, input, to) in links(&g) {
+            assert!(g.get(&to).is_some(), "{from}.{input} -> missing {to}");
+        }
     }
 }

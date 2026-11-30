@@ -269,6 +269,11 @@ async fn info(State(desk): State<Arc<Desk>>) -> Json<Value> {
         .upscale
         .as_ref()
         .and_then(|u| u.default_preset(false));
+    let video_loras: Vec<Value> = video
+        .loras
+        .iter()
+        .map(|lora| json!({ "name": lora.name, "orbit": lora.orbit }))
+        .collect();
     Json(json!({
         "models": models,
         "default_model": first.name,
@@ -287,6 +292,7 @@ async fn info(State(desk): State<Arc<Desk>>) -> Json<Value> {
         "upscale_presets": upscale_presets,
         "default_rough_upscale": default_rough_upscale,
         "default_cut_upscale": default_cut_upscale,
+        "video_loras": video_loras,
         "version": VERSION,
     }))
 }
@@ -1227,6 +1233,7 @@ struct Form {
     megapixels: Option<f64>,
     ref_image_size: RefImageSize,
     refmods: Vec<String>,
+    loras: Vec<String>,
     count: Option<u32>,
     cut: bool,
     between_first: Option<String>,
@@ -1301,6 +1308,12 @@ fn field(form: &mut Form, name: &str, value: &str) -> Result<(), String> {
             let trimmed = value.trim();
             if !trimmed.is_empty() {
                 form.refmods.push(trimmed.to_owned());
+            }
+        }
+        "lora" => {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                form.loras.push(trimmed.to_owned());
             }
         }
         "count" => form.count = Some(value.trim().parse().map_err(|_| bad())?),
@@ -1447,6 +1460,11 @@ fn refusal_option(refusal: &Refusal) -> (&'static str, String, Option<String>) {
             None,
         ),
         Refusal::InvalidRefmod => ("invalid_refmod", "RefMod name is invalid".to_owned(), None),
+        Refusal::NoSuchLora(name) => (
+            "no_such_lora",
+            format!("no video LoRA named {name:?}"),
+            None,
+        ),
         _ => unreachable!("handled in refusal"),
     }
 }
@@ -1550,6 +1568,7 @@ async fn read_order(desk: &Desk, mut multipart: Multipart) -> Result<Order, Resp
         megapixels: form.megapixels,
         ref_image_size: form.ref_image_size,
         refmods: form.refmods,
+        loras: form.loras,
         count: form.count.unwrap_or(1),
         cut: form.cut,
         between,

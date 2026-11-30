@@ -1122,3 +1122,45 @@ it("lists, creates, and attaches RefMods to video orders inside 詳しい設定"
     expect(detail().textContent).toContain("RefMod：miyamai_moka"),
   );
 });
+
+it("offers 1-tap 360° 回転 preset from a finished still and sends the video LoRA", async () => {
+  desk.info.video_loras = [{ name: "360° ターンテーブル", orbit: true }];
+  const kf = desk.has("立ち絵キーフレーム", "still", { shape: "square" });
+  await ready(desk);
+  await waitFor(() => expect(cards()).toHaveLength(1));
+
+  const d = await unfold(cardOf(kf.instruction));
+  await fireEvent.click(within(d).getByRole("button", { name: "360° 回転" }));
+
+  // Switches to 本動画カット with both 開始画 & 終了画 populated, 3s, raw prompt, orbit LoRA checked.
+  await waitFor(() => expect(shown("開始画")).toMatch(/^blob:/));
+  await waitFor(() => expect(shown("終了画")).toMatch(/^blob:/));
+  expect((words() as HTMLTextAreaElement).value).toContain(
+    "One frozen instant. Only the camera moves. In a continuous 360 orbit.",
+  );
+  const more = document.querySelector<HTMLDetailsElement>("details.more")!;
+  expect(more.querySelector("summary")?.textContent).toContain("LoRA 1");
+  more.open = true;
+  const loraCheck = screen.getByRole("checkbox", {
+    name: "360° ターンテーブル",
+  }) as HTMLInputElement;
+  expect(loraCheck.checked).toBe(true);
+
+  await fireEvent.click(
+    screen.getByRole("button", { name: "本動画カットを撮る" }),
+  );
+  await waitFor(() => expect(desk.jobs).toHaveLength(2));
+  const created = desk.jobs[1];
+  expect(created.seconds).toBe(3);
+  expect(created.shape).toBe("square");
+  expect(created.loras).toEqual(["360° ターンテーブル"]);
+  const postOrder = desk.asked.find(
+    (one) => one.method === "POST" && one.path === "/api/jobs",
+  );
+  expect((postOrder?.body as FormData).getAll("lora")).toEqual([
+    "360° ターンテーブル",
+  ]);
+  await waitFor(() =>
+    expect(detail().textContent).toContain("LoRA：360° ターンテーブル"),
+  );
+});
