@@ -124,6 +124,11 @@ fn upload_names(dir: &Path, job: &Job) -> Vec<String> {
                 names.push(shot::chain_latent_upload_name(&job.id, take.n, k));
             }
         }
+        if job.control_video.is_some() && !take.is_pure_upscale() {
+            for k in 1..=clips {
+                names.push(shot::control_slice_upload_name(&job.id, take.n, k));
+            }
+        }
     }
     names
 }
@@ -230,6 +235,49 @@ pub const MAX_ROUNDS: u32 = 10;
 /// Maximum total takes queued in a single order or take-addition request (`models.len() * count`).
 pub const MAX_BATCH_TAKES: usize = 30;
 
+/// Source of a `ControlNet` motion video or BGM audio track attached to an order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MediaSource {
+    /// Bytes uploaded directly with the request.
+    Upload {
+        bytes: Vec<u8>,
+        name: Option<String>,
+    },
+    /// Remote HTTP(S) URL (direct file, depot URL, or YouTube/web URL for BGM).
+    Url(String),
+    /// Copied from an existing job's kept media file (`job:<id>/<file>`).
+    Job { id: String, file: String },
+}
+
+impl MediaSource {
+    /// Parses a text reference (`job:<id>/<file>` or an `http://`/`https://` URL).
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        let trimmed = text.trim();
+        if let Some(rest) = trimmed.strip_prefix("job:") {
+            let (id, file) = rest.split_once('/')?;
+            if job::is_id(id)
+                && !file.is_empty()
+                && !file.contains('/')
+                && !file.contains('\\')
+                && !file.contains("..")
+            {
+                return Some(Self::Job {
+                    id: id.to_owned(),
+                    file: file.to_owned(),
+                });
+            }
+            return None;
+        }
+        if (trimmed.starts_with("http://") || trimmed.starts_with("https://"))
+            && !trimmed.chars().any(char::is_control)
+        {
+            return Some(Self::Url(trimmed.to_owned()));
+        }
+        None
+    }
+}
+
 /// What the page asks for.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Order {
@@ -241,7 +289,8 @@ pub struct Order {
     pub setting: String,
     pub raw: bool,
     pub seconds: u32,
-    /// When true, the LLM selects the optimal duration from `video.seconds` while writing the prompt.
+    /// When true, the LLM selects the optimal duration from `video.seconds` while writing the prompt
+    /// (or, when `control_video` is set, the duration is locked to the control video's exact length).
     pub auto_seconds: bool,
     pub shape: Shape,
     pub background: crate::job::Background,
@@ -279,6 +328,14 @@ pub struct Order {
     pub refmods: Vec<String>,
     /// For a video, named `LoRAs` from `video.loras` loaded via `LoraLoaderModelOnly`.
     pub loras: Vec<String>,
+    /// For a video, optional `ControlNet` motion-guide video (`MiniMaxH3FunControlNetApply`).
+    pub control_video: Option<MediaSource>,
+    /// For a video with `control_video`, optional `ControlNet` strength (`0.0..=2.0`).
+    pub control_strength: Option<f64>,
+    /// For a video, optional BGM audio track muxed onto finished takes.
+    pub bgm: Option<MediaSource>,
+    /// Start offset in seconds when muxing `bgm` onto finished takes (default `0.0`).
+    pub bgm_start: f64,
     /// How many rounds of the selected model(s) to queue at once (`1..=MAX_ROUNDS`; default 1).
     pub count: u32,
     /// For a video, explicitly ordered in `本動画カット` (production cut) mode rather than `ラフ動画`.
@@ -588,6 +645,18 @@ pub enum Refusal {
     NoSuchLora(String),
     /// `seconds=auto` requires LLM prompt writing (incompatible with `raw` or explicit prompts).
     AutoSecondsNeedsLlm,
+    /// `ControlNet` motion video was requested without `video.controlnet` configured.
+    ControlNetNotOffered,
+    /// `ControlNet` strength outside `0.0..=2.0`.
+    ControlStrengthOutOfRange,
+    /// `ControlNet` motion video could not be fetched or probed as a valid video.
+    ControlVideoUnusable(String),
+    /// BGM audio could not be fetched or saved.
+    BgmUnusable(String),
+    /// BGM start offset is negative or non-finite.
+    BgmStartOutOfRange,
+    /// `ffmpeg`/`ffprobe` is required for `ControlNet` slicing and BGM muxing.
+    NoFfmpegForMedia,
     Storage(String),
 }
 
@@ -2198,6 +2267,7 @@ impl Desk {
     /// Whether what is ordered is on offer: a video of the order's length, with as many
     /// reference pictures, or a still with as many pictures. Each takes the pictures of its
     /// own slots only.
+    #[allow(clippy::too_many_lines)]
     fn offers(&self, order: &Order) -> Result<(), Refusal> {
         match order.kind {
             Kind::Video => {
@@ -2205,12 +2275,36 @@ impl Desk {
                     return Err(Refusal::Misplaced("base"));
                 }
                 if order.auto_seconds
+                    && order.control_video.is_none()
                     && (order.raw || order.prompt.is_some() || !order.clip_prompts.is_empty())
                 {
                     return Err(Refusal::AutoSecondsNeedsLlm);
                 }
+                if order.control_video.is_some() {
+                    if self.config.video.controlnet.is_none() {
+                        return Err(Refusal::ControlNetNotOffered);
+                    }
+                    if !self.ffmpeg {
+                        return Err(Refusal::NoFfmpegForMedia);
+                    }
+                }
+                if let Some(strength) = order.control_strength
+                    && (!strength.is_finite() || !(0.0..=2.0).contains(&strength))
+                {
+                    return Err(Refusal::ControlStrengthOutOfRange);
+                }
+                if order.bgm.is_some() && !self.ffmpeg {
+                    return Err(Refusal::NoFfmpegForMedia);
+                }
+                if !order.bgm_start.is_finite() || order.bgm_start < 0.0 {
+                    return Err(Refusal::BgmStartOutOfRange);
+                }
+                let max_control_secs =
+                    shot::effective_chain_frames(shot::MAX_CHAIN_CLIPS, false) / shot::FPS;
                 let seconds_ok = if order.auto_seconds {
                     true
+                } else if order.control_video.is_some() {
+                    (1..=max_control_secs).contains(&order.seconds)
                 } else if order.clip_prompts.len() >= 2 {
                     (1..=crate::config::MAX_SECONDS).contains(&order.seconds)
                 } else {
@@ -2260,6 +2354,10 @@ impl Desk {
                     || !order.ref_image_size.is_default()
                     || !order.refmods.is_empty()
                     || !order.loras.is_empty()
+                    || order.control_video.is_some()
+                    || order.control_strength.is_some()
+                    || order.bgm.is_some()
+                    || order.bgm_start != 0.0
                     || order.cut
                     || order.between.is_some()
                     || !order.clip_prompts.is_empty()
@@ -2370,21 +2468,45 @@ impl Desk {
                     .push(self.keep(&dir, slot, source, Some(&label)).await?);
             }
             let steps = self.keep_steps(&dir, order.steps, &label).await?;
-            Ok::<_, Refusal>((pictures, steps))
+            let control_video = match order.control_video {
+                Some(source) => {
+                    let default_strength = self
+                        .config
+                        .video
+                        .controlnet
+                        .as_ref()
+                        .map_or(1.0, |c| c.default_strength);
+                    let strength = order.control_strength.unwrap_or(default_strength);
+                    Some(self.keep_control_video(&dir, source, strength).await?)
+                }
+                None => None,
+            };
+            let bgm = match order.bgm {
+                Some(source) => Some(self.keep_bgm(&dir, source, order.bgm_start).await?),
+                None => None,
+            };
+            Ok::<_, Refusal>((pictures, steps, control_video, bgm))
         }
         .await;
-        let (pictures, steps) = match kept {
+        let (pictures, steps, control_video, bgm) = match kept {
             Ok(kept) => kept,
             Err(refusal) => {
                 let _ = std::fs::remove_dir_all(&dir);
                 return Err(refusal);
             }
         };
-        // a still has no length, and the shape of the picture it changes
-        let (seconds, shape) = match (order.kind, &pictures.base) {
-            (Kind::Video, _) => (order.seconds, order.shape),
-            (Kind::Still, None) => (0, order.shape),
-            (Kind::Still, Some(base)) => (0, Shape::of(base.width, base.height)),
+        // a still has no length, and the shape of the picture it changes; a control video with
+        // `seconds=auto` locks to the control video's exact probed length and aspect ratio
+        let (seconds, shape) = match (order.kind, &pictures.base, &control_video) {
+            (Kind::Video, _, Some(ctrl)) if order.auto_seconds => {
+                let max_secs =
+                    shot::effective_chain_frames(shot::MAX_CHAIN_CLIPS, false) / shot::FPS;
+                let auto_secs = ((ctrl.frames + shot::FPS / 2) / shot::FPS).clamp(1, max_secs);
+                (auto_secs, Shape::of(ctrl.width, ctrl.height))
+            }
+            (Kind::Video, _, _) => (order.seconds, order.shape),
+            (Kind::Still, None, _) => (0, order.shape),
+            (Kind::Still, Some(base), _) => (0, Shape::of(base.width, base.height)),
         };
         let mut refmods = Vec::with_capacity(order.refmods.len());
         for name in order.refmods {
@@ -2440,6 +2562,8 @@ impl Desk {
             source: None,
             refmods,
             loras,
+            control_video,
+            bgm,
         };
         // the first take is made with the job's models, the others with their own
         let takes = std::iter::once((None, None)).chain(chosen).collect();
@@ -2457,6 +2581,172 @@ impl Desk {
         self.words.notify_one();
         self.wake_workers();
         Ok(job)
+    }
+
+    /// Keeps a `ControlNet` motion video in `dir` as `control.mp4` and probes its dimensions and
+    /// 24 fps frame count via `ffprobe`.
+    async fn keep_control_video(
+        &self,
+        dir: &Path,
+        source: MediaSource,
+        strength: f64,
+    ) -> Result<job::ControlVideo, Refusal> {
+        let (bytes, name, source_url) = match source {
+            MediaSource::Upload { bytes, name } => {
+                if bytes.is_empty() {
+                    return Err(Refusal::ControlVideoUnusable(
+                        "control video file is empty".into(),
+                    ));
+                }
+                (bytes, name, None)
+            }
+            MediaSource::Url(url) => {
+                let (bytes, name) = export::fetch_remote_bytes(&self.http, &url)
+                    .await
+                    .map_err(Refusal::ControlVideoUnusable)?;
+                (bytes, name, Some(url))
+            }
+            MediaSource::Job { id, file } => {
+                let src = self.media_from_job(&id, &file).ok_or_else(|| {
+                    Refusal::ControlVideoUnusable("source control video is gone".into())
+                })?;
+                let bytes = std::fs::read(&src).map_err(|e| {
+                    Refusal::ControlVideoUnusable(format!("{}: {e}", src.display()))
+                })?;
+                (bytes, Some(file), None)
+            }
+        };
+        let file = "control.mp4".to_owned();
+        let dest = dir.join(&file);
+        keep_file(&dest, &bytes).map_err(|e| Refusal::Storage(e.to_string()))?;
+        let facts = export::probe(&dest)
+            .await
+            .map_err(|e| Refusal::ControlVideoUnusable(format!("invalid control video: {e}")))?;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let frames_24 = (facts.seconds * f64::from(shot::FPS)).round().max(1.0) as u32;
+        if frames_24 < 5 {
+            return Err(Refusal::ControlVideoUnusable(
+                "control video must be at least 5 frames long".into(),
+            ));
+        }
+        let max_frames = shot::effective_chain_frames(shot::MAX_CHAIN_CLIPS, false);
+        if frames_24 > max_frames {
+            return Err(Refusal::ControlVideoUnusable(format!(
+                "control video is {:.1}s ({frames_24} frames), exceeding the {:.0}s ({max_frames} frames) limit",
+                facts.seconds,
+                f64::from(max_frames) / f64::from(shot::FPS),
+            )));
+        }
+        Ok(job::ControlVideo {
+            file,
+            name,
+            source_url,
+            width: facts.frames.width,
+            height: facts.frames.height,
+            frames: frames_24,
+            strength,
+        })
+    }
+
+    /// Keeps a BGM audio track in `dir` as `bgm.<ext>`.
+    async fn keep_bgm(
+        &self,
+        dir: &Path,
+        source: MediaSource,
+        start_secs: f64,
+    ) -> Result<job::Bgm, Refusal> {
+        match source {
+            MediaSource::Upload { bytes, name } => {
+                if bytes.is_empty() {
+                    return Err(Refusal::BgmUnusable("BGM file is empty".into()));
+                }
+                let ext = name
+                    .as_deref()
+                    .and_then(|n| n.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()))
+                    .filter(|e| {
+                        matches!(
+                            e.as_str(),
+                            "m4a"
+                                | "mp3"
+                                | "wav"
+                                | "ogg"
+                                | "flac"
+                                | "aac"
+                                | "opus"
+                                | "mp4"
+                                | "webm"
+                        )
+                    })
+                    .unwrap_or_else(|| "m4a".to_owned());
+                let file = format!("bgm.{ext}");
+                let dest = dir.join(&file);
+                keep_file(&dest, &bytes).map_err(|e| Refusal::Storage(e.to_string()))?;
+                Ok(job::Bgm {
+                    file,
+                    name,
+                    source_url: None,
+                    start_secs,
+                })
+            }
+            MediaSource::Url(url) => {
+                let (file, name) = export::fetch_bgm_url(&self.http, &url, dir)
+                    .await
+                    .map_err(Refusal::BgmUnusable)?;
+                Ok(job::Bgm {
+                    file,
+                    name,
+                    source_url: Some(url),
+                    start_secs,
+                })
+            }
+            MediaSource::Job { id, file } => {
+                let src = self
+                    .media_from_job(&id, &file)
+                    .ok_or_else(|| Refusal::BgmUnusable("source BGM file is gone".into()))?;
+                let bytes = std::fs::read(&src)
+                    .map_err(|e| Refusal::BgmUnusable(format!("{}: {e}", src.display())))?;
+                let dest = dir.join(&file);
+                keep_file(&dest, &bytes).map_err(|e| Refusal::Storage(e.to_string()))?;
+                Ok(job::Bgm {
+                    file: file.clone(),
+                    name: Some(file),
+                    source_url: None,
+                    start_secs,
+                })
+            }
+        }
+    }
+
+    fn media_from_job(&self, id: &str, file: &str) -> Option<PathBuf> {
+        let book = self.lock();
+        let job = book.jobs.iter().find(|job| job.id == id)?;
+        let allowed = job.control_video.as_ref().is_some_and(|c| c.file == file)
+            || job.bgm.as_ref().is_some_and(|b| b.file == file);
+        if !allowed {
+            return None;
+        }
+        let path = self.dir(job).join(file);
+        path.is_file().then_some(path)
+    }
+
+    /// Returns the path to a job's kept `ControlNet` motion video (`GET /api/jobs/{id}/control`).
+    #[must_use]
+    pub fn control_file(&self, id: &str) -> Option<PathBuf> {
+        let book = self.lock();
+        let job = book.jobs.iter().find(|job| job.id == id)?;
+        let ctrl = job.control_video.as_ref()?;
+        let path = self.dir(job).join(&ctrl.file);
+        path.is_file().then_some(path)
+    }
+
+    /// Returns the path to a job's kept BGM audio file (`GET /api/jobs/{id}/bgm`).
+    #[must_use]
+    pub fn bgm_file(&self, id: &str) -> Option<PathBuf> {
+        let book = self.lock();
+        let job = book.jobs.iter().find(|job| job.id == id)?;
+        let bgm = job.bgm.as_ref()?;
+        let path = self.dir(job).join(&bgm.file);
+        path.is_file().then_some(path)
     }
 
     /// Normalizes and writes video sampling options (`sample_steps`, `megapixels`,
@@ -4091,6 +4381,7 @@ impl Desk {
                 seed,
                 missed: &[],
                 refmod_hints: ask.refmod_hints,
+                control_video: ask.control_video,
             };
             match self.write_up_to(&init_ask, 2).await {
                 Ok(w) => (w, 1),
@@ -4196,6 +4487,7 @@ impl Desk {
                 seed: run.take_seeds(max_tries),
                 missed: &[],
                 refmod_hints: run.ask.refmod_hints,
+                control_video: run.ask.control_video,
             };
             match self.write_up_to(&init_ask, max_tries).await {
                 Ok(w) => break w,
@@ -4517,6 +4809,7 @@ impl Desk {
     /// Has the LLM write the prompt of a job, and answers with it and with what the user
     /// reads to check it: for a still of steps, those of each step, in their order. `seed` is
     /// the seed of the take that asked for it.
+    #[allow(clippy::too_many_lines)]
     async fn worded(&self, job: &Job, words: Words, seed: u64) -> Result<WordedOutput, String> {
         let seed = seed % 0xffff_ffff;
         match job.kind {
@@ -4525,7 +4818,9 @@ impl Desk {
                 let pictures = pictures.into_iter().map(|(slot, kept)| (role(slot), kept));
                 let sights = self.sights(job, pictures.collect()).await?;
                 let refmod_hints = self.refmod_hints(&job.refmods).await;
-                let allowed: &[u32] = if job.auto_seconds {
+                let has_control = job.control_video.is_some();
+                let llm_auto_seconds = job.auto_seconds && !has_control;
+                let allowed: &[u32] = if llm_auto_seconds {
                     &self.config.video.seconds
                 } else {
                     &[]
@@ -4541,9 +4836,10 @@ impl Desk {
                     seed,
                     missed: &[],
                     refmod_hints: &refmod_hints,
+                    control_video: has_control,
                 };
                 let written = self.write_video(&ask).await?;
-                let effective_seconds = if job.auto_seconds {
+                let effective_seconds = if llm_auto_seconds {
                     rewrite::pick_auto_seconds(
                         written.recommended_seconds,
                         &written.steps,
@@ -4553,13 +4849,21 @@ impl Desk {
                 } else {
                     job.seconds
                 };
-                let chosen = job.auto_seconds.then_some(effective_seconds);
+                let chosen = llm_auto_seconds.then_some(effective_seconds);
                 let refs = job.pictures.refs.len();
-                let clips = shot::chain_clips(
-                    effective_seconds,
-                    job.pictures.last.is_some(),
-                    job.clip_prompts.len(),
-                );
+                let clips = if let Some(target_frames) = job.control_target_frames() {
+                    shot::chain_clips_for_frames(
+                        target_frames,
+                        job.pictures.last.is_some(),
+                        job.clip_prompts.len(),
+                    )
+                } else {
+                    shot::chain_clips(
+                        effective_seconds,
+                        job.pictures.last.is_some(),
+                        job.clip_prompts.len(),
+                    )
+                };
                 if clips > 1 {
                     let split = written.chain_prompts(
                         clips,
@@ -4843,6 +5147,15 @@ impl Desk {
         // left so, generating or asking for the GPU again, is followed
         let mut queued = take.prompt_id.clone();
         let mut started: Option<Instant> = None;
+        let bgm_path_buf = job.bgm.as_ref().map(|b| self.dir(job).join(&b.file));
+        let bgm_spec = job.bgm.as_ref().and_then(|b| {
+            let p = bgm_path_buf.as_deref()?;
+            p.is_file().then_some(crate::join::BgmSpec {
+                path: p,
+                start_secs: b.start_secs,
+            })
+        });
+        let target_frames = job.control_target_frames();
         for (i, part) in parts.iter().enumerate() {
             if part.to <= midway.len() {
                 continue;
@@ -4861,7 +5174,7 @@ impl Desk {
                         .take(chain_clips)
                         .map(|file| self.dir(job).join(file))
                         .collect();
-                    export::concat_chain(&clip_paths, &joined_path)
+                    export::concat_chain_with(&clip_paths, target_frames, bgm_spec, &joined_path)
                         .await
                         .map_err(&comfyui)?;
                 }
@@ -4961,7 +5274,7 @@ impl Desk {
                         midway.iter().map(|file| self.dir(job).join(file)).collect();
                     let final_name = job::kept(Kind::Video, take.n);
                     let final_path = self.dir(job).join(&final_name);
-                    export::concat_chain(&clip_paths, &final_path)
+                    export::concat_chain_with(&clip_paths, target_frames, bgm_spec, &final_path)
                         .await
                         .map_err(&comfyui)?;
                     self.remove_chain_files(job, take.n);
@@ -4995,6 +5308,20 @@ impl Desk {
                 .ensure_made_local(job, take.n, made, midway.len(), i + 1 == parts.len())
                 .await
                 .map_err(&comfyui)?;
+            if !stage_upscale
+                && job.kind == Kind::Video
+                && (target_frames.is_some() || bgm_spec.is_some())
+            {
+                let local_path = self.dir(job).join(&made.file);
+                export::concat_chain_with(
+                    std::slice::from_ref(&local_path),
+                    target_frames,
+                    bgm_spec,
+                    &local_path,
+                )
+                .await
+                .map_err(&comfyui)?;
+            }
             midway.extend(made.midway);
             if i + 1 == parts.len() {
                 // Reclaim intermediate Stage 1 / chained clip files after two-stage SeedVR2 finishes.
@@ -5200,6 +5527,48 @@ impl Desk {
         Ok(still::upscale_graph(upscale, &uploaded, &prefix))
     }
 
+    /// Slices clip `clip_idx` of `job`'s `ControlNet` motion video and uploads it to ComfyUI's
+    /// `input/` directory for `LoadVideo` + `MiniMaxH3FunControlNetApply`.
+    async fn hand_over_control_slice(
+        &self,
+        job: &Job,
+        take_n: u32,
+        clip_idx: usize,
+        total: usize,
+        ran: &Mutex<Ran>,
+    ) -> Result<(String, u32), String> {
+        let ctrl = job
+            .control_video
+            .as_ref()
+            .ok_or("job has no control video")?;
+        let target_frames = job.control_target_frames().unwrap_or(ctrl.frames);
+        let (start_frame, frame_count) = shot::control_clip_window(clip_idx, total, target_frames);
+        let src = self.dir(job).join(&ctrl.file);
+        if !src.is_file() {
+            return Err(format!("control video file missing: {}", src.display()));
+        }
+        let slice_path = self
+            .dir(job)
+            .join(format!(".ctrl_slice_t{take_n}_c{clip_idx}.mp4"));
+        export::slice_control_video(&src, start_frame, frame_count, &slice_path).await?;
+        let bytes =
+            std::fs::read(&slice_path).map_err(|e| format!("{}: {e}", slice_path.display()));
+        let _ = std::fs::remove_file(&slice_path);
+        let bytes = bytes?;
+        let name = shot::control_slice_upload_name(&job.id, take_n, clip_idx);
+        {
+            let mut guard = ran
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.began = true;
+            if !guard.uploads.contains(&name) {
+                guard.uploads.push(name.clone());
+            }
+        }
+        let uploaded = self.comfy.upload(&name, bytes).await?;
+        Ok((uploaded, frame_count))
+    }
+
     /// Uploads a job's pictures and queues its graph under prompt `id`, and counts that on the
     /// job. The id is written down before the graph is sent, so a server that stops in
     /// between finds the prompt by it.
@@ -5237,6 +5606,17 @@ impl Desk {
                     ),
                     _ => None,
                 };
+                let control_slice =
+                    if matches!(&piece.with, With::Video(_)) && job.control_video.is_some() {
+                        let (clip_idx, total) = piece.chain.unwrap_or((1, 1));
+                        Some(
+                            self.hand_over_control_slice(job, take.n, clip_idx, total, ran)
+                                .await
+                                .map_err(&comfyui)?,
+                        )
+                    } else {
+                        None
+                    };
                 self.graph(
                     job,
                     take,
@@ -5244,6 +5624,9 @@ impl Desk {
                     names,
                     prev_latent.as_deref(),
                     handed_image.as_deref(),
+                    control_slice
+                        .as_ref()
+                        .map(|(name, frames)| (name.as_str(), *frames)),
                     piece,
                 )
             }
@@ -5303,6 +5686,7 @@ impl Desk {
         last: Option<&str>,
         refs: &[String],
         prev_latent: Option<&str>,
+        control_slice: Option<(&str, u32)>,
         piece: &Piece,
         stem: &str,
     ) -> Value {
@@ -5326,6 +5710,18 @@ impl Desk {
                     })
             })
             .collect();
+        let control = control_slice.and_then(|(video, _)| {
+            let patch = self.config.video.controlnet.as_ref()?;
+            let strength = job
+                .control_video
+                .as_ref()
+                .map_or(patch.default_strength, |c| c.strength);
+            Some(shot::Control {
+                model_patch: &patch.model_patch,
+                video,
+                strength,
+            })
+        });
         if let Some((clip_idx, total)) = piece.chain {
             let clip_prompt = job.background.apply_video(
                 prompts
@@ -5343,6 +5739,7 @@ impl Desk {
                     prompt: &clip_prompt,
                     seed: shot::chain_seed(take.seed, clip_idx),
                     seconds: job.seconds,
+                    length_frames: None,
                     shape: job.shape,
                     megapixels,
                     ref_image_size: take.ref_image_size,
@@ -5351,6 +5748,7 @@ impl Desk {
                     refs,
                     refmods: &job.refmods,
                     loras: &loras,
+                    control,
                     prefix: &video_prefix,
                 },
                 &shot::ChainClip {
@@ -5377,6 +5775,7 @@ impl Desk {
                 prompt: &prompt,
                 seed: take.seed,
                 seconds: job.seconds,
+                length_frames: control_slice.map(|(_, frames)| frames),
                 shape: job.shape,
                 megapixels,
                 ref_image_size: take.ref_image_size,
@@ -5385,6 +5784,7 @@ impl Desk {
                 refs,
                 refmods: &job.refmods,
                 loras: &loras,
+                control,
                 prefix: &video_prefix,
             },
         )
@@ -5399,6 +5799,7 @@ impl Desk {
         names: Vec<String>,
         prev_latent: Option<&str>,
         handed_image: Option<&str>,
+        control_slice: Option<(&str, u32)>,
         piece: &Piece,
     ) -> Value {
         let mut names = names.into_iter();
@@ -5424,6 +5825,7 @@ impl Desk {
                 last.as_deref(),
                 &refs,
                 prev_latent,
+                control_slice,
                 piece,
                 &stem,
             ),
@@ -5696,6 +6098,8 @@ fn imported_keyframe_job(
         source,
         refmods: Vec::new(),
         loras: Vec::new(),
+        control_video: None,
+        bgm: None,
     }
 }
 

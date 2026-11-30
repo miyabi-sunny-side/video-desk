@@ -536,4 +536,23 @@ describe("rowActivity", () => {
     };
     expect(rowActivity(failedJob)).toBe("idle");
   });
+
+  it("supports dance mode quality default, role label, and submit label", () => {
+    expect(defaultQualityFor("dance")).toBe("full");
+    expect(submitLabel(1, "dance", 1)).toBe("ダンス動画を作る");
+    expect(submitLabel(2, "dance", 1)).toBe("ダンス動画を 2 テイク作る");
+
+    const danceJob = jobFrom("jobs.done", {
+      control_video: {
+        file: "control.mp4",
+        width: 864,
+        height: 480,
+        frames: 984,
+        seconds: 41,
+        strength: 1.2,
+      },
+    });
+    expect(createModeFromJob(danceJob)).toBe("dance");
+    expect(jobRoleLabel(danceJob)).toBe("ダンス");
+  });
 });

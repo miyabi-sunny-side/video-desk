@@ -1319,7 +1319,7 @@
       {/if}
 
       <!-- 4. Technical details & reference pictures (collapsed by default) -->
-      {#if pictures.length > 0 || job.failure || job.prompt || (job.clip_prompts?.length ?? 0) > 0 || (job.refmods?.length ?? 0) > 0 || (job.loras?.length ?? 0) > 0 || job.gist || with_ || several}
+      {#if pictures.length > 0 || job.failure || job.prompt || (job.clip_prompts?.length ?? 0) > 0 || (job.refmods?.length ?? 0) > 0 || (job.loras?.length ?? 0) > 0 || job.control_video || job.bgm || job.gist || with_ || several}
         <details>
           <summary>詳しく</summary>
           {#if pictures.length > 0}
@@ -1393,6 +1393,28 @@
           {/if}
           {#if job.loras && job.loras.length > 0}
             <p class="lines meta">LoRA：{job.loras.join("・")}</p>
+          {/if}
+          {#if job.control_video}
+            <p class="lines meta">
+              お手本動画：<a
+                href={`/api/jobs/${job.id}/control`}
+                target="_blank"
+                rel="noopener"
+                >{job.control_video.name ?? job.control_video.file}</a
+              >（{job.control_video.frames}f・強度 {job.control_video
+                .strength}）
+            </p>
+          {/if}
+          {#if job.bgm}
+            <p class="lines meta">
+              BGM：<a
+                href={`/api/jobs/${job.id}/bgm`}
+                target="_blank"
+                rel="noopener">{job.bgm.name ?? job.bgm.file}</a
+              >{job.bgm.start_secs && job.bgm.start_secs > 0
+                ? `（開始 ${job.bgm.start_secs} 秒）`
+                : ""}
+            </p>
           {/if}
           {#if with_}
             <p class="lines meta made">{with_}</p>

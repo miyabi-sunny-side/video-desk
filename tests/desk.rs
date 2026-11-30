@@ -1777,6 +1777,7 @@ async fn the_page_is_told_what_can_be_ordered() {
             "ffmpeg": true, "upscale": false, "still_upscale": false,
             "upscale_presets": [], "default_rough_upscale": null, "default_cut_upscale": null,
             "video_loras": [],
+            "controlnet": false, "default_control_strength": null,
             "models": [{"name": "unet", "unet": "unet.safetensors", "steps": 8, "sampler": "euler", "scheduler": "simple", "volume_db": 0}],
             "default_model": "unet",
             "image_models": [], "default_image_model": null, "max_still_pictures": 8,

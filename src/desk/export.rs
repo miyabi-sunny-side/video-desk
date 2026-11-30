@@ -226,10 +226,14 @@ pub(crate) async fn probe(file: &Path) -> Result<Facts, String> {
     join::facts(&serde_json::from_slice(&told).map_err(|e| e.to_string())?)
 }
 
-/// Concatenates the trimmed clips of a single chained video take into `out` via `ffmpeg`'s
-/// decode-and-concat filtergraph, preserving the clips' sample rate (e.g. 32 kHz) without AAC
-/// packet-boundary clicks, then atomically renames the finished MP4 into place.
-pub(crate) async fn concat_chain(clips: &[PathBuf], out: &Path) -> Result<(), String> {
+/// Concatenates 1 or more clips into `out`, optionally trimming the video track to exact
+/// `target_frames` and/or muxing `bgm` cleanly in one single `ffmpeg` pass.
+pub(crate) async fn concat_chain_with(
+    clips: &[PathBuf],
+    target_frames: Option<u32>,
+    bgm: Option<join::BgmSpec<'_>>,
+    out: &Path,
+) -> Result<(), String> {
     if clips.is_empty() {
         return Err("no clips to join".into());
     }
@@ -245,7 +249,7 @@ pub(crate) async fn concat_chain(clips: &[PathBuf], out: &Path) -> Result<(), St
     let mut tmp_name = out.file_name().unwrap_or_default().to_owned();
     tmp_name.push(".part");
     let tmp = out.with_file_name(tmp_name);
-    let args = join::fit_args(&probed, &frame, &tmp);
+    let args = join::chain_finalize_args(&probed, &frame, target_frames, bgm, &tmp);
     let ran = run_tool("ffmpeg", args, JOINING).await;
     if let Err(e) = ran {
         let _ = std::fs::remove_file(&tmp);
@@ -255,6 +259,162 @@ pub(crate) async fn concat_chain(clips: &[PathBuf], out: &Path) -> Result<(), St
         let _ = std::fs::remove_file(&tmp);
         format!("{}: {e}", out.display())
     })
+}
+
+/// Slices `[start_frame .. start_frame + frame_count)` at 24 fps from a `ControlNet` motion video
+/// into `out`, cloning the final frame if the lookahead window extends past the source end.
+pub(crate) async fn slice_control_video(
+    src: &Path,
+    start_frame: u32,
+    frame_count: u32,
+    out: &Path,
+) -> Result<(), String> {
+    let mut tmp_name = out.file_name().unwrap_or_default().to_owned();
+    tmp_name.push(".part");
+    let tmp = out.with_file_name(tmp_name);
+    let args = join::control_slice_args(src, start_frame, frame_count, &tmp);
+    let ran = run_tool("ffmpeg", args, Duration::from_mins(2)).await;
+    if let Err(e) = ran {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    std::fs::rename(&tmp, out).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("{}: {e}", out.display())
+    })
+}
+
+const MAX_REMOTE_MEDIA_BYTES: usize = 256 * 1024 * 1024;
+const REMOTE_UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
+
+/// Downloads an HTTP(S) media file (e.g. a depot `ControlNet` MP4) with size limit.
+pub(crate) async fn fetch_remote_bytes(
+    http: &reqwest::Client,
+    url: &str,
+) -> Result<(Vec<u8>, Option<String>), String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://"))
+        || trimmed.chars().any(char::is_control)
+    {
+        return Err(format!("invalid URL: {trimmed:?}"));
+    }
+    let resp = http
+        .get(trimmed)
+        .header(reqwest::header::USER_AGENT, REMOTE_UA)
+        .timeout(Duration::from_mins(2))
+        .send()
+        .await
+        .map_err(|e| format!("failed to fetch {trimmed}: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("GET {trimmed} returned {}", resp.status()));
+    }
+    if let Some(len) = resp.content_length()
+        && usize::try_from(len).unwrap_or(usize::MAX) > MAX_REMOTE_MEDIA_BYTES
+    {
+        return Err("remote media exceeds 256 MB limit".into());
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("failed to read {trimmed}: {e}"))?;
+    if bytes.is_empty() {
+        return Err("remote media is empty".into());
+    }
+    if bytes.len() > MAX_REMOTE_MEDIA_BYTES {
+        return Err("remote media exceeds 256 MB limit".into());
+    }
+    let name = trimmed
+        .split('?')
+        .next()
+        .unwrap_or(trimmed)
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    Ok((bytes.to_vec(), name))
+}
+
+fn looks_like_direct_audio_url(url: &str) -> bool {
+    let base = url.split(['?', '#']).next().unwrap_or(url).to_lowercase();
+    [".m4a", ".mp3", ".wav", ".ogg", ".flac", ".aac", ".opus"]
+        .iter()
+        .any(|ext| base.ends_with(ext))
+}
+
+/// Fetches a BGM track from an HTTP(S) URL: downloads direct audio files over HTTP, or extracts
+/// audio via `yt-dlp` (falling back to `uvx yt-dlp`) for YouTube/web media URLs.
+pub(crate) async fn fetch_bgm_url(
+    http: &reqwest::Client,
+    url: &str,
+    dest_dir: &Path,
+) -> Result<(String, Option<String>), String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://"))
+        || trimmed.chars().any(char::is_control)
+    {
+        return Err(format!("invalid BGM URL: {trimmed:?}"));
+    }
+    if looks_like_direct_audio_url(trimmed) {
+        let (bytes, name) = fetch_remote_bytes(http, trimmed).await?;
+        let ext = name
+            .as_deref()
+            .and_then(|n| n.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()))
+            .filter(|e| {
+                matches!(
+                    e.as_str(),
+                    "m4a" | "mp3" | "wav" | "ogg" | "flac" | "aac" | "opus"
+                )
+            })
+            .unwrap_or_else(|| "m4a".to_owned());
+        let file = format!("bgm.{ext}");
+        let dest = dest_dir.join(&file);
+        super::keep_file(&dest, &bytes).map_err(|e| format!("{}: {e}", dest.display()))?;
+        return Ok((file, name));
+    }
+
+    let out_tmpl = dest_dir.join("bgm_dl.%(ext)s");
+    let final_path = dest_dir.join("bgm.m4a");
+    let dl_path = dest_dir.join("bgm_dl.m4a");
+    let _ = std::fs::remove_file(&dl_path);
+
+    let has_ytdlp = std::process::Command::new("yt-dlp")
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    let (program, mut args): (&str, Vec<OsString>) = if has_ytdlp {
+        ("yt-dlp", Vec::new())
+    } else {
+        ("uvx", vec![OsString::from("yt-dlp")])
+    };
+    args.extend([
+        OsString::from("--js-runtimes"),
+        OsString::from("node"),
+        OsString::from("--remote-components"),
+        OsString::from("ejs:github"),
+        OsString::from("--no-playlist"),
+        OsString::from("-f"),
+        OsString::from("bestaudio/best"),
+        OsString::from("-x"),
+        OsString::from("--audio-format"),
+        OsString::from("m4a"),
+        OsString::from("--audio-quality"),
+        OsString::from("0"),
+        OsString::from("-o"),
+        out_tmpl.into_os_string(),
+        OsString::from("--"),
+        OsString::from(trimmed),
+    ]);
+    run_tool(program, args, Duration::from_mins(2))
+        .await
+        .map_err(|e| format!("BGM download failed: {e}"))?;
+    if !dl_path.is_file() {
+        return Err("BGM download did not produce bgm_dl.m4a".into());
+    }
+    std::fs::rename(&dl_path, &final_path).map_err(|e| format!("{}: {e}", final_path.display()))?;
+    Ok(("bgm.m4a".to_owned(), Some(trimmed.to_owned())))
 }
 
 impl Desk {

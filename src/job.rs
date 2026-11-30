@@ -330,6 +330,48 @@ pub struct FrameSource {
     pub time_secs: Option<f64>,
 }
 
+/// Motion-control reference video kept with a video job for `MiniMaxH3FunControlNetApply`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ControlVideo {
+    /// Filename stored inside the job directory (e.g. `control.mp4`).
+    pub file: String,
+    /// Original filename or source label shown in the UI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Optional HTTP(S) URL the control video was imported from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_url: Option<String>,
+    /// Probed picture width in pixels.
+    pub width: u32,
+    /// Probed picture height in pixels.
+    pub height: u32,
+    /// Probed frame count normalized to 24 fps.
+    pub frames: u32,
+    /// `ControlNet` guidance strength (`0.0..=2.0`).
+    pub strength: f64,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero_f64(value: &f64) -> bool {
+    *value == 0.0
+}
+
+/// Optional BGM audio track kept with a video job and muxed onto each finished take.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Bgm {
+    /// Filename stored inside the job directory (e.g. `bgm.m4a`).
+    pub file: String,
+    /// Original filename or title shown in the UI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Optional HTTP(S) URL the BGM was imported from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_url: Option<String>,
+    /// Start offset in seconds when muxing onto the finished video (default `0.0`).
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub start_secs: f64,
+}
+
 /// The models a take is made with, as [`Job::made_with`] answers: a video model, and for a
 /// still an image model.
 pub type Models<'a> = (Option<&'a Choice>, Option<&'a ImageChoice>);
@@ -693,6 +735,12 @@ pub struct Job {
     /// Named video `LoRAs` applied via `LoraLoaderModelOnly`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub loras: Vec<String>,
+    /// Optional `ControlNet` motion-guide video kept in the job directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_video: Option<ControlVideo>,
+    /// Optional BGM audio track kept in the job directory and muxed onto finished video takes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bgm: Option<Bgm>,
 }
 
 /// A job as it lies on the disk: as this version writes it, with its takes, or as the
@@ -762,6 +810,10 @@ struct Record {
     refmods: Vec<String>,
     #[serde(default)]
     loras: Vec<String>,
+    #[serde(default)]
+    control_video: Option<ControlVideo>,
+    #[serde(default)]
+    bgm: Option<Bgm>,
     // the take of a record from before there were takes
     #[serde(default)]
     seed: Option<u64>,
@@ -858,6 +910,8 @@ impl TryFrom<Record> for Job {
             source: record.source,
             refmods: record.refmods,
             loras: record.loras,
+            control_video: record.control_video,
+            bgm: record.bgm,
         })
     }
 }
@@ -895,12 +949,34 @@ impl Job {
         matches!(self.kind, Kind::Video) && !self.is_cut()
     }
 
+    /// Exact target frame count at 24 fps when a `ControlNet` motion video drives this video job.
+    #[must_use]
+    pub fn control_target_frames(&self) -> Option<u32> {
+        let ctrl = self.control_video.as_ref()?;
+        if self.kind != Kind::Video {
+            return None;
+        }
+        let rounded_ctrl_secs = ((ctrl.frames + crate::shot::FPS / 2) / crate::shot::FPS).max(1);
+        if self.auto_seconds || self.seconds == rounded_ctrl_secs {
+            Some(ctrl.frames.max(22))
+        } else {
+            Some(self.seconds.saturating_mul(crate::shot::FPS).max(22))
+        }
+    }
+
     /// Number of sequential `H3-Motion-Context` clips for this video job (`1` for a standard
     /// single-clip video or a still).
     #[must_use]
     pub fn chain_clips(&self) -> usize {
         if self.kind != Kind::Video {
             return 1;
+        }
+        if let Some(target_frames) = self.control_target_frames() {
+            return crate::shot::chain_clips_for_frames(
+                target_frames,
+                self.pictures.last.is_some(),
+                self.clip_prompts.len(),
+            );
         }
         crate::shot::chain_clips(
             self.seconds,
@@ -1871,6 +1947,8 @@ pub(crate) fn sample(id: &str, phase: Phase) -> Job {
         source: None,
         refmods: Vec::new(),
         loras: Vec::new(),
+        control_video: None,
+        bgm: None,
     }
 }
 

@@ -14,6 +14,10 @@ pub const CHAIN_CLIP_FRAMES: u32 = 141;
 pub const CHAIN_CONTEXT_FRAMES: u32 = 22;
 /// Tail frames dropped by Geiru drop from each clip whose end is not pinned to a keyframe.
 pub const CHAIN_GEIRU_DROP_FRAMES: u32 = 17;
+/// Net new frames advanced per continuation clip (`141 - 22 - 17 = 102`), which also equals
+/// Clip 1's kept frames minus the 22-frame context overlap (`124 - 22 = 102`).
+pub const CHAIN_STEP_FRAMES: u32 =
+    CHAIN_CLIP_FRAMES - CHAIN_CONTEXT_FRAMES - CHAIN_GEIRU_DROP_FRAMES;
 /// Maximum clips allowed in one `H3-Motion-Context` chain (~69 s).
 pub const MAX_CHAIN_CLIPS: usize = 16;
 
@@ -45,6 +49,66 @@ pub const fn effective_chain_frames(clips: usize, has_last_frame: bool) -> u32 {
     #[allow(clippy::cast_possible_truncation)]
     let rest = (clips - 1) as u32;
     first + rest * step + extra
+}
+
+/// Number of `H3-Motion-Context` clips required to cover an exact target frame count `total_frames`
+/// (e.g. from a `ControlNet` motion video at 24 fps): `1` when `total_frames <= 192` (`<= 8s` single
+/// clip), otherwise the smallest clip count `2..=MAX_CHAIN_CLIPS` whose effective trimmed length
+/// (`124 + (n - 1) * 102`, plus `17` when `has_last_frame`) is `>= total_frames`.
+#[must_use]
+pub fn chain_clips_for_frames(
+    total_frames: u32,
+    has_last_frame: bool,
+    explicit_clips: usize,
+) -> usize {
+    if explicit_clips >= 2 {
+        return explicit_clips.min(MAX_CHAIN_CLIPS);
+    }
+    let single_max = frames(SINGLE_CLIP_MAX_SECONDS);
+    if total_frames <= single_max {
+        return 1;
+    }
+    (2..=MAX_CHAIN_CLIPS)
+        .find(|&n| effective_chain_frames(n, has_last_frame) >= total_frames)
+        .unwrap_or(MAX_CHAIN_CLIPS)
+}
+
+/// Shortest single-clip H3 frame length (`17k + 5`, clamped to `22..=192`) covering `target_frames`.
+#[must_use]
+pub fn single_clip_frames_covering(target_frames: u32) -> u32 {
+    let single_max = frames(SINGLE_CLIP_MAX_SECONDS);
+    let clamped = target_frames.clamp(22, single_max);
+    let covering = clamped.saturating_sub(5).div_ceil(17) * 17 + 5;
+    covering.clamp(22, single_max)
+}
+
+/// Exact `(start_frame, frame_count)` slice of a 24 fps `ControlNet` motion video to feed into
+/// clip `index` (1-based) of a `total`-clip run targeting `target_frames`.
+///
+/// For chained runs (`total >= 2`):
+/// - Clip 1 receives `[0 .. 141)`: `[0..124)` kept + `[124..141)` Geiru-drop lookahead.
+/// - Clip `k >= 2` receives `[(k - 1) * 102 .. (k - 1) * 102 + 141)`: its first 22 frames match
+///   Clip `k - 1`'s trailing 22 held context frames, its middle 102 frames generate the new action,
+///   and its final 17 frames provide the Geiru-drop lookahead for Clip `k + 1`.
+#[must_use]
+pub fn control_clip_window(index: usize, total: usize, target_frames: u32) -> (u32, u32) {
+    if total <= 1 {
+        return (0, single_clip_frames_covering(target_frames));
+    }
+    let step_idx = u32::try_from(index.saturating_sub(1)).unwrap_or(0);
+    (
+        step_idx.saturating_mul(CHAIN_STEP_FRAMES),
+        CHAIN_CLIP_FRAMES,
+    )
+}
+
+/// Upload filename inside ComfyUI's `input/` directory for clip `clip_index`'s `ControlNet` slice.
+#[must_use]
+pub fn control_slice_upload_name(job_id: &str, take_n: u32, clip_index: usize) -> String {
+    format!(
+        "vd-ctrl-{}-c{clip_index}.mp4",
+        crate::job::stem(job_id, take_n)
+    )
 }
 
 /// Number of `H3-Motion-Context` clips required for a video of `seconds`: `1` for a standard
@@ -230,12 +294,25 @@ pub fn valid_new_refmod_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
 }
 
+/// Optional `MiniMax-H3-Fun-Controlnet` motion control video attached to one video clip.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Control<'a> {
+    /// Model patch filename inside ComfyUI's `models/model_patches/`.
+    pub model_patch: &'a str,
+    /// Uploaded MP4 filename inside ComfyUI's `input/` directory for this clip's frame slice.
+    pub video: &'a str,
+    /// `ControlNet` guidance strength (`0.0..=2.0`).
+    pub strength: f64,
+}
+
 /// What one video is made from. The pictures are names ComfyUI knows (already uploaded).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Shot<'a> {
     pub prompt: &'a str,
     pub seed: u64,
     pub seconds: u32,
+    /// Explicit single-clip H3 frame count (`17k + 5`) overriding `frames(seconds)` when set.
+    pub length_frames: Option<u32>,
     pub shape: Shape,
     pub megapixels: f64,
     pub ref_image_size: RefImageSize,
@@ -247,6 +324,8 @@ pub struct Shot<'a> {
     pub refmods: &'a [String],
     /// Optional `LoRAs` chained onto the video model via `LoraLoaderModelOnly`.
     pub loras: &'a [Lora],
+    /// Optional `MiniMax-H3-Fun-Controlnet` motion control applied onto the video model.
+    pub control: Option<Control<'a>>,
     /// Where ComfyUI saves, without the counter and the extension.
     pub prefix: &'a str,
 }
@@ -280,6 +359,10 @@ const SAVE_LATENT: &str = "save_lat";
 const TRIM: &str = "trim";
 const REFMODS_LOAD: &str = "refmods_load";
 const REFMODS_APPLY: &str = "refmods_apply";
+const CTRL_PATCH: &str = "ctrl_patch";
+const CTRL_VIDEO: &str = "ctrl_vid";
+const CTRL_COMP: &str = "ctrl_comp";
+const CTRL_APPLY: &str = "ctrl_apply";
 
 fn link(node: &str, slot: u32) -> Value {
     json!([node, slot])
@@ -357,6 +440,36 @@ fn loaders(g: &mut Map<String, Value>, model: &Model, choice: &Choice, shot: &Sh
         "ResolutionSelector",
         json!({"aspect_ratio": shot.shape.aspect(), "megapixels": shot.megapixels, "multiple": 32}),
     );
+    if let Some(ctrl) = shot.control {
+        node(
+            g,
+            CTRL_PATCH,
+            "ModelPatchLoader",
+            json!({"name": ctrl.model_patch}),
+        );
+        node(g, CTRL_VIDEO, "LoadVideo", json!({"file": ctrl.video}));
+        node(
+            g,
+            CTRL_COMP,
+            "GetVideoComponents",
+            json!({"video": link(CTRL_VIDEO, 0)}),
+        );
+        node(
+            g,
+            CTRL_APPLY,
+            "MiniMaxH3FunControlNetApply",
+            json!({
+                "model": loaded,
+                "model_patch": link(CTRL_PATCH, 0),
+                "vae": link(VIDEO_VAE, 0),
+                "strength": ctrl.strength,
+                "start_percent": 0.0,
+                "end_percent": 1.0,
+                "control_video": link(CTRL_COMP, 0),
+            }),
+        );
+        loaded = link(CTRL_APPLY, 0);
+    }
     loaded
 }
 
@@ -502,7 +615,8 @@ fn take_with_length(
 /// them `MiniMaxH3ReferenceToVideo` takes the references, and the first and last pictures are
 /// pinned to frame 0 and frame -1 with `MiniMaxH3AddGuide`.
 fn take(g: &mut Map<String, Value>, shot: &Shot) -> Value {
-    take_with_length(g, shot, frames(shot.seconds), shot.first, shot.last)
+    let length = shot.length_frames.unwrap_or_else(|| frames(shot.seconds));
+    take_with_length(g, shot, length, shot.first, shot.last)
 }
 
 /// The sound `decoded` turned up or down by `volume_db`. At 0 it is left as it is, and the
@@ -746,6 +860,7 @@ mod tests {
             prompt: "a cat",
             seed: 7,
             seconds: 5,
+            length_frames: None,
             shape: Shape::Wide,
             megapixels: 0.4,
             ref_image_size: RefImageSize::Match,
@@ -754,6 +869,7 @@ mod tests {
             refs,
             refmods: &[],
             loras: &[],
+            control: None,
             prefix: "video/desk/j1",
         }
     }
@@ -1326,6 +1442,65 @@ mod tests {
         assert_eq!(g["lora_2"]["inputs"]["strength_model"], 0.75);
         assert_eq!(g["130"]["inputs"]["model"], json!(["lora_2", 0]));
         assert_eq!(g["128"]["inputs"]["model"], json!(["lora_2", 0]));
+        for (from, input, to) in links(&g) {
+            assert!(g.get(&to).is_some(), "{from}.{input} -> missing {to}");
+        }
+    }
+
+    #[test]
+    fn control_clip_windows_account_for_geiru_drop_and_motion_context_overlap() {
+        // 41.0s at 24fps = 984 frames -> 10 chained clips (124 + 9 * 102 = 1042 >= 984; 9 clips = 940 < 984)
+        assert_eq!(chain_clips_for_frames(984, false, 0), 10);
+        assert_eq!(effective_chain_frames(9, false), 940);
+        assert_eq!(effective_chain_frames(10, false), 1042);
+
+        // Single-clip <= 192 frames
+        assert_eq!(chain_clips_for_frames(124, false, 0), 1);
+        assert_eq!(chain_clips_for_frames(192, false, 0), 1);
+        assert_eq!(chain_clips_for_frames(196, false, 0), 2);
+        assert_eq!(control_clip_window(1, 1, 120), (0, 124));
+        assert_eq!(control_clip_window(1, 1, 190), (0, 192));
+
+        // Multi-clip windows: Clip 1 starts at 0 (keeps 0..124, drops 124..141),
+        // Clip 2 starts at 102 (holds 102..124, generates 124..226, drops 226..243),
+        // Clip 10 starts at 918 (holds 918..940, generates 940..1042 -> trimmed to 984).
+        assert_eq!(control_clip_window(1, 10, 984), (0, 141));
+        assert_eq!(control_clip_window(2, 10, 984), (102, 141));
+        assert_eq!(control_clip_window(3, 10, 984), (204, 141));
+        assert_eq!(control_clip_window(10, 10, 984), (918, 141));
+    }
+
+    #[test]
+    fn controlnet_wires_model_patch_and_load_video_into_guider_and_scheduler() {
+        let mut s = shot(None, None, &[]);
+        s.control = Some(Control {
+            model_patch: "minimax_h3_fun_controlnet_union_2.0_pruned_int8_convrot.safetensors",
+            video: "vd-ctrl-j1-t1-c1.mp4",
+            strength: 0.9,
+        });
+        let g = graph(&s);
+        assert_eq!(g[CTRL_PATCH]["class_type"], "ModelPatchLoader");
+        assert_eq!(
+            g[CTRL_PATCH]["inputs"]["name"],
+            "minimax_h3_fun_controlnet_union_2.0_pruned_int8_convrot.safetensors"
+        );
+        assert_eq!(g[CTRL_VIDEO]["class_type"], "LoadVideo");
+        assert_eq!(g[CTRL_VIDEO]["inputs"]["file"], "vd-ctrl-j1-t1-c1.mp4");
+        assert_eq!(g[CTRL_COMP]["class_type"], "GetVideoComponents");
+        assert_eq!(g[CTRL_APPLY]["class_type"], "MiniMaxH3FunControlNetApply");
+        assert_eq!(g[CTRL_APPLY]["inputs"]["model"], json!([UNET, 0]));
+        assert_eq!(
+            g[CTRL_APPLY]["inputs"]["model_patch"],
+            json!([CTRL_PATCH, 0])
+        );
+        assert_eq!(g[CTRL_APPLY]["inputs"]["vae"], json!([VIDEO_VAE, 0]));
+        assert_eq!(
+            g[CTRL_APPLY]["inputs"]["control_video"],
+            json!([CTRL_COMP, 0])
+        );
+        assert_eq!(g[CTRL_APPLY]["inputs"]["strength"], 0.9);
+        assert_eq!(g["130"]["inputs"]["model"], json!([CTRL_APPLY, 0]));
+        assert_eq!(g["128"]["inputs"]["model"], json!([CTRL_APPLY, 0]));
         for (from, input, to) in links(&g) {
             assert!(g.get(&to).is_some(), "{from}.{input} -> missing {to}");
         }

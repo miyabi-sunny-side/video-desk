@@ -97,6 +97,8 @@ pub struct Ask<'a> {
     /// Appearance summaries `(name, description)` of active `RefMod` bundles.
     /// Injected as visual context without polluting `setting`/`instruction` verbatim checks.
     pub refmod_hints: &'a [(String, String)],
+    /// When true, a `ControlNet` motion video drives choreography/timing frame-by-frame.
+    pub control_video: bool,
 }
 
 /// Formats non-empty `(name, description)` `RefMod` hints as visual context for the LLM.
@@ -234,6 +236,15 @@ pub fn body(model: Option<&str>, ask: &Ask) -> Body {
     if let Some(hint) = ask.background.video_hint() {
         header.push(' ');
         header.push_str(hint);
+    }
+    if ask.control_video {
+        header.push_str(
+            " A motion-control video is attached to lock body pose, facing direction \
+             (including front, side, and back turns), and timing frame by frame. Focus the \
+             description on consistent character appearance and outfit from every angle, \
+             visual style, stage/background, lighting, and a completely fixed static camera. \
+             Do not invent conflicting choreography or camera movement.",
+        );
     }
     let mut content = vec![json!({
         "type": "text",
@@ -1071,6 +1082,7 @@ mod tests {
             seed: 11,
             missed: &[],
             refmod_hints: &[],
+            control_video: false,
         }
     }
 

@@ -235,16 +235,20 @@
   let exportProblem = $state<string | null>(null);
   let draft = $state<Draft | null>(null);
   const stills = $derived((info?.image_models.length ?? 0) > 0);
+  const controlnetOffered = $derived(Boolean(info?.controlnet));
   const createMode = $derived<CreateMode>(
     draft?.mode === "keyframe" && stills
       ? "keyframe"
       : draft?.mode === "cut"
         ? "cut"
-        : draft?.kind === "still" && stills
-          ? "keyframe"
-          : "gacha",
+        : draft?.mode === "dance" && controlnetOffered
+          ? "dance"
+          : draft?.kind === "still" && stills
+            ? "keyframe"
+            : "gacha",
   );
   const still = $derived(createMode === "keyframe");
+  const danceMode = $derived(createMode === "dance");
   const ordering = $derived<Kind>(still ? "still" : "video");
   const activeQuality = $derived(
     draft?.quality ?? defaultQualityFor(createMode),
@@ -338,6 +342,8 @@
     (shelf.labels ?? []).filter((label) => label.id !== shelf.current),
   );
   let fileInput = $state<HTMLInputElement | undefined>();
+  let controlFileInput = $state<HTMLInputElement | undefined>();
+  let bgmFileInput = $state<HTMLInputElement | undefined>();
   let words = $state<HTMLTextAreaElement | undefined>();
   let setting = $state<HTMLTextAreaElement | undefined>();
   let stageBox = $state<HTMLElement | undefined>();
@@ -963,6 +969,9 @@
     base.mode = mode;
     base.kind = mode === "keyframe" ? "still" : "video";
     base.quality = defaultQualityFor(mode);
+    if (mode === "dance") {
+      base.seconds = "auto";
+    }
     return base;
   }
 
@@ -1014,7 +1023,12 @@
     if (!draft || !info) {
       return;
     }
-    const next: CreateMode = mode === "keyframe" && !stills ? "gacha" : mode;
+    const next: CreateMode =
+      mode === "keyframe" && !stills
+        ? "gacha"
+        : mode === "dance" && !controlnetOffered
+          ? "gacha"
+          : mode;
     const nextKind: Kind = next === "keyframe" ? "still" : "video";
     if (draft.kind !== nextKind) {
       const prev = draft;
@@ -1026,10 +1040,15 @@
     draft.mode = next;
     draft.kind = nextKind;
     draft.quality = defaultQualityFor(next);
+    if (next === "dance") {
+      draft.seconds = "auto";
+    } else if (draft.raw && draft.seconds === "auto") {
+      draft.seconds = info.default_seconds;
+    }
     if (next !== "cut") {
       draft.between = null;
     }
-    if (next === "gacha" && draft.last) {
+    if ((next === "gacha" || next === "dance") && draft.last) {
       put("last", null);
     }
     problem = null;
@@ -2747,6 +2766,18 @@
                 />
                 <span>本動画カット</span>
               </label>
+              {#if controlnetOffered}
+                <label>
+                  <input
+                    type="radio"
+                    name="create-mode"
+                    value="dance"
+                    checked={createMode === "dance"}
+                    onchange={() => switchCreateMode("dance")}
+                  />
+                  <span>ダンス</span>
+                </label>
+              {/if}
             </fieldset>
             {#if hasDraftInput}
               <button class="btn clear-btn" type="button" onclick={clearDraft}>
@@ -2778,6 +2809,112 @@
           {/if}
 
           {@render slotsOf(draft, info)}
+
+          {#if danceMode}
+            <div class="dance-media">
+              {#if shelf.refmodsAvailable || shelf.refmods.length > 0}
+                <fieldset class="refmods">
+                  <legend>RefMod</legend>
+                  {#each shelf.refmods as name (name)}
+                    {@const item = findRefmodItem(name)}
+                    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+                    <label
+                      title={refmodChipTitle(name, item)}
+                      oncontextmenu={(event) => openRefmodMenu(event, name)}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={draft.refmods?.includes(name) ?? false}
+                        onchange={() => toggleRefmod(name)}
+                        onkeydown={(event) =>
+                          openRefmodMenuFromKey(event, name)}
+                      />
+                      <span>{name}</span>
+                    </label>
+                  {/each}
+                </fieldset>
+              {/if}
+              <div class="media-row">
+                <span class="media-label">お手本</span>
+                {#if draft.controlVideo}
+                  <span class="media-chip" title={draft.controlVideo.name}>
+                    <span class="media-name">{draft.controlVideo.name}</span>
+                    <button
+                      class="icon-btn mini"
+                      type="button"
+                      aria-label="お手本動画を外す"
+                      onclick={() => {
+                        if (draft) {
+                          draft.controlVideo = null;
+                        }
+                      }}
+                    >
+                      <Icon name="x" />
+                    </button>
+                  </span>
+                {:else}
+                  <input
+                    class="media-input"
+                    type="text"
+                    aria-label="お手本動画 URL"
+                    placeholder="お手本動画 URL（depot 等）またはファイルを選択"
+                    bind:value={draft.controlVideoUrl}
+                  />
+                {/if}
+                <button
+                  class="btn media-pick"
+                  type="button"
+                  onclick={() => controlFileInput?.click()}
+                >
+                  動画を選ぶ
+                </button>
+              </div>
+              <div class="media-row">
+                <span class="media-label">BGM</span>
+                {#if draft.bgmFile}
+                  <span class="media-chip" title={draft.bgmFile.name}>
+                    <span class="media-name">{draft.bgmFile.name}</span>
+                    <button
+                      class="icon-btn mini"
+                      type="button"
+                      aria-label="BGM を外す"
+                      onclick={() => {
+                        if (draft) {
+                          draft.bgmFile = null;
+                        }
+                      }}
+                    >
+                      <Icon name="x" />
+                    </button>
+                  </span>
+                {:else}
+                  <input
+                    class="media-input"
+                    type="text"
+                    aria-label="BGM URL"
+                    placeholder="YouTube / 音声 URL（任意）"
+                    bind:value={draft.bgmUrl}
+                  />
+                {/if}
+                <input
+                  class="media-offset"
+                  type="text"
+                  inputmode="decimal"
+                  aria-label="BGM 開始秒"
+                  title="BGM の開始位置（秒・無音カット用）"
+                  placeholder="開始秒"
+                  bind:value={draft.bgmStart}
+                />
+                <button
+                  class="btn media-pick"
+                  type="button"
+                  onclick={() => bgmFileInput?.click()}
+                >
+                  音声を選ぶ
+                </button>
+              </div>
+            </div>
+          {/if}
 
           {#if problem}
             <p class="problem" role="alert">{problem}</p>
@@ -2823,15 +2960,17 @@
               <fieldset>
                 <legend>長さ</legend>
                 <label
-                  title={draft.raw
-                    ? "プロンプトをそのまま送る場合は長さを明示してください"
-                    : "AI がプロンプト作成時に動きに合う最適な長さを自動で選びます"}
+                  title={danceMode
+                    ? "お手本動画の長さに合わせて自動連結します"
+                    : draft.raw
+                      ? "プロンプトをそのまま送る場合は長さを明示してください"
+                      : "AI がプロンプト作成時に動きに合う最適な長さを自動で選びます"}
                 >
                   <input
                     type="radio"
                     name="seconds"
                     value="auto"
-                    disabled={Boolean(draft.raw)}
+                    disabled={Boolean(draft.raw) && !danceMode}
                     bind:group={draft.seconds}
                   />
                   <span>おまかせ</span>
@@ -3007,7 +3146,7 @@
                     </label>
                   {/each}
                 </fieldset>
-                {#if shelf.refmodsAvailable || shelf.refmods.length > 0}
+                {#if !danceMode && (shelf.refmodsAvailable || shelf.refmods.length > 0)}
                   <fieldset class="refmods">
                     <legend>RefMod</legend>
                     {#each shelf.refmods as name (name)}
@@ -3060,6 +3199,17 @@
                   </fieldset>
                 {/if}
               {/if}
+              {#if danceMode}
+                <label class="seed">
+                  ControlNet 強度
+                  <input
+                    type="text"
+                    inputmode="decimal"
+                    placeholder={String(info.default_control_strength ?? 1.2)}
+                    bind:value={draft.controlStrength}
+                  />
+                </label>
+              {/if}
               <label class="seed">
                 seed
                 <input
@@ -3078,7 +3228,12 @@
                     onchange={(event) => {
                       if (draft) {
                         draft.raw = event.currentTarget.checked;
-                        if (draft.raw && draft.seconds === "auto" && info) {
+                        if (
+                          draft.raw &&
+                          !danceMode &&
+                          draft.seconds === "auto" &&
+                          info
+                        ) {
                           draft.seconds = info.default_seconds;
                         }
                       }
@@ -3104,6 +3259,42 @@
       tabindex="-1"
       bind:this={fileInput}
       onchange={onfilechange}
+    />
+    <input
+      class="file"
+      type="file"
+      accept="video/*"
+      aria-label="お手本動画ファイル"
+      tabindex="-1"
+      bind:this={controlFileInput}
+      onchange={() => {
+        const picked = controlFileInput?.files?.[0] ?? null;
+        if (draft && picked) {
+          draft.controlVideo = picked;
+          draft.controlVideoUrl = "";
+        }
+        if (controlFileInput) {
+          controlFileInput.value = "";
+        }
+      }}
+    />
+    <input
+      class="file"
+      type="file"
+      accept="audio/*,video/*"
+      aria-label="BGM 音声ファイル"
+      tabindex="-1"
+      bind:this={bgmFileInput}
+      onchange={() => {
+        const picked = bgmFileInput?.files?.[0] ?? null;
+        if (draft && picked) {
+          draft.bgmFile = picked;
+          draft.bgmUrl = "";
+        }
+        if (bgmFileInput) {
+          bgmFileInput.value = "";
+        }
+      }}
     />
 
     <div class="shelf" bind:this={shelfBox}>
@@ -3933,6 +4124,79 @@
     display: grid
     grid-template-columns: repeat(auto-fill, minmax(132px, 1fr))
     gap: var(--sp-2)
+
+  .dance-media
+    display: flex
+    flex-direction: column
+    gap: var(--sp-2)
+    padding: var(--sp-2) var(--sp-3)
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-md)
+    background: var(--c-surface-raised)
+
+  .media-row
+    display: flex
+    align-items: center
+    gap: var(--sp-2)
+    min-width: 0
+
+  .media-label
+    flex: 0 0 3.5em
+    color: var(--c-muted)
+    font-size: var(--fs-sm)
+    white-space: nowrap
+
+  .media-input
+    flex: 1 1 0
+    min-width: 0
+    padding: var(--sp-1) var(--sp-2)
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-sm)
+    background: var(--c-surface)
+    color: var(--c-on-surface)
+    font-size: var(--fs-sm)
+
+    &::placeholder
+      color: var(--c-muted)
+
+  .media-offset
+    flex: 0 0 5.2em
+    min-width: 0
+    padding: var(--sp-1) var(--sp-2)
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-sm)
+    background: var(--c-surface)
+    color: var(--c-on-surface)
+    font-size: var(--fs-sm)
+
+    &::placeholder
+      color: var(--c-muted)
+
+  .media-chip
+    display: flex
+    flex: 1 1 0
+    align-items: center
+    gap: var(--sp-1)
+    min-width: 0
+    padding: 2px var(--sp-2)
+    border: 1px solid var(--c-accent)
+    border-radius: var(--radius-sm)
+    background: var(--c-accent-subtle)
+    color: var(--c-on-surface)
+    font-size: var(--fs-sm)
+
+  .media-name
+    flex: 1 1 0
+    min-width: 0
+    overflow: hidden
+    text-overflow: ellipsis
+    white-space: nowrap
+
+  .media-pick
+    flex-shrink: 0
+    padding: var(--sp-1) var(--sp-2)
+    font-size: var(--fs-xs)
+    white-space: nowrap
 
   .options
     display: flex

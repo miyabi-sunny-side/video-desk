@@ -1387,3 +1387,54 @@ it("supports おまかせ (auto) video duration, disables it on raw prompt, and 
   }) as HTMLInputElement;
   expect(refmodCheck.checked).toBe(true);
 });
+
+it("offers ダンス mode when controlnet is enabled and submits control video, BGM, and RefMod with seconds=auto", async () => {
+  desk.info.controlnet = true;
+  desk.info.default_control_strength = 1.2;
+  desk.refmodsAvailable = true;
+  desk.refmods.push("miyamai_moka");
+  await ready(desk);
+
+  const danceRadio = screen.getByRole("radio", {
+    name: "ダンス",
+  }) as HTMLInputElement;
+  await fireEvent.click(danceRadio);
+  expect(danceRadio.checked).toBe(true);
+
+  const autoRadio = screen.getByRole("radio", {
+    name: "おまかせ",
+  }) as HTMLInputElement;
+  expect(autoRadio.checked).toBe(true);
+
+  // RefMod chips are surfaced inline in dance mode
+  const mokaCheck = (await screen.findByRole("checkbox", {
+    name: "miyamai_moka",
+  })) as HTMLInputElement;
+  await fireEvent.click(mokaCheck);
+  expect(mokaCheck.checked).toBe(true);
+
+  await fill(
+    screen.getByLabelText("お手本動画 URL"),
+    "http://agent-hub:5015/files/threejs/arona_41s.mp4",
+  );
+  await fill(screen.getByLabelText("BGM URL"), "https://youtu.be/7AijXsmX9i4");
+  await fill(screen.getByLabelText("BGM 開始秒"), "0.47");
+  await fill(words(), "明るい教室で元気に踊るモカ");
+
+  await fireEvent.click(
+    screen.getByRole("button", { name: "ダンス動画を作る" }),
+  );
+  await waitFor(() => expect(desk.jobs).toHaveLength(1));
+
+  const postOrder = desk.asked.find(
+    (one) => one.method === "POST" && one.path === "/api/jobs",
+  );
+  const body = postOrder?.body as FormData;
+  expect(body.get("control_video_url")).toBe(
+    "http://agent-hub:5015/files/threejs/arona_41s.mp4",
+  );
+  expect(body.get("bgm_url")).toBe("https://youtu.be/7AijXsmX9i4");
+  expect(body.get("bgm_start")).toBe("0.47");
+  expect(body.get("seconds")).toBe("auto");
+  expect(body.getAll("refmod")).toEqual(["miyamai_moka"]);
+});

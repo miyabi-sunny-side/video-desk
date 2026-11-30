@@ -1,6 +1,8 @@
 {
   "asked": "GET /api/info",
   "body": {
+    "controlnet": false,
+    "default_control_strength": null,
     "default_cut_upscale": null,
     "default_image_model": "画像 A",
     "default_model": "本体 A",

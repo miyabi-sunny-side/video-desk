@@ -1973,6 +1973,74 @@ describe("chained videos and direct prompts", () => {
     );
     expect(restored.loras).toEqual(["360° ターンテーブル"]);
   });
+
+  it("serializes, validates, and restores dance control video and bgm fields", () => {
+    const base = {
+      ...emptyDraft(INFO),
+      mode: "dance" as const,
+      seconds: "auto" as const,
+    };
+    expect(unready(base, INFO)).toContain("お手本動画");
+    expect(
+      untouched({
+        ...base,
+        controlVideoUrl: "http://agent-hub:5015/files/threejs/dance.mp4",
+      }),
+    ).toBe(false);
+
+    const ready = {
+      ...base,
+      instruction: "教室で元気に踊る",
+      refmods: ["miyamai_moka"],
+      controlVideoUrl: "http://agent-hub:5015/files/threejs/dance.mp4",
+      controlStrength: "1.2",
+      bgmUrl: "https://youtu.be/7AijXsmX9i4",
+      bgmStart: "0.47",
+    };
+    expect(unready(ready, INFO)).toBeNull();
+    const form = orderForm(ready, "default");
+    expect(form.get("control_video_url")).toBe(
+      "http://agent-hub:5015/files/threejs/dance.mp4",
+    );
+    expect(form.get("control_strength")).toBe("1.2");
+    expect(form.get("bgm_url")).toBe("https://youtu.be/7AijXsmX9i4");
+    expect(form.get("bgm_start")).toBe("0.47");
+    expect(form.get("seconds")).toBe("auto");
+
+    // Non-dance modes never send stray control_video fields.
+    const roughForm = orderForm({ ...ready, mode: "gacha" }, "default");
+    expect(roughForm.get("control_video_url")).toBeNull();
+
+    const restored = draftFrom(
+      job({
+        id: "20261130-120000-abcd",
+        seconds: 41,
+        auto_seconds: true,
+        control_video: {
+          file: "control.mp4",
+          width: 864,
+          height: 480,
+          frames: 984,
+          seconds: 41,
+          strength: 1.2,
+        },
+        bgm: {
+          file: "bgm.m4a",
+          start_secs: 0.47,
+        },
+      }),
+      INFO,
+      INFO.default_model,
+    );
+    expect(restored.mode).toBe("dance");
+    expect(restored.seconds).toBe("auto");
+    expect(restored.controlVideoUrl).toBe(
+      "job:20261130-120000-abcd/control.mp4",
+    );
+    expect(restored.controlStrength).toBe("1.2");
+    expect(restored.bgmUrl).toBe("job:20261130-120000-abcd/bgm.m4a");
+    expect(restored.bgmStart).toBe("0.47");
+  });
 });
 
 describe("quoted", () => {

@@ -123,6 +123,26 @@ export interface FrameSource {
   time_secs?: number;
 }
 
+/** ControlNet motion-guide video attached to a video job. */
+export interface ControlVideo {
+  file: string;
+  name?: string;
+  source_url?: string;
+  width: number;
+  height: number;
+  frames: number;
+  seconds: number;
+  strength: number;
+}
+
+/** BGM audio track muxed onto finished takes of a video job. */
+export interface Bgm {
+  file: string;
+  name?: string;
+  source_url?: string;
+  start_secs?: number;
+}
+
 /** A step of a still after its first: it changes the picture the step before it made. */
 export interface Step {
   instruction: string;
@@ -221,6 +241,10 @@ export interface Job {
   refmods?: string[];
   /** Named video LoRAs applied to this video job (`LoraLoaderModelOnly`). */
   loras?: string[];
+  /** ControlNet motion-guide video attached to this video job. */
+  control_video?: ControlVideo;
+  /** BGM audio track muxed onto finished takes of this video job. */
+  bgm?: Bgm;
   /** Whether the video length was chosen automatically by the LLM (`seconds=auto`). */
   auto_seconds?: boolean;
 }
@@ -313,6 +337,10 @@ export interface Info {
   still_upscale?: boolean;
   /** Optional video LoRAs configured on this desk (`video.loras`). */
   video_loras?: VideoLora[];
+  /** Whether Fun ControlNet 2.0 motion video is configured (`video.controlnet`). */
+  controlnet?: boolean;
+  /** Default ControlNet strength configured on this desk. */
+  default_control_strength?: number | null;
   /** Named upscaling presets offered in the `清書設定` modal (empty when none configured). */
   upscale_presets?: UpscalePreset[];
   /** Default preset name for rough-video (`1MP 化`) upscaling. */

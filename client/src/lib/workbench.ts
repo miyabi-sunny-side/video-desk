@@ -11,7 +11,7 @@ export type ListView = "storyboard" | "inbox" | "all" | "archive";
 export type StageMode = "create" | "detail";
 
 /** Director's purpose-driven creation mode in the workbench (replaces low-level TV-remote knobs). */
-export type CreateMode = "gacha" | "keyframe" | "cut";
+export type CreateMode = "gacha" | "keyframe" | "cut" | "dance";
 
 /** Video sampling step tier (2step / 4step drafts, or model default full steps). */
 export type VideoSteps = 2 | 4 | "full";
@@ -94,6 +94,7 @@ export function defaultQualityFor(mode: CreateMode): QualityPreset {
     case "cut":
       return 2;
     case "keyframe":
+    case "dance":
       return "full";
   }
 }
@@ -111,6 +112,9 @@ export function qualityLabel(
 export function createModeFromJob(job: Job): CreateMode {
   if (job.kind === "still") {
     return "keyframe";
+  }
+  if (job.control_video) {
+    return "dance";
   }
   if (isCutVideo(job)) {
     return "cut";
@@ -409,6 +413,9 @@ export function jobRoleLabel(job: Job): string {
   if (job.kind === "still") {
     return "KF候補";
   }
+  if (job.control_video) {
+    return "ダンス";
+  }
   if (isBridgingCut(job) || job.cut || job.pictures.last !== null) {
     return "本動画カット";
   }
@@ -589,6 +596,9 @@ export function submitLabel(
     return total > 1
       ? `本動画カットを ${total} テイク撮る`
       : "本動画カットを撮る";
+  }
+  if (mode === "dance") {
+    return total > 1 ? `ダンス動画を ${total} テイク作る` : "ダンス動画を作る";
   }
   return total > 1 ? `ラフ動画を ${total} テイク撮る` : "ラフ動画を撮る";
 }

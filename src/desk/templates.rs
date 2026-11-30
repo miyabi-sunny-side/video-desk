@@ -492,6 +492,8 @@ impl Desk {
             source: None,
             refmods: Vec::new(),
             loras: Vec::new(),
+            control_video: None,
+            bgm: None,
         };
         let more = vec![(None, None); takes as usize - 1];
         job.add_takes(vec![(None, None)], order.seed, fresh_seed, micros, now());

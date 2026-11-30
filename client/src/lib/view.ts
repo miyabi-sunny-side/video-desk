@@ -111,6 +111,18 @@ export interface Draft {
   refmods?: string[];
   /** Named video LoRAs attached to a video order (`video.loras`). */
   loras?: string[];
+  /** Uploaded ControlNet motion-guide video file (dance mode). */
+  controlVideo?: File | null;
+  /** Remote URL or `job:<id>/<file>` reference for a ControlNet motion-guide video (dance mode). */
+  controlVideoUrl?: string;
+  /** Optional ControlNet strength override (`0.0..=2.0`) as entered text. */
+  controlStrength?: string;
+  /** Uploaded BGM audio file. */
+  bgmFile?: File | null;
+  /** Remote HTTP(S)/YouTube URL or `job:<id>/<file>` reference for BGM audio. */
+  bgmUrl?: string;
+  /** Start offset in seconds for BGM audio as entered text (empty = 0). */
+  bgmStart?: string;
   /** How many rounds of the checked model(s) to queue at once (1, 3, or 5). */
   count?: number;
   /** When creating a Storyboard video cut bridging two keyframes: `[start_kf_id, end_kf_id]`. */
@@ -208,15 +220,23 @@ export function emptyDraft(info: Info): Draft {
 
 /** Whether a draft holds nothing the user wrote or picked: no words, seed or picture, in no row. */
 export function untouched(draft: Draft): boolean {
-  const written = [draft.setting, draft.instruction, draft.seed].some(
-    (text) => text.trim() !== "",
-  );
+  const written = [
+    draft.setting,
+    draft.instruction,
+    draft.seed,
+    draft.controlVideoUrl ?? "",
+    draft.controlStrength ?? "",
+    draft.bgmUrl ?? "",
+    draft.bgmStart ?? "",
+  ].some((text) => text.trim() !== "");
   const picked =
     draft.first ||
     draft.last ||
     draft.refs.length > 0 ||
     (draft.refmods?.length ?? 0) > 0 ||
-    (draft.loras?.length ?? 0) > 0;
+    (draft.loras?.length ?? 0) > 0 ||
+    Boolean(draft.controlVideo) ||
+    Boolean(draft.bgmFile);
   return !written && !picked && draft.steps.every(blank);
 }
 
@@ -382,6 +402,23 @@ export function draftFrom(
             : [...job.loras],
         }
       : {}),
+    ...(job.kind === "video" && job.control_video
+      ? {
+          controlVideo: null,
+          controlVideoUrl: `job:${job.id}/${job.control_video.file}`,
+          controlStrength: String(job.control_video.strength),
+        }
+      : {}),
+    ...(job.kind === "video" && job.bgm
+      ? {
+          bgmFile: null,
+          bgmUrl: `job:${job.id}/${job.bgm.file}`,
+          bgmStart:
+            job.bgm.start_secs && job.bgm.start_secs > 0
+              ? String(job.bgm.start_secs)
+              : "",
+        }
+      : {}),
     count: 1,
     between: job.between ?? null,
     first: null,
@@ -407,8 +444,17 @@ export function followFrom(
   model: string,
   imageModel?: string,
 ): Draft {
+  const {
+    controlVideo: _controlVideo,
+    controlVideoUrl: _controlVideoUrl,
+    controlStrength: _controlStrength,
+    bgmFile: _bgmFile,
+    bgmUrl: _bgmUrl,
+    bgmStart: _bgmStart,
+    ...rest
+  } = draftFrom(job, info, model, imageModel);
   return {
-    ...draftFrom(job, info, model, imageModel),
+    ...rest,
     mode: "gacha",
     kind: "video",
     quality: defaultQualityFor("gacha"),
@@ -683,6 +729,14 @@ export function unready(draft: Draft, info: Info): string | null {
         : "";
     return `${based}設定画は ${room} 枚までです（${over} 枚を外してください）`;
   }
+  if (
+    draft.kind === "video" &&
+    draft.mode === "dance" &&
+    !draft.controlVideo &&
+    !draft.controlVideoUrl?.trim()
+  ) {
+    return "お手本動画（ファイルまたは URL）を指定してください";
+  }
   return null;
 }
 
@@ -732,6 +786,24 @@ function ordered(
     for (const name of draft.loras ?? []) {
       fields.push(["lora", name]);
     }
+    if (draft.mode === "dance") {
+      if (draft.controlVideo) {
+        fields.push(["control_video", draft.controlVideo]);
+      } else if (draft.controlVideoUrl?.trim()) {
+        fields.push(["control_video_url", draft.controlVideoUrl.trim()]);
+      }
+      if (draft.controlStrength?.trim()) {
+        fields.push(["control_strength", draft.controlStrength.trim()]);
+      }
+      if (draft.bgmFile) {
+        fields.push(["bgm", draft.bgmFile]);
+      } else if (draft.bgmUrl?.trim()) {
+        fields.push(["bgm_url", draft.bgmUrl.trim()]);
+      }
+      if (draft.bgmStart?.trim()) {
+        fields.push(["bgm_start", draft.bgmStart.trim()]);
+      }
+    }
   }
   if ((draft.count ?? 1) > 1) {
     fields.push(["count", String(draft.count)]);
@@ -765,16 +837,23 @@ export function sameness(draft: Draft, label: string): string {
   const named = (pick: Pick) =>
     pick.kind === "file" ? `file:${pick.url}` : pickValue(pick);
   return JSON.stringify(
-    ordered(draft, label, named).filter(
-      ([name]) =>
-        name !== "seed" &&
-        name !== "model" &&
-        name !== "models" &&
-        name !== "steps" &&
-        name !== "megapixels" &&
-        name !== "ref_image_size" &&
-        name !== "count",
-    ),
+    ordered(draft, label, named)
+      .filter(
+        ([name]) =>
+          name !== "seed" &&
+          name !== "model" &&
+          name !== "models" &&
+          name !== "steps" &&
+          name !== "megapixels" &&
+          name !== "ref_image_size" &&
+          name !== "count",
+      )
+      .map(([name, val]) => [
+        name,
+        val instanceof File
+          ? `file:${val.name}:${val.size}:${val.lastModified}`
+          : val,
+      ]),
   );
 }
 

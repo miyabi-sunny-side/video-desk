@@ -1,9 +1,9 @@
 //! The JSON API and the compiled page.
 use crate::{
     desk::{
-        self, Desk, Export, Missing, NewSeed, NewTakes, Order, OrderStep, RefineUpscale,
-        RefmodCreateError, RefmodManageError, Refusal, Source, Taking, Templated, Told, Unchanged,
-        Unheld, Unstarted,
+        self, Desk, Export, MediaSource, Missing, NewSeed, NewTakes, Order, OrderStep,
+        RefineUpscale, RefmodCreateError, RefmodManageError, Refusal, Source, Taking, Templated,
+        Told, Unchanged, Unheld, Unstarted,
     },
     hold,
     job::{self, Job, Kind},
@@ -72,6 +72,8 @@ pub fn app(desk: Arc<Desk>) -> Router {
         .route("/jobs/{id}/cancel", post(cancel))
         .route("/jobs/{id}/video", get(video))
         .route("/jobs/{id}/still", get(still))
+        .route("/jobs/{id}/control", get(control_video))
+        .route("/jobs/{id}/bgm", get(bgm_audio))
         .route("/jobs/{id}/takes", post(add_take))
         .route("/jobs/{id}/takes/{n}", axum::routing::delete(delete_take))
         .route("/jobs/{id}/takes/{n}/cancel", post(cancel_take))
@@ -303,6 +305,8 @@ async fn info(State(desk): State<Arc<Desk>>) -> Json<Value> {
         "default_rough_upscale": default_rough_upscale,
         "default_cut_upscale": default_cut_upscale,
         "video_loras": video_loras,
+        "controlnet": video.controlnet.is_some(),
+        "default_control_strength": video.controlnet.as_ref().map(|c| c.default_strength),
         "version": VERSION,
     }))
 }
@@ -1245,6 +1249,10 @@ struct Form {
     ref_image_size: RefImageSize,
     refmods: Vec<String>,
     loras: Vec<String>,
+    control_video: Option<MediaSource>,
+    control_strength: Option<f64>,
+    bgm: Option<MediaSource>,
+    bgm_start: Option<f64>,
     count: Option<u32>,
     cut: bool,
     between_first: Option<String>,
@@ -1263,6 +1271,23 @@ impl Form {
 
 /// Places one file of the order form, handed in as `handed`.
 fn file_field(form: &mut Form, name: &str, bytes: Vec<u8>, handed: String) -> Result<(), String> {
+    match name {
+        "control_video" => {
+            form.control_video = Some(MediaSource::Upload {
+                bytes,
+                name: Some(handed),
+            });
+            return Ok(());
+        }
+        "bgm" => {
+            form.bgm = Some(MediaSource::Upload {
+                bytes,
+                name: Some(handed),
+            });
+            return Ok(());
+        }
+        _ => {}
+    }
     let upload = Source::Upload {
         bytes,
         name: Some(handed),
@@ -1299,8 +1324,9 @@ fn field(form: &mut Form, name: &str, value: &str) -> Result<(), String> {
         "background" => {
             form.background = crate::job::Background::parse(value).ok_or_else(bad)?;
         }
-        "seed" | "steps" | "megapixels" | "ref_image_size" | "count" if value.trim().is_empty() => {
-        }
+        "seed" | "steps" | "megapixels" | "ref_image_size" | "count" | "control_strength"
+        | "bgm_start" | "control_video" | "control_video_url" | "bgm" | "bgm_url"
+            if value.trim().is_empty() => {}
         "seed" => form.seed = Some(value.trim().parse().map_err(|_| bad())?),
         "first" => form.first = Some(Source::parse(value).ok_or_else(bad)?),
         "last" => form.last = Some(Source::parse(value).ok_or_else(bad)?),
@@ -1333,6 +1359,18 @@ fn field(form: &mut Form, name: &str, value: &str) -> Result<(), String> {
             if !trimmed.is_empty() {
                 form.loras.push(trimmed.to_owned());
             }
+        }
+        "control_video" | "control_video_url" => {
+            form.control_video = Some(MediaSource::parse(value).ok_or_else(bad)?);
+        }
+        "control_strength" => {
+            form.control_strength = Some(value.trim().parse().map_err(|_| bad())?);
+        }
+        "bgm" | "bgm_url" => {
+            form.bgm = Some(MediaSource::parse(value).ok_or_else(bad)?);
+        }
+        "bgm_start" => {
+            form.bgm_start = Some(value.trim().parse().map_err(|_| bad())?);
         }
         "count" => form.count = Some(value.trim().parse().map_err(|_| bad())?),
         "cut" => form.cut = matches!(value, "true" | "1" | "on"),
@@ -1488,6 +1526,32 @@ fn refusal_option(refusal: &Refusal) -> (&'static str, String, Option<String>) {
             "seconds=auto requires LLM prompt writing (not raw or given prompts)".to_owned(),
             None,
         ),
+        Refusal::ControlNetNotOffered => (
+            "controlnet_not_offered",
+            "ControlNet is not configured in settings".to_owned(),
+            None,
+        ),
+        Refusal::ControlStrengthOutOfRange => (
+            "control_strength_out_of_range",
+            "control_strength must be between 0.0 and 2.0".to_owned(),
+            None,
+        ),
+        Refusal::ControlVideoUnusable(message) => (
+            "control_video_unusable",
+            message.clone(),
+            Some("control_video".to_owned()),
+        ),
+        Refusal::BgmUnusable(message) => ("bgm_unusable", message.clone(), Some("bgm".to_owned())),
+        Refusal::BgmStartOutOfRange => (
+            "bgm_start_out_of_range",
+            "bgm_start must be a non-negative number of seconds".to_owned(),
+            None,
+        ),
+        Refusal::NoFfmpegForMedia => (
+            "no_ffmpeg",
+            "ffmpeg and ffprobe are required for motion control videos and BGM".to_owned(),
+            None,
+        ),
         _ => unreachable!("handled in refusal"),
     }
 }
@@ -1560,6 +1624,8 @@ async fn read_order(desk: &Desk, mut multipart: Multipart) -> Result<Order, Resp
             ));
         }
     };
+    let auto_seconds =
+        form.auto_seconds || (form.seconds.is_none() && form.control_video.is_some());
     let seconds = match form.seconds {
         Some(seconds) => seconds,
         None if form.clip_prompts.len() >= 2 => {
@@ -1573,7 +1639,7 @@ async fn read_order(desk: &Desk, mut multipart: Multipart) -> Result<Order, Resp
         setting: form.setting,
         raw: form.raw,
         seconds,
-        auto_seconds: form.auto_seconds,
+        auto_seconds,
         shape: form.shape,
         background: form.background,
         seed: form.seed,
@@ -1593,6 +1659,10 @@ async fn read_order(desk: &Desk, mut multipart: Multipart) -> Result<Order, Resp
         ref_image_size: form.ref_image_size,
         refmods: form.refmods,
         loras: form.loras,
+        control_video: form.control_video,
+        control_strength: form.control_strength,
+        bgm: form.bgm,
+        bgm_start: form.bgm_start.unwrap_or(0.0),
         count: form.count.unwrap_or(1),
         cut: form.cut,
         between,
@@ -1953,6 +2023,30 @@ async fn video(
 ) -> Response {
     match desk.made(&id, None, Kind::Video) {
         Some(path) => serve_current(path, request).await,
+        None => not_found(),
+    }
+}
+
+/// The `ControlNet` motion-guide video kept for a job.
+async fn control_video(
+    State(desk): State<Arc<Desk>>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    match desk.control_file(&id) {
+        Some(path) => serve(path, request).await,
+        None => not_found(),
+    }
+}
+
+/// The BGM audio track kept for a job.
+async fn bgm_audio(
+    State(desk): State<Arc<Desk>>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    match desk.bgm_file(&id) {
+        Some(path) => serve(path, request).await,
         None => not_found(),
     }
 }
@@ -2567,5 +2661,65 @@ mod tests {
         assert!(header.starts_with("attachment; filename=\""));
         assert!(header.contains("filename*=UTF-8''%E3%83%A2%E3%82%AB"));
         assert!(header.ends_with("-20261130-050000.mp4"));
+    }
+
+    #[test]
+    fn control_video_and_bgm_fields_are_parsed() {
+        let mut form = Form::default();
+        field(
+            &mut form,
+            "control_video_url",
+            "http://agent-hub:5015/files/threejs/arona_41s.mp4",
+        )
+        .expect("control_video_url");
+        field(&mut form, "control_strength", "1.25").expect("control_strength");
+        field(&mut form, "bgm_url", "https://youtu.be/7AijXsmX9i4").expect("bgm_url");
+        field(&mut form, "bgm_start", "0.47").expect("bgm_start");
+        assert_eq!(
+            form.control_video,
+            Some(MediaSource::Url(
+                "http://agent-hub:5015/files/threejs/arona_41s.mp4".into()
+            ))
+        );
+        assert_eq!(form.control_strength, Some(1.25));
+        assert_eq!(
+            form.bgm,
+            Some(MediaSource::Url("https://youtu.be/7AijXsmX9i4".into()))
+        );
+        assert_eq!(form.bgm_start, Some(0.47));
+
+        let mut uploaded = Form::default();
+        file_field(
+            &mut uploaded,
+            "control_video",
+            b"mp4".to_vec(),
+            "guide.mp4".into(),
+        )
+        .expect("control_video upload");
+        file_field(&mut uploaded, "bgm", b"m4a".to_vec(), "song.m4a".into()).expect("bgm upload");
+        assert!(matches!(
+            uploaded.control_video,
+            Some(MediaSource::Upload { .. })
+        ));
+        assert!(matches!(uploaded.bgm, Some(MediaSource::Upload { .. })));
+
+        let mut empty = Form::default();
+        for name in [
+            "control_video_url",
+            "control_strength",
+            "bgm_url",
+            "bgm_start",
+        ] {
+            field(&mut empty, name, "   ").expect(name);
+        }
+        assert!(empty.control_video.is_none());
+        assert!(empty.control_strength.is_none());
+        assert!(empty.bgm.is_none());
+        assert!(empty.bgm_start.is_none());
+
+        assert!(field(&mut empty, "control_video_url", "/etc/passwd").is_err());
+        assert!(field(&mut empty, "bgm_url", "file:///tmp/x.mp3").is_err());
+        assert!(field(&mut empty, "control_strength", "abc").is_err());
+        assert!(field(&mut empty, "bgm_start", "xyz").is_err());
     }
 }

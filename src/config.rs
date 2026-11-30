@@ -1008,6 +1008,17 @@ const fn default_one() -> f64 {
     1.0
 }
 
+/// `MiniMax-H3-Fun-Controlnet` motion-control patch (`video.controlnet`).
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ControlNet {
+    /// Model patch filename inside ComfyUI's `models/model_patches/`.
+    pub model_patch: String,
+    /// Default `ControlNet` strength (`0.0..=2.0`, default `1.0`).
+    #[serde(default = "default_one")]
+    pub default_strength: f64,
+}
+
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, default)]
 pub struct Video {
@@ -1020,6 +1031,8 @@ pub struct Video {
     pub max_refs: usize,
     /// Optional `LoRAs` selectable per video order.
     pub loras: Vec<VideoLora>,
+    /// Optional `MiniMax-H3-Fun-Controlnet` model patch enabling motion/dance control videos.
+    pub controlnet: Option<ControlNet>,
     /// Optional local path to ComfyUI's `models/refmods` directory, enabling fast header
     /// inspection, rename, and delete on managed `RefMod` files.
     pub refmods_dir: Option<PathBuf>,
@@ -1038,6 +1051,7 @@ impl Default for Video {
             default_seconds: 5,
             max_refs: MAX_REFS,
             loras: Vec::new(),
+            controlnet: None,
             refmods_dir: None,
             refmod_dirs: vec![String::new()],
             refmod_save_dir: String::new(),
@@ -1265,6 +1279,7 @@ const fn default_true() -> bool {
 }
 
 /// Reads the YAML settings file.
+#[allow(clippy::too_many_lines)]
 pub fn parse(yaml: &str) -> Result<Config, String> {
     let mut config: Config = serde_norway::from_str(yaml).map_err(|e| e.to_string())?;
     url("comfyui", &mut config.comfyui)?;
@@ -1319,6 +1334,17 @@ pub fn parse(yaml: &str) -> Result<Config, String> {
                 lora.strength,
                 STRENGTH.start(),
                 STRENGTH.end()
+            ));
+        }
+    }
+    if let Some(ctrl) = &config.video.controlnet {
+        if ctrl.model_patch.trim().is_empty() {
+            return Err("video.controlnet.model_patch is empty".into());
+        }
+        if !(ctrl.default_strength.is_finite() && (0.0..=2.0).contains(&ctrl.default_strength)) {
+            return Err(format!(
+                "video.controlnet.default_strength: {} is outside 0.0 to 2.0",
+                ctrl.default_strength
             ));
         }
     }
@@ -2497,5 +2523,44 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn video_controlnet_parses_and_validates() {
+        let base = parse(SAMPLE).expect("sample");
+        assert_eq!(base.video.controlnet, None);
+
+        let with_ctrl = parse(&format!(
+            "{SAMPLE}video:\n  controlnet:\n    model_patch: h3_fun_cn_2.0.safetensors\n"
+        ))
+        .expect("default strength");
+        assert_eq!(
+            with_ctrl.video.controlnet,
+            Some(ControlNet {
+                model_patch: "h3_fun_cn_2.0.safetensors".into(),
+                default_strength: 1.0,
+            })
+        );
+
+        let custom = parse(&format!(
+            "{SAMPLE}video:\n  controlnet:\n    model_patch: cn.safetensors\n    default_strength: 0.85\n"
+        ))
+        .expect("custom strength");
+        assert_eq!(
+            custom.video.controlnet.as_ref().map(|c| c.default_strength),
+            Some(0.85)
+        );
+
+        for bad in [
+            format!("{SAMPLE}video:\n  controlnet:\n    model_patch: \"  \"\n"),
+            format!(
+                "{SAMPLE}video:\n  controlnet:\n    model_patch: cn.safetensors\n    default_strength: -0.1\n"
+            ),
+            format!(
+                "{SAMPLE}video:\n  controlnet:\n    model_patch: cn.safetensors\n    default_strength: 2.5\n"
+            ),
+        ] {
+            assert!(parse(&bad).is_err(), "{bad}");
+        }
     }
 }
