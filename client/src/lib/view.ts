@@ -107,6 +107,8 @@ export interface Draft {
   quality?: QualityPreset;
   /** Reference image resize mode for MiniMax H3 (`max` preserves up to 2048px; absent means default `match`). */
   ref_image_size?: RefImageSize;
+  /** Pre-encoded RefMod bundle names attached to a video order (`MiniMaxH3RefModsLoader`). */
+  refmods?: string[];
   /** How many rounds of the checked model(s) to queue at once (1, 3, or 5). */
   count?: number;
   /** When creating a Storyboard video cut bridging two keyframes: `[start_kf_id, end_kf_id]`. */
@@ -207,7 +209,11 @@ export function untouched(draft: Draft): boolean {
   const written = [draft.setting, draft.instruction, draft.seed].some(
     (text) => text.trim() !== "",
   );
-  const picked = draft.first || draft.last || draft.refs.length > 0;
+  const picked =
+    draft.first ||
+    draft.last ||
+    draft.refs.length > 0 ||
+    (draft.refmods?.length ?? 0) > 0;
   return !written && !picked && draft.steps.every(blank);
 }
 
@@ -356,6 +362,9 @@ export function draftFrom(
         : "full",
     ...(job.kind === "video" && draftQuality.ref_image_size === "max"
       ? { ref_image_size: "max" as const }
+      : {}),
+    ...(job.kind === "video" && job.refmods && job.refmods.length > 0
+      ? { refmods: [...job.refmods] }
       : {}),
     count: 1,
     between: job.between ?? null,
@@ -700,6 +709,9 @@ function ordered(
     }
     if (q.ref_image_size === "max") {
       fields.push(["ref_image_size", "max"]);
+    }
+    for (const name of draft.refmods ?? []) {
+      fields.push(["refmod", name]);
     }
   }
   if ((draft.count ?? 1) > 1) {
@@ -1060,6 +1072,12 @@ export function refusalText(
       return "クリップ数が多すぎます";
     case "clip_prompts_conflict":
       return "単一プロンプトとクリップ別プロンプトは同時に指定できません";
+    case "too_many_refmods":
+      return "RefMod は 8 個まで選べます";
+    case "invalid_refmod":
+      return "RefMod 名は半角英数字・_・- のみ 64 文字以内で入力してください";
+    case "refmod_empty":
+      return "RefMod を作るには設定画を 1 枚以上入れてください";
     default:
       return message;
   }

@@ -217,6 +217,8 @@ export interface Job {
   upscale_megapixels?: number;
   /** Named upscaling preset used for the shown take. */
   upscale_preset?: string;
+  /** Pre-encoded RefMod names applied to this video job (`MiniMaxH3RefModsLoader`). */
+  refmods?: string[];
 }
 
 /** A tab the jobs are sorted under. */
@@ -849,6 +851,38 @@ export async function settleOn(id: string, n: number): Promise<Job> {
 
 export async function cancelJob(id: string): Promise<void> {
   await json<Job>(await fetch(`/api/jobs/${id}/cancel`, { method: "POST" }));
+}
+
+/** Available RefMod bundles discovered by ComfyUI. */
+export interface RefmodsInfo {
+  available: boolean;
+  refmods: string[];
+}
+
+/** Lists available RefMod bundles from ComfyUI. */
+export async function fetchRefmods(): Promise<RefmodsInfo> {
+  return json<RefmodsInfo>(await fetch("/api/refmods"));
+}
+
+/** Encodes 1..16 reference pictures (files or `asset:<id>`) into a reusable `.safetensors` RefMod bundle. */
+export async function createRefmod(
+  name: string,
+  refs: (File | string)[],
+  resolution = 1024,
+): Promise<{ name: string; refmods: string[] }> {
+  const form = new FormData();
+  form.append("name", name);
+  form.append("resolution", String(resolution));
+  for (const ref of refs) {
+    if (typeof ref === "string") {
+      form.append("ref", ref);
+    } else {
+      form.append("ref", ref, ref.name);
+    }
+  }
+  return taken<{ name: string; refmods: string[] }>(
+    await fetch("/api/refmods", { method: "POST", body: form }),
+  );
 }
 
 /** Where the queue stands. */

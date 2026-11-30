@@ -155,6 +155,26 @@ pub fn queued_as(status: u16, body: &str, id: &str) -> Result<String, Unsent> {
     }
 }
 
+/// Extracts available `RefMod` names from ComfyUI's `GET /object_info/MiniMaxH3RefModsLoader`
+/// response. Returns `None` when the node is not installed, or `Some(names)` (sorted, without
+/// `"(none)"`) when installed.
+#[must_use]
+pub fn refmod_names(object_info: &Value) -> Option<Vec<String>> {
+    let choices = object_info
+        .get("MiniMaxH3RefModsLoader")?
+        .pointer("/input/required/mod_1/0")?
+        .as_array()?;
+    let mut names: Vec<String> = choices
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|name| *name != "(none)" && !name.is_empty())
+        .map(str::to_owned)
+        .collect();
+    names.sort();
+    names.dedup();
+    Some(names)
+}
+
 /// The newest line of ComfyUI's log, from `GET /internal/logs/raw`: when it was written, which
 /// changes with every line and with every step a progress bar shows. Empty for a log without
 /// a line yet; `None` for an answer that holds no log.
@@ -571,6 +591,28 @@ impl Comfy {
             .map_err(|e| format!("reading {relative} from ComfyUI failed: {e}"))
     }
 
+    /// Lists available `RefMod`s from ComfyUI (`GET /object_info/MiniMaxH3RefModsLoader`).
+    /// Answers `(available, names)` — gracefully returning `(false, vec![])` when the custom node
+    /// is not installed or ComfyUI is unreachable.
+    pub async fn refmods(&self) -> (bool, Vec<String>) {
+        let Ok(response) = self
+            .http
+            .get(format!("{}/object_info/MiniMaxH3RefModsLoader", self.base))
+            .timeout(Duration::from_secs(3))
+            .send()
+            .await
+        else {
+            return (false, Vec::new());
+        };
+        if !response.status().is_success() {
+            return (false, Vec::new());
+        }
+        let Ok(data) = response.json::<Value>().await else {
+            return (false, Vec::new());
+        };
+        refmod_names(&data).map_or((false, Vec::new()), |names| (true, names))
+    }
+
     /// Takes prompt `id` out of the queue, and interrupts it when it is the one running.
     pub async fn stop(&self, id: &str) {
         let _ = self
@@ -880,6 +922,24 @@ mod tests {
         assert_eq!(
             view_query("video/desk/a b.mp4"),
             "filename=a%20b.mp4&subfolder=video%2Fdesk&type=output"
+        );
+    }
+
+    #[test]
+    fn parses_available_refmods_from_object_info() {
+        assert_eq!(refmod_names(&json!({})), None);
+        let info = json!({
+            "MiniMaxH3RefModsLoader": {
+                "input": {
+                    "required": {
+                        "mod_1": [["(none)", "zeta", "alpha", "alpha"]]
+                    }
+                }
+            }
+        });
+        assert_eq!(
+            refmod_names(&info),
+            Some(vec!["alpha".to_owned(), "zeta".to_owned()])
         );
     }
 }

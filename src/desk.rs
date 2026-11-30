@@ -268,6 +268,8 @@ pub struct Order {
     pub megapixels: Option<f64>,
     /// For a video, how `MiniMaxH3ReferenceToVideo` scales reference images (`match` or `max`).
     pub ref_image_size: RefImageSize,
+    /// For a video, pre-encoded `RefMod` names loaded via `MiniMaxH3RefModsLoader`.
+    pub refmods: Vec<String>,
     /// How many rounds of the selected model(s) to queue at once (`1..=MAX_ROUNDS`; default 1).
     pub count: u32,
     /// For a video, explicitly ordered in `本動画カット` (production cut) mode rather than `ラフ動画`.
@@ -569,7 +571,23 @@ pub enum Refusal {
     TooManyClips(usize),
     /// Both `prompt` and `clip_prompt` were given together.
     ClipPromptsConflict,
+    /// More `RefMod`s were attached than `MiniMaxH3RefModsLoader` supports.
+    TooManyRefmods(usize),
+    /// A `RefMod` name is empty or contains invalid path characters.
+    InvalidRefmod,
     Storage(String),
+}
+
+/// Why creating a `RefMod` bundle via `POST /api/refmods` failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RefmodCreateError {
+    BadName,
+    EmptyImages,
+    TooManyImages(usize),
+    BadResolution,
+    Picture { slot: String, message: String },
+    PictureGone { slot: String, message: String },
+    Comfyui(String),
 }
 
 /// Why an order of templates was not taken.
@@ -1525,6 +1543,90 @@ impl Desk {
         self.lies(&job, made)
     }
 
+    /// Lists available `RefMod` bundles currently discovered by ComfyUI.
+    pub async fn refmods(&self) -> (bool, Vec<String>) {
+        self.comfy.refmods().await
+    }
+
+    /// Encodes 1..=[`shot::MAX_REFMOD_IMAGES`] pictures into a reusable `Full Reference`
+    /// `.safetensors` `RefMod` bundle via ComfyUI's `MiniMaxH3RefModExtract` node.
+    pub async fn create_refmod(
+        &self,
+        name: &str,
+        sources: Vec<Source>,
+        resolution: u32,
+    ) -> Result<(String, Vec<String>), RefmodCreateError> {
+        let trimmed = name.trim();
+        if !shot::valid_new_refmod_name(trimmed) {
+            return Err(RefmodCreateError::BadName);
+        }
+        if sources.is_empty() {
+            return Err(RefmodCreateError::EmptyImages);
+        }
+        if sources.len() > shot::MAX_REFMOD_IMAGES {
+            return Err(RefmodCreateError::TooManyImages(shot::MAX_REFMOD_IMAGES));
+        }
+        if !(256..=2048).contains(&resolution) || !resolution.is_multiple_of(64) {
+            return Err(RefmodCreateError::BadResolution);
+        }
+        let mut uploaded = Vec::with_capacity(sources.len());
+        for (idx, source) in sources.into_iter().enumerate() {
+            let slot = format!("ref{}", idx + 1);
+            let (bytes, _) = self.bytes(source).map_err(|unread| match unread {
+                Unread::Gone(message) => RefmodCreateError::PictureGone {
+                    slot: slot.clone(),
+                    message,
+                },
+                Unread::Unusable(message) => RefmodCreateError::Picture {
+                    slot: slot.clone(),
+                    message,
+                },
+            })?;
+            let kind = picture::inspect(&bytes)
+                .map_err(|message| RefmodCreateError::Picture { slot, message })?;
+            let upload_name = format!("vd-refmod-{trimmed}-{}.{}", idx + 1, kind.ext);
+            let remote = self
+                .comfy
+                .upload(&upload_name, bytes)
+                .await
+                .map_err(RefmodCreateError::Comfyui)?;
+            uploaded.push(remote);
+        }
+        let graph = shot::refmod_extract_graph(
+            &self.config.model.video_vae,
+            trimmed,
+            &uploaded,
+            resolution,
+        );
+        let pid = job::prompt_id(&format!("refmod-{trimmed}"), now_nanos());
+        let queued_id = self.comfy.submit(&graph, &pid).await.map_err(|unsent| {
+            let message = match unsent {
+                crate::comfy::Unsent::Refused(m) | crate::comfy::Unsent::Unanswered(m) => m,
+            };
+            RefmodCreateError::Comfyui(message)
+        })?;
+        let deadline = tokio::time::Instant::now() + Duration::from_mins(3);
+        loop {
+            match self.comfy.look(&queued_id).await {
+                Ok(crate::comfy::Progress::Done(_)) => break,
+                Ok(crate::comfy::Progress::Failed(msg)) => {
+                    return Err(RefmodCreateError::Comfyui(msg));
+                }
+                Ok(crate::comfy::Progress::Working | crate::comfy::Progress::Unknown) => {
+                    if tokio::time::Instant::now() >= deadline {
+                        return Err(RefmodCreateError::Comfyui(
+                            "timed out waiting for RefMod extraction".into(),
+                        ));
+                    }
+                    crate::pace::wait(Duration::from_millis(250)).await;
+                }
+                Err(msg) => return Err(RefmodCreateError::Comfyui(msg)),
+            }
+        }
+        let (_, names) = self.comfy.refmods().await;
+        Ok((trimmed.to_owned(), names))
+    }
+
     /// Reads picture bytes and origin metadata from an upload, earlier job, still, or local asset.
     fn bytes(&self, source: Source) -> Result<(Vec<u8>, Origin), Unread> {
         let gone = |what: &str| Unread::Gone(format!("that {what} is gone"));
@@ -1706,11 +1808,18 @@ impl Desk {
                 {
                     return Err(Refusal::MegapixelsOutOfRange);
                 }
+                if order.refmods.len() > shot::MAX_REFMODS {
+                    return Err(Refusal::TooManyRefmods(shot::MAX_REFMODS));
+                }
+                if order.refmods.iter().any(|r| !shot::valid_refmod_name(r)) {
+                    return Err(Refusal::InvalidRefmod);
+                }
             }
             Kind::Still => {
                 if order.sample_steps.is_some()
                     || order.megapixels.is_some()
                     || !order.ref_image_size.is_default()
+                    || !order.refmods.is_empty()
                     || order.cut
                     || order.between.is_some()
                     || !order.clip_prompts.is_empty()
@@ -1836,6 +1945,13 @@ impl Desk {
             (Kind::Still, None) => (0, order.shape),
             (Kind::Still, Some(base)) => (0, Shape::of(base.width, base.height)),
         };
+        let mut refmods = Vec::with_capacity(order.refmods.len());
+        for name in order.refmods {
+            let trimmed = name.trim().to_owned();
+            if !refmods.contains(&trimmed) {
+                refmods.push(trimmed);
+            }
+        }
         let micros = now_micros();
         let mut job = Job {
             id,
@@ -1873,6 +1989,7 @@ impl Desk {
             cut: order.kind == Kind::Video && (order.cut || order.between.is_some()),
             between: order.between,
             source: None,
+            refmods,
         };
         // the first take is made with the job's models, the others with their own
         let takes = std::iter::once((None, None)).chain(chosen).collect();
@@ -4647,6 +4764,7 @@ impl Desk {
                     first,
                     last,
                     refs,
+                    refmods: &job.refmods,
                     prefix: &video_prefix,
                 },
                 &shot::ChainClip {
@@ -4679,6 +4797,7 @@ impl Desk {
                 first,
                 last,
                 refs,
+                refmods: &job.refmods,
                 prefix: &video_prefix,
             },
         )
@@ -4985,6 +5104,7 @@ fn imported_keyframe_job(
         cut: false,
         between: None,
         source,
+        refmods: Vec::new(),
     }
 }
 

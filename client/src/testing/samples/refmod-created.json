@@ -1,0 +1,11 @@
+{
+  "asked": "POST /api/refmods",
+  "body": {
+    "name": "moka",
+    "refmods": [
+      "moka"
+    ]
+  },
+  "status": 201,
+  "type": "application/json"
+}

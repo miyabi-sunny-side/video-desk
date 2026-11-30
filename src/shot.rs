@@ -195,6 +195,41 @@ impl RefImageSize {
     }
 }
 
+/// Maximum `RefMod` slots accepted by `MiniMaxH3RefModsLoader`.
+pub const MAX_REFMODS: usize = 8;
+/// Maximum images bundled into one `MiniMaxH3RefModExtract` call.
+pub const MAX_REFMOD_IMAGES: usize = 16;
+
+/// Validates a `RefMod` name selected for video generation (relative path without traversal).
+#[must_use]
+pub fn valid_refmod_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 120
+        || trimmed == "(none)"
+        || trimmed.starts_with('/')
+        || trimmed.ends_with('/')
+        || trimmed.contains('\\')
+        || trimmed.contains('\0')
+        || trimmed.chars().any(char::is_control)
+    {
+        return false;
+    }
+    trimmed
+        .split('/')
+        .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+}
+
+/// Validates a new `RefMod` name created via `POST /api/refmods` (portable filename stem).
+#[must_use]
+pub fn valid_new_refmod_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    (1..=64).contains(&trimmed.len())
+        && trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+}
+
 /// What one video is made from. The pictures are names ComfyUI knows (already uploaded).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Shot<'a> {
@@ -208,6 +243,8 @@ pub struct Shot<'a> {
     pub last: Option<&'a str>,
     /// Reference pictures; the prompt calls them `<Picture 1>`, `<Picture 2>`, ...
     pub refs: &'a [String],
+    /// Pre-encoded `RefMod` names loaded from `ComfyUI/models/refmods/` via `MiniMaxH3RefModsLoader`.
+    pub refmods: &'a [String],
     /// Where ComfyUI saves, without the counter and the extension.
     pub prefix: &'a str,
 }
@@ -239,6 +276,8 @@ const LOAD_LATENT: &str = "load_lat";
 const MOTION_CONTEXT: &str = "mc";
 const SAVE_LATENT: &str = "save_lat";
 const TRIM: &str = "trim";
+const REFMODS_LOAD: &str = "refmods_load";
+const REFMODS_APPLY: &str = "refmods_apply";
 
 fn link(node: &str, slot: u32) -> Value {
     json!([node, slot])
@@ -306,6 +345,82 @@ fn loaders(g: &mut Map<String, Value>, model: &Model, choice: &Choice, shot: &Sh
     );
 }
 
+fn attach_refmods(g: &mut Map<String, Value>, conditioning: Value, refmods: &[String]) -> Value {
+    if refmods.is_empty() {
+        return conditioning;
+    }
+    let mut loader_inputs = Map::new();
+    loader_inputs.insert("show_info".into(), json!(false));
+    for i in 0..MAX_REFMODS {
+        let slot = i + 1;
+        let name = refmods.get(i).map_or("(none)", String::as_str);
+        loader_inputs.insert(format!("mod_{slot}"), json!(name));
+        loader_inputs.insert(format!("strength_{slot}"), json!(1.0));
+        loader_inputs.insert(format!("copies_{slot}"), json!(1));
+    }
+    node(
+        g,
+        REFMODS_LOAD,
+        "MiniMaxH3RefModsLoader",
+        Value::Object(loader_inputs),
+    );
+    node(
+        g,
+        REFMODS_APPLY,
+        "MiniMaxH3RefModApply",
+        json!({
+            "conditioning": conditioning,
+            "mods": link(REFMODS_LOAD, 0),
+            "override": false,
+            "retention": 1.0,
+            "curve_direction": "constant",
+            "scramble_seed": -1,
+            "curve_shape": "linear",
+            "curve_value": 1.0,
+        }),
+    );
+    link(REFMODS_APPLY, 0)
+}
+
+/// Standalone `MiniMaxH3RefModExtract` graph that encodes `images` (already uploaded to ComfyUI)
+/// into a reusable `Full Reference` (`separate` image refs) `.safetensors` `RefMod` bundle.
+#[must_use]
+pub fn refmod_extract_graph(
+    video_vae: &str,
+    name: &str,
+    images: &[String],
+    resolution: u32,
+) -> Value {
+    let mut g = Map::new();
+    node(&mut g, "vae", "VAELoader", json!({"vae_name": video_vae}));
+    let mut extract = json!({
+        "name": name,
+        "mode": "Full Reference",
+        "concept_type": "identity",
+        "background_retention": 0.0,
+        "ref_resolution": resolution,
+        "pool_h": 16,
+        "pool_w": 16,
+        "latent_frames": 16,
+        "identity": 0,
+        "merge": false,
+        "motion_only": false,
+        "multiplier": 1,
+        "max_tokens": 0,
+        "description": "",
+        "save": true,
+        "image_refs": "separate",
+        "vae": link("vae", 0),
+    });
+    for (n, image) in images.iter().enumerate() {
+        let load = format!("load_{}", n + 1);
+        node(&mut g, &load, "LoadImage", json!({"image": image}));
+        extract[format!("refs_image.ref_image_{n}")] = link(&load, 0);
+    }
+    node(&mut g, "extract", "MiniMaxH3RefModExtract", extract);
+    Value::Object(g)
+}
+
 fn take_with_length(
     g: &mut Map<String, Value>,
     shot: &Shot,
@@ -329,7 +444,7 @@ fn take_with_length(
             take["last_frame"] = frame(g, "last", last);
         }
         node(g, TAKE, "MiniMaxH3ImageToVideo", take);
-        return link(TAKE, 0);
+        return attach_refmods(g, link(TAKE, 0), shot.refmods);
     }
     for (n, image) in shot.refs.iter().enumerate() {
         let load = format!("load_ref{}", n + 1);
@@ -358,7 +473,7 @@ fn take_with_length(
         );
         conditioning = link(&guide, 0);
     }
-    conditioning
+    attach_refmods(g, conditioning, shot.refmods)
 }
 
 /// The prompt and the pictures. Answers with the conditioning the sampler is guided by.
@@ -608,6 +723,7 @@ mod tests {
             first,
             last,
             refs,
+            refmods: &[],
             prefix: "video/desk/j1",
         }
     }
@@ -1050,5 +1166,87 @@ mod tests {
         for (from, input, to) in links(&g3) {
             assert!(g3.get(&to).is_some(), "{from}.{input} -> missing {to}");
         }
+    }
+
+    #[test]
+    fn refmods_inject_loader_and_apply_nodes_for_both_i2v_and_ref2v_and_extract_graph_wires_images()
+    {
+        let mods = ["miyamai_moka".to_owned(), "style/anime".to_owned()];
+
+        // 1. Without live ref images: wraps MiniMaxH3ImageToVideo conditioning.
+        let mut s_i2v = shot(Some("first.png"), None, &[]);
+        s_i2v.refmods = &mods;
+        let g_i2v = graph(&s_i2v);
+        assert_eq!(g_i2v[TAKE]["class_type"], "MiniMaxH3ImageToVideo");
+        assert_eq!(g_i2v[REFMODS_LOAD]["class_type"], "MiniMaxH3RefModsLoader");
+        assert_eq!(g_i2v[REFMODS_LOAD]["inputs"]["mod_1"], "miyamai_moka");
+        assert_eq!(g_i2v[REFMODS_LOAD]["inputs"]["mod_2"], "style/anime");
+        assert_eq!(g_i2v[REFMODS_LOAD]["inputs"]["mod_3"], "(none)");
+        assert_eq!(g_i2v[REFMODS_APPLY]["class_type"], "MiniMaxH3RefModApply");
+        assert_eq!(
+            g_i2v[REFMODS_APPLY]["inputs"]["conditioning"],
+            json!([TAKE, 0])
+        );
+        assert_eq!(
+            g_i2v[REFMODS_APPLY]["inputs"]["mods"],
+            json!([REFMODS_LOAD, 0])
+        );
+        assert_eq!(
+            g_i2v["130"]["inputs"]["conditioning"],
+            json!([REFMODS_APPLY, 0])
+        );
+
+        // 2. With live ref images + first frame guide: wraps pin_first output.
+        let refs = ["sheet.png".to_owned()];
+        let mut s_ref = shot(Some("first.png"), None, &refs);
+        s_ref.refmods = &mods;
+        let g_ref = graph(&s_ref);
+        assert_eq!(g_ref[TAKE]["class_type"], "MiniMaxH3ReferenceToVideo");
+        assert_eq!(
+            g_ref[REFMODS_APPLY]["inputs"]["conditioning"],
+            json!(["pin_first", 0])
+        );
+        for g in [&g_i2v, &g_ref] {
+            for (from, input, to) in links(g) {
+                assert!(g.get(&to).is_some(), "{from}.{input} -> missing {to}");
+            }
+        }
+
+        // 3. Extraction graph uses Full Reference + separate image refs on COMFY_AUTOGROW_V3.
+        let ext = refmod_extract_graph(
+            "vae.safetensors",
+            "miyamai_moka",
+            &["a.png".to_owned(), "b.png".to_owned()],
+            1024,
+        );
+        assert_eq!(ext["vae"]["inputs"]["vae_name"], "vae.safetensors");
+        assert_eq!(ext["load_1"]["inputs"]["image"], "a.png");
+        assert_eq!(ext["load_2"]["inputs"]["image"], "b.png");
+        assert_eq!(ext["extract"]["class_type"], "MiniMaxH3RefModExtract");
+        assert_eq!(ext["extract"]["inputs"]["mode"], "Full Reference");
+        assert_eq!(ext["extract"]["inputs"]["image_refs"], "separate");
+        assert_eq!(ext["extract"]["inputs"]["ref_resolution"], 1024);
+        assert_eq!(
+            ext["extract"]["inputs"]["refs_image.ref_image_0"],
+            json!(["load_1", 0])
+        );
+        assert_eq!(
+            ext["extract"]["inputs"]["refs_image.ref_image_1"],
+            json!(["load_2", 0])
+        );
+        for (from, input, to) in links(&ext) {
+            assert!(ext.get(&to).is_some(), "{from}.{input} -> missing {to}");
+        }
+
+        // 4. Name validators reject traversal, empty, and reserved (none).
+        assert!(valid_refmod_name("miyamai_moka"));
+        assert!(valid_refmod_name("chars/miyamai_moka"));
+        assert!(!valid_refmod_name(""));
+        assert!(!valid_refmod_name("(none)"));
+        assert!(!valid_refmod_name("../secret"));
+        assert!(!valid_refmod_name("/abs"));
+        assert!(valid_new_refmod_name("miyamai_moka-v1"));
+        assert!(!valid_new_refmod_name("bad/name"));
+        assert!(!valid_new_refmod_name("bad name"));
     }
 }

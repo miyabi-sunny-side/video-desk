@@ -557,6 +557,18 @@ const situations: Record<
     desk.fetch(
       `/api/jobs/${desk.has("一本目", "still-steps").id}/takes/1/midway/1`,
     ),
+  refmods: (desk) => {
+    desk.refmodsAvailable = true;
+    desk.refmods.push("moka");
+    return desk.fetch("/api/refmods");
+  },
+  "refmod-created": (desk) => {
+    const form = new FormData();
+    form.set("name", "moka");
+    form.set("resolution", "1024");
+    form.append("ref", new File(["png"], "sheet.png", { type: "image/png" }));
+    return desk.fetch("/api/refmods", { method: "POST", body: form });
+  },
   hold: (desk) => desk.fetch("/api/hold"),
   "hold-placed": (desk) =>
     desk.fetch("/api/hold", {

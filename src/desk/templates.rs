@@ -427,7 +427,8 @@ impl Desk {
             && order.last.is_none()
             && order.sample_steps.is_none()
             && order.megapixels.is_none()
-            && order.ref_image_size.is_default();
+            && order.ref_image_size.is_default()
+            && order.refmods.is_empty();
         if !alone {
             return Err(Refusal::Templates(Templated::Alone));
         }
@@ -486,6 +487,7 @@ impl Desk {
             cut: false,
             between: None,
             source: None,
+            refmods: Vec::new(),
         };
         let more = vec![(None, None); takes as usize - 1];
         job.add_takes(vec![(None, None)], order.seed, fresh_seed, micros, now());

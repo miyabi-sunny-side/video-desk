@@ -1,6 +1,7 @@
 import {
   fetchHold,
   fetchLabels,
+  fetchRefmods,
   holdQueue,
   resumeQueue,
   type Holding,
@@ -27,6 +28,10 @@ interface ShelfState {
   lastFrames: boolean;
   /** User-selected upscaling preset names for rough (1MP) and cut (2x) refinement. */
   upscale: UpscaleSelection;
+  /** Whether ComfyUI has `ComfyUI-MiniMaxH3Mod` (`MiniMaxH3RefModsLoader`) installed. */
+  refmodsAvailable: boolean;
+  /** Available RefMod bundle names in ComfyUI's `models/refmods/`. */
+  refmods: string[];
 }
 
 /** What the page knows before it has read anything. */
@@ -37,6 +42,8 @@ function unread(): ShelfState {
     hold: null,
     lastFrames: false,
     upscale: loadUpscaleSelection(),
+    refmodsAvailable: false,
+    refmods: [],
   };
 }
 
@@ -85,7 +92,27 @@ export const shelf = {
   get cutUpscale(): string | null {
     return resolveUpscaleSelection(state.upscale, state.info).cut;
   },
+  get refmodsAvailable(): boolean {
+    return state.refmodsAvailable;
+  },
+  get refmods(): string[] {
+    return state.refmods;
+  },
+  set refmods(value: string[]) {
+    state.refmods = value;
+  },
 };
+
+/** Fetches available RefMod bundles from ComfyUI; silently keeps defaults when unsupported. */
+export async function refreshRefmods(): Promise<void> {
+  try {
+    const res = await fetchRefmods();
+    state.refmodsAvailable = res.available;
+    state.refmods = res.refmods;
+  } catch {
+    // Graceful no-op when RefMod nodes are absent or ComfyUI is temporarily unreachable.
+  }
+}
 
 /** Updates the user's selected upscaling preset(s) and persists them to localStorage. */
 export function setUpscaleSelection(patch: Partial<UpscaleSelection>): void {

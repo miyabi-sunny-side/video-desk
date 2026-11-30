@@ -229,6 +229,8 @@ const ROUTES = [
   "GET /api/assets",
   "POST /api/assets",
   "DELETE /api/assets/{}",
+  "GET /api/refmods",
+  "POST /api/refmods",
   "GET /api/hold",
   "PUT /api/hold",
   "DELETE /api/hold",
@@ -255,6 +257,7 @@ const ORDERED = [
   "milestone",
   "cut",
   "between",
+  "refmods",
 ];
 
 /** The words the jobs of the samples were ordered with. */
@@ -366,6 +369,8 @@ export function fakeDesk(options: { info?: string } = {}) {
   let assetsMade = 0;
   /** Those who hold the queue, in the order they began to. */
   const holds: Hold[] = [];
+  let refmodsAvailable = false;
+  const refmods: string[] = [];
   const held = new Map<string, (() => void)[]>();
   const failing = new Map<string, Sample | null>();
   const leading = new Map<string, string[]>();
@@ -989,6 +994,13 @@ export function fakeDesk(options: { info?: string } = {}) {
         (one as unknown as Record<string, unknown>).ref_image_size =
           refImageSize;
       }
+      const refmodNames = form
+        .getAll("refmod")
+        .map((v) => String(v).trim())
+        .filter((v) => v !== "");
+      if (!still && refmodNames.length > 0) {
+        one.refmods = [...new Set(refmodNames)];
+      }
       const betweenFirst = form.get("between_first");
       const betweenLast = form.get("between_last");
       if (
@@ -1421,6 +1433,37 @@ export function fakeDesk(options: { info?: string } = {}) {
       }
       return answer(status("asset-removed"));
     },
+    "GET /api/refmods": () =>
+      answer(status("refmods"), {
+        available: refmodsAvailable,
+        refmods: [...refmods].sort(),
+      }),
+    "POST /api/refmods": ({ body }) => {
+      const form = body as FormData;
+      const name = String(form.get("name") ?? "").trim();
+      if (!name || !/^[A-Za-z0-9_-]{1,64}$/.test(name)) {
+        return answer(400, {
+          error: "invalid_refmod",
+          message: "name must be 1..=64 ASCII letters, digits, _ or -",
+          slot: null,
+        });
+      }
+      if (form.getAll("ref").length === 0) {
+        return answer(400, {
+          error: "refmod_empty",
+          message: "at least one reference picture is required",
+          slot: null,
+        });
+      }
+      refmodsAvailable = true;
+      if (!refmods.includes(name)) {
+        refmods.push(name);
+      }
+      return answer(status("refmod-created"), {
+        name,
+        refmods: [...refmods].sort(),
+      });
+    },
     "GET /api/hold": () => standing("hold"),
     "PUT /api/hold": ({ body }) => {
       const { by, reason, minutes } = body as {
@@ -1546,6 +1589,15 @@ export function fakeDesk(options: { info?: string } = {}) {
     },
     /** Those who hold the queue. */
     holds,
+    /** Whether ComfyUI advertises MiniMaxH3RefModsLoader in this test. */
+    get refmodsAvailable() {
+      return refmodsAvailable;
+    },
+    set refmodsAvailable(value: boolean) {
+      refmodsAvailable = value;
+    },
+    /** Pre-encoded RefMod bundle names known to the fake ComfyUI. */
+    refmods,
     /** Every request, in the order it came. */
     asked,
     /** What was asked that the stand-in does not know: a page test ends with none. */

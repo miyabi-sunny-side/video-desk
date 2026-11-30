@@ -684,6 +684,9 @@ pub struct Job {
     /// Video take this keyframe candidate/still was extracted from, when created directly from a video.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<FrameSource>,
+    /// Pre-encoded `RefMod` names applied to video takes (`MiniMaxH3RefModsLoader`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refmods: Vec<String>,
 }
 
 /// A job as it lies on the disk: as this version writes it, with its takes, or as the
@@ -747,6 +750,8 @@ struct Record {
     between: Option<[String; 2]>,
     #[serde(default)]
     source: Option<FrameSource>,
+    #[serde(default)]
+    refmods: Vec<String>,
     // the take of a record from before there were takes
     #[serde(default)]
     seed: Option<u64>,
@@ -840,6 +845,7 @@ impl TryFrom<Record> for Job {
             cut: record.cut,
             between: record.between,
             source: record.source,
+            refmods: record.refmods,
         })
     }
 }
@@ -1848,6 +1854,7 @@ pub(crate) fn sample(id: &str, phase: Phase) -> Job {
         cut: false,
         between: None,
         source: None,
+        refmods: Vec::new(),
     }
 }
 

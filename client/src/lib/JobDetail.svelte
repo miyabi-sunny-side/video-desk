@@ -1287,7 +1287,7 @@
       {/if}
 
       <!-- 4. Technical details & reference pictures (collapsed by default) -->
-      {#if pictures.length > 0 || job.failure || job.prompt || (job.clip_prompts?.length ?? 0) > 0 || job.gist || with_ || several}
+      {#if pictures.length > 0 || job.failure || job.prompt || (job.clip_prompts?.length ?? 0) > 0 || (job.refmods?.length ?? 0) > 0 || job.gist || with_ || several}
         <details>
           <summary>詳しく</summary>
           {#if pictures.length > 0}
@@ -1355,6 +1355,9 @@
           {/if}
           {#if job.background && job.background !== "scene"}
             <p class="lines meta">背景：{backgroundLabel(job.background)}</p>
+          {/if}
+          {#if job.refmods && job.refmods.length > 0}
+            <p class="lines meta">RefMod：{job.refmods.join("・")}</p>
           {/if}
           {#if with_}
             <p class="lines meta made">{with_}</p>

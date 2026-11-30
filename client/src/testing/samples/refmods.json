@@ -1,0 +1,11 @@
+{
+  "asked": "GET /api/refmods",
+  "body": {
+    "available": true,
+    "refmods": [
+      "moka"
+    ]
+  },
+  "status": 200,
+  "type": "application/json"
+}

@@ -86,6 +86,7 @@ IMAGE_NAMES = {"MiniMaxH3ImageConditioning": {f"images.image_{n}" for n in range
                "PH3ImageConditioning": {f"images.image_{n}" for n in range(1, 10)},
                "TextEncodeQwenImage21": {f"images.image_{n}" for n in range(1, 17)}}
 stills = set()  # the prompts whose graph saves a picture
+refmods = set()  # pre-encoded RefMod bundle names saved by MiniMaxH3RefModExtract
 
 
 def png(width, height, colour):
@@ -300,6 +301,25 @@ class Comfy(Base):
         end()
         if self.path == "/system_stats":
             return self.answer(free_memory())
+        if self.path == "/object_info/MiniMaxH3RefModsLoader":
+            if flag("refmods_off"):
+                return self.answer({})
+            with lock:
+                names = set(refmods)
+            if flag("refmods"):
+                for line in open(path("refmods")).read().splitlines():
+                    if line.strip():
+                        names.add(line.strip())
+            choices = ["(none)"] + sorted(names)
+            return self.answer({
+                "MiniMaxH3RefModsLoader": {
+                    "input": {
+                        "required": {
+                            "mod_1": [choices],
+                        }
+                    }
+                }
+            })
         if self.path == "/internal/logs/raw":
             with lock:
                 if not flag("comfy_stuck") or newest_line[0] is None:
@@ -380,6 +400,8 @@ class Comfy(Base):
                 cls, name = odd
                 messages = [["execution_start", {}], ["execution_error", {"node_type": cls, "exception_message": f"{cls}.execute() got an unexpected keyword argument '{name}'\n"}]]
                 return self.answer({pid: {"status": {"status_str": "error", "completed": False, "messages": messages}, "outputs": {}}})
+            if prefix == "__refmod__":
+                return self.answer({pid: {"status": {"status_str": "success", "completed": True, "messages": []}, "outputs": {}}})
             folder, name = os.path.split(prefix)
             os.makedirs(path(os.path.join("output", folder)), exist_ok=True)
             if still:
@@ -502,15 +524,23 @@ class Comfy(Base):
             pid = data.get("prompt_id")
             if pid is not None and not canonical(pid):
                 return self.answer({"error": {"type": "invalid_prompt_id", "message": "prompt_id must be a valid UUID"}, "node_errors": {}}, 400)
-            hold(one(data["prompt"], "unet_name", "UNETLoader"))
+            if one(data["prompt"], "name", "MiniMaxH3RefModExtract") is None:
+                hold(one(data["prompt"], "unet_name", "UNETLoader"))
             with lock:
                 queued[0] += 1
                 pid = pid or f"p{queued[0]}"
                 entries.append(pid)
+                extract_name = one(data["prompt"], "name", "MiniMaxH3RefModExtract")
+                if extract_name:
+                    refmods.add(str(extract_name))
                 prompts[pid] = (
-                    one(data["prompt"], "filename_prefix", "SaveVideo")
-                    or one(data["prompt"], "filename_prefix", "SaveImage")
-                    or one(data["prompt"], "filename_prefix")
+                    "__refmod__"
+                    if extract_name is not None
+                    else (
+                        one(data["prompt"], "filename_prefix", "SaveVideo")
+                        or one(data["prompt"], "filename_prefix", "SaveImage")
+                        or one(data["prompt"], "filename_prefix")
+                    )
                 )
                 graphs[pid] = data["prompt"]
                 if any(node["class_type"] == "SaveImage" for node in data["prompt"].values()):

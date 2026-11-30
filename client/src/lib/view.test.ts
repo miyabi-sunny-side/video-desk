@@ -1923,6 +1923,30 @@ describe("chained videos and direct prompts", () => {
     );
     expect(restored.background).toBe("white");
   });
+
+  it("serializes and restores refmods on video drafts and marks them as touched", () => {
+    const base = emptyDraft(INFO);
+    expect(untouched(base)).toBe(true);
+    const withRefmods = {
+      ...base,
+      instruction: "ステージで踊る",
+      refmods: ["miyamai_moka", "stage_light"],
+    };
+    expect(untouched({ ...base, refmods: ["miyamai_moka"] })).toBe(false);
+    expect(orderForm(withRefmods, "default").getAll("refmod")).toEqual([
+      "miyamai_moka",
+      "stage_light",
+    ]);
+    expect(
+      orderForm({ ...withRefmods, kind: "still" }, "default").getAll("refmod"),
+    ).toEqual([]);
+    const restored = draftFrom(
+      job({ refmods: ["miyamai_moka"] }),
+      INFO,
+      INFO.default_model,
+    );
+    expect(restored.refmods).toEqual(["miyamai_moka"]);
+  });
 });
 
 describe("quoted", () => {

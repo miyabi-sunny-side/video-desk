@@ -1066,3 +1066,59 @@ it("opens a thoughtful right-click context menu on Storyboard KF and cut items",
   expect(dialog("静止画を消す")).toBeTruthy();
   await press("Escape");
 });
+
+it("lists, creates, and attaches RefMods to video orders inside 詳しい設定", async () => {
+  desk.refmodsAvailable = true;
+  desk.refmods.push("existing_char");
+  await ready(desk);
+
+  // Open 詳しい設定 -> existing RefMod chip is visible and create button is disabled until a reference image is added.
+  const more = document.querySelector<HTMLDetailsElement>("details.more")!;
+  more.open = true;
+  await waitFor(() =>
+    expect(
+      screen.getByRole("checkbox", { name: "existing_char" }),
+    ).toBeTruthy(),
+  );
+  const createBtn = screen.getByRole("button", { name: "設定画から作成…" });
+  expect((createBtn as HTMLButtonElement).disabled).toBe(true);
+
+  // Add a reference image -> create button enables -> create "miyamai_moka" at 2048px.
+  await pictureInto("設定画", "設定画を選ぶ", png("moka_sheet.png"));
+  await waitFor(() =>
+    expect((createBtn as HTMLButtonElement).disabled).toBe(false),
+  );
+  await fireEvent.click(createBtn);
+  const modal = dialog("RefMod を作成");
+  await fill(
+    within(modal).getByPlaceholderText("例: miyamai_moka"),
+    "miyamai_moka",
+  );
+  await fireEvent.click(within(modal).getByRole("radio", { name: "2048px" }));
+  await fireEvent.click(within(modal).getByRole("button", { name: "作成" }));
+
+  // Newly created RefMod is auto-selected and reflected in 詳しい設定 summary.
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "RefMod を作成" })).toBeNull(),
+  );
+  const newCheck = screen.getByRole("checkbox", {
+    name: "miyamai_moka",
+  }) as HTMLInputElement;
+  expect(newCheck.checked).toBe(true);
+  expect(more.querySelector("summary")?.textContent).toContain("RefMod 1");
+
+  // Submit video order -> FormData carries refmod=miyamai_moka and JobDetail shows it in 詳しく.
+  await fill(words(), "ステージで踊る");
+  await fireEvent.click(screen.getByRole("button", { name: "ラフ動画を撮る" }));
+  await waitFor(() => expect(desk.jobs).toHaveLength(1));
+  expect(desk.jobs[0].refmods).toEqual(["miyamai_moka"]);
+  const postOrder = desk.asked.find(
+    (one) => one.method === "POST" && one.path === "/api/jobs",
+  );
+  expect((postOrder?.body as FormData).getAll("refmod")).toEqual([
+    "miyamai_moka",
+  ]);
+  await waitFor(() =>
+    expect(detail().textContent).toContain("RefMod：miyamai_moka"),
+  );
+});

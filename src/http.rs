@@ -1,8 +1,8 @@
 //! The JSON API and the compiled page.
 use crate::{
     desk::{
-        self, Desk, Export, Missing, NewSeed, NewTakes, Order, OrderStep, RefineUpscale, Refusal,
-        Source, Taking, Templated, Told, Unchanged, Unheld, Unstarted,
+        self, Desk, Export, Missing, NewSeed, NewTakes, Order, OrderStep, RefineUpscale,
+        RefmodCreateError, Refusal, Source, Taking, Templated, Told, Unchanged, Unheld, Unstarted,
     },
     hold,
     job::{self, Job, Kind},
@@ -85,6 +85,7 @@ pub fn app(desk: Arc<Desk>) -> Router {
         .route("/assets", get(assets_list).post(upload_asset))
         .route("/assets/{id}", get(asset_image).delete(delete_asset))
         .route("/assets/{id}/thumb", get(asset_thumb))
+        .route("/refmods", get(list_refmods).post(create_refmod))
         .route("/hold", get(standing).put(hold_queue).delete(resume_queue))
         .fallback(api_not_found);
 
@@ -1225,6 +1226,7 @@ struct Form {
     sample_steps: Option<u32>,
     megapixels: Option<f64>,
     ref_image_size: RefImageSize,
+    refmods: Vec<String>,
     count: Option<u32>,
     cut: bool,
     between_first: Option<String>,
@@ -1294,6 +1296,12 @@ fn field(form: &mut Form, name: &str, value: &str) -> Result<(), String> {
         "megapixels" => form.megapixels = Some(value.trim().parse().map_err(|_| bad())?),
         "ref_image_size" => {
             form.ref_image_size = RefImageSize::parse(value.trim()).ok_or_else(bad)?;
+        }
+        "refmod" => {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                form.refmods.push(trimmed.to_owned());
+            }
         }
         "count" => form.count = Some(value.trim().parse().map_err(|_| bad())?),
         "cut" => form.cut = matches!(value, "true" | "1" | "on"),
@@ -1433,6 +1441,12 @@ fn refusal_option(refusal: &Refusal) -> (&'static str, String, Option<String>) {
             "give either prompt or clip_prompt, not both".to_owned(),
             None,
         ),
+        Refusal::TooManyRefmods(most) => (
+            "too_many_refmods",
+            format!("at most {most} RefMods per video"),
+            None,
+        ),
+        Refusal::InvalidRefmod => ("invalid_refmod", "RefMod name is invalid".to_owned(), None),
         _ => unreachable!("handled in refusal"),
     }
 }
@@ -1535,10 +1549,113 @@ async fn read_order(desk: &Desk, mut multipart: Multipart) -> Result<Order, Resp
         sample_steps: form.sample_steps,
         megapixels: form.megapixels,
         ref_image_size: form.ref_image_size,
+        refmods: form.refmods,
         count: form.count.unwrap_or(1),
         cut: form.cut,
         between,
     })
+}
+
+async fn list_refmods(State(desk): State<Arc<Desk>>) -> Json<Value> {
+    let (available, refmods) = desk.refmods().await;
+    Json(json!({"available": available, "refmods": refmods}))
+}
+
+async fn create_refmod(State(desk): State<Arc<Desk>>, mut multipart: Multipart) -> Response {
+    let invalid = |message: String| problem(StatusCode::BAD_REQUEST, "invalid", message);
+    let mut name = String::new();
+    let mut resolution: u32 = 1024;
+    let mut refs: Vec<Source> = Vec::new();
+    while let Some(part) = match multipart.next_field().await {
+        Ok(part) => part,
+        Err(e) => return invalid(e.to_string()),
+    } {
+        let field_name = part.name().unwrap_or("").to_owned();
+        if let Some(file) = part.file_name() {
+            let handed = file.to_owned();
+            let bytes = match part.bytes().await {
+                Ok(b) => b,
+                Err(e) => return invalid(e.to_string()),
+            };
+            if field_name != "ref" {
+                return invalid(format!("unknown file field {field_name:?}"));
+            }
+            refs.push(Source::Upload {
+                bytes: bytes.to_vec(),
+                name: Some(handed),
+            });
+            continue;
+        }
+        let value = match part.text().await {
+            Ok(v) => v,
+            Err(e) => return invalid(e.to_string()),
+        };
+        match field_name.as_str() {
+            "name" => name = value,
+            "resolution" if value.trim().is_empty() => {}
+            "resolution" => match value.trim().parse::<u32>() {
+                Ok(r) => resolution = r,
+                Err(_) => return invalid(format!("resolution: {value:?} is not understood")),
+            },
+            "ref" => match Source::parse(&value) {
+                Some(src) => refs.push(src),
+                None => return invalid(format!("ref: {value:?} is not understood")),
+            },
+            _ => return invalid(format!("unknown field {field_name:?}")),
+        }
+    }
+    match desk.create_refmod(&name, refs, resolution).await {
+        Ok((created, refmods)) => (
+            StatusCode::CREATED,
+            Json(json!({"name": created, "refmods": refmods})),
+        )
+            .into_response(),
+        Err(err) => refmod_error(err),
+    }
+}
+
+fn refmod_error(err: RefmodCreateError) -> Response {
+    let (status, error, message, slot) = match err {
+        RefmodCreateError::BadName => (
+            StatusCode::BAD_REQUEST,
+            "invalid_refmod",
+            "name must be 1..=64 ASCII letters, digits, _ or -".to_owned(),
+            None,
+        ),
+        RefmodCreateError::EmptyImages => (
+            StatusCode::BAD_REQUEST,
+            "refmod_empty",
+            "at least one reference picture is required".to_owned(),
+            None,
+        ),
+        RefmodCreateError::TooManyImages(most) => (
+            StatusCode::BAD_REQUEST,
+            "too_many_refs",
+            format!("at most {most} reference pictures"),
+            None,
+        ),
+        RefmodCreateError::BadResolution => (
+            StatusCode::BAD_REQUEST,
+            "invalid",
+            "resolution must be a multiple of 64 from 256 to 2048".to_owned(),
+            None,
+        ),
+        RefmodCreateError::Picture { slot, message } => (
+            StatusCode::BAD_REQUEST,
+            "picture_unusable",
+            message,
+            Some(slot),
+        ),
+        RefmodCreateError::PictureGone { slot, message } => {
+            (StatusCode::BAD_REQUEST, "picture_gone", message, Some(slot))
+        }
+        RefmodCreateError::Comfyui(message) => (StatusCode::BAD_GATEWAY, "comfyui", message, None),
+    };
+    (
+        status,
+        Json(json!({"error": error, "message": message, "slot": slot})),
+    )
+        .into_response()
 }
 
 async fn order(State(desk): State<Arc<Desk>>, multipart: Multipart) -> Response {

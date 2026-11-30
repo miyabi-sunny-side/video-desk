@@ -9097,6 +9097,8 @@ mod samples {
         "ordered.templates",
         "picture",
         "refined",
+        "refmod-created",
+        "refmods",
         "refused",
         "refused.export-running",
         "refused.gone",
@@ -9552,6 +9554,22 @@ mod samples {
         let (draft_id, kf_id) = redesign_samples(&rig, &mut samples, &id).await;
         gone(draft_id).await;
         gone(kf_id).await;
+        let refmod_form = Form::new()
+            .text("name", "moka")
+            .text("resolution", "1024")
+            .part("ref", file(png(64, 36), "sheet.png"));
+        samples
+            .ask(
+                &rig,
+                "refmod-created",
+                "POST",
+                "/api/refmods",
+                Sent::Form(refmod_form),
+            )
+            .await;
+        samples
+            .ask(&rig, "refmods", "GET", "/api/refmods", Sent::Nothing)
+            .await;
         samples
             .ask(&rig, "label-removed", "DELETE", &path, Sent::Nothing)
             .await;
@@ -12707,5 +12725,86 @@ model:
             .await;
         assert_eq!(status, 400, "{still_bad}");
         assert_eq!(still_bad["error"], "video_options_not_offered");
+    }
+
+    #[tokio::test]
+    async fn refmod_lists_creates_and_attaches_to_video_graph() {
+        let rig = Rig::stills().await;
+
+        // 1. Initially ComfyUI advertises MiniMaxH3RefModsLoader with no saved RefMods.
+        let (status, initial) = rig.get("/api/refmods").await;
+        assert_eq!(status, 200);
+        assert_eq!(initial, json!({"available": true, "refmods": []}));
+
+        // 2. Creating a RefMod uploads the picture and queues MiniMaxH3RefModExtract.
+        let create_form = Form::new()
+            .text("name", "miyamai_moka")
+            .text("resolution", "2048")
+            .part("ref", file(png(80, 40), "moka.png"));
+        let res = rig
+            .http
+            .post(rig.url("/api/refmods"))
+            .multipart(create_form)
+            .send()
+            .await
+            .expect("POST /api/refmods");
+        assert_eq!(res.status().as_u16(), 201);
+        let created: Value = res.json().await.expect("json");
+        assert_eq!(created["name"], "miyamai_moka");
+        assert_eq!(created["refmods"], json!(["miyamai_moka"]));
+
+        let prompts = rig.posts("comfyui", "/prompt");
+        let extract = &prompts[0]["prompt"]["extract"];
+        assert_eq!(extract["class_type"], "MiniMaxH3RefModExtract");
+        assert_eq!(extract["inputs"]["name"], "miyamai_moka");
+        assert_eq!(extract["inputs"]["mode"], "Full Reference");
+        assert_eq!(extract["inputs"]["image_refs"], "separate");
+        assert_eq!(extract["inputs"]["ref_resolution"], 2048);
+
+        // 3. Ordering a video with refmod=miyamai_moka wires Loader + Apply into BasicGuider.
+        let (status, job) = rig
+            .order(
+                words("A girl dances on stage.")
+                    .text("raw", "true")
+                    .text("refmod", "miyamai_moka"),
+            )
+            .await;
+        assert_eq!(status, 201, "{job}");
+        assert_eq!(job["refmods"], json!(["miyamai_moka"]));
+        let job_id = job["id"].as_str().expect("id");
+        rig.reaches(job_id, "done").await;
+
+        let video_graph = &rig.posts("comfyui", "/prompt")[1]["prompt"];
+        assert_eq!(
+            video_graph["refmods_load"]["class_type"],
+            "MiniMaxH3RefModsLoader"
+        );
+        assert_eq!(
+            video_graph["refmods_load"]["inputs"]["mod_1"],
+            "miyamai_moka"
+        );
+        assert_eq!(
+            video_graph["refmods_apply"]["class_type"],
+            "MiniMaxH3RefModApply"
+        );
+        assert_eq!(
+            video_graph["130"]["inputs"]["conditioning"],
+            json!(["refmods_apply", 0])
+        );
+
+        // 4. Invalid refmod name and still orders with refmod are refused.
+        let (status, bad_name) = rig.order(words("猫").text("refmod", "../evil")).await;
+        assert_eq!(status, 400, "{bad_name}");
+        assert_eq!(bad_name["error"], "invalid_refmod");
+
+        let (status, still_refmod) = rig
+            .order(
+                words("静止画")
+                    .text("kind", "still")
+                    .text("refmod", "miyamai_moka"),
+            )
+            .await;
+        assert_eq!(status, 400, "{still_refmod}");
+        assert_eq!(still_refmod["error"], "video_options_not_offered");
     }
 }

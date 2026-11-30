@@ -8,6 +8,7 @@
     addTakes,
     cancelJob,
     chooseTake,
+    createRefmod,
     deleteJob,
     deleteTake,
     fetchExport,
@@ -59,6 +60,7 @@
     exitPreview,
     refreshHold,
     refreshLabels,
+    refreshRefmods,
     rememberRoute,
     shelf,
   } from "../lib/shelf.svelte";
@@ -305,6 +307,12 @@
   let settlingOn = $state<{ job: Job; n: number } | null>(null);
   let moving = $state<Job | null>(null);
   let moveProblem = $state<string | null>(null);
+  let creatingRefmod = $state(false);
+  let refmodName = $state("");
+  let refmodResolution = $state<1024 | 2048>(1024);
+  let refmodBusy = $state(false);
+  let refmodError = $state<string | null>(null);
+  let refmodsLoaded = false;
   const others = $derived(
     (shelf.labels ?? []).filter((label) => label.id !== shelf.current),
   );
@@ -318,6 +326,10 @@
     try {
       shelf.info ??= await fetchInfo();
       draft ??= emptyDraft(shelf.info);
+      if (!refmodsLoaded) {
+        refmodsLoaded = true;
+        void refreshRefmods();
+      }
       await refreshLabels();
       const label = shelf.current;
       const [list, last] = await Promise.all([
@@ -1029,6 +1041,76 @@
     );
   }
 
+  function toggleRefmod(name: string) {
+    if (!draft) {
+      return;
+    }
+    const cur = draft.refmods ?? [];
+    if (cur.includes(name)) {
+      const next = cur.filter((item) => item !== name);
+      draft.refmods = next.length > 0 ? next : undefined;
+    } else if (cur.length < 8) {
+      draft.refmods = [...cur, name];
+    }
+  }
+
+  function openCreateRefmod() {
+    refmodName = "";
+    refmodResolution = 1024;
+    refmodError = null;
+    creatingRefmod = true;
+  }
+
+  function closeCreateRefmod() {
+    if (!refmodBusy) {
+      creatingRefmod = false;
+    }
+  }
+
+  async function submitCreateRefmod(event: SubmitEvent) {
+    event.preventDefault();
+    if (!draft || refmodBusy) {
+      return;
+    }
+    const trimmed = refmodName.trim();
+    if (!trimmed) {
+      refmodError = "RefMod 名を入力してください";
+      return;
+    }
+    const refs: (File | string)[] = [];
+    for (const pick of draft.refs) {
+      if (pick.kind === "file") {
+        refs.push(pick.file);
+      } else if (pick.kind === "asset") {
+        refs.push(`asset:${pick.id}`);
+      }
+    }
+    if (refs.length === 0) {
+      refmodError = "設定画を 1 枚以上入れてください";
+      return;
+    }
+    refmodBusy = true;
+    refmodError = null;
+    try {
+      const created = await createRefmod(trimmed, refs, refmodResolution);
+      shelf.refmods = created.refmods.includes(created.name)
+        ? created.refmods
+        : [...created.refmods, created.name].sort();
+      const cur = draft.refmods ?? [];
+      if (!cur.includes(created.name) && cur.length < 8) {
+        draft.refmods = [...cur, created.name];
+      }
+      creatingRefmod = false;
+    } catch (error) {
+      refmodError =
+        error instanceof Refused
+          ? refusalText(error.error, error.slot, error.message, "video")
+          : "RefMod を作成できませんでした。もう一度試してください";
+    } finally {
+      refmodBusy = false;
+    }
+  }
+
   /** Clears words, seed, bridge link and pictures from the creation workbench while keeping mode/settings. */
   function clearDraft() {
     if (!draft || !info) {
@@ -1041,6 +1123,7 @@
       instruction: "",
       raw: false,
       background: undefined,
+      refmods: undefined,
       seed: "",
       count: 1,
       between: null,
@@ -1767,6 +1850,10 @@
       if (target.kind === "video") {
         if (job.kind === "video") {
           target.setting = job.setting ?? "";
+          target.refmods =
+            job.refmods && job.refmods.length > 0
+              ? [...job.refmods]
+              : undefined;
         }
         target.instruction = job.instruction;
       } else {
@@ -2534,9 +2621,16 @@
                   ? `詳しい設定（${backgroundLabel(draft.background)}）`
                   : "詳しい設定"}
               {:else}
-                {draft.background && draft.background !== "scene"
-                  ? `詳しい設定（品質：${qualityLabel(activeQuality, draft.ref_image_size)}・${backgroundLabel(draft.background)}）`
-                  : `詳しい設定（品質：${qualityLabel(activeQuality, draft.ref_image_size)}）`}
+                {@const parts = [
+                  `品質：${qualityLabel(activeQuality, draft.ref_image_size)}`,
+                  ...(draft.background && draft.background !== "scene"
+                    ? [backgroundLabel(draft.background)]
+                    : []),
+                  ...((draft.refmods?.length ?? 0) > 0
+                    ? [`RefMod ${draft.refmods!.length}`]
+                    : []),
+                ]}
+                {`詳しい設定（${parts.join("・")}）`}
               {/if}
             </summary>
             <div class="more-body">
@@ -2603,6 +2697,36 @@
                     </label>
                   {/each}
                 </fieldset>
+                {#if shelf.refmodsAvailable || shelf.refmods.length > 0}
+                  <fieldset class="refmods">
+                    <legend>RefMod</legend>
+                    {#each shelf.refmods as name (name)}
+                      <label title={`RefMod「${name}」を適用する`}>
+                        <input
+                          type="checkbox"
+                          checked={draft.refmods?.includes(name) ?? false}
+                          onchange={() => toggleRefmod(name)}
+                        />
+                        <span>{name}</span>
+                      </label>
+                    {/each}
+                    {#if shelf.refmodsAvailable}
+                      <button
+                        class="all-models"
+                        type="button"
+                        disabled={!draft.refs.some(
+                          (pick) => pick.kind !== "gone",
+                        )}
+                        title={draft.refs.some((pick) => pick.kind !== "gone")
+                          ? "現在の設定画から再利用可能な RefMod を作成する"
+                          : "設定画を 1 枚以上入れると RefMod を作成できます"}
+                        onclick={openCreateRefmod}
+                      >
+                        設定画から作成…
+                      </button>
+                    {/if}
+                  </fieldset>
+                {/if}
               {/if}
               <label class="seed">
                 seed
@@ -2950,6 +3074,62 @@
     {#if moveProblem}
       <p class="problem move-problem" role="alert">{moveProblem}</p>
     {/if}
+  </Modal>
+{/if}
+
+{#if creatingRefmod}
+  <Modal title="RefMod を作成" onclose={closeCreateRefmod}>
+    <form class="refmod-form" onsubmit={submitCreateRefmod}>
+      <p class="confirm">
+        現在の設定画（{draft?.refs.filter((pick) => pick.kind !== "gone")
+          .length ?? 0} 枚）を Full Reference として ComfyUI に保存します。
+      </p>
+      <label class="refmod-field">
+        <span>名前（半角英数字・_・-）</span>
+        <input
+          type="text"
+          bind:value={refmodName}
+          placeholder="例: miyamai_moka"
+          maxlength="64"
+          pattern="[A-Za-z0-9_-]+"
+          required
+          disabled={refmodBusy}
+          data-autofocus
+        />
+      </label>
+      <fieldset class="refmod-res">
+        <legend>解像度</legend>
+        {#each [1024, 2048] as res (res)}
+          <label>
+            <input
+              type="radio"
+              name="refmod-res"
+              value={res}
+              checked={refmodResolution === res}
+              disabled={refmodBusy}
+              onchange={() => (refmodResolution = res as 1024 | 2048)}
+            />
+            <span>{res}px</span>
+          </label>
+        {/each}
+      </fieldset>
+      {#if refmodError}
+        <p class="problem" role="alert">{refmodError}</p>
+      {/if}
+      <div class="actions">
+        <button
+          class="btn"
+          type="button"
+          disabled={refmodBusy}
+          onclick={closeCreateRefmod}
+        >
+          やめる
+        </button>
+        <button class="btn primary" type="submit" disabled={refmodBusy}>
+          {refmodBusy ? "作成中…" : "作成"}
+        </button>
+      </div>
+    </form>
   </Modal>
 {/if}
 
@@ -3484,4 +3664,27 @@
     display: flex
     justify-content: flex-end
     gap: var(--sp-2)
+
+  .refmod-form
+    display: flex
+    flex-direction: column
+    gap: var(--sp-3)
+
+    .confirm
+      margin: 0
+
+  .refmod-field
+    display: flex
+    flex-direction: column
+    gap: var(--sp-1)
+    font-size: var(--fs-sm)
+    color: var(--c-muted)
+
+    input
+      padding: var(--sp-2)
+      border: 1px solid var(--c-border)
+      border-radius: var(--radius-sm)
+      background: var(--c-surface)
+      color: var(--c-on-surface)
+      font-size: var(--fs-md)
 </style>
