@@ -496,7 +496,7 @@ impl Rig {
 
     /// The files ComfyUI's output directory holds for the desk.
     fn saved(&self) -> Vec<String> {
-        ["video-desk", "video-desk-chain"]
+        video_desk::job::SAVED_IN
             .into_iter()
             .flat_map(|dir| self.files(&format!("output/{dir}")))
             .collect()
@@ -768,7 +768,7 @@ fn named_after(name: &str, label: &str) -> bool {
 
 /// The stem of the take a prefix the desk had ComfyUI save under names.
 fn saved_stem(prefix: &str) -> Option<&str> {
-    prefix.strip_prefix("video-desk/")
+    prefix.strip_prefix(".video-desk/")
 }
 
 fn words(instruction: &str) -> Form {
@@ -830,7 +830,7 @@ async fn words_become_a_video() {
     assert_eq!(graph["131"]["inputs"]["noise_seed"], job["seed"]);
     assert_eq!(
         graph["92"]["inputs"]["filename_prefix"],
-        format!("video-desk/{id}")
+        format!(".video-desk/{id}")
     );
 
     assert_eq!(job["video"], "video.mp4");
@@ -3153,7 +3153,7 @@ async fn a_picture_is_changed_into_a_still_by_an_image_model() {
     assert_eq!(graph["scale_1"]["inputs"]["resize_type.megapixels"], 2.0);
     assert_eq!(
         graph["9"]["inputs"]["filename_prefix"],
-        format!("video-desk/{id}")
+        format!(".video-desk/{id}")
     );
     let classes = rig.classes();
     assert!(
@@ -3628,7 +3628,7 @@ async fn a_video_is_asked_of_comfyui_as_before_on_a_desk_that_offers_stills() {
         let mut graph = rig.graph();
         assert_eq!(
             graph["92"]["inputs"]["filename_prefix"],
-            format!("video-desk/{id}")
+            format!(".video-desk/{id}")
         );
         graph["92"]["inputs"]["filename_prefix"] = Value::Null;
         graphs.push(graph);
@@ -4583,7 +4583,7 @@ mod takes {
         /// The graphs ComfyUI was asked to queue for take `n` of a job.
         pub(super) fn graphs(&self, id: &str, n: u64) -> Vec<Value> {
             let stem = stem(id, n);
-            let prefix = json!(format!("video-desk/{stem}"));
+            let prefix = json!(format!(".video-desk/{stem}"));
             let saves = |graph: &Value| {
                 (graph.as_object().into_iter())
                     .flat_map(|nodes| nodes.values())
@@ -6327,7 +6327,7 @@ mod restart {
 
     /// How often ComfyUI was asked to queue the graph of job `id`.
     fn queued(rig: &Rig, id: &str) -> usize {
-        let prefix = json!(format!("video-desk/{id}"));
+        let prefix = json!(format!(".video-desk/{id}"));
         let saves = |graph: &Value| {
             graph
                 .as_object()
@@ -10518,7 +10518,7 @@ mod steps {
 
     /// The prefixes a graph of three steps saves take `stem` under, in their order.
     fn three_saves(stem: &str) -> [String; 3] {
-        ["", "_step1", "_step2"].map(|after| format!("video-desk/{stem}{after}"))
+        ["", "_step1", "_step2"].map(|after| format!(".video-desk/{stem}{after}"))
     }
 
     /// The prompts the conditionings of the graph ComfyUI was sent last carry.
@@ -10665,7 +10665,7 @@ mod steps {
         let record = restart::record(&rig, &id);
         assert!(record.get("steps").is_none(), "{record}");
         assert!(record["takes"][0].get("midway").is_none(), "{record}");
-        assert_eq!(saved_as(&rig.graph()), [format!("video-desk/{id}")]);
+        assert_eq!(saved_as(&rig.graph()), [format!(".video-desk/{id}")]);
         assert!(rig.path(&format!("state/jobs/{id}/still.png")).is_file());
     }
 
@@ -10981,8 +10981,8 @@ mod template_orders {
             assert_eq!(
                 saves(graph),
                 [
-                    format!("video-desk/{stem}_step1"),
-                    format!("video-desk/{stem}_step2")
+                    format!(".video-desk/{stem}_step1"),
+                    format!(".video-desk/{stem}_step2")
                 ]
             );
             assert_eq!(
@@ -10992,7 +10992,7 @@ mod template_orders {
         }
         // the second part changes what the first saved, uploaded to ComfyUI input, from its own seed
         for (graph, stem, n) in [(&graphs[1], &id, 1), (&graphs[3], &second, 2)] {
-            assert_eq!(saves(graph), [format!("video-desk/{stem}")]);
+            assert_eq!(saves(graph), [format!(".video-desk/{stem}")]);
             assert_eq!(prompts(graph), ["Change <Picture 1> by t3."]);
             let handed = graph["load_1"]["inputs"]["image"].as_str().unwrap();
             assert!(
@@ -11054,7 +11054,10 @@ mod template_orders {
         assert_eq!(graphs(&rig).len(), 1);
         assert_eq!(
             saves(&rig.graph()),
-            [format!("video-desk/{id}"), format!("video-desk/{id}_step1")]
+            [
+                format!(".video-desk/{id}"),
+                format!(".video-desk/{id}_step1")
+            ]
         );
         assert_eq!(rig.swaps(), ["free", "image-a.safetensors"]);
     }
@@ -11092,7 +11095,7 @@ mod template_orders {
         three(&rig, "default");
         let id = rig.ordered(of(&["t1", "t2", "t3"], 2, "default")).await;
         // ComfyUI refuses the second part of the first take alone
-        rig.set("comfy_unlisted", &format!("video-desk/{id}"));
+        rig.set("comfy_unlisted", &format!(".video-desk/{id}"));
         let failed = rig.take_reaches(&id, 1, "failed").await;
         let message = failed["failure"]["message"].as_str().unwrap();
         assert!(message.starts_with("step 3: "), "{message}");
@@ -11194,7 +11197,7 @@ mod template_orders {
         }
         let posts = rig.posts("comfyui", "/prompt");
         let saved = saves(&posts[1]["prompt"]);
-        assert_eq!(saved, [format!("video-desk/{id}")]);
+        assert_eq!(saved, [format!(".video-desk/{id}")]);
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let mut left = Vec::new();
@@ -11777,7 +11780,7 @@ mod redesign {
         assert_eq!(stage1["115"]["inputs"]["megapixels"], 0.2);
         assert_eq!(
             stage1["92"]["inputs"]["filename_prefix"],
-            format!("video-desk/{id}-t2_step1")
+            format!(".video-desk/{id}-t2_step1")
         );
         let stage2 = &prompts[2]["prompt"];
         assert_eq!(stage2["1"]["class_type"], "LoadVideo");
@@ -11789,7 +11792,7 @@ mod redesign {
         assert_eq!(stage2["3"]["inputs"]["resize_type.multiplier"], 2.236);
         assert_eq!(
             stage2["92"]["inputs"]["filename_prefix"],
-            format!("video-desk/{id}-t2")
+            format!(".video-desk/{id}-t2")
         );
         // Video model was unloaded before SeedVR2 loaded.
         assert_eq!(
@@ -11928,8 +11931,8 @@ mod redesign {
         assert_eq!(stage1["115"]["inputs"]["megapixels"], 0.4, "stage1 0.4MP");
         assert_eq!(
             stage1["92"]["inputs"]["filename_prefix"],
-            format!("video-desk/{id}-t2_step1"),
-            "stage1 written under video-desk/"
+            format!(".video-desk/{id}-t2_step1"),
+            "stage1 written under .video-desk/"
         );
         let stage2 = &prompts[2]["prompt"];
         assert_eq!(stage2["1"]["class_type"], "LoadVideo", "stage2 loads video");
@@ -11948,8 +11951,8 @@ mod redesign {
         );
         assert_eq!(
             stage2["92"]["inputs"]["filename_prefix"],
-            format!("video-desk/{id}-t2"),
-            "stage2 final written under video-desk/"
+            format!(".video-desk/{id}-t2"),
+            "stage2 final written under .video-desk/"
         );
         assert_eq!(
             std::fs::read_to_string(rig.path("most_held"))

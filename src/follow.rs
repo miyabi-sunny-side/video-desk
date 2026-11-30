@@ -175,10 +175,10 @@ mod tests {
 
     #[test]
     fn a_prompt_comfyui_has_made_is_taken_in_or_failed() {
-        let made = Progress::Done(vec!["flat.png".into(), "video-desk/j1_00001_.mp4".into()]);
+        let made = Progress::Done(vec!["flat.png".into(), ".video-desk/j1_00001_.mp4".into()]);
         assert_eq!(
             next(&made, 0, None, false),
-            Next::Take("video-desk/j1_00001_.mp4".into()),
+            Next::Take(".video-desk/j1_00001_.mp4".into()),
             "the desk's own file"
         );
         assert_eq!(
@@ -222,11 +222,11 @@ mod tests {
 
     #[test]
     fn what_comfyui_saved_before_it_forgot_the_prompt_is_taken_in_at_once() {
-        let saved = Some("video-desk/j1_00001_.mp4");
+        let saved = Some(".video-desk/j1_00001_.mp4");
         for resent in [false, true] {
             assert_eq!(
                 next(&Progress::Unknown, 1, saved, resent),
-                Next::Take("video-desk/j1_00001_.mp4".into())
+                Next::Take(".video-desk/j1_00001_.mp4".into())
             );
         }
     }

@@ -1687,13 +1687,17 @@ pub fn card(job: &Job) -> serde_json::Value {
     card
 }
 
+/// Hidden ComfyUI output subfolder for completed videos and stills before fetching via `GET /view`.
+pub const OUTPUT_DIR: &str = ".video-desk";
 /// Hidden ComfyUI output subfolder for intermediate clips of chained videos.
 pub const CHAIN_CLIPS_DIR: &str = ".video-desk-clips";
 /// Hidden ComfyUI output subfolder for portable `H3-Motion-Context` latents.
 pub const CHAIN_LATENTS_DIR: &str = ".video-desk-latents";
 
-/// The ComfyUI output subfolders this desk writes into before fetching via `GET /view`.
-pub const SAVED_IN: [&str; 2] = ["video-desk", CHAIN_CLIPS_DIR];
+/// The ComfyUI output subfolders this desk writes into (or previously wrote into) before fetching
+/// via `GET /view`. `SAVED_IN[0]` is used for all new outputs; legacy `"video-desk"` remains
+/// recognized so prompts queued before an upgrade still complete cleanly.
+pub const SAVED_IN: [&str; 3] = [OUTPUT_DIR, CHAIN_CLIPS_DIR, "video-desk"];
 
 /// Output `filename_prefix` for clip `k` (from 1) of a chained video take with [`stem`].
 #[must_use]
@@ -2491,7 +2495,7 @@ mod tests {
     fn the_files_of_a_take_after_the_first_are_numbered() {
         assert_eq!(stem("j1", 1), "j1", "as before there were takes");
         assert_eq!(stem("j1", 2), "j1-t2");
-        assert_eq!(prefix(&stem("j1", 12)), "video-desk/j1-t12");
+        assert_eq!(prefix(&stem("j1", 12)), ".video-desk/j1-t12");
         assert!(saved_for(&stem("j1", 2), "j1-t2_00001_.mp4"));
         assert!(
             !saved_for("j1", "j1-t2_00001_.mp4"),
@@ -2872,21 +2876,32 @@ mod tests {
 
     #[test]
     fn only_videos_saved_for_the_desk_are_its_own() {
-        assert_eq!(prefix("j1"), "video-desk/j1");
+        assert_eq!(prefix("j1"), ".video-desk/j1");
+        assert!(
+            prefix("j1").starts_with('.'),
+            "saved under a hidden dot-folder so external output watchers ignore it"
+        );
         for own in [
+            ".video-desk/j1_00001_.mp4",
+            ".video-desk/j1_00001_.png",
+            ".video-desk-clips/j1_step1_00001_.mp4",
             "video-desk/j1_00001_.mp4",
             "video-desk/j1_00001_.png",
-            ".video-desk-clips/j1_step1_00001_.mp4",
         ] {
             assert!(owns(own), "{own}");
         }
         for other in [
             "video/other/a.mp4",
+            ".video-desk/../../etc/passwd",
+            "/.video-desk/a.mp4",
+            ".video-desk//a.mp4",
+            ".video-desk/a\\b.mp4",
             "video-desk/../../etc/passwd",
             "/video-desk/a.mp4",
             "video-desk//a.mp4",
             "video-desk/a\\b.mp4",
             "tmp/a.png",
+            ".video-desk",
             "video-desk",
             "",
         ] {
@@ -3693,19 +3708,21 @@ mod tests {
 
     #[test]
     fn the_pictures_on_the_way_are_saved_and_kept_apart_from_the_still_of_a_take() {
-        assert_eq!(midway_prefix("j1", 2), "video-desk/j1_step2");
-        assert_eq!(midway_prefix("j1-t3", 1), "video-desk/j1-t3_step1");
+        assert_eq!(midway_prefix("j1", 2), ".video-desk/j1_step2");
+        assert_eq!(midway_prefix("j1-t3", 1), ".video-desk/j1-t3_step1");
         for dir in SAVED_IN {
             let file = format!("{dir}/j1_step2_00001_.png");
             assert_eq!(midway_step("j1", &file), Some(2), "{file}");
         }
         for file in [
+            ".video-desk/x/j1_step1_00001_.png",
+            ".video-desk/j1_00001_.png",
+            ".video-desk/j1-t2_step1_00001_.png",
+            ".video-desk/j10_step1_00001_.png",
+            ".video-desk/j1_step0_00001_.png",
+            ".video-desk/j1_stepx_00001_.png",
             "video-desk/x/j1_step1_00001_.png",
             "video-desk/j1_00001_.png",
-            "video-desk/j1-t2_step1_00001_.png",
-            "video-desk/j10_step1_00001_.png",
-            "video-desk/j1_step0_00001_.png",
-            "video-desk/j1_stepx_00001_.png",
             "j1_step1_00001_.png",
         ] {
             assert_eq!(midway_step("j1", file), None, "{file}");
