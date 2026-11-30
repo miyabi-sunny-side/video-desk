@@ -289,6 +289,11 @@ async fn info(State(desk): State<Arc<Desk>>) -> Json<Value> {
         "fps": crate::shot::FPS,
         "ffmpeg": desk.joins(),
         "upscale": desk.config.upscale.is_some(),
+        "still_upscale": desk
+            .config
+            .image
+            .as_ref()
+            .is_some_and(|image| image.upscale.is_some()),
         "upscale_presets": upscale_presets,
         "default_rough_upscale": default_rough_upscale,
         "default_cut_upscale": default_cut_upscale,

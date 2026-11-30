@@ -233,7 +233,7 @@ def restarted():
 def is_upscale_graph(graph):
     """Whether `graph` is an upscale workflow rather than video/still generation."""
     return any(
-        node.get("class_type") in ("UpscaleModelLoader", "SeedVR2Conditioning", "RelayVSRConditioning", "MiniMaxH3LatentUpscaleWithModel")
+        node.get("class_type") in ("UpscaleModelLoader", "SeedVR2Conditioning", "RelayVSRConditioning", "MiniMaxH3LatentUpscaleWithModel", "KandinskySRUpscale")
         for node in graph.values()
         if isinstance(node, dict)
     )
@@ -524,7 +524,10 @@ class Comfy(Base):
             pid = data.get("prompt_id")
             if pid is not None and not canonical(pid):
                 return self.answer({"error": {"type": "invalid_prompt_id", "message": "prompt_id must be a valid UUID"}, "node_errors": {}}, 400)
-            if one(data["prompt"], "name", "MiniMaxH3RefModExtract") is None:
+            if (
+                one(data["prompt"], "name", "MiniMaxH3RefModExtract") is None
+                and one(data["prompt"], "model_name", "KandinskySRModelLoader") is None
+            ):
                 hold(one(data["prompt"], "unet_name", "UNETLoader"))
             with lock:
                 queued[0] += 1

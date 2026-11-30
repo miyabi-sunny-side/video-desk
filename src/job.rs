@@ -1179,8 +1179,10 @@ impl Job {
     /// of its steps of one image model.
     #[must_use]
     pub fn parts(&self, take: &Take) -> Vec<Part> {
+        if take.is_pure_upscale() {
+            return vec![Part { from: 1, to: 1 }];
+        }
         match self.kind {
-            Kind::Video if take.is_pure_upscale() => vec![Part { from: 1, to: 1 }],
             Kind::Video => {
                 let clips = self.chain_clips();
                 let mut parts: Vec<Part> = (1..=clips).map(|k| Part { from: k, to: k }).collect();

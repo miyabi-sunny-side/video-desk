@@ -1164,3 +1164,22 @@ it("offers 1-tap 360° 回転 preset from a finished still and sends the video L
     expect(detail().textContent).toContain("LoRA：360° ターンテーブル"),
   );
 });
+
+it("offers 1-tap 2 倍化 button on finished stills when still_upscale is configured", async () => {
+  desk.info.still_upscale = true;
+  const kf = desk.has("立ち絵ベース", "still");
+  await ready(desk);
+  await waitFor(() => expect(cards()).toHaveLength(1));
+
+  const d = await unfold(cardOf(kf.instruction));
+  await fireEvent.click(within(d).getByRole("button", { name: "2 倍化" }));
+  await waitFor(() => expect(kf.takes).toHaveLength(2));
+  expect(kf.takes[1].upscaled_from).toBe(1);
+  expect(
+    desk.asked.some(
+      (one) =>
+        one.method === "POST" &&
+        one.path === `/api/jobs/${kf.id}/takes/1/upscale`,
+    ),
+  ).toBe(true);
+});

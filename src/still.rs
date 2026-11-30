@@ -13,7 +13,7 @@
 //! Every step saves its picture; the last one's is the still. Where a pixel head makes the
 //! pictures, the next step changes what the VAE makes of the step before instead.
 use crate::{
-    config::{self, Family, ImageChoice},
+    config::{self, Family, ImageChoice, StillUpscale},
     shot::Shape,
 };
 use serde_json::{Map, Value, json};
@@ -680,6 +680,42 @@ fn qwen_step(
         json!({"images": picture.clone(), "filename_prefix": prefix}),
     );
     picture
+}
+
+/// Standalone `Kandinsky ImageSR 2.0` still upscaling graph (`ComfyUI-KSR-Unofficial`):
+/// `LoadImage` -> `KandinskySRModelLoader` + FLUX.1 `VAELoader` -> `KandinskySRUpscale` -> `SaveImage`.
+#[must_use]
+pub fn upscale_graph(cfg: &StillUpscale, image: &str, prefix: &str) -> Value {
+    let mut g = Map::new();
+    node(&mut g, "load", "LoadImage", json!({"image": image}));
+    node(&mut g, "vae", "VAELoader", json!({"vae_name": cfg.vae}));
+    node(
+        &mut g,
+        "sr_model",
+        "KandinskySRModelLoader",
+        json!({"model_name": cfg.model, "weight_dtype": cfg.weight_dtype}),
+    );
+    node(
+        &mut g,
+        "upscale",
+        "KandinskySRUpscale",
+        json!({
+            "sr_model": link("sr_model", 0),
+            "vae": link("vae", 0),
+            "image": link("load", 0),
+            "upscale_factor": cfg.factor.to_string(),
+            "creativity": cfg.creativity,
+            "overlap": cfg.overlap,
+            "tile_batch_size": cfg.tile_batch_size,
+        }),
+    );
+    node(
+        &mut g,
+        "9",
+        "SaveImage",
+        json!({"images": link("upscale", 0), "filename_prefix": prefix}),
+    );
+    Value::Object(g)
 }
 
 #[cfg(test)]
@@ -1434,5 +1470,38 @@ mod tests {
             "none for the last step, which hands on nothing"
         );
         assert_eq!(of_class(&g, "SplitImageWithAlpha").len(), 2);
+    }
+
+    #[test]
+    fn kandinsky_still_upscale_graph_wires_loader_vae_upscale_and_save() {
+        let cfg = StillUpscale {
+            model: "kandinsky_imagesr_2.0.safetensors".into(),
+            vae: "ae.safetensors".into(),
+            factor: 2,
+            creativity: 4,
+            overlap: 0.25,
+            tile_batch_size: 1,
+            weight_dtype: "fp8_e4m3fn".into(),
+        };
+        let g = upscale_graph(&cfg, "src.png", "video/desk/j1-t2");
+        assert_eq!(g["load"]["class_type"], "LoadImage");
+        assert_eq!(g["load"]["inputs"]["image"], "src.png");
+        assert_eq!(g["vae"]["class_type"], "VAELoader");
+        assert_eq!(g["vae"]["inputs"]["vae_name"], "ae.safetensors");
+        assert_eq!(g["sr_model"]["class_type"], "KandinskySRModelLoader");
+        assert_eq!(
+            g["sr_model"]["inputs"]["model_name"],
+            "kandinsky_imagesr_2.0.safetensors"
+        );
+        assert_eq!(g["sr_model"]["inputs"]["weight_dtype"], "fp8_e4m3fn");
+        assert_eq!(g["upscale"]["class_type"], "KandinskySRUpscale");
+        assert_eq!(g["upscale"]["inputs"]["upscale_factor"], "2");
+        assert_eq!(g["upscale"]["inputs"]["creativity"], 4);
+        assert_eq!(g["upscale"]["inputs"]["sr_model"], json!(["sr_model", 0]));
+        assert_eq!(g["upscale"]["inputs"]["vae"], json!(["vae", 0]));
+        assert_eq!(g["upscale"]["inputs"]["image"], json!(["load", 0]));
+        assert_eq!(g["9"]["class_type"], "SaveImage");
+        assert_eq!(g["9"]["inputs"]["images"], json!(["upscale", 0]));
+        assert_eq!(g["9"]["inputs"]["filename_prefix"], "video/desk/j1-t2");
     }
 }

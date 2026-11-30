@@ -474,11 +474,15 @@ export function canRefine(job: Job, take: Take): boolean {
   );
 }
 
-/** Whether a finished video take can be 2x AI-upscaled with SeedVR2. */
+/** Whether a finished video or still take can be AI-upscaled. */
 export function canUpscale(job: Job, take: Take, info: Info): boolean {
-  return (
-    info.upscale && job.kind === "video" && made(take) && !isUpscaledTake(take)
-  );
+  if (!made(take) || isUpscaledTake(take)) {
+    return false;
+  }
+  if (job.kind === "still") {
+    return Boolean(info.still_upscale);
+  }
+  return info.upscale;
 }
 
 /** Whether a finished take can be settled (adopting it and removing all other takes in 1 tap). */

@@ -307,6 +307,8 @@ export interface Info {
   video_megapixels: number;
   /** Whether 2x SeedVR2 video upscaling is configured on this desk. */
   upscale: boolean;
+  /** Whether Kandinsky ImageSR 2.0 still upscaling (`image.upscale`) is configured on this desk. */
+  still_upscale?: boolean;
   /** Optional video LoRAs configured on this desk (`video.loras`). */
   video_loras?: VideoLora[];
   /** Named upscaling presets offered in the `清書設定` modal (empty when none configured). */

@@ -1111,6 +1111,17 @@
                 <span>本採用（他を消す）</span>
               </button>
             {/if}
+            {#if upscalable}
+              <button
+                class="act-btn"
+                type="button"
+                title="Kandinsky ImageSR 2.0 で静止画の解像度を 2 倍に高解像度化する"
+                onclick={() => onupscale(at.n)}
+              >
+                <Icon name="maximize-2" />
+                <span>2 倍化</span>
+              </button>
+            {/if}
             <button
               class="act-btn"
               type="button"

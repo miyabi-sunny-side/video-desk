@@ -500,6 +500,93 @@ impl TryFrom<ModelFile> for Model {
     }
 }
 
+/// `Kandinsky ImageSR 2.0` still super-resolution settings (`image.upscale`).
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct StillUpscale {
+    /// Diffusion model inside ComfyUI's `models/diffusion_models/` (e.g. `kandinsky_imagesr_2.0.safetensors`).
+    pub model: String,
+    /// FLUX.1 VAE inside ComfyUI's `models/vae/` (e.g. `ae.safetensors`).
+    pub vae: String,
+    /// Upscale factor (`2` or `4`, default `2`).
+    #[serde(default = "default_still_upscale_factor")]
+    pub factor: u32,
+    /// Creativity (`0..=8`, default `4`).
+    #[serde(default = "default_still_upscale_creativity")]
+    pub creativity: u32,
+    /// Tile overlap fraction (`0.0..=0.5`, default `0.25`).
+    #[serde(default = "default_still_upscale_overlap")]
+    pub overlap: f64,
+    /// Tile batch size (`1..=16`, default `1`).
+    #[serde(default = "default_still_upscale_tile_batch")]
+    pub tile_batch_size: u32,
+    /// Model weight dtype (`"default"`, `"fp8_e4m3fn"`, `"fp8_e5m2"`, default `"fp8_e4m3fn"`).
+    #[serde(default = "default_still_upscale_dtype")]
+    pub weight_dtype: String,
+}
+
+const fn default_still_upscale_factor() -> u32 {
+    2
+}
+
+const fn default_still_upscale_creativity() -> u32 {
+    4
+}
+
+const fn default_still_upscale_overlap() -> f64 {
+    0.25
+}
+
+const fn default_still_upscale_tile_batch() -> u32 {
+    1
+}
+
+fn default_still_upscale_dtype() -> String {
+    "fp8_e4m3fn".to_owned()
+}
+
+const STILL_UPSCALE_DTYPES: [&str; 3] = ["default", "fp8_e4m3fn", "fp8_e5m2"];
+
+fn validate_still_upscale(upscale: &StillUpscale) -> Result<(), String> {
+    if upscale.model.trim().is_empty() {
+        return Err("image.upscale.model is empty".into());
+    }
+    if upscale.vae.trim().is_empty() {
+        return Err("image.upscale.vae is empty".into());
+    }
+    if !matches!(upscale.factor, 2 | 4) {
+        return Err(format!(
+            "image.upscale.factor: {} must be 2 or 4",
+            upscale.factor
+        ));
+    }
+    if upscale.creativity > 8 {
+        return Err(format!(
+            "image.upscale.creativity: {} is outside 0 to 8",
+            upscale.creativity
+        ));
+    }
+    if !(upscale.overlap.is_finite() && (0.0..=0.5).contains(&upscale.overlap)) {
+        return Err(format!(
+            "image.upscale.overlap: {} is outside 0.0 to 0.5",
+            upscale.overlap
+        ));
+    }
+    if !(1..=16).contains(&upscale.tile_batch_size) {
+        return Err(format!(
+            "image.upscale.tile_batch_size: {} is outside 1 to 16",
+            upscale.tile_batch_size
+        ));
+    }
+    if !STILL_UPSCALE_DTYPES.contains(&upscale.weight_dtype.as_str()) {
+        return Err(format!(
+            "image.upscale.weight_dtype: {:?} is not one of default, fp8_e4m3fn, fp8_e5m2",
+            upscale.weight_dtype
+        ));
+    }
+    Ok(())
+}
+
 /// The image models a still is made with. Each brings its own text encoder and VAE.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(try_from = "ImageFile")]
@@ -508,6 +595,8 @@ pub struct Image {
     pub choices: Vec<ImageChoice>,
     /// The names image models on offer had before.
     pub formerly: Formerly,
+    /// Optional `Kandinsky ImageSR 2.0` still upscaler for finished stills.
+    pub upscale: Option<StillUpscale>,
 }
 
 /// Which of ComfyUI's image nodes a model is made for: the graph it is run with.
@@ -628,6 +717,8 @@ const STILL_SIZES: std::ops::RangeInclusive<f64> = 0.25..=16.0;
 struct ImageFile {
     megapixels: Option<f64>,
     choices: Vec<ImageChoiceFile>,
+    #[serde(default)]
+    upscale: Option<StillUpscale>,
 }
 
 #[derive(Deserialize)]
@@ -889,7 +980,14 @@ impl TryFrom<ImageFile> for Image {
         }
         let names: Vec<&str> = choices.iter().map(|one| one.name.as_str()).collect();
         let formerly = formerly("image.choices", &names, before)?;
-        Ok(Self { choices, formerly })
+        if let Some(upscale) = &file.upscale {
+            validate_still_upscale(upscale)?;
+        }
+        Ok(Self {
+            choices,
+            formerly,
+            upscale: file.upscale,
+        })
     }
 }
 
@@ -2189,6 +2287,54 @@ mod tests {
             ),
             format!(
                 "{SAMPLE}video:\n  loras:\n    - name: A\n      file: a.safetensors\n      strength: 999\n"
+            ),
+        ] {
+            assert!(parse(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn still_upscale_parses_with_defaults_and_validates() {
+        let base = format!(
+            "{SAMPLE}image:
+  choices:
+    - name: 画像 Q
+      family: qwen-image-2.1
+      unet: q.safetensors
+      text_encoder: qte.safetensors
+      vae: qvae.safetensors
+      sampler: euler
+      steps: 8
+      scheduler: simple
+"
+        );
+        let ok = format!(
+            "{base}  upscale:
+    model: kandinsky_imagesr_2.0.safetensors
+    vae: ae.safetensors
+"
+        );
+        let cfg = parse(&ok).expect("valid still upscale");
+        let up = cfg.image.expect("image").upscale.expect("still upscale");
+        assert_eq!(up.model, "kandinsky_imagesr_2.0.safetensors");
+        assert_eq!(up.vae, "ae.safetensors");
+        assert_eq!(up.factor, 2);
+        assert_eq!(up.creativity, 4);
+        assert!((up.overlap - 0.25).abs() < f64::EPSILON);
+        assert_eq!(up.tile_batch_size, 1);
+        assert_eq!(up.weight_dtype, "fp8_e4m3fn");
+
+        for bad in [
+            format!("{base}  upscale:\n    model: \"\"\n    vae: ae.safetensors\n"),
+            format!("{base}  upscale:\n    model: k.safetensors\n    vae: \"\"\n"),
+            format!(
+                "{base}  upscale:\n    model: k.safetensors\n    vae: ae.safetensors\n    factor: 3\n"
+            ),
+            format!(
+                "{base}  upscale:\n    model: k.safetensors\n    vae: ae.safetensors\n    creativity: 9\n"
+            ),
+            format!(
+                "{base}  upscale:\n    model: k.safetensors\n    vae: ae.safetensors\n    weight_dtype: int4\n"
             ),
         ] {
             assert!(parse(&bad).is_err(), "{bad}");

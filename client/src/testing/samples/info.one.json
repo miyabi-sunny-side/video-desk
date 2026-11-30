@@ -29,6 +29,7 @@
       5,
       8
     ],
+    "still_upscale": false,
     "upscale": false,
     "upscale_presets": [],
     "version": "0.0.0",

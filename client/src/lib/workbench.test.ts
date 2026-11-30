@@ -327,6 +327,20 @@ describe("refine, upscale, settle eligibility and labels", () => {
     expect(canUpscale(still, still.takes[0], { ...INFO, upscale: true })).toBe(
       false,
     );
+    expect(
+      canUpscale(still, still.takes[0], {
+        ...INFO,
+        upscale: false,
+        still_upscale: true,
+      }),
+    ).toBe(true);
+    expect(
+      canUpscale(
+        still,
+        { ...still.takes[0], upscaled_from: 1 },
+        { ...INFO, still_upscale: true },
+      ),
+    ).toBe(false);
   });
 
   it("separates manually archived jobs from 作業場 / 選別待ち and links derived KFs by provenance", () => {

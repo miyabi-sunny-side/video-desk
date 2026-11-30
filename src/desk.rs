@@ -12,7 +12,9 @@ use crate::{
     assets::{self, Asset, Library},
     check,
     comfy::{Comfy, Progress, Unsent, Work},
-    config::{Choice, Config, ImageChoice, ResolvedUpscale, STILL_PICTURES, STILL_STEPS},
+    config::{
+        Choice, Config, ImageChoice, ResolvedUpscale, STILL_PICTURES, STILL_STEPS, StillUpscale,
+    },
     depict,
     follow::{self, Next},
     job::{
@@ -1272,7 +1274,9 @@ impl Desk {
     fn on_offer(&self) -> usize {
         let images = self.config.image.as_ref();
         self.config.model.choices.len()
-            + images.map_or(0, |image| image.choices.len())
+            + images.map_or(0, |image| {
+                image.choices.len() + usize::from(image.upscale.is_some())
+            })
             + usize::from(self.config.upscale.is_some())
     }
 
@@ -2820,43 +2824,76 @@ impl Desk {
         Ok(updated)
     }
 
-    /// Adds a 2x upscaled take from finished video take `n`.
+    /// Adds an upscaled take from finished video or still take `n`.
     pub fn upscale(&self, id: &str, n: u32, upscale_preset: Option<&str>) -> Result<Job, Missing> {
-        let Some(cfg) = self.config.upscale.as_ref() else {
-            return Err(Missing::UpscaleNotOffered);
-        };
-        let explicit_preset = if upscale_preset.is_some() {
-            cfg.validate_preset(upscale_preset, false)
-                .map_err(|_| Missing::NoSuchUpscalePreset)?
-        } else {
-            None
-        };
         let mut book = self.lock();
         let job = book
             .jobs
             .iter_mut()
             .find(|job| job.id == id)
             .ok_or(Missing::NoSuchJob)?;
-        if job.kind != Kind::Video {
-            return Err(Missing::NotVideo);
-        }
-        let resolved_preset =
-            explicit_preset.or_else(|| cfg.default_preset(job.is_rough_video()).map(str::to_owned));
-        let source = job.take(n).ok_or(Missing::NoSuchTake)?;
-        if source.phase != Phase::Done || source.video.is_none() {
-            return Err(Missing::NotMade);
-        }
-        if source.uses_upscale() {
-            return Err(Missing::NotRefinable);
-        }
-        let seed = source.seed;
-        let model = source.model.clone();
-        let sample_steps = source.sample_steps;
-        let megapixels = source.megapixels;
-        let ref_image_size = source.ref_image_size;
+        let (resolved_preset, model, image_model, sample_steps, megapixels, ref_image_size, seed) =
+            match job.kind {
+                Kind::Video => {
+                    let Some(cfg) = self.config.upscale.as_ref() else {
+                        return Err(Missing::UpscaleNotOffered);
+                    };
+                    let explicit_preset = if upscale_preset.is_some() {
+                        cfg.validate_preset(upscale_preset, false)
+                            .map_err(|_| Missing::NoSuchUpscalePreset)?
+                    } else {
+                        None
+                    };
+                    let resolved_preset = explicit_preset
+                        .or_else(|| cfg.default_preset(job.is_rough_video()).map(str::to_owned));
+                    let source = job.take(n).ok_or(Missing::NoSuchTake)?;
+                    if source.phase != Phase::Done || source.video.is_none() {
+                        return Err(Missing::NotMade);
+                    }
+                    if source.uses_upscale() {
+                        return Err(Missing::NotRefinable);
+                    }
+                    (
+                        resolved_preset,
+                        source.model.clone(),
+                        None,
+                        source.sample_steps,
+                        source.megapixels,
+                        source.ref_image_size,
+                        source.seed,
+                    )
+                }
+                Kind::Still => {
+                    if self
+                        .config
+                        .image
+                        .as_ref()
+                        .and_then(|img| img.upscale.as_ref())
+                        .is_none()
+                    {
+                        return Err(Missing::UpscaleNotOffered);
+                    }
+                    let source = job.take(n).ok_or(Missing::NoSuchTake)?;
+                    if source.phase != Phase::Done || source.video.is_none() {
+                        return Err(Missing::NotMade);
+                    }
+                    if source.uses_upscale() {
+                        return Err(Missing::NotRefinable);
+                    }
+                    (
+                        None,
+                        None,
+                        source.image_model.clone(),
+                        None,
+                        None,
+                        RefImageSize::Match,
+                        source.seed,
+                    )
+                }
+            };
         let before = job.clone();
         let added = job.add_takes(
-            vec![(model, None)],
+            vec![(model, image_model)],
             Some(seed),
             fresh_seed,
             now_micros(),
@@ -4369,14 +4406,28 @@ impl Desk {
                 (part.from.checked_sub(2)).and_then(|k| midway.get(k).cloned())
             };
             let with = if stage_upscale {
-                let upscale = self
-                    .config
-                    .upscale
-                    .as_ref()
-                    .ok_or_else(|| comfyui("video upscaling is not set".into()))?;
-                With::Upscale(
-                    upscale.resolve(take.upscale_preset.as_deref(), take.upscale_megapixels),
-                )
+                match job.kind {
+                    Kind::Video => {
+                        let upscale = self
+                            .config
+                            .upscale
+                            .as_ref()
+                            .ok_or_else(|| comfyui("video upscaling is not set".into()))?;
+                        With::Upscale(
+                            upscale
+                                .resolve(take.upscale_preset.as_deref(), take.upscale_megapixels),
+                        )
+                    }
+                    Kind::Still => {
+                        let upscale = self
+                            .config
+                            .image
+                            .as_ref()
+                            .and_then(|img| img.upscale.as_ref())
+                            .ok_or_else(|| comfyui("still upscaling is not set".into()))?;
+                        With::StillUpscale(upscale.clone())
+                    }
+                }
             } else {
                 match job.kind {
                     Kind::Video => {
@@ -4658,6 +4709,33 @@ impl Desk {
         ))
     }
 
+    async fn still_upscale_graph(
+        &self,
+        job: &Job,
+        take: &Take,
+        upscale: &StillUpscale,
+        ran: &Mutex<Ran>,
+    ) -> Result<Value, Failure> {
+        let comfyui = failure(Stage::Comfyui);
+        let src_n = take
+            .upscaled_from
+            .ok_or_else(|| comfyui("still upscale take has no source".into()))?;
+        let path = self
+            .made(&job.id, Some(src_n), Kind::Still)
+            .ok_or_else(|| comfyui(format!("source take {src_n} has no still")))?;
+        let file_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| comfyui(format!("source take {src_n} has unusable filename")))?;
+        let uploaded = self
+            .hand_over_kept_image(job, file_name, ran)
+            .await
+            .map_err(&comfyui)?;
+        let stem = job::stem(&job.id, take.n);
+        let prefix = job::prefix(&stem);
+        Ok(still::upscale_graph(upscale, &uploaded, &prefix))
+    }
+
     /// Uploads a job's pictures and queues its graph under prompt `id`, and counts that on the
     /// job. The id is written down before the graph is sent, so a server that stops in
     /// between finds the prompt by it.
@@ -4674,6 +4752,9 @@ impl Desk {
         let with = &piece.with;
         let graph = match with {
             With::Upscale(upscale) => self.upscale_graph(job, take, piece, upscale, ran).await?,
+            With::StillUpscale(upscale) => {
+                self.still_upscale_graph(job, take, upscale, ran).await?
+            }
             With::Video(_) | With::Still(_) => {
                 let names = self.hand_over(job, ran).await.map_err(&comfyui)?;
                 let prev_latent = match piece.chain {
@@ -4920,7 +5001,9 @@ impl Desk {
                     },
                 )
             }
-            With::Upscale(_) => unreachable!("upscale graphs are built in Desk::queue"),
+            With::Upscale(_) | With::StillUpscale(_) => {
+                unreachable!("upscale graphs are built in Desk::queue")
+            }
         }
     }
 
@@ -5156,6 +5239,7 @@ enum With {
     Video(Choice),
     Still(ImageChoice),
     Upscale(ResolvedUpscale),
+    StillUpscale(StillUpscale),
 }
 
 impl With {
@@ -5165,6 +5249,7 @@ impl With {
             Self::Video(choice) => &choice.unet,
             Self::Still(choice) => &choice.unet,
             Self::Upscale(upscale) => upscale.model_file(),
+            Self::StillUpscale(upscale) => &upscale.model,
         }
     }
 }

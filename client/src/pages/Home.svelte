@@ -1753,6 +1753,9 @@
   }
 
   function upscale(job: Job, n: number) {
+    if (job.kind === "still") {
+      return added(upscaleTake(job.id, n));
+    }
     const preset = isRoughVideo(job) ? shelf.roughUpscale : shelf.cutUpscale;
     return added(
       upscaleTake(job.id, n, preset ? { upscale_preset: preset } : undefined),

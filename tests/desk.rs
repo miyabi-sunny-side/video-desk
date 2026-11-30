@@ -34,6 +34,7 @@ enum Ffmpeg {
 
 /// What the desk under test is given.
 #[derive(Clone, Copy)]
+#[allow(clippy::struct_excessive_bools)]
 struct Setup {
     ffmpeg: Ffmpeg,
     offer: Offer,
@@ -43,6 +44,8 @@ struct Setup {
     clean_comfyui: bool,
     /// Whether an optional 360° orbit video `LoRA` is configured under `video.loras`.
     video_loras: bool,
+    /// Whether `Kandinsky ImageSR 2.0` still upscaling is configured under `image.upscale`.
+    still_upscale: bool,
 }
 
 /// The models the desk under test offers.
@@ -73,6 +76,7 @@ impl Default for Setup {
             upscale: false,
             clean_comfyui: false,
             video_loras: false,
+            still_upscale: false,
         }
     }
 }
@@ -228,8 +232,13 @@ impl Rig {
         } else {
             ""
         };
+        let still_upscale = if setup.still_upscale {
+            "  upscale:\n    model: kandinsky_imagesr_2.0.safetensors\n    vae: ae.safetensors\n"
+        } else {
+            ""
+        };
         let yaml = format!(
-            "comfyui: http://127.0.0.1:{comfy}\n{clean}llm:\n  url: http://127.0.0.1:{llm}/v1\nmodel:\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n{video}{video_loras}{stills}{upscale}",
+            "comfyui: http://127.0.0.1:{comfy}\n{clean}llm:\n  url: http://127.0.0.1:{llm}/v1\nmodel:\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n{video}{video_loras}{stills}{still_upscale}{upscale}",
             video = if matches!(setup.offer, Offer::Two | Offer::All) {
                 TWO
             } else {
@@ -1748,7 +1757,7 @@ async fn the_page_is_told_what_can_be_ordered() {
         json!({
             "seconds": [1, 3, 5, 8], "default_seconds": 5, "video_megapixels": 0.4,
             "max_refs": 9, "fps": 24,
-            "ffmpeg": true, "upscale": false,
+            "ffmpeg": true, "upscale": false, "still_upscale": false,
             "upscale_presets": [], "default_rough_upscale": null, "default_cut_upscale": null,
             "video_loras": [],
             "models": [{"name": "unet", "unet": "unet.safetensors", "steps": 8, "sampler": "euler", "scheduler": "simple", "volume_db": 0}],
@@ -12871,5 +12880,80 @@ model:
             .await;
         assert_eq!(status, 400, "{still_bad}");
         assert_eq!(still_bad["error"], "video_options_not_offered");
+    }
+
+    #[tokio::test]
+    async fn still_upscale_uses_kandinsky_imagesr_and_rejects_when_unconfigured() {
+        // 1. Without image.upscale, POST /api/jobs/{still}/takes/1/upscale returns 400 upscale_not_offered.
+        let plain = Rig::stills().await;
+        let (_, plain_info) = plain.get("/api/info").await;
+        assert_eq!(plain_info["still_upscale"], false);
+        let (_, plain_still) = plain
+            .order(words("立ち絵").text("kind", "still").text("raw", "true"))
+            .await;
+        let plain_id = plain_still["id"].as_str().expect("id");
+        plain.reaches(plain_id, "done").await;
+        let (status, err) = plain
+            .send(
+                Method::POST,
+                &format!("/api/jobs/{plain_id}/takes/1/upscale"),
+                json!({}),
+            )
+            .await;
+        assert_eq!(status, 400, "{err}");
+        assert_eq!(err["error"], "upscale_not_offered");
+
+        // 2. With image.upscale configured, still upscale queues KandinskySRUpscale and produces PNG take 2.
+        let rig = Rig::set_up(Setup {
+            offer: Offer::Stills,
+            still_upscale: true,
+            ..Setup::default()
+        })
+        .await;
+        let (_, info) = rig.get("/api/info").await;
+        assert_eq!(info["still_upscale"], true);
+
+        let (status, still_job) = rig
+            .order(
+                words("A character standing on stage.")
+                    .text("kind", "still")
+                    .text("prompt", "A character standing on stage."),
+            )
+            .await;
+        assert_eq!(status, 201, "{still_job}");
+        let id = still_job["id"].as_str().expect("id");
+        rig.reaches(id, "done").await;
+
+        let (status, upscaled) = rig
+            .send(
+                Method::POST,
+                &format!("/api/jobs/{id}/takes/1/upscale"),
+                json!({}),
+            )
+            .await;
+        assert_eq!(status, 201, "{upscaled}");
+        assert_eq!(upscaled["takes"][1]["upscaled_from"], 1);
+        rig.take_reaches(id, 2, "done").await;
+
+        let graph = &rig.posts("comfyui", "/prompt")[1]["prompt"];
+        assert_eq!(graph["sr_model"]["class_type"], "KandinskySRModelLoader");
+        assert_eq!(
+            graph["sr_model"]["inputs"]["model_name"],
+            "kandinsky_imagesr_2.0.safetensors"
+        );
+        assert_eq!(graph["vae"]["inputs"]["vae_name"], "ae.safetensors");
+        assert_eq!(graph["upscale"]["class_type"], "KandinskySRUpscale");
+        assert_eq!(graph["upscale"]["inputs"]["upscale_factor"], "2");
+        assert_eq!(graph["9"]["class_type"], "SaveImage");
+
+        // 3. Upscaling an already-upscaled still take is rejected.
+        let (status, again) = rig
+            .send(
+                Method::POST,
+                &format!("/api/jobs/{id}/takes/2/upscale"),
+                json!({}),
+            )
+            .await;
+        assert_eq!(status, 409, "{again}");
     }
 }
