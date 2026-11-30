@@ -12,6 +12,9 @@ use crate::{
 };
 use serde_json::{Value, json, value::RawValue};
 
+mod sections;
+pub use sections::*;
+
 /// What the LLM is told about its job.
 pub const SYSTEM: &str = include_str!("rewrite_system.txt");
 

@@ -31,6 +31,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
+    collections::VecDeque,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -442,6 +443,72 @@ fn role(slot: Slot) -> rewrite::Role {
         Slot::Base => rewrite::Role::Base,
         Slot::Reference(n) | Slot::StepReference(_, n) => rewrite::Role::Reference(n),
     }
+}
+
+/// Failure kind returned by [`Desk::carried_up_to`] so callers can adaptively bisect only on
+/// omissions or output truncation, not on transport or unrelated errors.
+enum CarriedError {
+    Missed(Vec<String>),
+    Length(String),
+    Other(String),
+}
+
+impl CarriedError {
+    const fn splittable(&self) -> bool {
+        matches!(self, Self::Missed(_) | Self::Length(_))
+    }
+
+    fn into_message(self) -> String {
+        match self {
+            Self::Missed(missed) => rewrite::unfinished(&missed),
+            Self::Length(msg) | Self::Other(msg) => msg,
+        }
+    }
+}
+
+/// Shared state across sequential setting and timeline section calls for one video job.
+struct SectionRun<'a> {
+    ask: &'a rewrite::Ask<'a>,
+    first_and_refs: Vec<rewrite::Sight>,
+    last_frame: Option<&'a rewrite::Sight>,
+    seed_cursor: u64,
+}
+
+impl<'a> SectionRun<'a> {
+    fn new(ask: &'a rewrite::Ask<'a>, seed_offset: u64) -> Self {
+        let first_and_refs = ask
+            .sights
+            .iter()
+            .filter(|s| s.role != rewrite::Role::Last)
+            .cloned()
+            .collect();
+        let last_frame = ask.sights.iter().find(|s| s.role == rewrite::Role::Last);
+        Self {
+            ask,
+            first_and_refs,
+            last_frame,
+            seed_cursor: ask.seed.wrapping_add(seed_offset),
+        }
+    }
+
+    const fn take_seeds(&mut self, count: u64) -> u64 {
+        let start = self.seed_cursor;
+        self.seed_cursor = self.seed_cursor.wrapping_add(count);
+        start
+    }
+}
+
+/// Plans section chunks for `text`, forcing an initial bisection when falling back from a failed
+/// single-shot attempt on a medium-length prompt.
+fn planned_chunks(text: &str, force_bisect: bool) -> Vec<String> {
+    let planned = rewrite::plan_sections(text);
+    if force_bisect
+        && planned.len() == 1
+        && let Some((left, right)) = rewrite::bisect_section(&planned[0])
+    {
+        return vec![left, right];
+    }
+    planned
 }
 
 /// Why an order was not taken.
@@ -3317,11 +3384,22 @@ impl Desk {
     /// `ask` is the first request; the ones after it differ in their seed and in what they
     /// name as missing.
     async fn write(&self, ask: &rewrite::Ask<'_>) -> Result<rewrite::Written, String> {
+        self.write_up_to(ask, rewrite::TRIES)
+            .await
+            .map_err(CarriedError::into_message)
+    }
+
+    async fn write_up_to(
+        &self,
+        ask: &rewrite::Ask<'_>,
+        max_tries: u64,
+    ) -> Result<rewrite::Written, CarriedError> {
         let model = self.config.llm.model.as_deref();
-        self.carried(
+        self.carried_up_to(
+            max_tries,
             |attempt, missed| {
                 let again = rewrite::Ask {
-                    seed: ask.seed + attempt,
+                    seed: ask.seed.wrapping_add(attempt),
                     missed,
                     ..ask.clone()
                 };
@@ -3331,6 +3409,289 @@ impl Desk {
             |written| written.left_out(ask.setting, ask.instruction),
         )
         .await
+    }
+
+    /// Translates a video request into a [`rewrite::Written`]. Short requests run in a single
+    /// call (falling back to bisection only when a multi-clause prompt still misses words); long
+    /// settings or timelines are split into clip-sized Japanese sections so each section is
+    /// translated and retried independently without discarding passing sections.
+    async fn write_video(&self, ask: &rewrite::Ask<'_>) -> Result<rewrite::Written, String> {
+        if rewrite::fits_single_call(ask) {
+            let can_bisect = rewrite::bisect_section(ask.instruction).is_some()
+                || rewrite::bisect_section(ask.setting).is_some();
+            if !can_bisect {
+                return self.write(ask).await;
+            }
+            return match self.write_up_to(ask, 2).await {
+                Ok(written) => Ok(written),
+                Err(err) if err.splittable() => self.write_sectioned(ask, true).await,
+                Err(err) => Err(err.into_message()),
+            };
+        }
+        self.write_sectioned(ask, false).await
+    }
+
+    async fn write_sectioned(
+        &self,
+        ask: &rewrite::Ask<'_>,
+        force_bisect: bool,
+    ) -> Result<rewrite::Written, String> {
+        let started = Instant::now();
+        let mut run = SectionRun::new(ask, if force_bisect { 2 } else { 0 });
+        let setting_chunks = planned_chunks(ask.setting, force_bisect);
+        let timeline_sections = planned_chunks(ask.instruction, force_bisect);
+        let timings = rewrite::section_timings(&timeline_sections, ask.seconds);
+
+        let combine_first = !force_bisect
+            && setting_chunks.len() <= 1
+            && timeline_sections.len() >= 2
+            && ask.setting.trim().chars().count() + timeline_sections[0].chars().count()
+                <= rewrite::COMBINED_INITIAL_MAX_CHARS;
+
+        let (mut written, start_idx) = if combine_first {
+            let seed = run.take_seeds(2);
+            let init_ask = rewrite::Ask {
+                setting: ask.setting,
+                instruction: &timeline_sections[0],
+                seconds: timings[0].seconds,
+                shape: ask.shape,
+                background: ask.background,
+                sights: &run.first_and_refs,
+                seed,
+                missed: &[],
+            };
+            match self.write_up_to(&init_ask, 2).await {
+                Ok(w) => (w, 1),
+                Err(err) if err.splittable() => {
+                    self.start_sectioned_base(
+                        &setting_chunks,
+                        &timeline_sections,
+                        &timings,
+                        &mut run,
+                    )
+                    .await?
+                }
+                Err(err) => return Err(err.into_message()),
+            }
+        } else {
+            self.start_sectioned_base(&setting_chunks, &timeline_sections, &timings, &mut run)
+                .await?
+        };
+
+        if start_idx < timeline_sections.len() {
+            let remaining: Vec<(String, rewrite::SectionTiming)> = timeline_sections[start_idx..]
+                .iter()
+                .cloned()
+                .zip(timings[start_idx..].iter().copied())
+                .collect();
+            self.write_timeline_sections(
+                &mut written,
+                remaining,
+                start_idx,
+                timeline_sections.len(),
+                run.last_frame,
+                &mut run,
+            )
+            .await?;
+        }
+
+        // keep prompt text and instructions out of logs
+        info!(
+            setting_chunks = setting_chunks.len(),
+            timeline_sections = timeline_sections.len(),
+            steps = written.steps.len(),
+            seconds = started.elapsed().as_secs_f64(),
+            "wrote video prompt in sections"
+        );
+        Ok(written)
+    }
+
+    async fn start_sectioned_base(
+        &self,
+        setting_chunks: &[String],
+        timeline_sections: &[String],
+        timings: &[rewrite::SectionTiming],
+        run: &mut SectionRun<'_>,
+    ) -> Result<(rewrite::Written, usize), String> {
+        if !setting_chunks.is_empty() {
+            let opening = timeline_sections.first().map_or("", String::as_str);
+            let base = self
+                .write_setting_chunks(setting_chunks, opening, run)
+                .await?;
+            if timeline_sections.is_empty() {
+                let hold = rewrite::Step {
+                    does: "The scene holds as described.".into(),
+                    how: String::new(),
+                    seconds: f64::from(run.ask.seconds),
+                    back: String::new(),
+                };
+                return Ok((base.into_written(vec![hold], Vec::new()), 0));
+            }
+            return Ok((base.into_written(Vec::new(), Vec::new()), 0));
+        }
+        // Setting is empty: translate the opening timeline slice (bisecting if needed) to establish
+        // `pictures`, `scene`, `camera`, `keeps`, and `sounds`, then queue any bisected tail.
+        let mut head = timeline_sections[0].clone();
+        let mut head_timing = timings[0];
+        let mut deferred_tail: Vec<(String, rewrite::SectionTiming)> = Vec::new();
+        let mut depth = 0_usize;
+        let mut written = loop {
+            let can_split =
+                depth < rewrite::MAX_SUBSPLIT_DEPTH && rewrite::bisect_section(&head).is_some();
+            let max_tries = if can_split { 2 } else { rewrite::TRIES };
+            let is_only = timeline_sections.len() == 1 && deferred_tail.is_empty();
+            let sights: Vec<rewrite::Sight> = if is_only {
+                run.ask.sights.to_vec()
+            } else {
+                run.first_and_refs.clone()
+            };
+            let init_ask = rewrite::Ask {
+                setting: "",
+                instruction: &head,
+                seconds: head_timing.seconds,
+                shape: run.ask.shape,
+                background: run.ask.background,
+                sights: &sights,
+                seed: run.take_seeds(max_tries),
+                missed: &[],
+            };
+            match self.write_up_to(&init_ask, max_tries).await {
+                Ok(w) => break w,
+                Err(err) if err.splittable() && can_split => {
+                    let (left, right) = rewrite::bisect_section(&head).expect("checked");
+                    let (t_left, t_right) = rewrite::split_timing(head_timing, &left, &right);
+                    head = left;
+                    head_timing = t_left;
+                    deferred_tail.insert(0, (right, t_right));
+                    depth += 1;
+                }
+                Err(err) => return Err(err.into_message()),
+            }
+        };
+        if !deferred_tail.is_empty() {
+            let total = timeline_sections.len() + deferred_tail.len();
+            let tail_last = (timeline_sections.len() == 1)
+                .then_some(run.last_frame)
+                .flatten();
+            self.write_timeline_sections(&mut written, deferred_tail, 1, total, tail_last, run)
+                .await?;
+        }
+        Ok((written, 1))
+    }
+
+    async fn write_setting_chunks(
+        &self,
+        chunks: &[String],
+        opening: &str,
+        run: &mut SectionRun<'_>,
+    ) -> Result<rewrite::SettingPart, String> {
+        let model = self.config.llm.model.as_deref();
+        let mut queue: VecDeque<(String, usize)> = chunks.iter().cloned().map(|c| (c, 0)).collect();
+        let mut base: Option<rewrite::SettingPart> = None;
+        while let Some((chunk, depth)) = queue.pop_front() {
+            let can_split =
+                depth < rewrite::MAX_SUBSPLIT_DEPTH && rewrite::bisect_section(&chunk).is_some();
+            let max_tries = if can_split { 2 } else { rewrite::TRIES };
+            let seed = run.take_seeds(max_tries);
+            let is_first = base.is_none();
+            let result = self
+                .carried_up_to(
+                    max_tries,
+                    |attempt, missed| {
+                        let req = rewrite::SettingAsk {
+                            setting: &chunk,
+                            opening: if is_first { opening } else { "" },
+                            seconds: run.ask.seconds,
+                            shape: run.ask.shape,
+                            background: run.ask.background,
+                            sights: if is_first { &run.first_and_refs } else { &[] },
+                            prior: base.as_ref(),
+                            seed: seed.wrapping_add(attempt),
+                            missed,
+                        };
+                        rewrite::setting_body(model, &req)
+                    },
+                    rewrite::read_setting,
+                    |part| part.left_out(&chunk),
+                )
+                .await;
+            match result {
+                Ok(part) => {
+                    if let Some(existing) = base.as_mut() {
+                        existing.merge(part);
+                    } else {
+                        base = Some(part);
+                    }
+                }
+                Err(err) if err.splittable() && can_split => {
+                    let (left, right) = rewrite::bisect_section(&chunk).expect("checked");
+                    queue.push_front((right, depth + 1));
+                    queue.push_front((left, depth + 1));
+                }
+                Err(err) => return Err(err.into_message()),
+            }
+        }
+        Ok(base.unwrap_or_default())
+    }
+
+    async fn write_timeline_sections(
+        &self,
+        written: &mut rewrite::Written,
+        sections: Vec<(String, rewrite::SectionTiming)>,
+        index_offset: usize,
+        total_sections: usize,
+        last_frame: Option<&rewrite::Sight>,
+        run: &mut SectionRun<'_>,
+    ) -> Result<(), String> {
+        let model = self.config.llm.model.as_deref();
+        let count = sections.len();
+        let mut queue: VecDeque<(String, rewrite::SectionTiming, usize, bool, usize)> = sections
+            .into_iter()
+            .enumerate()
+            .map(|(i, (text, timing))| (text, timing, index_offset + i + 1, i + 1 == count, 0))
+            .collect();
+        while let Some((text, timing, sec_idx, is_final, depth)) = queue.pop_front() {
+            let can_split =
+                depth < rewrite::MAX_SUBSPLIT_DEPTH && rewrite::bisect_section(&text).is_some();
+            let max_tries = if can_split { 2 } else { rewrite::TRIES };
+            let seed = run.take_seeds(max_tries);
+            let context = rewrite::SectionContext::from_written(written);
+            let section_last = is_final.then_some(last_frame).flatten();
+            let result = self
+                .carried_up_to(
+                    max_tries,
+                    |attempt, missed| {
+                        let req = rewrite::SectionAsk {
+                            instruction: &text,
+                            section_index: sec_idx,
+                            section_total: total_sections.max(sec_idx),
+                            section_timing: timing,
+                            total_seconds: run.ask.seconds,
+                            shape: run.ask.shape,
+                            background: run.ask.background,
+                            last_frame: section_last,
+                            context: &context,
+                            seed: seed.wrapping_add(attempt),
+                            missed,
+                        };
+                        rewrite::section_body(model, &req)
+                    },
+                    rewrite::read_section,
+                    |part| part.left_out(&text),
+                )
+                .await;
+            match result {
+                Ok(part) => written.append_section(part),
+                Err(err) if err.splittable() && can_split => {
+                    let (left, right) = rewrite::bisect_section(&text).expect("checked");
+                    let (t_left, t_right) = rewrite::split_timing(timing, &left, &right);
+                    queue.push_front((right, t_right, sec_idx, is_final, depth + 1));
+                    queue.push_front((left, t_left, sec_idx, false, depth + 1));
+                }
+                Err(err) => return Err(err.into_message()),
+            }
+        }
+        Ok(())
     }
 
     /// Asks the LLM for the parts of the prompt of a still, as [`Self::write`] does for a
@@ -3459,16 +3820,31 @@ impl Desk {
         read: impl Fn(&Value) -> Result<W, String>,
         left_out: impl Fn(&W) -> Vec<String>,
     ) -> Result<W, String> {
+        self.carried_up_to(rewrite::TRIES, body, read, left_out)
+            .await
+            .map_err(CarriedError::into_message)
+    }
+
+    async fn carried_up_to<W>(
+        &self,
+        max_tries: u64,
+        body: impl Fn(u64, &[String]) -> depict::Body,
+        read: impl Fn(&Value) -> Result<W, String>,
+        left_out: impl Fn(&W) -> Vec<String>,
+    ) -> Result<W, CarriedError> {
         let mut last = String::new();
         let mut missed = Vec::new();
         let mut min_tokens = 0_u32;
-        for attempt in 0..rewrite::TRIES {
+        for attempt in 0..max_tries {
             let mut req = body(attempt, &missed);
             if min_tokens > req.max_tokens() {
                 req = req.with_max_tokens(min_tokens);
             }
             let sent_tokens = req.max_tokens();
-            let reply = self.chat(&req, WRITING).await?;
+            let reply = self
+                .chat(&req, WRITING)
+                .await
+                .map_err(CarriedError::Other)?;
             match read(&reply) {
                 Ok(written) => {
                     missed = left_out(&written);
@@ -3484,10 +3860,12 @@ impl Desk {
                 }
             }
         }
-        Err(if missed.is_empty() {
-            last
+        Err(if !missed.is_empty() {
+            CarriedError::Missed(missed)
+        } else if last.contains("finish_reason: length") {
+            CarriedError::Length(last)
         } else {
-            rewrite::unfinished(&missed)
+            CarriedError::Other(last)
         })
     }
 
@@ -3516,7 +3894,7 @@ impl Desk {
                     seed,
                     missed: &[],
                 };
-                let written = self.write(&ask).await?;
+                let written = self.write_video(&ask).await?;
                 let refs = job.pictures.refs.len();
                 let clips = job.chain_clips();
                 if clips > 1 {

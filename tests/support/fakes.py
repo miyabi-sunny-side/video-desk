@@ -591,13 +591,42 @@ class Llm(Base):
             answer = {"pictures": {tag: f"the thing {n}" for n, tag in enumerate(tags, 1)}, "parts": parts,
                       "keeps": "Everything else stays."} if tags else {"parts": parts, "style": "A plain photograph."}
             reply = json.dumps(answer, ensure_ascii=False)
+        elif asked == "video_setting":
+            setting = next((text.split("\n", 1)[1] for text in texts if text.startswith("Setting:\n")), "")
+            told = any(text.startswith("Your last answer left") for text in texts) and not flag("llm_deaf")
+            forgets = open(path("llm_forgets")).read() if flag("llm_forgets") else ""
+            too_long = flag("llm_forgets_over") and len(setting) > int(open(path("llm_forgets_over")).read())
+            if forgets and forgets in setting and (too_long or not told):
+                copied = [piece for piece in setting.split(forgets, 1) if piece]
+            else:
+                copied = [setting] if setting else []
+            shows = {f"<Picture {n}>": f"the thing {n}" for n in range(1, 1 + sum(text.startswith("Reference image") for text in texts))}
+            answer = {"setting": copied, "scene": f"Set in: {setting}", "camera": "A static camera.",
+                      "keeps": "Everything else.", "sounds": "A soft thud. No speech."}
+            if "pictures" in properties:
+                answer = {"pictures": shows, **answer}
+            reply = json.dumps(answer, ensure_ascii=False)
+        elif asked == "video_section":
+            request = next((text.split("\n", 1)[1] for text in texts if text.startswith("Timeline:\n")), "")
+            told = any(text.startswith("Your last answer left") for text in texts) and not flag("llm_deaf")
+            forgets = open(path("llm_forgets")).read() if flag("llm_forgets") else ""
+            too_long = flag("llm_forgets_over") and len(request) > int(open(path("llm_forgets_over")).read())
+            if forgets and forgets in request and (too_long or not told):
+                words = request.split(forgets, 1)
+            else:
+                words = [request]
+            steps = [{"words": words[0], "does": "Next it moves.", "how": "", "seconds": 3, "back": f"「{request}」の続きです。"},
+                     {"words": words[-1] if len(words) > 1 else "", "does": "Then it finishes.", "how": "", "seconds": 2, "back": ""}]
+            reply = json.dumps({"setting": [], "steps": steps, "camera": "", "keeps": "", "sounds": ""}, ensure_ascii=False)
         else:
             # the timeline, and the setting beside it when there is one
             part = lambda head: next((text.split("\n", 1)[1] for text in texts if text.startswith(head + ":\n")), "")
             request, setting = part("Timeline"), part("Setting")
             told = any(text.startswith("Your last answer left") for text in texts) and not flag("llm_deaf")
+            forgets = open(path("llm_forgets")).read() if flag("llm_forgets") else ""
+            too_long = flag("llm_forgets_over") and len(request) > int(open(path("llm_forgets_over")).read())
             # the user's words each step carries: all of them, or what stands around the forgotten part
-            words = request.split(open(path("llm_forgets")).read(), 1) if flag("llm_forgets") and not told else [request]
+            words = request.split(forgets, 1) if forgets and forgets in request and (too_long or not told) else [request]
             shows = {f"<Picture {n}>": f"the thing {n}" for n in range(1, 1 + sum(text.startswith("Reference image") for text in texts))}
             steps = [{"words": words[0], "does": "It begins.", "how": "Slowly.", "seconds": 2, "back": f"「{request}」の動画です。"},
                      {"words": words[-1] if len(words) > 1 else "", "does": "It happens.", "how": "", "seconds": 3, "back": ""}]

@@ -1379,7 +1379,7 @@ async fn words_the_llm_left_out_are_asked_for_again_and_fail_the_take_when_they_
 }
 
 #[tokio::test]
-async fn a_long_30s_japanese_prompt_gets_enough_llm_tokens_without_json_truncation() {
+async fn a_long_30s_japanese_prompt_splits_into_sections_and_completes_all_clips() {
     let mut rig = Rig::stand_ins();
     let yaml = format!(
         "comfyui: http://127.0.0.1:{}\nllm:\n  url: http://127.0.0.1:{}/v1\nmodel:\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n{ONE}video:\n  seconds: [1, 3, 5, 8, 15, 22, 30]\n  default_seconds: 5\n",
@@ -1407,14 +1407,178 @@ async fn a_long_30s_japanese_prompt_gets_enough_llm_tokens_without_json_truncati
         "all 7 clip prompts were produced: {job}"
     );
     let asked = rig.posts("llm", "/v1/chat/completions");
-    assert_eq!(
-        asked.len(),
-        1,
-        "completed on the first attempt without truncation"
+    let setting_calls: Vec<_> = asked
+        .iter()
+        .filter(|req| req["asked"] == "video_setting")
+        .collect();
+    let section_calls: Vec<_> = asked
+        .iter()
+        .filter(|req| req["asked"] == "video_section")
+        .collect();
+    assert!(
+        setting_calls.len() >= 2,
+        "long setting must split into multiple video_setting chunks: {asked:?}"
     );
     assert!(
-        asked[0]["max_tokens"].as_u64().unwrap_or(0) >= 8192,
-        "30s long prompt must request >= 8192 max_tokens: {asked:?}"
+        section_calls.len() >= 3,
+        "long timeline must split into multiple video_section chunks: {asked:?}"
+    );
+    assert!(
+        asked
+            .iter()
+            .all(|req| req["max_tokens"].as_u64().unwrap_or(0) >= 4096),
+        "every chunk call must request >= 4096 max_tokens: {asked:?}"
+    );
+}
+
+#[tokio::test]
+async fn long_video_retries_only_the_section_that_missed_words_and_bisects_when_retries_still_miss()
+{
+    let mut rig = Rig::stand_ins();
+    let yaml = format!(
+        "comfyui: http://127.0.0.1:{}\nllm:\n  url: http://127.0.0.1:{}/v1\nmodel:\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n{ONE}video:\n  seconds: [1, 3, 5, 8, 15, 22, 30]\n  default_seconds: 5\n",
+        rig.comfy, rig.llm,
+    );
+    rig.start(&yaml).await;
+
+    let sec1 = "【0〜10秒】白い床の上で彼女が両手を腰に当てて立ち、リズムに合わせて肩を左右に揺らす。右足を一歩前に踏み出してカメラへ笑顔を向ける。左手を軽く振って合図を送り、その場で小さくステップを踏む。";
+    let sec2 = "【10〜20秒】右手を高く掲げながら左へ3歩サイドステップし、その場で大きくジャンプする。着地と同時に両腕を水平に広げて胸を張り、素早く右回りに一回転ターンを決める。ツインテールが大きく横に広がる。";
+    let sec3 = "【20〜30秒】カメラへ向かって明るく叫びながら2歩駆け寄り、両手でハートを作ってウインクする。後ろへ軽やかにステップバックし、最後に右手を斜め上に突き上げて決めポーズを保つ。";
+    let timeline = format!("{sec1}\n\n{sec2}\n\n{sec3}");
+
+    // Case 1: Only section 2 misses a phrase on its first try -> sections 1 and 3 are never retried.
+    rig.set("llm_forgets", "右回りに一回転ターン");
+    let id = rig
+        .ordered(
+            reqwest::multipart::Form::new()
+                .text("instruction", timeline.clone())
+                .text("seconds", "30"),
+        )
+        .await;
+    let job = rig.reaches(&id, "done").await;
+    assert_eq!(job["chain_clips"], 7, "chained into 7 clips: {job}");
+    let asked = rig.posts("llm", "/v1/chat/completions");
+    assert_eq!(
+        asked.len(),
+        4,
+        "3 sections + 1 retry for section 2 only (no wasted rebuild of section 1 or 3): {asked:?}"
+    );
+    assert_eq!(
+        asked[0]["asked"], "video_prompt",
+        "section 1 opens the video"
+    );
+    assert_eq!(asked[1]["asked"], "video_section", "section 2 first try");
+    assert_eq!(
+        asked[2]["asked"], "video_section",
+        "section 2 targeted retry"
+    );
+    assert_eq!(asked[3]["asked"], "video_section", "section 3 single try");
+
+    // Case 2: Section 2 keeps dropping the phrase whenever a section exceeds 80 chars -> adaptive
+    // bisection splits section 2 into two smaller halves and passes without rebuilding section 1.
+    rig.set("llm_forgets_over", "80");
+    let id2 = rig
+        .ordered(
+            reqwest::multipart::Form::new()
+                .text("instruction", timeline)
+                .text("seconds", "30"),
+        )
+        .await;
+    let job2 = rig.reaches(&id2, "done").await;
+    assert_eq!(
+        job2["chain_clips"], 7,
+        "completed after adaptive bisection: {job2}"
+    );
+    let asked_all = rig.posts("llm", "/v1/chat/completions");
+    let run2 = &asked_all[4..];
+    let sec1_calls = run2
+        .iter()
+        .filter(|req| req["asked"] == "video_prompt")
+        .count();
+    assert_eq!(
+        sec1_calls, 1,
+        "section 1 stays untouched when section 2 bisects: {run2:?}"
+    );
+    assert!(
+        run2.len() >= 6,
+        "section 2 failed twice then bisected into smaller passing halves: {run2:?}"
+    );
+}
+
+#[tokio::test]
+async fn long_setting_sends_first_and_refs_once_and_last_frame_only_to_final_section() {
+    let mut rig = Rig::stand_ins();
+    let yaml = format!(
+        "comfyui: http://127.0.0.1:{}\nllm:\n  url: http://127.0.0.1:{}/v1\nmodel:\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n{ONE}video:\n  seconds: [1, 3, 5, 8, 15, 22, 30]\n  default_seconds: 5\n",
+        rig.comfy, rig.llm,
+    );
+    rig.start(&yaml).await;
+
+    let setting = "明るい白いタイルのダンススタジオ。設定画のキャラクターが白いパーカーを着ている。天井から均一な照明が差し込み、壁一面には大きな鏡が張られている。床には反射が映り、後ろのスピーカーから音楽が鳴っている。".repeat(3);
+    let timeline = [
+        "【0〜10秒】カメラの前で右手を高く上げてリズムを取り、左足を一歩前に踏み出して明るい笑顔を向ける。腰を軽く左右に揺らしながら肩を弾ませ、左手を腰に添えて軽快にステップを踏み続け、視線を正面に保つ。",
+        "【10〜20秒】その場で素早く右回りに一回転ターンを決め、着地と同時に両腕を大きく水平に広げて前へ二歩ステップする。髪とパーカーの裾が動きに合わせて大きく揺れ、視線をカメラに戻しながら胸を張る。",
+        "【20〜30秒】最後に後ろへ軽やかに二歩下がりながらカメラへ明るくウインクし、右手を斜め上に力強く掲げて胸を張る。左手を腰に当てたまま、満面の笑顔でその決めポーズを最後までしっかりと保つ。",
+    ]
+    .join("\n\n");
+
+    let img = png(64, 36);
+    let id = rig
+        .ordered(
+            reqwest::multipart::Form::new()
+                .text("setting", setting)
+                .text("instruction", timeline)
+                .text("seconds", "30")
+                .part("first", file(img.clone(), "first.png"))
+                .part("last", file(img.clone(), "last.png"))
+                .part("ref", file(img, "ref.png")),
+        )
+        .await;
+    let job = rig.reaches(&id, "done").await;
+    assert_eq!(
+        job["chain_clips"], 7,
+        "30s video chains into 7 clips: {job}"
+    );
+    let asked = rig.posts("llm", "/v1/chat/completions");
+    let setting_calls: Vec<_> = asked
+        .iter()
+        .filter(|r| r["asked"] == "video_setting")
+        .collect();
+    let section_calls: Vec<_> = asked
+        .iter()
+        .filter(|r| r["asked"] == "video_section")
+        .collect();
+    assert!(setting_calls.len() >= 2, "setting split: {asked:?}");
+    assert_eq!(section_calls.len(), 3, "3 explicit sections: {asked:?}");
+
+    // First setting chunk receives First + Reference (2 images), NOT Last.
+    assert_eq!(
+        setting_calls[0]["images"].as_array().map(Vec::len),
+        Some(2),
+        "first setting chunk sees first+ref: {:?}",
+        setting_calls[0]
+    );
+    assert!(
+        setting_calls[1..]
+            .iter()
+            .all(|r| r["images"].as_array().is_some_and(Vec::is_empty)),
+        "continuation setting chunks resend no images: {setting_calls:?}"
+    );
+    // Middle timeline sections send no images; final section receives Last frame (1 image).
+    assert!(
+        section_calls[..section_calls.len() - 1]
+            .iter()
+            .all(|r| r["images"].as_array().is_some_and(Vec::is_empty)),
+        "non-final timeline sections send no images: {section_calls:?}"
+    );
+    assert_eq!(
+        section_calls
+            .last()
+            .and_then(|r| r["images"].as_array())
+            .map(Vec::len),
+        Some(1),
+        "final timeline section receives Last frame: {:?}",
+        section_calls.last()
     );
 }
 
