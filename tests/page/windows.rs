@@ -697,6 +697,229 @@ async fn refine_modal_chains_8step_and_2x_upscale(page: Arc<Page>, desk: Arc<Rig
     .await;
 }
 
+async fn create_refmod_with_assets(desk: &Rig, name: &str, asset_ids: &[String], summary: &str) {
+    let mut form = reqwest::multipart::Form::new()
+        .text("name", name.to_owned())
+        .text("resolution", "1024")
+        .text("description", summary.to_owned())
+        .text("auto_describe", "false");
+    for id in asset_ids {
+        form = form.text("ref", format!("asset:{id}"));
+    }
+    let answer = desk
+        .http
+        .post(desk.url("/api/refmods"))
+        .multipart(form)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status(), 201, "create refmod {name}");
+}
+
+fn seed_external_refmod_bundle(desk: &Rig, name: &str, members: usize) {
+    let list: Vec<Value> = (1..=members)
+        .map(|i| {
+            json!({
+                "name": format!("{name}_{i:02}"),
+                "kind": "image",
+                "latent_t": 1,
+                "latent_h": 32,
+                "latent_w": 32,
+                "description": "External bundle member"
+            })
+        })
+        .collect();
+    let meta = json!({
+        "_format_version": 5,
+        "kind": "bundle",
+        "name": name,
+        "members": list
+    });
+    let header = json!({"__metadata__": {"refmod_meta": meta.to_string()}}).to_string();
+    let mut bytes = (header.len() as u64).to_le_bytes().to_vec();
+    bytes.extend_from_slice(header.as_bytes());
+    std::fs::write(
+        desk.path(&format!("refmods_root/{name}.safetensors")),
+        &bytes,
+    )
+    .unwrap();
+}
+
+async fn check_refmod_studio_layout(page: &Page, studio: &str) {
+    for (theme, width) in LOOKS_AT_800 {
+        let at = format!("refmod-studio {theme} {width}");
+        page.look(theme, width, 800).await;
+        nothing_spills(page, &at).await;
+        let horizontal_overflow = page
+            .js(
+                "const d = desk.dialog('RefMod「moka_studio」'); return d.scrollWidth > d.clientWidth;",
+                Value::Null,
+            )
+            .await;
+        assert_eq!(horizontal_overflow, json!(false), "{at}: modal overflow");
+        assert_eq!(
+            page.js(UNDER, json!([studio])).await,
+            json!([]),
+            "{at}: under"
+        );
+        let frame = box_of(page, studio, Value::Null).await;
+        for part in [
+            format!("desk.one('button', 'ライブラリ', {studio})"),
+            format!("desk.one('button', '英語へ翻訳', {studio})"),
+            format!("desk.one('button', '別名コピーして再生成', {studio})"),
+            format!("desk.one('button', '上書き再生成', {studio})"),
+        ] {
+            let found = box_of(page, &part, Value::Null).await;
+            within(
+                found,
+                frame[0],
+                frame[0] + frame[2],
+                &format!("{at}: {part}"),
+            );
+        }
+        page.mouse("moved", 1.0, 799.0, "none").await;
+        page.shot(&format!("refmod-studio-{theme}-{width}"), false)
+            .await;
+    }
+}
+
+async fn check_refmod_studio_decode(page: &Page) {
+    let ext_label = "desk.one('checkbox', 'ext_bundle').closest('label')";
+    shows(page, ext_label, Value::Null).await;
+    press(page, ext_label, Value::Null, "right").await;
+    click(
+        page,
+        "desk.one('menuitem', '編集・作り込み', desk.one('menu', 'RefMod「ext_bundle」の操作'))",
+        Value::Null,
+    )
+    .await;
+    let ext_studio = "desk.dialog('RefMod「ext_bundle」')";
+    shows(page, ext_studio, Value::Null).await;
+    click(
+        page,
+        &format!("desk.one('button', 'VAE 復元', {ext_studio})"),
+        Value::Null,
+    )
+    .await;
+    page.until(
+        "VAE decode loads 2 real preview thumbnails",
+        "const d = desk.dialog('RefMod「ext_bundle」'); \
+         const imgs = [...d.querySelectorAll('.studio-tile img')]; \
+         return imgs.length === 2 && imgs.every((i) => i.complete && i.naturalWidth > 0) && d.textContent.includes('VAE から 2 枚を復元しました');",
+        Value::Null,
+    )
+    .await;
+    page.shot("refmod-studio-decoded-dark-1280", false).await;
+}
+
+async fn refmod_studio_edits_translates_rebakes_and_decodes_in_both_themes(
+    page: Arc<Page>,
+    desk: Arc<Rig>,
+) {
+    page.open(&desk.url("/")).await;
+    page.look("dark", 1280, 800).await;
+
+    click(
+        &page,
+        "document.querySelector('details.more > summary')",
+        Value::Null,
+    )
+    .await;
+    let moka_label = "desk.one('checkbox', 'moka_studio').closest('label')";
+    shows(&page, moka_label, Value::Null).await;
+
+    press(&page, moka_label, Value::Null, "right").await;
+    click(
+        &page,
+        "desk.one('menuitem', '編集・作り込み', desk.one('menu', 'RefMod「moka_studio」の操作'))",
+        Value::Null,
+    )
+    .await;
+    let studio = "desk.dialog('RefMod「moka_studio」')";
+    shows(&page, studio, Value::Null).await;
+    page.until(
+        "both studio thumbnails finish loading",
+        "const imgs = [...desk.dialog('RefMod「moka_studio」').querySelectorAll('.studio-tile img')]; \
+         return imgs.length === 2 && imgs.every((i) => i.complete && i.naturalWidth > 0);",
+        Value::Null,
+    )
+    .await;
+
+    check_refmod_studio_layout(&page, studio).await;
+
+    // Reorder #1 -> #2, translate JP memo via fake LLM, switch to 2048px, overwrite rebake
+    page.look("dark", 1280, 800).await;
+    click(
+        &page,
+        &format!("desk.one('button', '1 番目を次へ移動', {studio})"),
+        Value::Null,
+    )
+    .await;
+    fill(
+        &page,
+        "desk.dialog('RefMod「moka_studio」').querySelector('input[aria-label=\"日本語メモ\"]')",
+        "銀髪ショート・青い目・黒ジャケット",
+    )
+    .await;
+    click(
+        &page,
+        &format!("desk.one('button', '英語へ翻訳', {studio})"),
+        Value::Null,
+    )
+    .await;
+    page.until(
+        "translation fills English description",
+        "const d = desk.dialog('RefMod「moka_studio」'); \
+         const ta = d.querySelector('textarea'); \
+         return ta && ta.value.includes('English:') && d.textContent.includes('英語の外見要約へ反映しました');",
+        Value::Null,
+    )
+    .await;
+    click(
+        &page,
+        &format!("desk.one('radio', '2048px', {studio}).closest('label')"),
+        Value::Null,
+    )
+    .await;
+    click(
+        &page,
+        &format!("desk.one('button', '上書き再生成', {studio})"),
+        Value::Null,
+    )
+    .await;
+    page.until(
+        "overwrite rebake updates resolution badge and notice",
+        "const d = desk.dialog('RefMod「moka_studio」'); \
+         return d.textContent.includes('上書き再生成しました') && d.textContent.includes('2048px');",
+        Value::Null,
+    )
+    .await;
+
+    // Save-as-copy -> moka_studio_v2
+    click(
+        &page,
+        &format!("desk.one('button', '別名コピーして再生成', {studio})"),
+        Value::Null,
+    )
+    .await;
+    page.until(
+        "copy rebake creates moka_studio_v2",
+        "const d = desk.dialog('RefMod「moka_studio」'); \
+         return d.textContent.includes('moka_studio_v2') && d.textContent.includes('別名作成しました');",
+        Value::Null,
+    )
+    .await;
+    page.key("Escape").await;
+    page.until(
+        "studio closed",
+        &format!("return {studio} === null;"),
+        Value::Null,
+    )
+    .await;
+    shows(&page, "desk.one('checkbox', 'moka_studio_v2')", Value::Null).await;
+    check_refmod_studio_decode(&page).await;
+}
+
 pub(super) const GROUPS: &[Group] = &[
     (
         set_up!(|desk| {
@@ -803,5 +1026,23 @@ pub(super) const GROUPS: &[Group] = &[
                 rough_04mp_uses_rough_1mp_finish_not_cut_modal
             ),
         ],
+    ),
+    (
+        set_up!(|desk| {
+            let a1 = add_asset(&desk, "moka_front.png", Some("default"), png(48, 48)).await;
+            let a2 = add_asset(&desk, "moka_side.png", Some("default"), png(48, 36)).await;
+            create_refmod_with_assets(
+                &desk,
+                "moka_studio",
+                &[a1, a2],
+                "2D anime character with silver hair and dark jacket.",
+            )
+            .await;
+            seed_external_refmod_bundle(&desk, "ext_bundle", 2);
+        }),
+        &[test!(
+            "refmod studio edits sources, translates, rebakes, copies, and VAE-decodes in both themes",
+            refmod_studio_edits_translates_rebakes_and_decodes_in_both_themes
+        )],
     ),
 ];

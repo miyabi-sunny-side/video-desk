@@ -12,14 +12,17 @@
             "url": "/api/assets/e3df9ed02496e8ed"
           }
         ],
+        "can_decode": true,
         "can_manage": false,
+        "can_overwrite": false,
         "description": "2D anime girl with white hair and twin-cat choker.",
         "dir": "",
         "kind": "image",
         "members": 1,
         "name": "moka",
         "resolution": 1024,
-        "tokens": 1024
+        "tokens": 1024,
+        "updated_unix": 1800000000
       }
     ],
     "refmods": [

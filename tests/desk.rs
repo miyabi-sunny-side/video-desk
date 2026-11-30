@@ -9134,7 +9134,10 @@ mod samples {
         "picture",
         "refined",
         "refmod-created",
+        "refmod-decoded",
         "refmod-deleted",
+        "refmod-rebaked",
+        "refmod-translated",
         "refmod-updated",
         "refmods",
         "refused",
@@ -9629,6 +9632,62 @@ mod samples {
             .await;
         samples
             .ask(&rig, "label-removed", "DELETE", &path, Sent::Nothing)
+            .await;
+        samples.compare();
+    }
+
+    #[tokio::test]
+    async fn the_answers_about_refmod_studio_are_the_samples() {
+        let rig = Rig::set_up(Setup {
+            offer: Offer::Stills,
+            refmod_zoning: true,
+            ..Setup::default()
+        })
+        .await;
+        let mut samples = Samples::default();
+        let create_form = Form::new()
+            .text("name", "moka")
+            .text("resolution", "1024")
+            .text("auto_describe", "false")
+            .part("ref", file(png(64, 36), "sheet.png"));
+        let res = rig
+            .http
+            .post(rig.url("/api/refmods"))
+            .multipart(create_form)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status().as_u16(), 201);
+        let rebake_form = Form::new()
+            .text("resolution", "2048")
+            .text("description", "Handwritten appearance summary.")
+            .part("ref", file(png(80, 40), "sheet2.png"));
+        samples
+            .ask(
+                &rig,
+                "refmod-rebaked",
+                "PUT",
+                "/api/refmods/alt/moka",
+                Sent::Form(rebake_form),
+            )
+            .await;
+        samples
+            .ask(
+                &rig,
+                "refmod-translated",
+                "POST",
+                "/api/refmod-translate",
+                Sent::Json(json!({"text": "銀髪ショート・青い目", "name": "alt/moka"})),
+            )
+            .await;
+        samples
+            .ask(
+                &rig,
+                "refmod-decoded",
+                "POST",
+                "/api/refmod-decode",
+                Sent::Json(json!({"name": "alt/moka"})),
+            )
             .await;
         samples.compare();
     }
@@ -13023,6 +13082,210 @@ model:
         let after_del: Value = del_res.json().await.expect("json");
         assert_eq!(after_del["refmods"], json!([]));
         assert!(!rig.path("refmods_root/alt/moka_v2.safetensors").exists());
+    }
+
+    fn find_refmod_item<'a>(body: &'a Value, name: &str) -> &'a Value {
+        body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["name"] == name)
+            .unwrap_or_else(|| panic!("missing RefMod item {name} in {body}"))
+    }
+
+    #[tokio::test]
+    async fn refmod_studio_zoning_decode_and_translate_persist_across_restart() {
+        let mut rig = Rig::set_up(Setup {
+            offer: Offer::Stills,
+            refmod_zoning: true,
+            ..Setup::default()
+        })
+        .await;
+
+        let ext_meta = json!({
+            "_format_version": 5,
+            "kind": "bundle",
+            "name": "shared_ext",
+            "members": [
+                {"name": "shared_ext_01", "kind": "image", "latent_t": 1, "latent_h": 32, "latent_w": 32, "description": "External bundle note"},
+                {"name": "shared_ext_02", "kind": "image", "latent_t": 1, "latent_h": 32, "latent_w": 32, "description": "External bundle note"}
+            ]
+        });
+        let ext_header = json!({"__metadata__": {"refmod_meta": ext_meta.to_string()}}).to_string();
+        let mut ext_bytes = (ext_header.len() as u64).to_le_bytes().to_vec();
+        ext_bytes.extend_from_slice(ext_header.as_bytes());
+        std::fs::write(rig.path("refmods_root/shared_ext.safetensors"), &ext_bytes).unwrap();
+
+        let (st, listed) = rig.get("/api/refmods").await;
+        assert_eq!(st, 200);
+        let shared = find_refmod_item(&listed, "shared_ext");
+        assert_eq!(shared["can_manage"], true);
+        assert_eq!(shared["can_overwrite"], false);
+        assert_eq!(shared["can_decode"], true);
+        assert_eq!(shared["members"], 2);
+        assert_eq!(shared["assets"].as_array().unwrap().len(), 0);
+        assert!(shared["updated_unix"].as_u64().unwrap_or(0) > 0);
+
+        let bad_overwrite = Form::new()
+            .text("resolution", "1024")
+            .part("ref", file(png(64, 36), "p1.png"));
+        let res = rig
+            .http
+            .put(rig.url("/api/refmods/shared_ext"))
+            .multipart(bad_overwrite)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status().as_u16(), 403);
+
+        let (st, decoded) = rig
+            .send(
+                Method::POST,
+                "/api/refmod-decode",
+                json!({"name": "shared_ext"}),
+            )
+            .await;
+        assert_eq!(st, 200, "{decoded}");
+        let dec_item = find_refmod_item(&decoded, "shared_ext");
+        let dec_assets = dec_item["assets"].as_array().unwrap();
+        assert_eq!(dec_assets.len(), 2, "{dec_item}");
+        assert_ne!(dec_assets[0]["id"], dec_assets[1]["id"]);
+        assert_eq!(dec_item["description"], "External bundle note");
+
+        let (st, tr) = rig
+            .send(
+                Method::POST,
+                "/api/refmod-translate",
+                json!({"text": "銀髪ショート・青い目・黒いジャケット", "name": "hero"}),
+            )
+            .await;
+        assert_eq!(st, 200, "{tr}");
+        assert_eq!(
+            tr["description"],
+            "English: 銀髪ショート・青い目・黒いジャケット"
+        );
+        let (st_empty, _) = rig
+            .send(
+                Method::POST,
+                "/api/refmod-translate",
+                json!({"text": "   "}),
+            )
+            .await;
+        assert_eq!(st_empty, 400);
+
+        rig.kill_server(KILL);
+        rig.start_server().await;
+        let (st, after) = rig.get("/api/refmods").await;
+        assert_eq!(st, 200);
+        assert_eq!(
+            find_refmod_item(&after, "shared_ext")["assets"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+
+    async fn send_refmod_form(rig: &Rig, method: Method, path: &str, form: Form) -> (u16, Value) {
+        let res = rig
+            .http
+            .request(method, rig.url(path))
+            .multipart(form)
+            .send()
+            .await
+            .unwrap();
+        let status = res.status().as_u16();
+        let body: Value = res.json().await.unwrap();
+        (status, body)
+    }
+
+    #[tokio::test]
+    async fn refmod_studio_rebake_and_copy_persist_across_restart() {
+        let mut rig = Rig::set_up(Setup {
+            offer: Offer::Stills,
+            refmod_zoning: true,
+            ..Setup::default()
+        })
+        .await;
+
+        let llm_before = rig.posts("llm", "/v1/chat/completions").len();
+        let create_form = Form::new()
+            .text("name", "hero")
+            .text("resolution", "1024")
+            .text("auto_describe", "false")
+            .text("create_only", "true")
+            .part("ref", file(png(64, 36), "a.png"))
+            .part("ref", file(png(80, 40), "b.png"));
+        let (st, created) = send_refmod_form(&rig, Method::POST, "/api/refmods", create_form).await;
+        assert_eq!(st, 201);
+        assert_eq!(created["name"], "alt/hero");
+        assert_eq!(rig.posts("llm", "/v1/chat/completions").len(), llm_before);
+        let hero_item = find_refmod_item(&created, "alt/hero");
+        assert_eq!(hero_item["can_overwrite"], true);
+        assert_eq!(hero_item["description"], "");
+        let orig_assets = hero_item["assets"].as_array().unwrap();
+        let id_a = orig_assets[0]["id"].as_str().unwrap().to_owned();
+        let id_b = orig_assets[1]["id"].as_str().unwrap().to_owned();
+
+        let dup_form = Form::new()
+            .text("name", "hero")
+            .text("create_only", "true")
+            .text("ref", format!("asset:{id_a}"));
+        let (dup_st, _) = send_refmod_form(&rig, Method::POST, "/api/refmods", dup_form).await;
+        assert_eq!(dup_st, 409);
+
+        let rebake_form = Form::new()
+            .text("resolution", "2048")
+            .text("description", "Handwritten English description.")
+            .text("ref", format!("asset:{id_b}"))
+            .part("ref", file(png(96, 48), "c.png"));
+        let (put_st, rebaked) =
+            send_refmod_form(&rig, Method::PUT, "/api/refmods/alt/hero", rebake_form).await;
+        assert_eq!(put_st, 200);
+        let rebaked_item = find_refmod_item(&rebaked, "alt/hero");
+        assert_eq!(rebaked_item["resolution"], 2048);
+        assert_eq!(
+            rebaked_item["description"],
+            "Handwritten English description."
+        );
+        let rebaked_assets = rebaked_item["assets"].as_array().unwrap();
+        assert_eq!(rebaked_assets[0]["id"], id_b);
+        assert_ne!(rebaked_assets[1]["id"], id_a);
+        let id_c = rebaked_assets[1]["id"].as_str().unwrap().to_owned();
+
+        let copy_form = Form::new()
+            .text("name", "hero_v2")
+            .text("resolution", "1024")
+            .text("description", "Variant v2 notes.")
+            .text("auto_describe", "false")
+            .text("create_only", "true")
+            .text("ref", format!("asset:{id_c}"));
+        let (copy_st, copied) =
+            send_refmod_form(&rig, Method::POST, "/api/refmods", copy_form).await;
+        assert_eq!(copy_st, 201);
+        assert_eq!(copied["name"], "alt/hero_v2");
+
+        rig.kill_server(KILL);
+        rig.start_server().await;
+        let (st, after) = rig.get("/api/refmods").await;
+        assert_eq!(st, 200);
+        let hero_after = find_refmod_item(&after, "alt/hero");
+        assert_eq!(hero_after["resolution"], 2048);
+        assert_eq!(
+            hero_after["description"],
+            "Handwritten English description."
+        );
+        let ids_after: Vec<&str> = hero_after["assets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids_after, vec![id_b.as_str(), id_c.as_str()]);
+        assert_eq!(
+            find_refmod_item(&after, "alt/hero_v2")["assets"][0]["id"],
+            id_c
+        );
     }
 
     #[tokio::test]

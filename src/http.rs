@@ -89,9 +89,13 @@ pub fn app(desk: Arc<Desk>) -> Router {
         .route("/assets/{id}", get(asset_image).delete(delete_asset))
         .route("/assets/{id}/thumb", get(asset_thumb))
         .route("/refmods", get(list_refmods).post(create_refmod))
+        .route("/refmod-translate", post(translate_refmod))
+        .route("/refmod-decode", post(decode_refmod))
         .route(
             "/refmods/{*name}",
-            patch(update_refmod).delete(delete_refmod),
+            put(rebake_refmod)
+                .patch(update_refmod)
+                .delete(delete_refmod),
         )
         .route("/hold", get(standing).put(hold_queue).delete(resume_queue))
         .fallback(api_not_found);
@@ -1675,53 +1679,87 @@ async fn list_refmods(State(desk): State<Arc<Desk>>) -> Json<Value> {
     Json(json!({"available": available, "refmods": refmods, "items": items}))
 }
 
-async fn create_refmod(State(desk): State<Arc<Desk>>, mut multipart: Multipart) -> Response {
-    let invalid = |message: String| problem(StatusCode::BAD_REQUEST, "invalid", message);
-    let mut name = String::new();
-    let mut resolution: u32 = 1024;
-    let mut description: Option<String> = None;
-    let mut refs: Vec<Source> = Vec::new();
-    while let Some(part) = match multipart.next_field().await {
-        Ok(part) => part,
-        Err(e) => return invalid(e.to_string()),
-    } {
+struct ParsedRefmodForm {
+    name: String,
+    resolution: u32,
+    description: Option<String>,
+    auto_describe: Option<bool>,
+    create_only: bool,
+    refs: Vec<Source>,
+}
+
+fn parse_bool_field(field: &str, value: &str) -> Result<bool, String> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" => Ok(true),
+        "0" | "false" | "no" => Ok(false),
+        _ => Err(format!("{field}: {value:?} is not understood")),
+    }
+}
+
+async fn parse_refmod_multipart(mut multipart: Multipart) -> Result<ParsedRefmodForm, String> {
+    let mut form = ParsedRefmodForm {
+        name: String::new(),
+        resolution: 1024,
+        description: None,
+        auto_describe: None,
+        create_only: false,
+        refs: Vec::new(),
+    };
+    while let Some(part) = multipart.next_field().await.map_err(|e| e.to_string())? {
         let field_name = part.name().unwrap_or("").to_owned();
         if let Some(file) = part.file_name() {
             let handed = file.to_owned();
-            let bytes = match part.bytes().await {
-                Ok(b) => b,
-                Err(e) => return invalid(e.to_string()),
-            };
+            let bytes = part.bytes().await.map_err(|e| e.to_string())?;
             if field_name != "ref" {
-                return invalid(format!("unknown file field {field_name:?}"));
+                return Err(format!("unknown file field {field_name:?}"));
             }
-            refs.push(Source::Upload {
+            form.refs.push(Source::Upload {
                 bytes: bytes.to_vec(),
                 name: Some(handed),
             });
             continue;
         }
-        let value = match part.text().await {
-            Ok(v) => v,
-            Err(e) => return invalid(e.to_string()),
-        };
+        let value = part.text().await.map_err(|e| e.to_string())?;
         match field_name.as_str() {
-            "name" => name = value,
-            "description" => description = Some(value),
-            "resolution" if value.trim().is_empty() => {}
-            "resolution" => match value.trim().parse::<u32>() {
-                Ok(r) => resolution = r,
-                Err(_) => return invalid(format!("resolution: {value:?} is not understood")),
-            },
+            "name" => form.name = value,
+            "description" => form.description = Some(value),
+            "resolution" | "auto_describe" | "create_only" if value.trim().is_empty() => {}
+            "resolution" => {
+                form.resolution = value
+                    .trim()
+                    .parse::<u32>()
+                    .map_err(|_| format!("resolution: {value:?} is not understood"))?;
+            }
+            "auto_describe" => {
+                form.auto_describe = Some(parse_bool_field("auto_describe", &value)?);
+            }
+            "create_only" => {
+                form.create_only = parse_bool_field("create_only", &value)?;
+            }
             "ref" => match Source::parse(&value) {
-                Some(src) => refs.push(src),
-                None => return invalid(format!("ref: {value:?} is not understood")),
+                Some(src) => form.refs.push(src),
+                None => return Err(format!("ref: {value:?} is not understood")),
             },
-            _ => return invalid(format!("unknown field {field_name:?}")),
+            _ => return Err(format!("unknown field {field_name:?}")),
         }
     }
+    Ok(form)
+}
+
+async fn create_refmod(State(desk): State<Arc<Desk>>, multipart: Multipart) -> Response {
+    let form = match parse_refmod_multipart(multipart).await {
+        Ok(form) => form,
+        Err(message) => return problem(StatusCode::BAD_REQUEST, "invalid", message),
+    };
     match desk
-        .create_refmod(&name, refs, resolution, description.as_deref())
+        .create_refmod(
+            &form.name,
+            form.refs,
+            form.resolution,
+            form.description.as_deref(),
+            form.auto_describe.unwrap_or(true),
+            form.create_only,
+        )
         .await
     {
         Ok((created, items)) => {
@@ -1731,6 +1769,82 @@ async fn create_refmod(State(desk): State<Arc<Desk>>, mut multipart: Multipart) 
                 Json(json!({"name": created, "refmods": refmods, "items": items})),
             )
                 .into_response()
+        }
+        Err(err) => refmod_error(err),
+    }
+}
+
+async fn rebake_refmod(
+    State(desk): State<Arc<Desk>>,
+    Path(name): Path<String>,
+    multipart: Multipart,
+) -> Response {
+    let target = name.trim_start_matches('/');
+    let form = match parse_refmod_multipart(multipart).await {
+        Ok(form) => form,
+        Err(message) => return problem(StatusCode::BAD_REQUEST, "invalid", message),
+    };
+    match desk
+        .rebake_refmod(
+            target,
+            form.refs,
+            form.resolution,
+            form.description.as_deref(),
+            form.auto_describe.unwrap_or(false),
+        )
+        .await
+    {
+        Ok((updated, items)) => {
+            let refmods: Vec<String> = items.iter().map(|i| i.name.clone()).collect();
+            Json(json!({"name": updated, "refmods": refmods, "items": items})).into_response()
+        }
+        Err(err) => refmod_error(err),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TranslateRefmodRequest {
+    text: String,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+async fn translate_refmod(
+    State(desk): State<Arc<Desk>>,
+    Json(body): Json<TranslateRefmodRequest>,
+) -> Response {
+    if body.text.trim().is_empty() {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "invalid",
+            "translation text is empty".to_owned(),
+        );
+    }
+    match desk
+        .translate_refmod_description(&body.text, body.name.as_deref())
+        .await
+    {
+        Ok(description) => Json(json!({"description": description})).into_response(),
+        Err(message) => problem(StatusCode::BAD_GATEWAY, "llm", message),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DecodeRefmodRequest {
+    name: String,
+}
+
+async fn decode_refmod(
+    State(desk): State<Arc<Desk>>,
+    Json(body): Json<DecodeRefmodRequest>,
+) -> Response {
+    let target = body.name.trim().trim_start_matches('/');
+    match desk.decode_refmod(target).await {
+        Ok((decoded, items)) => {
+            let refmods: Vec<String> = items.iter().map(|i| i.name.clone()).collect();
+            Json(json!({"name": decoded, "refmods": refmods, "items": items})).into_response()
         }
         Err(err) => refmod_error(err),
     }
@@ -1813,6 +1927,24 @@ fn refmod_error(err: RefmodCreateError) -> Response {
             StatusCode::BAD_REQUEST,
             "invalid_refmod",
             "name must be 1..=64 ASCII letters, digits, _ or -".to_owned(),
+            None,
+        ),
+        RefmodCreateError::NotAllowed => (
+            StatusCode::FORBIDDEN,
+            "refmod_not_allowed",
+            "RefMod is outside this instance's configured directories".to_owned(),
+            None,
+        ),
+        RefmodCreateError::NotManaged => (
+            StatusCode::BAD_REQUEST,
+            "refmod_not_managed",
+            "this RefMod cannot be overwritten on disk".to_owned(),
+            None,
+        ),
+        RefmodCreateError::AlreadyExists => (
+            StatusCode::CONFLICT,
+            "refmod_exists",
+            "a RefMod with that name already exists".to_owned(),
             None,
         ),
         RefmodCreateError::EmptyImages => (

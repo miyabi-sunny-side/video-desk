@@ -928,6 +928,9 @@ export interface RefmodItem {
   description: string;
   assets: RefmodAsset[];
   can_manage: boolean;
+  can_overwrite: boolean;
+  can_decode: boolean;
+  updated_unix: number;
 }
 
 /** Available RefMod bundles discovered by ComfyUI. */
@@ -963,12 +966,19 @@ export async function createRefmod(
   refs: (File | string)[],
   resolution = 1024,
   description?: string,
+  options?: { autoDescribe?: boolean; createOnly?: boolean },
 ): Promise<RefmodChangeResult> {
   const form = new FormData();
   form.append("name", name);
   form.append("resolution", String(resolution));
-  if (description && description.trim() !== "") {
+  if (description !== undefined && description.trim() !== "") {
     form.append("description", description.trim());
+  }
+  if (options?.autoDescribe !== undefined) {
+    form.append("auto_describe", options.autoDescribe ? "true" : "false");
+  }
+  if (options?.createOnly) {
+    form.append("create_only", "true");
   }
   for (const ref of refs) {
     if (typeof ref === "string") {
@@ -980,6 +990,51 @@ export async function createRefmod(
   return taken<RefmodChangeResult>(
     await fetch("/api/refmods", { method: "POST", body: form }),
   );
+}
+
+/** Overwrites an existing managed RefMod in place with updated source pictures, resolution, and description. */
+export async function rebakeRefmod(
+  name: string,
+  refs: (File | string)[],
+  resolution = 1024,
+  description = "",
+  options?: { autoDescribe?: boolean },
+): Promise<RefmodChangeResult> {
+  const form = new FormData();
+  form.append("resolution", String(resolution));
+  form.append("description", description.trim());
+  if (options?.autoDescribe !== undefined) {
+    form.append("auto_describe", options.autoDescribe ? "true" : "false");
+  }
+  for (const ref of refs) {
+    if (typeof ref === "string") {
+      form.append("ref", ref);
+    } else {
+      form.append("ref", ref, ref.name);
+    }
+  }
+  return taken<RefmodChangeResult>(
+    await fetch(`/api/refmods/${encodeRefmodPath(name)}`, {
+      method: "PUT",
+      body: form,
+    }),
+  );
+}
+
+/** Translates Japanese appearance notes into concise English for a RefMod description using the local LLM. */
+export async function translateRefmodDescription(
+  text: string,
+  name?: string,
+): Promise<{ description: string }> {
+  return send<{ description: string }>("POST", "/api/refmod-translate", {
+    text,
+    ...(name ? { name } : {}),
+  });
+}
+
+/** Decodes an existing RefMod's stored visual latents via ComfyUI VAE and links them as editable local assets. */
+export async function decodeRefmod(name: string): Promise<RefmodChangeResult> {
+  return send<RefmodChangeResult>("POST", "/api/refmod-decode", { name });
 }
 
 /** Renames a managed RefMod file and/or updates its appearance summary. */

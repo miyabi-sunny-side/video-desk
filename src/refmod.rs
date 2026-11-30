@@ -89,12 +89,31 @@ pub fn allowed_in_dirs(name: &str, allowed_dirs: &[String]) -> bool {
     allowed_dirs.iter().any(|allowed| allowed == dir)
 }
 
+/// Whether an existing `RefMod` may be overwritten in place by this instance: it must be a
+/// managed file on disk inside this instance's configured `refmod_save_dir` (so an isolated
+/// instance never overwrites a shared root `RefMod`).
+#[must_use]
+pub fn can_overwrite(name: &str, can_manage: bool, save_dir: &str) -> bool {
+    can_manage && shot::valid_refmod_name(name) && dir_of(name) == save_dir
+}
+
+/// Returns the file's last-modified time as Unix seconds, when available.
+#[must_use]
+pub fn file_modified_unix(path: &Path) -> Option<u64> {
+    let modified = fs::metadata(path).ok()?.modified().ok()?;
+    modified
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_secs())
+}
+
 /// Parsed metadata from the JSON header of a `ComfyUI-MiniMaxH3Mod` `.safetensors` file.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SafetensorsMeta {
     pub kind: Option<String>,
     pub tokens: Option<u64>,
     pub members: Option<usize>,
+    pub visual_indices: Vec<usize>,
     pub description: Option<String>,
 }
 
@@ -116,13 +135,15 @@ pub fn parse_safetensors_meta(bytes: &[u8]) -> Option<SafetensorsMeta> {
     if kind.as_deref() == Some("bundle") {
         let members_arr = meta.get("members").and_then(Value::as_array)?;
         let mut total_tokens: u64 = 0;
+        let mut visual_indices = Vec::new();
         let mut description = None;
-        for m in members_arr {
+        for (idx, m) in members_arr.iter().enumerate() {
             let t = m.get("latent_t").and_then(Value::as_u64).unwrap_or(0);
             let mkind = m.get("kind").and_then(Value::as_str).unwrap_or("");
             if mkind == "audio" {
                 total_tokens = total_tokens.saturating_add(t.saturating_mul(2));
             } else {
+                visual_indices.push(idx);
                 let h = m.get("latent_h").and_then(Value::as_u64).unwrap_or(0);
                 let w = m.get("latent_w").and_then(Value::as_u64).unwrap_or(0);
                 total_tokens =
@@ -141,16 +162,17 @@ pub fn parse_safetensors_meta(bytes: &[u8]) -> Option<SafetensorsMeta> {
             kind,
             tokens: (total_tokens > 0).then_some(total_tokens),
             members: Some(members_arr.len()),
+            visual_indices,
             description,
         });
     }
     let t = meta.get("latent_t").and_then(Value::as_u64).unwrap_or(0);
-    let tokens = if kind.as_deref() == Some("audio") {
-        t.saturating_mul(2)
+    let (tokens, visual_indices) = if kind.as_deref() == Some("audio") {
+        (t.saturating_mul(2), Vec::new())
     } else {
         let h = meta.get("latent_h").and_then(Value::as_u64).unwrap_or(0);
         let w = meta.get("latent_w").and_then(Value::as_u64).unwrap_or(0);
-        t.saturating_mul((h / 2).saturating_mul(w / 2))
+        (t.saturating_mul((h / 2).saturating_mul(w / 2)), vec![0])
     };
     let description = meta
         .get("description")
@@ -162,6 +184,7 @@ pub fn parse_safetensors_meta(bytes: &[u8]) -> Option<SafetensorsMeta> {
         kind,
         tokens: (tokens > 0).then_some(tokens),
         members: Some(1),
+        visual_indices,
         description,
     })
 }
@@ -194,6 +217,8 @@ pub struct Entry {
     pub resolution: Option<u32>,
     #[serde(default)]
     pub created_unix: u64,
+    #[serde(default)]
+    pub updated_unix: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -258,24 +283,57 @@ impl Store {
     pub fn upsert(&mut self, mut entry: Entry) {
         trim_in_place(&mut entry.description);
         self.hidden.retain(|h| h != &entry.name);
+        if entry.updated_unix == 0 {
+            entry.updated_unix = entry.created_unix;
+        }
         if let Some(existing) = self.entries.iter_mut().find(|e| e.name == entry.name) {
+            if existing.created_unix > 0 {
+                entry.created_unix = existing.created_unix;
+            }
             *existing = entry;
         } else {
             self.entries.push(entry);
         }
     }
 
-    pub fn set_description(&mut self, name: &str, description: &str) {
+    pub fn set_description(&mut self, name: &str, description: &str, updated_unix: u64) {
         let trimmed = description.trim().to_owned();
         if let Some(existing) = self.entries.iter_mut().find(|e| e.name == name) {
             existing.description = trimmed;
+            if updated_unix > 0 {
+                existing.updated_unix = updated_unix;
+            }
         } else {
             self.entries.push(Entry {
                 name: name.to_owned(),
                 description: trimmed,
                 assets: Vec::new(),
                 resolution: None,
-                created_unix: 0,
+                created_unix: updated_unix,
+                updated_unix,
+            });
+        }
+    }
+
+    pub fn set_assets(&mut self, name: &str, assets: Vec<String>, updated_unix: u64) {
+        let valid: Vec<String> = assets
+            .into_iter()
+            .filter(|id| crate::assets::is_id(id))
+            .collect();
+        self.hidden.retain(|h| h != name);
+        if let Some(existing) = self.entries.iter_mut().find(|e| e.name == name) {
+            existing.assets = valid;
+            if updated_unix > 0 {
+                existing.updated_unix = updated_unix;
+            }
+        } else {
+            self.entries.push(Entry {
+                name: name.to_owned(),
+                description: String::new(),
+                assets: valid,
+                resolution: None,
+                created_unix: updated_unix,
+                updated_unix,
             });
         }
     }
@@ -430,6 +488,34 @@ mod tests {
             parsed.description.as_deref(),
             Some("Dark bob hair, cyan eyes")
         );
+        assert_eq!(parsed.visual_indices, vec![0, 1]);
+
+        let mixed_bundle = json!({
+            "kind": "bundle",
+            "name": "mixed",
+            "members": [
+                {"name": "m1", "kind": "image", "latent_t": 1, "latent_h": 32, "latent_w": 32},
+                {"name": "a1", "kind": "audio", "latent_t": 10},
+                {"name": "m2", "kind": "video", "latent_t": 2, "latent_h": 32, "latent_w": 32}
+            ]
+        });
+        let mixed_header =
+            json!({"__metadata__": {"refmod_meta": mixed_bundle.to_string()}}).to_string();
+        let mut mixed_bytes = (mixed_header.len() as u64).to_le_bytes().to_vec();
+        mixed_bytes.extend_from_slice(mixed_header.as_bytes());
+        let mixed_parsed = parse_safetensors_meta(&mixed_bytes).expect("mixed parsed");
+        assert_eq!(mixed_parsed.members, Some(3));
+        assert_eq!(mixed_parsed.visual_indices, vec![0, 2]);
+    }
+
+    #[test]
+    fn can_overwrite_enforces_managed_and_save_dir_boundary() {
+        assert!(can_overwrite("hero", true, ""));
+        assert!(!can_overwrite("hero", false, ""));
+        assert!(!can_overwrite("hero", true, "desk-2"));
+        assert!(can_overwrite("desk-2/hero", true, "desk-2"));
+        assert!(!can_overwrite("desk-2/hero", false, "desk-2"));
+        assert!(!can_overwrite("other/hero", true, "desk-2"));
     }
 
     #[test]
@@ -441,6 +527,7 @@ mod tests {
             assets: vec!["0123456789abcdef".into()],
             resolution: Some(1024),
             created_unix: 100,
+            updated_unix: 100,
         });
         store.hide("builtin_sample");
         let reloaded = Store::read(&store.json()).expect("read");
@@ -457,6 +544,25 @@ mod tests {
             renamed.get("hero_v2").expect("renamed").assets,
             vec!["0123456789abcdef"]
         );
+        // Upsert preserves created_unix and bumps updated_unix.
+        renamed.upsert(Entry {
+            name: "hero_v2".into(),
+            description: "updated desc".into(),
+            assets: vec!["fedcba9876543210".into()],
+            resolution: Some(2048),
+            created_unix: 200,
+            updated_unix: 250,
+        });
+        let after = renamed.get("hero_v2").expect("updated");
+        assert_eq!(after.created_unix, 100);
+        assert_eq!(after.updated_unix, 250);
+        assert_eq!(after.resolution, Some(2048));
+        // set_assets records decoded assets while keeping existing description.
+        renamed.set_assets("hero_v2", vec!["aaaaaaaaaaaaaaaa".into()], 300);
+        let decoded = renamed.get("hero_v2").expect("decoded");
+        assert_eq!(decoded.description, "updated desc");
+        assert_eq!(decoded.assets, vec!["aaaaaaaaaaaaaaaa"]);
+        assert_eq!(decoded.updated_unix, 300);
     }
 
     #[test]

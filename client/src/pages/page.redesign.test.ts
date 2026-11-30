@@ -1149,6 +1149,9 @@ it("manages RefMod items via right-click context menu (inspect, expand to refs, 
       },
     ],
     can_manage: true,
+    can_overwrite: true,
+    can_decode: true,
+    updated_unix: 1800000000,
   });
   desk.refmodItems.set("vanellope_example", {
     name: "vanellope_example",
@@ -1160,6 +1163,9 @@ it("manages RefMod items via right-click context menu (inspect, expand to refs, 
     description: "",
     assets: [],
     can_manage: false,
+    can_overwrite: false,
+    can_decode: true,
+    updated_unix: 1799999000,
   });
   await ready(desk);
 
@@ -1169,7 +1175,7 @@ it("manages RefMod items via right-click context menu (inspect, expand to refs, 
     expect(screen.getByRole("checkbox", { name: "miyamai_moka" })).toBeTruthy(),
   );
 
-  // 1. Right-click managed RefMod -> 中身を確認 -> edit and save description.
+  // 1. Right-click managed RefMod -> 編集・作り込み -> edit and save description.
   const mokaLabel = screen
     .getByRole("checkbox", { name: "miyamai_moka" })
     .closest("label")!;
@@ -1178,12 +1184,13 @@ it("manages RefMod items via right-click context menu (inspect, expand to refs, 
     name: "RefMod「miyamai_moka」の操作",
   });
   await fireEvent.click(
-    within(menu).getByRole("menuitem", { name: "中身を確認" }),
+    within(menu).getByRole("menuitem", { name: "編集・作り込み" }),
   );
   const inspectModal = dialog("RefMod「miyamai_moka」");
   expect(inspectModal.textContent).toContain("9,486 tok");
   expect(inspectModal.textContent).toContain("2 枚");
-  const descArea = within(inspectModal).getByRole("textbox");
+  const descArea =
+    within(inspectModal).getByLabelText("外見要約（英語・直接編集可）");
   expect((descArea as HTMLTextAreaElement).value).toContain("twin-cat choker");
   await fill(descArea, "Updated white hair and choker summary.");
   await fireEvent.click(
@@ -1498,5 +1505,200 @@ it("imports depot image URLs dropped onto slots or submitted inside the asset pi
     expect(
       document.getElementById("slot-ref-0")?.querySelector("img"),
     ).not.toBeNull();
+  });
+});
+
+it("edits RefMod sources, translates JP memo, rebakes overwrite & copy, and decodes external RefMod via VAE", async () => {
+  desk.refmodsAvailable = true;
+  desk.refmods.push("miyamai_moka", "shared_hero");
+  desk.assets.push({
+    id: "0000000000000003",
+    file: "0000000000000003.png",
+    name: "moka_back.png",
+    width: 1024,
+    height: 1024,
+    labels: ["default"],
+    created_unix: 1800000000,
+  });
+  desk.refmodItems.set("miyamai_moka", {
+    name: "miyamai_moka",
+    dir: "",
+    kind: "bundle",
+    tokens: 9486,
+    members: 2,
+    resolution: 1024,
+    description: "Initial anime girl summary.",
+    assets: [
+      {
+        id: "0000000000000001",
+        name: "moka_front.png",
+        url: "/api/assets/0000000000000001",
+        thumb: "/api/assets/0000000000000001/thumb",
+      },
+      {
+        id: "0000000000000002",
+        name: "moka_side.png",
+        url: "/api/assets/0000000000000002",
+        thumb: "/api/assets/0000000000000002/thumb",
+      },
+    ],
+    can_manage: true,
+    can_overwrite: true,
+    can_decode: true,
+    updated_unix: 1800000000,
+  });
+  desk.refmodItems.set("shared_hero", {
+    name: "shared_hero",
+    dir: "",
+    kind: "single",
+    tokens: 4743,
+    members: 1,
+    resolution: 1024,
+    description: "",
+    assets: [],
+    can_manage: false,
+    can_overwrite: false,
+    can_decode: true,
+    updated_unix: 1799999000,
+  });
+  await ready(desk);
+
+  const more = document.querySelector<HTMLDetailsElement>("details.more")!;
+  more.open = true;
+  await waitFor(() =>
+    expect(screen.getByRole("checkbox", { name: "miyamai_moka" })).toBeTruthy(),
+  );
+
+  // 1. Open RefMod Studio for miyamai_moka
+  const mokaLabel = screen
+    .getByRole("checkbox", { name: "miyamai_moka" })
+    .closest("label")!;
+  await fireEvent.contextMenu(mokaLabel);
+  await fireEvent.click(
+    within(
+      screen.getByRole("menu", { name: "RefMod「miyamai_moka」の操作" }),
+    ).getByRole("menuitem", { name: "編集・作り込み" }),
+  );
+  const studio = dialog("RefMod「miyamai_moka」");
+  expect(studio.textContent).toContain("更新 ");
+  expect(studio.textContent).toContain("元画像（2/16）");
+
+  // 2. Reorder #1 -> #2, replace #2 via Picker, import a 3rd via URL bar, then delete #3
+  await fireEvent.click(
+    within(studio).getByRole("button", { name: "1 番目を次へ移動" }),
+  );
+  await fireEvent.click(
+    within(studio).getByRole("button", { name: "2 番目を差し替える" }),
+  );
+  const picker = dialog("元画像 #2 を差し替える");
+  await fireEvent.click(
+    await within(picker).findByRole("button", { name: "moka_back.png" }),
+  );
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("dialog", { name: "元画像 #2 を差し替える" }),
+    ).toBeNull(),
+  );
+
+  await fireEvent.click(within(studio).getByRole("button", { name: "URL" }));
+  await fill(
+    within(studio).getByLabelText("取り込む画像 URL"),
+    "http://agent-hub:5015/files/comfyui/moka_extra.png",
+  );
+  await fireEvent.click(within(studio).getByRole("button", { name: "取込" }));
+  await waitFor(() => expect(studio.textContent).toContain("元画像（3/16）"));
+  await fireEvent.click(
+    within(studio).getByRole("button", { name: "3 番目を削除" }),
+  );
+  expect(studio.textContent).toContain("元画像（2/16）");
+
+  // 3. Translate Japanese memo -> refine manually -> switch to 2048px -> overwrite rebake
+  await fill(
+    within(studio).getByLabelText("日本語メモ"),
+    "銀髪ショート・青い目・黒いジャケット",
+  );
+  await fireEvent.click(
+    within(studio).getByRole("button", { name: "英語へ翻訳" }),
+  );
+  const descArea = within(studio).getByLabelText(
+    "外見要約（英語・直接編集可）",
+  ) as HTMLTextAreaElement;
+  await waitFor(() =>
+    expect(descArea.value).not.toBe("Initial anime girl summary."),
+  );
+  await fill(descArea, `${descArea.value} Studio lighting.`);
+  await fireEvent.click(within(studio).getByRole("radio", { name: "2048px" }));
+
+  await fireEvent.click(
+    within(studio).getByRole("button", { name: "上書き再生成" }),
+  );
+  await waitFor(() => {
+    expect(studio.textContent).toContain("上書き再生成しました");
+    const put = desk.asked.find(
+      (one) => one.method === "PUT" && one.path === "/api/refmods/miyamai_moka",
+    );
+    expect(put).toBeTruthy();
+    const form = put!.body as FormData;
+    expect(form.get("resolution")).toBe("2048");
+    expect(form.get("auto_describe")).toBe("false");
+    expect(form.get("description")).toContain("Studio lighting.");
+    expect(form.getAll("ref")).toEqual([
+      "asset:0000000000000002",
+      "asset:0000000000000003",
+    ]);
+  });
+
+  // 4. Save-as-copy with default suggested name (miyamai_moka_v2)
+  const copyInput = within(studio).getByLabelText(
+    "別名コピー名",
+  ) as HTMLInputElement;
+  expect(copyInput.value).toBe("miyamai_moka_v2");
+  await fireEvent.click(
+    within(studio).getByRole("button", { name: "別名コピーして再生成" }),
+  );
+  await waitFor(() => {
+    expect(studio.textContent).toContain("別名作成しました");
+    const post = desk.asked.find(
+      (one) => one.method === "POST" && one.path === "/api/refmods",
+    );
+    expect(post).toBeTruthy();
+    const form = post!.body as FormData;
+    expect(form.get("name")).toBe("miyamai_moka_v2");
+    expect(form.get("create_only")).toBe("true");
+    expect(form.get("auto_describe")).toBe("false");
+  });
+  await fireEvent.click(within(studio).getByText("閉じる"));
+
+  // 5. Open external / non-overwritable RefMod -> overwrite stays visible & disabled, VAE decode populates sources
+  const sharedLabel = screen
+    .getByRole("checkbox", { name: "shared_hero" })
+    .closest("label")!;
+  await fireEvent.contextMenu(sharedLabel);
+  await fireEvent.click(
+    within(
+      screen.getByRole("menu", { name: "RefMod「shared_hero」の操作" }),
+    ).getByRole("menuitem", { name: "編集・作り込み" }),
+  );
+  const sharedStudio = dialog("RefMod「shared_hero」");
+  const overwriteBtn = within(sharedStudio).getByRole("button", {
+    name: "上書き再生成",
+  }) as HTMLButtonElement;
+  expect(overwriteBtn.disabled).toBe(true);
+  const copyBtn = within(sharedStudio).getByRole("button", {
+    name: "別名コピーして再生成",
+  }) as HTMLButtonElement;
+  expect(copyBtn.disabled).toBe(true);
+
+  await fireEvent.click(
+    within(sharedStudio).getByRole("button", { name: "VAE 復元" }),
+  );
+  await waitFor(() => {
+    const decodeReq = desk.asked.find(
+      (one) => one.method === "POST" && one.path === "/api/refmod-decode",
+    );
+    expect(decodeReq).toBeTruthy();
+    expect(sharedStudio.textContent).toContain("元画像（1/16）");
+    expect(copyBtn.disabled).toBe(false);
+    expect(overwriteBtn.disabled).toBe(true);
   });
 });

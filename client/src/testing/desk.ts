@@ -240,8 +240,11 @@ const ROUTES = [
   "DELETE /api/assets/{}",
   "GET /api/refmods",
   "POST /api/refmods",
+  "PUT /api/refmods/{}",
   "PATCH /api/refmods/{}",
   "DELETE /api/refmods/{}",
+  "POST /api/refmod-translate",
+  "POST /api/refmod-decode",
   "GET /api/hold",
   "PUT /api/hold",
   "DELETE /api/hold",
@@ -402,6 +405,9 @@ export function fakeDesk(options: { info?: string } = {}) {
       description: "",
       assets: [],
       can_manage: false,
+      can_overwrite: false,
+      can_decode: true,
+      updated_unix: 1800000000,
     };
   }
 
@@ -1511,6 +1517,15 @@ export function fakeDesk(options: { info?: string } = {}) {
           slot: null,
         });
       }
+      const createOnly =
+        String(form.get("create_only") ?? "").toLowerCase() === "true";
+      if (createOnly && refmods.includes(name)) {
+        return answer(409, {
+          error: "refmod_exists",
+          message: "a RefMod with that name already exists",
+          slot: null,
+        });
+      }
       const formRefs = form.getAll("ref");
       if (formRefs.length === 0) {
         return answer(400, {
@@ -1525,7 +1540,19 @@ export function fakeDesk(options: { info?: string } = {}) {
       }
       const resRaw = Number(form.get("resolution") ?? 1024);
       const desc = String(form.get("description") ?? "").trim();
+      const autoDescribe =
+        String(form.get("auto_describe") ?? "true").toLowerCase() !== "false";
       const createdAssets = formRefs.map((entry, idx) => {
+        if (typeof entry === "string" && entry.startsWith("asset:")) {
+          const id = entry.slice("asset:".length);
+          const known = assets.find((a) => a.id === id);
+          return {
+            id,
+            name: known?.name ?? `ref_${idx + 1}.png`,
+            url: `/api/assets/${id}`,
+            thumb: `/api/assets/${id}/thumb`,
+          };
+        }
         const id = (idx + 1).toString(16).padStart(16, "0");
         const label = entry instanceof File ? entry.name : `ref_${idx + 1}.png`;
         return {
@@ -1543,12 +1570,112 @@ export function fakeDesk(options: { info?: string } = {}) {
         members: formRefs.length,
         resolution: Number.isFinite(resRaw) && resRaw > 0 ? resRaw : 1024,
         description:
-          desc || "2D anime girl with white hair and twin-cat choker.",
+          desc ||
+          (autoDescribe
+            ? "2D anime girl with white hair and twin-cat choker."
+            : ""),
         assets: createdAssets,
-        can_manage: true,
+        can_manage: false,
+        can_overwrite: false,
+        can_decode: true,
+        updated_unix: 1800000000,
       });
       const list = refmodsList();
       return answer(status("refmod-created"), {
+        name,
+        ...list,
+      });
+    },
+    "PUT /api/refmods/{}": ({ parts, body }) => {
+      const name = parts.slice(3).map(decodeURIComponent).join("/");
+      const current = buildRefmodItem(name);
+      if (!current.can_overwrite) {
+        return answer(403, {
+          error: "refmod_not_allowed",
+          message: "RefMod is outside this instance's configured directories",
+          slot: null,
+        });
+      }
+      const form = body as FormData;
+      const formRefs = form.getAll("ref");
+      if (formRefs.length === 0) {
+        return answer(400, {
+          error: "refmod_empty",
+          message: "at least one reference picture is required",
+          slot: null,
+        });
+      }
+      const resRaw = Number(form.get("resolution") ?? 1024);
+      const desc = String(form.get("description") ?? "").trim();
+      const bakedAssets = formRefs.map((entry, idx) => {
+        if (typeof entry === "string" && entry.startsWith("asset:")) {
+          const id = entry.slice("asset:".length);
+          const known =
+            current.assets.find((a) => a.id === id) ??
+            assets.find((a) => a.id === id);
+          return {
+            id,
+            name: known?.name ?? `ref_${idx + 1}.png`,
+            url: `/api/assets/${id}`,
+            thumb: `/api/assets/${id}/thumb`,
+          };
+        }
+        const id = (0xa0 + idx + 1).toString(16).padStart(16, "0");
+        const label = entry instanceof File ? entry.name : `ref_${idx + 1}.png`;
+        return {
+          id,
+          name: label,
+          url: `/api/assets/${id}`,
+          thumb: `/api/assets/${id}/thumb`,
+        };
+      });
+      refmodItems.set(name, {
+        ...current,
+        kind: formRefs.length > 1 ? "bundle" : "image",
+        tokens: formRefs.length * (resRaw === 2048 ? 2048 : 1024),
+        members: formRefs.length,
+        resolution: Number.isFinite(resRaw) && resRaw > 0 ? resRaw : 1024,
+        description: desc,
+        assets: bakedAssets,
+        updated_unix: 1800000100,
+      });
+      const list = refmodsList();
+      return answer(200, {
+        name,
+        ...list,
+      });
+    },
+    "POST /api/refmod-translate": ({ body }) => {
+      const payload = (body ?? {}) as { text?: string };
+      const raw = String(payload.text ?? "").trim();
+      if (!raw) {
+        return answer(400, {
+          error: "invalid",
+          message: "translation text is empty",
+        });
+      }
+      return answer(200, {
+        description: `English: ${raw}`,
+      });
+    },
+    "POST /api/refmod-decode": ({ body }) => {
+      const payload = (body ?? {}) as { name?: string };
+      const name = String(payload.name ?? "").trim();
+      const item = buildRefmodItem(name);
+      const count = Math.max(1, item.members);
+      item.assets = Array.from({ length: count }, (_, idx) => {
+        const id = (0xd0 + idx + 1).toString(16).padStart(16, "0");
+        return {
+          id,
+          name: `${name.split("/").pop() ?? name}_ref${idx + 1}.png`,
+          url: `/api/assets/${id}`,
+          thumb: `/api/assets/${id}/thumb`,
+        };
+      });
+      item.updated_unix = 1800000200;
+      refmodItems.set(name, item);
+      const list = refmodsList();
+      return answer(200, {
         name,
         ...list,
       });

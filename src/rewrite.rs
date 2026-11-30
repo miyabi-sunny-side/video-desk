@@ -156,7 +156,43 @@ pub fn describe_refmod_body(model: Option<&str>, name: &str, sights: &[Sight]) -
     Body::new(model, messages, 0.2, 1, "refmod_description", schema, 512)
 }
 
-/// Reads the JSON reply to [`describe_refmod_body`].
+const TRANSLATE_REFMOD_SYSTEM: &str = "\
+You translate Japanese character or subject appearance notes into a concise, objective English \
+visual description (1-3 sentences, max 320 characters) for a video generation RefMod.\n\
+Preserve every visual attribute mentioned (art style, hair, eyes, outfit, accessories, markings) \
+faithfully without inventing unmentioned details or commentary. Return JSON only.";
+
+/// Builds the `/chat/completions` body asking the local LLM to translate a Japanese appearance
+/// note into an English `RefMod` description.
+#[must_use]
+pub fn translate_refmod_description_body(
+    model: Option<&str>,
+    text: &str,
+    name: Option<&str>,
+) -> Body {
+    let user = match name.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(n) => format!(
+            "Translate this Japanese appearance note for RefMod \"{n}\" into English:\n{}",
+            text.trim()
+        ),
+        None => format!(
+            "Translate this Japanese appearance note into English:\n{}",
+            text.trim()
+        ),
+    };
+    let messages = json!([
+        {"role": "system", "content": TRANSLATE_REFMOD_SYSTEM},
+        {"role": "user", "content": user},
+    ]);
+    let schema = RawValue::from_string(object(&[(
+        "description",
+        r#"{"type":"string"}"#.to_owned(),
+    )]))
+    .expect("the schema is JSON");
+    Body::new(model, messages, 0.2, 1, "refmod_translation", schema, 512)
+}
+
+/// Reads the JSON reply to [`describe_refmod_body`] or [`translate_refmod_description_body`].
 pub fn read_refmod_description(reply: &Value) -> Result<String, String> {
     let (data, text) = answer(reply)?;
     let desc = data["description"].as_str().unwrap_or("").trim().to_owned();
@@ -1906,6 +1942,19 @@ mod tests {
             read_refmod_description(&reply).expect("desc"),
             "Anime girl with dark jacket and twin-cat choker."
         );
+        let tr_body = serde_json::to_value(translate_refmod_description_body(
+            Some("gemma"),
+            "銀髪ボブ、青い目、黒いジャケット",
+            Some("miyamai_moka"),
+        ))
+        .expect("json");
+        assert_eq!(
+            tr_body["response_format"]["json_schema"]["name"],
+            "refmod_translation"
+        );
+        let tr_text = tr_body["messages"][1]["content"].as_str().expect("text");
+        assert!(tr_text.contains("銀髪ボブ、青い目、黒いジャケット"));
+        assert!(tr_text.contains("miyamai_moka"));
     }
 
     #[test]

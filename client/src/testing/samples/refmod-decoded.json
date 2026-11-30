@@ -1,0 +1,34 @@
+{
+  "asked": "POST /api/refmod-decode",
+  "body": {
+    "items": [
+      {
+        "assets": [
+          {
+            "id": "292d524e42489367",
+            "name": "moka_ref1.png",
+            "thumb": "/api/assets/292d524e42489367/thumb",
+            "url": "/api/assets/292d524e42489367"
+          }
+        ],
+        "can_decode": true,
+        "can_manage": true,
+        "can_overwrite": true,
+        "description": "Handwritten appearance summary.",
+        "dir": "alt",
+        "kind": "image",
+        "members": 1,
+        "name": "alt/moka",
+        "resolution": 2048,
+        "tokens": 1024,
+        "updated_unix": 1800000000
+      }
+    ],
+    "name": "alt/moka",
+    "refmods": [
+      "alt/moka"
+    ]
+  },
+  "status": 200,
+  "type": "application/json"
+}

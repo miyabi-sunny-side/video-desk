@@ -179,8 +179,19 @@ async fn start_desk() -> Rig {
 /// Starts a desk for the page tests, with two local assets and ffmpeg on its path or none.
 async fn open_desk(ffmpeg: bool) -> Rig {
     let mut desk = Rig::stand_ins();
+    let refmods_root = desk.path("refmods_root");
+    std::fs::create_dir_all(&refmods_root).unwrap();
+    desk.set("refmods_dir", &refmods_root.display().to_string());
+    let models = MODELS.replacen(
+        "video:\n  max_refs: 3\n",
+        &format!(
+            "video:\n  max_refs: 3\n  refmods_dir: {}\n",
+            refmods_root.display()
+        ),
+        1,
+    );
     let settings = format!(
-        "comfyui: http://127.0.0.1:{comfy}\nllm:\n  url: http://127.0.0.1:{llm}/v1\nmodel:\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n{MODELS}",
+        "comfyui: http://127.0.0.1:{comfy}\nllm:\n  url: http://127.0.0.1:{llm}/v1\nmodel:\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n{models}",
         comfy = desk.comfy,
         llm = desk.llm,
     );

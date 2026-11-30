@@ -29,12 +29,14 @@
     setMilestone,
     settleOn,
     startExport,
+    translateRefmodDescription,
     updateRefmod,
     upscaleTake,
     type Export,
     type Info,
     type Job,
     type Kind,
+    type RefmodChangeResult,
     type RefmodItem,
     type Shape,
     type TakeOptions,
@@ -58,6 +60,8 @@
   import Picker from "../lib/Picker.svelte";
   import { closesStage, sequence, sources, taken } from "../lib/preview";
   import Preview from "../lib/Preview.svelte";
+  import { hasJapaneseText } from "../lib/refmod";
+  import RefmodStudioModal from "../lib/RefmodStudioModal.svelte";
   import { navigate, router } from "../lib/router.svelte";
   import { routePath, type AppRoute } from "../lib/routes";
   import {
@@ -324,13 +328,12 @@
   let refmodName = $state("");
   let refmodResolution = $state<1024 | 2048>(1024);
   let refmodDescription = $state("");
+  let refmodJpMemo = $state("");
+  let refmodTranslating = $state(false);
   let refmodBusy = $state(false);
   let refmodError = $state<string | null>(null);
   let refmodMenu = $state<{ name: string; x: number; y: number } | null>(null);
   let inspectingRefmod = $state<string | null>(null);
-  let inspectDescription = $state("");
-  let inspectBusy = $state(false);
-  let inspectError = $state<string | null>(null);
   let renamingRefmod = $state<string | null>(null);
   let renameTarget = $state("");
   let renameBusy = $state(false);
@@ -1143,13 +1146,43 @@
     refmodName = "";
     refmodResolution = 1024;
     refmodDescription = "";
+    refmodJpMemo = "";
     refmodError = null;
     creatingRefmod = true;
   }
 
   function closeCreateRefmod() {
-    if (!refmodBusy) {
+    if (!refmodBusy && !refmodTranslating) {
       creatingRefmod = false;
+    }
+  }
+
+  async function translateCreateRefmodMemo() {
+    if (refmodBusy || refmodTranslating) {
+      return;
+    }
+    const source =
+      refmodJpMemo.trim() ||
+      (hasJapaneseText(refmodDescription) ? refmodDescription.trim() : "");
+    if (!source) {
+      refmodError = "翻訳する日本語メモを入力してください";
+      return;
+    }
+    refmodTranslating = true;
+    refmodError = null;
+    try {
+      const res = await translateRefmodDescription(
+        source,
+        refmodName.trim() || undefined,
+      );
+      refmodDescription = res.description;
+    } catch (error) {
+      refmodError =
+        error instanceof Refused
+          ? error.message
+          : "ローカル LLM での翻訳に失敗しました";
+    } finally {
+      refmodTranslating = false;
     }
   }
 
@@ -1175,7 +1208,7 @@
     const manageable = item?.can_manage === true;
     return [
       {
-        text: "中身を確認",
+        text: "編集・作り込み",
         onselect: () => openInspectRefmod(name),
       },
       {
@@ -1200,39 +1233,23 @@
   }
 
   function openInspectRefmod(name: string) {
-    const item = findRefmodItem(name);
     inspectingRefmod = name;
-    inspectDescription = item?.description ?? "";
-    inspectError = null;
   }
 
   function closeInspectRefmod() {
-    if (!inspectBusy) {
-      inspectingRefmod = null;
-    }
+    inspectingRefmod = null;
   }
 
-  async function saveRefmodDescription(event: SubmitEvent) {
-    event.preventDefault();
-    if (!inspectingRefmod || inspectBusy) {
-      return;
-    }
-    inspectBusy = true;
-    inspectError = null;
-    try {
-      const updated = await updateRefmod(inspectingRefmod, {
-        description: inspectDescription,
-      });
-      applyRefmods(updated);
-      inspectingRefmod = null;
-    } catch (error) {
-      inspectError =
-        error instanceof Refused
-          ? refusalText(error.error, error.slot, error.message, "video")
-          : "外見要約を保存できませんでした";
-    } finally {
-      inspectBusy = false;
-    }
+  function onRefmodStudioApplied(
+    result: RefmodChangeResult,
+    _mode: "save" | "rebake" | "copy" | "decode",
+  ) {
+    applyRefmods({
+      refmods: result.refmods.includes(result.name)
+        ? result.refmods
+        : [...result.refmods, result.name].sort(),
+      items: result.items,
+    });
   }
 
   function expandRefmodToRefs(name: string) {
@@ -3678,13 +3695,36 @@
         {/each}
       </fieldset>
       <label class="refmod-field">
-        <span>外見要約（任意・空欄なら AI が自動生成）</span>
+        <span>外見要約（英語・直接編集可／空欄なら作成時に AI 自動要約）</span>
         <textarea
           rows="3"
           bind:value={refmodDescription}
-          placeholder="空欄のまま作成すると設定画から外見特徴（髪型・衣装・小物）を自動要約し、動画プロンプトへ反映します"
-          disabled={refmodBusy}></textarea>
+          placeholder="空欄のまま作成すると設定画から自動要約します。英語を直接手書きもできます"
+          disabled={refmodBusy || refmodTranslating}></textarea>
       </label>
+      <div class="refmod-translate">
+        <input
+          type="text"
+          bind:value={refmodJpMemo}
+          placeholder="日本語メモから英語へ翻訳…"
+          aria-label="日本語メモ"
+          disabled={refmodBusy || refmodTranslating}
+          onkeydown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              void translateCreateRefmodMemo();
+            }
+          }}
+        />
+        <button
+          class="btn"
+          type="button"
+          disabled={refmodBusy || refmodTranslating}
+          onclick={() => void translateCreateRefmodMemo()}
+        >
+          {refmodTranslating ? "翻訳中…" : "英語へ翻訳"}
+        </button>
+      </div>
       {#if refmodError}
         <p class="problem" role="alert">{refmodError}</p>
       {/if}
@@ -3692,12 +3732,16 @@
         <button
           class="btn"
           type="button"
-          disabled={refmodBusy}
+          disabled={refmodBusy || refmodTranslating}
           onclick={closeCreateRefmod}
         >
           やめる
         </button>
-        <button class="btn primary" type="submit" disabled={refmodBusy}>
+        <button
+          class="btn primary"
+          type="submit"
+          disabled={refmodBusy || refmodTranslating}
+        >
           {refmodBusy ? "作成中…" : "作成"}
         </button>
       </div>
@@ -3716,88 +3760,31 @@
 {/if}
 
 {#if inspectingRefmod}
-  {@const item = findRefmodItem(inspectingRefmod)}
-  <Modal title={`RefMod「${inspectingRefmod}」`} onclose={closeInspectRefmod}>
-    <form class="refmod-form" onsubmit={saveRefmodDescription}>
-      <div class="refmod-meta">
-        {#if item?.dir}
-          <span class="badge">フォルダ: {item.dir}</span>
-        {:else}
-          <span class="badge">フォルダ: ルート</span>
-        {/if}
-        {#if item?.kind}
-          <span class="badge">{item.kind}</span>
-        {/if}
-        {#if item && item.tokens > 0}
-          <span class="badge">{item.tokens.toLocaleString()} tok</span>
-        {/if}
-        {#if item && item.members > 0}
-          <span class="badge">{item.members} 枚</span>
-        {/if}
-        {#if item && item.resolution > 0}
-          <span class="badge">{item.resolution}px</span>
-        {/if}
-        {#if item && !item.can_manage}
-          <span class="badge">組込みサンプル</span>
-        {/if}
-      </div>
-      {#if item && item.assets.length > 0}
-        <div class="refmod-assets-head">
-          <span class="refmod-label"
-            >元になった設定画（{item.assets.length} 枚）</span
-          >
-          <button
-            class="btn"
-            type="button"
-            onclick={() => expandRefmodToRefs(inspectingRefmod!)}
-          >
-            設定画に展開
-          </button>
-        </div>
-        <div class="refmod-assets">
-          {#each item.assets as asset (asset.id)}
-            <a
-              class="refmod-thumb"
-              href={asset.url}
-              target="_blank"
-              rel="noreferrer"
-              title={asset.name}
-            >
-              <img src={asset.thumb} alt={asset.name} loading="lazy" />
-            </a>
-          {/each}
-        </div>
-      {:else}
-        <p class="refmod-hint">
-          元の設定画は未記録です（video-desk 外で作成、または組込みサンプル）。
-        </p>
-      {/if}
-      <label class="refmod-field">
-        <span>外見要約（動画プロンプト作成時に AI へ自動連携）</span>
-        <textarea
-          rows="4"
-          bind:value={inspectDescription}
-          placeholder="例: 2D cel-shaded anime girl with white hair, twin-cat choker, and dark jacket."
-          disabled={inspectBusy}></textarea>
-      </label>
-      {#if inspectError}
-        <p class="problem" role="alert">{inspectError}</p>
-      {/if}
-      <div class="actions">
-        <button
-          class="btn"
-          type="button"
-          disabled={inspectBusy}
-          onclick={closeInspectRefmod}
-        >
-          閉じる
-        </button>
-        <button class="btn primary" type="submit" disabled={inspectBusy}>
-          {inspectBusy ? "保存中…" : "要約を保存"}
-        </button>
-      </div>
-    </form>
-  </Modal>
+  {@const studioItem = findRefmodItem(inspectingRefmod) ?? {
+    name: inspectingRefmod,
+    dir: inspectingRefmod.includes("/")
+      ? inspectingRefmod.slice(0, inspectingRefmod.lastIndexOf("/"))
+      : "",
+    kind: "",
+    tokens: 0,
+    members: 0,
+    resolution: 0,
+    description: "",
+    assets: [],
+    can_manage: false,
+    can_overwrite: false,
+    can_decode: true,
+    updated_unix: 0,
+  }}
+  <RefmodStudioModal
+    item={studioItem}
+    allNames={shelf.refmods}
+    labels={shelf.labels ?? []}
+    currentLabel={shelf.current}
+    onapplied={onRefmodStudioApplied}
+    onexpand={expandRefmodToRefs}
+    onclose={closeInspectRefmod}
+  />
 {/if}
 
 {#if renamingRefmod}
@@ -4518,50 +4505,19 @@
       resize: vertical
       min-height: 4.5rem
 
-  .refmod-meta
+  .refmod-translate
     display: flex
-    flex-wrap: wrap
-    gap: var(--sp-1)
+    align-items: center
+    gap: var(--sp-2)
 
-    .badge
-      padding: 2px var(--sp-2)
+    input
+      flex: 1 1 0
+      min-width: 0
+      padding: var(--sp-2)
       border: 1px solid var(--c-border)
       border-radius: var(--radius-sm)
       background: var(--c-surface)
-      color: var(--c-muted)
-      font-size: var(--fs-xs)
-
-  .refmod-assets-head
-    display: flex
-    align-items: center
-    justify-content: space-between
-    gap: var(--sp-2)
-
-  .refmod-label
-    font-size: var(--fs-sm)
-    color: var(--c-muted)
-
-  .refmod-assets
-    display: grid
-    grid-template-columns: repeat(auto-fill, minmax(64px, 1fr))
-    gap: var(--sp-2)
-
-  .refmod-thumb
-    display: block
-    aspect-ratio: 1
-    overflow: hidden
-    border: 1px solid var(--c-border)
-    border-radius: var(--radius-sm)
-    background: var(--c-surface)
-
-    img
-      width: 100%
-      height: 100%
-      object-fit: cover
-      display: block
-
-  .refmod-hint
-    margin: 0
-    font-size: var(--fs-sm)
-    color: var(--c-muted)
+      color: var(--c-on-surface)
+      font-size: var(--fs-sm)
+      font-family: inherit
 </style>

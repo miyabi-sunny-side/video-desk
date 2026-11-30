@@ -463,15 +463,16 @@ class Comfy(Base):
             if still:
                 # every SaveImage of the graph saves its picture: one for each step of a still
                 outputs = {}
-                for number, prefix in saves_of(graph):
+                for idx, (number, prefix) in enumerate(saves_of(graph)):
                     folder, name = os.path.split(prefix)
                     os.makedirs(path(os.path.join("output", folder)), exist_ok=True)
                     saved = path(os.path.join("output", folder, name + "_00001_.png"))
                     if flag("sample_still"):
                         shutil.copyfile(path(open(path("sample_still")).read().strip()), saved)
                     else:
+                        tint = (200, (120 + idx * 17) % 256, 30) if number.startswith("save_") else (200, 120, 30)
                         with open(saved, "wb") as f:
-                            f.write(png(64, 36, (200, 120, 30)))
+                            f.write(png(64, 36, tint))
                     outputs[number] = {"images": [{"filename": name + "_00001_.png", "subfolder": folder, "type": "output"}]}
                 return self.answer({pid: {"status": {"status_str": "success", "completed": True, "messages": []}, "outputs": outputs}})
             sample = path(open(path("sample")).read().strip()) if flag("sample") else SAMPLE
@@ -582,6 +583,7 @@ class Comfy(Base):
                 return self.answer({"error": {"type": "invalid_prompt_id", "message": "prompt_id must be a valid UUID"}, "node_errors": {}}, 400)
             if (
                 one(data["prompt"], "name", "MiniMaxH3RefModExtract") is None
+                and one(data["prompt"], "preview", "MiniMaxH3RefModInspect") is None
                 and one(data["prompt"], "model_name", "KandinskySRModelLoader") is None
             ):
                 hold(one(data["prompt"], "unet_name", "UNETLoader"))
@@ -679,6 +681,9 @@ class Llm(Base):
             reply = checked(texts[0])
         elif asked == "refmod_description":
             reply = json.dumps({"description": "2D anime girl with white hair and twin-cat choker."})
+        elif asked == "refmod_translation":
+            raw = texts[0].split("\n", 1)[1].strip() if "\n" in texts[0] else texts[0].strip()
+            reply = json.dumps({"description": f"English: {raw}"}, ensure_ascii=False)
         elif flag("llm_reply"):
             reply = open(path("llm_reply")).read()
         elif asked == "still_prompt":

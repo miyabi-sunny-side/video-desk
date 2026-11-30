@@ -554,6 +554,79 @@ pub fn refmod_extract_graph(
     Value::Object(g)
 }
 
+/// Builds a ComfyUI graph that loads an existing `RefMod` and decodes its visual latent tensors
+/// (`indices`) through `MiniMaxH3RefModInspect` + `VAELoader`, saving each frame as a PNG under
+/// the hidden [`crate::job::OUTPUT_DIR`] folder for `GET /view` retrieval.
+#[must_use]
+pub fn refmod_decode_graph(
+    video_vae: &str,
+    name: &str,
+    indices: &[usize],
+    prefix_stem: &str,
+) -> Value {
+    let mut g = Map::new();
+    let mut loader = Map::new();
+    loader.insert("show_info".into(), json!(false));
+    for slot in 1..=MAX_REFMODS {
+        let value = if slot == 1 { name } else { "(none)" };
+        loader.insert(format!("mod_{slot}"), json!(value));
+        loader.insert(format!("strength_{slot}"), json!(1.0));
+        loader.insert(format!("copies_{slot}"), json!(1));
+    }
+    node(
+        &mut g,
+        "loader",
+        "MiniMaxH3RefModsLoader",
+        Value::Object(loader),
+    );
+    node(&mut g, "vae", "VAELoader", json!({"vae_name": video_vae}));
+    for (pos, &member_idx) in indices.iter().enumerate() {
+        let k = pos + 1;
+        let inspect_id = format!("inspect_{k}");
+        node(
+            &mut g,
+            &inspect_id,
+            "MiniMaxH3RefModInspect",
+            json!({
+                "mods": link("loader", 0),
+                "index": member_idx,
+                "preview": "stored",
+                "strength": 1.0,
+                "vae": link("vae", 0),
+                "visual_preview": "first_frame",
+            }),
+        );
+        let save_id = format!("save_{k}");
+        node(
+            &mut g,
+            &save_id,
+            "SaveImage",
+            json!({
+                "images": link(&inspect_id, 1),
+                "filename_prefix": format!("{}/{prefix_stem}_m{k:02}", crate::job::OUTPUT_DIR),
+            }),
+        );
+    }
+    Value::Object(g)
+}
+
+/// Filters and orders ComfyUI output filenames saved by [`refmod_decode_graph`] by member index.
+#[must_use]
+pub fn order_decoded_refmod_files(files: &[String], prefix_stem: &str) -> Vec<String> {
+    let needle = format!("{}/{prefix_stem}_m", crate::job::OUTPUT_DIR);
+    let mut matched: Vec<(usize, String)> = files
+        .iter()
+        .filter_map(|file| {
+            let rest = file.strip_prefix(&needle)?;
+            let (digits, _) = rest.split_once('_')?;
+            let order = digits.parse::<usize>().ok()?;
+            (order > 0).then(|| (order, file.clone()))
+        })
+        .collect();
+    matched.sort_by_key(|(order, _)| *order);
+    matched.into_iter().map(|(_, file)| file).collect()
+}
+
 fn take_with_length(
     g: &mut Map<String, Value>,
     shot: &Shot,
@@ -1410,6 +1483,47 @@ mod tests {
         assert!(valid_new_refmod_name("miyamai_moka-v1"));
         assert!(!valid_new_refmod_name("bad/name"));
         assert!(!valid_new_refmod_name("bad name"));
+    }
+
+    #[test]
+    fn refmod_decode_graph_wires_inspect_nodes_and_orders_outputs() {
+        let dec = refmod_decode_graph("vae.safetensors", "alt/hero", &[0, 2], "refmod-dec-1");
+        assert_eq!(dec["loader"]["class_type"], "MiniMaxH3RefModsLoader");
+        assert_eq!(dec["loader"]["inputs"]["mod_1"], "alt/hero");
+        assert_eq!(dec["vae"]["inputs"]["vae_name"], "vae.safetensors");
+        assert_eq!(dec["inspect_1"]["class_type"], "MiniMaxH3RefModInspect");
+        assert_eq!(dec["inspect_1"]["inputs"]["index"], 0);
+        assert_eq!(dec["inspect_1"]["inputs"]["preview"], "stored");
+        assert_eq!(dec["inspect_1"]["inputs"]["visual_preview"], "first_frame");
+        assert_eq!(dec["inspect_2"]["inputs"]["index"], 2);
+        assert_eq!(dec["save_1"]["class_type"], "SaveImage");
+        assert_eq!(
+            dec["save_1"]["inputs"]["filename_prefix"],
+            ".video-desk/refmod-dec-1_m01"
+        );
+        assert_eq!(
+            dec["save_2"]["inputs"]["filename_prefix"],
+            ".video-desk/refmod-dec-1_m02"
+        );
+        assert_eq!(dec["save_2"]["inputs"]["images"], json!(["inspect_2", 1]));
+        for (from, input, to) in links(&dec) {
+            assert!(dec.get(&to).is_some(), "{from}.{input} -> missing {to}");
+        }
+        let ordered = order_decoded_refmod_files(
+            &[
+                ".video-desk/other_m01_00001_.png".into(),
+                ".video-desk/refmod-dec-1_m02_00001_.png".into(),
+                ".video-desk/refmod-dec-1_m01_00001_.png".into(),
+            ],
+            "refmod-dec-1",
+        );
+        assert_eq!(
+            ordered,
+            vec![
+                ".video-desk/refmod-dec-1_m01_00001_.png",
+                ".video-desk/refmod-dec-1_m02_00001_.png",
+            ]
+        );
     }
 
     #[test]

@@ -577,6 +577,9 @@ const situations: Record<
         },
       ],
       can_manage: false,
+      can_overwrite: false,
+      can_decode: true,
+      updated_unix: 1800000000,
     });
     return desk.fetch("/api/refmods");
   },
@@ -607,6 +610,9 @@ const situations: Record<
         },
       ],
       can_manage: false,
+      can_overwrite: false,
+      can_decode: true,
+      updated_unix: 1800000000,
     });
     return desk.fetch("/api/refmods/moka", {
       method: "PATCH",
@@ -617,6 +623,56 @@ const situations: Record<
     desk.refmodsAvailable = true;
     desk.refmods.push("moka");
     return desk.fetch("/api/refmods/moka", { method: "DELETE" });
+  },
+  "refmod-rebaked": (desk) => {
+    desk.refmodsAvailable = true;
+    desk.refmods.push("alt/moka");
+    desk.refmodItems.set("alt/moka", {
+      name: "alt/moka",
+      dir: "alt",
+      kind: "image",
+      tokens: 1024,
+      members: 1,
+      resolution: 1024,
+      description: "",
+      assets: [],
+      can_manage: true,
+      can_overwrite: true,
+      can_decode: true,
+      updated_unix: 1800000000,
+    });
+    const form = new FormData();
+    form.set("resolution", "2048");
+    form.set("description", "Handwritten appearance summary.");
+    form.append("ref", new File(["png"], "sheet2.png", { type: "image/png" }));
+    return desk.fetch("/api/refmods/alt/moka", { method: "PUT", body: form });
+  },
+  "refmod-translated": (desk) =>
+    desk.fetch("/api/refmod-translate", {
+      method: "POST",
+      body: JSON.stringify({ text: "銀髪ショート・青い目", name: "alt/moka" }),
+    }),
+  "refmod-decoded": (desk) => {
+    desk.refmodsAvailable = true;
+    desk.refmods.push("alt/moka");
+    desk.refmodItems.set("alt/moka", {
+      name: "alt/moka",
+      dir: "alt",
+      kind: "image",
+      tokens: 1024,
+      members: 1,
+      resolution: 2048,
+      description: "Handwritten appearance summary.",
+      assets: [],
+      can_manage: true,
+      can_overwrite: true,
+      can_decode: true,
+      updated_unix: 1800000000,
+    });
+    return desk.fetch("/api/refmod-decode", {
+      method: "POST",
+      body: JSON.stringify({ name: "alt/moka" }),
+    });
   },
   hold: (desk) => desk.fetch("/api/hold"),
   "hold-placed": (desk) =>
