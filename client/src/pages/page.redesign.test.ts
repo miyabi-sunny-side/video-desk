@@ -1067,40 +1067,115 @@ it("opens a thoughtful right-click context menu on Storyboard KF and cut items",
   await press("Escape");
 });
 
-it("lists, creates, and attaches RefMods to video orders inside 詳しい設定", async () => {
+it("opens RefMod 管理 from header menu, drafts & refines with Gemma 4 before creating, and attaches to video orders", async () => {
   desk.refmodsAvailable = true;
   desk.refmods.push("existing_char");
+  desk.refmodItems.set("existing_char", {
+    name: "existing_char",
+    dir: "",
+    kind: "image",
+    tokens: 1024,
+    members: 1,
+    resolution: 1024,
+    description: "Existing char.",
+    assets: [],
+    can_manage: true,
+    can_overwrite: true,
+    can_decode: true,
+    updated_unix: 1800000000,
+  });
+  desk.assets.push({
+    id: "0000000000000009",
+    file: "0000000000000009.png",
+    name: "moka_sheet.png",
+    width: 1024,
+    height: 1024,
+    labels: ["default"],
+    created_unix: 1800000000,
+  });
   await ready(desk);
 
-  // Open 詳しい設定 -> existing RefMod chip is visible and create button is disabled until a reference image is added.
-  const more = document.querySelector<HTMLDetailsElement>("details.more")!;
-  more.open = true;
-  await waitFor(() =>
-    expect(
-      screen.getByRole("checkbox", { name: "existing_char" }),
-    ).toBeTruthy(),
+  // 1. Open RefMod 管理 from top-right menu -> clone existing_char instantly -> open 新規作成 directly without filling 設定画 first.
+  await fireEvent.click(screen.getByRole("button", { name: "メニュー" }));
+  await fireEvent.click(
+    await screen.findByRole("button", { name: "RefMod 管理" }),
   );
-  const createBtn = screen.getByRole("button", { name: "設定画から作成…" });
-  expect((createBtn as HTMLButtonElement).disabled).toBe(true);
+  const libModal = dialog("RefMod 管理");
+  expect(libModal.textContent).toContain("existing_char");
+  await fireEvent.click(within(libModal).getByRole("button", { name: "複製" }));
+  await waitFor(() =>
+    expect(libModal.textContent).toContain("existing_char_v2"),
+  );
+  await fireEvent.click(
+    within(libModal).getByRole("button", { name: "新規作成" }),
+  );
 
-  // Add a reference image -> create button enables -> create "miyamai_moka" at 2048px.
-  await pictureInto("設定画", "設定画を選ぶ", png("moka_sheet.png"));
-  await waitFor(() =>
-    expect((createBtn as HTMLButtonElement).disabled).toBe(false),
+  // 2. Inside unified studio create mode: pick asset, draft via Gemma 4, revise in Japanese, undo, then bake.
+  const modal = dialog("新しい RefMod を作成");
+  await fireEvent.click(
+    within(modal).getByRole("button", { name: "ライブラリ" }),
   );
-  await fireEvent.click(createBtn);
-  const modal = dialog("RefMod を作成");
+  const picker = dialog("RefMod の元画像を追加");
+  await fireEvent.click(
+    await within(picker).findByRole("button", { name: "moka_sheet.png" }),
+  );
+  await fireEvent.click(
+    within(picker).getByRole("button", { name: "1 枚を入れる" }),
+  );
+  await waitFor(() => expect(modal.textContent).toContain("元画像（1/16）"));
+
+  await fireEvent.click(
+    within(modal).getByRole("button", { name: "画像から下書き" }),
+  );
+  const descArea = within(modal).getByLabelText(
+    "外見要約（英語・直接編集可）",
+  ) as HTMLTextAreaElement;
+  await waitFor(() => {
+    expect(descArea.value).toContain("white hair");
+    expect(modal.textContent).toContain("確認訳：");
+  });
+  const firstDraft = descArea.value;
+
+  await fill(
+    within(modal).getByLabelText("日本語メモ・修正指示"),
+    "髪を銀髪ボブに統一して",
+  );
+  await fireEvent.click(
+    within(modal).getByRole("button", { name: "指示して修正" }),
+  );
+  await waitFor(() =>
+    expect(descArea.value).toContain("Revised: 髪を銀髪ボブに統一して"),
+  );
+  await fireEvent.click(
+    within(modal).getByRole("button", { name: "1 つ戻す" }),
+  );
+  expect(descArea.value).toBe(firstDraft);
+
   await fill(
     within(modal).getByPlaceholderText("例: miyamai_moka"),
     "miyamai_moka",
   );
   await fireEvent.click(within(modal).getByRole("radio", { name: "2048px" }));
-  await fireEvent.click(within(modal).getByRole("button", { name: "作成" }));
+  await fireEvent.click(
+    within(modal).getByRole("button", { name: "RefMod を作成" }),
+  );
+
+  // Transitions into edit studio for newly created RefMod with auto_describe=false.
+  const createdStudio = await waitFor(() => dialog("RefMod「miyamai_moka」"));
+  expect(createdStudio.textContent).toContain("作成しました");
+  const createCall = desk.asked.find(
+    (one) => one.method === "POST" && one.path === "/api/refmods",
+  );
+  expect((createCall?.body as FormData).get("auto_describe")).toBe("false");
+  expect((createCall?.body as FormData).get("create_only")).toBe("true");
+  await fireEvent.click(within(createdStudio).getByText("閉じる"));
+  await fireEvent.click(
+    within(libModal).getByRole("button", { name: "閉じる" }),
+  );
 
   // Newly created RefMod is auto-selected and reflected in 詳しい設定 summary.
-  await waitFor(() =>
-    expect(screen.queryByRole("dialog", { name: "RefMod を作成" })).toBeNull(),
-  );
+  const more = document.querySelector<HTMLDetailsElement>("details.more")!;
+  more.open = true;
   const newCheck = screen.getByRole("checkbox", {
     name: "miyamai_moka",
   }) as HTMLInputElement;
@@ -1612,26 +1687,49 @@ it("edits RefMod sources, translates JP memo, rebakes overwrite & copy, and deco
   );
   expect(studio.textContent).toContain("元画像（2/16）");
 
-  // 3. Translate Japanese memo -> refine manually -> switch to 2048px -> overwrite rebake
+  // 3. Revise existing English description with Japanese instruction -> refine manually -> switch to 2048px -> instant clone backup -> overwrite rebake
+  const overwriteBtnMoka = within(studio).getByRole("button", {
+    name: "上書き再生成",
+  });
+  const copyBtnMoka = within(studio).getByRole("button", {
+    name: "別名コピーして再生成",
+  });
+  expect(copyBtnMoka.classList.contains("primary")).toBe(true);
+  expect(overwriteBtnMoka.classList.contains("primary")).toBe(false);
+
   await fill(
-    within(studio).getByLabelText("日本語メモ"),
+    within(studio).getByLabelText("日本語メモ・修正指示"),
     "銀髪ショート・青い目・黒いジャケット",
   );
   await fireEvent.click(
-    within(studio).getByRole("button", { name: "英語へ翻訳" }),
+    within(studio).getByRole("button", { name: "指示して修正" }),
   );
   const descArea = within(studio).getByLabelText(
     "外見要約（英語・直接編集可）",
   ) as HTMLTextAreaElement;
-  await waitFor(() =>
-    expect(descArea.value).not.toBe("Initial anime girl summary."),
-  );
+  await waitFor(() => {
+    expect(descArea.value).toContain(
+      "Revised: 銀髪ショート・青い目・黒いジャケット",
+    );
+    expect(studio.textContent).toContain("確認訳：");
+  });
   await fill(descArea, `${descArea.value} Studio lighting.`);
   await fireEvent.click(within(studio).getByRole("radio", { name: "2048px" }));
 
+  // Instant clone backup (no rebake) -> creates miyamai_moka_v2 and advances copyName to miyamai_moka_v3
   await fireEvent.click(
-    within(studio).getByRole("button", { name: "上書き再生成" }),
+    within(studio).getByRole("button", { name: "今すぐ複製" }),
   );
+  await waitFor(() => {
+    expect(studio.textContent).toContain("即時複製しました");
+    expect(
+      desk.asked.some(
+        (one) => one.method === "POST" && one.path === "/api/refmod-clone",
+      ),
+    ).toBe(true);
+  });
+
+  await fireEvent.click(overwriteBtnMoka);
   await waitFor(() => {
     expect(studio.textContent).toContain("上書き再生成しました");
     const put = desk.asked.find(
@@ -1648,14 +1746,12 @@ it("edits RefMod sources, translates JP memo, rebakes overwrite & copy, and deco
     ]);
   });
 
-  // 4. Save-as-copy with default suggested name (miyamai_moka_v2)
+  // 4. Save-as-copy with next suggested name (miyamai_moka_v3)
   const copyInput = within(studio).getByLabelText(
     "別名コピー名",
   ) as HTMLInputElement;
-  expect(copyInput.value).toBe("miyamai_moka_v2");
-  await fireEvent.click(
-    within(studio).getByRole("button", { name: "別名コピーして再生成" }),
-  );
+  expect(copyInput.value).toBe("miyamai_moka_v3");
+  await fireEvent.click(copyBtnMoka);
   await waitFor(() => {
     expect(studio.textContent).toContain("別名作成しました");
     const post = desk.asked.find(
@@ -1663,7 +1759,7 @@ it("edits RefMod sources, translates JP memo, rebakes overwrite & copy, and deco
     );
     expect(post).toBeTruthy();
     const form = post!.body as FormData;
-    expect(form.get("name")).toBe("miyamai_moka_v2");
+    expect(form.get("name")).toBe("miyamai_moka_v3");
     expect(form.get("create_only")).toBe("true");
     expect(form.get("auto_describe")).toBe("false");
   });

@@ -7,7 +7,10 @@
   import ShortcutsModal from "./ShortcutsModal.svelte";
   import ThemeModal from "./ThemeModal.svelte";
 
-  let { onshortcuts }: { onshortcuts?: () => void } = $props();
+  let {
+    onshortcuts,
+    onrefmods,
+  }: { onshortcuts?: () => void; onrefmods?: () => void } = $props();
 
   let menuOpen = $state(false);
   let themeOpen = $state(false);
@@ -88,6 +91,11 @@
     }
   }
 
+  function openRefmods() {
+    closeMenu();
+    onrefmods?.();
+  }
+
   function closeShortcuts() {
     localShortcutsOpen = false;
   }
@@ -137,6 +145,11 @@
         onclick={closeMenu}
       ></button>
       <nav class="menu">
+        {#if shelf.refmodsAvailable && onrefmods}
+          <button class="menu-item" type="button" onclick={openRefmods}>
+            RefMod 管理
+          </button>
+        {/if}
         <button class="menu-item" type="button" onclick={openTheme}>
           テーマ設定
         </button>

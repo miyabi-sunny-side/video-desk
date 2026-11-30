@@ -9133,9 +9133,11 @@ mod samples {
         "ordered.templates",
         "picture",
         "refined",
+        "refmod-cloned",
         "refmod-created",
         "refmod-decoded",
         "refmod-deleted",
+        "refmod-described",
         "refmod-rebaked",
         "refmod-translated",
         "refmod-updated",
@@ -9687,6 +9689,27 @@ mod samples {
                 "POST",
                 "/api/refmod-decode",
                 Sent::Json(json!({"name": "alt/moka"})),
+            )
+            .await;
+        let describe_form = Form::new()
+            .text("name", "moka")
+            .part("ref", file(png(64, 36), "preview.png"));
+        samples
+            .ask(
+                &rig,
+                "refmod-described",
+                "POST",
+                "/api/refmod-describe",
+                Sent::Form(describe_form),
+            )
+            .await;
+        samples
+            .ask(
+                &rig,
+                "refmod-cloned",
+                "POST",
+                "/api/refmod-clone",
+                Sent::Json(json!({"name": "alt/moka", "new_name": "moka_v2"})),
             )
             .await;
         samples.compare();
@@ -13286,6 +13309,110 @@ model:
             find_refmod_item(&after, "alt/hero_v2")["assets"][0]["id"],
             id_c
         );
+    }
+
+    #[tokio::test]
+    async fn refmod_clone_and_prebake_llm_describe_and_refine_skip_comfyui() {
+        let mut rig = Rig::set_up(Setup {
+            offer: Offer::Stills,
+            refmod_zoning: true,
+            ..Setup::default()
+        })
+        .await;
+
+        // 1. Pre-bake image description + iterative Japanese revision MUST NOT call ComfyUI.
+        let comfy_before = rig.posts("comfy", "/prompt").len();
+        let desc_form = Form::new()
+            .text("name", "moka")
+            .part("ref", file(png(64, 36), "front.png"));
+        let (st, described) =
+            send_refmod_form(&rig, Method::POST, "/api/refmod-describe", desc_form).await;
+        assert_eq!(st, 200, "{described}");
+        assert!(
+            described["description"]
+                .as_str()
+                .unwrap()
+                .contains("white hair")
+        );
+        assert!(described["ja"].as_str().unwrap().contains("白髪"));
+        assert_eq!(
+            rig.posts("comfy", "/prompt").len(),
+            comfy_before,
+            "refmod-describe must not queue ComfyUI"
+        );
+
+        let (st, refined) = rig
+            .send(
+                Method::POST,
+                "/api/refmod-translate",
+                json!({
+                    "text": "髪を銀髪ボブに統一して",
+                    "current": described["description"],
+                    "name": "moka"
+                }),
+            )
+            .await;
+        assert_eq!(st, 200, "{refined}");
+        assert!(
+            refined["description"]
+                .as_str()
+                .unwrap()
+                .contains("Revised: 髪を銀髪ボブに統一して")
+        );
+        assert!(refined["ja"].as_str().unwrap().contains("修正反映"));
+        assert_eq!(rig.posts("comfy", "/prompt").len(), comfy_before);
+
+        // 2. Create one RefMod, then clone it instantly on disk without touching ComfyUI.
+        let create_form = Form::new()
+            .text("name", "orig")
+            .text("resolution", "1024")
+            .text("description", "Initial summary.")
+            .text("auto_describe", "false")
+            .part("ref", file(png(64, 36), "p1.png"));
+        let (st, created) = send_refmod_form(&rig, Method::POST, "/api/refmods", create_form).await;
+        assert_eq!(st, 201);
+        let orig_asset = find_refmod_item(&created, "alt/orig")["assets"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let comfy_after_create = rig.posts("comfy", "/prompt").len();
+        let (st, cloned) = rig
+            .send(
+                Method::POST,
+                "/api/refmod-clone",
+                json!({"name": "alt/orig", "new_name": "orig_v2"}),
+            )
+            .await;
+        assert_eq!(st, 201, "{cloned}");
+        assert_eq!(cloned["name"], "alt/orig_v2");
+        assert_eq!(
+            rig.posts("comfy", "/prompt").len(),
+            comfy_after_create,
+            "clone must copy on disk without ComfyUI"
+        );
+        let cloned_item = find_refmod_item(&cloned, "alt/orig_v2");
+        assert_eq!(cloned_item["description"], "Initial summary.");
+        assert_eq!(cloned_item["assets"][0]["id"], orig_asset);
+
+        // Duplicate clone returns 409.
+        let (dup_st, _) = rig
+            .send(
+                Method::POST,
+                "/api/refmod-clone",
+                json!({"name": "alt/orig", "new_name": "orig_v2"}),
+            )
+            .await;
+        assert_eq!(dup_st, 409);
+
+        // Cloned RefMod & source assets persist cleanly across restart.
+        rig.kill_server(KILL);
+        rig.start_server().await;
+        let (st, after) = rig.get("/api/refmods").await;
+        assert_eq!(st, 200);
+        let copy_after = find_refmod_item(&after, "alt/orig_v2");
+        assert_eq!(copy_after["description"], "Initial summary.");
+        assert_eq!(copy_after["assets"][0]["id"], orig_asset);
     }
 
     #[tokio::test]

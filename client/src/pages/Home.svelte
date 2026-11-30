@@ -8,7 +8,7 @@
     addTakes,
     cancelJob,
     chooseTake,
-    createRefmod,
+    cloneRefmod,
     deleteJob,
     deleteRefmod,
     deleteTake,
@@ -29,7 +29,6 @@
     setMilestone,
     settleOn,
     startExport,
-    translateRefmodDescription,
     updateRefmod,
     upscaleTake,
     type Export,
@@ -60,7 +59,8 @@
   import Picker from "../lib/Picker.svelte";
   import { closesStage, sequence, sources, taken } from "../lib/preview";
   import Preview from "../lib/Preview.svelte";
-  import { hasJapaneseText } from "../lib/refmod";
+  import { suggestRefmodCopyName } from "../lib/refmod";
+  import RefmodLibraryModal from "../lib/RefmodLibraryModal.svelte";
   import RefmodStudioModal from "../lib/RefmodStudioModal.svelte";
   import { navigate, router } from "../lib/router.svelte";
   import { routePath, type AppRoute } from "../lib/routes";
@@ -164,9 +164,15 @@
   let {
     shortcutsOpen = false,
     ontoggleshortcuts,
+    refmodLibraryOpen = false,
+    onopenrefmodlibrary,
+    oncloserefmodlibrary,
   }: {
     shortcutsOpen?: boolean;
     ontoggleshortcuts?: () => void;
+    refmodLibraryOpen?: boolean;
+    onopenrefmodlibrary?: () => void;
+    oncloserefmodlibrary?: () => void;
   } = $props();
 
   const SHAPES: { value: Shape; label: string }[] = [
@@ -324,16 +330,13 @@
   let settlingOn = $state<{ job: Job; n: number } | null>(null);
   let moving = $state<Job | null>(null);
   let moveProblem = $state<string | null>(null);
-  let creatingRefmod = $state(false);
-  let refmodName = $state("");
-  let refmodResolution = $state<1024 | 2048>(1024);
-  let refmodDescription = $state("");
-  let refmodJpMemo = $state("");
-  let refmodTranslating = $state(false);
-  let refmodBusy = $state(false);
-  let refmodError = $state<string | null>(null);
+  let localRefmodLibraryOpen = $state(false);
+  const showingRefmodLibrary = $derived(
+    refmodLibraryOpen || localRefmodLibraryOpen,
+  );
   let refmodMenu = $state<{ name: string; x: number; y: number } | null>(null);
-  let inspectingRefmod = $state<string | null>(null);
+  /** `null`: closed, `"create"`: new RefMod studio, string: editing existing RefMod name. */
+  let studioRefmod = $state<null | "create" | string>(null);
   let renamingRefmod = $state<string | null>(null);
   let renameTarget = $state("");
   let renameBusy = $state(false);
@@ -1142,48 +1145,21 @@
     }
   }
 
+  function openRefmodLibrary() {
+    if (onopenrefmodlibrary) {
+      onopenrefmodlibrary();
+    } else {
+      localRefmodLibraryOpen = true;
+    }
+  }
+
+  function closeRefmodLibrary() {
+    localRefmodLibraryOpen = false;
+    oncloserefmodlibrary?.();
+  }
+
   function openCreateRefmod() {
-    refmodName = "";
-    refmodResolution = 1024;
-    refmodDescription = "";
-    refmodJpMemo = "";
-    refmodError = null;
-    creatingRefmod = true;
-  }
-
-  function closeCreateRefmod() {
-    if (!refmodBusy && !refmodTranslating) {
-      creatingRefmod = false;
-    }
-  }
-
-  async function translateCreateRefmodMemo() {
-    if (refmodBusy || refmodTranslating) {
-      return;
-    }
-    const source =
-      refmodJpMemo.trim() ||
-      (hasJapaneseText(refmodDescription) ? refmodDescription.trim() : "");
-    if (!source) {
-      refmodError = "翻訳する日本語メモを入力してください";
-      return;
-    }
-    refmodTranslating = true;
-    refmodError = null;
-    try {
-      const res = await translateRefmodDescription(
-        source,
-        refmodName.trim() || undefined,
-      );
-      refmodDescription = res.description;
-    } catch (error) {
-      refmodError =
-        error instanceof Refused
-          ? error.message
-          : "ローカル LLM での翻訳に失敗しました";
-    } finally {
-      refmodTranslating = false;
-    }
+    studioRefmod = "create";
   }
 
   function openRefmodMenu(event: MouseEvent, name: string) {
@@ -1202,6 +1178,19 @@
     }
   }
 
+  async function quickCloneRefmod(name: string) {
+    const target = suggestRefmodCopyName(name, shelf.refmods);
+    try {
+      const res = await cloneRefmod(name, target);
+      applyRefmods(res);
+    } catch (error) {
+      problem =
+        error instanceof Refused
+          ? refusalText(error.error, error.slot, error.message, "video")
+          : "RefMod を複製できませんでした";
+    }
+  }
+
   function refmodMenuItems(name: string): MenuEntry[] {
     const item = findRefmodItem(name);
     const hasAssets = (item?.assets.length ?? 0) > 0;
@@ -1210,6 +1199,12 @@
       {
         text: "編集・作り込み",
         onselect: () => openInspectRefmod(name),
+      },
+      {
+        text: "複製",
+        disabled: !manageable,
+        note: manageable ? undefined : "組込みサンプル",
+        onselect: () => void quickCloneRefmod(name),
       },
       {
         text: "設定画に展開",
@@ -1233,16 +1228,16 @@
   }
 
   function openInspectRefmod(name: string) {
-    inspectingRefmod = name;
+    studioRefmod = name;
   }
 
-  function closeInspectRefmod() {
-    inspectingRefmod = null;
+  function closeStudioRefmod() {
+    studioRefmod = null;
   }
 
   function onRefmodStudioApplied(
     result: RefmodChangeResult,
-    _mode: "save" | "rebake" | "copy" | "decode",
+    mode: "create" | "save" | "rebake" | "copy" | "clone" | "decode",
   ) {
     applyRefmods({
       refmods: result.refmods.includes(result.name)
@@ -1250,6 +1245,15 @@
         : [...result.refmods, result.name].sort(),
       items: result.items,
     });
+    if (mode === "create") {
+      studioRefmod = result.name;
+      if (draft) {
+        const cur = draft.refmods ?? [];
+        if (!cur.includes(result.name) && cur.length < 8) {
+          draft.refmods = [...cur, result.name];
+        }
+      }
+    }
   }
 
   function expandRefmodToRefs(name: string) {
@@ -1277,8 +1281,8 @@
     if (added.left.length > 0) {
       problem = leftText(added.left.length, max);
     }
-    if (inspectingRefmod === name) {
-      inspectingRefmod = null;
+    if (studioRefmod === name) {
+      studioRefmod = null;
     }
   }
 
@@ -1363,60 +1367,8 @@
   }
 
   function refmodChipTitle(name: string, item?: RefmodItem): string {
-    const base = `RefMod「${name}」を適用する（右クリックで詳細・操作）`;
+    const base = `RefMod「${name}」を適用する（右クリックで編集・複製・削除）`;
     return item?.description ? `${base}\n${item.description}` : base;
-  }
-
-  async function submitCreateRefmod(event: SubmitEvent) {
-    event.preventDefault();
-    if (!draft || refmodBusy) {
-      return;
-    }
-    const trimmed = refmodName.trim();
-    if (!trimmed) {
-      refmodError = "RefMod 名を入力してください";
-      return;
-    }
-    const refs: (File | string)[] = [];
-    for (const pick of draft.refs) {
-      if (pick.kind === "file") {
-        refs.push(pick.file);
-      } else if (pick.kind === "asset") {
-        refs.push(`asset:${pick.id}`);
-      }
-    }
-    if (refs.length === 0) {
-      refmodError = "設定画を 1 枚以上入れてください";
-      return;
-    }
-    refmodBusy = true;
-    refmodError = null;
-    try {
-      const created = await createRefmod(
-        trimmed,
-        refs,
-        refmodResolution,
-        refmodDescription,
-      );
-      applyRefmods({
-        refmods: created.refmods.includes(created.name)
-          ? created.refmods
-          : [...created.refmods, created.name].sort(),
-        items: created.items,
-      });
-      const cur = draft.refmods ?? [];
-      if (!cur.includes(created.name) && cur.length < 8) {
-        draft.refmods = [...cur, created.name];
-      }
-      creatingRefmod = false;
-    } catch (error) {
-      refmodError =
-        error instanceof Refused
-          ? refusalText(error.error, error.slot, error.message, "video")
-          : "RefMod を作成できませんでした。もう一度試してください";
-    } finally {
-      refmodBusy = false;
-    }
   }
 
   /** Clears words, seed, bridge link and pictures from the creation workbench while keeping mode/settings. */
@@ -3225,15 +3177,18 @@
                       <button
                         class="all-models"
                         type="button"
-                        disabled={!draft.refs.some(
-                          (pick) => pick.kind !== "gone",
-                        )}
-                        title={draft.refs.some((pick) => pick.kind !== "gone")
-                          ? "現在の設定画から再利用可能な RefMod を作成する"
-                          : "設定画を 1 枚以上入れると RefMod を作成できます"}
+                        title="RefMod スタジオを開いて新しい RefMod を作成する"
                         onclick={openCreateRefmod}
                       >
-                        設定画から作成…
+                        + 新規作成
+                      </button>
+                      <button
+                        class="all-models"
+                        type="button"
+                        title="RefMod 一覧・複製・編集を開く"
+                        onclick={openRefmodLibrary}
+                      >
+                        管理
                       </button>
                     {/if}
                   </fieldset>
@@ -3658,95 +3613,16 @@
   </Modal>
 {/if}
 
-{#if creatingRefmod}
-  <Modal title="RefMod を作成" onclose={closeCreateRefmod}>
-    <form class="refmod-form" onsubmit={submitCreateRefmod}>
-      <p class="confirm">
-        現在の設定画（{draft?.refs.filter((pick) => pick.kind !== "gone")
-          .length ?? 0} 枚）を Full Reference として ComfyUI に保存します。
-      </p>
-      <label class="refmod-field">
-        <span>名前（半角英数字・_・-）</span>
-        <input
-          type="text"
-          bind:value={refmodName}
-          placeholder="例: miyamai_moka"
-          maxlength="64"
-          pattern="[A-Za-z0-9_-]+"
-          required
-          disabled={refmodBusy}
-          data-autofocus
-        />
-      </label>
-      <fieldset class="refmod-res">
-        <legend>解像度</legend>
-        {#each [1024, 2048] as res (res)}
-          <label>
-            <input
-              type="radio"
-              name="refmod-res"
-              value={res}
-              checked={refmodResolution === res}
-              disabled={refmodBusy}
-              onchange={() => (refmodResolution = res as 1024 | 2048)}
-            />
-            <span>{res}px</span>
-          </label>
-        {/each}
-      </fieldset>
-      <label class="refmod-field">
-        <span>外見要約（英語・直接編集可／空欄なら作成時に AI 自動要約）</span>
-        <textarea
-          rows="3"
-          bind:value={refmodDescription}
-          placeholder="空欄のまま作成すると設定画から自動要約します。英語を直接手書きもできます"
-          disabled={refmodBusy || refmodTranslating}></textarea>
-      </label>
-      <div class="refmod-translate">
-        <input
-          type="text"
-          bind:value={refmodJpMemo}
-          placeholder="日本語メモから英語へ翻訳…"
-          aria-label="日本語メモ"
-          disabled={refmodBusy || refmodTranslating}
-          onkeydown={(event) => {
-            if (event.key === "Enter") {
-              event.preventDefault();
-              void translateCreateRefmodMemo();
-            }
-          }}
-        />
-        <button
-          class="btn"
-          type="button"
-          disabled={refmodBusy || refmodTranslating}
-          onclick={() => void translateCreateRefmodMemo()}
-        >
-          {refmodTranslating ? "翻訳中…" : "英語へ翻訳"}
-        </button>
-      </div>
-      {#if refmodError}
-        <p class="problem" role="alert">{refmodError}</p>
-      {/if}
-      <div class="actions">
-        <button
-          class="btn"
-          type="button"
-          disabled={refmodBusy || refmodTranslating}
-          onclick={closeCreateRefmod}
-        >
-          やめる
-        </button>
-        <button
-          class="btn primary"
-          type="submit"
-          disabled={refmodBusy || refmodTranslating}
-        >
-          {refmodBusy ? "作成中…" : "作成"}
-        </button>
-      </div>
-    </form>
-  </Modal>
+{#if showingRefmodLibrary}
+  <RefmodLibraryModal
+    items={shelf.refmodItems}
+    allNames={shelf.refmods}
+    oncreate={openCreateRefmod}
+    onedit={openInspectRefmod}
+    ondelete={openDeleteRefmod}
+    onapplied={(res) => applyRefmods(res)}
+    onclose={closeRefmodLibrary}
+  />
 {/if}
 
 {#if refmodMenu}
@@ -3759,31 +3635,35 @@
   />
 {/if}
 
-{#if inspectingRefmod}
-  {@const studioItem = findRefmodItem(inspectingRefmod) ?? {
-    name: inspectingRefmod,
-    dir: inspectingRefmod.includes("/")
-      ? inspectingRefmod.slice(0, inspectingRefmod.lastIndexOf("/"))
-      : "",
-    kind: "",
-    tokens: 0,
-    members: 0,
-    resolution: 0,
-    description: "",
-    assets: [],
-    can_manage: false,
-    can_overwrite: false,
-    can_decode: true,
-    updated_unix: 0,
-  }}
+{#if studioRefmod !== null}
+  {@const studioItem =
+    studioRefmod === "create"
+      ? null
+      : (findRefmodItem(studioRefmod) ?? {
+          name: studioRefmod,
+          dir: studioRefmod.includes("/")
+            ? studioRefmod.slice(0, studioRefmod.lastIndexOf("/"))
+            : "",
+          kind: "",
+          tokens: 0,
+          members: 0,
+          resolution: 0,
+          description: "",
+          assets: [],
+          can_manage: false,
+          can_overwrite: false,
+          can_decode: true,
+          updated_unix: 0,
+        })}
   <RefmodStudioModal
     item={studioItem}
     allNames={shelf.refmods}
     labels={shelf.labels ?? []}
     currentLabel={shelf.current}
+    formRefs={draft?.refs ?? []}
     onapplied={onRefmodStudioApplied}
     onexpand={expandRefmodToRefs}
-    onclose={closeInspectRefmod}
+    onclose={closeStudioRefmod}
   />
 {/if}
 
@@ -4491,33 +4371,12 @@
     font-size: var(--fs-sm)
     color: var(--c-muted)
 
-    input,
-    textarea
+    input
       padding: var(--sp-2)
       border: 1px solid var(--c-border)
       border-radius: var(--radius-sm)
       background: var(--c-surface)
       color: var(--c-on-surface)
       font-size: var(--fs-md)
-      font-family: inherit
-
-    textarea
-      resize: vertical
-      min-height: 4.5rem
-
-  .refmod-translate
-    display: flex
-    align-items: center
-    gap: var(--sp-2)
-
-    input
-      flex: 1 1 0
-      min-width: 0
-      padding: var(--sp-2)
-      border: 1px solid var(--c-border)
-      border-radius: var(--radius-sm)
-      background: var(--c-surface)
-      color: var(--c-on-surface)
-      font-size: var(--fs-sm)
       font-family: inherit
 </style>

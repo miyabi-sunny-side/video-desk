@@ -5,6 +5,7 @@
   import Home from "./pages/Home.svelte";
 
   let shortcutsOpen = $state(false);
+  let refmodLibraryOpen = $state(false);
 
   $effect(() => initRouter());
 </script>
@@ -13,12 +14,18 @@
   <title>video-desk</title>
 </svelte:head>
 
-<Header onshortcuts={() => (shortcutsOpen = true)} />
+<Header
+  onshortcuts={() => (shortcutsOpen = true)}
+  onrefmods={() => (refmodLibraryOpen = true)}
+/>
 
 <main>
   <Home
     {shortcutsOpen}
     ontoggleshortcuts={() => (shortcutsOpen = !shortcutsOpen)}
+    {refmodLibraryOpen}
+    onopenrefmodlibrary={() => (refmodLibraryOpen = true)}
+    oncloserefmodlibrary={() => (refmodLibraryOpen = false)}
   />
 </main>
 

@@ -1021,14 +1021,53 @@ export async function rebakeRefmod(
   );
 }
 
-/** Translates Japanese appearance notes into concise English for a RefMod description using the local LLM. */
+/** English RefMod visual description paired with a Japanese confirmation translation. */
+export interface RefmodSummaryResult {
+  description: string;
+  ja: string;
+}
+
+/** Translates Japanese appearance notes into concise English, or revises an existing English description. */
 export async function translateRefmodDescription(
   text: string,
-  name?: string,
-): Promise<{ description: string }> {
-  return send<{ description: string }>("POST", "/api/refmod-translate", {
+  options?: { current?: string; name?: string },
+): Promise<RefmodSummaryResult> {
+  return send<RefmodSummaryResult>("POST", "/api/refmod-translate", {
     text,
-    ...(name ? { name } : {}),
+    ...(options?.current ? { current: options.current } : {}),
+    ...(options?.name ? { name: options.name } : {}),
+  });
+}
+
+/** Asks the local vision LLM to draft an English description + Japanese confirmation from candidate images without baking. */
+export async function describeRefmodPreview(
+  refs: (File | string)[],
+  name?: string,
+): Promise<RefmodSummaryResult> {
+  const form = new FormData();
+  if (name && name.trim() !== "") {
+    form.append("name", name.trim());
+  }
+  for (const ref of refs) {
+    if (typeof ref === "string") {
+      form.append("ref", ref);
+    } else {
+      form.append("ref", ref, ref.name);
+    }
+  }
+  return taken<RefmodSummaryResult>(
+    await fetch("/api/refmod-describe", { method: "POST", body: form }),
+  );
+}
+
+/** Instantly duplicates an existing managed RefMod file and its metadata on disk without re-baking. */
+export async function cloneRefmod(
+  name: string,
+  newName: string,
+): Promise<RefmodChangeResult> {
+  return send<RefmodChangeResult>("POST", "/api/refmod-clone", {
+    name,
+    new_name: newName,
   });
 }
 

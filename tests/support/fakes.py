@@ -680,10 +680,25 @@ class Llm(Base):
                 return self.answer({"error": "overloaded"}, 500)
             reply = checked(texts[0])
         elif asked == "refmod_description":
-            reply = json.dumps({"description": "2D anime girl with white hair and twin-cat choker."})
+            reply = json.dumps({
+                "description": "2D anime girl with white hair and twin-cat choker.",
+                "ja": "白髪と双子猫のチョーカーを付けた2Dアニメ調の少女。",
+            }, ensure_ascii=False)
         elif asked == "refmod_translation":
-            raw = texts[0].split("\n", 1)[1].strip() if "\n" in texts[0] else texts[0].strip()
-            reply = json.dumps({"description": f"English: {raw}"}, ensure_ascii=False)
+            body = texts[0]
+            if "Revision instruction (Japanese):\n" in body:
+                cur = body.split("\n", 1)[1].split("\n\nRevision instruction (Japanese):\n", 1)[0].strip()
+                inst = body.split("Revision instruction (Japanese):\n", 1)[1].strip()
+                reply = json.dumps({
+                    "description": f"{cur} Revised: {inst}",
+                    "ja": f"修正反映: {inst}",
+                }, ensure_ascii=False)
+            else:
+                raw = body.split("\n", 1)[1].strip() if "\n" in body else body.strip()
+                reply = json.dumps({
+                    "description": f"English: {raw}",
+                    "ja": f"確認訳: {raw}",
+                }, ensure_ascii=False)
         elif flag("llm_reply"):
             reply = open(path("llm_reply")).read()
         elif asked == "still_prompt":

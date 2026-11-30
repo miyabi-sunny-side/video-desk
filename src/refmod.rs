@@ -345,6 +345,40 @@ impl Store {
         }
     }
 
+    pub fn clone_entry(
+        &mut self,
+        src_name: &str,
+        dst_name: &str,
+        fallback_description: Option<&str>,
+        now_unix: u64,
+    ) {
+        self.hidden.retain(|h| h != dst_name);
+        let cloned = if let Some(src) = self.entries.iter().find(|e| e.name == src_name) {
+            Entry {
+                name: dst_name.to_owned(),
+                description: src.description.clone(),
+                assets: src.assets.clone(),
+                resolution: src.resolution,
+                created_unix: now_unix,
+                updated_unix: now_unix,
+            }
+        } else {
+            Entry {
+                name: dst_name.to_owned(),
+                description: fallback_description.unwrap_or("").trim().to_owned(),
+                assets: Vec::new(),
+                resolution: None,
+                created_unix: now_unix,
+                updated_unix: now_unix,
+            }
+        };
+        if let Some(existing) = self.entries.iter_mut().find(|e| e.name == dst_name) {
+            *existing = cloned;
+        } else {
+            self.entries.push(cloned);
+        }
+    }
+
     pub fn remove(&mut self, name: &str) {
         self.entries.retain(|e| e.name != name);
     }
@@ -412,6 +446,39 @@ pub fn rename_mod_files(root: &Path, old_name: &str, new_name: &str) -> Result<(
     ) && src_js.is_file()
     {
         let _ = fs::rename(src_js, dst_js);
+    }
+    Ok(())
+}
+
+/// Copies a `RefMod` `.safetensors` (and optional `.json` sidecar) atomically inside `root`.
+pub fn clone_mod_files(root: &Path, src_name: &str, dst_name: &str) -> Result<(), String> {
+    let src =
+        safe_mod_file(root, src_name).ok_or_else(|| "invalid source RefMod name".to_owned())?;
+    let dst =
+        safe_mod_file(root, dst_name).ok_or_else(|| "invalid target RefMod name".to_owned())?;
+    if !src.is_file() {
+        return Err("RefMod file not found in managed directory".into());
+    }
+    if dst.exists() {
+        return Err("a RefMod with that name already exists".into());
+    }
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let tmp = dst.with_file_name(format!(
+        ".{}.tmp",
+        dst.file_name().and_then(|s| s.to_str()).unwrap_or("refmod")
+    ));
+    if let Err(err) = fs::copy(&src, &tmp).and_then(|_| fs::rename(&tmp, &dst)) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err.to_string());
+    }
+    if let (Some(src_js), Some(dst_js)) = (
+        safe_sidecar_file(root, src_name),
+        safe_sidecar_file(root, dst_name),
+    ) && src_js.is_file()
+    {
+        let _ = fs::copy(src_js, dst_js);
     }
     Ok(())
 }
@@ -563,15 +630,45 @@ mod tests {
         assert_eq!(decoded.description, "updated desc");
         assert_eq!(decoded.assets, vec!["aaaaaaaaaaaaaaaa"]);
         assert_eq!(decoded.updated_unix, 300);
+
+        // clone_entry duplicates metadata & assets into a new entry without altering the source.
+        renamed.clone_entry("hero_v2", "desk-2/hero_copy", None, 400);
+        let cloned = renamed.get("desk-2/hero_copy").expect("cloned");
+        assert_eq!(cloned.description, "updated desc");
+        assert_eq!(cloned.assets, vec!["aaaaaaaaaaaaaaaa"]);
+        assert_eq!(cloned.resolution, Some(2048));
+        assert_eq!(cloned.created_unix, 400);
+        assert_eq!(cloned.updated_unix, 400);
+        assert_eq!(
+            renamed.get("hero_v2").expect("source kept").updated_unix,
+            300
+        );
+
+        // clone_entry with no prior source entry carries fallback description from header.
+        renamed.clone_entry("external_only", "external_v2", Some("From header."), 500);
+        let ext_clone = renamed.get("external_v2").expect("ext clone");
+        assert_eq!(ext_clone.description, "From header.");
+        assert!(ext_clone.assets.is_empty());
     }
 
     #[test]
-    fn renames_and_deletes_mod_files_safely_in_tempdir() {
+    fn renames_clones_and_deletes_mod_files_safely_in_tempdir() {
         let dir = tempfile::tempdir().expect("tempdir");
         let src = safe_mod_file(dir.path(), "alpha").expect("path");
         fs::write(&src, b"dummy").expect("write");
         let side = safe_sidecar_file(dir.path(), "alpha").expect("side");
         fs::write(&side, b"{}").expect("write side");
+
+        clone_mod_files(dir.path(), "alpha", "desk-2/alpha_v2").expect("clone");
+        assert!(src.is_file());
+        let cloned = safe_mod_file(dir.path(), "desk-2/alpha_v2").expect("cloned");
+        assert_eq!(fs::read(&cloned).expect("read"), b"dummy");
+        assert_eq!(
+            fs::read(safe_sidecar_file(dir.path(), "desk-2/alpha_v2").expect("side"))
+                .expect("read side"),
+            b"{}"
+        );
+        assert!(clone_mod_files(dir.path(), "alpha", "desk-2/alpha_v2").is_err());
 
         rename_mod_files(dir.path(), "alpha", "beta").expect("rename");
         assert!(!src.exists());

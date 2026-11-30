@@ -2,8 +2,10 @@
   import { onDestroy } from "svelte";
   import {
     Refused,
+    cloneRefmod,
     createRefmod,
     decodeRefmod,
+    describeRefmodPreview,
     importAssetUrl,
     rebakeRefmod,
     translateRefmodDescription,
@@ -28,22 +30,30 @@
   } from "./refmod";
   import { imageUrls, images, type Pick } from "./view";
 
+  interface DescSnapshot {
+    description: string;
+    ja: string;
+  }
+
   let {
-    item,
+    item = null,
     allNames,
     labels = [],
     currentLabel = "",
+    formRefs = [],
     onapplied,
     onexpand,
     onclose,
   }: {
-    item: RefmodItem;
+    /** Existing RefMod to edit, or `null` to create a brand-new RefMod inside the studio. */
+    item: RefmodItem | null;
     allNames: readonly string[];
     labels?: Label[];
     currentLabel?: string;
+    formRefs?: Pick[];
     onapplied: (
       result: RefmodChangeResult,
-      mode: "save" | "rebake" | "copy" | "decode",
+      mode: "create" | "save" | "rebake" | "copy" | "clone" | "decode",
     ) => void;
     onexpand?: (name: string) => void;
     onclose: () => void;
@@ -62,13 +72,26 @@
   }
 
   let pictures = $state<RefmodPicture[]>([]);
+  let createName = $state("");
   let resolution = $state<1024 | 2048>(1024);
   let description = $state("");
+  let jaPreview = $state("");
+  let descHistory = $state<DescSnapshot[]>([]);
   let jpMemo = $state("");
   let copyName = $state("");
-  let loadedFor = $state("");
+  let loadedFor = $state<string | null>(null);
+  let preserveAfterCreate = $state<string | null>(null);
   let busy = $state<
-    null | "save" | "rebake" | "copy" | "translate" | "decode" | "url"
+    | null
+    | "create"
+    | "save"
+    | "rebake"
+    | "copy"
+    | "clone"
+    | "describe"
+    | "translate"
+    | "decode"
+    | "url"
   >(null);
   let error = $state<string | null>(null);
   let notice = $state<string | null>(null);
@@ -83,21 +106,37 @@
 
   const objectUrls = new Set<string>();
 
-  function syncFromItem(source: RefmodItem) {
+  function syncFromItem(source: RefmodItem | null, keepNotice: boolean) {
     releaseObjectUrls();
-    pictures = initialPictures(source);
-    resolution = source.resolution === 2048 ? 2048 : 1024;
-    description = source.description;
-    copyName = suggestRefmodCopyName(source.name, allNames);
-  }
-
-  $effect(() => {
-    if (loadedFor !== item.name) {
-      loadedFor = item.name;
-      syncFromItem(item);
+    if (source) {
+      pictures = initialPictures(source);
+      resolution = source.resolution === 2048 ? 2048 : 1024;
+      description = source.description;
+      copyName = suggestRefmodCopyName(source.name, allNames);
+      createName = "";
+    } else {
+      pictures = [];
+      resolution = 1024;
+      description = "";
+      copyName = "";
+      createName = "";
+    }
+    if (!keepNotice) {
+      jaPreview = "";
+      descHistory = [];
       jpMemo = "";
       error = null;
       notice = null;
+    }
+  }
+
+  $effect(() => {
+    const key = item ? `edit:${item.name}` : "create";
+    if (loadedFor !== key) {
+      const keep = item !== null && preserveAfterCreate === item.name;
+      preserveAfterCreate = null;
+      loadedFor = key;
+      syncFromItem(item, keep);
     }
   });
 
@@ -152,6 +191,15 @@
       error = `元画像は最大 ${MAX_REFMOD_PICTURES} 枚までです（${added.dropped} 枚を省きました）`;
     } else {
       error = null;
+    }
+  }
+
+  function importFromFormRefs() {
+    const converted = formRefs
+      .map(pickToPicture)
+      .filter((pic): pic is RefmodPicture => pic !== null);
+    if (converted.length > 0) {
+      appendPictures(converted);
     }
   }
 
@@ -346,10 +394,10 @@
         return "同じ名前の RefMod が既にあります";
       }
       if (err.error === "refmod_not_allowed") {
-        return "このフォルダの RefMod は上書きできません（別名コピーで再生成してください）";
+        return "このフォルダの RefMod は上書きできません（別名コピーを使用してください）";
       }
       if (err.error === "refmod_not_managed") {
-        return "この RefMod は上書きできません（別名コピーで再生成してください）";
+        return "この RefMod はファイル操作できません（別名コピーを使用してください）";
       }
       if (err.error === "invalid_refmod") {
         return "RefMod 名は半角英数字・_・- の 1〜64 文字で入力してください";
@@ -362,8 +410,97 @@
     return fallback;
   }
 
-  async function saveDescriptionOnly(event: SubmitEvent) {
+  function pushDescHistory() {
+    descHistory = [...descHistory.slice(-9), { description, ja: jaPreview }];
+  }
+
+  function undoDescription() {
+    if (busy || descHistory.length === 0) {
+      return;
+    }
+    const prev = descHistory[descHistory.length - 1];
+    descHistory = descHistory.slice(0, -1);
+    description = prev.description;
+    jaPreview = prev.ja;
+    notice = "1 つ前の外見要約へ戻しました";
+    error = null;
+  }
+
+  async function draftFromPictures() {
+    if (busy || pictures.length === 0) {
+      return;
+    }
+    busy = "describe";
+    error = null;
+    notice = null;
+    try {
+      const targetName = item?.name ?? createName.trim();
+      const res = await describeRefmodPreview(
+        refArgs(),
+        targetName || undefined,
+      );
+      pushDescHistory();
+      description = res.description;
+      jaPreview = res.ja;
+      notice =
+        "画像から Gemma 4 の下書きを作成しました（確認・修正後にベイクできます）";
+    } catch (err) {
+      error = errorMessage(err, "画像からの AI 下書き作成に失敗しました");
+    } finally {
+      busy = null;
+    }
+  }
+
+  async function translateOrRefine() {
+    if (busy) {
+      return;
+    }
+    const hasCurrent = description.trim().length > 0;
+    const rawMemo = jpMemo.trim();
+    const source =
+      rawMemo ||
+      (!hasCurrent
+        ? ""
+        : hasJapaneseText(description)
+          ? description.trim()
+          : "");
+    if (!source) {
+      error = hasCurrent
+        ? "修正指示を日本語で入力してください"
+        : "翻訳する日本語メモを入力してください";
+      return;
+    }
+    const useCurrent =
+      rawMemo.length > 0 && hasCurrent ? description.trim() : undefined;
+    busy = "translate";
+    error = null;
+    notice = null;
+    try {
+      const targetName = item?.name ?? createName.trim();
+      const res = await translateRefmodDescription(source, {
+        current: useCurrent,
+        name: targetName || undefined,
+      });
+      pushDescHistory();
+      description = res.description;
+      jaPreview = res.ja;
+      jpMemo = "";
+      notice = useCurrent
+        ? "修正指示を英語の外見要約へ反映しました（続けて壁打ちできます）"
+        : "英語の外見要約へ反映しました（手編集・追加指示できます）";
+    } catch (err) {
+      error = errorMessage(err, "ローカル LLM での翻訳・修正に失敗しました");
+    } finally {
+      busy = null;
+    }
+  }
+
+  async function handleFormSubmit(event: SubmitEvent) {
     event.preventDefault();
+    if (item === null) {
+      await handleCreateNew();
+      return;
+    }
     if (busy) {
       return;
     }
@@ -381,32 +518,71 @@
     }
   }
 
-  async function translateMemo() {
-    if (busy) {
+  async function handleCreateNew() {
+    const trimmed = createName.trim();
+    if (busy || pictures.length === 0 || !trimmed) {
+      if (!trimmed) {
+        error = "RefMod 名を入力してください";
+      } else if (pictures.length === 0) {
+        error = "元画像を 1 枚以上入れてください";
+      }
       return;
     }
-    const source =
-      jpMemo.trim() || (hasJapaneseText(description) ? description.trim() : "");
-    if (!source) {
-      error = "翻訳する日本語メモを入力してください";
-      return;
-    }
-    busy = "translate";
+    busy = "create";
     error = null;
     notice = null;
     try {
-      const res = await translateRefmodDescription(source, item.name);
-      description = res.description;
-      notice = "英語の外見要約へ反映しました（手編集できます）";
+      const res = await createRefmod(
+        trimmed,
+        refArgs(),
+        resolution,
+        description,
+        { autoDescribe: false, createOnly: true },
+      );
+      preserveAfterCreate = res.name;
+      const created = res.items?.find((entry) => entry.name === res.name);
+      notice = created
+        ? `「${created.name}」を作成しました（${created.tokens.toLocaleString()} tok）`
+        : `「${res.name}」を作成しました`;
+      onapplied(res, "create");
     } catch (err) {
-      error = errorMessage(err, "ローカル LLM での翻訳に失敗しました");
+      error = errorMessage(err, "RefMod の作成に失敗しました");
+    } finally {
+      busy = null;
+    }
+  }
+
+  async function handleInstantClone() {
+    if (!item || !item.can_manage || busy) {
+      return;
+    }
+    const trimmed = copyName.trim();
+    if (!trimmed) {
+      error = "複製先の RefMod 名を入力してください";
+      return;
+    }
+    busy = "clone";
+    error = null;
+    notice = null;
+    try {
+      const res = await cloneRefmod(item.name, trimmed);
+      onapplied(res, "clone");
+      copyName = suggestRefmodCopyName(
+        res.name,
+        res.refmods.includes(res.name)
+          ? res.refmods
+          : [...res.refmods, res.name],
+      );
+      notice = `「${res.name}」へ即時複製しました（再ベイク不要・バックアップ完了）`;
+    } catch (err) {
+      error = errorMessage(err, "RefMod の複製に失敗しました");
     } finally {
       busy = null;
     }
   }
 
   async function decodeFromLatents() {
-    if (busy || !item.can_decode) {
+    if (!item || busy || !item.can_decode) {
       return;
     }
     busy = "decode";
@@ -432,7 +608,7 @@
   }
 
   async function handleOverwriteRebake() {
-    if (busy || !item.can_overwrite || pictures.length === 0) {
+    if (!item || busy || !item.can_overwrite || pictures.length === 0) {
       return;
     }
     busy = "rebake";
@@ -507,9 +683,15 @@
     }
   }
 
-  const updatedLabel = $derived(formatRefmodUpdated(item.updated_unix));
+  const updatedLabel = $derived(
+    item ? formatRefmodUpdated(item.updated_unix) : "",
+  );
+  const hasEnglishDraft = $derived(description.trim().length > 0);
+  const validFormRefs = $derived(
+    formRefs.filter((pick) => pick.kind !== "gone"),
+  );
   const overwriteDisabledReason = $derived(
-    !item.can_overwrite
+    !item?.can_overwrite
       ? "組込みサンプルまたは別フォルダの RefMod は上書きできません（別名コピーを使用）"
       : pictures.length === 0
         ? "元画像を 1 枚以上入れてください"
@@ -517,32 +699,66 @@
   );
 </script>
 
-<Modal title={`RefMod「${item.name}」`} wide onclose={close}>
-  <form
-    class="studio-form"
-    onsubmit={saveDescriptionOnly}
-    onpaste={onPasteStudio}
-  >
-    <div class="studio-meta">
-      <span class="badge">
-        {item.dir ? `フォルダ: ${item.dir}` : "フォルダ: ルート"}
-      </span>
-      {#if item.members > 0}
-        <span class="badge">{item.members} 枚</span>
-      {/if}
-      {#if item.tokens > 0}
-        <span class="badge">{item.tokens.toLocaleString()} tok</span>
-      {/if}
-      {#if item.resolution > 0}
-        <span class="badge">{item.resolution}px</span>
-      {/if}
-      {#if updatedLabel}
-        <span class="badge">更新 {updatedLabel}</span>
-      {/if}
-      {#if !item.can_manage}
-        <span class="badge">組込みサンプル</span>
-      {/if}
-    </div>
+<Modal
+  title={item ? `RefMod「${item.name}」` : "新しい RefMod を作成"}
+  wide
+  onclose={close}
+>
+  <form class="studio-form" onsubmit={handleFormSubmit} onpaste={onPasteStudio}>
+    {#if item}
+      <div class="studio-meta">
+        <span class="badge">
+          {item.dir ? `フォルダ: ${item.dir}` : "フォルダ: ルート"}
+        </span>
+        {#if item.members > 0}
+          <span class="badge">{item.members} 枚</span>
+        {/if}
+        {#if item.tokens > 0}
+          <span class="badge">{item.tokens.toLocaleString()} tok</span>
+        {/if}
+        {#if item.resolution > 0}
+          <span class="badge">{item.resolution}px</span>
+        {/if}
+        {#if updatedLabel}
+          <span class="badge">更新 {updatedLabel}</span>
+        {/if}
+        {#if !item.can_manage}
+          <span class="badge">組込みサンプル</span>
+        {/if}
+      </div>
+    {:else}
+      <div class="create-top">
+        <label class="create-name-field">
+          <span>RefMod 名</span>
+          <input
+            type="text"
+            bind:value={createName}
+            placeholder="例: miyamai_moka"
+            maxlength="64"
+            pattern="[A-Za-z0-9_-]+"
+            required
+            disabled={busy !== null}
+          />
+        </label>
+        <div class="studio-res" role="radiogroup" aria-label="解像度">
+          <div class="studio-res-pills">
+            {#each [1024, 2048] as res (res)}
+              <label>
+                <input
+                  type="radio"
+                  name="studio-refmod-res"
+                  value={res}
+                  checked={resolution === res}
+                  disabled={busy !== null}
+                  onchange={() => (resolution = res as 1024 | 2048)}
+                />
+                <span>{res}px</span>
+              </label>
+            {/each}
+          </div>
+        </div>
+      </div>
+    {/if}
 
     <section
       class="studio-sources"
@@ -588,7 +804,18 @@
           >
             <span>URL</span>
           </button>
-          {#if item.can_decode}
+          {#if validFormRefs.length > 0 && pictures.length < MAX_REFMOD_PICTURES}
+            <button
+              class="btn small"
+              type="button"
+              disabled={busy !== null}
+              title="作成フォームの設定画スロットにある画像を取り込む"
+              onclick={importFromFormRefs}
+            >
+              設定画を取込
+            </button>
+          {/if}
+          {#if item?.can_decode}
             <button
               class="btn small"
               type="button"
@@ -599,7 +826,7 @@
               {busy === "decode" ? "復元中…" : "VAE 復元"}
             </button>
           {/if}
-          {#if onexpand && item.assets.length > 0}
+          {#if item && onexpand && item.assets.length > 0}
             <button
               class="btn small"
               type="button"
@@ -720,8 +947,8 @@
       {:else}
         <div class="studio-empty">
           <p>
-            画像をドロップ・貼付、または上から追加できます（外部作成 RefMod は
-            VAE 復元にも対応）。
+            画像をドロップ・貼付、または上から追加できます（最大
+            {MAX_REFMOD_PICTURES} 枚）。
           </p>
         </div>
       {/if}
@@ -735,45 +962,76 @@
       />
     </section>
 
-    <div class="studio-res" role="radiogroup" aria-label="再ベイク解像度">
-      <span class="studio-label">再ベイク解像度</span>
-      <div class="studio-res-pills">
-        {#each [1024, 2048] as res (res)}
-          <label>
-            <input
-              type="radio"
-              name="studio-refmod-res"
-              value={res}
-              checked={resolution === res}
-              disabled={busy !== null}
-              onchange={() => (resolution = res as 1024 | 2048)}
-            />
-            <span>{res}px</span>
-          </label>
-        {/each}
+    {#if item}
+      <div class="studio-res" role="radiogroup" aria-label="再ベイク解像度">
+        <span class="studio-label">再ベイク解像度</span>
+        <div class="studio-res-pills">
+          {#each [1024, 2048] as res (res)}
+            <label>
+              <input
+                type="radio"
+                name="studio-refmod-res"
+                value={res}
+                checked={resolution === res}
+                disabled={busy !== null}
+                onchange={() => (resolution = res as 1024 | 2048)}
+              />
+              <span>{res}px</span>
+            </label>
+          {/each}
+        </div>
       </div>
-    </div>
+    {/if}
 
     <div class="studio-desc">
-      <label class="studio-field">
-        <span>外見要約（英語・直接編集可）</span>
-        <textarea
-          rows="2"
-          bind:value={description}
-          placeholder="2D cel-shaded anime girl with silver bob hair, blue eyes, and dark jacket."
-          disabled={busy !== null}></textarea>
-      </label>
+      <div class="desc-head">
+        <label class="studio-label" for="studio-refmod-desc">
+          外見要約（英語・直接編集可）
+        </label>
+        <div class="studio-tools">
+          <button
+            class="btn small"
+            type="button"
+            disabled={busy !== null || pictures.length === 0}
+            title="ベイクを実行せず、並んでいる元画像を Gemma 4 に見せて英語要約と日本語確認訳を下書きする"
+            onclick={() => void draftFromPictures()}
+          >
+            <Icon name="wand" />
+            <span>{busy === "describe" ? "解析中…" : "画像から下書き"}</span>
+          </button>
+          <button
+            class="btn small"
+            type="button"
+            disabled={busy !== null || descHistory.length === 0}
+            title="直前の外見要約へ戻す"
+            onclick={undoDescription}
+          >
+            1 つ戻す
+          </button>
+        </div>
+      </div>
+      <textarea
+        id="studio-refmod-desc"
+        rows="2"
+        bind:value={description}
+        placeholder="2D cel-shaded anime girl with silver bob hair, blue eyes, and dark jacket."
+        disabled={busy !== null}></textarea>
+      {#if jaPreview}
+        <p class="ja-preview">確認訳：{jaPreview}</p>
+      {/if}
       <div class="inline-row">
         <input
           type="text"
           bind:value={jpMemo}
-          placeholder="日本語メモから英語へ翻訳（例: 銀髪ショート・青い目・黒ジャケット）"
-          aria-label="日本語メモ"
+          placeholder={hasEnglishDraft
+            ? "今の英文への修正指示を日本語で入力（例: 髪を銀髪ボブに統一・背景を消す）"
+            : "日本語メモから英語要約を作成（例: 銀髪ショート・青い目・黒ジャケット）"}
+          aria-label="日本語メモ・修正指示"
           disabled={busy !== null}
           onkeydown={(event) => {
             if (event.key === "Enter") {
               event.preventDefault();
-              void translateMemo();
+              void translateOrRefine();
             }
           }}
         />
@@ -781,38 +1039,47 @@
           class="btn small"
           type="button"
           disabled={busy !== null}
-          onclick={() => void translateMemo()}
+          onclick={() => void translateOrRefine()}
         >
           <Icon name="sparkles" />
-          <span>{busy === "translate" ? "翻訳中…" : "英語へ翻訳"}</span>
+          <span>
+            {busy === "translate"
+              ? "調整中…"
+              : hasEnglishDraft
+                ? "指示して修正"
+                : "英語へ翻訳"}
+          </span>
         </button>
       </div>
     </div>
 
-    <div class="copy-row">
-      <label class="copy-field">
-        <span>別名コピー名</span>
-        <input
-          type="text"
-          bind:value={copyName}
-          placeholder="例: name_v2"
-          maxlength="64"
-          pattern="[A-Za-z0-9_-]+"
-          disabled={busy !== null}
-        />
-      </label>
-      <button
-        class="btn small"
-        type="button"
-        disabled={busy !== null || pictures.length === 0 || !copyName.trim()}
-        title={pictures.length === 0
-          ? "元画像を 1 枚以上入れてください"
-          : "別名コピーとして新しい RefMod を生成する"}
-        onclick={() => void handleCopyRebake()}
-      >
-        {busy === "copy" ? "作成中…" : "別名コピーして再生成"}
-      </button>
-    </div>
+    {#if item}
+      <div class="copy-row">
+        <label class="copy-field">
+          <span>別名コピー名</span>
+          <input
+            type="text"
+            bind:value={copyName}
+            placeholder="例: name_v2"
+            maxlength="64"
+            pattern="[A-Za-z0-9_-]+"
+            disabled={busy !== null}
+          />
+        </label>
+        <button
+          class="btn small"
+          type="button"
+          disabled={busy !== null || !item.can_manage || !copyName.trim()}
+          title={item.can_manage
+            ? "GPU・再ベイクなしで今の RefMod をそのまま別名バックアップする"
+            : "組込みサンプルは直接複製できません（別名コピーして再生成を使用）"}
+          onclick={() => void handleInstantClone()}
+        >
+          <Icon name="layers" />
+          <span>{busy === "clone" ? "複製中…" : "今すぐ複製"}</span>
+        </button>
+      </div>
+    {/if}
 
     {#if notice}
       <p class="studio-notice" role="status">{notice}</p>
@@ -830,18 +1097,43 @@
       >
         閉じる
       </button>
-      <button class="btn" type="submit" disabled={busy !== null}>
-        {busy === "save" ? "保存中…" : "要約を保存"}
-      </button>
-      <button
-        class="btn primary"
-        type="button"
-        disabled={busy !== null || !item.can_overwrite || pictures.length === 0}
-        title={overwriteDisabledReason}
-        onclick={() => void handleOverwriteRebake()}
-      >
-        {busy === "rebake" ? "再生成中…" : "上書き再生成"}
-      </button>
+      {#if item}
+        <button class="btn" type="submit" disabled={busy !== null}>
+          {busy === "save" ? "保存中…" : "要約を保存"}
+        </button>
+        <button
+          class="btn"
+          type="button"
+          disabled={busy !== null ||
+            !item.can_overwrite ||
+            pictures.length === 0}
+          title={overwriteDisabledReason}
+          onclick={() => void handleOverwriteRebake()}
+        >
+          {busy === "rebake" ? "再生成中…" : "上書き再生成"}
+        </button>
+        <button
+          class="btn primary"
+          type="button"
+          disabled={busy !== null || pictures.length === 0 || !copyName.trim()}
+          title={pictures.length === 0
+            ? "元画像を 1 枚以上入れてください"
+            : "元の RefMod を残したまま別名で再生成する（安全）"}
+          onclick={() => void handleCopyRebake()}
+        >
+          {busy === "copy" ? "作成中…" : "別名コピーして再生成"}
+        </button>
+      {:else}
+        <button
+          class="btn primary"
+          type="submit"
+          disabled={busy !== null ||
+            pictures.length === 0 ||
+            !createName.trim()}
+        >
+          {busy === "create" ? "作成中…" : "RefMod を作成"}
+        </button>
+      {/if}
     </div>
   </form>
 </Modal>
@@ -870,6 +1162,35 @@
     flex-direction: column
     gap: var(--sp-2)
 
+  .create-top
+    display: flex
+    flex-wrap: wrap
+    align-items: center
+    gap: var(--sp-2)
+
+  .create-name-field
+    display: flex
+    align-items: center
+    gap: var(--sp-2)
+    flex: 1 1 240px
+    min-width: 0
+
+    span
+      flex-shrink: 0
+      font-size: var(--fs-sm)
+      color: var(--c-muted)
+
+    input
+      flex: 1 1 0
+      min-width: 0
+      padding: 6px var(--sp-2)
+      border: 1px solid var(--c-border)
+      border-radius: var(--radius-sm)
+      background: var(--c-surface)
+      color: var(--c-on-surface)
+      font: inherit
+      font-size: var(--fs-sm)
+
   .studio-meta
     display: flex
     flex-wrap: wrap
@@ -897,7 +1218,8 @@
       border-color: var(--c-accent)
       background: var(--c-accent-subtle)
 
-  .studio-head
+  .studio-head,
+  .desc-head
     display: flex
     flex-wrap: wrap
     align-items: center
@@ -945,7 +1267,7 @@
     display: grid
     grid-template-columns: repeat(auto-fill, minmax(92px, 1fr))
     gap: var(--sp-2)
-    max-height: 220px
+    max-height: 210px
     overflow-y: auto
 
   .studio-tile
@@ -1062,16 +1384,7 @@
   .studio-desc
     display: flex
     flex-direction: column
-    gap: var(--sp-2)
-
-  .studio-field
-    display: flex
-    flex-direction: column
     gap: var(--sp-1)
-
-    span
-      font-size: var(--fs-sm)
-      color: var(--c-muted)
 
     textarea
       width: 100%
@@ -1084,6 +1397,15 @@
       font-size: var(--fs-sm)
       line-height: 1.45
       resize: vertical
+
+  .ja-preview
+    margin: 0
+    padding: 4px var(--sp-2)
+    border-left: 2px solid var(--c-accent)
+    background: var(--c-surface)
+    color: var(--c-muted)
+    font-size: var(--fs-xs)
+    line-height: 1.45
 
   .copy-row
     display: flex

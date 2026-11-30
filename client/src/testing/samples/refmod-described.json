@@ -1,0 +1,9 @@
+{
+  "asked": "POST /api/refmod-describe",
+  "body": {
+    "description": "2D anime girl with white hair and twin-cat choker.",
+    "ja": "白髪と双子猫のチョーカーを付けた2Dアニメ調の少女。"
+  },
+  "status": 200,
+  "type": "application/json"
+}

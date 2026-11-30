@@ -89,6 +89,8 @@ pub fn app(desk: Arc<Desk>) -> Router {
         .route("/assets/{id}", get(asset_image).delete(delete_asset))
         .route("/assets/{id}/thumb", get(asset_thumb))
         .route("/refmods", get(list_refmods).post(create_refmod))
+        .route("/refmod-clone", post(clone_refmod))
+        .route("/refmod-describe", post(describe_refmod))
         .route("/refmod-translate", post(translate_refmod))
         .route("/refmod-decode", post(decode_refmod))
         .route(
@@ -1807,6 +1809,8 @@ async fn rebake_refmod(
 struct TranslateRefmodRequest {
     text: String,
     #[serde(default)]
+    current: Option<String>,
+    #[serde(default)]
     name: Option<String>,
 }
 
@@ -1822,11 +1826,56 @@ async fn translate_refmod(
         );
     }
     match desk
-        .translate_refmod_description(&body.text, body.name.as_deref())
+        .translate_refmod_description(&body.text, body.current.as_deref(), body.name.as_deref())
         .await
     {
-        Ok(description) => Json(json!({"description": description})).into_response(),
+        Ok(summary) => Json(json!({
+            "description": summary.description,
+            "ja": summary.ja,
+        }))
+        .into_response(),
         Err(message) => problem(StatusCode::BAD_GATEWAY, "llm", message),
+    }
+}
+
+async fn describe_refmod(State(desk): State<Arc<Desk>>, multipart: Multipart) -> Response {
+    let form = match parse_refmod_multipart(multipart).await {
+        Ok(form) => form,
+        Err(message) => return problem(StatusCode::BAD_REQUEST, "invalid", message),
+    };
+    let name = (!form.name.trim().is_empty()).then_some(form.name.as_str());
+    match desk.describe_refmod_preview(form.refs, name).await {
+        Ok(summary) => Json(json!({
+            "description": summary.description,
+            "ja": summary.ja,
+        }))
+        .into_response(),
+        Err(err) => refmod_error(err),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CloneRefmodRequest {
+    name: String,
+    new_name: String,
+}
+
+async fn clone_refmod(
+    State(desk): State<Arc<Desk>>,
+    Json(body): Json<CloneRefmodRequest>,
+) -> Response {
+    let source = body.name.trim().trim_start_matches('/');
+    match desk.clone_refmod(source, &body.new_name).await {
+        Ok((created, items)) => {
+            let refmods: Vec<String> = items.iter().map(|i| i.name.clone()).collect();
+            (
+                StatusCode::CREATED,
+                Json(json!({"name": created, "refmods": refmods, "items": items})),
+            )
+                .into_response()
+        }
+        Err(err) => refmod_error(err),
     }
 }
 
@@ -1974,6 +2023,7 @@ fn refmod_error(err: RefmodCreateError) -> Response {
         RefmodCreateError::PictureGone { slot, message } => {
             (StatusCode::BAD_REQUEST, "picture_gone", message, Some(slot))
         }
+        RefmodCreateError::Llm(message) => (StatusCode::BAD_GATEWAY, "llm", message, None),
         RefmodCreateError::Comfyui(message) => (StatusCode::BAD_GATEWAY, "comfyui", message, None),
     };
     (

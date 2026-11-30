@@ -745,6 +745,70 @@ fn seed_external_refmod_bundle(desk: &Rig, name: &str, members: usize) {
     .unwrap();
 }
 
+async fn check_refmod_library_and_create_modal(page: &Page) {
+    click(page, "desk.one('button', 'メニュー')", Value::Null).await;
+    let manage = "desk.one('button', 'RefMod 管理')";
+    shows(page, manage, Value::Null).await;
+    click(page, manage, Value::Null).await;
+    let lib = "desk.dialog('RefMod 管理')";
+    shows(page, lib, Value::Null).await;
+
+    for theme in ["dark", "light"] {
+        let at = format!("refmod-library {theme} 1280");
+        page.look(theme, 1280, 800).await;
+        nothing_spills(page, &at).await;
+        assert_eq!(page.js(UNDER, json!([lib])).await, json!([]), "{at}: under");
+        page.mouse("moved", 1.0, 799.0, "none").await;
+        page.shot(&format!("refmod-library-{theme}-1280"), false)
+            .await;
+    }
+
+    // Instant clone from library (no GPU rebake) -> creates moka_studio_v2
+    page.look("dark", 1280, 800).await;
+    click(
+        page,
+        "desk.one('button', '複製', [...desk.dialog('RefMod 管理').querySelectorAll('.library-row')].find((r) => r.textContent.includes('moka_studio')))",
+        Value::Null,
+    )
+    .await;
+    page.until(
+        "instant clone adds moka_studio_v2 to library",
+        "return desk.dialog('RefMod 管理').textContent.includes('moka_studio_v2');",
+        Value::Null,
+    )
+    .await;
+
+    // Open unified create studio directly from library without pre-filling 設定画
+    click(
+        page,
+        &format!("desk.one('button', '新規作成', {lib})"),
+        Value::Null,
+    )
+    .await;
+    let create_dlg = "desk.dialog('新しい RefMod を作成')";
+    shows(page, create_dlg, Value::Null).await;
+    assert_eq!(
+        page.js(UNDER, json!([create_dlg])).await,
+        json!([]),
+        "create studio under"
+    );
+    page.shot("refmod-create-dark-1280", false).await;
+    page.key("Escape").await;
+    page.until(
+        "create modal closed",
+        &format!("return {create_dlg} === null;"),
+        Value::Null,
+    )
+    .await;
+    page.key("Escape").await;
+    page.until(
+        "library modal closed",
+        &format!("return {lib} === null;"),
+        Value::Null,
+    )
+    .await;
+}
+
 async fn check_refmod_studio_layout(page: &Page, studio: &str) {
     for (theme, width) in LOOKS_AT_800 {
         let at = format!("refmod-studio {theme} {width}");
@@ -765,7 +829,9 @@ async fn check_refmod_studio_layout(page: &Page, studio: &str) {
         let frame = box_of(page, studio, Value::Null).await;
         for part in [
             format!("desk.one('button', 'ライブラリ', {studio})"),
-            format!("desk.one('button', '英語へ翻訳', {studio})"),
+            format!("desk.one('button', '画像から下書き', {studio})"),
+            format!("desk.one('button', '指示して修正', {studio})"),
+            format!("desk.one('button', '今すぐ複製', {studio})"),
             format!("desk.one('button', '別名コピーして再生成', {studio})"),
             format!("desk.one('button', '上書き再生成', {studio})"),
         ] {
@@ -781,6 +847,89 @@ async fn check_refmod_studio_layout(page: &Page, studio: &str) {
         page.shot(&format!("refmod-studio-{theme}-{width}"), false)
             .await;
     }
+}
+
+async fn check_refmod_studio_gemma_and_rebake(page: &Page, studio: &str) {
+    page.look("dark", 1280, 800).await;
+    click(
+        page,
+        &format!("desk.one('button', '1 番目を次へ移動', {studio})"),
+        Value::Null,
+    )
+    .await;
+    click(
+        page,
+        &format!("desk.one('button', '画像から下書き', {studio})"),
+        Value::Null,
+    )
+    .await;
+    page.until(
+        "image draft populates English and Japanese confirmation",
+        "const d = desk.dialog('RefMod「moka_studio」'); \
+         const ta = d.querySelector('textarea'); \
+         return ta && ta.value.includes('white hair') && d.textContent.includes('確認訳：');",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(
+        page.js(UNDER, json!([studio])).await,
+        json!([]),
+        "studio with ja preview and notice: under"
+    );
+    page.shot("refmod-studio-gemma-dark-1280", false).await;
+
+    fill(
+        page,
+        "desk.dialog('RefMod「moka_studio」').querySelector('input[aria-label=\"日本語メモ・修正指示\"]')",
+        "髪を銀髪ボブに統一して",
+    )
+    .await;
+    click(
+        page,
+        &format!("desk.one('button', '指示して修正', {studio})"),
+        Value::Null,
+    )
+    .await;
+    page.until(
+        "Japanese revision updates English description",
+        "const d = desk.dialog('RefMod「moka_studio」'); \
+         const ta = d.querySelector('textarea'); \
+         return ta && ta.value.includes('Revised: 髪を銀髪ボブに統一して');",
+        Value::Null,
+    )
+    .await;
+    click(
+        page,
+        &format!("desk.one('radio', '2048px', {studio}).closest('label')"),
+        Value::Null,
+    )
+    .await;
+    click(
+        page,
+        &format!("desk.one('button', '上書き再生成', {studio})"),
+        Value::Null,
+    )
+    .await;
+    page.until(
+        "overwrite rebake updates resolution badge and notice",
+        "const d = desk.dialog('RefMod「moka_studio」'); \
+         return d.textContent.includes('上書き再生成しました') && d.textContent.includes('2048px');",
+        Value::Null,
+    )
+    .await;
+    click(
+        page,
+        &format!("desk.one('button', '別名コピーして再生成', {studio})"),
+        Value::Null,
+    )
+    .await;
+    page.until(
+        "copy rebake creates moka_studio_v3",
+        "const d = desk.dialog('RefMod「moka_studio」'); \
+         return d.textContent.includes('moka_studio_v3') && d.textContent.includes('別名作成しました');",
+        Value::Null,
+    )
+    .await;
 }
 
 async fn check_refmod_studio_decode(page: &Page) {
@@ -819,6 +968,8 @@ async fn refmod_studio_edits_translates_rebakes_and_decodes_in_both_themes(
     page.open(&desk.url("/")).await;
     page.look("dark", 1280, 800).await;
 
+    check_refmod_library_and_create_modal(&page).await;
+
     click(
         &page,
         "document.querySelector('details.more > summary')",
@@ -846,69 +997,8 @@ async fn refmod_studio_edits_translates_rebakes_and_decodes_in_both_themes(
     .await;
 
     check_refmod_studio_layout(&page, studio).await;
+    check_refmod_studio_gemma_and_rebake(&page, studio).await;
 
-    // Reorder #1 -> #2, translate JP memo via fake LLM, switch to 2048px, overwrite rebake
-    page.look("dark", 1280, 800).await;
-    click(
-        &page,
-        &format!("desk.one('button', '1 番目を次へ移動', {studio})"),
-        Value::Null,
-    )
-    .await;
-    fill(
-        &page,
-        "desk.dialog('RefMod「moka_studio」').querySelector('input[aria-label=\"日本語メモ\"]')",
-        "銀髪ショート・青い目・黒ジャケット",
-    )
-    .await;
-    click(
-        &page,
-        &format!("desk.one('button', '英語へ翻訳', {studio})"),
-        Value::Null,
-    )
-    .await;
-    page.until(
-        "translation fills English description",
-        "const d = desk.dialog('RefMod「moka_studio」'); \
-         const ta = d.querySelector('textarea'); \
-         return ta && ta.value.includes('English:') && d.textContent.includes('英語の外見要約へ反映しました');",
-        Value::Null,
-    )
-    .await;
-    click(
-        &page,
-        &format!("desk.one('radio', '2048px', {studio}).closest('label')"),
-        Value::Null,
-    )
-    .await;
-    click(
-        &page,
-        &format!("desk.one('button', '上書き再生成', {studio})"),
-        Value::Null,
-    )
-    .await;
-    page.until(
-        "overwrite rebake updates resolution badge and notice",
-        "const d = desk.dialog('RefMod「moka_studio」'); \
-         return d.textContent.includes('上書き再生成しました') && d.textContent.includes('2048px');",
-        Value::Null,
-    )
-    .await;
-
-    // Save-as-copy -> moka_studio_v2
-    click(
-        &page,
-        &format!("desk.one('button', '別名コピーして再生成', {studio})"),
-        Value::Null,
-    )
-    .await;
-    page.until(
-        "copy rebake creates moka_studio_v2",
-        "const d = desk.dialog('RefMod「moka_studio」'); \
-         return d.textContent.includes('moka_studio_v2') && d.textContent.includes('別名作成しました');",
-        Value::Null,
-    )
-    .await;
     page.key("Escape").await;
     page.until(
         "studio closed",
@@ -916,7 +1006,7 @@ async fn refmod_studio_edits_translates_rebakes_and_decodes_in_both_themes(
         Value::Null,
     )
     .await;
-    shows(&page, "desk.one('checkbox', 'moka_studio_v2')", Value::Null).await;
+    shows(&page, "desk.one('checkbox', 'moka_studio_v3')", Value::Null).await;
     check_refmod_studio_decode(&page).await;
 }
 

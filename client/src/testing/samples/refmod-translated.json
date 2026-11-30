@@ -1,7 +1,8 @@
 {
   "asked": "POST /api/refmod-translate",
   "body": {
-    "description": "English: 銀髪ショート・青い目"
+    "description": "English: 銀髪ショート・青い目",
+    "ja": "確認訳: 銀髪ショート・青い目"
   },
   "status": 200,
   "type": "application/json"

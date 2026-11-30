@@ -125,20 +125,29 @@ pub(crate) fn format_refmod_hints(hints: &[(String, String)]) -> Option<String> 
 
 const DESCRIBE_REFMOD_SYSTEM: &str = "\
 You inspect reference character or subject images for a video generation model.\n\
-Write a concise, objective visual description in English (2-3 sentences, max 320 characters) \
+Return JSON with:\n\
+- \"description\": a concise, objective visual description in English (2-3 sentences, max 320 characters) \
 capturing art style (e.g. 2D cel-shaded anime, 3D render, realistic photo), hair color/style, \
-eye color, main outfit pieces, and distinctive accessories or markings.\n\
-Do NOT mention image counts, backgrounds, poses, or filenames. Return JSON only.";
+eye color, main outfit pieces, and distinctive accessories or markings. \
+Do NOT mention image counts, backgrounds, poses, or filenames.\n\
+- \"ja\": a natural Japanese translation of \"description\" so the user can verify every detail.\n\
+Return JSON only.";
 
-/// Builds the `/chat/completions` body asking the LLM to summarize a new `RefMod`'s appearance
-/// from its source reference images.
+/// Builds the `/chat/completions` body asking the LLM to summarize a `RefMod`'s appearance
+/// from its source reference images (with a Japanese confirmation translation).
 #[must_use]
 pub fn describe_refmod_body(model: Option<&str>, name: &str, sights: &[Sight]) -> Body {
+    let prompt_head = if name.trim().is_empty() {
+        "Describe the recurring subject from these reference images.".to_owned()
+    } else {
+        format!(
+            "Describe the recurring subject for RefMod \"{}\" from these reference images.",
+            name.trim()
+        )
+    };
     let mut content = vec![json!({
         "type": "text",
-        "text": format!(
-            "Describe the recurring subject for RefMod \"{name}\" from these reference images."
-        ),
+        "text": prompt_head,
     })];
     for sight in sights {
         content.push(json!({"type": "text", "text": sight.role.announce()}));
@@ -148,34 +157,50 @@ pub fn describe_refmod_body(model: Option<&str>, name: &str, sights: &[Sight]) -
         {"role": "system", "content": DESCRIBE_REFMOD_SYSTEM},
         {"role": "user", "content": content},
     ]);
-    let schema = RawValue::from_string(object(&[(
-        "description",
-        r#"{"type":"string"}"#.to_owned(),
-    )]))
+    let schema = RawValue::from_string(object(&[
+        ("description", r#"{"type":"string"}"#.to_owned()),
+        ("ja", r#"{"type":"string"}"#.to_owned()),
+    ]))
     .expect("the schema is JSON");
-    Body::new(model, messages, 0.2, 1, "refmod_description", schema, 512)
+    Body::new(model, messages, 0.2, 1, "refmod_description", schema, 768)
 }
 
 const TRANSLATE_REFMOD_SYSTEM: &str = "\
-You translate Japanese character or subject appearance notes into a concise, objective English \
-visual description (1-3 sentences, max 320 characters) for a video generation RefMod.\n\
-Preserve every visual attribute mentioned (art style, hair, eyes, outfit, accessories, markings) \
-faithfully without inventing unmentioned details or commentary. Return JSON only.";
+You write or revise a concise, objective English visual description (1-3 sentences, max 320 characters) \
+for a video generation RefMod based on Japanese notes or revision instructions.\n\
+When a current English description is provided, apply the user's Japanese revision instructions \
+while keeping all unmentioned visual attributes intact.\n\
+Return JSON with:\n\
+- \"description\": the resulting English visual description (no commentary, no filenames).\n\
+- \"ja\": a natural Japanese translation of \"description\" so the user can verify the exact meaning.\n\
+Return JSON only.";
 
-/// Builds the `/chat/completions` body asking the local LLM to translate a Japanese appearance
-/// note into an English `RefMod` description.
+/// Builds the `/chat/completions` body asking the local LLM to either translate a Japanese
+/// appearance note into English (`current: None`) or revise an existing English `RefMod`
+/// description according to Japanese instructions (`current: Some(_)`).
 #[must_use]
 pub fn translate_refmod_description_body(
     model: Option<&str>,
     text: &str,
+    current: Option<&str>,
     name: Option<&str>,
 ) -> Body {
-    let user = match name.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(n) => format!(
+    let clean_name = name.map(str::trim).filter(|s| !s.is_empty());
+    let clean_current = current.map(str::trim).filter(|s| !s.is_empty());
+    let user = match (clean_current, clean_name) {
+        (Some(cur), Some(n)) => format!(
+            "Current English description for RefMod \"{n}\":\n{cur}\n\nRevision instruction (Japanese):\n{}",
+            text.trim()
+        ),
+        (Some(cur), None) => format!(
+            "Current English description:\n{cur}\n\nRevision instruction (Japanese):\n{}",
+            text.trim()
+        ),
+        (None, Some(n)) => format!(
             "Translate this Japanese appearance note for RefMod \"{n}\" into English:\n{}",
             text.trim()
         ),
-        None => format!(
+        (None, None) => format!(
             "Translate this Japanese appearance note into English:\n{}",
             text.trim()
         ),
@@ -184,22 +209,35 @@ pub fn translate_refmod_description_body(
         {"role": "system", "content": TRANSLATE_REFMOD_SYSTEM},
         {"role": "user", "content": user},
     ]);
-    let schema = RawValue::from_string(object(&[(
-        "description",
-        r#"{"type":"string"}"#.to_owned(),
-    )]))
+    let schema = RawValue::from_string(object(&[
+        ("description", r#"{"type":"string"}"#.to_owned()),
+        ("ja", r#"{"type":"string"}"#.to_owned()),
+    ]))
     .expect("the schema is JSON");
-    Body::new(model, messages, 0.2, 1, "refmod_translation", schema, 512)
+    Body::new(model, messages, 0.2, 1, "refmod_translation", schema, 768)
+}
+
+/// English `RefMod` visual description paired with a Japanese confirmation translation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefmodSummary {
+    pub description: String,
+    pub ja: String,
 }
 
 /// Reads the JSON reply to [`describe_refmod_body`] or [`translate_refmod_description_body`].
-pub fn read_refmod_description(reply: &Value) -> Result<String, String> {
+pub fn read_refmod_summary(reply: &Value) -> Result<RefmodSummary, String> {
     let (data, text) = answer(reply)?;
-    let desc = data["description"].as_str().unwrap_or("").trim().to_owned();
-    if desc.is_empty() {
+    let description = data["description"].as_str().unwrap_or("").trim().to_owned();
+    if description.is_empty() {
         return Err(brief("no description in", &text));
     }
-    Ok(desc)
+    let ja = data["ja"].as_str().unwrap_or("").trim().to_owned();
+    Ok(RefmodSummary { description, ja })
+}
+
+/// Convenience reader returning only the English `description` field.
+pub fn read_refmod_description(reply: &Value) -> Result<String, String> {
+    read_refmod_summary(reply).map(|s| s.description)
 }
 
 /// Resolves the final video duration (in seconds) for `seconds=auto` mode from the LLM's
@@ -1945,6 +1983,7 @@ mod tests {
         let tr_body = serde_json::to_value(translate_refmod_description_body(
             Some("gemma"),
             "銀髪ボブ、青い目、黒いジャケット",
+            None,
             Some("miyamai_moka"),
         ))
         .expect("json");
@@ -1955,6 +1994,30 @@ mod tests {
         let tr_text = tr_body["messages"][1]["content"].as_str().expect("text");
         assert!(tr_text.contains("銀髪ボブ、青い目、黒いジャケット"));
         assert!(tr_text.contains("miyamai_moka"));
+
+        // Iterative refinement includes both current English summary and Japanese revision note.
+        let refine_body = serde_json::to_value(translate_refmod_description_body(
+            Some("gemma"),
+            "背景の描写を消して、銀髪ボブに統一して",
+            Some("2D anime girl with white hair standing in a forest."),
+            Some("miyamai_moka"),
+        ))
+        .expect("json");
+        let refine_text = refine_body["messages"][1]["content"]
+            .as_str()
+            .expect("refine text");
+        assert!(refine_text.contains("2D anime girl with white hair standing in a forest."));
+        assert!(refine_text.contains("背景の描写を消して、銀髪ボブに統一して"));
+
+        // Summary reader returns both English description and optional Japanese confirmation.
+        let reply_with_ja = json!({
+            "choices": [{"message": {"content": r#"{"description": "2D anime girl with silver bob hair.", "ja": "銀髪ボブの2Dアニメ調の少女。"}"#}}]
+        });
+        let summary = read_refmod_summary(&reply_with_ja).expect("summary");
+        assert_eq!(summary.description, "2D anime girl with silver bob hair.");
+        assert_eq!(summary.ja, "銀髪ボブの2Dアニメ調の少女。");
+        let fallback_summary = read_refmod_summary(&reply).expect("fallback summary");
+        assert_eq!(fallback_summary.ja, "");
     }
 
     #[test]

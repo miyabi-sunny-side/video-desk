@@ -672,6 +672,7 @@ pub enum RefmodCreateError {
     BadResolution,
     Picture { slot: String, message: String },
     PictureGone { slot: String, message: String },
+    Llm(String),
     Comfyui(String),
 }
 
@@ -2132,13 +2133,14 @@ impl Desk {
         Ok((qualified.to_owned(), items))
     }
 
-    /// Translates a Japanese appearance memo into a concise English `RefMod` description using
-    /// the configured local LLM.
+    /// Translates a Japanese appearance memo into English, or revises an existing English `RefMod`
+    /// description according to Japanese instructions, returning both English and Japanese preview.
     pub async fn translate_refmod_description(
         &self,
         text: &str,
+        current: Option<&str>,
         name: Option<&str>,
-    ) -> Result<String, String> {
+    ) -> Result<rewrite::RefmodSummary, String> {
         let trimmed = text.trim();
         if trimmed.is_empty() {
             return Err("translation text is empty".into());
@@ -2146,10 +2148,112 @@ impl Desk {
         let body = rewrite::translate_refmod_description_body(
             self.config.llm.model.as_deref(),
             trimmed,
+            current,
             name,
         );
         let reply = self.chat(&body, Duration::from_secs(45)).await?;
-        rewrite::read_refmod_description(&reply)
+        rewrite::read_refmod_summary(&reply)
+    }
+
+    /// Inspects up to 4 reference images with the local vision LLM (without baking or uploading to
+    /// ComfyUI) to draft an English `RefMod` appearance summary and Japanese confirmation text.
+    pub async fn describe_refmod_preview(
+        &self,
+        sources: Vec<Source>,
+        name: Option<&str>,
+    ) -> Result<rewrite::RefmodSummary, RefmodCreateError> {
+        if sources.is_empty() {
+            return Err(RefmodCreateError::EmptyImages);
+        }
+        if sources.len() > shot::MAX_REFMOD_IMAGES {
+            return Err(RefmodCreateError::TooManyImages(shot::MAX_REFMOD_IMAGES));
+        }
+        let mut sights = Vec::new();
+        for (idx, source) in sources.into_iter().take(4).enumerate() {
+            let slot = format!("ref{}", idx + 1);
+            let (bytes, _) = self.bytes(source).map_err(|unread| match unread {
+                Unread::Gone(message) => RefmodCreateError::PictureGone {
+                    slot: slot.clone(),
+                    message,
+                },
+                Unread::Unusable(message) => RefmodCreateError::Picture {
+                    slot: slot.clone(),
+                    message,
+                },
+            })?;
+            let sight_bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
+                picture::inspect(&bytes)?;
+                picture::jpeg(&bytes, picture::SIGHT_EDGE)
+            })
+            .await
+            .map_err(|e| RefmodCreateError::Picture {
+                slot: slot.clone(),
+                message: e.to_string(),
+            })?
+            .map_err(|message| RefmodCreateError::Picture { slot, message })?;
+            sights.push(rewrite::Sight {
+                role: rewrite::Role::Reference(sights.len() + 1),
+                data_url: picture::data_url(&sight_bytes),
+            });
+        }
+        let body = rewrite::describe_refmod_body(
+            self.config.llm.model.as_deref(),
+            name.unwrap_or(""),
+            &sights,
+        );
+        let reply = self
+            .chat(&body, Duration::from_mins(1))
+            .await
+            .map_err(RefmodCreateError::Llm)?;
+        rewrite::read_refmod_summary(&reply).map_err(RefmodCreateError::Llm)
+    }
+
+    /// Instantly duplicates a managed `RefMod` `.safetensors` file and its stored metadata into
+    /// this instance's configured `refmod_save_dir` under `new_name` without re-baking.
+    pub async fn clone_refmod(
+        &self,
+        source_name: &str,
+        new_name: &str,
+    ) -> Result<(String, Vec<RefmodItem>), RefmodCreateError> {
+        if !shot::valid_refmod_name(source_name) {
+            return Err(RefmodCreateError::BadName);
+        }
+        if !refmod::allowed_in_dirs(source_name, &self.config.video.refmod_dirs) {
+            return Err(RefmodCreateError::NotAllowed);
+        }
+        let trimmed = new_name.trim();
+        if !shot::valid_new_refmod_name(trimmed) {
+            return Err(RefmodCreateError::BadName);
+        }
+        let Some(root) = self.config.video.refmods_dir.as_deref() else {
+            return Err(RefmodCreateError::NotManaged);
+        };
+        let Some(src_file) = refmod::safe_mod_file(root, source_name).filter(|p| p.is_file())
+        else {
+            return Err(RefmodCreateError::NotManaged);
+        };
+        let save_dir = self.config.video.refmod_save_dir.as_str();
+        let qualified = refmod::qualified_name(save_dir, trimmed);
+        if refmod::safe_mod_file(root, &qualified).is_some_and(|p| p.exists()) {
+            return Err(RefmodCreateError::AlreadyExists);
+        }
+        let (_, existing) = self.comfy.refmods().await;
+        if existing.iter().any(|n| n == &qualified) {
+            return Err(RefmodCreateError::AlreadyExists);
+        }
+        let fallback_desc =
+            refmod::read_safetensors_meta_file(&src_file).and_then(|m| m.description);
+        refmod::clone_mod_files(root, source_name, &qualified)
+            .map_err(RefmodCreateError::Comfyui)?;
+        {
+            let mut store = self.refmods_lock();
+            store.clone_entry(source_name, &qualified, fallback_desc.as_deref(), now());
+            if let Err(err) = self.keep_refmods(&store) {
+                warn!(refmod = %qualified, "could not persist cloned refmod metadata: {err}");
+            }
+        }
+        let (_, items) = self.refmods().await;
+        Ok((qualified, items))
     }
 
     async fn store_decoded_refmod_files(

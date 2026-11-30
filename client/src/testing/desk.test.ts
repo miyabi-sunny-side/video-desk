@@ -674,6 +674,41 @@ const situations: Record<
       body: JSON.stringify({ name: "alt/moka" }),
     });
   },
+  "refmod-described": (desk) => {
+    const form = new FormData();
+    form.set("name", "moka");
+    form.append("ref", new File(["png"], "preview.png", { type: "image/png" }));
+    return desk.fetch("/api/refmod-describe", { method: "POST", body: form });
+  },
+  "refmod-cloned": (desk) => {
+    desk.refmodsAvailable = true;
+    desk.refmods.push("alt/moka");
+    desk.refmodItems.set("alt/moka", {
+      name: "alt/moka",
+      dir: "alt",
+      kind: "image",
+      tokens: 1024,
+      members: 1,
+      resolution: 2048,
+      description: "Handwritten appearance summary.",
+      assets: [
+        {
+          id: "0000000000000001",
+          name: "sheet.png",
+          url: "/api/assets/0000000000000001",
+          thumb: "/api/assets/0000000000000001/thumb",
+        },
+      ],
+      can_manage: true,
+      can_overwrite: true,
+      can_decode: true,
+      updated_unix: 1800000000,
+    });
+    return desk.fetch("/api/refmod-clone", {
+      method: "POST",
+      body: JSON.stringify({ name: "alt/moka", new_name: "moka_v2" }),
+    });
+  },
   hold: (desk) => desk.fetch("/api/hold"),
   "hold-placed": (desk) =>
     desk.fetch("/api/hold", {

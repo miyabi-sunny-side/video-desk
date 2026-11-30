@@ -243,6 +243,8 @@ const ROUTES = [
   "PUT /api/refmods/{}",
   "PATCH /api/refmods/{}",
   "DELETE /api/refmods/{}",
+  "POST /api/refmod-clone",
+  "POST /api/refmod-describe",
   "POST /api/refmod-translate",
   "POST /api/refmod-decode",
   "GET /api/hold",
@@ -1645,9 +1647,64 @@ export function fakeDesk(options: { info?: string } = {}) {
         ...list,
       });
     },
+    "POST /api/refmod-clone": ({ body }) => {
+      const payload = (body ?? {}) as { name?: string; new_name?: string };
+      const source = String(payload.name ?? "").trim();
+      const stem = String(payload.new_name ?? "").trim();
+      if (!stem || !/^[A-Za-z0-9_-]{1,64}$/.test(stem)) {
+        return answer(400, {
+          error: "invalid_refmod",
+          message: "name must be 1..=64 ASCII letters, digits, _ or -",
+        });
+      }
+      const existing = buildRefmodItem(source);
+      if (!existing.can_manage) {
+        return answer(400, {
+          error: "refmod_not_managed",
+          message: "this RefMod cannot be cloned on disk",
+        });
+      }
+      const target = existing.dir ? `${existing.dir}/${stem}` : stem;
+      if (refmods.includes(target)) {
+        return answer(409, {
+          error: "refmod_exists",
+          message: "a RefMod with that name already exists",
+        });
+      }
+      refmodsAvailable = true;
+      refmods.push(target);
+      refmodItems.set(target, {
+        ...existing,
+        name: target,
+        assets: existing.assets.map((a) => ({ ...a })),
+        can_manage: true,
+        can_overwrite: true,
+        updated_unix: 1800000300,
+      });
+      const list = refmodsList();
+      return answer(201, {
+        name: target,
+        ...list,
+      });
+    },
+    "POST /api/refmod-describe": ({ body }) => {
+      const form = body as FormData;
+      const refs = form.getAll("ref");
+      if (refs.length === 0) {
+        return answer(400, {
+          error: "refmod_empty",
+          message: "at least one image is required",
+        });
+      }
+      return answer(200, {
+        description: "2D anime girl with white hair and twin-cat choker.",
+        ja: "白髪と双子猫のチョーカーを付けた2Dアニメ調の少女。",
+      });
+    },
     "POST /api/refmod-translate": ({ body }) => {
-      const payload = (body ?? {}) as { text?: string };
+      const payload = (body ?? {}) as { text?: string; current?: string };
       const raw = String(payload.text ?? "").trim();
+      const current = String(payload.current ?? "").trim();
       if (!raw) {
         return answer(400, {
           error: "invalid",
@@ -1655,7 +1712,8 @@ export function fakeDesk(options: { info?: string } = {}) {
         });
       }
       return answer(200, {
-        description: `English: ${raw}`,
+        description: current ? `${current} Revised: ${raw}` : `English: ${raw}`,
+        ja: current ? `修正反映: ${raw}` : `確認訳: ${raw}`,
       });
     },
     "POST /api/refmod-decode": ({ body }) => {
