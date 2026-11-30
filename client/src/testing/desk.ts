@@ -963,6 +963,7 @@ export function fakeDesk(options: { info?: string } = {}) {
       ownModels(one.takes, template, one);
       const stepsStr = form.get("steps");
       const mpStr = form.get("megapixels");
+      const refSizeStr = form.get("ref_image_size");
       const sampleSteps =
         !still && typeof stepsStr === "string" && stepsStr.trim() !== ""
           ? Number(stepsStr)
@@ -971,6 +972,10 @@ export function fakeDesk(options: { info?: string } = {}) {
         !still && typeof mpStr === "string" && mpStr.trim() !== ""
           ? Number(mpStr)
           : undefined;
+      const refImageSize =
+        !still && typeof refSizeStr === "string" && refSizeStr.trim() === "max"
+          ? ("max" as const)
+          : undefined;
       if (sampleSteps !== undefined) {
         one.takes[0].sample_steps = sampleSteps;
         (one as unknown as Record<string, unknown>).sample_steps = sampleSteps;
@@ -978,6 +983,11 @@ export function fakeDesk(options: { info?: string } = {}) {
       if (megapixels !== undefined) {
         one.takes[0].megapixels = megapixels;
         (one as unknown as Record<string, unknown>).megapixels = megapixels;
+      }
+      if (refImageSize !== undefined) {
+        one.takes[0].ref_image_size = refImageSize;
+        (one as unknown as Record<string, unknown>).ref_image_size =
+          refImageSize;
       }
       const betweenFirst = form.get("between_first");
       const betweenLast = form.get("between_last");
@@ -1040,6 +1050,9 @@ export function fakeDesk(options: { info?: string } = {}) {
           }
           if (megapixels !== undefined) {
             take.megapixels = megapixels;
+          }
+          if (refImageSize !== undefined) {
+            take.ref_image_size = refImageSize;
           }
           one.takes.push(take);
           one.last_take = take.n;
@@ -1210,6 +1223,7 @@ export function fakeDesk(options: { info?: string } = {}) {
         models?: string[];
         steps?: number;
         megapixels?: number;
+        ref_image_size?: "match" | "max";
         count?: number;
       };
       if (asked.retake !== undefined) {
@@ -1243,6 +1257,9 @@ export function fakeDesk(options: { info?: string } = {}) {
           }
           if (asked.megapixels !== undefined && one.kind === "video") {
             take.megapixels = asked.megapixels;
+          }
+          if (asked.ref_image_size === "max" && one.kind === "video") {
+            take.ref_image_size = "max";
           }
           one.takes.push(take);
           one.last_take = take.n;
@@ -1307,6 +1324,9 @@ export function fakeDesk(options: { info?: string } = {}) {
       }
       if (source.megapixels !== undefined) {
         take.megapixels = source.megapixels;
+      }
+      if (source.ref_image_size === "max") {
+        take.ref_image_size = "max";
       }
       if (directUpscale) {
         delete take.refined_from;

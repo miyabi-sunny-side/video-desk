@@ -3,7 +3,7 @@ use crate::{
     config::{Choice, Formerly, Image, ImageChoice, Model},
     label,
     model::{self, Offer},
-    shot::Shape,
+    shot::{RefImageSize, Shape},
     tags::Tags,
 };
 use serde::{Deserialize, Serialize};
@@ -297,6 +297,9 @@ pub struct Take {
     /// Frame size in megapixels overriding `video.megapixels` (`None`: the settings default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub megapixels: Option<f64>,
+    /// Reference image sizing mode for `MiniMaxH3ReferenceToVideo` (`match` default, or `max`).
+    #[serde(default, skip_serializing_if = "RefImageSize::is_default")]
+    pub ref_image_size: RefImageSize,
     /// The draft take number this take was refined from (`None`: generated anew as a gacha/cut).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refined_from: Option<u32>,
@@ -794,6 +797,7 @@ impl TryFrom<Record> for Job {
                 midway: Vec::new(),
                 sample_steps: None,
                 megapixels: None,
+                ref_image_size: RefImageSize::Match,
                 refined_from: None,
                 upscaled_from: None,
                 upscale: false,
@@ -1094,6 +1098,7 @@ impl Job {
             midway: Vec::new(),
             sample_steps: None,
             megapixels: None,
+            ref_image_size: RefImageSize::Match,
             refined_from: None,
             upscaled_from: None,
             upscale: false,
@@ -1824,6 +1829,7 @@ pub(crate) fn sample(id: &str, phase: Phase) -> Job {
             midway: Vec::new(),
             sample_steps: None,
             megapixels: None,
+            ref_image_size: RefImageSize::Match,
             refined_from: None,
             upscaled_from: None,
             upscale: false,
@@ -3631,12 +3637,21 @@ mod tests {
         assert!(json.get("milestone").is_none(), "false omitted");
         assert!(json["takes"][0].get("sample_steps").is_none());
         assert!(json["takes"][0].get("megapixels").is_none());
+        assert!(json["takes"][0].get("ref_image_size").is_none());
         assert!(json["takes"][0].get("upscaled_from").is_none());
         let read: Job = serde_json::from_value(json).expect("old record");
         assert!(!read.milestone);
         assert_eq!(read.takes[0].sample_steps, None);
         assert_eq!(read.takes[0].megapixels, None);
+        assert_eq!(read.takes[0].ref_image_size, RefImageSize::Match);
         assert_eq!(read.takes[0].upscaled_from, None);
+
+        let mut maxed = read;
+        maxed.takes[0].ref_image_size = RefImageSize::Max;
+        let maxed_json = serde_json::to_value(&maxed).expect("json");
+        assert_eq!(maxed_json["takes"][0]["ref_image_size"], "max");
+        let maxed_read: Job = serde_json::from_value(maxed_json).expect("max record");
+        assert_eq!(maxed_read.takes[0].ref_image_size, RefImageSize::Max);
 
         let mut upscale_job = sample("j2", Phase::Queued);
         upscale_job.prompt = None;

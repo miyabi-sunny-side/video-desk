@@ -208,7 +208,9 @@ it("several reference pictures go in at once, from the library and from files", 
     `設定画は ${most} 枚までです（1 枚は入れませんでした）`,
   );
   // No place is left, so no empty slot is offered.
-  expect(screen.getAllByRole("group", { name: /^設定画/ })).toHaveLength(most);
+  expect(
+    screen.getAllByRole("group", { name: /^設定画( \d+)?$/ }),
+  ).toHaveLength(most);
 
   // A filled slot is replaced by one picture, not added to.
   await fireEvent.click(
@@ -222,7 +224,9 @@ it("several reference pictures go in at once, from the library and from files", 
     await within(window()).findByRole("button", { name: "office.png" }),
   );
   await closed("設定画を選ぶ");
-  expect(screen.getAllByRole("group", { name: /^設定画/ })).toHaveLength(most);
+  expect(
+    screen.getAllByRole("group", { name: /^設定画( \d+)?$/ }),
+  ).toHaveLength(most);
 
   const job = await send(desk);
   expect(screen.queryByRole("alert")).toBeNull();

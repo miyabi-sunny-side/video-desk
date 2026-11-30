@@ -23,7 +23,7 @@ use crate::{
     label::{self, Label, Shelf},
     model::{self, Before, Held, Mark, Since},
     order, picture, rewrite,
-    shot::{self, Shape, Shot},
+    shot::{self, RefImageSize, Shape, Shot},
     still::{self, Still, Then},
     tags::Tags,
     upscale,
@@ -266,6 +266,8 @@ pub struct Order {
     pub sample_steps: Option<u32>,
     /// For a video, custom frame size in megapixels overriding `video.megapixels`.
     pub megapixels: Option<f64>,
+    /// For a video, how `MiniMaxH3ReferenceToVideo` scales reference images (`match` or `max`).
+    pub ref_image_size: RefImageSize,
     /// How many rounds of the selected model(s) to queue at once (`1..=MAX_ROUNDS`; default 1).
     pub count: u32,
     /// For a video, explicitly ordered in `本動画カット` (production cut) mode rather than `ラフ動画`.
@@ -662,6 +664,8 @@ pub struct NewTakes {
     pub sample_steps: Option<u32>,
     /// For a video, custom frame size in megapixels overriding `video.megapixels`.
     pub megapixels: Option<f64>,
+    /// For a video, how `MiniMaxH3ReferenceToVideo` scales reference images (`match` or `max`).
+    pub ref_image_size: RefImageSize,
     /// How many rounds of the selected model(s) to queue at once (`1..=MAX_ROUNDS`; default 1).
     pub count: u32,
 }
@@ -1706,6 +1710,7 @@ impl Desk {
             Kind::Still => {
                 if order.sample_steps.is_some()
                     || order.megapixels.is_some()
+                    || !order.ref_image_size.is_default()
                     || order.cut
                     || order.between.is_some()
                     || !order.clip_prompts.is_empty()
@@ -1873,7 +1878,13 @@ impl Desk {
         let takes = std::iter::once((None, None)).chain(chosen).collect();
         let added = job.add_takes(takes, order.seed, fresh_seed, micros, now());
         if order.kind == Kind::Video {
-            self.apply_video_options(&mut job, &added, order.sample_steps, order.megapixels);
+            self.apply_video_options(
+                &mut job,
+                &added,
+                order.sample_steps,
+                order.megapixels,
+                order.ref_image_size,
+            );
         }
         self.admit(&mut job)?;
         self.words.notify_one();
@@ -1881,14 +1892,16 @@ impl Desk {
         Ok(job)
     }
 
-    /// Normalizes and writes video sampling options (`sample_steps`, `megapixels`) onto the
-    /// added takes of `job`: values matching each take's defaults are stored as `None`.
+    /// Normalizes and writes video sampling options (`sample_steps`, `megapixels`,
+    /// `ref_image_size`) onto the added takes of `job`: values matching each take's defaults are
+    /// stored as `None` / default.
     fn apply_video_options(
         &self,
         job: &mut Job,
         added: &[u32],
         sample_steps: Option<u32>,
         megapixels: Option<f64>,
+        ref_image_size: RefImageSize,
     ) {
         let mp = megapixels.filter(|&v| (v - self.config.video.megapixels).abs() >= 1e-6);
         let fallback_steps = self.models().1.steps;
@@ -1900,6 +1913,7 @@ impl Desk {
             if let Some(take) = job.take_mut(n) {
                 take.sample_steps = sample_steps.filter(|&s| s != default_steps);
                 take.megapixels = mp;
+                take.ref_image_size = ref_image_size;
             }
         }
     }
@@ -1915,7 +1929,10 @@ impl Desk {
             .iter_mut()
             .find(|job| job.id == id)
             .ok_or(Missing::NoSuchJob)?;
-        if new.sample_steps.is_some() || new.megapixels.is_some() {
+        if new.sample_steps.is_some()
+            || new.megapixels.is_some()
+            || !new.ref_image_size.is_default()
+        {
             if job.kind != Kind::Video {
                 return Err(Missing::NotVideo);
             }
@@ -1961,7 +1978,13 @@ impl Desk {
         let before = job.clone();
         let added = job.add_takes(models, seed, fresh_seed, now_micros(), now());
         if job.kind == Kind::Video {
-            self.apply_video_options(job, &added, new.sample_steps, new.megapixels);
+            self.apply_video_options(
+                job,
+                &added,
+                new.sample_steps,
+                new.megapixels,
+                new.ref_image_size,
+            );
         }
         // the LLM is writing for the job: the takes that wait for its prompts wait with the
         // others
@@ -2597,6 +2620,7 @@ impl Desk {
         }
         let seed = source.seed;
         let megapixels = source.megapixels;
+        let ref_image_size = source.ref_image_size;
         let source_steps = source.sample_steps;
         let source_model = source.model.clone();
         let model_name = job.made_with(source).0.map(|choice| choice.name.as_str());
@@ -2633,6 +2657,7 @@ impl Desk {
                 target_steps
             };
             take.megapixels = megapixels;
+            take.ref_image_size = ref_image_size;
             take.refined_from = (!direct_upscale).then_some(n);
             take.upscaled_from = direct_upscale.then_some(n);
             take.upscale = !direct_upscale && matches!(upscale, Some(RefineUpscale::Factor));
@@ -2686,6 +2711,7 @@ impl Desk {
         let model = source.model.clone();
         let sample_steps = source.sample_steps;
         let megapixels = source.megapixels;
+        let ref_image_size = source.ref_image_size;
         let before = job.clone();
         let added = job.add_takes(
             vec![(model, None)],
@@ -2699,6 +2725,7 @@ impl Desk {
         {
             take.sample_steps = sample_steps;
             take.megapixels = megapixels;
+            take.ref_image_size = ref_image_size;
             take.upscaled_from = Some(n);
             take.upscale_preset = resolved_preset;
         }
@@ -4616,6 +4643,7 @@ impl Desk {
                     seconds: job.seconds,
                     shape: job.shape,
                     megapixels,
+                    ref_image_size: take.ref_image_size,
                     first,
                     last,
                     refs,
@@ -4647,6 +4675,7 @@ impl Desk {
                 seconds: job.seconds,
                 shape: job.shape,
                 megapixels,
+                ref_image_size: take.ref_image_size,
                 first,
                 last,
                 refs,
@@ -4916,6 +4945,7 @@ fn imported_keyframe_job(
         midway: Vec::new(),
         sample_steps: None,
         megapixels: None,
+        ref_image_size: RefImageSize::Match,
         refined_from: None,
         upscaled_from: None,
         upscale: false,

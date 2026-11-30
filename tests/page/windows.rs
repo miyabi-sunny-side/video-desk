@@ -549,6 +549,58 @@ async fn rough_04mp_uses_rough_1mp_finish_not_cut_modal(page: Arc<Page>, desk: A
         Value::Null,
     )
     .await;
+    verify_ref_image_size_in_more(&page).await;
+}
+
+async fn verify_ref_image_size_in_more(page: &Page) {
+    // Open 詳しい設定 and verify 設定画サイズ (match default / max) replaced 0.1MP/0.2MP/0.4MP resolution radios
+    click(
+        page,
+        "document.querySelector('details.more > summary')",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(
+        page.js(
+            "const more = document.querySelector('details.more'); \
+             const legends = [...more.querySelectorAll('legend')].map((l) => l.textContent.trim()); \
+             const radios = [...more.querySelectorAll('fieldset.ref-image-size input')].map((i) => [i.value, i.checked]); \
+             return { hasRes: legends.includes('解像度'), hasRefSize: legends.includes('設定画サイズ'), radios };",
+            Value::Null
+        )
+        .await,
+        json!({
+            "hasRes": false,
+            "hasRefSize": true,
+            "radios": [["match", true], ["max", false]],
+        }),
+        "詳しい設定 offers 設定画サイズ (match default / max) without legacy 解像度 radios"
+    );
+    click(
+        page,
+        "document.querySelector('fieldset.ref-image-size input[value=\"max\"]').closest('label')",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(
+        page.js(
+            "return document.querySelector('details.more > summary').textContent.trim();",
+            Value::Null
+        )
+        .await,
+        json!("詳しい設定（品質：2step・設定画 max）"),
+        "switching ref_image_size to max updates summary"
+    );
+    for theme in ["dark", "light"] {
+        for (w, h) in [(1280, 800), (800, 800)] {
+            let at = format!("more-ref-image-size {theme} {w}x{h}");
+            page.look(theme, w, h).await;
+            nothing_spills(page, &at).await;
+        }
+        page.look(theme, 1280, 800).await;
+        page.shot(&format!("more-ref-image-size-{theme}"), false)
+            .await;
+    }
 }
 
 async fn refine_modal_chains_8step_and_2x_upscale(page: Arc<Page>, desk: Arc<Rig>) {

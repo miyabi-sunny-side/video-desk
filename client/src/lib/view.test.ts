@@ -384,6 +384,10 @@ describe("usual", () => {
     const normalFull = makeTake(1, 120);
     const draft2step = makeTake(2, 22, { sample_steps: 2, megapixels: 0.2 });
     const draft04 = makeTake(3, 45, { sample_steps: 2 });
+    const draftMax = makeTake(11, 140, {
+      sample_steps: 2,
+      ref_image_size: "max",
+    });
     const upscale2xA = makeTake(4, 480, { upscaled_from: 1 });
     const upscale2xB = makeTake(5, 470, {
       model: MODEL_B,
@@ -413,6 +417,7 @@ describe("usual", () => {
           normalFull,
           draft2step,
           draft04,
+          draftMax,
           upscale2xA,
           upscale2xB,
           upscale1mp,
@@ -434,9 +439,10 @@ describe("usual", () => {
 
     // Normal full generation never mixes with drafts or SeedVR2 upscales
     expect(usual(history, active, normalFull)).toBe(120);
-    // Draft 0.2MP 2step and 0.4MP 2step keep their own medians
+    // Draft 0.2MP 2step, 0.4MP 2step, and ref_image_size=max keep their own medians
     expect(usual(history, active, draft2step)).toBe(22);
     expect(usual(history, active, draft04)).toBe(45);
+    expect(usual(history, active, draftMax)).toBe(140);
     // Pure 2x SeedVR2 upscales share history across video models (480 & 470 -> median 475),
     // and passing the Job itself resolves its shown take (`take: 8`, upscaled_from: 1)
     expect(usual(history, active, active.takes[1])).toBe(475);
@@ -679,7 +685,7 @@ describe("drafts", () => {
       models: ["本体 B"],
       imageModel: "画像 B",
       imageModels: ["画像 B"],
-      quality: "0.4-2",
+      quality: 2,
       count: 1,
       between: null,
       first: null,
@@ -741,7 +747,7 @@ describe("drafts", () => {
       models: ["本体 A"],
       imageModel: "画像 B",
       imageModels: ["画像 B"],
-      quality: "0.4-full",
+      quality: "full",
       count: 1,
       between: null,
       // the form holds copies of its own (copiesOf): the job may be deleted meanwhile
@@ -779,16 +785,24 @@ describe("drafts", () => {
     });
   });
 
-  it("preserves draft quality when loading a job back for リテイク even if an upscaled take is active", () => {
+  it("preserves draft quality and ref_image_size when loading a job back for リテイク even if an upscaled take is active", () => {
     const base = job();
     const upscaledJob = job({
       take: 2,
       takes: [
-        { ...base.takes[0], n: 1, sample_steps: 2, megapixels: 0.2 },
+        {
+          ...base.takes[0],
+          n: 1,
+          sample_steps: 2,
+          megapixels: 0.2,
+          ref_image_size: "max",
+        },
         { ...base.takes[0], n: 2, upscale_megapixels: 1.0 },
       ],
     });
-    expect(draftFrom(upscaledJob, INFO, "本体 A").quality).toBe("0.2-2");
+    const restored = draftFrom(upscaledJob, INFO, "本体 A");
+    expect(restored.quality).toBe(2);
+    expect(restored.ref_image_size).toBe("max");
   });
 });
 
@@ -882,7 +896,7 @@ describe("a video that goes on from where a job's video ends", () => {
       models: ["本体 B"],
       imageModel: "画像 A",
       imageModels: ["画像 A"],
-      quality: "0.4-2",
+      quality: 2,
       count: 1,
       between: null,
       // the last frame goes where it begins, and the reference pictures come as copies

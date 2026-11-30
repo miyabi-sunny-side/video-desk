@@ -8,6 +8,7 @@ export type Phase =
   | "cancelled";
 export type Shape = "wide" | "tall" | "square";
 export type Background = "scene" | "green" | "white";
+export type RefImageSize = "match" | "max";
 export type Stage = "llm" | "gpu" | "comfyui" | "interrupted";
 
 export interface Picture {
@@ -99,6 +100,8 @@ export interface Take {
   sample_steps?: number;
   /** Video megapixels override when different from the desk default (e.g. 0.2 or 0.1 for rapid drafts). */
   megapixels?: number;
+  /** Reference image resize mode for MiniMax H3 (`max` keeps up to 2048px detail; absent means default `match`). */
+  ref_image_size?: RefImageSize;
   /** Draft take number this take was refined from (`undefined`: generated anew). */
   refined_from?: number;
   /** Source take number when this take is a 2x SeedVR2 upscale of an earlier take. */
@@ -668,6 +671,7 @@ export async function postOrder(form: FormData): Promise<Job> {
 export interface TakeOptions {
   steps?: number;
   megapixels?: number;
+  ref_image_size?: RefImageSize;
   count?: number;
 }
 
@@ -687,6 +691,7 @@ export async function addTake(
     model !== undefined && `"model":${JSON.stringify(model)}`,
     options?.steps !== undefined && `"steps":${options.steps}`,
     options?.megapixels !== undefined && `"megapixels":${options.megapixels}`,
+    options?.ref_image_size === "max" && `"ref_image_size":"max"`,
     options?.count !== undefined &&
       options.count > 1 &&
       `"count":${options.count}`,
@@ -712,6 +717,9 @@ export async function addTakes(
     ...(options?.steps !== undefined ? { steps: options.steps } : {}),
     ...(options?.megapixels !== undefined
       ? { megapixels: options.megapixels }
+      : {}),
+    ...(options?.ref_image_size === "max"
+      ? { ref_image_size: "max" as const }
       : {}),
     ...(options?.count !== undefined && options.count > 1
       ? { count: options.count }

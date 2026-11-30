@@ -90,7 +90,8 @@ const slots = (name: string) => screen.getAllByRole("group", { name });
 /** The empty slot after the reference pictures, where more go in. */
 const empty = () => slots("設定画").at(-1)!;
 /** Every slot of reference pictures, filled or not. */
-const refSlots = () => screen.queryAllByRole("group", { name: /^設定画/ });
+const refSlots = () =>
+  screen.queryAllByRole("group", { name: /^設定画( \d+)?$/ });
 
 /** The name of the file the slot `name` shows. */
 const fileIn = (name: string) => files.get(shown(name) ?? "")?.name;

@@ -4,6 +4,7 @@ import type {
   Job,
   Kind,
   Picture,
+  RefImageSize,
   Shape,
   Stage,
   Take,
@@ -102,8 +103,10 @@ export interface Draft {
   imageModels?: string[];
   /** Director's creation mode (`gacha`, `keyframe`, or `cut`). */
   mode?: CreateMode;
-  /** Video speed/quality preset (defaults to mode's default: `"0.4-2"` for gacha and cut). */
+  /** Video sampling step preset (defaults to mode's default: `2` for gacha and cut). */
   quality?: QualityPreset;
+  /** Reference image resize mode for MiniMax H3 (`max` preserves up to 2048px; absent means default `match`). */
+  ref_image_size?: RefImageSize;
   /** How many rounds of the checked model(s) to queue at once (1, 3, or 5). */
   count?: number;
   /** When creating a Storyboard video cut bridging two keyframes: `[start_kf_id, end_kf_id]`. */
@@ -349,9 +352,11 @@ export function draftFrom(
       job.kind === "video"
         ? qualityPresetFrom({
             sample_steps: draftQuality.steps,
-            megapixels: draftQuality.megapixels,
           })
-        : "0.4-full",
+        : "full",
+    ...(job.kind === "video" && draftQuality.ref_image_size === "max"
+      ? { ref_image_size: "max" as const }
+      : {}),
     count: 1,
     between: job.between ?? null,
     first: null,
@@ -675,7 +680,6 @@ function ordered(
   draft: Draft,
   label: string,
   value?: (pick: Pick) => File | string,
-  info?: Info | null,
 ): [string, File | string][] {
   const fields: [string, File | string][] = [
     ...told(draft, value),
@@ -689,13 +693,13 @@ function ordered(
   } else {
     fields.push(["model", models[0] ?? ""]);
   }
-  if (draft.kind === "video" && draft.quality && draft.quality !== "0.4-full") {
-    const q = qualityParams(draft.quality, info);
+  if (draft.kind === "video") {
+    const q = qualityParams(draft.quality ?? "full", draft.ref_image_size);
     if (q.steps !== undefined) {
       fields.push(["steps", String(q.steps)]);
     }
-    if (q.megapixels !== undefined) {
-      fields.push(["megapixels", String(q.megapixels)]);
+    if (q.ref_image_size === "max") {
+      fields.push(["ref_image_size", "max"]);
     }
   }
   if ((draft.count ?? 1) > 1) {
@@ -715,9 +719,9 @@ function ordered(
 export function orderForm(
   draft: Draft,
   label: string,
-  info?: Info | null,
+  _info?: Info | null,
 ): FormData {
-  return formOf(ordered(draft, label, undefined, info));
+  return formOf(ordered(draft, label));
 }
 
 /**
@@ -737,6 +741,7 @@ export function sameness(draft: Draft, label: string): string {
         name !== "models" &&
         name !== "steps" &&
         name !== "megapixels" &&
+        name !== "ref_image_size" &&
         name !== "count",
     ),
   );
@@ -774,6 +779,7 @@ export interface Timed {
   image_model: Take["image_model"];
   sample_steps?: Take["sample_steps"];
   megapixels?: Take["megapixels"];
+  ref_image_size?: Take["ref_image_size"];
   upscaled_from?: Take["upscaled_from"];
   upscale?: Take["upscale"];
   upscale_megapixels?: Take["upscale_megapixels"];
@@ -825,6 +831,7 @@ function sameWork(a: Timed, b: Timed): boolean {
       a.model?.unet === b.model?.unet &&
       videoSteps(a) === videoSteps(b) &&
       (a.megapixels ?? null) === (b.megapixels ?? null) &&
+      (a.ref_image_size ?? "match") === (b.ref_image_size ?? "match") &&
       Boolean(a.upscale) === Boolean(b.upscale) &&
       (a.upscale_megapixels ?? null) === (b.upscale_megapixels ?? null) &&
       (a.upscale_preset ?? null) === (b.upscale_preset ?? null)
@@ -834,6 +841,7 @@ function sameWork(a: Timed, b: Timed): boolean {
     a.model?.unet === b.model?.unet &&
     videoSteps(a) === videoSteps(b) &&
     (a.megapixels ?? null) === (b.megapixels ?? null) &&
+    (a.ref_image_size ?? "match") === (b.ref_image_size ?? "match") &&
     a.image_model?.unet === b.image_model?.unet &&
     a.image_model?.megapixels === b.image_model?.megapixels
   );

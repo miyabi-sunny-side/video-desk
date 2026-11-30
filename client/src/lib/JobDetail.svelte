@@ -56,8 +56,7 @@
     isMilestone,
     isRoughVideo,
     jobRoleLabel,
-    qualityLabel,
-    qualityPresetFrom,
+    rerollQualityLabel,
     takeBadges,
     takeQualityOpts,
   } from "./workbench";
@@ -229,16 +228,9 @@
     still && job.raw && job.prompt === null && job.image_model === null,
   );
   const rerollOpts = $derived(takeQualityOpts(job, at, 1));
-  const rerollQualityText = $derived.by(() => {
-    if (still) {
-      return null;
-    }
-    const preset = qualityPresetFrom({
-      sample_steps: rerollOpts.steps,
-      megapixels: rerollOpts.megapixels,
-    });
-    return preset === "0.4-full" ? null : qualityLabel(preset);
-  });
+  const rerollQualityText = $derived(
+    still ? null : rerollQualityLabel(rerollOpts),
+  );
   const steps = $derived([
     { instruction: job.instruction, prompt: job.prompt, gist: job.gist },
     ...(job.steps ?? []),

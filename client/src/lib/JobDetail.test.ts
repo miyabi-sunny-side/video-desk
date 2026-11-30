@@ -340,22 +340,31 @@ describe("JobDetail (Director selection stage)", () => {
     const fastDraft = job(
       "video",
       "爆速ラフ動画",
-      [take(1, "done", { model: MODEL, sample_steps: 4, megapixels: 0.1 })],
+      [
+        take(1, "done", {
+          model: MODEL,
+          sample_steps: 4,
+          megapixels: 0.1,
+          ref_image_size: "max",
+        }),
+      ],
       { model: MODEL },
     );
     renderDetail(fastDraft, TWO, { onagain, onwith });
 
-    expect(screen.getByText("0.1MP 4step")).toBeTruthy();
+    expect(screen.getByText("0.1MP・4step・設定画 max")).toBeTruthy();
     await fireEvent.click(screen.getByRole("button", { name: "＋1" }));
     expect(onagain).toHaveBeenLastCalledWith("本体 A", {
       steps: 4,
       megapixels: 0.1,
+      ref_image_size: "max",
     });
 
     await fireEvent.click(screen.getByRole("button", { name: "＋3" }));
     expect(onagain).toHaveBeenLastCalledWith("本体 A", {
       steps: 4,
       megapixels: 0.1,
+      ref_image_size: "max",
       count: 3,
     });
 
@@ -365,6 +374,7 @@ describe("JobDetail (Director selection stage)", () => {
     expect(onwith).toHaveBeenCalledWith(["本体 A", "本体 B"], {
       steps: 4,
       megapixels: 0.1,
+      ref_image_size: "max",
     });
   });
 

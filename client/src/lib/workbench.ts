@@ -1,7 +1,7 @@
 // Pure state, Storyboard timeline building, director workflow modes, quality presets,
 // draft-quality preservation on re-rolls, and multi-model checkbox selection.
 // Nothing here touches the DOM or network.
-import type { Info, Job, Take, TakeOptions } from "./api";
+import type { Info, Job, RefImageSize, Take, TakeOptions } from "./api";
 import { made } from "./takes";
 
 /** Which subset/view the left column shows. */
@@ -13,17 +13,14 @@ export type StageMode = "create" | "detail";
 /** Director's purpose-driven creation mode in the workbench (replaces low-level TV-remote knobs). */
 export type CreateMode = "gacha" | "keyframe" | "cut";
 
-/** Video resolution tier in megapixels (0.4MP standard default; 0.1MP/0.2MP opt-in only). */
-export type VideoResolution = 0.1 | 0.2 | 0.4;
-
 /** Video sampling step tier (2step / 4step drafts, or model default full steps). */
 export type VideoSteps = 2 | 4 | "full";
 
-/** Video quality combination of resolution x sampling steps. */
-export type QualityPreset = `${VideoResolution}-${VideoSteps}`;
+/** Video quality preset (step tier; resolution is fixed at the desk's 0.4MP default). */
+export type QualityPreset = VideoSteps;
 
-export interface ResolutionOption {
-  value: VideoResolution;
+export interface RefImageSizeOption {
+  value: RefImageSize;
   label: string;
   hint: string;
 }
@@ -34,22 +31,17 @@ export interface StepsOption {
   hint: string;
 }
 
-/** Video resolution options ordered smallest-first -> standard production size. */
-export const RESOLUTION_OPTIONS: readonly ResolutionOption[] = [
+/** Reference image resize mode for MiniMax H3 (`match` default; `max` preserves up to 2048px detail). */
+export const REF_IMAGE_SIZE_OPTIONS: readonly RefImageSizeOption[] = [
   {
-    value: 0.1,
-    label: "0.1MP",
-    hint: "超軽量（約 416×224・構図テスト向け）",
+    value: "match",
+    label: "match",
+    hint: "動画サイズに合わせる（既定・高速）",
   },
   {
-    value: 0.2,
-    label: "0.2MP",
-    hint: "軽量（約 608×352・小物・背景テスト向け）",
-  },
-  {
-    value: 0.4,
-    label: "0.4MP",
-    hint: "標準（864×480・ラフ動画／本動画カットの既定）",
+    value: "max",
+    label: "max",
+    hint: "設定画を最大 2048px で保持（顔・衣装の一貫性重視・低速）",
   },
 ] as const;
 
@@ -75,42 +67,24 @@ export const STEPS_OPTIONS: readonly StepsOption[] = [
 /** Gacha rounds presets for queuing multiple variations in one tap. */
 export const ROUNDS_OPTIONS = [1, 3, 5] as const;
 
-/** Builds a QualityPreset key from resolution and step tier. */
-export function qualityOf(
-  resolution: VideoResolution,
-  steps: VideoSteps,
-): QualityPreset {
-  return `${resolution}-${steps}`;
-}
-
-/** Splits a QualityPreset key into resolution and step tier. */
-export function qualityParts(preset: QualityPreset): {
-  resolution: VideoResolution;
-  steps: VideoSteps;
-} {
-  const [res, step] = preset.split("-");
-  const resolution: VideoResolution =
-    res === "0.1" ? 0.1 : res === "0.2" ? 0.2 : 0.4;
-  const steps: VideoSteps = step === "2" ? 2 : step === "4" ? 4 : "full";
-  return { resolution, steps };
-}
-
-/** Default video quality preset for each director creation mode (minimum 0.4MP for all video modes). */
+/** Default video quality preset for each director creation mode. */
 export function defaultQualityFor(mode: CreateMode): QualityPreset {
   switch (mode) {
     case "gacha":
     case "cut":
-      return "0.4-2";
+      return 2;
     case "keyframe":
-      return "0.4-full";
+      return "full";
   }
 }
 
-/** Human-readable label for a quality preset (e.g. `0.2MP 2step`, `0.4MP 標準`). */
-export function qualityLabel(preset: QualityPreset): string {
-  const { resolution, steps } = qualityParts(preset);
-  const stepText = steps === "full" ? "標準" : `${steps}step`;
-  return `${resolution}MP ${stepText}`;
+/** Human-readable label for a quality preset (e.g. `2step`, `2step・設定画 max`, `標準`). */
+export function qualityLabel(
+  preset: QualityPreset,
+  refImageSize?: RefImageSize,
+): string {
+  const stepText = preset === "full" ? "標準" : `${preset}step`;
+  return refImageSize === "max" ? `${stepText}・設定画 max` : stepText;
 }
 
 /** Infers the appropriate creation mode when loading an existing job back into the workbench. */
@@ -124,48 +98,62 @@ export function createModeFromJob(job: Job): CreateMode {
   return "gacha";
 }
 
-/** Query/form overrides sent to the server for a video quality preset. */
+/** Query/form overrides sent to the server for video quality and reference image size. */
 export function qualityParams(
   preset: QualityPreset,
-  info?: Pick<Info, "video_megapixels"> | null,
-): { steps?: number; megapixels?: number } {
-  const { resolution, steps } = qualityParts(preset);
-  const result: { steps?: number; megapixels?: number } = {};
-  if (steps !== "full") {
-    result.steps = steps;
+  refImageSize?: RefImageSize,
+): { steps?: number; ref_image_size?: RefImageSize } {
+  const result: { steps?: number; ref_image_size?: RefImageSize } = {};
+  if (preset !== "full") {
+    result.steps = preset;
   }
-  if (info == null || Math.abs(resolution - info.video_megapixels) > 1e-6) {
-    result.megapixels = resolution;
+  if (refImageSize === "max") {
+    result.ref_image_size = "max";
   }
   return result;
 }
 
-/** Infers the closest quality preset from a take's recorded overrides. */
+/** Infers the closest step preset from a take's recorded overrides. */
 export function qualityPresetFrom(
-  take: Pick<Take, "sample_steps" | "megapixels"> | null | undefined,
+  take: Pick<Take, "sample_steps"> | null | undefined,
 ): QualityPreset {
   if (!take) {
-    return "0.4-full";
+    return "full";
   }
-  const resolution: VideoResolution =
-    take.megapixels !== undefined && take.megapixels <= 0.12
-      ? 0.1
-      : take.megapixels !== undefined && take.megapixels <= 0.25
-        ? 0.2
-        : 0.4;
-  const steps: VideoSteps =
-    take.sample_steps !== undefined && take.sample_steps <= 2
-      ? 2
-      : take.sample_steps !== undefined && take.sample_steps <= 4
-        ? 4
-        : "full";
-  return qualityOf(resolution, steps);
+  return take.sample_steps !== undefined && take.sample_steps <= 2
+    ? 2
+    : take.sample_steps !== undefined && take.sample_steps <= 4
+      ? 4
+      : "full";
+}
+
+/** Compact label for `.reroll-bar` describing preserved non-default overrides, or `null` when all default. */
+export function rerollQualityLabel(opts: TakeOptions): string | null {
+  const parts: string[] = [];
+  if (opts.megapixels !== undefined) {
+    parts.push(`${opts.megapixels}MP`);
+  }
+  if (opts.steps !== undefined) {
+    parts.push(`${opts.steps}step`);
+  }
+  if (opts.ref_image_size === "max") {
+    parts.push("設定画 max");
+  }
+  return parts.length > 0 ? parts.join("・") : null;
+}
+
+function hasDraftOverride(take: Take): boolean {
+  return (
+    take.sample_steps !== undefined ||
+    take.megapixels !== undefined ||
+    take.ref_image_size === "max"
+  );
 }
 
 /**
- * Sampling overrides (`steps`, `megapixels`) to preserve when rolling more gacha takes on `job`.
- * Prevents a draft job (e.g. 爆速 0.1MP or 2step) from ever silently falling back to full
- * production quality — even if the user is currently inspecting a refined or 2x upscaled take.
+ * Sampling overrides (`steps`, `ref_image_size`, legacy `megapixels`) to preserve when rolling
+ * more gacha takes on `job`. Prevents a draft job (e.g. 2step or `ref_image_size: max`) from
+ * silently falling back to full defaults — even while inspecting a refined or upscaled take.
  */
 export function takeQualityOpts(
   job: Job,
@@ -179,20 +167,20 @@ export function takeQualityOpts(
   if (job.kind !== "video") {
     return opts;
   }
+  const isBaseTake = (take: Take) =>
+    !isUpscaledTake(take) && take.refined_from === undefined;
   const source =
-    !isUpscaledTake(viewed) &&
-    (viewed.sample_steps !== undefined || viewed.megapixels !== undefined)
+    isBaseTake(viewed) && hasDraftOverride(viewed)
       ? viewed
-      : job.takes.find(
-          (take) =>
-            !isUpscaledTake(take) &&
-            (take.sample_steps !== undefined || take.megapixels !== undefined),
-        );
+      : job.takes.find((take) => isBaseTake(take) && hasDraftOverride(take));
   if (source?.sample_steps !== undefined) {
     opts.steps = source.sample_steps;
   }
   if (source?.megapixels !== undefined) {
     opts.megapixels = source.megapixels;
+  }
+  if (source?.ref_image_size === "max") {
+    opts.ref_image_size = "max";
   }
   return opts;
 }
@@ -491,6 +479,9 @@ export function takeBadges(take: Take): string[] {
   }
   if (take.megapixels !== undefined && take.upscale_megapixels === undefined) {
     badges.push(`${take.megapixels}MP`);
+  }
+  if (take.ref_image_size === "max") {
+    badges.push("設定画 max");
   }
   return badges;
 }

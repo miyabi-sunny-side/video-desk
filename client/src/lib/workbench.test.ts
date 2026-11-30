@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { Info, Job, Take } from "./api";
 import { sample } from "../testing/desk";
 import {
-  RESOLUTION_OPTIONS,
+  REF_IMAGE_SIZE_OPTIONS,
   STEPS_OPTIONS,
   adjacentJobId,
   allModelsSelected,
@@ -27,11 +27,10 @@ import {
   needsReview,
   normalizeModels,
   qualityLabel,
-  qualityOf,
   qualityParams,
-  qualityParts,
   qualityPresetFrom,
   reorderKeyframeIds,
+  rerollQualityLabel,
   rowActivity,
   submitLabel,
   takeBadges,
@@ -50,61 +49,52 @@ function jobFrom(name: string, overrides: Partial<Job> = {}): Job {
 }
 
 describe("quality presets and director modes", () => {
-  it("offers 0.1/0.2/0.4MP x 2/4/full steps and picks 0.4MP 2step default for both ラフ動画 and 本動画カット", () => {
-    expect(RESOLUTION_OPTIONS.map((r) => r.value)).toEqual([0.1, 0.2, 0.4]);
+  it("offers match/max ref_image_size x 2/4/full steps and picks 2step default for both ラフ動画 and 本動画カット", () => {
+    expect(REF_IMAGE_SIZE_OPTIONS.map((r) => r.value)).toEqual([
+      "match",
+      "max",
+    ]);
     expect(STEPS_OPTIONS.map((s) => s.value)).toEqual([2, 4, "full"]);
-    expect(defaultQualityFor("gacha")).toBe("0.4-2");
-    expect(defaultQualityFor("cut")).toBe("0.4-2");
-    expect(defaultQualityFor("keyframe")).toBe("0.4-full");
-    expect(qualityOf(0.2, 2)).toBe("0.2-2");
-    expect(qualityParts("0.1-full")).toEqual({
-      resolution: 0.1,
-      steps: "full",
-    });
-    expect(qualityLabel("0.2-2")).toBe("0.2MP 2step");
-    expect(qualityLabel("0.1-full")).toBe("0.1MP 標準");
-    expect(qualityLabel("0.4-full")).toBe("0.4MP 標準");
+    expect(defaultQualityFor("gacha")).toBe(2);
+    expect(defaultQualityFor("cut")).toBe(2);
+    expect(defaultQualityFor("keyframe")).toBe("full");
+    expect(qualityLabel(2)).toBe("2step");
+    expect(qualityLabel(4)).toBe("4step");
+    expect(qualityLabel("full")).toBe("標準");
+    expect(qualityLabel(2, "match")).toBe("2step");
+    expect(qualityLabel(2, "max")).toBe("2step・設定画 max");
+    expect(qualityLabel("full", "max")).toBe("標準・設定画 max");
   });
 
-  it("maps all 9 resolution x step combinations to server overrides without sending defaults", () => {
-    expect(qualityParams("0.4-full", INFO)).toEqual({});
-    expect(qualityParams("0.4-4", INFO)).toEqual({ steps: 4 });
-    expect(qualityParams("0.4-2", INFO)).toEqual({ steps: 2 });
-    expect(qualityParams("0.2-2", INFO)).toEqual({
+  it("maps step x ref_image_size combinations to server overrides without sending defaults", () => {
+    expect(qualityParams("full")).toEqual({});
+    expect(qualityParams("full", "match")).toEqual({});
+    expect(qualityParams(4)).toEqual({ steps: 4 });
+    expect(qualityParams(2)).toEqual({ steps: 2 });
+    expect(qualityParams(2, "max")).toEqual({
       steps: 2,
-      megapixels: 0.2,
+      ref_image_size: "max",
     });
-    expect(qualityParams("0.2-4", INFO)).toEqual({
+    expect(qualityParams(4, "max")).toEqual({
       steps: 4,
-      megapixels: 0.2,
+      ref_image_size: "max",
     });
-    expect(qualityParams("0.2-full", INFO)).toEqual({ megapixels: 0.2 });
-    expect(qualityParams("0.1-2", INFO)).toEqual({
-      steps: 2,
-      megapixels: 0.1,
-    });
-    expect(qualityParams("0.1-4", INFO)).toEqual({
-      steps: 4,
-      megapixels: 0.1,
-    });
-    expect(qualityParams("0.1-full", INFO)).toEqual({ megapixels: 0.1 });
-    expect(qualityParams("0.2-4", { video_megapixels: 0.2 })).toEqual({
-      steps: 4,
-    });
+    expect(qualityParams("full", "max")).toEqual({ ref_image_size: "max" });
   });
 
-  it("infers preset and creation mode back from existing jobs", () => {
-    expect(qualityPresetFrom({})).toBe("0.4-full");
-    expect(qualityPresetFrom({ sample_steps: 2 })).toBe("0.4-2");
-    expect(qualityPresetFrom({ sample_steps: 4 })).toBe("0.4-4");
-    expect(qualityPresetFrom({ sample_steps: 2, megapixels: 0.2 })).toBe(
-      "0.2-2",
+  it("infers preset and creation mode back from existing jobs and formats reroll quality labels", () => {
+    expect(qualityPresetFrom({})).toBe("full");
+    expect(qualityPresetFrom({ sample_steps: 2 })).toBe(2);
+    expect(qualityPresetFrom({ sample_steps: 4 })).toBe(4);
+    expect(rerollQualityLabel({})).toBeNull();
+    expect(rerollQualityLabel({ steps: 2 })).toBe("2step");
+    expect(rerollQualityLabel({ steps: 2, ref_image_size: "max" })).toBe(
+      "2step・設定画 max",
     );
-    expect(qualityPresetFrom({ megapixels: 0.2 })).toBe("0.2-full");
-    expect(qualityPresetFrom({ sample_steps: 4, megapixels: 0.1 })).toBe(
-      "0.1-4",
+    expect(rerollQualityLabel({ ref_image_size: "max" })).toBe("設定画 max");
+    expect(rerollQualityLabel({ steps: 2, megapixels: 0.2 })).toBe(
+      "0.2MP・2step",
     );
-    expect(qualityPresetFrom({ megapixels: 0.1 })).toBe("0.1-full");
 
     const gacha = jobFrom("jobs.done");
     const cut = jobFrom("jobs.done", { between: ["kf1", "kf2"] });
@@ -114,19 +104,27 @@ describe("quality presets and director modes", () => {
     expect(createModeFromJob(still)).toBe("keyframe");
   });
 
-  it("preserves draft quality when re-rolling gacha takes, even while viewing a refined or upscaled take", () => {
+  it("preserves draft quality and ref_image_size when re-rolling gacha takes, even while viewing a refined or upscaled take", () => {
     const job = jobFrom("jobs.done");
     const draftTake: Take = {
       ...job.takes[0],
       n: 1,
       sample_steps: 4,
       megapixels: 0.1,
+      ref_image_size: "max",
     };
-    const refinedTake: Take = { ...job.takes[0], n: 2, megapixels: 0.1 };
+    const refinedTake: Take = {
+      ...job.takes[0],
+      n: 2,
+      refined_from: 1,
+      megapixels: 0.1,
+      ref_image_size: "max",
+    };
     const upscaledTake: Take = {
       ...job.takes[0],
       n: 3,
       megapixels: 0.1,
+      ref_image_size: "max",
       upscaled_from: 2,
     };
     const multi: Job = {
@@ -137,16 +135,24 @@ describe("quality presets and director modes", () => {
     expect(takeQualityOpts(multi, draftTake)).toEqual({
       steps: 4,
       megapixels: 0.1,
+      ref_image_size: "max",
     });
     expect(takeQualityOpts(multi, draftTake, 3)).toEqual({
       steps: 4,
       megapixels: 0.1,
+      ref_image_size: "max",
       count: 3,
     });
-    // Viewing a 2x upscaled take still falls back to the job's draft quality (never silently runs full!)
+    // Viewing a refined or 2x upscaled take still falls back to the job's draft quality (never silently runs full!)
+    expect(takeQualityOpts(multi, refinedTake)).toEqual({
+      steps: 4,
+      megapixels: 0.1,
+      ref_image_size: "max",
+    });
     expect(takeQualityOpts(multi, upscaledTake)).toEqual({
       steps: 4,
       megapixels: 0.1,
+      ref_image_size: "max",
     });
     // Still jobs never attach video quality options, only count
     const still = jobFrom("jobs.still");
@@ -418,6 +424,9 @@ describe("refine, upscale, settle eligibility and labels", () => {
 
     expect(takeBadges(one.takes[0])).toEqual([]);
     expect(takeBadges({ ...one.takes[0], sample_steps: 2 })).toEqual(["2step"]);
+    expect(
+      takeBadges({ ...one.takes[0], sample_steps: 2, ref_image_size: "max" }),
+    ).toEqual(["2step", "設定画 max"]);
     expect(
       takeBadges({ ...one.takes[0], sample_steps: 4, megapixels: 0.2 }),
     ).toEqual(["4step", "0.2MP"]);

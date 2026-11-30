@@ -7,7 +7,7 @@ use crate::{
     hold,
     job::{self, Job, Kind},
     label::{self, Label},
-    shot::Shape,
+    shot::{RefImageSize, Shape},
     template,
 };
 use axum::{
@@ -994,6 +994,8 @@ struct NewTake {
     models: Option<Vec<String>>,
     steps: Option<u32>,
     megapixels: Option<f64>,
+    #[serde(default)]
+    ref_image_size: RefImageSize,
     count: Option<u32>,
 }
 
@@ -1007,6 +1009,7 @@ impl NewTake {
             models,
             sample_steps: self.steps,
             megapixels: self.megapixels,
+            ref_image_size: self.ref_image_size,
             count: self.count.unwrap_or(1),
         })
     }
@@ -1221,6 +1224,7 @@ struct Form {
     takes: Option<u32>,
     sample_steps: Option<u32>,
     megapixels: Option<f64>,
+    ref_image_size: RefImageSize,
     count: Option<u32>,
     cut: bool,
     between_first: Option<String>,
@@ -1268,7 +1272,8 @@ fn field(form: &mut Form, name: &str, value: &str) -> Result<(), String> {
         "background" => {
             form.background = crate::job::Background::parse(value).ok_or_else(bad)?;
         }
-        "seed" | "steps" | "megapixels" | "count" if value.trim().is_empty() => {}
+        "seed" | "steps" | "megapixels" | "ref_image_size" | "count" if value.trim().is_empty() => {
+        }
         "seed" => form.seed = Some(value.trim().parse().map_err(|_| bad())?),
         "first" => form.first = Some(Source::parse(value).ok_or_else(bad)?),
         "last" => form.last = Some(Source::parse(value).ok_or_else(bad)?),
@@ -1287,6 +1292,9 @@ fn field(form: &mut Form, name: &str, value: &str) -> Result<(), String> {
         "takes" => form.takes = Some(value.trim().parse().map_err(|_| bad())?),
         "steps" => form.sample_steps = Some(value.trim().parse().map_err(|_| bad())?),
         "megapixels" => form.megapixels = Some(value.trim().parse().map_err(|_| bad())?),
+        "ref_image_size" => {
+            form.ref_image_size = RefImageSize::parse(value.trim()).ok_or_else(bad)?;
+        }
         "count" => form.count = Some(value.trim().parse().map_err(|_| bad())?),
         "cut" => form.cut = matches!(value, "true" | "1" | "on"),
         "between_first" => {
@@ -1526,6 +1534,7 @@ async fn read_order(desk: &Desk, mut multipart: Multipart) -> Result<Order, Resp
         takes: form.takes,
         sample_steps: form.sample_steps,
         megapixels: form.megapixels,
+        ref_image_size: form.ref_image_size,
         count: form.count.unwrap_or(1),
         cut: form.cut,
         between,
@@ -2238,18 +2247,20 @@ mod tests {
                     models,
                     sample_steps: None,
                     megapixels: None,
+                    ref_image_size: RefImageSize::Match,
                     count: 1,
                 }),
                 "{body}"
             );
         }
         assert_eq!(
-            asked(json!({"steps": 2, "megapixels": 0.2, "count": 3})),
+            asked(json!({"steps": 2, "megapixels": 0.2, "ref_image_size": "max", "count": 3})),
             Ok(NewTakes {
                 seed: NewSeed::Fresh,
                 models: Vec::new(),
                 sample_steps: Some(2),
                 megapixels: Some(0.2),
+                ref_image_size: RefImageSize::Max,
                 count: 3,
             })
         );

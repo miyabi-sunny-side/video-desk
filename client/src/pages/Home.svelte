@@ -128,11 +128,9 @@
     linkedCutsOf,
     normalizeModels,
     qualityLabel,
-    qualityOf,
     qualityParams,
-    qualityParts,
+    REF_IMAGE_SIZE_OPTIONS,
     reorderKeyframeIds,
-    RESOLUTION_OPTIONS,
     ROUNDS_OPTIONS,
     STEPS_OPTIONS,
     submitLabel,
@@ -241,7 +239,6 @@
   const activeQuality = $derived(
     draft?.quality ?? defaultQualityFor(createMode),
   );
-  const activeQualityParts = $derived(qualityParts(activeQuality));
   const bridgeLabels = $derived.by(() => {
     if (createMode !== "cut" || !draft?.between) {
       return null;
@@ -1429,7 +1426,7 @@
       ordered.kind === "video"
         ? qualityParams(
             ordered.quality ?? defaultQualityFor(ordered.mode ?? "gacha"),
-            info,
+            ordered.ref_image_size,
           )
         : {};
     const count = ordered.count ?? 1;
@@ -1455,6 +1452,7 @@
       const hasOpts =
         press.options.steps !== undefined ||
         press.options.megapixels !== undefined ||
+        press.options.ref_image_size !== undefined ||
         (press.options.count !== undefined && press.options.count > 1);
       const opts = hasOpts ? press.options : undefined;
       let job: Job | null = null;
@@ -2537,8 +2535,8 @@
                   : "詳しい設定"}
               {:else}
                 {draft.background && draft.background !== "scene"
-                  ? `詳しい設定（品質：${qualityLabel(activeQuality)}・${backgroundLabel(draft.background)}）`
-                  : `詳しい設定（品質：${qualityLabel(activeQuality)}）`}
+                  ? `詳しい設定（品質：${qualityLabel(activeQuality, draft.ref_image_size)}・${backgroundLabel(draft.background)}）`
+                  : `詳しい設定（品質：${qualityLabel(activeQuality, draft.ref_image_size)}）`}
               {/if}
             </summary>
             <div class="more-body">
@@ -2563,21 +2561,22 @@
                 {/each}
               </fieldset>
               {#if !still}
-                <fieldset class="quality-res">
-                  <legend>解像度</legend>
-                  {#each RESOLUTION_OPTIONS as option (option.value)}
+                <fieldset class="ref-image-size">
+                  <legend>設定画サイズ</legend>
+                  {#each REF_IMAGE_SIZE_OPTIONS as option (option.value)}
                     <label title={option.hint}>
                       <input
                         type="radio"
-                        name="quality-resolution"
+                        name="ref-image-size"
                         value={option.value}
-                        checked={activeQualityParts.resolution === option.value}
+                        checked={(draft.ref_image_size ?? "match") ===
+                          option.value}
                         onchange={() => {
                           if (draft) {
-                            draft.quality = qualityOf(
-                              option.value,
-                              activeQualityParts.steps,
-                            );
+                            draft.ref_image_size =
+                              option.value === "match"
+                                ? undefined
+                                : option.value;
                           }
                         }}
                       />
@@ -2593,13 +2592,10 @@
                         type="radio"
                         name="quality-steps"
                         value={option.value}
-                        checked={activeQualityParts.steps === option.value}
+                        checked={activeQuality === option.value}
                         onchange={() => {
                           if (draft) {
-                            draft.quality = qualityOf(
-                              activeQualityParts.resolution,
-                              option.value,
-                            );
+                            draft.quality = option.value;
                           }
                         }}
                       />

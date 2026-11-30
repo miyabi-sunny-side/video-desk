@@ -12622,4 +12622,90 @@ model:
         assert_eq!(status, 400);
         assert_eq!(bad["error"], "invalid");
     }
+
+    #[tokio::test]
+    async fn ref_image_size_defaults_to_match_accepts_max_and_propagates_across_takes_and_refine() {
+        let rig = Rig::stills().await;
+
+        // 1. Default video order with a reference image omits ref_image_size in JSON and sends "match" to MiniMaxH3ReferenceToVideo.
+        let (status, default_job) = rig
+            .order(
+                words("A cat walks.")
+                    .text("raw", "true")
+                    .text("steps", "2")
+                    .part("ref", file(png(80, 40), "sheet.png")),
+            )
+            .await;
+        assert_eq!(status, 201, "{default_job}");
+        assert!(default_job["takes"][0].get("ref_image_size").is_none());
+        let default_id = default_job["id"].as_str().expect("id");
+        rig.reaches(default_id, "done").await;
+        let first_graph = &rig.posts("comfyui", "/prompt")[0]["prompt"];
+        assert_eq!(
+            first_graph["133"]["class_type"],
+            "MiniMaxH3ReferenceToVideo"
+        );
+        assert_eq!(first_graph["133"]["inputs"]["ref_image_size"], "match");
+
+        // 2. Video order with ref_image_size=max persists on take and sends "max" to ComfyUI.
+        let (status, max_job) = rig
+            .order(
+                words("A dancer spins.")
+                    .text("raw", "true")
+                    .text("steps", "2")
+                    .text("ref_image_size", "max")
+                    .part("ref", file(png(80, 40), "sheet.png")),
+            )
+            .await;
+        assert_eq!(status, 201, "{max_job}");
+        assert_eq!(max_job["takes"][0]["ref_image_size"], "max");
+        let max_id = max_job["id"].as_str().expect("id");
+        rig.reaches(max_id, "done").await;
+        let max_graph = &rig.posts("comfyui", "/prompt")[1]["prompt"];
+        assert_eq!(max_graph["133"]["class_type"], "MiniMaxH3ReferenceToVideo");
+        assert_eq!(max_graph["133"]["inputs"]["ref_image_size"], "max");
+
+        // 3. Adding a take via JSON API accepts ref_image_size="max".
+        let (status, added) = rig
+            .send(
+                Method::POST,
+                &format!("/api/jobs/{default_id}/takes"),
+                json!({"steps": 2, "ref_image_size": "max"}),
+            )
+            .await;
+        assert_eq!(status, 201, "{added}");
+        assert_eq!(added["takes"][1]["ref_image_size"], "max");
+        rig.take_reaches(default_id, 2, "done").await;
+        let added_graph = &rig.posts("comfyui", "/prompt")[2]["prompt"];
+        assert_eq!(added_graph["133"]["inputs"]["ref_image_size"], "max");
+
+        // 4. Refining a ref_image_size="max" take preserves "max" at full steps.
+        let (status, refined) = rig
+            .send(
+                Method::POST,
+                &format!("/api/jobs/{max_id}/takes/1/refine"),
+                json!({}),
+            )
+            .await;
+        assert_eq!(status, 201, "{refined}");
+        assert_eq!(refined["takes"][1]["ref_image_size"], "max");
+        rig.take_reaches(max_id, 2, "done").await;
+        let refined_graph = &rig.posts("comfyui", "/prompt")[3]["prompt"];
+        assert_eq!(refined_graph["133"]["inputs"]["ref_image_size"], "max");
+
+        // 5. Invalid value and still orders with ref_image_size=max are rejected with 400.
+        let (status, bad) = rig.order(words("猫").text("ref_image_size", "ultra")).await;
+        assert_eq!(status, 400, "{bad}");
+        assert_eq!(bad["error"], "invalid");
+
+        let (status, still_bad) = rig
+            .order(
+                words("静止画")
+                    .text("kind", "still")
+                    .text("ref_image_size", "max"),
+            )
+            .await;
+        assert_eq!(status, 400, "{still_bad}");
+        assert_eq!(still_bad["error"], "video_options_not_offered");
+    }
 }

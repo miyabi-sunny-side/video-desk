@@ -65,11 +65,11 @@ afterEach(() => {
   expect(desk.strays, "the page asked only what the desk answers").toEqual([]);
 });
 
-it("defaults ラフ動画 to 0.4MP 2step, rolls multi-model x rounds batches, and preserves draft quality on every reroll", async () => {
+it("defaults ラフ動画 to 2step with match ref_image_size, rolls multi-model x rounds batches, and preserves draft quality on every reroll", async () => {
   await ready(desk);
   expect(checkedModels()).toEqual(["本体 A"]);
   expect(make().textContent?.trim()).toBe("ラフ動画を撮る");
-  expect(screen.getByText("詳しい設定（品質：0.4MP 2step）")).toBeTruthy();
+  expect(screen.getByText("詳しい設定（品質：2step）")).toBeTruthy();
 
   // Select all models (2) x 3 rounds = 6 takes in 1 tap
   const allBtn = within(model()).getByRole("button", { name: "すべて" });
@@ -90,14 +90,15 @@ it("defaults ラフ動画 to 0.4MP 2step, rolls multi-model x rounds batches, an
   expect(sent.getAll("models")).toEqual(["本体 A", "本体 B"]);
   expect(sent.get("steps")).toBe("2");
   expect(sent.get("megapixels")).toBeNull();
+  expect(sent.get("ref_image_size")).toBeNull();
   expect(sent.get("count")).toBe("3");
   expect(desk.jobs[0].takes).toHaveLength(6);
 
-  // Open detail and verify re-roll bar preserves 0.4MP 2step (NEVER runs full production!)
+  // Open detail and verify re-roll bar preserves 2step (NEVER runs full production!)
   const job = desk.jobs[0];
   await waitFor(() => expect(cards()).toHaveLength(1));
   const d = await unfold(cardOf("構図ガチャ連打"));
-  expect(within(d).getByText("0.4MP 2step")).toBeTruthy();
+  expect(d.querySelector(".reroll-quality")?.textContent).toBe("2step");
   expect(within(d).queryByRole("button", { name: "次の選別へ" })).toBeNull();
 
   await fireEvent.click(within(d).getByRole("button", { name: "＋1" }));
@@ -127,27 +128,31 @@ it("defaults ラフ動画 to 0.4MP 2step, rolls multi-model x rounds batches, an
   expect(checkedModels()).toEqual(["本体 A"]);
 });
 
-it("selects 0.1/0.2/0.4MP x 2/4/標準 via 詳しい設定, refines cut with same seed, and 2x upscales in 1 tap", async () => {
+it("selects match/max ref_image_size x 2/4/標準 via 詳しい設定 (without 0.1MP/0.2MP), refines cut with same seed, and 2x upscales in 1 tap", async () => {
   await ready(desk);
   await pickMode("本動画カット");
   await fireEvent.click(screen.getByText(/^詳しい設定/));
-  const res = within(screen.getByRole("group", { name: "解像度" }));
+  expect(screen.queryByRole("group", { name: "解像度" })).toBeNull();
+  const refSize = within(screen.getByRole("group", { name: "設定画サイズ" }));
   const steps = within(screen.getByRole("group", { name: "ステップ" }));
   expect(
-    res
+    refSize
       .getAllByRole("radio")
       .map((r) => r.closest("label")?.textContent?.trim()),
-  ).toEqual(["0.1MP", "0.2MP", "0.4MP"]);
+  ).toEqual(["match", "max"]);
   expect(
     steps
       .getAllByRole("radio")
       .map((r) => r.closest("label")?.textContent?.trim()),
   ).toEqual(["2step", "4step", "標準"]);
-  // Switch cut resolution to 0.2MP and back to 0.4MP 2step
-  await fireEvent.click(res.getByText("0.2MP"));
-  expect(screen.getByText("詳しい設定（品質：0.2MP 2step）")).toBeTruthy();
-  await fireEvent.click(res.getByText("0.4MP"));
-  expect(screen.getByText("詳しい設定（品質：0.4MP 2step）")).toBeTruthy();
+  // Default is match; switching to max updates summary and sends ref_image_size=max
+  expect(
+    refSize.getByRole<HTMLInputElement>("radio", { name: "match" }).checked,
+  ).toBe(true);
+  await fireEvent.click(refSize.getByText("max"));
+  expect(
+    screen.getByText("詳しい設定（品質：2step・設定画 max）"),
+  ).toBeTruthy();
   await fill(words(), "回転回し蹴りの下書き");
   const job = await send(desk);
 
@@ -155,14 +160,19 @@ it("selects 0.1/0.2/0.4MP x 2/4/標準 via 詳しい設定, refines cut with sam
   expect(sent.get("cut")).toBe("true");
   expect(sent.get("steps")).toBe("2");
   expect(sent.get("megapixels")).toBeNull();
+  expect(sent.get("ref_image_size")).toBe("max");
 
   desk.becomes(job.id, "done");
   job.takes[0].sample_steps = 2;
+  job.takes[0].ref_image_size = "max";
   await poll();
 
   const d = await unfold(cardOf("回転回し蹴りの下書き"));
-  expect(d.querySelector(".pill-tag")?.textContent).toBe("2step");
-  // On a 0.4MP 2step draft cut, 清書 opens the chained modal instead of showing a separate 2 倍化 button.
+  expect(
+    [...d.querySelectorAll(".pill-tag")].map((el) => el.textContent),
+  ).toEqual(["2step", "設定画 max"]);
+  expect(within(d).getByText("2step・設定画 max")).toBeTruthy();
+  // On a 2step draft cut, 清書 opens the chained modal instead of showing a separate 2 倍化 button.
   expect(within(d).queryByRole("button", { name: "2 倍化" })).toBeNull();
 
   await fireEvent.click(within(d).getByRole("button", { name: "清書" }));
@@ -261,7 +271,7 @@ it("builds a Storyboard by importing 2 keyframes directly and bridging KF 1 -> K
     screen.getByRole<HTMLInputElement>("radio", { name: "本動画カット" })
       .checked,
   ).toBe(true);
-  expect(screen.getByText("詳しい設定（品質：0.4MP 2step）")).toBeTruthy();
+  expect(screen.getByText("詳しい設定（品質：2step）")).toBeTruthy();
   expect(screen.getByText("絵コンテ：KF 1 → KF 2 の本動画カット")).toBeTruthy();
 
   await fill(words(), "振り向いて笑顔になる");
@@ -821,11 +831,7 @@ it("selects separate rough and cut upscale presets from the top-right 清書設�
     expect(screen.queryByRole("dialog", { name: "清書設定" })).toBeNull(),
   );
 
-  // 1. Rough 0.4MP 2step video STILL uses the chosen rough preset ("SPAN 2x") and 1MP finish (never cut preset!)
-  await fireEvent.click(screen.getByText(/^詳しい設定/));
-  await fireEvent.click(
-    within(screen.getByRole("group", { name: "解像度" })).getByText("0.4MP"),
-  );
+  // 1. Rough 2step video uses the chosen rough preset ("SPAN 2x") and 1MP finish (never cut preset!)
   await fill(words(), "ラフ動画プリセット検証");
   const rough = await send(desk);
   expect(orders(desk)[0].get("cut")).toBeNull();
@@ -848,18 +854,14 @@ it("selects separate rough and cut upscale presets from the top-right 清書設�
     )?.body,
   ).toEqual({ upscale_megapixels: 1.0, upscale_preset: "SPAN 2x" });
 
-  // 2. Main cut (even at 0.2MP 2step!) shows the active cut preset in the 清書 modal and sends it
+  // 2. Main cut shows the active cut preset in the 清書 modal and sends it
   await toWorkbench();
   await fireEvent.click(screen.getByRole("radio", { name: "本動画カット" }));
-  await fireEvent.click(
-    within(screen.getByRole("group", { name: "解像度" })).getByText("0.2MP"),
-  );
   await fill(words(), "本動画カットプリセット検証");
   const cut = await send(desk);
   expect(orders(desk)[1].get("cut")).toBe("true");
   desk.becomes(cut.id, "done");
   cut.takes[0].sample_steps = 2;
-  cut.takes[0].megapixels = 0.2;
   await poll();
 
   d = await unfold(cardOf("本動画カットプリセット検証"));
@@ -884,14 +886,14 @@ it("selects separate rough and cut upscale presets from the top-right 清書設�
   expect(cut.takes[1].upscale_preset).toBe("SeedVR2(FP16) 7B lab");
 });
 
-it("loads prompt, setting, quality, and mode back into the workbench on リテイク for fast prompt iteration", async () => {
+it("loads prompt, setting, quality, ref_image_size, and mode back into the workbench on リテイク for fast prompt iteration", async () => {
   await ready(desk);
   await fill(setting(), "灰色の背景、スタジオ照明");
   await fill(words(), "右手を胸の高さで振る");
   const rough = await send(desk);
   desk.becomes(rough.id, "done");
-  rough.takes[0].sample_steps = 2;
-  rough.takes[0].megapixels = 0.2;
+  rough.takes[0].sample_steps = 4;
+  rough.takes[0].ref_image_size = "max";
   await poll();
 
   const d = await unfold(cardOf("右手を胸の高さで振る"));
@@ -901,13 +903,17 @@ it("loads prompt, setting, quality, and mode back into the workbench on リテ�
     "灰色の背景、スタジオ照明",
   );
   expect((words() as HTMLTextAreaElement).value).toBe("右手を胸の高さで振る");
-  expect(screen.getByText("詳しい設定（品質：0.2MP 2step）")).toBeTruthy();
+  expect(
+    screen.getByText("詳しい設定（品質：4step・設定画 max）"),
+  ).toBeTruthy();
 
-  // Rewrite prompt and submit -> creates a fresh job immediately
+  // Rewrite prompt and submit -> creates a fresh job preserving 4step & ref_image_size=max
   await fill(words(), "右手をゆっくり大きく振る");
   const reshoot = await send(desk);
   expect(reshoot.id).not.toBe(rough.id);
   expect(reshoot.instruction).toBe("右手をゆっくり大きく振る");
+  expect(orders(desk).at(-1)?.get("steps")).toBe("4");
+  expect(orders(desk).at(-1)?.get("ref_image_size")).toBe("max");
 });
 
 it("shows clock for queued rows, spinner only while rendering on GPU, and blue dot when done", async () => {

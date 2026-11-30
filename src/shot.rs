@@ -160,6 +160,41 @@ impl Shape {
     }
 }
 
+/// How `MiniMaxH3ReferenceToVideo` scales reference images before conditioning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RefImageSize {
+    /// Scale reference images (down only) to match the target video pixel area (faster).
+    #[default]
+    Match,
+    /// Keep up to 2048 px short edge for strongest identity fidelity (slower).
+    Max,
+}
+
+impl RefImageSize {
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "match" => Some(Self::Match),
+            "max" => Some(Self::Max),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Match => "match",
+            Self::Max => "max",
+        }
+    }
+
+    #[must_use]
+    pub const fn is_default(&self) -> bool {
+        matches!(self, Self::Match)
+    }
+}
+
 /// What one video is made from. The pictures are names ComfyUI knows (already uploaded).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Shot<'a> {
@@ -168,6 +203,7 @@ pub struct Shot<'a> {
     pub seconds: u32,
     pub shape: Shape,
     pub megapixels: f64,
+    pub ref_image_size: RefImageSize,
     pub first: Option<&'a str>,
     pub last: Option<&'a str>,
     /// Reference pictures; the prompt calls them `<Picture 1>`, `<Picture 2>`, ...
@@ -301,7 +337,7 @@ fn take_with_length(
         // the node names its pictures from 0 (ref_image_0 is <Picture 1>)
         take[format!("ref_images.ref_image_{n}")] = link(&load, 0);
     }
-    take["ref_image_size"] = json!("match");
+    take["ref_image_size"] = json!(shot.ref_image_size.as_str());
     node(g, TAKE, "MiniMaxH3ReferenceToVideo", take);
     let mut conditioning = link(TAKE, 0);
     for (key, index, image) in [("first", 0, first), ("last", -1, last)] {
@@ -568,6 +604,7 @@ mod tests {
             seconds: 5,
             shape: Shape::Wide,
             megapixels: 0.4,
+            ref_image_size: RefImageSize::Match,
             first,
             last,
             refs,
@@ -676,6 +713,16 @@ mod tests {
         assert!(take.get("ref_images.ref_image_2").is_none(), "{take}");
         assert_eq!(g["load_ref2"]["inputs"]["image"], "room.png");
         assert_eq!(take["ref_image_size"], "match");
+        let mut max_shot = shot(Some("a.png"), Some("b.png"), &refs);
+        max_shot.ref_image_size = RefImageSize::Max;
+        let g_max = graph(&max_shot);
+        assert_eq!(
+            g_max[TAKE]["inputs"]["ref_image_size"], "max",
+            "RefImageSize::Max passes max through to MiniMaxH3ReferenceToVideo"
+        );
+        assert_eq!(RefImageSize::parse("match"), Some(RefImageSize::Match));
+        assert_eq!(RefImageSize::parse("max"), Some(RefImageSize::Max));
+        assert_eq!(RefImageSize::parse("other"), None);
         assert!(take.get("first_frame").is_none(), "the ends are guides");
 
         let first = &g["pin_first"]["inputs"];

@@ -426,7 +426,8 @@ impl Desk {
             && order.first.is_none()
             && order.last.is_none()
             && order.sample_steps.is_none()
-            && order.megapixels.is_none();
+            && order.megapixels.is_none()
+            && order.ref_image_size.is_default();
         if !alone {
             return Err(Refusal::Templates(Templated::Alone));
         }
