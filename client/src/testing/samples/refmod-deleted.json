@@ -1,0 +1,9 @@
+{
+  "asked": "DELETE /api/refmods/moka",
+  "body": {
+    "items": [],
+    "refmods": []
+  },
+  "status": 200,
+  "type": "application/json"
+}

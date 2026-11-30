@@ -24,7 +24,7 @@ use crate::{
     join,
     label::{self, Label, Shelf},
     model::{self, Before, Held, Mark, Since},
-    order, picture, rewrite,
+    order, picture, refmod, rewrite,
     shot::{self, RefImageSize, Shape, Shot},
     still::{self, Still, Then},
     tags::Tags,
@@ -596,6 +596,39 @@ pub enum RefmodCreateError {
     Comfyui(String),
 }
 
+/// One source asset picture linked to a `RefMod` created via `video-desk`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RefmodAsset {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub thumb: String,
+}
+
+/// Enriched `RefMod` entry returned by `/api/refmods`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RefmodItem {
+    pub name: String,
+    pub dir: String,
+    pub kind: String,
+    pub tokens: usize,
+    pub members: usize,
+    pub resolution: u32,
+    pub description: String,
+    pub assets: Vec<RefmodAsset>,
+    pub can_manage: bool,
+}
+
+/// Why updating or deleting a `RefMod` via `PATCH`/`DELETE /api/refmods/{*name}` failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RefmodManageError {
+    BadName,
+    NotAllowed,
+    NotManaged,
+    AlreadyExists,
+    Storage(String),
+}
+
 /// Why an order of templates was not taken.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Templated {
@@ -783,6 +816,9 @@ pub struct Desk {
     /// Local reusable reference image library under `<state_dir>/assets/`.
     assets_dir: PathBuf,
     assets: Mutex<Library>,
+    /// Local `RefMod` metadata (appearance summaries, source assets, hidden built-ins).
+    refmods_file: PathBuf,
+    refmods: Mutex<refmod::Store>,
     /// Jobs whose finished takes owe ComfyUI cleanup when `clean_comfyui` is enabled.
     traces: Mutex<Vec<String>>,
     /// Where what deleted jobs owe ComfyUI cleanup is kept until ComfyUI answers.
@@ -881,6 +917,101 @@ fn owed(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Builds one enriched [`RefmodItem`] by merging disk headers, ComfyUI library stats, and
+/// `<state_dir>/refmods.json`.
+fn build_refmod_item(
+    name: String,
+    root: Option<&Path>,
+    store: &refmod::Store,
+    assets: &Library,
+    lib_entry: Option<&crate::comfy::RefmodLibraryEntry>,
+) -> RefmodItem {
+    let mod_file = root.and_then(|r| refmod::safe_mod_file(r, &name));
+    let can_manage = mod_file.as_ref().is_some_and(|p| p.is_file());
+    let file_meta = mod_file
+        .as_deref()
+        .filter(|p| p.is_file())
+        .and_then(refmod::read_safetensors_meta_file);
+    let store_entry = store.get(&name);
+    let item_assets: Vec<RefmodAsset> = store_entry
+        .map(|entry| {
+            entry
+                .assets
+                .iter()
+                .filter_map(|id| {
+                    let asset = assets.get(id)?;
+                    Some(RefmodAsset {
+                        id: asset.id.clone(),
+                        name: asset.name.clone(),
+                        url: format!("/api/assets/{}", asset.id),
+                        thumb: format!("/api/assets/{}/thumb", asset.id),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let members = file_meta
+        .as_ref()
+        .and_then(|m| m.members)
+        .unwrap_or(0)
+        .max(item_assets.len());
+    let kind = file_meta
+        .as_ref()
+        .and_then(|m| m.kind.as_deref())
+        .filter(|k| !k.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            lib_entry
+                .filter(|e| !e.kind.is_empty())
+                .map(|e| e.kind.clone())
+        })
+        .unwrap_or_else(|| {
+            if members > 1 {
+                "bundle".into()
+            } else {
+                String::new()
+            }
+        });
+    let tokens = lib_entry.filter(|e| e.tokens > 0).map_or_else(
+        || {
+            file_meta
+                .as_ref()
+                .and_then(|m| m.tokens)
+                .and_then(|t| usize::try_from(t).ok())
+                .unwrap_or(0)
+        },
+        |e| e.tokens,
+    );
+    let resolution = store_entry.and_then(|e| e.resolution).unwrap_or(0);
+    let description = if let Some(entry) = store_entry {
+        entry.description.clone()
+    } else if let Some(desc) = file_meta
+        .as_ref()
+        .and_then(|m| m.description.as_deref())
+        .filter(|d| !d.is_empty())
+    {
+        desc.to_owned()
+    } else if let Some(entry) = lib_entry
+        && entry.kind != "bundle"
+        && !entry.description.is_empty()
+    {
+        entry.description.clone()
+    } else {
+        String::new()
+    };
+    RefmodItem {
+        dir: refmod::dir_of(&name).to_owned(),
+        name,
+        kind,
+        tokens,
+        members,
+        resolution,
+        description,
+        assets: item_assets,
+        can_manage,
+    }
+}
+
 /// The jobs kept in `dir`. One that cannot be read is left out, and said.
 fn kept(dir: &Path) -> std::io::Result<Vec<Job>> {
     let entries = match std::fs::read_dir(dir) {
@@ -908,6 +1039,7 @@ impl Desk {
     pub fn open(config: Config, state: &Path) -> std::io::Result<Arc<Self>> {
         let jobs_dir = state.join("jobs");
         let assets_dir = state.join(assets::DIR);
+        let refmods_file = state.join(refmod::STORE_FILE);
         let labels_file = state.join(LABELS);
         let holds_file = state.join(holding::HOLDS);
         let owed_dir = state.join(OWED);
@@ -936,6 +1068,14 @@ impl Desk {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Library::new(),
             Err(e) => return Err(e),
         };
+        let refmods_store = match std::fs::read_to_string(&refmods_file) {
+            Ok(text) => refmod::Store::read(&text).unwrap_or_else(|e| {
+                warn!("unreadable refmods store: {e}");
+                refmod::Store::new()
+            }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => refmod::Store::new(),
+            Err(e) => return Err(e),
+        };
         let mut jobs = kept(&jobs_dir)?;
         jobs.sort_by(|a, b| {
             (a.created_unix, a.created_micros, &a.id).cmp(&(
@@ -954,6 +1094,8 @@ impl Desk {
             book: Mutex::new(Book { jobs, shelf }),
             assets_dir,
             assets: Mutex::new(assets_lib),
+            refmods_file,
+            refmods: Mutex::new(refmods_store),
             traces: Mutex::new(Vec::new()),
             owing: Mutex::new(owed(&owed_dir)),
             owed_dir,
@@ -1551,72 +1693,48 @@ impl Desk {
         self.lies(&job, made)
     }
 
-    /// Lists available `RefMod` bundles currently discovered by ComfyUI.
-    pub async fn refmods(&self) -> (bool, Vec<String>) {
-        self.comfy.refmods().await
+    fn refmods_lock(&self) -> MutexGuard<'_, refmod::Store> {
+        self.refmods
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Encodes 1..=[`shot::MAX_REFMOD_IMAGES`] pictures into a reusable `Full Reference`
-    /// `.safetensors` `RefMod` bundle via ComfyUI's `MiniMaxH3RefModExtract` node.
-    pub async fn create_refmod(
-        &self,
-        name: &str,
-        sources: Vec<Source>,
-        resolution: u32,
-    ) -> Result<(String, Vec<String>), RefmodCreateError> {
-        let trimmed = name.trim();
-        if !shot::valid_new_refmod_name(trimmed) {
-            return Err(RefmodCreateError::BadName);
+    fn keep_refmods(&self, store: &refmod::Store) -> std::io::Result<()> {
+        keep_file(&self.refmods_file, store.json().as_bytes())
+    }
+
+    /// Lists available `RefMod` bundles visible under `video.refmod_dirs` (excluding hidden
+    /// built-ins), enriched with `.safetensors` header info, ComfyUI library stats, and local
+    /// `refmods.json` metadata.
+    pub async fn refmods(&self) -> (bool, Vec<RefmodItem>) {
+        let (available, raw_names) = self.comfy.refmods().await;
+        if !available {
+            return (false, Vec::new());
         }
-        if sources.is_empty() {
-            return Err(RefmodCreateError::EmptyImages);
-        }
-        if sources.len() > shot::MAX_REFMOD_IMAGES {
-            return Err(RefmodCreateError::TooManyImages(shot::MAX_REFMOD_IMAGES));
-        }
-        if !(256..=2048).contains(&resolution) || !resolution.is_multiple_of(64) {
-            return Err(RefmodCreateError::BadResolution);
-        }
-        let mut uploaded = Vec::with_capacity(sources.len());
-        for (idx, source) in sources.into_iter().enumerate() {
-            let slot = format!("ref{}", idx + 1);
-            let (bytes, _) = self.bytes(source).map_err(|unread| match unread {
-                Unread::Gone(message) => RefmodCreateError::PictureGone {
-                    slot: slot.clone(),
-                    message,
-                },
-                Unread::Unusable(message) => RefmodCreateError::Picture {
-                    slot: slot.clone(),
-                    message,
-                },
-            })?;
-            let kind = picture::inspect(&bytes)
-                .map_err(|message| RefmodCreateError::Picture { slot, message })?;
-            let upload_name = format!("vd-refmod-{trimmed}-{}.{}", idx + 1, kind.ext);
-            let remote = self
-                .comfy
-                .upload(&upload_name, bytes)
-                .await
-                .map_err(RefmodCreateError::Comfyui)?;
-            uploaded.push(remote);
-        }
-        let graph = shot::refmod_extract_graph(
-            &self.config.model.video_vae,
-            trimmed,
-            &uploaded,
-            resolution,
-        );
-        let pid = job::prompt_id(&format!("refmod-{trimmed}"), now_nanos());
-        let queued_id = self.comfy.submit(&graph, &pid).await.map_err(|unsent| {
-            let message = match unsent {
-                crate::comfy::Unsent::Refused(m) | crate::comfy::Unsent::Unanswered(m) => m,
-            };
-            RefmodCreateError::Comfyui(message)
-        })?;
+        let lib_entries = self.comfy.refmods_library().await;
+        let lib_map: std::collections::HashMap<&str, &crate::comfy::RefmodLibraryEntry> =
+            lib_entries.iter().map(|e| (e.name.as_str(), e)).collect();
+        let store = self.refmods_lock().clone();
+        let assets = self.assets_lock().clone();
+        let allowed_dirs = &self.config.video.refmod_dirs;
+        let root = self.config.video.refmods_dir.as_deref();
+
+        let items = raw_names
+            .into_iter()
+            .filter(|name| refmod::allowed_in_dirs(name, allowed_dirs) && !store.is_hidden(name))
+            .map(|name| {
+                let lib_entry = lib_map.get(name.as_str()).copied();
+                build_refmod_item(name, root, &store, &assets, lib_entry)
+            })
+            .collect();
+        (true, items)
+    }
+
+    async fn wait_refmod_extract(&self, queued_id: &str) -> Result<(), RefmodCreateError> {
         let deadline = tokio::time::Instant::now() + Duration::from_mins(3);
         loop {
-            match self.comfy.look(&queued_id).await {
-                Ok(crate::comfy::Progress::Done(_)) => break,
+            match self.comfy.look(queued_id).await {
+                Ok(crate::comfy::Progress::Done(_)) => return Ok(()),
                 Ok(crate::comfy::Progress::Failed(msg)) => {
                     return Err(RefmodCreateError::Comfyui(msg));
                 }
@@ -1631,8 +1749,292 @@ impl Desk {
                 Err(msg) => return Err(RefmodCreateError::Comfyui(msg)),
             }
         }
-        let (_, names) = self.comfy.refmods().await;
-        Ok((trimmed.to_owned(), names))
+    }
+
+    async fn describe_refmod(&self, name: &str, sights: &[rewrite::Sight]) -> String {
+        if sights.is_empty() {
+            return String::new();
+        }
+        let body = rewrite::describe_refmod_body(self.config.llm.model.as_deref(), name, sights);
+        match self.chat(&body, Duration::from_secs(45)).await {
+            Ok(reply) => match rewrite::read_refmod_description(&reply) {
+                Ok(desc) => desc,
+                Err(err) => {
+                    warn!(refmod = %name, "could not parse auto RefMod description: {err}");
+                    String::new()
+                }
+            },
+            Err(err) => {
+                warn!(refmod = %name, "could not generate auto RefMod description: {err}");
+                String::new()
+            }
+        }
+    }
+
+    /// Resolves `(name, description)` appearance hints for active `RefMod`s on a video job.
+    async fn refmod_hints(&self, names: &[String]) -> Vec<(String, String)> {
+        if names.is_empty() {
+            return Vec::new();
+        }
+        let store = self.refmods_lock().clone();
+        let root = self.config.video.refmods_dir.as_deref();
+        let mut hints: Vec<(String, Option<String>)> = Vec::with_capacity(names.len());
+        let mut need_lib = false;
+        for name in names {
+            if let Some(entry) = store.get(name) {
+                hints.push((name.clone(), Some(entry.description.clone())));
+                continue;
+            }
+            if let Some(desc) = root
+                .and_then(|r| refmod::safe_mod_file(r, name))
+                .filter(|p| p.is_file())
+                .and_then(|p| refmod::read_safetensors_meta_file(&p))
+                .and_then(|m| m.description)
+                .filter(|d| !d.is_empty())
+            {
+                hints.push((name.clone(), Some(desc)));
+                continue;
+            }
+            need_lib = true;
+            hints.push((name.clone(), None));
+        }
+        if need_lib {
+            let lib_entries = self.comfy.refmods_library().await;
+            let lib_map: std::collections::HashMap<&str, &crate::comfy::RefmodLibraryEntry> =
+                lib_entries.iter().map(|e| (e.name.as_str(), e)).collect();
+            for (name, slot) in &mut hints {
+                if slot.is_none()
+                    && let Some(entry) = lib_map.get(name.as_str())
+                    && entry.kind != "bundle"
+                    && !entry.description.is_empty()
+                {
+                    *slot = Some(entry.description.clone());
+                }
+            }
+        }
+        hints
+            .into_iter()
+            .filter_map(|(name, desc)| {
+                let d = desc?.trim().to_owned();
+                (!d.is_empty()).then_some((name, d))
+            })
+            .collect()
+    }
+
+    /// Encodes 1..=[`shot::MAX_REFMOD_IMAGES`] pictures into a reusable `Full Reference`
+    /// `.safetensors` `RefMod` bundle via ComfyUI's `MiniMaxH3RefModExtract` node.
+    pub async fn create_refmod(
+        &self,
+        name: &str,
+        sources: Vec<Source>,
+        resolution: u32,
+        description: Option<&str>,
+    ) -> Result<(String, Vec<RefmodItem>), RefmodCreateError> {
+        let trimmed = name.trim();
+        if !shot::valid_new_refmod_name(trimmed) {
+            return Err(RefmodCreateError::BadName);
+        }
+        if sources.is_empty() {
+            return Err(RefmodCreateError::EmptyImages);
+        }
+        if sources.len() > shot::MAX_REFMOD_IMAGES {
+            return Err(RefmodCreateError::TooManyImages(shot::MAX_REFMOD_IMAGES));
+        }
+        if !(256..=2048).contains(&resolution) || !resolution.is_multiple_of(64) {
+            return Err(RefmodCreateError::BadResolution);
+        }
+        let user_desc = description
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let save_dir = self.config.video.refmod_save_dir.as_str();
+        let qualified = refmod::qualified_name(save_dir, trimmed);
+        let (uploaded, asset_ids, sights) = self
+            .prepare_refmod_sources(trimmed, &qualified, sources, user_desc.is_none())
+            .await?;
+        let final_desc = match user_desc {
+            Some(d) => d,
+            None => self.describe_refmod(trimmed, &sights).await,
+        };
+        let graph = shot::refmod_extract_graph(
+            &self.config.model.video_vae,
+            trimmed,
+            save_dir,
+            &final_desc,
+            &uploaded,
+            resolution,
+        );
+        let pid = job::prompt_id(&format!("refmod-{trimmed}"), now_nanos());
+        let queued_id = self.comfy.submit(&graph, &pid).await.map_err(|unsent| {
+            let message = match unsent {
+                crate::comfy::Unsent::Refused(m) | crate::comfy::Unsent::Unanswered(m) => m,
+            };
+            RefmodCreateError::Comfyui(message)
+        })?;
+        self.wait_refmod_extract(&queued_id).await?;
+        {
+            let mut store = self.refmods_lock();
+            store.upsert(refmod::Entry {
+                name: qualified.clone(),
+                description: final_desc,
+                assets: asset_ids,
+                resolution: Some(resolution),
+                created_unix: now(),
+            });
+            if let Err(err) = self.keep_refmods(&store) {
+                warn!(refmod = %qualified, "could not persist refmods store: {err}");
+            }
+        }
+        let (_, items) = self.refmods().await;
+        Ok((qualified, items))
+    }
+
+    /// Renames a managed `RefMod` file and/or updates its saved appearance summary.
+    pub async fn update_refmod(
+        &self,
+        name: &str,
+        new_name: Option<&str>,
+        description: Option<&str>,
+    ) -> Result<(String, Vec<RefmodItem>), RefmodManageError> {
+        if !shot::valid_refmod_name(name) {
+            return Err(RefmodManageError::BadName);
+        }
+        if !refmod::allowed_in_dirs(name, &self.config.video.refmod_dirs) {
+            return Err(RefmodManageError::NotAllowed);
+        }
+        let mut current = name.to_owned();
+        if let Some(raw_new) = new_name {
+            let stem = raw_new.trim();
+            if !shot::valid_new_refmod_name(stem) {
+                return Err(RefmodManageError::BadName);
+            }
+            let target = refmod::qualified_name(refmod::dir_of(name), stem);
+            if target != current {
+                let root = self
+                    .config
+                    .video
+                    .refmods_dir
+                    .as_deref()
+                    .ok_or(RefmodManageError::NotManaged)?;
+                refmod::rename_mod_files(root, &current, &target).map_err(|msg| {
+                    if msg.contains("already exists") {
+                        RefmodManageError::AlreadyExists
+                    } else if msg.contains("not found") {
+                        RefmodManageError::NotManaged
+                    } else {
+                        RefmodManageError::Storage(msg)
+                    }
+                })?;
+                let mut store = self.refmods_lock();
+                store.rename(&current, &target);
+                self.keep_refmods(&store)
+                    .map_err(|e| RefmodManageError::Storage(e.to_string()))?;
+                current = target;
+            }
+        }
+        if let Some(desc) = description {
+            let mut store = self.refmods_lock();
+            store.set_description(&current, desc);
+            self.keep_refmods(&store)
+                .map_err(|e| RefmodManageError::Storage(e.to_string()))?;
+        }
+        let (_, items) = self.refmods().await;
+        Ok((current, items))
+    }
+
+    /// Deletes a managed `RefMod` file from disk, or hides a built-in example from this desk.
+    pub async fn delete_refmod(&self, name: &str) -> Result<Vec<RefmodItem>, RefmodManageError> {
+        if !shot::valid_refmod_name(name) {
+            return Err(RefmodManageError::BadName);
+        }
+        if !refmod::allowed_in_dirs(name, &self.config.video.refmod_dirs) {
+            return Err(RefmodManageError::NotAllowed);
+        }
+        let deleted_file = if let Some(root) = self.config.video.refmods_dir.as_deref() {
+            refmod::delete_mod_files(root, name).map_err(RefmodManageError::Storage)?
+        } else {
+            false
+        };
+        {
+            let mut store = self.refmods_lock();
+            if deleted_file {
+                store.remove(name);
+            } else {
+                store.hide(name);
+            }
+            self.keep_refmods(&store)
+                .map_err(|e| RefmodManageError::Storage(e.to_string()))?;
+        }
+        let (_, items) = self.refmods().await;
+        Ok(items)
+    }
+
+    async fn prepare_refmod_sources(
+        &self,
+        trimmed: &str,
+        qualified: &str,
+        sources: Vec<Source>,
+        collect_sights: bool,
+    ) -> Result<(Vec<String>, Vec<String>, Vec<rewrite::Sight>), RefmodCreateError> {
+        let mut uploaded = Vec::with_capacity(sources.len());
+        let mut asset_ids = Vec::with_capacity(sources.len());
+        let mut sights = Vec::new();
+        for (idx, source) in sources.into_iter().enumerate() {
+            let slot = format!("ref{}", idx + 1);
+            let (bytes, origin) = self.bytes(source).map_err(|unread| match unread {
+                Unread::Gone(message) => RefmodCreateError::PictureGone {
+                    slot: slot.clone(),
+                    message,
+                },
+                Unread::Unusable(message) => RefmodCreateError::Picture {
+                    slot: slot.clone(),
+                    message,
+                },
+            })?;
+            let need_sight = collect_sights && sights.len() < 4;
+            let origin_name = origin.name.clone();
+            let prepared = tokio::task::spawn_blocking(move || -> Result<_, String> {
+                let kind = picture::inspect(&bytes)?;
+                let small = picture::jpeg(&bytes, picture::THUMB_EDGE)?;
+                let sight = if need_sight {
+                    Some(picture::jpeg(&bytes, picture::SIGHT_EDGE)?)
+                } else {
+                    None
+                };
+                let id = assets::id_of(&bytes);
+                let file = format!("{id}.{}", kind.ext);
+                let display = assets::clean_name(origin_name.as_deref(), &file);
+                Ok((id, file, display, kind, bytes, small, sight))
+            })
+            .await
+            .map_err(|e| RefmodCreateError::Picture {
+                slot: slot.clone(),
+                message: e.to_string(),
+            })?
+            .map_err(|message| RefmodCreateError::Picture { slot, message })?;
+            let (id, asset_file, display, kind, bytes, small, sight_bytes) = prepared;
+            match self.register_asset_prepared(id, asset_file, display, kind, &bytes, &small, None)
+            {
+                Ok(asset) => asset_ids.push(asset.id),
+                Err(err) => {
+                    warn!(refmod = %qualified, "could not register RefMod source asset: {err}");
+                }
+            }
+            if let Some(sb) = sight_bytes {
+                sights.push(rewrite::Sight {
+                    role: rewrite::Role::Reference(sights.len() + 1),
+                    data_url: picture::data_url(&sb),
+                });
+            }
+            let upload_name = format!("vd-refmod-{trimmed}-{}.{}", idx + 1, kind.ext);
+            let remote = self
+                .comfy
+                .upload(&upload_name, bytes)
+                .await
+                .map_err(RefmodCreateError::Comfyui)?;
+            uploaded.push(remote);
+        }
+        Ok((uploaded, asset_ids, sights))
     }
 
     /// Reads picture bytes and origin metadata from an upload, earlier job, still, or local asset.
@@ -1819,7 +2221,10 @@ impl Desk {
                 if order.refmods.len() > shot::MAX_REFMODS {
                     return Err(Refusal::TooManyRefmods(shot::MAX_REFMODS));
                 }
-                if order.refmods.iter().any(|r| !shot::valid_refmod_name(r)) {
+                if order.refmods.iter().any(|r| {
+                    !shot::valid_refmod_name(r)
+                        || !refmod::allowed_in_dirs(r, &self.config.video.refmod_dirs)
+                }) {
                     return Err(Refusal::InvalidRefmod);
                 }
                 for name in &order.loras {
@@ -3665,6 +4070,7 @@ impl Desk {
                 sights: &run.first_and_refs,
                 seed,
                 missed: &[],
+                refmod_hints: ask.refmod_hints,
             };
             match self.write_up_to(&init_ask, 2).await {
                 Ok(w) => (w, 1),
@@ -3760,6 +4166,7 @@ impl Desk {
                 sights: &sights,
                 seed: run.take_seeds(max_tries),
                 missed: &[],
+                refmod_hints: run.ask.refmod_hints,
             };
             match self.write_up_to(&init_ask, max_tries).await {
                 Ok(w) => break w,
@@ -3814,6 +4221,7 @@ impl Desk {
                             prior: base.as_ref(),
                             seed: seed.wrapping_add(attempt),
                             missed,
+                            refmod_hints: if is_first { run.ask.refmod_hints } else { &[] },
                         };
                         rewrite::setting_body(model, &req)
                     },
@@ -4090,6 +4498,7 @@ impl Desk {
                 let pictures = job.pictures.all();
                 let pictures = pictures.into_iter().map(|(slot, kept)| (role(slot), kept));
                 let sights = self.sights(job, pictures.collect()).await?;
+                let refmod_hints = self.refmod_hints(&job.refmods).await;
                 let ask = rewrite::Ask {
                     setting: &job.setting,
                     instruction: &job.instruction,
@@ -4099,6 +4508,7 @@ impl Desk {
                     sights: &sights,
                     seed,
                     missed: &[],
+                    refmod_hints: &refmod_hints,
                 };
                 let written = self.write_video(&ask).await?;
                 let refs = job.pictures.refs.len();

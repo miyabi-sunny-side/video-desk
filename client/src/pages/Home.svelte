@@ -10,6 +10,7 @@
     chooseTake,
     createRefmod,
     deleteJob,
+    deleteRefmod,
     deleteTake,
     fetchExport,
     fetchInfo,
@@ -27,11 +28,13 @@
     setMilestone,
     settleOn,
     startExport,
+    updateRefmod,
     upscaleTake,
     type Export,
     type Info,
     type Job,
     type Kind,
+    type RefmodItem,
     type Shape,
     type TakeOptions,
   } from "../lib/api";
@@ -49,6 +52,7 @@
   import JobList from "../lib/JobList.svelte";
   import { keeper } from "../lib/keep";
   import { labelProblem } from "../lib/labels";
+  import Menu, { type MenuEntry } from "../lib/Menu.svelte";
   import Modal from "../lib/Modal.svelte";
   import Picker from "../lib/Picker.svelte";
   import { closesStage, sequence, sources, taken } from "../lib/preview";
@@ -56,8 +60,10 @@
   import { navigate, router } from "../lib/router.svelte";
   import { routePath, type AppRoute } from "../lib/routes";
   import {
+    applyRefmods,
     askPreview,
     exitPreview,
+    findRefmodItem,
     refreshHold,
     refreshLabels,
     refreshRefmods,
@@ -312,8 +318,21 @@
   let creatingRefmod = $state(false);
   let refmodName = $state("");
   let refmodResolution = $state<1024 | 2048>(1024);
+  let refmodDescription = $state("");
   let refmodBusy = $state(false);
   let refmodError = $state<string | null>(null);
+  let refmodMenu = $state<{ name: string; x: number; y: number } | null>(null);
+  let inspectingRefmod = $state<string | null>(null);
+  let inspectDescription = $state("");
+  let inspectBusy = $state(false);
+  let inspectError = $state<string | null>(null);
+  let renamingRefmod = $state<string | null>(null);
+  let renameTarget = $state("");
+  let renameBusy = $state(false);
+  let renameError = $state<string | null>(null);
+  let deletingRefmod = $state<string | null>(null);
+  let deleteRefmodBusy = $state(false);
+  let deleteRefmodError = $state<string | null>(null);
   let refmodsLoaded = false;
   const others = $derived(
     (shelf.labels ?? []).filter((label) => label.id !== shelf.current),
@@ -1072,6 +1091,7 @@
   function openCreateRefmod() {
     refmodName = "";
     refmodResolution = 1024;
+    refmodDescription = "";
     refmodError = null;
     creatingRefmod = true;
   }
@@ -1080,6 +1100,203 @@
     if (!refmodBusy) {
       creatingRefmod = false;
     }
+  }
+
+  function openRefmodMenu(event: MouseEvent, name: string) {
+    event.preventDefault();
+    refmodMenu = { name, x: event.clientX, y: event.clientY };
+  }
+
+  function openRefmodMenuFromKey(event: KeyboardEvent, name: string) {
+    if (
+      event.key === "ContextMenu" ||
+      (event.shiftKey && event.key === "F10")
+    ) {
+      event.preventDefault();
+      const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+      refmodMenu = { name, x: rect.left, y: rect.bottom };
+    }
+  }
+
+  function refmodMenuItems(name: string): MenuEntry[] {
+    const item = findRefmodItem(name);
+    const hasAssets = (item?.assets.length ?? 0) > 0;
+    const manageable = item?.can_manage === true;
+    return [
+      {
+        text: "中身を確認",
+        onselect: () => openInspectRefmod(name),
+      },
+      {
+        text: "設定画に展開",
+        disabled: !hasAssets,
+        note: hasAssets ? undefined : "元画像なし",
+        onselect: () => expandRefmodToRefs(name),
+      },
+      {
+        text: "リネーム",
+        disabled: !manageable,
+        note: manageable ? undefined : "組込みサンプル",
+        onselect: () => openRenameRefmod(name),
+      },
+      { separator: true },
+      {
+        text: "削除",
+        danger: true,
+        onselect: () => openDeleteRefmod(name),
+      },
+    ];
+  }
+
+  function openInspectRefmod(name: string) {
+    const item = findRefmodItem(name);
+    inspectingRefmod = name;
+    inspectDescription = item?.description ?? "";
+    inspectError = null;
+  }
+
+  function closeInspectRefmod() {
+    if (!inspectBusy) {
+      inspectingRefmod = null;
+    }
+  }
+
+  async function saveRefmodDescription(event: SubmitEvent) {
+    event.preventDefault();
+    if (!inspectingRefmod || inspectBusy) {
+      return;
+    }
+    inspectBusy = true;
+    inspectError = null;
+    try {
+      const updated = await updateRefmod(inspectingRefmod, {
+        description: inspectDescription,
+      });
+      applyRefmods(updated);
+      inspectingRefmod = null;
+    } catch (error) {
+      inspectError =
+        error instanceof Refused
+          ? refusalText(error.error, error.slot, error.message, "video")
+          : "外見要約を保存できませんでした";
+    } finally {
+      inspectBusy = false;
+    }
+  }
+
+  function expandRefmodToRefs(name: string) {
+    if (!draft || !info) {
+      return;
+    }
+    const item = findRefmodItem(name);
+    if (!item || item.assets.length === 0) {
+      return;
+    }
+    const existingIds = new Set(
+      draft.refs
+        .filter(
+          (pick): pick is Extract<Pick, { kind: "asset" }> =>
+            pick.kind === "asset",
+        )
+        .map((pick) => pick.id),
+    );
+    const incoming: Pick[] = item.assets
+      .filter((asset) => !existingIds.has(asset.id))
+      .map((asset) => ({ kind: "asset", id: asset.id, name: asset.name }));
+    const max = refsRoom(draft, info);
+    const added = addRefs(draft.refs, incoming, max);
+    draft.refs = added.refs;
+    if (added.left.length > 0) {
+      problem = leftText(added.left.length, max);
+    }
+    if (inspectingRefmod === name) {
+      inspectingRefmod = null;
+    }
+  }
+
+  function openRenameRefmod(name: string) {
+    renamingRefmod = name;
+    renameTarget = name.split("/").pop() ?? name;
+    renameError = null;
+  }
+
+  function closeRenameRefmod() {
+    if (!renameBusy) {
+      renamingRefmod = null;
+    }
+  }
+
+  async function submitRenameRefmod(event: SubmitEvent) {
+    event.preventDefault();
+    if (!renamingRefmod || renameBusy) {
+      return;
+    }
+    const trimmed = renameTarget.trim();
+    if (!trimmed) {
+      renameError = "新しい RefMod 名を入力してください";
+      return;
+    }
+    const previous = renamingRefmod;
+    renameBusy = true;
+    renameError = null;
+    try {
+      const updated = await updateRefmod(previous, { new_name: trimmed });
+      applyRefmods(updated);
+      if (draft?.refmods?.includes(previous)) {
+        draft.refmods = draft.refmods.map((n) =>
+          n === previous ? updated.name : n,
+        );
+      }
+      renamingRefmod = null;
+    } catch (error) {
+      renameError =
+        error instanceof Refused
+          ? refusalText(error.error, error.slot, error.message, "video")
+          : "RefMod の名前を変更できませんでした";
+    } finally {
+      renameBusy = false;
+    }
+  }
+
+  function openDeleteRefmod(name: string) {
+    deletingRefmod = name;
+    deleteRefmodError = null;
+  }
+
+  function closeDeleteRefmod() {
+    if (!deleteRefmodBusy) {
+      deletingRefmod = null;
+    }
+  }
+
+  async function confirmDeleteRefmod() {
+    if (!deletingRefmod || deleteRefmodBusy) {
+      return;
+    }
+    const target = deletingRefmod;
+    deleteRefmodBusy = true;
+    deleteRefmodError = null;
+    try {
+      const result = await deleteRefmod(target);
+      applyRefmods(result);
+      if (draft?.refmods?.includes(target)) {
+        const next = draft.refmods.filter((n) => n !== target);
+        draft.refmods = next.length > 0 ? next : undefined;
+      }
+      deletingRefmod = null;
+    } catch (error) {
+      deleteRefmodError =
+        error instanceof Refused
+          ? refusalText(error.error, error.slot, error.message, "video")
+          : "RefMod を削除できませんでした";
+    } finally {
+      deleteRefmodBusy = false;
+    }
+  }
+
+  function refmodChipTitle(name: string, item?: RefmodItem): string {
+    const base = `RefMod「${name}」を適用する（右クリックで詳細・操作）`;
+    return item?.description ? `${base}\n${item.description}` : base;
   }
 
   async function submitCreateRefmod(event: SubmitEvent) {
@@ -1107,10 +1324,18 @@
     refmodBusy = true;
     refmodError = null;
     try {
-      const created = await createRefmod(trimmed, refs, refmodResolution);
-      shelf.refmods = created.refmods.includes(created.name)
-        ? created.refmods
-        : [...created.refmods, created.name].sort();
+      const created = await createRefmod(
+        trimmed,
+        refs,
+        refmodResolution,
+        refmodDescription,
+      );
+      applyRefmods({
+        refmods: created.refmods.includes(created.name)
+          ? created.refmods
+          : [...created.refmods, created.name].sort(),
+        items: created.items,
+      });
       const cur = draft.refmods ?? [];
       if (!cur.includes(created.name) && cur.length < 8) {
         draft.refmods = [...cur, created.name];
@@ -2764,11 +2989,18 @@
                   <fieldset class="refmods">
                     <legend>RefMod</legend>
                     {#each shelf.refmods as name (name)}
-                      <label title={`RefMod「${name}」を適用する`}>
+                      {@const item = findRefmodItem(name)}
+                      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+                      <label
+                        title={refmodChipTitle(name, item)}
+                        oncontextmenu={(event) => openRefmodMenu(event, name)}
+                      >
                         <input
                           type="checkbox"
                           checked={draft.refmods?.includes(name) ?? false}
                           onchange={() => toggleRefmod(name)}
+                          onkeydown={(event) =>
+                            openRefmodMenuFromKey(event, name)}
                         />
                         <span>{name}</span>
                       </label>
@@ -3191,6 +3423,14 @@
           </label>
         {/each}
       </fieldset>
+      <label class="refmod-field">
+        <span>外見要約（任意・空欄なら AI が自動生成）</span>
+        <textarea
+          rows="3"
+          bind:value={refmodDescription}
+          placeholder="空欄のまま作成すると設定画から外見特徴（髪型・衣装・小物）を自動要約し、動画プロンプトへ反映します"
+          disabled={refmodBusy}></textarea>
+      </label>
       {#if refmodError}
         <p class="problem" role="alert">{refmodError}</p>
       {/if}
@@ -3208,6 +3448,185 @@
         </button>
       </div>
     </form>
+  </Modal>
+{/if}
+
+{#if refmodMenu}
+  <Menu
+    label={`RefMod「${refmodMenu.name}」の操作`}
+    x={refmodMenu.x}
+    y={refmodMenu.y}
+    items={refmodMenuItems(refmodMenu.name)}
+    onclose={() => (refmodMenu = null)}
+  />
+{/if}
+
+{#if inspectingRefmod}
+  {@const item = findRefmodItem(inspectingRefmod)}
+  <Modal title={`RefMod「${inspectingRefmod}」`} onclose={closeInspectRefmod}>
+    <form class="refmod-form" onsubmit={saveRefmodDescription}>
+      <div class="refmod-meta">
+        {#if item?.dir}
+          <span class="badge">フォルダ: {item.dir}</span>
+        {:else}
+          <span class="badge">フォルダ: ルート</span>
+        {/if}
+        {#if item?.kind}
+          <span class="badge">{item.kind}</span>
+        {/if}
+        {#if item && item.tokens > 0}
+          <span class="badge">{item.tokens.toLocaleString()} tok</span>
+        {/if}
+        {#if item && item.members > 0}
+          <span class="badge">{item.members} 枚</span>
+        {/if}
+        {#if item && item.resolution > 0}
+          <span class="badge">{item.resolution}px</span>
+        {/if}
+        {#if item && !item.can_manage}
+          <span class="badge">組込みサンプル</span>
+        {/if}
+      </div>
+      {#if item && item.assets.length > 0}
+        <div class="refmod-assets-head">
+          <span class="refmod-label"
+            >元になった設定画（{item.assets.length} 枚）</span
+          >
+          <button
+            class="btn"
+            type="button"
+            onclick={() => expandRefmodToRefs(inspectingRefmod!)}
+          >
+            設定画に展開
+          </button>
+        </div>
+        <div class="refmod-assets">
+          {#each item.assets as asset (asset.id)}
+            <a
+              class="refmod-thumb"
+              href={asset.url}
+              target="_blank"
+              rel="noreferrer"
+              title={asset.name}
+            >
+              <img src={asset.thumb} alt={asset.name} loading="lazy" />
+            </a>
+          {/each}
+        </div>
+      {:else}
+        <p class="refmod-hint">
+          元の設定画は未記録です（video-desk 外で作成、または組込みサンプル）。
+        </p>
+      {/if}
+      <label class="refmod-field">
+        <span>外見要約（動画プロンプト作成時に AI へ自動連携）</span>
+        <textarea
+          rows="4"
+          bind:value={inspectDescription}
+          placeholder="例: 2D cel-shaded anime girl with white hair, twin-cat choker, and dark jacket."
+          disabled={inspectBusy}></textarea>
+      </label>
+      {#if inspectError}
+        <p class="problem" role="alert">{inspectError}</p>
+      {/if}
+      <div class="actions">
+        <button
+          class="btn"
+          type="button"
+          disabled={inspectBusy}
+          onclick={closeInspectRefmod}
+        >
+          閉じる
+        </button>
+        <button class="btn primary" type="submit" disabled={inspectBusy}>
+          {inspectBusy ? "保存中…" : "要約を保存"}
+        </button>
+      </div>
+    </form>
+  </Modal>
+{/if}
+
+{#if renamingRefmod}
+  {@const prefix = renamingRefmod.includes("/")
+    ? `${renamingRefmod.slice(0, renamingRefmod.lastIndexOf("/") + 1)}`
+    : ""}
+  <Modal title="RefMod の名前を変更" onclose={closeRenameRefmod}>
+    <form class="refmod-form" onsubmit={submitRenameRefmod}>
+      <p class="confirm">
+        「{renamingRefmod}」のファイル名を変更します。
+      </p>
+      <label class="refmod-field">
+        <span
+          >新しい名前（{prefix
+            ? `${prefix} 配下・`
+            : ""}半角英数字・_・-）</span
+        >
+        <input
+          type="text"
+          bind:value={renameTarget}
+          maxlength="64"
+          pattern="[A-Za-z0-9_-]+"
+          required
+          disabled={renameBusy}
+          data-autofocus
+        />
+      </label>
+      {#if renameError}
+        <p class="problem" role="alert">{renameError}</p>
+      {/if}
+      <div class="actions">
+        <button
+          class="btn"
+          type="button"
+          disabled={renameBusy}
+          onclick={closeRenameRefmod}
+        >
+          やめる
+        </button>
+        <button class="btn primary" type="submit" disabled={renameBusy}>
+          {renameBusy ? "変更中…" : "変更"}
+        </button>
+      </div>
+    </form>
+  </Modal>
+{/if}
+
+{#if deletingRefmod}
+  {@const item = findRefmodItem(deletingRefmod)}
+  <Modal title="RefMod を削除" onclose={closeDeleteRefmod}>
+    <p class="confirm">
+      {#if item?.can_manage}
+        「{deletingRefmod}」の .safetensors
+        ファイルと記録を削除します。この操作は取り消せません。
+      {:else}
+        「{deletingRefmod}」を一覧から非表示にします。
+      {/if}
+    </p>
+    {#if deleteRefmodError}
+      <p class="problem" role="alert">{deleteRefmodError}</p>
+    {/if}
+    <div class="actions">
+      <button
+        class="btn"
+        type="button"
+        disabled={deleteRefmodBusy}
+        onclick={closeDeleteRefmod}
+      >
+        やめる
+      </button>
+      <button
+        class="btn danger"
+        type="button"
+        disabled={deleteRefmodBusy}
+        onclick={confirmDeleteRefmod}
+      >
+        {deleteRefmodBusy
+          ? "削除中…"
+          : item?.can_manage
+            ? "削除"
+            : "非表示にする"}
+      </button>
+    </div>
   </Modal>
 {/if}
 
@@ -3758,11 +4177,64 @@
     font-size: var(--fs-sm)
     color: var(--c-muted)
 
-    input
+    input,
+    textarea
       padding: var(--sp-2)
       border: 1px solid var(--c-border)
       border-radius: var(--radius-sm)
       background: var(--c-surface)
       color: var(--c-on-surface)
       font-size: var(--fs-md)
+      font-family: inherit
+
+    textarea
+      resize: vertical
+      min-height: 4.5rem
+
+  .refmod-meta
+    display: flex
+    flex-wrap: wrap
+    gap: var(--sp-1)
+
+    .badge
+      padding: 2px var(--sp-2)
+      border: 1px solid var(--c-border)
+      border-radius: var(--radius-sm)
+      background: var(--c-surface)
+      color: var(--c-muted)
+      font-size: var(--fs-xs)
+
+  .refmod-assets-head
+    display: flex
+    align-items: center
+    justify-content: space-between
+    gap: var(--sp-2)
+
+  .refmod-label
+    font-size: var(--fs-sm)
+    color: var(--c-muted)
+
+  .refmod-assets
+    display: grid
+    grid-template-columns: repeat(auto-fill, minmax(64px, 1fr))
+    gap: var(--sp-2)
+
+  .refmod-thumb
+    display: block
+    aspect-ratio: 1
+    overflow: hidden
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-sm)
+    background: var(--c-surface)
+
+    img
+      width: 100%
+      height: 100%
+      object-fit: cover
+      display: block
+
+  .refmod-hint
+    margin: 0
+    font-size: var(--fs-sm)
+    color: var(--c-muted)
 </style>

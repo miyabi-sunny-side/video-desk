@@ -91,6 +91,73 @@ pub struct Ask<'a> {
     pub seed: u64,
     /// The parts of the instruction the last answer left out ([`Written::left_out`]).
     pub missed: &'a [String],
+    /// Appearance summaries `(name, description)` of active `RefMod` bundles.
+    /// Injected as visual context without polluting `setting`/`instruction` verbatim checks.
+    pub refmod_hints: &'a [(String, String)],
+}
+
+/// Formats non-empty `(name, description)` `RefMod` hints as visual context for the LLM.
+#[must_use]
+pub(crate) fn format_refmod_hints(hints: &[(String, String)]) -> Option<String> {
+    let lines: Vec<String> = hints
+        .iter()
+        .filter_map(|(name, desc)| {
+            let desc = desc.trim();
+            (!desc.is_empty()).then(|| format!("- {name}: {desc}"))
+        })
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Active RefMod character/subject references (these appearance details are locked in \
+         the video model; weave them naturally into \"scene\" and \"keeps\" in English, and \
+         do NOT copy these lines into \"setting\" or any step's \"words\"):\n{}",
+        lines.join("\n")
+    ))
+}
+
+const DESCRIBE_REFMOD_SYSTEM: &str = "\
+You inspect reference character or subject images for a video generation model.\n\
+Write a concise, objective visual description in English (2-3 sentences, max 320 characters) \
+capturing art style (e.g. 2D cel-shaded anime, 3D render, realistic photo), hair color/style, \
+eye color, main outfit pieces, and distinctive accessories or markings.\n\
+Do NOT mention image counts, backgrounds, poses, or filenames. Return JSON only.";
+
+/// Builds the `/chat/completions` body asking the LLM to summarize a new `RefMod`'s appearance
+/// from its source reference images.
+#[must_use]
+pub fn describe_refmod_body(model: Option<&str>, name: &str, sights: &[Sight]) -> Body {
+    let mut content = vec![json!({
+        "type": "text",
+        "text": format!(
+            "Describe the recurring subject for RefMod \"{name}\" from these reference images."
+        ),
+    })];
+    for sight in sights {
+        content.push(json!({"type": "text", "text": sight.role.announce()}));
+        content.push(json!({"type": "image_url", "image_url": {"url": sight.data_url}}));
+    }
+    let messages = json!([
+        {"role": "system", "content": DESCRIBE_REFMOD_SYSTEM},
+        {"role": "user", "content": content},
+    ]);
+    let schema = RawValue::from_string(object(&[(
+        "description",
+        r#"{"type":"string"}"#.to_owned(),
+    )]))
+    .expect("the schema is JSON");
+    Body::new(model, messages, 0.2, 1, "refmod_description", schema, 512)
+}
+
+/// Reads the JSON reply to [`describe_refmod_body`].
+pub fn read_refmod_description(reply: &Value) -> Result<String, String> {
+    let (data, text) = answer(reply)?;
+    let desc = data["description"].as_str().unwrap_or("").trim().to_owned();
+    if desc.is_empty() {
+        return Err(brief("no description in", &text));
+    }
+    Ok(desc)
 }
 
 /// The body for `POST /chat/completions`.
@@ -117,6 +184,9 @@ pub fn body(model: Option<&str>, ask: &Ask) -> Body {
     for sight in ask.sights {
         content.push(json!({"type": "text", "text": sight.role.announce()}));
         content.push(json!({"type": "image_url", "image_url": {"url": sight.data_url}}));
+    }
+    if let Some(hints) = format_refmod_hints(ask.refmod_hints) {
+        content.push(json!({"type": "text", "text": hints}));
     }
     // the two parts the user wrote apart, each under its own head: none that is empty
     for (head, text) in [("Setting", ask.setting), ("Timeline", ask.instruction)] {
@@ -920,6 +990,7 @@ mod tests {
             sights,
             seed: 11,
             missed: &[],
+            refmod_hints: &[],
         }
     }
 
@@ -1693,6 +1764,53 @@ mod tests {
         assert!(
             prompt.contains("- [2.5s-5s] It steps forward. Its tail stays upright.\n"),
             "distinct physical detail should stay:\n{prompt}"
+        );
+    }
+
+    #[test]
+    fn refmod_hints_inject_visual_context_without_affecting_left_out() {
+        let hints = vec![
+            (
+                "miyamai_moka".to_owned(),
+                "2D anime girl with white hair, twin-cat choker, and dark jacket.".to_owned(),
+            ),
+            ("empty_desc".to_owned(), "   ".to_owned()),
+        ];
+        let req = Ask {
+            refmod_hints: &hints,
+            ..ask(&[])
+        };
+        let body = sent(None, &req);
+        let texts: Vec<&str> = body["messages"][1]["content"]
+            .as_array()
+            .expect("parts")
+            .iter()
+            .filter_map(|part| part["text"].as_str())
+            .collect();
+        assert!(
+            texts.iter().any(|t| t.contains("Active RefMod")
+                && t.contains("miyamai_moka")
+                && t.contains("twin-cat choker")
+                && !t.contains("empty_desc")),
+            "expected non-empty refmod hint block, got {texts:?}"
+        );
+        let sights = vec![Sight {
+            role: Role::Reference(1),
+            data_url: "data:image/jpeg;base64,abc".into(),
+        }];
+        let desc_body =
+            serde_json::to_value(describe_refmod_body(Some("gemma"), "miyamai_moka", &sights))
+                .expect("json");
+        assert_eq!(
+            desc_body["response_format"]["json_schema"]["name"],
+            "refmod_description"
+        );
+        let reply = json!({
+            "choices": [{"message": {"content": r#"{"description": "Anime girl with dark jacket and twin-cat choker."}"#}}]
+        });
+        assert_eq!(
+            read_refmod_description(&reply).expect("desc"),
+            "Anime girl with dark jacket and twin-cat choker."
         );
     }
 }

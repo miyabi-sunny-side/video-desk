@@ -2,7 +2,7 @@
 //! the stills.
 use crate::tags::Tags;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::PathBuf};
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -1020,6 +1020,14 @@ pub struct Video {
     pub max_refs: usize,
     /// Optional `LoRAs` selectable per video order.
     pub loras: Vec<VideoLora>,
+    /// Optional local path to ComfyUI's `models/refmods` directory, enabling fast header
+    /// inspection, rename, and delete on managed `RefMod` files.
+    pub refmods_dir: Option<PathBuf>,
+    /// Subdirectories under `models/refmods` visible to this instance (`""` = root only).
+    /// Defaults to `[""]` so sibling subdirectories stay isolated unless explicitly listed.
+    pub refmod_dirs: Vec<String>,
+    /// Subdirectory under `models/refmods` where newly created `RefMod`s are saved (`""` = root).
+    pub refmod_save_dir: String,
 }
 
 impl Default for Video {
@@ -1030,6 +1038,9 @@ impl Default for Video {
             default_seconds: 5,
             max_refs: MAX_REFS,
             loras: Vec::new(),
+            refmods_dir: None,
+            refmod_dirs: vec![String::new()],
+            refmod_save_dir: String::new(),
         }
     }
 }
@@ -1311,10 +1322,93 @@ pub fn parse(yaml: &str) -> Result<Config, String> {
             ));
         }
     }
+    if let Some(dir) = &config.video.refmods_dir
+        && dir.as_os_str().is_empty()
+    {
+        return Err("video.refmods_dir is empty".into());
+    }
+    if config.video.refmod_dirs.is_empty() {
+        return Err("video.refmod_dirs is empty".into());
+    }
+    let mut norm_dirs = Vec::with_capacity(config.video.refmod_dirs.len());
+    for raw in &config.video.refmod_dirs {
+        let norm = crate::refmod::normalize_dir(raw)
+            .ok_or_else(|| format!("video.refmod_dirs: invalid directory {raw:?}"))?;
+        if !norm_dirs.contains(&norm) {
+            norm_dirs.push(norm);
+        }
+    }
+    let save_dir =
+        crate::refmod::normalize_dir(&config.video.refmod_save_dir).ok_or_else(|| {
+            format!(
+                "video.refmod_save_dir: invalid directory {:?}",
+                config.video.refmod_save_dir
+            )
+        })?;
+    if !norm_dirs.contains(&save_dir) {
+        return Err(format!(
+            "video.refmod_save_dir: {save_dir:?} is not listed in video.refmod_dirs"
+        ));
+    }
+    config.video.refmod_dirs = norm_dirs;
+    config.video.refmod_save_dir = save_dir;
     if let Some(upscale) = &config.upscale {
         validate_upscale(upscale)?;
     }
     Ok(config)
+}
+
+/// Applies optional instance-specific environment overrides (`DESK_CLEAN_COMFYUI`,
+/// `DESK_REFMOD_DIRS`, `DESK_REFMOD_SAVE_DIR`) on top of a parsed [`Config`], so multiple
+/// instances can share one canonical `desk.yaml` without duplicating model/upscale settings.
+pub fn apply_env<F>(config: &mut Config, get: F) -> Result<(), String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    if let Some(raw) = get("DESK_CLEAN_COMFYUI") {
+        let trimmed = raw.trim().to_ascii_lowercase();
+        if !trimmed.is_empty() {
+            config.clean_comfyui = match trimmed.as_str() {
+                "1" | "true" | "yes" => true,
+                "0" | "false" | "no" => false,
+                _ => {
+                    return Err(format!(
+                        "DESK_CLEAN_COMFYUI: {raw:?} must be true/false (or 1/0)"
+                    ));
+                }
+            };
+        }
+    }
+    if let Some(raw) = get("DESK_REFMOD_DIRS") {
+        let mut norm_dirs = Vec::new();
+        for part in raw.split(',') {
+            let norm = crate::refmod::normalize_dir(part)
+                .ok_or_else(|| format!("DESK_REFMOD_DIRS: invalid directory {part:?}"))?;
+            if !norm_dirs.contains(&norm) {
+                norm_dirs.push(norm);
+            }
+        }
+        if norm_dirs.is_empty() {
+            return Err("DESK_REFMOD_DIRS is empty".into());
+        }
+        config.video.refmod_dirs = norm_dirs;
+    }
+    if let Some(raw) = get("DESK_REFMOD_SAVE_DIR") {
+        let norm = crate::refmod::normalize_dir(&raw)
+            .ok_or_else(|| format!("DESK_REFMOD_SAVE_DIR: invalid directory {raw:?}"))?;
+        config.video.refmod_save_dir = norm;
+    }
+    if !config
+        .video
+        .refmod_dirs
+        .contains(&config.video.refmod_save_dir)
+    {
+        return Err(format!(
+            "video.refmod_save_dir: {:?} is not listed in video.refmod_dirs",
+            config.video.refmod_save_dir
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2339,5 +2433,69 @@ mod tests {
         ] {
             assert!(parse(&bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn video_refmod_zoning_defaults_normalizes_and_validates() {
+        let base = parse(SAMPLE).expect("defaults");
+        assert_eq!(base.video.refmods_dir, None);
+        assert_eq!(base.video.refmod_dirs, vec![String::new()]);
+        assert_eq!(base.video.refmod_save_dir, "");
+
+        let custom = parse(&format!(
+            "{SAMPLE}video:
+  refmods_dir: /tmp/refmods
+  refmod_dirs: [\"\", \"alt/\", \"alt\"]
+  refmod_save_dir: \"alt/\"
+"
+        ))
+        .expect("valid custom refmod zoning");
+        assert_eq!(
+            custom.video.refmods_dir,
+            Some(PathBuf::from("/tmp/refmods"))
+        );
+        assert_eq!(custom.video.refmod_dirs, vec!["", "alt"]);
+        assert_eq!(custom.video.refmod_save_dir, "alt");
+
+        for bad in [
+            format!("{SAMPLE}video:\n  refmods_dir: \"\"\n"),
+            format!("{SAMPLE}video:\n  refmod_dirs: []\n"),
+            format!("{SAMPLE}video:\n  refmod_dirs: [\"../escape\"]\n"),
+            format!("{SAMPLE}video:\n  refmod_dirs: [\"\"]\n  refmod_save_dir: \"alt\"\n"),
+            format!("{SAMPLE}video:\n  refmod_dirs: [\"alt\"]\n"),
+        ] {
+            assert!(parse(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn env_overrides_allow_sharing_one_config_across_isolated_instances() {
+        let mut cfg = parse(SAMPLE).expect("sample");
+        let env = |k: &str| match k {
+            "DESK_CLEAN_COMFYUI" => Some("true".to_owned()),
+            "DESK_REFMOD_DIRS" => Some(",desk-2/".to_owned()),
+            "DESK_REFMOD_SAVE_DIR" => Some("desk-2".to_owned()),
+            _ => None,
+        };
+        apply_env(&mut cfg, env).expect("valid env overrides");
+        assert!(cfg.clean_comfyui);
+        assert_eq!(cfg.video.refmod_dirs, vec!["", "desk-2"]);
+        assert_eq!(cfg.video.refmod_save_dir, "desk-2");
+
+        let mut bad_bool = parse(SAMPLE).expect("sample");
+        assert!(
+            apply_env(&mut bad_bool, |k| {
+                (k == "DESK_CLEAN_COMFYUI").then(|| "maybe".to_owned())
+            })
+            .is_err()
+        );
+
+        let mut bad_save = parse(SAMPLE).expect("sample");
+        assert!(
+            apply_env(&mut bad_save, |k| {
+                (k == "DESK_REFMOD_SAVE_DIR").then(|| "unlisted".to_owned())
+            })
+            .is_err()
+        );
     }
 }

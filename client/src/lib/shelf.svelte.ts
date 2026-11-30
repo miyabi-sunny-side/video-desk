@@ -7,6 +7,7 @@ import {
   type Holding,
   type Info,
   type Label,
+  type RefmodItem,
 } from "./api";
 import { currentLabel, DEFAULT_LABEL } from "./labels";
 import { navigate, router, syncRoute } from "./router.svelte";
@@ -32,6 +33,8 @@ interface ShelfState {
   refmodsAvailable: boolean;
   /** Available RefMod bundle names in ComfyUI's `models/refmods/`. */
   refmods: string[];
+  /** Enriched metadata for each visible RefMod bundle. */
+  refmodItems: RefmodItem[];
 }
 
 /** What the page knows before it has read anything. */
@@ -44,6 +47,7 @@ function unread(): ShelfState {
     upscale: loadUpscaleSelection(),
     refmodsAvailable: false,
     refmods: [],
+    refmodItems: [],
   };
 }
 
@@ -101,14 +105,42 @@ export const shelf = {
   set refmods(value: string[]) {
     state.refmods = value;
   },
+  get refmodItems(): RefmodItem[] {
+    return state.refmodItems;
+  },
+  set refmodItems(value: RefmodItem[]) {
+    state.refmodItems = value;
+  },
 };
+
+/** Applies a `/api/refmods` response (list, create, update, or delete) to shared state. */
+export function applyRefmods(res: {
+  available?: boolean;
+  refmods: string[];
+  items?: RefmodItem[];
+}): void {
+  if (res.available !== undefined) {
+    state.refmodsAvailable = res.available;
+  }
+  state.refmods = res.refmods;
+  if (res.items) {
+    state.refmodItems = res.items;
+  } else {
+    const keep = new Set(res.refmods);
+    state.refmodItems = state.refmodItems.filter((item) => keep.has(item.name));
+  }
+}
+
+/** Finds enriched metadata for a named RefMod bundle when available. */
+export function findRefmodItem(name: string): RefmodItem | undefined {
+  return state.refmodItems.find((item) => item.name === name);
+}
 
 /** Fetches available RefMod bundles from ComfyUI; silently keeps defaults when unsupported. */
 export async function refreshRefmods(): Promise<void> {
   try {
     const res = await fetchRefmods();
-    state.refmodsAvailable = res.available;
-    state.refmods = res.refmods;
+    applyRefmods(res);
   } catch {
     // Graceful no-op when RefMod nodes are absent or ComfyUI is temporarily unreachable.
   }

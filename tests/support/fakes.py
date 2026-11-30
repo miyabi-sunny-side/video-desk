@@ -87,6 +87,51 @@ IMAGE_NAMES = {"MiniMaxH3ImageConditioning": {f"images.image_{n}" for n in range
                "TextEncodeQwenImage21": {f"images.image_{n}" for n in range(1, 17)}}
 stills = set()  # the prompts whose graph saves a picture
 refmods = set()  # pre-encoded RefMod bundle names saved by MiniMaxH3RefModExtract
+refmod_meta = {}  # name -> {"kind", "tokens", "description"}
+
+
+def refmods_root():
+    if not flag("refmods_dir"):
+        return None
+    val = open(path("refmods_dir")).read().strip()
+    return val or None
+
+
+def scan_refmod_names():
+    with lock:
+        names = set(refmods)
+    if flag("refmods"):
+        for line in open(path("refmods")).read().splitlines():
+            if line.strip():
+                names.add(line.strip())
+    root = refmods_root()
+    if root and os.path.isdir(root):
+        for cur, _, files in os.walk(root):
+            for fname in files:
+                if fname.endswith(".safetensors"):
+                    rel = os.path.relpath(os.path.join(cur, fname), root).replace("\\", "/")
+                    names.add(rel[:-len(".safetensors")])
+    return sorted(names)
+
+
+def write_fake_safetensors(root, qualified, description, members):
+    full = os.path.join(root, *qualified.split("/")) + ".safetensors"
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    bundle = {
+        "kind": "bundle" if members > 1 else "image",
+        "members": [
+            {"name": f"ref_{i+1}", "kind": "image", "latent_t": 1, "latent_h": 64, "latent_w": 64, "description": description if i == 0 else ""}
+            for i in range(max(1, members))
+        ],
+        "latent_t": 1,
+        "latent_h": 64,
+        "latent_w": 64,
+        "description": description,
+    }
+    header = json.dumps({"__metadata__": {"refmod_meta": json.dumps(bundle)}}).encode("utf-8")
+    with open(full, "wb") as f:
+        f.write(struct.pack("<Q", len(header)))
+        f.write(header)
 
 
 def png(width, height, colour):
@@ -304,13 +349,7 @@ class Comfy(Base):
         if self.path == "/object_info/MiniMaxH3RefModsLoader":
             if flag("refmods_off"):
                 return self.answer({})
-            with lock:
-                names = set(refmods)
-            if flag("refmods"):
-                for line in open(path("refmods")).read().splitlines():
-                    if line.strip():
-                        names.add(line.strip())
-            choices = ["(none)"] + sorted(names)
+            choices = ["(none)"] + scan_refmod_names()
             return self.answer({
                 "MiniMaxH3RefModsLoader": {
                     "input": {
@@ -320,6 +359,23 @@ class Comfy(Base):
                     }
                 }
             })
+        if self.path == "/refmods/library":
+            if flag("refmods_off"):
+                return self.answer([], 404)
+            names = scan_refmod_names()
+            items = []
+            with lock:
+                meta_copy = dict(refmod_meta)
+            for name in names:
+                info = meta_copy.get(name, {})
+                items.append({
+                    "name": name,
+                    "kind": info.get("kind", "bundle"),
+                    "path": f"/models/refmods/{name}.safetensors",
+                    "tokens": info.get("tokens", 1024),
+                    "description": info.get("description", ""),
+                })
+            return self.answer(items)
         if self.path == "/internal/logs/raw":
             with lock:
                 if not flag("comfy_stuck") or newest_line[0] is None:
@@ -535,7 +591,24 @@ class Comfy(Base):
                 entries.append(pid)
                 extract_name = one(data["prompt"], "name", "MiniMaxH3RefModExtract")
                 if extract_name:
-                    refmods.add(str(extract_name))
+                    sub = str(one(data["prompt"], "subfolder", "MiniMaxH3RefModExtract") or "").strip("/")
+                    desc = str(one(data["prompt"], "description", "MiniMaxH3RefModExtract") or "")
+                    extract_node = next(
+                        (n for n in data["prompt"].values() if n.get("class_type") == "MiniMaxH3RefModExtract"),
+                        {},
+                    )
+                    members = sum(1 for k in extract_node.get("inputs", {}) if k.startswith("refs_image.ref_image_"))
+                    qualified = f"{sub}/{extract_name}" if sub else str(extract_name)
+                    root = refmods_root()
+                    if root:
+                        write_fake_safetensors(root, qualified, desc, members)
+                    else:
+                        refmods.add(qualified)
+                    refmod_meta[qualified] = {
+                        "kind": "bundle" if members > 1 else "image",
+                        "tokens": max(1, members) * 1024,
+                        "description": "" if members > 1 else desc,
+                    }
                 prompts[pid] = (
                     "__refmod__"
                     if extract_name is not None
@@ -604,6 +677,8 @@ class Llm(Base):
             if flag("llm_check_down"):
                 return self.answer({"error": "overloaded"}, 500)
             reply = checked(texts[0])
+        elif asked == "refmod_description":
+            reply = json.dumps({"description": "2D anime girl with white hair and twin-cat choker."})
         elif flag("llm_reply"):
             reply = open(path("llm_reply")).read()
         elif asked == "still_prompt":

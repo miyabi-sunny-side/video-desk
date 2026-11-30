@@ -403,6 +403,8 @@ fn attach_refmods(g: &mut Map<String, Value>, conditioning: Value, refmods: &[St
 pub fn refmod_extract_graph(
     video_vae: &str,
     name: &str,
+    subfolder: &str,
+    description: &str,
     images: &[String],
     resolution: u32,
 ) -> Value {
@@ -422,11 +424,14 @@ pub fn refmod_extract_graph(
         "motion_only": false,
         "multiplier": 1,
         "max_tokens": 0,
-        "description": "",
+        "description": description,
         "save": true,
         "image_refs": "separate",
         "vae": link("vae", 0),
     });
+    if !subfolder.is_empty() {
+        extract["subfolder"] = json!(subfolder);
+    }
     for (n, image) in images.iter().enumerate() {
         let load = format!("load_{}", n + 1);
         node(&mut g, &load, "LoadImage", json!({"image": image}));
@@ -1241,6 +1246,8 @@ mod tests {
         let ext = refmod_extract_graph(
             "vae.safetensors",
             "miyamai_moka",
+            "alt",
+            "anime girl with twin-cat choker",
             &["a.png".to_owned(), "b.png".to_owned()],
             1024,
         );
@@ -1251,6 +1258,11 @@ mod tests {
         assert_eq!(ext["extract"]["inputs"]["mode"], "Full Reference");
         assert_eq!(ext["extract"]["inputs"]["image_refs"], "separate");
         assert_eq!(ext["extract"]["inputs"]["ref_resolution"], 1024);
+        assert_eq!(ext["extract"]["inputs"]["subfolder"], "alt");
+        assert_eq!(
+            ext["extract"]["inputs"]["description"],
+            "anime girl with twin-cat choker"
+        );
         assert_eq!(
             ext["extract"]["inputs"]["refs_image.ref_image_0"],
             json!(["load_1", 0])
@@ -1262,6 +1274,15 @@ mod tests {
         for (from, input, to) in links(&ext) {
             assert!(ext.get(&to).is_some(), "{from}.{input} -> missing {to}");
         }
+        let root_ext = refmod_extract_graph(
+            "vae.safetensors",
+            "miyamai_moka",
+            "",
+            "",
+            &["a.png".to_owned()],
+            1024,
+        );
+        assert!(root_ext["extract"]["inputs"].get("subfolder").is_none());
 
         // 4. Name validators reject traversal, empty, and reserved (none).
         assert!(valid_refmod_name("miyamai_moka"));

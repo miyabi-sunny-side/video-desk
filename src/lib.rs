@@ -18,6 +18,7 @@ pub mod model;
 pub mod order;
 pub mod pace;
 pub mod picture;
+pub mod refmod;
 pub mod rewrite;
 pub mod shot;
 pub mod still;

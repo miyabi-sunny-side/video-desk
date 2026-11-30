@@ -1123,6 +1123,148 @@ it("lists, creates, and attaches RefMods to video orders inside 詳しい設定"
   );
 });
 
+it("manages RefMod items via right-click context menu (inspect, expand to refs, rename, delete)", async () => {
+  desk.refmodsAvailable = true;
+  desk.refmods.push("miyamai_moka", "vanellope_example");
+  desk.refmodItems.set("miyamai_moka", {
+    name: "miyamai_moka",
+    dir: "",
+    kind: "bundle",
+    tokens: 9486,
+    members: 2,
+    resolution: 1024,
+    description: "Anime girl with dark jacket and twin-cat choker.",
+    assets: [
+      {
+        id: "0000000000000001",
+        name: "moka_front.png",
+        url: "/api/assets/0000000000000001",
+        thumb: "/api/assets/0000000000000001/thumb",
+      },
+      {
+        id: "0000000000000002",
+        name: "moka_side.png",
+        url: "/api/assets/0000000000000002",
+        thumb: "/api/assets/0000000000000002/thumb",
+      },
+    ],
+    can_manage: true,
+  });
+  desk.refmodItems.set("vanellope_example", {
+    name: "vanellope_example",
+    dir: "",
+    kind: "single",
+    tokens: 512,
+    members: 1,
+    resolution: 0,
+    description: "",
+    assets: [],
+    can_manage: false,
+  });
+  await ready(desk);
+
+  const more = document.querySelector<HTMLDetailsElement>("details.more")!;
+  more.open = true;
+  await waitFor(() =>
+    expect(screen.getByRole("checkbox", { name: "miyamai_moka" })).toBeTruthy(),
+  );
+
+  // 1. Right-click managed RefMod -> 中身を確認 -> edit and save description.
+  const mokaLabel = screen
+    .getByRole("checkbox", { name: "miyamai_moka" })
+    .closest("label")!;
+  await fireEvent.contextMenu(mokaLabel);
+  const menu = screen.getByRole("menu", {
+    name: "RefMod「miyamai_moka」の操作",
+  });
+  await fireEvent.click(
+    within(menu).getByRole("menuitem", { name: "中身を確認" }),
+  );
+  const inspectModal = dialog("RefMod「miyamai_moka」");
+  expect(inspectModal.textContent).toContain("9,486 tok");
+  expect(inspectModal.textContent).toContain("2 枚");
+  const descArea = within(inspectModal).getByRole("textbox");
+  expect((descArea as HTMLTextAreaElement).value).toContain("twin-cat choker");
+  await fill(descArea, "Updated white hair and choker summary.");
+  await fireEvent.click(
+    within(inspectModal).getByRole("button", { name: "要約を保存" }),
+  );
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("dialog", { name: "RefMod「miyamai_moka」" }),
+    ).toBeNull(),
+  );
+  expect(desk.refmodItems.get("miyamai_moka")?.description).toBe(
+    "Updated white hair and choker summary.",
+  );
+
+  // 2. Right-click -> 設定画に展開 loads the 2 stored assets into reference slots.
+  await fireEvent.contextMenu(mokaLabel);
+  await fireEvent.click(
+    within(
+      screen.getByRole("menu", { name: "RefMod「miyamai_moka」の操作" }),
+    ).getByRole("menuitem", { name: "設定画に展開" }),
+  );
+  await waitFor(() => {
+    const imgs = document.querySelectorAll(
+      '.slot img[src="/api/assets/0000000000000001/thumb"], .slot img[src="/api/assets/0000000000000002/thumb"]',
+    );
+    expect(imgs).toHaveLength(2);
+  });
+
+  // 3. Select RefMod, then right-click -> リネーム renames chip and preserves selection.
+  await fireEvent.click(screen.getByRole("checkbox", { name: "miyamai_moka" }));
+  await fireEvent.contextMenu(mokaLabel);
+  await fireEvent.click(
+    within(
+      screen.getByRole("menu", { name: "RefMod「miyamai_moka」の操作" }),
+    ).getByRole("menuitem", { name: "リネーム" }),
+  );
+  const renameModal = dialog("RefMod の名前を変更");
+  await fill(within(renameModal).getByRole("textbox"), "moka_v2");
+  await fireEvent.click(
+    within(renameModal).getByRole("button", { name: "変更" }),
+  );
+  await waitFor(() =>
+    expect(screen.getByRole("checkbox", { name: "moka_v2" })).toBeTruthy(),
+  );
+  expect(
+    (screen.getByRole("checkbox", { name: "moka_v2" }) as HTMLInputElement)
+      .checked,
+  ).toBe(true);
+
+  // 4. Built-in sample disables リネーム and 設定画に展開, and 削除 hides it cleanly.
+  const vanLabel = screen
+    .getByRole("checkbox", { name: "vanellope_example" })
+    .closest("label")!;
+  await fireEvent.contextMenu(vanLabel);
+  const vanMenu = screen.getByRole("menu", {
+    name: "RefMod「vanellope_example」の操作",
+  });
+  expect(
+    within(vanMenu)
+      .getByRole("menuitem", { name: /設定画に展開/ })
+      .getAttribute("aria-disabled"),
+  ).toBe("true");
+  expect(
+    within(vanMenu)
+      .getByRole("menuitem", { name: /リネーム/ })
+      .getAttribute("aria-disabled"),
+  ).toBe("true");
+  await fireEvent.click(
+    within(vanMenu).getByRole("menuitem", { name: "削除" }),
+  );
+  const delModal = dialog("RefMod を削除");
+  await fireEvent.click(
+    within(delModal).getByRole("button", { name: "非表示にする" }),
+  );
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("checkbox", { name: "vanellope_example" }),
+    ).toBeNull(),
+  );
+});
+
 it("offers 1-tap 360° 回転 preset from a finished still and sends the video LoRA", async () => {
   desk.info.video_loras = [{ name: "360° ターンテーブル", orbit: true }];
   const kf = desk.has("立ち絵キーフレーム", "still", { shape: "square" });

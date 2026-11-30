@@ -864,10 +864,47 @@ export async function cancelJob(id: string): Promise<void> {
   await json<Job>(await fetch(`/api/jobs/${id}/cancel`, { method: "POST" }));
 }
 
+/** One source asset picture linked to a RefMod created via video-desk. */
+export interface RefmodAsset {
+  id: string;
+  name: string;
+  url: string;
+  thumb: string;
+}
+
+/** Enriched RefMod metadata returned by `/api/refmods`. */
+export interface RefmodItem {
+  name: string;
+  dir: string;
+  kind: string;
+  tokens: number;
+  members: number;
+  resolution: number;
+  description: string;
+  assets: RefmodAsset[];
+  can_manage: boolean;
+}
+
 /** Available RefMod bundles discovered by ComfyUI. */
 export interface RefmodsInfo {
   available: boolean;
   refmods: string[];
+  items?: RefmodItem[];
+}
+
+export interface RefmodChangeResult {
+  name: string;
+  refmods: string[];
+  items?: RefmodItem[];
+}
+
+export interface RefmodDeleteResult {
+  refmods: string[];
+  items?: RefmodItem[];
+}
+
+function encodeRefmodPath(name: string): string {
+  return name.split("/").map(encodeURIComponent).join("/");
 }
 
 /** Lists available RefMod bundles from ComfyUI. */
@@ -880,10 +917,14 @@ export async function createRefmod(
   name: string,
   refs: (File | string)[],
   resolution = 1024,
-): Promise<{ name: string; refmods: string[] }> {
+  description?: string,
+): Promise<RefmodChangeResult> {
   const form = new FormData();
   form.append("name", name);
   form.append("resolution", String(resolution));
+  if (description && description.trim() !== "") {
+    form.append("description", description.trim());
+  }
   for (const ref of refs) {
     if (typeof ref === "string") {
       form.append("ref", ref);
@@ -891,8 +932,28 @@ export async function createRefmod(
       form.append("ref", ref, ref.name);
     }
   }
-  return taken<{ name: string; refmods: string[] }>(
+  return taken<RefmodChangeResult>(
     await fetch("/api/refmods", { method: "POST", body: form }),
+  );
+}
+
+/** Renames a managed RefMod file and/or updates its appearance summary. */
+export async function updateRefmod(
+  name: string,
+  patch: { new_name?: string; description?: string },
+): Promise<RefmodChangeResult> {
+  return send<RefmodChangeResult>(
+    "PATCH",
+    `/api/refmods/${encodeRefmodPath(name)}`,
+    patch,
+  );
+}
+
+/** Deletes a managed RefMod file from disk or hides a built-in example. */
+export async function deleteRefmod(name: string): Promise<RefmodDeleteResult> {
+  return send<RefmodDeleteResult>(
+    "DELETE",
+    `/api/refmods/${encodeRefmodPath(name)}`,
   );
 }
 

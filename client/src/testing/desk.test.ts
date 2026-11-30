@@ -560,6 +560,24 @@ const situations: Record<
   refmods: (desk) => {
     desk.refmodsAvailable = true;
     desk.refmods.push("moka");
+    desk.refmodItems.set("moka", {
+      name: "moka",
+      dir: "",
+      kind: "image",
+      tokens: 1024,
+      members: 1,
+      resolution: 1024,
+      description: "2D anime girl with white hair and twin-cat choker.",
+      assets: [
+        {
+          id: "0000000000000001",
+          name: "sheet.png",
+          url: "/api/assets/0000000000000001",
+          thumb: "/api/assets/0000000000000001/thumb",
+        },
+      ],
+      can_manage: false,
+    });
     return desk.fetch("/api/refmods");
   },
   "refmod-created": (desk) => {
@@ -568,6 +586,37 @@ const situations: Record<
     form.set("resolution", "1024");
     form.append("ref", new File(["png"], "sheet.png", { type: "image/png" }));
     return desk.fetch("/api/refmods", { method: "POST", body: form });
+  },
+  "refmod-updated": (desk) => {
+    desk.refmodsAvailable = true;
+    desk.refmods.push("moka");
+    desk.refmodItems.set("moka", {
+      name: "moka",
+      dir: "",
+      kind: "image",
+      tokens: 1024,
+      members: 1,
+      resolution: 1024,
+      description: "Initial",
+      assets: [
+        {
+          id: "0000000000000001",
+          name: "sheet.png",
+          url: "/api/assets/0000000000000001",
+          thumb: "/api/assets/0000000000000001/thumb",
+        },
+      ],
+      can_manage: false,
+    });
+    return desk.fetch("/api/refmods/moka", {
+      method: "PATCH",
+      body: JSON.stringify({ description: "Updated appearance summary." }),
+    });
+  },
+  "refmod-deleted": (desk) => {
+    desk.refmodsAvailable = true;
+    desk.refmods.push("moka");
+    return desk.fetch("/api/refmods/moka", { method: "DELETE" });
   },
   hold: (desk) => desk.fetch("/api/hold"),
   "hold-placed": (desk) =>

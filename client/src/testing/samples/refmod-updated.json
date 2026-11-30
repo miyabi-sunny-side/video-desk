@@ -1,0 +1,31 @@
+{
+  "asked": "PATCH /api/refmods/moka",
+  "body": {
+    "items": [
+      {
+        "assets": [
+          {
+            "id": "e3df9ed02496e8ed",
+            "name": "sheet.png",
+            "thumb": "/api/assets/e3df9ed02496e8ed/thumb",
+            "url": "/api/assets/e3df9ed02496e8ed"
+          }
+        ],
+        "can_manage": false,
+        "description": "Updated appearance summary.",
+        "dir": "",
+        "kind": "image",
+        "members": 1,
+        "name": "moka",
+        "resolution": 1024,
+        "tokens": 1024
+      }
+    ],
+    "name": "moka",
+    "refmods": [
+      "moka"
+    ]
+  },
+  "status": 200,
+  "type": "application/json"
+}

@@ -2,7 +2,7 @@
 //! short clip-sized chunk at a time without discarding already-passing parts on retry.
 use super::{
     Ask, LEAST_LEFT_OUT, Role, STILL_CAMERA, Sight, Step, Written, answer, brief, copies, english,
-    left_out, quoted, says, sentence, shows, step, tag,
+    format_refmod_hints, left_out, quoted, says, sentence, shows, step, tag,
 };
 use crate::{
     depict::{Body, object, token_budget},
@@ -710,6 +710,7 @@ pub struct SettingAsk<'a> {
     pub prior: Option<&'a SettingPart>,
     pub seed: u64,
     pub missed: &'a [String],
+    pub refmod_hints: &'a [(String, String)],
 }
 
 fn setting_schema(with_pictures: bool, refs: usize) -> Box<RawValue> {
@@ -764,6 +765,9 @@ pub fn setting_body(model: Option<&str>, ask: &SettingAsk<'_>) -> Body {
         for sight in ask.sights {
             content.push(json!({"type": "text", "text": sight.role.announce()}));
             content.push(json!({"type": "image_url", "image_url": {"url": sight.data_url}}));
+        }
+        if let Some(hints) = format_refmod_hints(ask.refmod_hints) {
+            content.push(json!({"type": "text", "text": hints}));
         }
     }
     if !ask.opening.trim().is_empty() {
@@ -1405,6 +1409,7 @@ mod tests {
             prior: None,
             seed: 42,
             missed: &[],
+            refmod_hints: &[],
         };
         let raw = serde_json::to_string(&setting_body(Some("gemma"), &first_ask)).expect("JSON");
         let val: Value = serde_json::from_str(&raw).expect("Value");
@@ -1585,6 +1590,7 @@ mod tests {
             sights: &[],
             seed: 1,
             missed: &[],
+            refmod_hints: &[],
         };
         assert!(fits_single_call(&base), "short request stays single-call");
         let med_setting = "あ".repeat(220);

@@ -17,6 +17,7 @@ import {
   type Label,
   type Model,
   type Picture,
+  type RefmodItem,
   type Shape,
   type Take,
   type Template,
@@ -150,8 +151,16 @@ export function matches(route: string, asked: string): boolean {
   const [method, path] = route.split(" ");
   const [askedMethod, askedPath = ""] = asked.split(" ");
   const [want, got] = [path.split("/"), askedPath.split("?")[0].split("/")];
+  if (method !== askedMethod) {
+    return false;
+  }
+  if (route.endsWith("/refmods/{}") && got.length >= want.length) {
+    return (
+      want.slice(0, -1).every((part, n) => part === got[n]) &&
+      got.slice(want.length - 1).every((part) => part !== "")
+    );
+  }
   return (
-    method === askedMethod &&
     want.length === got.length &&
     want.every((part, n) => (part === "{}" ? got[n] !== "" : part === got[n]))
   );
@@ -231,6 +240,8 @@ const ROUTES = [
   "DELETE /api/assets/{}",
   "GET /api/refmods",
   "POST /api/refmods",
+  "PATCH /api/refmods/{}",
+  "DELETE /api/refmods/{}",
   "GET /api/hold",
   "PUT /api/hold",
   "DELETE /api/hold",
@@ -372,6 +383,34 @@ export function fakeDesk(options: { info?: string } = {}) {
   const holds: Hold[] = [];
   let refmodsAvailable = false;
   const refmods: string[] = [];
+  const refmodItems = new Map<string, RefmodItem>();
+
+  function buildRefmodItem(name: string): RefmodItem {
+    const existing = refmodItems.get(name);
+    if (existing) {
+      return structuredClone(existing);
+    }
+    const slash = name.lastIndexOf("/");
+    return {
+      name,
+      dir: slash === -1 ? "" : name.slice(0, slash),
+      kind: "bundle",
+      tokens: 1024,
+      members: 1,
+      resolution: 1024,
+      description: "",
+      assets: [],
+      can_manage: false,
+    };
+  }
+
+  function refmodsList() {
+    const sorted = [...refmods].sort();
+    return {
+      refmods: sorted,
+      items: sorted.map(buildRefmodItem),
+    };
+  }
   const held = new Map<string, (() => void)[]>();
   const failing = new Map<string, Sample | null>();
   const leading = new Map<string, string[]>();
@@ -1441,11 +1480,13 @@ export function fakeDesk(options: { info?: string } = {}) {
       }
       return answer(status("asset-removed"));
     },
-    "GET /api/refmods": () =>
-      answer(status("refmods"), {
+    "GET /api/refmods": () => {
+      const list = refmodsList();
+      return answer(status("refmods"), {
         available: refmodsAvailable,
-        refmods: [...refmods].sort(),
-      }),
+        ...list,
+      });
+    },
     "POST /api/refmods": ({ body }) => {
       const form = body as FormData;
       const name = String(form.get("name") ?? "").trim();
@@ -1456,7 +1497,8 @@ export function fakeDesk(options: { info?: string } = {}) {
           slot: null,
         });
       }
-      if (form.getAll("ref").length === 0) {
+      const formRefs = form.getAll("ref");
+      if (formRefs.length === 0) {
         return answer(400, {
           error: "refmod_empty",
           message: "at least one reference picture is required",
@@ -1467,10 +1509,91 @@ export function fakeDesk(options: { info?: string } = {}) {
       if (!refmods.includes(name)) {
         refmods.push(name);
       }
+      const resRaw = Number(form.get("resolution") ?? 1024);
+      const desc = String(form.get("description") ?? "").trim();
+      const createdAssets = formRefs.map((entry, idx) => {
+        const id = (idx + 1).toString(16).padStart(16, "0");
+        const label = entry instanceof File ? entry.name : `ref_${idx + 1}.png`;
+        return {
+          id,
+          name: label,
+          url: `/api/assets/${id}`,
+          thumb: `/api/assets/${id}/thumb`,
+        };
+      });
+      refmodItems.set(name, {
+        name,
+        dir: "",
+        kind: formRefs.length > 1 ? "bundle" : "image",
+        tokens: formRefs.length * 1024,
+        members: formRefs.length,
+        resolution: Number.isFinite(resRaw) && resRaw > 0 ? resRaw : 1024,
+        description:
+          desc || "2D anime girl with white hair and twin-cat choker.",
+        assets: createdAssets,
+        can_manage: true,
+      });
+      const list = refmodsList();
       return answer(status("refmod-created"), {
         name,
-        refmods: [...refmods].sort(),
+        ...list,
       });
+    },
+    "PATCH /api/refmods/{}": ({ parts, body }) => {
+      const oldName = parts.slice(3).map(decodeURIComponent).join("/");
+      const patch = (body ?? {}) as { new_name?: string; description?: string };
+      let current = oldName;
+      const item = buildRefmodItem(oldName);
+      if (patch.new_name !== undefined) {
+        const stem = patch.new_name.trim();
+        if (!stem || !/^[A-Za-z0-9_-]{1,64}$/.test(stem)) {
+          return answer(400, {
+            error: "invalid_refmod",
+            message: "RefMod name must be 1..=64 ASCII letters, digits, _ or -",
+          });
+        }
+        const target = item.dir ? `${item.dir}/${stem}` : stem;
+        if (target !== oldName) {
+          if (!item.can_manage) {
+            return answer(400, {
+              error: "refmod_not_managed",
+              message: "this RefMod cannot be renamed on disk",
+            });
+          }
+          if (refmods.includes(target)) {
+            return answer(409, {
+              error: "refmod_exists",
+              message: "a RefMod with that name already exists",
+            });
+          }
+          const idx = refmods.indexOf(oldName);
+          if (idx !== -1) {
+            refmods[idx] = target;
+          }
+          refmodItems.delete(oldName);
+          item.name = target;
+          current = target;
+        }
+      }
+      if (patch.description !== undefined) {
+        item.description = patch.description.trim();
+      }
+      refmodItems.set(current, item);
+      const list = refmodsList();
+      return answer(status("refmod-updated"), {
+        name: current,
+        ...list,
+      });
+    },
+    "DELETE /api/refmods/{}": ({ parts }) => {
+      const name = parts.slice(3).map(decodeURIComponent).join("/");
+      const idx = refmods.indexOf(name);
+      if (idx !== -1) {
+        refmods.splice(idx, 1);
+      }
+      refmodItems.delete(name);
+      const list = refmodsList();
+      return answer(status("refmod-deleted"), list);
     },
     "GET /api/hold": () => standing("hold"),
     "PUT /api/hold": ({ body }) => {
@@ -1606,6 +1729,8 @@ export function fakeDesk(options: { info?: string } = {}) {
     },
     /** Pre-encoded RefMod bundle names known to the fake ComfyUI. */
     refmods,
+    /** Optional enriched metadata overrides keyed by RefMod name. */
+    refmodItems,
     /** Every request, in the order it came. */
     asked,
     /** What was asked that the stand-in does not know: a page test ends with none. */

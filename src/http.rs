@@ -2,7 +2,8 @@
 use crate::{
     desk::{
         self, Desk, Export, Missing, NewSeed, NewTakes, Order, OrderStep, RefineUpscale,
-        RefmodCreateError, Refusal, Source, Taking, Templated, Told, Unchanged, Unheld, Unstarted,
+        RefmodCreateError, RefmodManageError, Refusal, Source, Taking, Templated, Told, Unchanged,
+        Unheld, Unstarted,
     },
     hold,
     job::{self, Job, Kind},
@@ -86,6 +87,10 @@ pub fn app(desk: Arc<Desk>) -> Router {
         .route("/assets/{id}", get(asset_image).delete(delete_asset))
         .route("/assets/{id}/thumb", get(asset_thumb))
         .route("/refmods", get(list_refmods).post(create_refmod))
+        .route(
+            "/refmods/{*name}",
+            patch(update_refmod).delete(delete_refmod),
+        )
         .route("/hold", get(standing).put(hold_queue).delete(resume_queue))
         .fallback(api_not_found);
 
@@ -1581,14 +1586,16 @@ async fn read_order(desk: &Desk, mut multipart: Multipart) -> Result<Order, Resp
 }
 
 async fn list_refmods(State(desk): State<Arc<Desk>>) -> Json<Value> {
-    let (available, refmods) = desk.refmods().await;
-    Json(json!({"available": available, "refmods": refmods}))
+    let (available, items) = desk.refmods().await;
+    let refmods: Vec<String> = items.iter().map(|i| i.name.clone()).collect();
+    Json(json!({"available": available, "refmods": refmods, "items": items}))
 }
 
 async fn create_refmod(State(desk): State<Arc<Desk>>, mut multipart: Multipart) -> Response {
     let invalid = |message: String| problem(StatusCode::BAD_REQUEST, "invalid", message);
     let mut name = String::new();
     let mut resolution: u32 = 1024;
+    let mut description: Option<String> = None;
     let mut refs: Vec<Source> = Vec::new();
     while let Some(part) = match multipart.next_field().await {
         Ok(part) => part,
@@ -1616,6 +1623,7 @@ async fn create_refmod(State(desk): State<Arc<Desk>>, mut multipart: Multipart) 
         };
         match field_name.as_str() {
             "name" => name = value,
+            "description" => description = Some(value),
             "resolution" if value.trim().is_empty() => {}
             "resolution" => match value.trim().parse::<u32>() {
                 Ok(r) => resolution = r,
@@ -1628,14 +1636,91 @@ async fn create_refmod(State(desk): State<Arc<Desk>>, mut multipart: Multipart) 
             _ => return invalid(format!("unknown field {field_name:?}")),
         }
     }
-    match desk.create_refmod(&name, refs, resolution).await {
-        Ok((created, refmods)) => (
-            StatusCode::CREATED,
-            Json(json!({"name": created, "refmods": refmods})),
-        )
-            .into_response(),
+    match desk
+        .create_refmod(&name, refs, resolution, description.as_deref())
+        .await
+    {
+        Ok((created, items)) => {
+            let refmods: Vec<String> = items.iter().map(|i| i.name.clone()).collect();
+            (
+                StatusCode::CREATED,
+                Json(json!({"name": created, "refmods": refmods, "items": items})),
+            )
+                .into_response()
+        }
         Err(err) => refmod_error(err),
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PatchRefmod {
+    #[serde(default)]
+    new_name: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+async fn update_refmod(
+    State(desk): State<Arc<Desk>>,
+    Path(name): Path<String>,
+    Json(patch): Json<PatchRefmod>,
+) -> Response {
+    let target = name.trim_start_matches('/');
+    match desk
+        .update_refmod(
+            target,
+            patch.new_name.as_deref(),
+            patch.description.as_deref(),
+        )
+        .await
+    {
+        Ok((updated, items)) => {
+            let refmods: Vec<String> = items.iter().map(|i| i.name.clone()).collect();
+            Json(json!({"name": updated, "refmods": refmods, "items": items})).into_response()
+        }
+        Err(err) => refmod_manage_error(err),
+    }
+}
+
+async fn delete_refmod(State(desk): State<Arc<Desk>>, Path(name): Path<String>) -> Response {
+    let target = name.trim_start_matches('/');
+    match desk.delete_refmod(target).await {
+        Ok(items) => {
+            let refmods: Vec<String> = items.iter().map(|i| i.name.clone()).collect();
+            Json(json!({"refmods": refmods, "items": items})).into_response()
+        }
+        Err(err) => refmod_manage_error(err),
+    }
+}
+
+fn refmod_manage_error(err: RefmodManageError) -> Response {
+    let (status, error, message) = match err {
+        RefmodManageError::BadName => (
+            StatusCode::BAD_REQUEST,
+            "invalid_refmod",
+            "RefMod name must be 1..=64 ASCII letters, digits, _ or -".to_owned(),
+        ),
+        RefmodManageError::NotAllowed => (
+            StatusCode::FORBIDDEN,
+            "refmod_not_allowed",
+            "RefMod is outside this instance's configured directories".to_owned(),
+        ),
+        RefmodManageError::NotManaged => (
+            StatusCode::BAD_REQUEST,
+            "refmod_not_managed",
+            "this RefMod cannot be renamed on disk".to_owned(),
+        ),
+        RefmodManageError::AlreadyExists => (
+            StatusCode::CONFLICT,
+            "refmod_exists",
+            "a RefMod with that name already exists".to_owned(),
+        ),
+        RefmodManageError::Storage(message) => {
+            (StatusCode::INTERNAL_SERVER_ERROR, "storage", message)
+        }
+    };
+    problem(status, error, message)
 }
 
 fn refmod_error(err: RefmodCreateError) -> Response {

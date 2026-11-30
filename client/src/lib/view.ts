@@ -1093,6 +1093,12 @@ export function refusalText(
       return "RefMod 名は半角英数字・_・- のみ 64 文字以内で入力してください";
     case "refmod_empty":
       return "RefMod を作るには設定画を 1 枚以上入れてください";
+    case "refmod_not_allowed":
+      return "この RefMod は現在の設定ディレクトリ外のため操作できません";
+    case "refmod_not_managed":
+      return "この RefMod は組込みサンプルのため名前を変更できません";
+    case "refmod_exists":
+      return "同じ名前の RefMod がすでにあります";
     case "no_such_lora":
       return "指定した LoRA は設定にありません";
     default:

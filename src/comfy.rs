@@ -175,6 +175,59 @@ pub fn refmod_names(object_info: &Value) -> Option<Vec<String>> {
     Some(names)
 }
 
+/// One entry returned by ComfyUI's `GET /refmods/library` endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RefmodLibraryEntry {
+    pub name: String,
+    pub kind: String,
+    pub path: String,
+    pub tokens: usize,
+    pub description: String,
+}
+
+/// Parses `GET /refmods/library` JSON into typed entries.
+#[must_use]
+pub fn refmod_library_entries(value: &Value) -> Vec<RefmodLibraryEntry> {
+    let Some(arr) = value.as_array() else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|item| {
+            let name = item.get("name")?.as_str()?.trim();
+            if name.is_empty() || name == "(none)" {
+                return None;
+            }
+            let kind = item
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+            let path = item
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+            #[allow(clippy::cast_possible_truncation)]
+            let tokens = item.get("tokens").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let description = item
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+            Some(RefmodLibraryEntry {
+                name: name.to_owned(),
+                kind,
+                path,
+                tokens,
+                description,
+            })
+        })
+        .collect()
+}
+
 /// The newest line of ComfyUI's log, from `GET /internal/logs/raw`: when it was written, which
 /// changes with every line and with every step a progress bar shows. Empty for a log without
 /// a line yet; `None` for an answer that holds no log.
@@ -613,6 +666,27 @@ impl Comfy {
         refmod_names(&data).map_or((false, Vec::new()), |names| (true, names))
     }
 
+    /// Reads `RefMod` library metadata from ComfyUI (`GET /refmods/library`).
+    /// Returns an empty list when the route is unsupported or ComfyUI is unreachable.
+    pub async fn refmods_library(&self) -> Vec<RefmodLibraryEntry> {
+        let Ok(response) = self
+            .http
+            .get(format!("{}/refmods/library", self.base))
+            .timeout(Duration::from_secs(3))
+            .send()
+            .await
+        else {
+            return Vec::new();
+        };
+        if !response.status().is_success() {
+            return Vec::new();
+        }
+        let Ok(data) = response.json::<Value>().await else {
+            return Vec::new();
+        };
+        refmod_library_entries(&data)
+    }
+
     /// Takes prompt `id` out of the queue, and interrupts it when it is the one running.
     pub async fn stop(&self, id: &str) {
         let _ = self
@@ -941,5 +1015,28 @@ mod tests {
             refmod_names(&info),
             Some(vec!["alpha".to_owned(), "zeta".to_owned()])
         );
+    }
+
+    #[test]
+    fn parses_refmod_library_entries() {
+        let payload = json!([
+            {
+                "name": "miyamai_moka",
+                "kind": "bundle",
+                "path": "/models/refmods/miyamai_moka.safetensors",
+                "tokens": 9486,
+                "description": "moka_01 (image); moka_02 (image)"
+            },
+            {
+                "name": "(none)",
+                "tokens": 0
+            }
+        ]);
+        let entries = refmod_library_entries(&payload);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "miyamai_moka");
+        assert_eq!(entries[0].kind, "bundle");
+        assert_eq!(entries[0].tokens, 9486);
+        assert_eq!(entries[0].description, "moka_01 (image); moka_02 (image)");
     }
 }

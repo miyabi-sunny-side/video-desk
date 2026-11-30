@@ -46,6 +46,8 @@ struct Setup {
     video_loras: bool,
     /// Whether `Kandinsky ImageSR 2.0` still upscaling is configured under `image.upscale`.
     still_upscale: bool,
+    /// Whether multi-directory `RefMod` zoning (`["", "alt"]`, save to `"alt"`, managed `refmods_dir`) is enabled.
+    refmod_zoning: bool,
 }
 
 /// The models the desk under test offers.
@@ -77,6 +79,7 @@ impl Default for Setup {
             clean_comfyui: false,
             video_loras: false,
             still_upscale: false,
+            refmod_zoning: false,
         }
     }
 }
@@ -227,10 +230,24 @@ impl Rig {
         } else {
             ""
         };
-        let video_loras = if setup.video_loras {
-            "video:\n  loras:\n    - name: 360° ターンテーブル\n      file: minimax_h3_flf2v_lora_v1.safetensors\n      strength: 1.0\n      orbit: true\n"
+        let mut video_extra = String::new();
+        if setup.video_loras {
+            video_extra.push_str(
+                "  loras:\n    - name: 360° ターンテーブル\n      file: minimax_h3_flf2v_lora_v1.safetensors\n      strength: 1.0\n      orbit: true\n",
+            );
+        }
+        if setup.refmod_zoning {
+            use std::fmt::Write as _;
+            let root = rig.path("refmods_root");
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(rig.path("refmods_dir"), root.display().to_string()).unwrap();
+            let _ = writeln!(video_extra, "  refmods_dir: {}", root.display());
+            video_extra.push_str("  refmod_dirs: [\"\", \"alt\"]\n  refmod_save_dir: \"alt\"\n");
+        }
+        let video_section = if video_extra.is_empty() {
+            String::new()
         } else {
-            ""
+            format!("video:\n{video_extra}")
         };
         let still_upscale = if setup.still_upscale {
             "  upscale:\n    model: kandinsky_imagesr_2.0.safetensors\n    vae: ae.safetensors\n"
@@ -238,7 +255,7 @@ impl Rig {
             ""
         };
         let yaml = format!(
-            "comfyui: http://127.0.0.1:{comfy}\n{clean}llm:\n  url: http://127.0.0.1:{llm}/v1\nmodel:\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n{video}{video_loras}{stills}{still_upscale}{upscale}",
+            "comfyui: http://127.0.0.1:{comfy}\n{clean}llm:\n  url: http://127.0.0.1:{llm}/v1\nmodel:\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n{video}{video_section}{stills}{still_upscale}{upscale}",
             video = if matches!(setup.offer, Offer::Two | Offer::All) {
                 TWO
             } else {
@@ -9116,6 +9133,8 @@ mod samples {
         "picture",
         "refined",
         "refmod-created",
+        "refmod-deleted",
+        "refmod-updated",
         "refmods",
         "refused",
         "refused.export-running",
@@ -9500,6 +9519,7 @@ mod samples {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn the_answers_about_the_desk_and_its_labels_are_the_samples() {
         let rig = Rig::set_up(Setup {
             offer: Offer::All,
@@ -9587,6 +9607,24 @@ mod samples {
             .await;
         samples
             .ask(&rig, "refmods", "GET", "/api/refmods", Sent::Nothing)
+            .await;
+        samples
+            .ask(
+                &rig,
+                "refmod-updated",
+                "PATCH",
+                "/api/refmods/moka",
+                Sent::Json(json!({"description": "Updated appearance summary."})),
+            )
+            .await;
+        samples
+            .ask(
+                &rig,
+                "refmod-deleted",
+                "DELETE",
+                "/api/refmods/moka",
+                Sent::Nothing,
+            )
             .await;
         samples
             .ask(&rig, "label-removed", "DELETE", &path, Sent::Nothing)
@@ -12746,15 +12784,20 @@ model:
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn refmod_lists_creates_and_attaches_to_video_graph() {
         let rig = Rig::stills().await;
 
         // 1. Initially ComfyUI advertises MiniMaxH3RefModsLoader with no saved RefMods.
         let (status, initial) = rig.get("/api/refmods").await;
         assert_eq!(status, 200);
-        assert_eq!(initial, json!({"available": true, "refmods": []}));
+        assert_eq!(
+            initial,
+            json!({"available": true, "refmods": [], "items": []})
+        );
 
-        // 2. Creating a RefMod uploads the picture and queues MiniMaxH3RefModExtract.
+        // 2. Creating a RefMod uploads the picture, auto-describes via LLM, records assets,
+        //    and queues MiniMaxH3RefModExtract.
         let create_form = Form::new()
             .text("name", "miyamai_moka")
             .text("resolution", "2048")
@@ -12770,6 +12813,15 @@ model:
         let created: Value = res.json().await.expect("json");
         assert_eq!(created["name"], "miyamai_moka");
         assert_eq!(created["refmods"], json!(["miyamai_moka"]));
+        let item = &created["items"][0];
+        assert_eq!(item["name"], "miyamai_moka");
+        assert_eq!(
+            item["description"],
+            "2D anime girl with white hair and twin-cat choker."
+        );
+        assert_eq!(item["resolution"], 2048);
+        assert_eq!(item["assets"].as_array().expect("assets").len(), 1);
+        assert_eq!(item["assets"][0]["name"], "moka.png");
 
         let prompts = rig.posts("comfyui", "/prompt");
         let extract = &prompts[0]["prompt"]["extract"];
@@ -12778,19 +12830,33 @@ model:
         assert_eq!(extract["inputs"]["mode"], "Full Reference");
         assert_eq!(extract["inputs"]["image_refs"], "separate");
         assert_eq!(extract["inputs"]["ref_resolution"], 2048);
+        assert_eq!(
+            extract["inputs"]["description"],
+            "2D anime girl with white hair and twin-cat choker."
+        );
 
-        // 3. Ordering a video with refmod=miyamai_moka wires Loader + Apply into BasicGuider.
+        // 3. Ordering a video with refmod=miyamai_moka injects appearance hints into the LLM
+        //    and wires Loader + Apply into BasicGuider.
         let (status, job) = rig
-            .order(
-                words("A girl dances on stage.")
-                    .text("raw", "true")
-                    .text("refmod", "miyamai_moka"),
-            )
+            .order(words("ステージで踊る").text("refmod", "miyamai_moka"))
             .await;
         assert_eq!(status, 201, "{job}");
         assert_eq!(job["refmods"], json!(["miyamai_moka"]));
         let job_id = job["id"].as_str().expect("id");
         rig.reaches(job_id, "done").await;
+
+        let llm_posts = rig.posts("llm", "/v1/chat/completions");
+        let video_llm = llm_posts
+            .iter()
+            .find(|p| p["asked"] == "video_prompt")
+            .expect("video prompt LLM call");
+        let llm_texts = video_llm["texts"].as_array().expect("texts");
+        assert!(
+            llm_texts.iter().any(|t| t
+                .as_str()
+                .is_some_and(|s| s.contains("Active RefMod") && s.contains("twin-cat choker"))),
+            "expected RefMod hint injected into video LLM call: {llm_texts:?}"
+        );
 
         let video_graph = &rig.posts("comfyui", "/prompt")[1]["prompt"];
         assert_eq!(
@@ -12810,7 +12876,26 @@ model:
             json!(["refmods_apply", 0])
         );
 
-        // 4. Invalid refmod name and still orders with refmod are refused.
+        // 4. Default zoning ([""]) hides subdirectory RefMods and refuses them in orders & API.
+        std::fs::write(rig.path("refmods"), "alt/isolated_char\n").unwrap();
+        let (status, zoned) = rig.get("/api/refmods").await;
+        assert_eq!(status, 200);
+        assert_eq!(zoned["refmods"], json!(["miyamai_moka"]));
+        let (status, refused_sub) = rig
+            .order(words("猫").text("refmod", "alt/isolated_char"))
+            .await;
+        assert_eq!(status, 400, "{refused_sub}");
+        assert_eq!(refused_sub["error"], "invalid_refmod");
+        let patch_sub = rig
+            .http
+            .patch(rig.url("/api/refmods/alt/isolated_char"))
+            .json(&json!({"description": "nope"}))
+            .send()
+            .await
+            .expect("PATCH out-of-zone");
+        assert_eq!(patch_sub.status().as_u16(), 403);
+
+        // 5. Invalid refmod name and still orders with refmod are refused.
         let (status, bad_name) = rig.order(words("猫").text("refmod", "../evil")).await;
         assert_eq!(status, 400, "{bad_name}");
         assert_eq!(bad_name["error"], "invalid_refmod");
@@ -12824,6 +12909,116 @@ model:
             .await;
         assert_eq!(status, 400, "{still_refmod}");
         assert_eq!(still_refmod["error"], "video_options_not_offered");
+    }
+
+    #[tokio::test]
+    async fn refmod_zoning_rename_edit_and_delete() {
+        let rig = Rig::set_up(Setup {
+            offer: Offer::Stills,
+            refmod_zoning: true,
+            ..Setup::default()
+        })
+        .await;
+        // Seed one built-in sample (outside refmods_dir) and one root file inside refmods_dir.
+        std::fs::write(rig.path("refmods"), "vanellope_example\n").unwrap();
+
+        // 1. Create under configured save_dir ("alt") with custom description.
+        let create_form = Form::new()
+            .text("name", "moka_alt")
+            .text("description", "Initial custom description.")
+            .part("ref", file(png(80, 40), "m1.png"))
+            .part("ref", file(png(80, 40), "m2.png"));
+        let res = rig
+            .http
+            .post(rig.url("/api/refmods"))
+            .multipart(create_form)
+            .send()
+            .await
+            .expect("POST /api/refmods");
+        assert_eq!(res.status().as_u16(), 201);
+        let created: Value = res.json().await.expect("json");
+        assert_eq!(created["name"], "alt/moka_alt");
+        assert_eq!(
+            created["refmods"],
+            json!(["alt/moka_alt", "vanellope_example"])
+        );
+        let alt_item = created["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["name"] == "alt/moka_alt")
+            .expect("alt/moka_alt");
+        assert_eq!(alt_item["dir"], "alt");
+        assert_eq!(alt_item["can_manage"], true);
+        assert_eq!(alt_item["description"], "Initial custom description.");
+        assert_eq!(alt_item["members"], 2);
+        let builtin_item = created["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["name"] == "vanellope_example")
+            .expect("vanellope_example");
+        assert_eq!(builtin_item["can_manage"], false);
+
+        let extract = &rig.posts("comfyui", "/prompt")[0]["prompt"]["extract"];
+        assert_eq!(extract["inputs"]["subfolder"], "alt");
+        assert_eq!(
+            extract["inputs"]["description"],
+            "Initial custom description."
+        );
+
+        // 2. Rename and edit description of managed RefMod under "alt".
+        let patched = rig
+            .http
+            .patch(rig.url("/api/refmods/alt/moka_alt"))
+            .json(&json!({"new_name": "moka_v2", "description": "Updated outfit details."}))
+            .send()
+            .await
+            .expect("PATCH");
+        assert_eq!(patched.status().as_u16(), 200);
+        let body: Value = patched.json().await.expect("json");
+        assert_eq!(body["name"], "alt/moka_v2");
+        assert_eq!(body["refmods"], json!(["alt/moka_v2", "vanellope_example"]));
+        let renamed_item = body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["name"] == "alt/moka_v2")
+            .expect("alt/moka_v2");
+        assert_eq!(renamed_item["description"], "Updated outfit details.");
+        assert!(rig.path("refmods_root/alt/moka_v2.safetensors").is_file());
+        assert!(!rig.path("refmods_root/alt/moka_alt.safetensors").exists());
+
+        // 3. Built-in example cannot be renamed on disk, but DELETE hides it cleanly.
+        let bad_rename = rig
+            .http
+            .patch(rig.url("/api/refmods/vanellope_example"))
+            .json(&json!({"new_name": "van2"}))
+            .send()
+            .await
+            .expect("PATCH builtin");
+        assert_eq!(bad_rename.status().as_u16(), 400);
+        let hide_res = rig
+            .http
+            .delete(rig.url("/api/refmods/vanellope_example"))
+            .send()
+            .await
+            .expect("DELETE builtin");
+        assert_eq!(hide_res.status().as_u16(), 200);
+        let after_hide: Value = hide_res.json().await.expect("json");
+        assert_eq!(after_hide["refmods"], json!(["alt/moka_v2"]));
+
+        // 4. DELETE on managed RefMod removes the file on disk and from list.
+        let del_res = rig
+            .http
+            .delete(rig.url("/api/refmods/alt/moka_v2"))
+            .send()
+            .await
+            .expect("DELETE managed");
+        assert_eq!(del_res.status().as_u16(), 200);
+        let after_del: Value = del_res.json().await.expect("json");
+        assert_eq!(after_del["refmods"], json!([]));
+        assert!(!rig.path("refmods_root/alt/moka_v2.safetensors").exists());
     }
 
     #[tokio::test]
