@@ -57,7 +57,6 @@ function job(
     failure: shown.failure,
     prompt: null,
     wording: "written",
-    gist: null,
     video: shown.video,
     took: shown.took,
     label: "default",
@@ -694,5 +693,33 @@ describe("JobDetail (Director selection stage)", () => {
       cutLabels.indexOf("本採用（他を消す）") + 1,
     );
     expect(cutLabels.indexOf("清書")).toBe(cutLabels.indexOf("リテイク") + 1);
+  });
+
+  it("renders only setting and timeline without any redundant gist paragraph while generating or in details", () => {
+    const generating = job(
+      "video",
+      "猫がゆっくり振り向く",
+      [take(1, "generating", { model: MODEL })],
+      {
+        setting: "晴れた日の窓辺",
+        prompt: "A cat slowly turns around.",
+        model: MODEL,
+      },
+    );
+    const { container, unmount } = renderDetail(generating, INFO);
+    expect(container.querySelector(".gist")).toBeNull();
+    const headWords = Array.from(
+      container.querySelectorAll(".prompt-head .words"),
+    ).map((el) => el.textContent?.trim());
+    expect(headWords).toEqual([
+      "設定晴れた日の窓辺",
+      "タイムライン猫がゆっくり振り向く",
+    ]);
+    const details = container.querySelector("details");
+    expect(details?.querySelector(".said")).toBeNull();
+    expect(details?.querySelector("pre")?.textContent).toBe(
+      "A cat slowly turns around.",
+    );
+    unmount();
   });
 });

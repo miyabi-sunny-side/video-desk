@@ -68,7 +68,6 @@ function job(takes: Take[], patch: Partial<Job> = {}): Job {
     failure: shown.failure,
     prompt: "A cat turns.",
     wording: "written",
-    gist: null,
     video: shown.video,
     took: shown.took,
     label: "default",

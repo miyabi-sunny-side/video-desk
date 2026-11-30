@@ -274,15 +274,15 @@ pub(crate) fn object(properties: &[(&str, String)]) -> String {
 /// What the LLM answers with, in the order it has to think in: for a still that changes or
 /// takes from `pictures` pictures, what each shows, the parts and what stays; for one from
 /// words alone, the parts and the style. A part goes from the user's own words to their
-/// translation and back.
+/// translation.
 fn schema(pictures: usize, tags: Tags) -> Box<RawValue> {
     const TEXT: &str = r#"{"type":"string"}"#;
     let text = |key| (key, TEXT.to_owned());
     // how a part looks is asked for only where a picture is changed
     let part = if pictures > 0 {
-        object(&[text("words"), text("says"), text("looks"), text("back")])
+        object(&[text("words"), text("says"), text("looks")])
     } else {
-        object(&[text("words"), text("says"), text("back")])
+        object(&[text("words"), text("says")])
     };
     let parts = format!(r#"{{"type":"array","minItems":1,"items":{part}}}"#);
     let tags: Vec<String> = (1..=pictures).map(|n| tags.tag(n)).collect();
@@ -319,8 +319,6 @@ pub struct Part {
     pub says: String,
     /// How what it changes or adds looks. Empty for a part of a picture made from words alone.
     pub looks: String,
-    /// The part said back in the user's language.
-    pub back: String,
 }
 
 /// What the LLM wrote: the parts of a prompt.
@@ -423,13 +421,6 @@ impl Written {
     pub fn left_out(&self, request: &str) -> Vec<String> {
         rewrite::left_out(request, &self.quoted)
     }
-
-    /// Every part said back in the user's language, one sentence after the other: what the
-    /// user reads to check the answer against their request.
-    #[must_use]
-    pub fn said(&self) -> String {
-        rewrite::said(self.parts.iter().map(|part| part.back.as_str()))
-    }
 }
 
 /// Whether a lowercased `part.says` sentence declares the medium or visual style of the picture
@@ -502,7 +493,6 @@ fn part(entry: &Value) -> Option<(String, Part)> {
         let part = Part {
             says,
             looks: rewrite::english(entry["looks"].as_str()),
-            back: rewrite::one_line(entry["back"].as_str()),
         };
         (entry["words"].as_str().unwrap_or("").to_owned(), part)
     })
@@ -598,11 +588,10 @@ mod tests {
         json!({"choices": [{"message": {"content": content.to_string()}, "finish_reason": "stop"}]})
     }
 
-    fn part(says: &str, looks: &str, back: &str) -> Part {
+    fn part(says: &str, looks: &str) -> Part {
         Part {
             says: says.into(),
             looks: looks.into(),
-            back: back.into(),
         }
     }
 
@@ -634,8 +623,12 @@ mod tests {
         assert_eq!(parts["minItems"], 1, "a picture of nothing is refused");
         assert_eq!(
             parts["items"]["required"],
-            json!(["words", "says", "back"]),
+            json!(["words", "says"]),
             "the user's own words, their translation, and nothing the LLM adds"
+        );
+        assert!(
+            parts["items"]["properties"].get("back").is_none(),
+            "back field must not be requested from LLM"
         );
         assert_eq!(body["seed"], 11);
         assert_eq!(body["max_tokens"], 4096);
@@ -680,8 +673,14 @@ mod tests {
         assert_eq!(schema["required"], json!(["pictures", "parts", "keeps"]));
         assert_eq!(
             schema["properties"]["parts"]["items"]["required"],
-            json!(["words", "says", "looks", "back"]),
+            json!(["words", "says", "looks"]),
             "how a change looks is told with it"
+        );
+        assert!(
+            schema["properties"]["parts"]["items"]["properties"]
+                .get("back")
+                .is_none(),
+            "back field must not be requested from LLM"
         );
         assert_eq!(
             schema["properties"]["pictures"]["required"],
@@ -693,7 +692,7 @@ mod tests {
     #[test]
     fn the_answer_is_asked_for_in_the_order_the_llm_has_to_think_in() {
         // the LLM writes its keys in the order the schema names them: the user's own words
-        // before their translation, the translation before it is said back
+        // before their translation
         let ordered = rewrite::named_in_order;
         let sights = [
             sight(Role::Base, "data:a"),
@@ -710,12 +709,11 @@ mod tests {
                 "words",
                 "says",
                 "looks",
-                "back",
                 "keeps",
             ],
         );
         let (_, new) = sent(None, &ask(Some(Shape::Wide), &[]));
-        ordered(&new, &["parts", "words", "says", "back", "style"]);
+        ordered(&new, &["parts", "words", "says", "style"]);
     }
 
     #[test]
@@ -766,9 +764,8 @@ mod tests {
                 part(
                     "Change the fur of the cat to white.",
                     "Its coat is clean white.",
-                    "猫の毛を白くします。"
                 ),
-                part("Write \"ねこ\" on the wall", "", "壁に「ねこ」と書きます"),
+                part("Write \"ねこ\" on the wall", ""),
             ],
             "on one line each, in English quotes; a part that says nothing is left out"
         );
@@ -805,10 +802,9 @@ mod tests {
                 part(
                     "Change the fur of the cat in <Picture 1> to white.",
                     "Its whole coat is clean white",
-                    "",
                 ),
-                part("Tie a red ribbon around the cat's neck", "", ""),
-                part("Keep the window as it is.", "", ""),
+                part("Tie a red ribbon around the cat's neck", ""),
+                part("Keep the window as it is.", ""),
             ],
             keeps: "Everything else stays exactly as in <Picture 1>: the sofa and the framing."
                 .into(),
@@ -836,8 +832,8 @@ mod tests {
         };
         assert_eq!(
             written(vec![
-                part("On a wooden desk,", "The desk is smooth.", ""),
-                part("there are three red apples.", "They shine.", ""),
+                part("On a wooden desk,", "The desk is smooth."),
+                part("there are three red apples.", "They shine."),
             ])
             .prompt(),
             "On a wooden desk, there are three red apples. The desk is smooth. They shine. \
@@ -845,7 +841,7 @@ mod tests {
             "one sentence, and what each part looks like after it"
         );
         assert_eq!(
-            written(vec![part("On a wooden desk,", "The desk is smooth.", "")]).prompt(),
+            written(vec![part("On a wooden desk,", "The desk is smooth.")]).prompt(),
             "On a wooden desk. The desk is smooth. A photograph.",
             "nothing follows: the sentence ends there"
         );
@@ -855,12 +851,8 @@ mod tests {
     fn a_style_the_user_named_is_not_said_twice() {
         let mut written = Written {
             parts: vec![
-                part("Three red apples lie on a wooden desk.", "", ""),
-                part(
-                    "The picture is a photograph taken from directly above.",
-                    "",
-                    "",
-                ),
+                part("Three red apples lie on a wooden desk.", ""),
+                part("The picture is a photograph taken from directly above.", ""),
             ],
             keeps: String::new(),
             style: "A photograph taken from directly above.".into(),
@@ -880,7 +872,7 @@ mod tests {
                 .ends_with("above. A natural photograph in soft daylight.")
         );
         // a part that only speaks of such a thing does not carry the style
-        written.parts = vec![part("A man holds a photograph of a cat.", "", "")];
+        written.parts = vec![part("A man holds a photograph of a cat.", "")];
         written.style = "A photograph.".into();
         assert_eq!(
             written.prompt(),
@@ -909,11 +901,10 @@ mod tests {
                 part(
                     "Replace the background of <image1> with the beach from <image4>.",
                     "",
-                    "",
                 ),
-                part("On the sand,", "The sand is pale.", ""),
-                part("the doll waves", "Her hand is up", ""),
-                part("Keep the clothes as they are.", "", ""),
+                part("On the sand,", "The sand is pale."),
+                part("the doll waves", "Her hand is up"),
+                part("Keep the clothes as they are.", ""),
             ],
             keeps: "Keep the doll's face unchanged".into(),
             style: String::new(),
@@ -936,7 +927,7 @@ mod tests {
             "no empty sentence; a part cut off before its sentence ends is one order with the next"
         );
         let new = Written {
-            parts: vec![part("A cat sleeps,", "", "")],
+            parts: vec![part("A cat sleeps,", "")],
             keeps: String::new(),
             style: "A photograph".into(),
             shows: Vec::new(),
@@ -1004,8 +995,8 @@ mod tests {
     fn a_new_picture_is_described_part_by_part_and_its_style_comes_last() {
         let written = Written {
             parts: vec![
-                part("A grey cat sleeps curled up on a windowsill.", "", ""),
-                part("It is raining outside.", "", ""),
+                part("A grey cat sleeps curled up on a windowsill.", ""),
+                part("It is raining outside.", ""),
             ],
             keeps: String::new(),
             style: "A natural photograph in soft daylight.".into(),
@@ -1046,11 +1037,11 @@ mod tests {
     }
 
     #[test]
-    fn the_parts_are_said_back_and_what_was_left_out_is_found() {
+    fn what_was_left_out_is_found() {
         let written = Written {
             parts: vec![
-                part("Change the fur to white.", "", "猫の毛を白くします"),
-                part("Tie a ribbon.", "", "リボンを結びます。"),
+                part("Change the fur to white.", ""),
+                part("Tie a ribbon.", ""),
             ],
             keeps: String::new(),
             style: String::new(),
@@ -1059,7 +1050,6 @@ mod tests {
         };
         let request = "猫の毛を白くして、首に赤いリボンを結ぶ";
         assert_eq!(written.left_out(request), ["首に赤いリボンを結ぶ"]);
-        assert_eq!(written.said(), "猫の毛を白くします。リボンを結びます。");
     }
 
     #[test]
@@ -1263,7 +1253,7 @@ mod tests {
     fn what_a_part_takes_from_a_reference_picture_is_pointed_at_and_not_told_in_words() {
         let looks = |tags: Tags, based: bool, says: &str, looks: &str| {
             let written = Written {
-                parts: vec![part(says, looks, "")],
+                parts: vec![part(says, looks)],
                 keeps: String::new(),
                 style: String::new(),
                 shows: Vec::new(),
@@ -1454,17 +1444,14 @@ mod tests {
                 part(
                     "Tie a blue ribbon around the neck of the cat.",
                     "A simple blue ribbon is tied around the neck of the cat silhouette.",
-                    "",
                 ),
                 part(
                     "Remove the vase from the shelf.",
                     "The vase is gone with its shadow, and the bare shelf and wall continue where it stood.",
-                    "",
                 ),
                 part(
                     "Change the color of the wall to light green.",
                     "The wall is light green.",
-                    "",
                 ),
             ],
             keeps: "Keep everything else in the image unchanged.".into(),
@@ -1498,8 +1485,8 @@ mod tests {
 
         let watercolor = Written {
             parts: vec![
-                part("Three red apples lie on a wooden desk.", "", ""),
-                part("The picture is in a watercolor painting style.", "", ""),
+                part("Three red apples lie on a wooden desk.", ""),
+                part("The picture is in a watercolor painting style.", ""),
             ],
             keeps: String::new(),
             style: "A watercolor painting.".into(),
@@ -1513,8 +1500,8 @@ mod tests {
 
         let anime = Written {
             parts: vec![
-                part("A book lies open on a desk.", "", ""),
-                part("The picture is an anime-style illustration.", "", ""),
+                part("A book lies open on a desk.", ""),
+                part("The picture is an anime-style illustration.", ""),
             ],
             keeps: String::new(),
             style: "An anime illustration.".into(),

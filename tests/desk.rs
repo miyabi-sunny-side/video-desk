@@ -798,7 +798,7 @@ async fn words_become_a_video() {
         asked[0]["order"],
         json!([
             "pictures", "setting", "scene", "steps", "camera", "keeps", "sounds", "words", "does",
-            "how", "seconds", "back"
+            "how", "seconds"
         ]),
         "the order the LLM writes its answer in: the user's own words before their translation"
     );
@@ -818,10 +818,7 @@ async fn words_become_a_video() {
          non_diegetic_music: N/A",
         "put together from the LLM's parts, with background music ruled out"
     );
-    assert_eq!(
-        job["gist"], "「猫が振り向く」の動画です。",
-        "the steps said back"
-    );
+    assert!(job.get("gist").is_none(), "no redundant gist field");
 
     let graph = rig.graph();
     assert_eq!(graph["133"]["class_type"], "MiniMaxH3ImageToVideo");
@@ -1022,7 +1019,7 @@ async fn the_pictures_of_an_earlier_job_can_be_used_again() {
     assert_eq!(job["pictures"]["first"]["width"], 64);
     assert_eq!(job["pictures"]["last"], Value::Null);
     assert_eq!(job["prompt"], "今度は手を振る", "raw: as written");
-    assert_eq!(job["gist"], Value::Null);
+    assert!(job.get("gist").is_none());
     assert_eq!(
         rig.posts("llm", "/v1/chat/completions").len(),
         1,
@@ -1097,7 +1094,7 @@ async fn an_order_that_brings_its_prompt_is_made_with_it_as_it_is() {
     );
     assert_eq!(done["instruction"], "猫が振り向く");
     assert_eq!(done["prompt"], prompt);
-    assert_eq!(done["gist"], Value::Null, "nothing was said back");
+    assert!(done.get("gist").is_none());
     assert_eq!(done["took"]["writing"], Value::Null);
 
     rig.stop_server();
@@ -1371,7 +1368,6 @@ async fn orders_that_cannot_be_made_are_refused_with_the_reason() {
 async fn words_the_llm_left_out_are_asked_for_again_and_fail_the_take_when_they_stay_out() {
     let rig = Rig::new().await;
     let order = "猫がゆっくり振り向いて、一度だけ鳴く";
-    let said = "「猫がゆっくり振り向いて、一度だけ鳴く」の動画です。";
     // the LLM hands every part of the instruction to a step but this one
     rig.set("llm_forgets", "ゆっくり振り向いて、");
     let id = rig.ordered(words(order)).await;
@@ -1388,7 +1384,13 @@ async fn words_the_llm_left_out_are_asked_for_again_and_fail_the_take_when_they_
         "Your last answer left these parts of the request out of \"setting\" and of every \
          step's \"words\": 「ゆっくり振り向いて」. Hand them out too."
     );
-    assert_eq!(job["gist"], said, "nothing is missing in the end");
+    assert!(
+        job["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("A video of: 猫がゆっくり振り向いて、一度だけ鳴く"),
+        "nothing is missing in the end"
+    );
 
     // an LLM that does not listen: the video is not made of what it wrote
     rig.set("llm_deaf", "");
@@ -3130,9 +3132,7 @@ async fn a_picture_is_changed_into_a_still_by_an_image_model() {
     assert_eq!(asked["images"].as_array().unwrap().len(), 2);
     assert_eq!(
         asked["order"],
-        json!([
-            "pictures", "parts", "keeps", "words", "says", "looks", "back"
-        ]),
+        json!(["pictures", "parts", "keeps", "words", "says", "looks"]),
         "the order the LLM writes its answer in: the user's words before their translation"
     );
     assert_eq!(
@@ -3141,7 +3141,7 @@ async fn a_picture_is_changed_into_a_still_by_an_image_model() {
          Make it: 猫の毛を白くする. It looks new. Keep the light. Everything else stays.",
         "one paragraph, with every picture named; no timeline and no line about music"
     );
-    assert_eq!(job["gist"], "「猫の毛を白くする」の絵です。");
+    assert!(job.get("gist").is_none());
 
     // ComfyUI is given the graph of the image model's family
     let graph = rig.graph();
@@ -3204,7 +3204,7 @@ async fn words_alone_make_a_still_in_the_shape_that_is_asked_for() {
     );
     assert_eq!(
         asked["order"],
-        json!(["parts", "style", "words", "says", "back"]),
+        json!(["parts", "style", "words", "says"]),
         "nothing about how a part looks: that is asked only where a picture is changed"
     );
     assert_eq!(
@@ -3269,7 +3269,12 @@ async fn words_a_still_left_out_are_asked_for_again_and_fail_the_take_when_they_
         "Your last answer left these pieces of the request out of the \"words\" of every part: \
          「首に赤いリボン」. Hand them out too."
     );
-    assert_eq!(job["gist"], "「猫の首に赤いリボンを結ぶ」の絵です。");
+    assert!(
+        job["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("Make it: 猫の首に赤いリボンを結ぶ")
+    );
 
     // an LLM that does not listen: the still is not made of what it wrote
     rig.set("llm_deaf", "");
@@ -3346,7 +3351,6 @@ async fn the_prompt_of_a_still_with_pictures_is_read_again_against_the_request()
         ),
         "a prompt the reader finds no fault in is made as it was written"
     );
-    assert_eq!(job["gist"], "「背景を浜辺にする」の絵です。");
     let checked = rig.logged("the prompt is checked");
     assert_eq!(checked.len(), 1, "{checked:?}");
     assert!(
@@ -3450,7 +3454,6 @@ async fn a_still_whose_prompt_differs_from_the_request_is_written_again_until_it
                  Keep the light. Everything else stays.";
     assert_eq!(job["prompt"], third, "the third answer is used");
     assert_eq!(rig.graph()["133"]["inputs"]["prompt"], third, "and made");
-    assert_eq!(job["gist"], "「背景を浜辺にする」の絵です。");
 
     // a reader that finds the same fault every time: after the third reading the still is
     // not made, and the user is told where its prompt differs
@@ -3506,7 +3509,6 @@ async fn a_prompt_the_reader_cannot_read_is_used_as_it_was_written() {
     let job = rig.reaches(&id, "done").await;
     let asked = rig.posts("llm", "/v1/chat/completions");
     assert_eq!(asked.len(), 2, "not written again: {asked:?}");
-    assert_eq!(job["gist"], "「背景を浜辺にする」の絵です。");
     assert_eq!(
         job["prompt"],
         format!(
@@ -3530,8 +3532,11 @@ async fn a_prompt_the_reader_cannot_read_is_used_as_it_was_written() {
     rig.set("llm_check", "Looks fine to me.");
     let id = rig.ordered(still_with_pictures("背景を浜辺にする")).await;
     let job = rig.reaches(&id, "done").await;
-    assert_eq!(
-        job["gist"], "「背景を浜辺にする」の絵です。",
+    assert!(
+        job["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("Make it: 背景を浜辺にする"),
         "nothing differs"
     );
     assert_eq!(rig.posts("llm", "/v1/chat/completions").len(), 4);
@@ -3998,12 +4003,10 @@ async fn what_a_still_of_the_third_family_takes_from_a_reference_picture_is_not_
         "parts": [
             {"words": "設定画の帽子をかぶせて、",
              "says": "Put the hat from <image2> on the head of the cat in <image1>.",
-             "looks": "A red felt hat with a wide brim sits on its head.",
-             "back": "設定画の帽子をかぶせます。"},
+             "looks": "A red felt hat with a wide brim sits on its head."},
             {"words": "毛を白くする",
              "says": "Change the fur of the cat in <image1> to white.",
-             "looks": "Its whole coat is clean white.",
-             "back": "毛を白くします。"},
+             "looks": "Its whole coat is clean white."},
         ],
         "keeps": "Keep the cat's face, its pose and the sofa in <image1> unchanged.",
     });
@@ -10659,8 +10662,8 @@ mod steps {
             "<Picture 1> shows the thing 1. <Picture 2> shows the thing 2. Make it: 帽子をかぶせる. \
              It looks new. Keep the light. Everything else stays."
         );
-        assert_eq!(steps[0]["gist"], "「帽子をかぶせる」の絵です。");
-        assert_eq!(steps[1]["gist"], "「背景を夜にする」の絵です。");
+        assert!(steps[0].get("gist").is_none());
+        assert!(steps[1].get("gist").is_none());
 
         // one graph: a conditioning for each step, a picture saved for each
         let graph = rig.graph();

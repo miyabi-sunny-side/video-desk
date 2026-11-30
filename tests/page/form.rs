@@ -87,17 +87,21 @@ async fn words_become_a_video(page: Arc<Page>, desk: Arc<Rig>) {
     );
     unfold(&page, 0).await;
     click(&page, "desk.text('詳しく', desk.detail())", Value::Null).await;
-    for said in [
-        "A video of: 猫が窓の外を見て、こちらへ振り向く",
-        "の動画です。",
-    ] {
-        page.until(
-            &format!("the detail stage says {said}"),
-            "return desk.detail().textContent.includes(arguments[0]);",
-            json!([said]),
+    page.until(
+        "the detail stage shows the written prompt",
+        "return desk.detail().textContent.includes(arguments[0]);",
+        json!(["A video of: 猫が窓の外を見て、こちらへ振り向く"]),
+    )
+    .await;
+    assert_eq!(
+        page.js(
+            "return desk.detail().querySelector('.gist') === null;",
+            Value::Null
         )
-        .await;
-    }
+        .await,
+        Value::Bool(true),
+        "no redundant gist line is rendered under the timeline"
+    );
     page.shot("done-dark", true).await;
 }
 

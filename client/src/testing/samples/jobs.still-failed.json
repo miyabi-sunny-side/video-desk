@@ -10,7 +10,6 @@
           "at": "comfyui",
           "message": "Node 'QwenImage21PixelDecode' not found. The custom node may not be installed."
         },
-        "gist": "「猫が振り向く」の絵です。",
         "id": "id-2",
         "image_model": {
           "family": "qwen-image-2.1",

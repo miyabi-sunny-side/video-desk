@@ -10,7 +10,6 @@
           "at": "llm",
           "message": "prompt が指示と食い違う所: 「背景を替えるのに、光を残すと書いています。」"
         },
-        "gist": null,
         "id": "id-2",
         "image_model": {
           "family": "minimax-h3-image",

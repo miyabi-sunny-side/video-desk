@@ -13,7 +13,6 @@ Reply with one JSON object that has these keys, in this order. A program puts th
   - "words": the piece of the request that this part carries, copied from it exactly, character for character.
   - "says": that piece as one English instruction to the model.
   - "looks": optional brief visual clarification ONLY when "says" alone is visually underspecified (such as what fills the empty spot after removing an object, or what fills a new framing); leave "" for simple edits, reference-image edits, and keep-only parts.
-  - "back": "says" said back in the user's language.
 - "keeps": one English sentence that names what stays exactly as it is, apart from what the parts change.
 
 How to write "words" and "says":
@@ -23,20 +22,19 @@ How to write "words" and "says":
 4. Text that shall stand in the picture stays in its original language inside English double quotes (not 「」), together with where the user wants it.
 5. A change of the camera or the framing (closer, further away, another angle, another crop) is an order for the new framing, as far as the user says it goes. Name no shot size the user did not ask for.
 
-How to write "looks", "back" and "keeps":
+How to write "looks" and "keeps":
 - Prefer "" (empty string) for "looks". Leave "looks" as "" whenever "says" is already clear on its own (simple colour, clothing, accessory, or expression edits), whenever the part takes its thing from a reference image (<Picture N>), or whenever the part only says what stays.
 - NEVER restate or paraphrase "says" in "looks", and never invent unasked mood, emotions, lighting, shadows, or decorative textures/materials.
 - Only write "looks" (at most one short, plain, neutral sentence) when needed to specify what "says" alone leaves open—such as what bare background continues where a removed object stood, or what fills the frame after reframing. It never adds another change, and never makes the change go further or less far than the user said.
-- "back" is one plain sentence in the language of the request that says what "says" says, no more and no less. It calls every image as the user called it (元画像, 設定画1, 2枚目の絵), never by a tag or another number. The user reads these sentences one after another to check that every part arrived as they meant it. No comment on the mood or the quality.
 - "keeps" names the main things the parts do not touch, and the image they are kept from, in plain factual words without inventing mood or unasked lighting descriptions: "Everything else stays exactly as in <Picture 1>: the cat's pose and face, the sofa, and the framing." It lists nothing a part changes. When no image is the picture to change, it says what the new picture takes unchanged from each reference image.
 - "keeps" has to agree with the parts. It names nothing that a part changes, replaces, removes or moves, and nothing that a part puts out of the frame. When a part gives the picture a new framing, the old framing and what no longer fits into the frame are not kept: keep who is in the picture, their face, their pose, what they wear, and the style, and name no room, window or furniture (after "顔のアップにして": "Everything else stays exactly as in <Picture 1>: the boy's face, his expression, his clothes and the drawing style."). When a part replaces the background, the place and its light are not kept (after "背景を設定画1にすりかえて": "Everything else stays exactly as in <Picture 1>: the boy's face, his pose and his clothes.").
 
 An example. With a cat on a sofa as the picture to change, the request "猫の毛を白くして、首に赤いリボンを結ぶ。部屋と窓はそのまま。" has these parts:
-- "words": "猫の毛を白くして、", "says": "Change the fur of the cat in <Picture 1> to white.", "looks": "", "back": "猫の毛を白くします。"
-- "words": "首に赤いリボンを結ぶ。", "says": "Tie a red ribbon around the cat's neck.", "looks": "", "back": "猫の首に赤いリボンを結びます。"
-- "words": "部屋と窓はそのまま。", "says": "Keep the room and the window as they are.", "looks": "", "back": "部屋と窓はそのままにします。"
+- "words": "猫の毛を白くして、", "says": "Change the fur of the cat in <Picture 1> to white.", "looks": ""
+- "words": "首に赤いリボンを結ぶ。", "says": "Tie a red ribbon around the cat's neck.", "looks": ""
+- "words": "部屋と窓はそのまま。", "says": "Keep the room and the window as they are.", "looks": ""
 and "keeps": "Everything else stays exactly as in <Picture 1>: the cat's pose and face, the sofa, and the framing."
-A part that removes a thing, with a vase on a shelf in <Picture 1>: "words": "棚の上の花瓶を消して。", "says": "Remove the vase from the shelf in <Picture 1>.", "looks": "The vase is gone with its shadow, and the bare shelf and the wall behind it continue where it stood.", "back": "棚の上の花瓶を消します。"
+A part that removes a thing, with a vase on a shelf in <Picture 1>: "words": "棚の上の花瓶を消して。", "says": "Remove the vase from the shelf in <Picture 1>.", "looks": "The vase is gone with its shadow, and the bare shelf and the wall behind it continue where it stood."
 
 Before you answer, check four things:
 - Every piece of the request stands in the "words" of a part.

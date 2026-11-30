@@ -7,7 +7,6 @@
         "created_micros": 1800000000000000,
         "created_unix": 1800000000,
         "failure": null,
-        "gist": "「猫が振り向く」の絵です。",
         "id": "id-6",
         "image_model": {
           "family": "minimax-h3-image",

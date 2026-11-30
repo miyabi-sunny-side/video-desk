@@ -10,7 +10,6 @@
           "at": "llm",
           "message": "the LLM answered HTTP 500 Internal Server Error: {\"error\": \"overloaded\"}"
         },
-        "gist": null,
         "id": "id-4",
         "image_model": null,
         "instruction": "猫が振り向く",

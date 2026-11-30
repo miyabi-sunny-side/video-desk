@@ -403,7 +403,6 @@ fn schema(refs: usize, allowed_seconds: &[u32]) -> Box<RawValue> {
         text("does"),
         text("how"),
         ("seconds", r#"{"type":"number"}"#.to_owned()),
-        text("back"),
     ]);
     let mut fields: Vec<(&str, String)> = vec![
         ("pictures", object(&shown)),
@@ -437,8 +436,6 @@ pub struct Step {
     pub how: String,
     /// How long the LLM thinks it takes.
     pub seconds: f64,
-    /// The step said back in the user's language.
-    pub back: String,
 }
 
 /// What the LLM wrote: the parts of a prompt.
@@ -609,29 +606,6 @@ impl Written {
         missed.extend(left_out(timeline, &all));
         missed
     }
-
-    /// Every step said back in the user's language, one sentence after the other: what the
-    /// user reads to check the answer against their request.
-    #[must_use]
-    pub fn said(&self) -> String {
-        said(self.steps.iter().map(|step| step.back.as_str()))
-    }
-}
-
-/// What was said back, one sentence after the other.
-pub(crate) fn said<'a>(backs: impl Iterator<Item = &'a str>) -> String {
-    // what was cut out of the middle of a sentence is said back with its comma
-    backs
-        .map(|back| back.trim_end_matches(['、', '，', ',', ' ']))
-        .filter(|back| !back.is_empty())
-        .map(|back| {
-            if back.ends_with(['。', '！', '？', '!', '?', '.']) {
-                back.to_owned()
-            } else {
-                format!("{back}。")
-            }
-        })
-        .collect()
 }
 
 /// Why an answer is not used when it still leaves the parts `missed` of the request out after
@@ -1077,7 +1051,6 @@ fn step(entry: &Value) -> Option<(String, Step)> {
             does,
             how: english(entry["how"].as_str()),
             seconds: entry["seconds"].as_f64().unwrap_or(0.0),
-            back: one_line(entry["back"].as_str()),
         };
         (entry["words"].as_str().unwrap_or("").to_owned(), step)
     })
@@ -1194,7 +1167,6 @@ mod tests {
             does: does.into(),
             how: how.into(),
             seconds,
-            back: String::new(),
         }
     }
 
@@ -1246,8 +1218,12 @@ mod tests {
         );
         assert_eq!(
             steps["items"]["required"],
-            json!(["words", "does", "how", "seconds", "back"]),
-            "the user's own words first, then their translation"
+            json!(["words", "does", "how", "seconds"]),
+            "the user's own words first, then their translation (no redundant back-translation)"
+        );
+        assert!(
+            steps["items"]["properties"].get("back").is_none(),
+            "back field must not be requested from LLM"
         );
         assert!(body.get("model").is_none(), "no model unless one is set");
     }
@@ -1255,7 +1231,7 @@ mod tests {
     #[test]
     fn the_answer_is_asked_for_in_the_order_the_llm_has_to_think_in() {
         // the LLM writes its keys in the order the schema names them: the user's own words
-        // before their translation, the translation before it is said back
+        // before their translation
         let sights = [
             Sight {
                 role: Role::Reference(1),
@@ -1281,7 +1257,6 @@ mod tests {
                 "does",
                 "how",
                 "seconds",
-                "back",
                 "camera",
                 "keeps",
                 "sounds",
@@ -1474,10 +1449,7 @@ mod tests {
         assert_eq!(
             written.steps,
             [
-                Step {
-                    back: "猫が振り向きます。".into(),
-                    ..step("The cat turns its head.", "Its ears follow.", 2.0)
-                },
+                step("The cat turns its head.", "Its ears follow.", 2.0),
                 step("It says \"にゃあ\"", "", 0.0),
             ],
             "on one line each, in English quotes; a step that says nothing is left out"
@@ -1652,30 +1624,6 @@ mod tests {
     }
 
     #[test]
-    fn the_steps_are_said_back() {
-        let said = written(vec![
-            Step {
-                back: "猫が振り向きます。".into(),
-                ..step("The cat turns.", "", 1.0)
-            },
-            step("It waits.", "", 1.0),
-            Step {
-                back: "一度だけ鳴きます".into(),
-                ..step("It meows once.", "", 1.0)
-            },
-            Step {
-                back: "それから座り、".into(),
-                ..step("Then it sits down.", "", 1.0)
-            },
-        ]);
-        assert_eq!(
-            said.said(),
-            "猫が振り向きます。一度だけ鳴きます。それから座り。"
-        );
-        assert_eq!(written(vec![step("It rains.", "", 1.0)]).said(), "");
-    }
-
-    #[test]
     fn an_answer_that_leaves_parts_out_is_turned_down_with_them() {
         assert_eq!(
             unfinished(&strings(&["ゆっくりと", "一度だけ鳴く"])),
@@ -1847,19 +1795,16 @@ mod tests {
                     does: "She waves at the camera".into(),
                     how: "with a bright smile.".into(),
                     seconds: 5.0,
-                    back: "手を振る".into(),
                 },
                 Step {
                     does: "She spins around quickly".into(),
                     how: "her pleated skirt flaring.".into(),
                     seconds: 5.0,
-                    back: "素早く回る".into(),
                 },
                 Step {
                     does: "She strikes a finishing pose".into(),
                     how: "raising her right hand.".into(),
                     seconds: 5.0,
-                    back: "決めポーズをする".into(),
                 },
             ],
             camera: "Static wide camera.".into(),

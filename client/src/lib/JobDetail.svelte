@@ -235,7 +235,7 @@
     still ? null : rerollQualityLabel(rerollOpts),
   );
   const steps = $derived([
-    { instruction: job.instruction, prompt: job.prompt, gist: job.gist },
+    { instruction: job.instruction, prompt: job.prompt },
     ...(job.steps ?? []),
   ]);
   const stepModels = $derived(
@@ -744,18 +744,12 @@
           <span class="part">タイムライン</span>{job.instruction}
         </p>
       {/if}
-      {#if !anyMade && !finished && job.gist}
-        <p class="gist">{job.gist}</p>
-      {/if}
     {:else if steps.length === 1}
       <p class="words">
         {job.instruction ||
           job.setting ||
           (isImportedKeyframe ? "画像から追加したキーフレーム" : "")}
       </p>
-      {#if !anyMade && !finished && job.gist}
-        <p class="gist">{job.gist}</p>
-      {/if}
     {:else}
       <ol class="words steps">
         {#each steps as step, k (k)}
@@ -1319,7 +1313,7 @@
       {/if}
 
       <!-- 4. Technical details & reference pictures (collapsed by default) -->
-      {#if pictures.length > 0 || job.failure || job.prompt || (job.clip_prompts?.length ?? 0) > 0 || (job.refmods?.length ?? 0) > 0 || (job.loras?.length ?? 0) > 0 || job.control_video || job.bgm || job.gist || with_ || several}
+      {#if pictures.length > 0 || job.failure || job.prompt || (job.clip_prompts?.length ?? 0) > 0 || (job.refmods?.length ?? 0) > 0 || (job.loras?.length ?? 0) > 0 || job.control_video || job.bgm || with_ || several}
         <details>
           <summary>詳しく</summary>
           {#if pictures.length > 0}
@@ -1343,9 +1337,7 @@
           {#if steps.length > 1}
             {#each steps as step, k (k)}
               <p class="said">
-                {k + 1} 行目{stepModels[k]
-                  ? `（${stepModels[k]}）`
-                  : ""}{step.gist ? `：${step.gist}` : ""}
+                {k + 1} 行目{stepModels[k] ? `（${stepModels[k]}）` : ""}
               </p>
               {#if step.prompt}
                 <pre>{step.prompt}</pre>
@@ -1361,17 +1353,11 @@
               </div>
             {/if}
           {:else if !still && job.clip_prompts && job.clip_prompts.length > 1}
-            {#if (finished || anyMade) && job.gist}
-              <p class="said">{job.gist}</p>
-            {/if}
             {#each job.clip_prompts as clipPrompt, k (k)}
               <p class="said">クリップ {k + 1}</p>
               <pre>{clipPrompt}</pre>
             {/each}
           {:else}
-            {#if (finished || anyMade) && job.gist}
-              <p class="said">{job.gist}</p>
-            {/if}
             {#if job.prompt}
               <pre>{job.prompt}</pre>
             {/if}
@@ -1554,12 +1540,6 @@
   .steps
     margin: 0
     padding-left: 1.5em
-
-  .gist
-    overflow-wrap: anywhere
-    color: var(--c-muted)
-    font-size: var(--fs-sm)
-    white-space: pre-line
 
   .state-line
     display: flex

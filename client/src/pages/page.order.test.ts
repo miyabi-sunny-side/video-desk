@@ -98,7 +98,8 @@ it("a video in the making shows where it stands and can be stopped", async () =>
     expect(standing(cardOf("一本目"))).toMatch(/生成中 \d:\d\d/),
   );
   const d1 = await unfold(cardOf("一本目"));
-  expect(d1.textContent).toContain("「一本目」の動画です。");
+  expect(d1.querySelector(".gist")).toBeNull();
+  expect(d1.textContent).toContain("一本目");
   expect(standing(cardOf("二本目"))).toBe("順番待ち");
 
   const d2 = await unfold(cardOf("二本目"));

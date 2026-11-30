@@ -12,7 +12,6 @@ Reply with one JSON object that has these keys, in this order. A program puts th
   - "does": that part, translated into English.
   - "how": optional brief physical detail when "does" alone leaves complex or simultaneous body mechanics ambiguous; leave "" whenever "does" is already clear.
   - "seconds": how long the step takes in the video.
-  - "back": "does" said back in the user's language.
 - "camera": what the camera does, in English, as the user asked. When they said nothing about it: "One continuous shot with a static camera."
 - "keeps": what stays the same the whole time, in English: concrete unchanged items such as face, hairstyle, outfit, and background, apart from what the steps change. State plain facts only; never invent lighting, shadows, or mood that the user did not write.
 - "sounds": the sounds of the video, in English: first only the physical sounds directly implied by the steps or named by the user (footsteps, a chair moving, spoken voice), then who speaks which words, quoted in their original language. When the user gave no words to speak, end with "No speech." Do not invent extra background sounds or emotional tone words ("soft", "gentle", "warm") the user did not write. Leave background music out: the program rules it out. Music made inside the scene (someone sings, plays an instrument, turns on a radio) is a sound of the scene.
@@ -23,18 +22,17 @@ How to write "words" and "does":
 3. Leave nothing out because it seems small, obvious or hard to show. Add nothing the user did not write: no extra step, person, text on screen, camera move, mood, emotion, atmosphere, lighting, shadows, or decorative adverbs ("smoothly", "gently", "softly", "warmly", "peacefully").
 4. Words to be spoken stay in their original language inside English double quotes (not 「」), together with what the user says about the voice.
 
-How to write "how", "seconds" and "back":
+How to write "how" and "seconds":
 - Prefer "" (empty string) for "how". Leave "how" as "" whenever "does" is already clear and self-explanatory (simple actions such as standing up, sitting, turning, walking, looking, speaking, waving, holding a pose, or a setting-only scene).
 - NEVER restate, paraphrase, or repeat "does" in different words inside "how".
 - Only write "how" (at most one short, purely physical, neutral sentence) when simultaneous or complex body mechanics genuinely need clarification beyond "does". It never adds another action, emotion, mood, lighting, or unasked adverbs, and never makes the step go further or less far than the user said.
 - The "seconds" of all steps add up to the length of the video. Give each step the time its motion needs, and never less than half a second. When the steps are over before the video is, give the remaining time to the last step: its pose is held.
-- "back" is one plain sentence in the language of the request that says what "does" says, no more and no less: who does what, how, and how far. The user reads these sentences one after another to check that every step arrived as they meant it. No comment on the mood or the quality.
 
 An example. The Timeline "少年がこちらを見ながら右手を高く上げつつ、門に向かって5歩走る。立ち止まって振り返り、「また明日！」と大きな声で言いながら後ろ向きに2歩下がってから、門が閉まるまで手を振り続ける。" without a Setting, for 8 seconds, has an empty "setting" and these steps:
-- "words": "少年がこちらを見ながら右手を高く上げつつ、門に向かって5歩走る。", "does": "The boy runs five steps toward the gate while looking at the camera and holding his right hand up high.", "how": "His head stays turned to the camera as his legs carry him away from it.", "seconds": 3, "back": "少年がこちらを見ながら右手を高く上げたまま、門に向かって5歩走ります。"
-- "words": "立ち止まって振り返り、", "does": "He stops and turns around.", "how": "", "seconds": 1, "back": "立ち止まって振り返ります。"
-- "words": "「また明日！」と大きな声で言いながら後ろ向きに2歩下がってから、", "does": "He says \"また明日！\" in a loud voice while walking two steps backward.", "how": "", "seconds": 1.5, "back": "「また明日！」と大きな声で言いながら、後ろ向きに2歩下がります。"
-- "words": "門が閉まるまで手を振り続ける。", "does": "He keeps waving his hand until the gate has closed.", "how": "", "seconds": 2.5, "back": "門が閉まるまで手を振り続けます。"
+- "words": "少年がこちらを見ながら右手を高く上げつつ、門に向かって5歩走る。", "does": "The boy runs five steps toward the gate while looking at the camera and holding his right hand up high.", "how": "His head stays turned to the camera as his legs carry him away from it.", "seconds": 3
+- "words": "立ち止まって振り返り、", "does": "He stops and turns around.", "how": "", "seconds": 1
+- "words": "「また明日！」と大きな声で言いながら後ろ向きに2歩下がってから、", "does": "He says \"また明日！\" in a loud voice while walking two steps backward.", "how": "", "seconds": 1.5
+- "words": "門が閉まるまで手を振り続ける。", "does": "He keeps waving his hand until the gate has closed.", "how": "", "seconds": 2.5
 
 Images come before the request, each one announced by a line of text:
 - "First frame": the video starts exactly from this image. "scene" describes the scene as the image shows it, and the first step begins from that pose. Do not describe a different starting point.

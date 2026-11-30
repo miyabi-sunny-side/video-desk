@@ -149,7 +149,6 @@ export interface Step {
   refs: Picture[];
   /** What the image model is given for it, once it is written. */
   prompt: string | null;
-  gist: string | null;
   /** For a still of templates, the image model of its template: its takes are made with it. */
   model?: ImageModel;
 }
@@ -193,7 +192,6 @@ export interface Job {
   midway?: string[];
   /** How it comes by its prompt: `given` when the prompt came with the order, beside the instruction. */
   wording: "written" | "given";
-  gist: string | null;
   /** What the take it shows made. */
   video: string | null;
   took: Took;

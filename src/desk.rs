@@ -44,8 +44,8 @@ use tracing::{info, warn};
 /// How often ComfyUI is asked where a video stands.
 const POLL: Duration = Duration::from_secs(1);
 
-/// Pairs of `(prompt, gist)` produced by the LLM, plus an optional auto-selected video duration.
-type WordedOutput = (Vec<(String, String)>, Option<u32>);
+/// Prompts produced by the LLM, plus an optional auto-selected video duration.
+type WordedOutput = (Vec<String>, Option<u32>);
 /// Who a take waits for while prompts of others are in ComfyUI's queue.
 const COMFYUI: &str = "ComfyUI";
 /// How many polls in a row ComfyUI may leave unanswered before the job is given up.
@@ -2681,7 +2681,6 @@ impl Desk {
                 instruction: step.instruction.trim().to_owned(),
                 refs,
                 prompt: None,
-                gist: None,
                 model: None,
             });
         }
@@ -2966,7 +2965,6 @@ impl Desk {
             },
             prompt: worded.prompt,
             clip_prompts: worded.clip_prompts,
-            gist: None,
             label,
             place: 0,
             model,
@@ -4323,34 +4321,22 @@ impl Desk {
                         job.seconds = chosen;
                     }
                     info!(job = %id, seconds, ?words, chosen_seconds, "the prompt is written");
-                    let said = |gist: String| Some(gist).filter(|gist| !gist.is_empty());
                     if let Words::In(tags) = words {
-                        let (prompts, gists) = worded
-                            .into_iter()
-                            .map(|(prompt, gist)| (prompt, said(gist)))
-                            .unzip();
                         job.others.retain(|other| other.tags != tags);
                         job.others.push(job::Worded {
                             tags,
-                            prompts,
-                            gists,
+                            prompts: worded,
                         });
                     } else if job.kind == Kind::Video && worded.len() > 1 {
-                        let gist = worded.first().and_then(|(_, gist)| said(gist.clone()));
-                        let clip_prompts: Vec<String> =
-                            worded.into_iter().map(|(prompt, _)| prompt).collect();
-                        job.prompt = clip_prompts.first().cloned();
-                        job.clip_prompts = clip_prompts;
-                        job.gist = gist;
+                        job.prompt = worded.first().cloned();
+                        job.clip_prompts = worded;
                     } else {
                         let mut worded = worded.into_iter();
-                        let (prompt, gist) = worded.next().unwrap_or_default();
+                        let prompt = worded.next().unwrap_or_default();
                         job.prompt = Some(prompt);
-                        job.gist = said(gist);
                         // the prompts of the steps after the first, in the same breath
-                        for (step, (prompt, gist)) in job.steps.iter_mut().zip(worded) {
+                        for (step, prompt) in job.steps.iter_mut().zip(worded) {
                             step.prompt = Some(prompt);
-                            step.gist = said(gist);
                         }
                     }
                     // the takes it was written for; those of another form wait for their own
@@ -4878,7 +4864,6 @@ impl Desk {
                     does: "The scene holds as described.".into(),
                     how: String::new(),
                     seconds: f64::from(run.ask.seconds),
-                    back: String::new(),
                 };
                 return Ok((base.into_written(vec![hold], Vec::new()), 0));
             }
@@ -5294,19 +5279,14 @@ impl Desk {
                         effective_seconds,
                         job.pictures.last.is_some(),
                     );
-                    let gist = written.said();
-                    let pairs = split
+                    let prompts = split
                         .into_iter()
-                        .enumerate()
-                        .map(|(i, clip)| {
+                        .map(|clip| {
                             let tagged = rewrite::with_tags(&clip, refs, &written.shows);
-                            (
-                                job.background.apply_video(&tagged),
-                                if i == 0 { gist.clone() } else { String::new() },
-                            )
+                            job.background.apply_video(&tagged)
                         })
                         .collect();
-                    Ok((pairs, chosen))
+                    Ok((prompts, chosen))
                 } else {
                     let tagged = rewrite::with_tags(
                         &written.prompt(effective_seconds),
@@ -5314,7 +5294,7 @@ impl Desk {
                         &written.shows,
                     );
                     let prompt = job.background.apply_video(&tagged);
-                    Ok((vec![(prompt, written.said())], chosen))
+                    Ok((vec![prompt], chosen))
                 }
             }
             Kind::Still => {
@@ -5365,7 +5345,7 @@ impl Desk {
         refs: &[Picture],
         seed: u64,
         tags: Tags,
-    ) -> Result<(String, String), String> {
+    ) -> Result<String, String> {
         let base = job.pictures.base.as_ref().filter(|_| k == 0);
         let unseen = k > 0;
         // the reference pictures are counted from the picture to change, shown or not
@@ -5399,7 +5379,7 @@ impl Desk {
         } else {
             prompt
         };
-        Ok((prompt, written.said()))
+        Ok(prompt)
     }
 
     /// The image model a still is made with: `chosen`, the one of its take or its job; a
@@ -6502,7 +6482,6 @@ fn imported_keyframe_job(
         wording: Wording::Given,
         prompt: None,
         clip_prompts: Vec::new(),
-        gist: None,
         label,
         place: 0,
         model: None,

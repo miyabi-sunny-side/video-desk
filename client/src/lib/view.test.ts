@@ -85,7 +85,6 @@ function flat(patch: Partial<Job>): Job {
     failure: null,
     prompt: "A cat turns.",
     wording: "written",
-    gist: "猫が振り向きます。",
     video: "video/desk/20261124-153012-2abc_00001_.mp4",
     took: { writing: 8, waiting: 6, swapping: null, generating: 160 },
     label: "default",
@@ -287,7 +286,6 @@ describe("usual", () => {
       instruction: "帽子をかぶせる",
       refs: [],
       prompt: null,
-      gist: null,
     };
     const still = (generating: number, steps: number) =>
       job({
@@ -1189,9 +1187,8 @@ describe("a still of steps", () => {
             { file: "step2-ref1.png", width: 1, height: 1, name: "帽子.png" },
           ],
           prompt: "Put the hat on.",
-          gist: "帽子をかぶせます。",
         },
-        { instruction: "背景を夜にする", refs: [], prompt: null, gist: null },
+        { instruction: "背景を夜にする", refs: [], prompt: null },
       ],
     });
     const back = draftFrom(made, INFO, "本体 A");
@@ -1849,7 +1846,6 @@ describe("chained videos and direct prompts", () => {
         clip_prompts: ["Clip 1.", "Clip 2.", "Clip 3."],
         chain_clips: 3,
         wording: "given",
-        gist: null,
         video: "video.mp4",
         took: {
           writing: null,
@@ -1906,7 +1902,6 @@ describe("chained videos and direct prompts", () => {
         failure: null,
         prompt: "She dances.",
         wording: "written",
-        gist: null,
         video: "video.mp4",
         took: { writing: null, waiting: null, swapping: null, generating: 10 },
         label: "default",

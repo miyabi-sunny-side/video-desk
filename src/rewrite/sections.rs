@@ -972,7 +972,6 @@ fn section_schema() -> Box<RawValue> {
         text("does"),
         text("how"),
         ("seconds", r#"{"type":"number"}"#.to_owned()),
-        text("back"),
     ]);
     let schema = object(&[
         ("setting", format!(r#"{{"type":"array","items":{TEXT}}}"#)),
@@ -1511,7 +1510,6 @@ mod tests {
                 does: "She steps forward with her right foot.".into(),
                 how: String::new(),
                 seconds: 5.0,
-                back: "右足を一歩前に踏み出します。".into(),
             }],
             camera: STILL_CAMERA.into(),
             keeps: "Her white hoodie.".into(),
@@ -1557,9 +1555,15 @@ mod tests {
         named_in_order(
             &raw[raw.find("\"schema\":").expect("schema")..],
             &[
-                "setting", "steps", "words", "does", "how", "seconds", "back", "camera", "keeps",
-                "sounds",
+                "setting", "steps", "words", "does", "how", "seconds", "camera", "keeps", "sounds",
             ],
+        );
+        assert!(
+            val["response_format"]["json_schema"]["schema"]["properties"]["steps"]["items"]
+                ["properties"]
+                .get("back")
+                .is_none(),
+            "section schema must not request back field"
         );
         let content = val["messages"][1]["content"].as_array().expect("parts");
         assert!(
@@ -1574,8 +1578,7 @@ mod tests {
                 "words": "「行くよ！」と叫んでターンする。",
                 "does": "She shouts \"行くよ！\" and spins around.",
                 "how": "",
-                "seconds": 10.0,
-                "back": "「行くよ！」と叫んでターンします。"
+                "seconds": 10.0
             }],
             "camera": "The camera pushes in slowly.",
             "keeps": "Her white hoodie. Bright tile floor.",
@@ -1594,10 +1597,6 @@ mod tests {
         assert!(
             written.sounds.contains("Footsteps.")
                 && written.sounds.contains("She shouts \"行くよ！\".")
-        );
-        assert_eq!(
-            written.said(),
-            "右足を一歩前に踏み出します。「行くよ！」と叫んでターンします。"
         );
     }
 

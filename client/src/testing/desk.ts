@@ -518,7 +518,6 @@ export function fakeDesk(options: { info?: string } = {}) {
           instruction: String(value),
           refs: [],
           prompt: null,
-          gist: null,
         });
         continue;
       }
@@ -752,7 +751,6 @@ export function fakeDesk(options: { info?: string } = {}) {
       instruction: step.name,
       refs: copies(step.refs, (n) => `step${k + 2}-ref${n}.png`),
       prompt: step.prompt,
-      gist: null,
       model: modelOf(step),
     }));
     const { base } = picturesOf(form);
@@ -1165,7 +1163,6 @@ export function fakeDesk(options: { info?: string } = {}) {
       one.wording = "given";
       one.prompt = null;
       (one as unknown as Record<string, unknown>).prompt_id = null;
-      one.gist = null;
       one.image_model = null;
       const milestoneFlag = form.get("milestone");
       const milestone =

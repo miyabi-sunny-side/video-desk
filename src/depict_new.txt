@@ -4,7 +4,6 @@ Reply with one JSON object that has these keys, in this order. A program puts th
 - "parts": the request (the text after "The request:") cut into its parts, in the order the user wrote them. Each thing the user says about the picture is a part: who or what is in it, what they do, where and when it is, how it is framed, and which medium or style it has. Each part has:
   - "words": the piece of the request that this part carries, copied from it exactly, character for character.
   - "says": that piece as one English sentence that describes what one sees.
-  - "back": "says" said back in the user's language.
 - "style": the medium and the style of the picture, in English, when the user names none.
 
 How to write "words" and "says":
@@ -13,16 +12,15 @@ How to write "words" and "says":
 3. Leave nothing out because it seems small, obvious or hard to draw. Add nothing the user did not write: no extra person, animal, object, text, mood, emotion, atmosphere, lighting, shadows, or decorative detail. The picture model fills in what the user left open; what you add would outweigh the user's own words.
 4. Text that shall stand in the picture stays in its original language inside English double quotes (not 「」), together with the surface it stands on.
 
-How to write "back" and "style":
-- "back" is one plain sentence in the language of the request that says what "says" says, no more and no less. The user reads these sentences one after another to check that every part arrived as they meant it.
+How to write "style":
 - "style" is one short, plain English sentence for the most natural medium only ("A natural photograph.", "A clean illustration."), written ONLY when no part already names the medium or style. Do not add unasked lighting, weather, mood, or atmosphere to "style". When any part already carries the medium or style (such as 水彩画風, アニメ調, イラスト, 写真, 3DCG), "style" MUST be "".
 
 The line "Frame:" before the request tells the shape of the picture. Arrange what the user asks for so that it fits that shape.
 
 An example. The request "窓辺で灰色の猫が丸くなって眠っていて、外は雨。水彩画風。" has these parts (the place "窓辺で" stays with the cat it locates):
-- "words": "窓辺で灰色の猫が丸くなって眠っていて、", "says": "A grey cat sleeps curled up on a windowsill.", "back": "窓辺で灰色の猫が丸くなって眠っています。"
-- "words": "外は雨。", "says": "It is raining outside the window.", "back": "外は雨が降っています。"
-- "words": "水彩画風。", "says": "The picture is a watercolor painting.", "back": "水彩画風の絵です。"
+- "words": "窓辺で灰色の猫が丸くなって眠っていて、", "says": "A grey cat sleeps curled up on a windowsill."
+- "words": "外は雨。", "says": "It is raining outside the window."
+- "words": "水彩画風。", "says": "The picture is a watercolor painting."
 and "style": "".
 
 Before you answer, check three things:

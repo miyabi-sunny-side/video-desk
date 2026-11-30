@@ -710,8 +710,8 @@ class Llm(Base):
             looks = f"It looks new, as written again with seed {data.get('seed')}." if read else "It looks new."
             # the pictures under the tags the request names them by
             tags = list(schema.get("properties", {}).get("pictures", {}).get("properties", {}))
-            parts = [{"words": words[0], "says": f"Make it: {request}", "looks": looks, "back": f"「{request}」の絵です。"},
-                     {"words": words[-1] if len(words) > 1 else "", "says": "Keep the light.", "looks": "", "back": ""}]
+            parts = [{"words": words[0], "says": f"Make it: {request}", "looks": looks},
+                     {"words": words[-1] if len(words) > 1 else "", "says": "Keep the light.", "looks": ""}]
             if not tags:
                 # as the request asks: how a part looks is told only where a picture is changed
                 for part in parts:
@@ -743,8 +743,8 @@ class Llm(Base):
                 words = request.split(forgets, 1)
             else:
                 words = [request]
-            steps = [{"words": words[0], "does": "Next it moves.", "how": "", "seconds": 3, "back": f"「{request}」の続きです。"},
-                     {"words": words[-1] if len(words) > 1 else "", "does": "Then it finishes.", "how": "", "seconds": 2, "back": ""}]
+            steps = [{"words": words[0], "does": "Next it moves.", "how": "", "seconds": 3},
+                     {"words": words[-1] if len(words) > 1 else "", "does": "Then it finishes.", "how": "", "seconds": 2}]
             reply = json.dumps({"setting": [], "steps": steps, "camera": "", "keeps": "", "sounds": ""}, ensure_ascii=False)
         else:
             # the timeline, and the setting beside it when there is one
@@ -756,8 +756,8 @@ class Llm(Base):
             # the user's words each step carries: all of them, or what stands around the forgotten part
             words = request.split(forgets, 1) if forgets and forgets in request and (too_long or not told) else [request]
             shows = {f"<Picture {n}>": f"the thing {n}" for n in range(1, 1 + sum(text.startswith("Reference image") for text in texts))}
-            steps = [{"words": words[0], "does": "It begins.", "how": "Slowly.", "seconds": 2, "back": f"「{request}」の動画です。"},
-                     {"words": words[-1] if len(words) > 1 else "", "does": "It happens.", "how": "", "seconds": 3, "back": ""}]
+            steps = [{"words": words[0], "does": "It begins.", "how": "Slowly.", "seconds": 2},
+                     {"words": words[-1] if len(words) > 1 else "", "does": "It happens.", "how": "", "seconds": 3}]
             scene = f"A video of: {request}" + (f" Set in: {setting}" if setting else "")
             payload = {"pictures": shows, "setting": [setting] if setting else [], "scene": scene, "steps": steps,
                        "camera": "A static camera.", "keeps": "Everything else.", "sounds": "A soft thud. No speech."}

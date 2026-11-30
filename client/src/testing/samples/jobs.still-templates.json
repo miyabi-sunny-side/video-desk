@@ -7,7 +7,6 @@
         "created_micros": 1800000000000000,
         "created_unix": 1800000000,
         "failure": null,
-        "gist": null,
         "id": "id-4",
         "image_model": {
           "family": "minimax-h3-image",
@@ -60,7 +59,6 @@
         "shape": "wide",
         "steps": [
           {
-            "gist": null,
             "instruction": "線を細く",
             "model": {
               "family": "p-h3-image",

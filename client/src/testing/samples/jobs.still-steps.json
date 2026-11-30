@@ -7,7 +7,6 @@
         "created_micros": 1800000000000000,
         "created_unix": 1800000000,
         "failure": null,
-        "gist": "「猫が振り向く」の絵です。",
         "id": "id-6",
         "image_model": {
           "family": "minimax-h3-image",
@@ -48,7 +47,6 @@
         "shape": "wide",
         "steps": [
           {
-            "gist": "「帽子をかぶせる」の絵です。",
             "instruction": "帽子をかぶせる",
             "prompt": "<Picture 1> shows the thing 1. <Picture 2> shows the thing 2. Make it: 帽子をかぶせる. It looks new. Keep the light. Everything else stays.",
             "refs": [
@@ -62,7 +60,6 @@
             ]
           },
           {
-            "gist": "「背景を夜にする」の絵です。",
             "instruction": "背景を夜にする",
             "prompt": "<Picture 1> shows the thing 1. Make it: 背景を夜にする. It looks new. Keep the light. Everything else stays.",
             "refs": []

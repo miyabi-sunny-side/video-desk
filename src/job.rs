@@ -162,9 +162,6 @@ pub struct Step {
     /// What the model is given for the step, written with the prompt of the job.
     #[serde(default)]
     pub prompt: Option<String>,
-    /// The LLM's account of the step, in the user's language.
-    #[serde(default)]
-    pub gist: Option<String>,
     /// The image model the step is made with, as the settings had it when it was ordered: a
     /// step a template made has the template's. `None`: that of its take ([`Job::made_with`]),
     /// as every step had before.
@@ -207,8 +204,6 @@ pub struct Worded {
     pub tags: Tags,
     /// The prompt of each step, in their order.
     pub prompts: Vec<String>,
-    /// The LLM's account of each step, in the user's language.
-    pub gists: Vec<Option<String>>,
 }
 
 /// What the LLM is to write for a job next.
@@ -673,8 +668,6 @@ pub struct Job {
     pub clip_prompts: Vec<String>,
     /// How the job comes by its prompt.
     pub wording: Wording,
-    /// The LLM's account of the video, in the user's language.
-    pub gist: Option<String>,
     /// The label the job is under.
     pub label: String,
     /// Where the job stands among the jobs under its label ([`crate::order`]): the page
@@ -770,8 +763,6 @@ struct Record {
     /// `Written` in the records from before an order could bring a prompt.
     #[serde(default)]
     wording: Wording,
-    #[serde(default)]
-    gist: Option<String>,
     #[serde(default = "label::default_id")]
     label: String,
     #[serde(default)]
@@ -889,7 +880,6 @@ impl TryFrom<Record> for Job {
             prompt: record.prompt,
             clip_prompts: record.clip_prompts,
             wording: record.wording,
-            gist: record.gist,
             label: record.label,
             place: record.place,
             model: record.model,
@@ -1668,18 +1658,16 @@ pub fn card(job: &Job) -> serde_json::Value {
             .told_in(shown)
             .and_then(|tags| job.others.iter().find(|other| other.tags == tags));
         if let Some(other) = other {
-            let mut said = other.prompts.iter().zip(&other.gists);
-            if let Some((prompt, gist)) = said.next() {
+            let mut prompts = other.prompts.iter();
+            if let Some(prompt) = prompts.next() {
                 fields.insert("prompt".into(), prompt.clone().into());
-                fields.insert("gist".into(), gist.clone().into());
             }
             if let Some(steps) = fields
                 .get_mut("steps")
                 .and_then(serde_json::Value::as_array_mut)
             {
-                for (step, (prompt, gist)) in steps.iter_mut().zip(said) {
+                for (step, prompt) in steps.iter_mut().zip(prompts) {
                     step["prompt"] = prompt.clone().into();
-                    step["gist"] = gist.clone().into();
                 }
             }
         }
@@ -1906,7 +1894,6 @@ pub(crate) fn sample(id: &str, phase: Phase) -> Job {
         prompt: None,
         clip_prompts: Vec::new(),
         wording: Wording::Written,
-        gist: None,
         label: label::DEFAULT.into(),
         place: 0,
         model: None,
@@ -2616,7 +2603,6 @@ mod tests {
             assert_eq!(job.label, "20261125-101000-2bbb");
             assert_eq!(job.place, 3);
             assert_eq!(job.prompt.as_deref(), Some("A cat turns around."));
-            assert_eq!(job.gist.as_deref(), Some("猫が振り向きます。"));
             assert_eq!(job.pictures.first.as_ref().map(|p| p.width), Some(64));
             assert_eq!(
                 job.model.as_ref().map(|m| m.unet.as_str()),
@@ -2724,7 +2710,7 @@ mod tests {
             "created_micros": 1_795_000_000_123_456_u64, "instruction": "猫が振り向く",
             "raw": false, "seconds": 5, "shape": "wide",
             "pictures": {"first": null, "last": null, "base": null, "refs": []},
-            "prompt": "A cat turns around.", "wording": "written", "gist": null,
+            "prompt": "A cat turns around.", "wording": "written",
             "label": "default", "place": 1, "model": null, "kind": "video",
             "image_model": null,
             "takes": [
@@ -2958,7 +2944,7 @@ mod tests {
             "created_micros": 1_795_000_000_123_456_u64, "instruction": "猫が振り向く",
             "raw": false, "seconds": 5, "shape": "wide",
             "pictures": {"first": null, "last": null, "base": null, "refs": []},
-            "prompt": "A cat turns around.", "wording": "written", "gist": null,
+            "prompt": "A cat turns around.", "wording": "written",
             "label": "default", "place": 1,
             "model": {"name": "本体 B", "unet": "model-b.safetensors", "steps": 20,
                       "sampler": "lcm", "scheduler": "beta"},
@@ -3050,7 +3036,6 @@ mod tests {
             asset: None,
         });
         job.prompt = Some("Make the cat in <Picture 1> white.".into());
-        job.gist = Some("猫を白くします。".into());
         job.take_mut(2).expect("a take").image_model = Some(qwen_choice());
         job
     }
@@ -3059,7 +3044,6 @@ mod tests {
         Worded {
             tags: Tags::Image,
             prompts: vec!["Make the cat white. Keep the rest unchanged.".into()],
-            gists: vec![Some("猫を白くします（Q）。".into())],
         }
     }
 
@@ -3130,7 +3114,6 @@ mod tests {
     fn the_job_writes_its_own_prompts_before_those_of_another_form() {
         let mut job = a_still_of_two_forms();
         job.prompt = None;
-        job.gist = None;
         job.take_mut(1).expect("a take").phase = Phase::Queued;
         assert_eq!(job.wanted(), Some(Words::Own));
         assert!(!job.ready_for(job.take(1).expect("a take")));
@@ -3166,7 +3149,6 @@ mod tests {
             instruction: "帽子をかぶせる".into(),
             refs: Vec::new(),
             prompt: Some("Put a hat on it.".into()),
-            gist: None,
             model: None,
         });
         assert_eq!(told(&words), Some(Tags::Image));
@@ -3193,7 +3175,7 @@ mod tests {
             shown["prompt"],
             "Make the cat white. Keep the rest unchanged."
         );
-        assert_eq!(shown["gist"], "猫を白くします（Q）。");
+        assert!(shown.get("gist").is_none());
         // every take of a still says the prompt it is sent, in the tags of its model
         assert_eq!(
             shown["takes"][0]["prompt"],
@@ -3215,12 +3197,17 @@ mod tests {
             serde_json::json!([{
                 "tags": "image",
                 "prompts": ["Make the cat white. Keep the rest unchanged."],
-                "gists": ["猫を白くします（Q）。"],
             }])
         );
         let read: Job = serde_json::from_value(kept.clone()).expect("readable");
         assert_eq!(read.others, job.others);
         assert_eq!(serde_json::to_value(&read).expect("a job is JSON"), kept);
+        // Legacy records on disk carrying gist/gists still deserialize cleanly
+        let mut legacy = kept.clone();
+        legacy["gist"] = serde_json::json!("猫を白くします。");
+        legacy["others"][0]["gists"] = serde_json::json!(["猫を白くします（Q）。"]);
+        let from_legacy: Job = serde_json::from_value(legacy).expect("legacy gist ignored");
+        assert_eq!(from_legacy.others, job.others);
         let none = serde_json::to_value(a_still_of_two_forms()).expect("a job is JSON");
         assert!(none.get("others").is_none(), "nothing written without them");
     }
@@ -3411,7 +3398,7 @@ mod tests {
             "pictures": {"first": {"file": "first.png", "width": 64, "height": 36,
                                    "name": "猫.png"},
                          "last": null, "base": null, "refs": []},
-            "prompt": "A cat turns around.", "wording": "written", "gist": "猫が振り向きます。",
+            "prompt": "A cat turns around.", "wording": "written",
             "label": "default", "place": 2,
             "model": {"name": "本体 B", "unet": "model-b.safetensors", "steps": 20,
                       "sampler": "lcm", "scheduler": "beta", "volume_db": -6},
@@ -3552,8 +3539,8 @@ mod tests {
         still["steps"] = serde_json::json!([
             {"instruction": "帽子をかぶせる",
              "refs": [{"file": "step2-ref1.png", "width": 80, "height": 40, "name": "帽子.png"}],
-             "prompt": "Put the hat of <Picture 2> on the cat in <Picture 1>.", "gist": "帽子をかぶせます。"},
-            {"instruction": "背景を海にする", "refs": [], "prompt": null, "gist": null}
+             "prompt": "Put the hat of <Picture 2> on the cat in <Picture 1>."},
+            {"instruction": "背景を海にする", "refs": [], "prompt": null}
         ]);
         still["takes"][0]["midway"] = serde_json::json!([
             "video/desk/20261127-091500-1aaa_step1_00001_.png",

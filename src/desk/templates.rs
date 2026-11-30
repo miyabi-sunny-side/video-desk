@@ -401,7 +401,6 @@ impl Desk {
                     instruction: one.name.clone(),
                     refs,
                     prompt: Some(one.text.clone()),
-                    gist: None,
                     model: Some(model.clone()),
                 });
             }
@@ -472,7 +471,6 @@ impl Desk {
             prompt: Some(first.text.clone()),
             clip_prompts: Vec::new(),
             wording: Wording::Given,
-            gist: None,
             label,
             place: 0,
             model: None,

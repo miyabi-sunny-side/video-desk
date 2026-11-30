@@ -10,7 +10,6 @@
           "at": "comfyui",
           "message": "SamplerCustomAdvanced: CUDA out of memory"
         },
-        "gist": "「猫が振り向く」の動画です。",
         "id": "id-2",
         "image_model": null,
         "instruction": "猫が振り向く",
