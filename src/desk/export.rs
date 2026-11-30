@@ -323,15 +323,72 @@ pub(crate) async fn fetch_remote_bytes(
     if bytes.len() > MAX_REMOTE_MEDIA_BYTES {
         return Err("remote media exceeds 256 MB limit".into());
     }
-    let name = trimmed
-        .split('?')
-        .next()
-        .unwrap_or(trimmed)
-        .rsplit('/')
-        .next()
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
+    let name = decode_url_filename(trimmed);
     Ok((bytes.to_vec(), name))
+}
+
+/// Percent-decodes the trailing filename segment of an HTTP(S) URL for display naming.
+pub(crate) fn decode_url_filename(url: &str) -> Option<String> {
+    let base = url.split(['?', '#']).next().unwrap_or(url);
+    let raw = base.rsplit('/').next().filter(|s| !s.is_empty())?;
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
+            && let Ok(val) = u8::from_str_radix(hex, 16)
+        {
+            out.push(val);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    Some(String::from_utf8(out).unwrap_or_else(|_| raw.to_owned()))
+}
+
+/// Validates an HTTP(S) picture URL and upgrades depot viewer/thumbnail URLs
+/// (`/view/<source>/<path>`, `/thumbs/<source>/<path>`) to their full-resolution
+/// `/files/<source>/<path>` original, returning `(primary, fallback)`.
+pub(crate) fn resolve_picture_url(url: &str) -> Result<(String, Option<String>), String> {
+    let trimmed = url.trim();
+    let rest = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("https://"))
+        .ok_or_else(|| format!("invalid image URL: {trimmed:?}"))?;
+    if trimmed.chars().any(char::is_control) {
+        return Err(format!("invalid image URL: {trimmed:?}"));
+    }
+    let scheme_len = trimmed.len() - rest.len();
+    let Some(slash) = rest.find('/') else {
+        return Ok((trimmed.to_owned(), None));
+    };
+    let origin = &trimmed[..scheme_len + slash];
+    let path_and_more = &rest[slash..];
+    let path = path_and_more
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(path_and_more);
+    for prefix in ["/view/", "/thumbs/"] {
+        if let Some(tail) = path.strip_prefix(prefix)
+            && let Some((source, file)) = tail.split_once('/')
+            && !source.is_empty()
+            && !file.is_empty()
+        {
+            let upgraded = format!("{origin}/files/{tail}");
+            return Ok((upgraded, Some(trimmed.to_owned())));
+        }
+    }
+    if let Some(tail) = path.strip_prefix("/files/")
+        && !tail.is_empty()
+        && path_and_more.contains("download=")
+    {
+        return Ok((format!("{origin}/files/{tail}"), None));
+    }
+    Ok((trimmed.to_owned(), None))
 }
 
 fn looks_like_direct_audio_url(url: &str) -> bool {
@@ -699,6 +756,49 @@ mod tests {
         assert_eq!(
             stamp_after("20261130-050001", Some("20261130-050000-3")),
             "20261130-050001"
+        );
+    }
+
+    #[test]
+    fn resolve_picture_url_upgrades_depot_view_and_thumb_urls_to_files() {
+        assert_eq!(
+            resolve_picture_url("http://agent-hub:5015/view/comfyui/moca.png").unwrap(),
+            (
+                "http://agent-hub:5015/files/comfyui/moca.png".into(),
+                Some("http://agent-hub:5015/view/comfyui/moca.png".into()),
+            )
+        );
+        assert_eq!(
+            resolve_picture_url("http://agent-hub:5015/thumbs/comfyui/sub/a%201.png?v=123-456")
+                .unwrap(),
+            (
+                "http://agent-hub:5015/files/comfyui/sub/a%201.png".into(),
+                Some("http://agent-hub:5015/thumbs/comfyui/sub/a%201.png?v=123-456".into()),
+            )
+        );
+        assert_eq!(
+            resolve_picture_url("http://agent-hub:5015/files/comfyui/moca.png?download=1").unwrap(),
+            ("http://agent-hub:5015/files/comfyui/moca.png".into(), None)
+        );
+        assert_eq!(
+            resolve_picture_url("https://example.com/pic.webp?w=800").unwrap(),
+            ("https://example.com/pic.webp?w=800".into(), None)
+        );
+        assert!(resolve_picture_url("file:///etc/passwd").is_err());
+        assert!(resolve_picture_url("javascript:alert(1)").is_err());
+    }
+
+    #[test]
+    fn decode_url_filename_decodes_utf8_percent_escapes() {
+        assert_eq!(
+            decode_url_filename(
+                "http://agent-hub:5015/files/comfyui/%E3%83%A2%E3%82%AB%201.png?download=1"
+            ),
+            Some("モカ 1.png".into())
+        );
+        assert_eq!(
+            decode_url_filename("https://example.com/plain.jpg"),
+            Some("plain.jpg".into())
         );
     }
 }

@@ -12,6 +12,7 @@ import {
   formSlot,
   goneAt,
   imageModelFor,
+  imageUrls,
   images,
   stillName,
   wanted,
@@ -2070,5 +2071,49 @@ describe("slotId", () => {
     const chosenFor = { ref: 1 };
     expect(slotId(chosenFor, 1)).toBe("slot-more");
     expect(slotId(chosenFor, 3)).toBe("slot-ref-1");
+  });
+});
+
+describe("imageUrls", () => {
+  const dataOf = (map: Record<string, string>) => ({
+    getData: (type: string) => map[type] ?? "",
+  });
+
+  it("deduplicates depot viewer and thumbnail URLs dragged from a single card", () => {
+    const dt = dataOf({
+      "text/uri-list": "http://agent-hub:5015/view/comfyui/moca.png\r\n",
+      "text/html":
+        '<a href="http://agent-hub:5015/view/comfyui/moca.png"><img src="http://agent-hub:5015/thumbs/comfyui/moca.png?v=123"></a>',
+    });
+    expect(imageUrls(dt, true)).toEqual([
+      "http://agent-hub:5015/view/comfyui/moca.png",
+    ]);
+  });
+
+  it("extracts plain-text HTTP(S) URLs and ignores ordinary text", () => {
+    expect(
+      imageUrls(
+        dataOf({
+          "text/plain":
+            "http://agent-hub:5015/files/threejs/a.png\nhttp://agent-hub:5015/files/threejs/b.png",
+        }),
+        true,
+      ),
+    ).toEqual([
+      "http://agent-hub:5015/files/threejs/a.png",
+      "http://agent-hub:5015/files/threejs/b.png",
+    ]);
+    expect(
+      imageUrls(
+        dataOf({
+          "text/plain":
+            "http://agent-hub:5015/files/threejs/a.png\nhttp://agent-hub:5015/files/threejs/b.png",
+        }),
+        false,
+      ),
+    ).toEqual(["http://agent-hub:5015/files/threejs/a.png"]);
+    expect(
+      imageUrls(dataOf({ "text/plain": "これは検索ワードです" }), true),
+    ).toEqual([]);
   });
 });

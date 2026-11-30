@@ -505,6 +505,91 @@ export function images(
   return many ? files : files.slice(0, 1);
 }
 
+function canonicalImageKey(raw: string): string {
+  try {
+    const parsed = new URL(raw);
+    const match = parsed.pathname.match(/^\/(?:view|thumbs|files)\/(.+)$/);
+    if (match) {
+      return `${parsed.origin}/files/${match[1]}`;
+    }
+    return parsed.href;
+  } catch {
+    return raw;
+  }
+}
+
+function unescapeHtmlAttr(text: string): string {
+  return text.replace(/&amp;/g, "&");
+}
+
+/**
+ * HTTP(S) image or depot URLs found in a drag-and-drop or clipboard payload (`text/uri-list`,
+ * `text/html` `<a href>`/`<img src>`, or `text/plain` when every non-empty line is a URL).
+ * Deduplicates depot viewer/thumbnail pairs that refer to the same file.
+ */
+export function imageUrls(
+  handed: { getData?: (type: string) => string } | null,
+  many: boolean,
+): string[] {
+  if (!handed?.getData) {
+    return [];
+  }
+  const found: string[] = [];
+  const pushUrl = (raw: string) => {
+    const trimmed = raw.trim();
+    if (/^https?:\/\/\S+$/i.test(trimmed)) {
+      found.push(trimmed);
+    }
+  };
+  const uriList = handed.getData("text/uri-list");
+  if (uriList) {
+    for (const line of uriList.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (trimmed && !trimmed.startsWith("#")) {
+        pushUrl(trimmed);
+      }
+    }
+  }
+  const html = handed.getData("text/html");
+  if (html) {
+    for (const match of html.matchAll(
+      /<a\b[^>]*\bhref\s*=\s*["'](https?:\/\/[^"']+)["']/gi,
+    )) {
+      pushUrl(unescapeHtmlAttr(match[1]));
+    }
+    for (const match of html.matchAll(
+      /<img\b[^>]*\bsrc\s*=\s*["'](https?:\/\/[^"']+)["']/gi,
+    )) {
+      pushUrl(unescapeHtmlAttr(match[1]));
+    }
+  }
+  const plain = handed.getData("text/plain").trim();
+  if (plain) {
+    const lines = plain
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    if (
+      lines.length > 0 &&
+      lines.every((line) => /^https?:\/\/\S+$/i.test(line))
+    ) {
+      for (const line of lines) {
+        pushUrl(line);
+      }
+    }
+  }
+  const deduped: string[] = [];
+  const seen = new Set<string>();
+  for (const url of found) {
+    const key = canonicalImageKey(url);
+    if (!seen.has(key)) {
+      seen.add(key);
+      deduped.push(url);
+    }
+  }
+  return many ? deduped : deduped.slice(0, 1);
+}
+
 /** What to tell the user when more reference pictures were handed in than one video takes. */
 export function leftText(left: number, max: number): string {
   return `設定画は ${max} 枚までです（${left} 枚は入れませんでした）`;

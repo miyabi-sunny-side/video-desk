@@ -1264,6 +1264,43 @@ impl Desk {
             .map_err(|e| Refusal::Storage(e.to_string()))
     }
 
+    /// Downloads an image from an HTTP(S) URL (automatically upgrading depot `/view/` and
+    /// `/thumbs/` URLs to full-resolution `/files/` originals) and stores it in the local asset
+    /// library under `label`.
+    pub async fn add_asset_from_url(
+        &self,
+        url: &str,
+        label: Option<&str>,
+    ) -> Result<Asset, Refusal> {
+        if let Some(label_id) = label
+            && self.lock().shelf.get(label_id).is_none()
+        {
+            return Err(Refusal::NoSuchLabel);
+        }
+        let (primary, fallback) =
+            export::resolve_picture_url(url).map_err(|message| Refusal::Picture {
+                slot: "url".into(),
+                message,
+            })?;
+        let fetched = match export::fetch_remote_bytes(&self.http, &primary).await {
+            Ok(got) => Ok(got),
+            Err(err) => {
+                if let Some(alt) = fallback {
+                    export::fetch_remote_bytes(&self.http, &alt)
+                        .await
+                        .map_err(|_| err)
+                } else {
+                    Err(err)
+                }
+            }
+        };
+        let (bytes, name) = fetched.map_err(|message| Refusal::Picture {
+            slot: "url".into(),
+            message,
+        })?;
+        self.add_asset(bytes, name, label).await
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn register_asset_prepared(
         &self,

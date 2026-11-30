@@ -18,6 +18,7 @@
     fetchPicture,
     forgetExport,
     hearVersion,
+    importAssetUrl,
     importKeyframe,
     moveJob,
     postOrder,
@@ -963,6 +964,37 @@
   const clear = (target: Target) => change(target, () => put(target, null));
   const putFile = (target: Target, files: File[]) =>
     change(target, () => put(target, fromFile(files[0])));
+
+  async function putUrls(target: Target, urls: string[], many = false) {
+    if (!draft || urls.length === 0) {
+      return;
+    }
+    const toFetch = many ? urls : urls.slice(0, 1);
+    const label = shelf.current || undefined;
+    orderProblem = null;
+    try {
+      const picks: Pick[] = [];
+      for (const raw of toFetch) {
+        const asset = await importAssetUrl(raw, label);
+        picks.push({ kind: "asset", id: asset.id, name: asset.name });
+      }
+      if (picks.length === 0) {
+        return;
+      }
+      await change(target, () => {
+        if (many) {
+          addMany(picks, typeof target === "object" ? (target.row ?? 0) : 0);
+        } else {
+          put(target, picks[0]);
+        }
+      });
+    } catch (error) {
+      orderProblem =
+        error instanceof Refused && error.message
+          ? `URL から画像を取り込めませんでした（${error.message}）`
+          : "URL から画像を取り込めませんでした";
+    }
+  }
 
   function emptyForMode(currentInfo: Info, mode: CreateMode): Draft {
     const base = emptyDraft(currentInfo);
@@ -2689,6 +2721,7 @@
                 pick={draft.first}
                 onchoose={() => choose("first")}
                 onfiles={(files) => void putFile("first", files)}
+                onurls={(urls) => void putUrls("first", urls)}
                 onclear={() => void clear("first")}
               />
               {#if createMode === "cut"}
@@ -2699,6 +2732,7 @@
                   pick={draft.last}
                   onchoose={() => choose("last")}
                   onfiles={(files) => void putFile("last", files)}
+                  onurls={(urls) => void putUrls("last", urls)}
                   onclear={() => void clear("last")}
                 />
               {/if}
@@ -2710,6 +2744,7 @@
                   {pick}
                   onchoose={() => choose({ ref: n })}
                   onfiles={(files) => void putFile({ ref: n }, files)}
+                  onurls={(urls) => void putUrls({ ref: n }, urls)}
                   onclear={() => void clear({ ref: n })}
                 />
               {/each}
@@ -2724,6 +2759,8 @@
                     void change({ ref: draft?.refs.length ?? 0 }, () =>
                       addMany(files.map(fromFile)),
                     )}
+                  onurls={(urls) =>
+                    void putUrls({ ref: draft?.refs.length ?? 0 }, urls, true)}
                   onclear={() => undefined}
                   many
                 />
@@ -2931,6 +2968,7 @@
                 void change({ ref: 0, row }, () =>
                   addMany(files.map(fromFile), row),
                 )}
+              onurls={(row, urls) => void putUrls({ ref: 0, row }, urls, true)}
               onclear={(row, n) => put({ ref: n, row }, null)}
               {onkeydown}
             />

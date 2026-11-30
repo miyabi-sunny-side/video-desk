@@ -1460,14 +1460,21 @@ export function fakeDesk(options: { info?: string } = {}) {
     "POST /api/assets": ({ body }) => {
       const form = body as FormData;
       const file = (form.get("file") ?? form.get("picture")) as File | null;
+      const url = form.get("url");
       const label = form.get("label");
       assetsMade += 1;
       const id = assetsMade.toString(16).padStart(16, "0");
+      const urlName =
+        typeof url === "string"
+          ? decodeURIComponent(
+              url.split(/[?#]/)[0].split("/").filter(Boolean).at(-1) ?? "",
+            )
+          : "";
       const one: Asset = {
         ...sample<Asset>("asset-added").body,
         id,
         file: `${id}.png`,
-        name: file?.name ?? `${id}.png`,
+        name: file?.name || urlName || `${id}.png`,
         labels: typeof label === "string" && label.trim() !== "" ? [label] : [],
       };
       assets.unshift(one);

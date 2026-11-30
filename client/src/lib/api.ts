@@ -679,6 +679,21 @@ export async function uploadAsset(file: File, label?: string): Promise<Asset> {
   );
 }
 
+/** Imports a picture from an HTTP(S) URL (including depot `/view/`, `/thumbs/`, `/files/` URLs) into the local asset library. */
+export async function importAssetUrl(
+  url: string,
+  label?: string,
+): Promise<Asset> {
+  const form = new FormData();
+  form.append("url", url.trim());
+  if (label) {
+    form.append("label", label);
+  }
+  return taken<Asset>(
+    await fetch("/api/assets", { method: "POST", body: form }),
+  );
+}
+
 /** Deletes an asset from the local library. */
 export async function deleteAsset(id: string): Promise<void> {
   await send<void>("DELETE", `/api/assets/${encodeURIComponent(id)}`);

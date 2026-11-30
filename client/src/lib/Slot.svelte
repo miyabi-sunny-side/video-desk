@@ -1,6 +1,6 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
-  import { images, pickThumb, type Pick } from "./view";
+  import { imageUrls, images, pickThumb, type Pick } from "./view";
 
   let {
     id,
@@ -9,6 +9,7 @@
     pick,
     onchoose,
     onfiles,
+    onurls,
     onclear,
     many = false,
   }: {
@@ -22,6 +23,8 @@
     onchoose: () => void;
     /** Pictures were dropped or pasted onto the slot: one, or all of them when the slot takes `many`. */
     onfiles: (files: File[]) => void;
+    /** Remote image or depot URLs were dropped or pasted onto the slot. */
+    onurls?: (urls: string[]) => void;
     onclear: () => void;
     /** The slot takes every picture handed to it at once. */
     many?: boolean;
@@ -35,6 +38,11 @@
     const files = images(event.dataTransfer, many);
     if (files.length > 0) {
       onfiles(files);
+      return;
+    }
+    const urls = imageUrls(event.dataTransfer, many);
+    if (urls.length > 0) {
+      onurls?.(urls);
     }
   }
 
@@ -48,6 +56,12 @@
     if (files.length > 0) {
       event.preventDefault();
       onfiles(files);
+      return;
+    }
+    const urls = imageUrls(event.clipboardData, many);
+    if (urls.length > 0) {
+      event.preventDefault();
+      onurls?.(urls);
     }
   }
 </script>

@@ -1438,3 +1438,65 @@ it("offers ダンス mode when controlnet is enabled and submits control video, 
   expect(body.get("seconds")).toBe("auto");
   expect(body.getAll("refmod")).toEqual(["miyamai_moka"]);
 });
+
+it("imports depot image URLs dropped onto slots or submitted inside the asset picker modal", async () => {
+  await ready(desk);
+
+  // 1. Drop a depot card URL straight onto the 開始画 slot -> POST /api/assets with url & populate slot
+  const firstSlot = document.getElementById("slot-first")!;
+  const dropEvent = new Event("drop", { bubbles: true, cancelable: true });
+  Object.defineProperty(dropEvent, "dataTransfer", {
+    value: {
+      files: [],
+      getData: (type: string) =>
+        type === "text/uri-list"
+          ? "http://agent-hub:5015/view/comfyui/moca_start.png"
+          : "",
+    },
+  });
+  firstSlot.dispatchEvent(dropEvent);
+
+  await waitFor(() => {
+    const call = desk.asked.find(
+      (one) => one.method === "POST" && one.path === "/api/assets",
+    );
+    expect((call?.body as FormData).get("url")).toBe(
+      "http://agent-hub:5015/view/comfyui/moca_start.png",
+    );
+  });
+  await waitFor(() => {
+    expect(firstSlot.querySelector("img")?.getAttribute("src")).toContain(
+      "/api/assets/",
+    );
+  });
+
+  // 2. Open the 設定画 picker modal and import a depot URL via the URL bar
+  const refBtn = document
+    .getElementById("slot-more")!
+    .querySelector<HTMLButtonElement>("button.choose")!;
+  await fireEvent.click(refBtn);
+  const urlInput = (await screen.findByLabelText(
+    "画像 URL",
+  )) as HTMLInputElement;
+  await fill(urlInput, "http://agent-hub:5015/files/comfyui/moca_ref.png");
+  await fireEvent.click(screen.getByRole("button", { name: "URL 追加" }));
+
+  await waitFor(() => {
+    const calls = desk.asked.filter(
+      (one) => one.method === "POST" && one.path === "/api/assets",
+    );
+    expect(calls).toHaveLength(2);
+    expect((calls[1].body as FormData).get("url")).toBe(
+      "http://agent-hub:5015/files/comfyui/moca_ref.png",
+    );
+  });
+  // Marked automatically so 1 click puts it into 設定画
+  await fireEvent.click(
+    await screen.findByRole("button", { name: "1 枚を入れる" }),
+  );
+  await waitFor(() => {
+    expect(
+      document.getElementById("slot-ref-0")?.querySelector("img"),
+    ).not.toBeNull();
+  });
+});

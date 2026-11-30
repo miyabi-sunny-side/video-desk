@@ -1,10 +1,17 @@
 <script lang="ts">
-  import { deleteAsset, fetchAssets, type Asset, type Label } from "./api";
+  import {
+    Refused,
+    deleteAsset,
+    fetchAssets,
+    importAssetUrl,
+    type Asset,
+    type Label,
+  } from "./api";
   import Icon from "./Icon.svelte";
   import { stepTab } from "./labels";
   import Modal from "./Modal.svelte";
   import { assetsQuery, otherLabels, type Stock } from "./picker";
-  import { images, pickThumb, type Pick } from "./view";
+  import { imageUrls, images, pickThumb, type Pick } from "./view";
 
   let {
     title,
@@ -62,10 +69,70 @@
   /** Counts the readings: only the answer to the newest one is shown. */
   let reading = 0;
   let words = $state("");
+  let urlInput = $state("");
+  let urlEl = $state<HTMLInputElement | undefined>();
+  let importing = $state(false);
+  let importError = $state<string | null>(null);
+  let dragOver = $state(false);
   /** The pictures marked so far, in the order they were marked. */
   let marked = $state<AssetPick[]>([]);
 
   const many = $derived(room > 1);
+
+  async function importUrls(urls: string[]) {
+    if (importing || urls.length === 0) {
+      return;
+    }
+    importing = true;
+    importError = null;
+    const targetLabel = current || undefined;
+    const limit = many ? Math.max(0, room - marked.length) : 1;
+    const todo = urls.slice(0, Math.max(1, limit));
+    const added: AssetPick[] = [];
+    try {
+      for (const raw of todo) {
+        const asset = await importAssetUrl(raw, targetLabel);
+        const pick: AssetPick = {
+          kind: "asset",
+          id: asset.id,
+          name: asset.name,
+        };
+        added.push(pick);
+        if (assets) {
+          assets = [asset, ...assets.filter((one) => one.id !== asset.id)];
+        }
+      }
+      urlInput = "";
+      if (added.length === 0) {
+        return;
+      }
+      if (!many) {
+        onpick([added[0]]);
+        return;
+      }
+      for (const pick of added) {
+        if (place(pick) < 0 && marked.length < room) {
+          marked.push(pick);
+        }
+      }
+    } catch (error) {
+      importError =
+        error instanceof Refused && error.message
+          ? `URL から取り込めませんでした（${error.message}）`
+          : "画像 URL を取り込めませんでした";
+    } finally {
+      importing = false;
+    }
+  }
+
+  function submitUrl(event: SubmitEvent) {
+    event.preventDefault();
+    const trimmed = urlInput.trim();
+    if (!trimmed) {
+      return;
+    }
+    void importUrls([trimmed]);
+  }
 
   function place(pick: AssetPick): number {
     return marked.findIndex((other) => other.id === pick.id);
@@ -147,12 +214,35 @@
     tabs[to]?.focus();
   }
 
-  /** A paste while the window is open, wherever its focus is: the pictures in it go in. A paste without one is left to the browser, which puts words into the filter. */
+  /** A paste while the window is open, wherever its focus is: the pictures or image URLs in it go in. A plain text paste is left to the browser. */
   function pasted(event: ClipboardEvent) {
     const files = images(event.clipboardData, many);
     if (files.length > 0) {
       event.preventDefault();
       onpaste(marked, files);
+      return;
+    }
+    if (event.target === urlEl) {
+      return;
+    }
+    const urls = imageUrls(event.clipboardData, many);
+    if (urls.length > 0) {
+      event.preventDefault();
+      void importUrls(urls);
+    }
+  }
+
+  function ondrop(event: DragEvent) {
+    event.preventDefault();
+    dragOver = false;
+    const files = images(event.dataTransfer, many);
+    if (files.length > 0) {
+      onpaste(marked, files);
+      return;
+    }
+    const urls = imageUrls(event.dataTransfer, many);
+    if (urls.length > 0) {
+      void importUrls(urls);
     }
   }
 </script>
@@ -182,8 +272,15 @@
   {/if}
   <div
     id="picker-stock"
+    class:drag-over={dragOver}
     role={stocks ? "tabpanel" : undefined}
     aria-labelledby={stocks ? `picker-${stock}` : undefined}
+    ondragover={(event) => {
+      event.preventDefault();
+      dragOver = true;
+    }}
+    ondragleave={() => (dragOver = false)}
+    {ondrop}
   >
     {#if stock === "other" && others.length > 0}
       <label class="other">
@@ -202,7 +299,7 @@
       <button
         class="btn"
         type="button"
-        title="絵の file を選びます。Ctrl+V で貼った絵も入ります"
+        title="絵の file を選びます。Ctrl+V で貼った絵や URL、depot からのドラッグ＆ドロップでも入ります"
         data-autofocus
         onclick={() => onfiles(marked)}
       >
@@ -225,6 +322,26 @@
         </button>
       {/if}
     </div>
+    <form class="url-bar" onsubmit={submitUrl}>
+      <input
+        bind:this={urlEl}
+        type="url"
+        placeholder="画像 URL（depot の URL も可）を貼り付け・または別タブから画像をドロップ"
+        aria-label="画像 URL"
+        bind:value={urlInput}
+        disabled={importing}
+      />
+      <button
+        class="btn"
+        type="submit"
+        disabled={importing || !urlInput.trim()}
+      >
+        {importing ? "取込中…" : "URL 追加"}
+      </button>
+    </form>
+    {#if importError}
+      <p class="import-error" role="alert">{importError}</p>
+    {/if}
     {#if stock === "other" && others.length === 0}
       <p class="state">ほかのラベルがありません</p>
     {:else if failed}
@@ -356,6 +473,42 @@
       background: var(--c-surface)
       color: var(--c-on-surface)
       font-size: var(--fs-md)
+
+  .url-bar
+    display: flex
+    gap: var(--sp-2)
+    margin-bottom: var(--sp-3)
+
+    input
+      flex: 1 1 0
+      min-width: 0
+      padding: var(--sp-1) var(--sp-2)
+      border: 1px solid var(--c-border)
+      border-radius: var(--radius-sm)
+      background: var(--c-surface)
+      color: var(--c-on-surface)
+      font-size: var(--fs-sm)
+
+      &::placeholder
+        color: var(--c-muted)
+
+    .btn
+      flex-shrink: 0
+      padding: var(--sp-1) var(--sp-3)
+      font-size: var(--fs-sm)
+
+  .import-error
+    margin: 0 0 var(--sp-2)
+    padding: var(--sp-1) var(--sp-2)
+    border-radius: var(--radius-sm)
+    background: var(--c-danger-subtle)
+    color: var(--c-danger)
+    font-size: var(--fs-sm)
+
+  #picker-stock.drag-over
+    outline: 2px dashed var(--c-accent)
+    outline-offset: 4px
+    border-radius: var(--radius-sm)
 
   .grid
     display: grid

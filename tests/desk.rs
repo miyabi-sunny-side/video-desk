@@ -13210,4 +13210,75 @@ model:
         assert_eq!(status, 400, "{still_bad}");
         assert_eq!(still_bad["error"], "video_options_not_offered");
     }
+
+    #[tokio::test]
+    async fn asset_import_from_url_upgrades_depot_view_and_thumb_urls() {
+        use axum::{Router, http::header, response::IntoResponse, routing::get};
+
+        let sample_png = png(64, 48);
+        let bytes_for_files = sample_png.clone();
+        let mock = Router::new()
+            .route(
+                "/files/comfyui/moca.png",
+                get(move || {
+                    let body = bytes_for_files.clone();
+                    async move { ([(header::CONTENT_TYPE, "image/png")], body) }
+                }),
+            )
+            .route(
+                "/view/comfyui/moca.png",
+                get(|| async { "<html>viewer</html>".into_response() }),
+            )
+            .route(
+                "/not-an-image",
+                get(|| async { "plain text".into_response() }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock).await;
+        });
+
+        let rig = Rig::new().await;
+        let client = reqwest::Client::new();
+
+        // 1. Importing a depot /view/ URL upgrades to /files/ and stores the full-res PNG.
+        let view_url = format!("http://{addr}/view/comfyui/moca.png");
+        let resp = client
+            .post(rig.url("/api/assets"))
+            .multipart(Form::new().text("url", view_url).text("label", "default"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 201);
+        let asset: Value = resp.json().await.unwrap();
+        assert_eq!(asset["width"], 64);
+        assert_eq!(asset["height"], 48);
+        assert_eq!(asset["name"], "moca.png");
+        let first_id = asset["id"].as_str().unwrap().to_owned();
+
+        // 2. Importing the matching /thumbs/ URL upgrades to the same /files/ PNG and deduplicates.
+        let thumb_url = format!("http://{addr}/thumbs/comfyui/moca.png?v=12345");
+        let resp2 = client
+            .post(rig.url("/api/assets"))
+            .multipart(Form::new().text("url", thumb_url))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp2.status(), 201);
+        let asset2: Value = resp2.json().await.unwrap();
+        assert_eq!(asset2["id"], first_id);
+
+        // 3. Non-image remote URL is cleanly refused with 400.
+        let bad_url = format!("http://{addr}/not-an-image");
+        let bad_resp = client
+            .post(rig.url("/api/assets"))
+            .multipart(Form::new().text("url", bad_url))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_resp.status(), 400);
+
+        server.abort();
+    }
 }

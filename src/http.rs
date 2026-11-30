@@ -2153,6 +2153,7 @@ async fn upload_asset(State(desk): State<Arc<Desk>>, mut multipart: Multipart) -
     let invalid = |message: String| problem(StatusCode::BAD_REQUEST, "invalid", message);
     let mut label: Option<String> = None;
     let mut file: Option<(Vec<u8>, Option<String>)> = None;
+    let mut url: Option<String> = None;
     while let Some(part) = match multipart.next_field().await {
         Ok(part) => part,
         Err(e) => return invalid(e.to_string()),
@@ -2180,15 +2181,26 @@ async fn upload_asset(State(desk): State<Arc<Desk>>, mut multipart: Multipart) -
                     label = Some(trimmed.to_owned());
                 }
             }
+            "url" => {
+                let trimmed = value.trim();
+                if !trimmed.is_empty() {
+                    url = Some(trimmed.to_owned());
+                }
+            }
             _ => return invalid(format!("unknown field {name:?}")),
         }
     }
-    let Some((bytes, name)) = file else {
-        return invalid("file is required".to_owned());
-    };
-    match desk.add_asset(bytes, name, label.as_deref()).await {
-        Ok(asset) => (StatusCode::CREATED, Json(asset)).into_response(),
-        Err(refused) => refusal(refused),
+    match (file, url) {
+        (Some(_), Some(_)) => invalid("give either file or url, not both".to_owned()),
+        (Some((bytes, name)), None) => match desk.add_asset(bytes, name, label.as_deref()).await {
+            Ok(asset) => (StatusCode::CREATED, Json(asset)).into_response(),
+            Err(refused) => refusal(refused),
+        },
+        (None, Some(remote)) => match desk.add_asset_from_url(&remote, label.as_deref()).await {
+            Ok(asset) => (StatusCode::CREATED, Json(asset)).into_response(),
+            Err(refused) => refusal(refused),
+        },
+        (None, None) => invalid("file or url is required".to_owned()),
     }
 }
 

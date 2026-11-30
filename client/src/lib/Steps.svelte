@@ -5,7 +5,7 @@
   import Icon from "./Icon.svelte";
   import { gapAt, landing, stepped } from "./order";
   import { reordered, shownRows, tidied } from "./steps";
-  import { images, pickThumb, refsRoom, type Draft } from "./view";
+  import { imageUrls, images, pickThumb, refsRoom, type Draft } from "./view";
 
   let {
     draft = $bindable(),
@@ -13,6 +13,7 @@
     first = $bindable(),
     onchoose,
     onfiles,
+    onurls,
     onclear,
     onkeydown,
   }: {
@@ -25,6 +26,8 @@
     onchoose: (row: number) => void;
     /** Pictures were dropped onto row `row`, or pasted onto its button. */
     onfiles: (row: number, files: File[]) => void;
+    /** Remote image or depot URLs were dropped onto row `row`, or pasted onto its button. */
+    onurls?: (row: number, urls: string[]) => void;
     /** Takes reference picture `n` of row `row` off. */
     onclear: (row: number, n: number) => void;
     onkeydown: (event: KeyboardEvent) => void;
@@ -163,6 +166,11 @@
     const files = images(event.dataTransfer, true);
     if (files.length > 0) {
       onfiles(row, files);
+      return;
+    }
+    const urls = imageUrls(event.dataTransfer, true);
+    if (urls.length > 0) {
+      onurls?.(row, urls);
     }
   }
 
@@ -171,6 +179,12 @@
     if (files.length > 0) {
       event.preventDefault();
       onfiles(row, files);
+      return;
+    }
+    const urls = imageUrls(event.clipboardData, true);
+    if (urls.length > 0) {
+      event.preventDefault();
+      onurls?.(row, urls);
     }
   }
 
