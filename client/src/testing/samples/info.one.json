@@ -25,6 +25,7 @@
         "volume_db": 0
       }
     ],
+    "ripple": false,
     "seconds": [
       1,
       3,

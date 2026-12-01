@@ -367,6 +367,35 @@ pub struct Bgm {
     pub start_secs: f64,
 }
 
+/// One edited anchor frame for an `H3 Ripple` frame-edit propagation retake.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RippleAnchor {
+    /// 0-based frame index on the 24 fps timeline of the source video.
+    pub frame: u32,
+    /// Timestamp in seconds (for display).
+    pub time_secs: f64,
+    /// Filename saved inside the job directory (e.g. `ripple_anchor_1.png`).
+    pub file: String,
+    /// Optional original filename or source still title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// Self-contained specification for an `H3 Ripple` frame-edit propagation video job.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RippleSpec {
+    /// Local copy of the source take video kept in the job directory (`ripple_source.mp4`).
+    pub video_file: String,
+    /// Source video width in pixels.
+    pub width: u32,
+    /// Source video height in pixels.
+    pub height: u32,
+    /// Total frame count of the source video.
+    pub total_frames: u32,
+    /// 1 or 2 edited anchor frames.
+    pub anchors: Vec<RippleAnchor>,
+}
+
 /// The models a take is made with, as [`Job::made_with`] answers: a video model, and for a
 /// still an image model.
 pub type Models<'a> = (Option<&'a Choice>, Option<&'a ImageChoice>);
@@ -734,6 +763,9 @@ pub struct Job {
     /// Optional BGM audio track kept in the job directory and muxed onto finished video takes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bgm: Option<Bgm>,
+    /// Optional `H3 Ripple` frame-edit propagation spec (source video + 1..=2 edited anchors).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ripple: Option<RippleSpec>,
 }
 
 /// A job as it lies on the disk: as this version writes it, with its takes, or as the
@@ -805,6 +837,8 @@ struct Record {
     control_video: Option<ControlVideo>,
     #[serde(default)]
     bgm: Option<Bgm>,
+    #[serde(default)]
+    ripple: Option<RippleSpec>,
     // the take of a record from before there were takes
     #[serde(default)]
     seed: Option<u64>,
@@ -902,6 +936,7 @@ impl TryFrom<Record> for Job {
             loras: record.loras,
             control_video: record.control_video,
             bgm: record.bgm,
+            ripple: record.ripple,
         })
     }
 }
@@ -958,7 +993,7 @@ impl Job {
     /// single-clip video or a still).
     #[must_use]
     pub fn chain_clips(&self) -> usize {
-        if self.kind != Kind::Video {
+        if self.kind != Kind::Video || self.ripple.is_some() {
             return 1;
         }
         if let Some(target_frames) = self.control_target_frames() {
@@ -1021,6 +1056,12 @@ impl Job {
         self.every_picture()
             .iter()
             .any(|(_, picture)| picture.file == file || thumb(&picture.file) == file)
+            || self.ripple.as_ref().is_some_and(|ripple| {
+                ripple
+                    .anchors
+                    .iter()
+                    .any(|anchor| anchor.file == file || thumb(&anchor.file) == file)
+            })
     }
 
     /// Every reference picture of the job: its own, then those of its steps.
@@ -1940,6 +1981,7 @@ pub(crate) fn sample(id: &str, phase: Phase) -> Job {
         loras: Vec::new(),
         control_video: None,
         bgm: None,
+        ripple: None,
     }
 }
 

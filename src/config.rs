@@ -1019,6 +1019,36 @@ pub struct ControlNet {
     pub default_strength: f64,
 }
 
+/// `H3 Ripple` frame-edit propagation `LoRA` & sampling setup (`video.ripple`).
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Ripple {
+    /// Ripple `LoRA` filename inside ComfyUI's `models/loras/` (e.g. `H3/minimax_H3_Ripple-v1.safetensors`).
+    pub lora: String,
+    /// Optional dedicated `MiniMax` H3 UNET (e.g. low-RAM `minimax_h3_fl2va_pruned_fp8_Q4_0.gguf`).
+    /// When omitted, runs Ripple on the source take's video model directly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unet: Option<String>,
+    /// Optional `Pika H3 Flex` `LoRA` applied before the Ripple `LoRA` (required for non-turbo FL2VA bases).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pika_lora: Option<String>,
+    /// Ripple `LoRA` strength (`0.0..=2.0`, default `1.0`).
+    #[serde(default = "default_one")]
+    pub strength: f64,
+    /// `Pika H3 Flex` `LoRA` strength (`0.0..=2.0`, default `1.0`).
+    #[serde(default = "default_one")]
+    pub pika_strength: f64,
+    /// Sampling steps override (defaults to `6` when `pika_lora` is set, else `8` or fallback model steps).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<u32>,
+    /// Sampler name override (defaults to `"lcm"` when `pika_lora` is set, else fallback model sampler).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sampler: Option<String>,
+    /// Scheduler name override (defaults to `"simple"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduler: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, default)]
 pub struct Video {
@@ -1033,6 +1063,8 @@ pub struct Video {
     pub loras: Vec<VideoLora>,
     /// Optional `MiniMax-H3-Fun-Controlnet` model patch enabling motion/dance control videos.
     pub controlnet: Option<ControlNet>,
+    /// Optional `H3 Ripple` frame-edit propagation settings enabling visual retouch retakes.
+    pub ripple: Option<Ripple>,
     /// Optional local path to ComfyUI's `models/refmods` directory, enabling fast header
     /// inspection, rename, and delete on managed `RefMod` files.
     pub refmods_dir: Option<PathBuf>,
@@ -1052,6 +1084,7 @@ impl Default for Video {
             max_refs: MAX_REFS,
             loras: Vec::new(),
             controlnet: None,
+            ripple: None,
             refmods_dir: None,
             refmod_dirs: vec![String::new()],
             refmod_save_dir: String::new(),
@@ -1346,6 +1379,48 @@ pub fn parse(yaml: &str) -> Result<Config, String> {
                 "video.controlnet.default_strength: {} is outside 0.0 to 2.0",
                 ctrl.default_strength
             ));
+        }
+    }
+    if let Some(ripple) = &config.video.ripple {
+        if ripple.lora.trim().is_empty() {
+            return Err("video.ripple.lora is empty".into());
+        }
+        if let Some(unet) = &ripple.unet
+            && unet.trim().is_empty()
+        {
+            return Err("video.ripple.unet is empty".into());
+        }
+        if let Some(pika) = &ripple.pika_lora
+            && pika.trim().is_empty()
+        {
+            return Err("video.ripple.pika_lora is empty".into());
+        }
+        if !(ripple.strength.is_finite() && (0.0..=2.0).contains(&ripple.strength)) {
+            return Err(format!(
+                "video.ripple.strength: {} is outside 0.0 to 2.0",
+                ripple.strength
+            ));
+        }
+        if !(ripple.pika_strength.is_finite() && (0.0..=2.0).contains(&ripple.pika_strength)) {
+            return Err(format!(
+                "video.ripple.pika_strength: {} is outside 0.0 to 2.0",
+                ripple.pika_strength
+            ));
+        }
+        if let Some(steps) = ripple.steps
+            && !(1..=50).contains(&steps)
+        {
+            return Err(format!("video.ripple.steps: {steps} is outside 1 to 50"));
+        }
+        if let Some(sampler) = &ripple.sampler
+            && sampler.trim().is_empty()
+        {
+            return Err("video.ripple.sampler is empty".into());
+        }
+        if let Some(scheduler) = &ripple.scheduler
+            && scheduler.trim().is_empty()
+        {
+            return Err("video.ripple.scheduler is empty".into());
         }
     }
     if let Some(dir) = &config.video.refmods_dir
@@ -2559,6 +2634,50 @@ mod tests {
             format!(
                 "{SAMPLE}video:\n  controlnet:\n    model_patch: cn.safetensors\n    default_strength: 2.5\n"
             ),
+        ] {
+            assert!(parse(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn video_ripple_parses_and_validates() {
+        let base = parse(SAMPLE).expect("base config");
+        assert_eq!(base.video.ripple, None);
+
+        let minimal = parse(&format!(
+            "{SAMPLE}video:\n  ripple:\n    lora: H3/minimax_H3_Ripple-v1.safetensors\n"
+        ))
+        .expect("minimal ripple");
+        assert_eq!(
+            minimal.video.ripple,
+            Some(Ripple {
+                lora: "H3/minimax_H3_Ripple-v1.safetensors".into(),
+                unet: None,
+                pika_lora: None,
+                strength: 1.0,
+                pika_strength: 1.0,
+                steps: None,
+                sampler: None,
+                scheduler: None,
+            })
+        );
+
+        let full = parse(&format!(
+            "{SAMPLE}video:\n  ripple:\n    lora: H3/minimax_H3_Ripple-v1.safetensors\n    unet: minimax_h3_fl2va_pruned_fp8_Q4_0.gguf\n    pika_lora: H3/pika_h3_flex_fl2va_v1_bf16.safetensors\n    steps: 6\n    sampler: lcm\n    scheduler: simple\n    strength: 0.95\n    pika_strength: 1.0\n"
+        ))
+        .expect("full ripple");
+        let r = full.video.ripple.as_ref().expect("ripple");
+        assert_eq!(
+            r.unet.as_deref(),
+            Some("minimax_h3_fl2va_pruned_fp8_Q4_0.gguf")
+        );
+        assert_eq!(r.steps, Some(6));
+        assert_eq!(r.sampler.as_deref(), Some("lcm"));
+
+        for bad in [
+            format!("{SAMPLE}video:\n  ripple:\n    lora: \"  \"\n"),
+            format!("{SAMPLE}video:\n  ripple:\n    lora: r.safetensors\n    strength: 2.5\n"),
+            format!("{SAMPLE}video:\n  ripple:\n    lora: r.safetensors\n    steps: 0\n"),
         ] {
             assert!(parse(&bad).is_err(), "{bad}");
         }

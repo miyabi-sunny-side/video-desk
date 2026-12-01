@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick } from "svelte";
 
-  import type { Info, Job, Take, TakeOptions } from "./api";
+  import type { Info, Job, RippleAnchorInput, Take, TakeOptions } from "./api";
   import {
     formatCueClock,
     formatCueLocation,
@@ -13,6 +13,12 @@
   import Menu, { type MenuEntry } from "./Menu.svelte";
   import { menuOpener, middleClick } from "./press";
   import RefineModal from "./RefineModal.svelte";
+  import {
+    frameForSeconds,
+    rippleStillCandidates,
+    validateRippleAnchors,
+    type RippleStillCandidate,
+  } from "./ripple";
   import { shelf } from "./shelf.svelte";
   import {
     byModel,
@@ -79,6 +85,7 @@
     hasNext = false,
     sourceJob = null,
     derivedJobs = [],
+    stillCandidates = [],
     onprev,
     onnext,
     onclose,
@@ -96,6 +103,7 @@
     onorbitFromStill,
     oncopystyle,
     ondirect,
+    onripple,
     onedit,
     oncancel,
     ondelete,
@@ -119,6 +127,8 @@
     sourceJob?: Job | null;
     /** Keyframe candidates / confirmed KFs extracted from this video job. */
     derivedJobs?: Job[];
+    /** Finished stills in the same label offered as 1-click H3 Ripple anchor picks. */
+    stillCandidates?: Job[];
     onprev?: () => void;
     onnext?: () => void;
     onclose: () => void;
@@ -157,6 +167,12 @@
       cues: DirectedCue[],
       opts: { keepSeed: boolean; mode: "submit" | "edit" },
     ) => Promise<void> | void;
+    /** Propagate 1..=2 edited anchor frames onto finished video take `take` using H3 Ripple. */
+    onripple?: (
+      take: Take,
+      anchors: RippleAnchorInput[],
+      opts: { note?: string },
+    ) => Promise<void> | void;
     onedit: () => void;
     oncancel: () => void;
     ondelete: () => void;
@@ -187,6 +203,68 @@
   let directBox = $state<HTMLDivElement | undefined>();
   let directInput = $state<HTMLInputElement | undefined>();
 
+  interface RippleSlotState {
+    timeText: string;
+    timeManual: boolean;
+    source: File | string | null;
+    previewUrl: string | null;
+    objectUrl: string | null;
+    label: string;
+  }
+
+  function makeRippleSlot(secs: number): RippleSlotState {
+    return {
+      timeText: roundTenths(secs).toFixed(1),
+      timeManual: false,
+      source: null,
+      previewUrl: null,
+      objectUrl: null,
+      label: "",
+    };
+  }
+
+  let rippleOpen = $state(false);
+  let rippleSlots = $state<RippleSlotState[]>([makeRippleSlot(0)]);
+  let rippleActiveIdx = $state(0);
+  let ripplePickingIdx = $state(0);
+  let rippleNote = $state("");
+  let rippleBusy = $state(false);
+  let rippleError = $state<string | null>(null);
+  let rippleDropIdx = $state<number | null>(null);
+  let rippleBox = $state<HTMLDivElement | undefined>();
+  let rippleFileInput = $state<HTMLInputElement | undefined>();
+
+  function revokeRippleSlot(slot: RippleSlotState) {
+    if (slot.objectUrl) {
+      URL.revokeObjectURL(slot.objectUrl);
+      slot.objectUrl = null;
+    }
+  }
+
+  function resetRippleState() {
+    for (const slot of rippleSlots) {
+      revokeRippleSlot(slot);
+    }
+    rippleOpen = false;
+    rippleSlots = [makeRippleSlot(0)];
+    rippleActiveIdx = 0;
+    ripplePickingIdx = 0;
+    rippleNote = "";
+    rippleBusy = false;
+    rippleError = null;
+    rippleDropIdx = null;
+  }
+
+  $effect(() => {
+    return () => {
+      for (const slot of rippleSlots) {
+        if (slot.objectUrl) {
+          URL.revokeObjectURL(slot.objectUrl);
+        }
+      }
+    };
+  });
+
   // When switching to another job, reset view state to that job's default take.
   $effect(() => {
     const id = job.id;
@@ -207,6 +285,7 @@
       directKeepSeed = true;
       directBusy = false;
       directError = null;
+      resetRippleState();
     }
   });
 
@@ -292,6 +371,36 @@
   );
   const canSubmitDirect = $derived(
     directText.trim() !== "" || directQueue.length > 0,
+  );
+  const canRipple = $derived(
+    !still && Boolean(info.ripple) && Boolean(onripple),
+  );
+  const rippleStills = $derived(
+    rippleOpen
+      ? rippleStillCandidates(stillCandidates, job.id).slice(0, 6)
+      : [],
+  );
+  function rippleSlotSecs(slot: RippleSlotState): number {
+    const parsed = Number.parseFloat(slot.timeText);
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      return 0;
+    }
+    return Math.min(directMaxSecs, roundTenths(parsed));
+  }
+  const rippleValidation = $derived(
+    validateRippleAnchors(
+      rippleSlots.map((slot) => ({
+        timeSecs: rippleSlotSecs(slot),
+        ready: slot.source !== null,
+      })),
+      fps,
+    ),
+  );
+  const rippleReadyCount = $derived(
+    rippleSlots.filter((slot) => slot.source !== null).length,
+  );
+  const rippleSpanError = $derived(
+    rippleReadyCount >= 2 ? rippleValidation : null,
   );
   const templated = $derived((job.templates?.length ?? 0) > 0);
   const isImportedKeyframe = $derived(
@@ -724,6 +833,8 @@
       return;
     }
     video?.pause();
+    rippleOpen = false;
+    rippleError = null;
     directTimeManual = false;
     directTimeText = roundTenths(video?.currentTime ?? 0).toFixed(1);
     directError = null;
@@ -731,6 +842,185 @@
     await tick();
     directBox?.scrollIntoView?.({ block: "nearest" });
     directInput?.focus({ preventScroll: true });
+  }
+
+  function syncRippleTime(force = false) {
+    if (!rippleOpen || !video) {
+      return;
+    }
+    const slot = rippleSlots[rippleActiveIdx];
+    if (!slot || (slot.timeManual && !force)) {
+      return;
+    }
+    if (force) {
+      slot.timeManual = false;
+    }
+    slot.timeText = roundTenths(video.currentTime).toFixed(1);
+  }
+
+  async function toggleRipple() {
+    if (rippleOpen) {
+      rippleOpen = false;
+      rippleError = null;
+      return;
+    }
+    video?.pause();
+    directOpen = false;
+    directError = null;
+    rippleError = null;
+    const nowSecs = roundTenths(video?.currentTime ?? 0);
+    if (rippleSlots.length === 0) {
+      rippleSlots = [makeRippleSlot(nowSecs)];
+    } else if (rippleSlots[0].source === null && !rippleSlots[0].timeManual) {
+      rippleSlots[0].timeText = nowSecs.toFixed(1);
+    }
+    rippleActiveIdx = 0;
+    rippleOpen = true;
+    await tick();
+    rippleBox?.scrollIntoView?.({ block: "nearest" });
+  }
+
+  function closeRipple() {
+    if (rippleBusy) {
+      return;
+    }
+    rippleOpen = false;
+    rippleError = null;
+  }
+
+  function pickRippleStill(idx: number, cand: RippleStillCandidate) {
+    const slot = rippleSlots[idx];
+    if (!slot) {
+      return;
+    }
+    revokeRippleSlot(slot);
+    slot.source = `still:${cand.job.id}`;
+    slot.previewUrl = cand.thumbUrl;
+    slot.label = cand.label;
+    if (cand.suggestedTimeSecs !== null && !slot.timeManual) {
+      slot.timeText = cand.suggestedTimeSecs.toFixed(1);
+    }
+    rippleActiveIdx = idx;
+    rippleError = null;
+  }
+
+  function pickRippleFile(idx: number, file: File) {
+    const slot = rippleSlots[idx];
+    if (!slot) {
+      return;
+    }
+    revokeRippleSlot(slot);
+    const url = URL.createObjectURL(file);
+    slot.source = file;
+    slot.previewUrl = url;
+    slot.objectUrl = url;
+    slot.label = file.name || "選択した画像";
+    rippleActiveIdx = idx;
+    rippleError = null;
+  }
+
+  function openRippleFilePicker(idx: number) {
+    ripplePickingIdx = idx;
+    rippleActiveIdx = idx;
+    if (rippleFileInput) {
+      rippleFileInput.value = "";
+      rippleFileInput.click();
+    }
+  }
+
+  function onRippleFileChange(event: Event) {
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    if (file) {
+      pickRippleFile(ripplePickingIdx, file);
+    }
+    input.value = "";
+  }
+
+  function onRippleSlotDrop(idx: number, event: DragEvent) {
+    event.preventDefault();
+    rippleDropIdx = null;
+    if (rippleBusy) {
+      return;
+    }
+    const files = event.dataTransfer?.files;
+    if (!files || files.length === 0) {
+      return;
+    }
+    const picked =
+      Array.from(files).find((f) => f.type.startsWith("image/")) ?? files[0];
+    if (picked) {
+      pickRippleFile(idx, picked);
+    }
+  }
+
+  function clearRippleSlot(idx: number) {
+    const slot = rippleSlots[idx];
+    if (!slot) {
+      return;
+    }
+    revokeRippleSlot(slot);
+    slot.source = null;
+    slot.previewUrl = null;
+    slot.label = "";
+    rippleError = null;
+  }
+
+  function addRippleAnchor() {
+    if (rippleSlots.length >= 2) {
+      return;
+    }
+    const nextSecs = roundTenths(video?.currentTime ?? directMaxSecs);
+    rippleSlots = [...rippleSlots, makeRippleSlot(nextSecs)];
+    rippleActiveIdx = 1;
+    rippleError = null;
+  }
+
+  function removeRippleAnchor(idx: number) {
+    if (rippleSlots.length <= 1 || idx < 0 || idx >= rippleSlots.length) {
+      return;
+    }
+    revokeRippleSlot(rippleSlots[idx]);
+    rippleSlots = rippleSlots.filter((_, k) => k !== idx);
+    rippleActiveIdx = Math.min(rippleActiveIdx, rippleSlots.length - 1);
+    rippleError = null;
+  }
+
+  async function submitRipple() {
+    if (!onripple || rippleBusy || rippleValidation !== null) {
+      return;
+    }
+    const anchors: RippleAnchorInput[] = rippleSlots
+      .filter((slot) => slot.source !== null)
+      .map((slot) => ({
+        timeSecs: rippleSlotSecs(slot),
+        source: slot.source!,
+      }));
+    if (anchors.length === 0) {
+      return;
+    }
+    rippleBusy = true;
+    rippleError = null;
+    try {
+      const note = rippleNote.trim();
+      await onripple(at, anchors, note ? { note } : {});
+      resetRippleState();
+    } catch (error) {
+      rippleError =
+        error instanceof Error && error.message
+          ? error.message
+          : "コマ編集を開始できませんでした。もう一度試してください";
+    } finally {
+      rippleBusy = false;
+    }
+  }
+
+  function onRippleKeydown(event: KeyboardEvent) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeRipple();
+    }
   }
 
   function closeDirect() {
@@ -1005,8 +1295,14 @@
           playsinline
           preload="metadata"
           bind:this={video}
-          ontimeupdate={() => syncDirectTime(false)}
-          onseeked={() => syncDirectTime(true)}
+          ontimeupdate={() => {
+            syncDirectTime(false);
+            syncRippleTime(false);
+          }}
+          onseeked={() => {
+            syncDirectTime(true);
+            syncRippleTime(true);
+          }}
         ></video>
       {:else if aside || (anyMade && several)}
         <div
@@ -1220,6 +1516,24 @@
               >
                 <Icon name="megaphone" />
                 <span>演技指導</span>
+              </button>
+            {/if}
+            {#if canRipple}
+              <button
+                class="act-btn"
+                class:active={rippleOpen}
+                type="button"
+                aria-expanded={rippleOpen}
+                disabled={!atMade || grid}
+                title={!atMade
+                  ? "出来たテイクで使えます"
+                  : grid
+                    ? "動画表示に戻すとコマ編集できます"
+                    : "編集済み静止画をアンカーにして動画全体へ伝播リテイクする"}
+                onclick={() => void toggleRipple()}
+              >
+                <Icon name="wand" />
+                <span>コマ編集</span>
               </button>
             {/if}
             <span class="kf-actions">
@@ -1484,6 +1798,220 @@
         </div>
       {/if}
 
+      {#if rippleOpen && canRipple && atMade && !grid}
+        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+        <div
+          class="ripple-box"
+          role="region"
+          aria-label="コマ編集"
+          bind:this={rippleBox}
+          onkeydown={onRippleKeydown}
+        >
+          <input
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            hidden
+            bind:this={rippleFileInput}
+            onchange={onRippleFileChange}
+          />
+          <div class="direct-head">
+            <div class="ripple-title-row">
+              <span class="ripple-title">コマ編集</span>
+              <span class="ripple-hint">編集した静止画を前後のコマへ伝播</span>
+            </div>
+            <button
+              class="icon-btn direct-close"
+              type="button"
+              aria-label="コマ編集を閉じる"
+              title="閉じる"
+              disabled={rippleBusy}
+              onclick={closeRipple}
+            >
+              <Icon name="x" />
+            </button>
+          </div>
+          <div class="ripple-slots">
+            {#each rippleSlots as slot, idx (idx)}
+              {@const secs = rippleSlotSecs(slot)}
+              {@const frame = frameForSeconds(secs, fps, directMaxSecs)}
+              <!-- svelte-ignore a11y_no_static_element_interactions -->
+              <div
+                class="ripple-slot"
+                class:active={rippleSlots.length > 1 && rippleActiveIdx === idx}
+                class:dropping={rippleDropIdx === idx}
+                onpointerdown={() => (rippleActiveIdx = idx)}
+                onfocusin={() => (rippleActiveIdx = idx)}
+                ondragover={(event) => {
+                  event.preventDefault();
+                  rippleDropIdx = idx;
+                }}
+                ondragleave={() => {
+                  if (rippleDropIdx === idx) {
+                    rippleDropIdx = null;
+                  }
+                }}
+                ondrop={(event) => onRippleSlotDrop(idx, event)}
+              >
+                <div class="ripple-slot-head">
+                  <label class="direct-time">
+                    <span class="ripple-slot-name">アンカー {idx + 1}</span>
+                    <input
+                      type="number"
+                      class="direct-secs"
+                      min="0"
+                      max={directMaxSecs}
+                      step="0.1"
+                      aria-label={`アンカー ${idx + 1} の時刻（秒）`}
+                      disabled={rippleBusy}
+                      value={slot.timeText}
+                      onfocus={() => (rippleActiveIdx = idx)}
+                      oninput={(event) => {
+                        slot.timeManual = true;
+                        slot.timeText = event.currentTarget.value;
+                        rippleError = null;
+                      }}
+                    />
+                    <span class="direct-loc">秒・{frame}f</span>
+                  </label>
+                  {#if idx === 1}
+                    <button
+                      class="icon-btn direct-close"
+                      type="button"
+                      aria-label="アンカー 2 を外す"
+                      title="アンカー 2 を外す"
+                      disabled={rippleBusy}
+                      onclick={(event) => {
+                        event.stopPropagation();
+                        removeRippleAnchor(idx);
+                      }}
+                    >
+                      <Icon name="x" />
+                    </button>
+                  {/if}
+                </div>
+                {#if slot.source !== null && slot.previewUrl}
+                  <div class="ripple-picked">
+                    <img
+                      class="ripple-picked-thumb"
+                      src={slot.previewUrl}
+                      alt={slot.label || `アンカー ${idx + 1}`}
+                    />
+                    <span class="ripple-picked-label" title={slot.label}
+                      >{slot.label}</span
+                    >
+                    <button
+                      class="btn ripple-pick-btn"
+                      type="button"
+                      disabled={rippleBusy}
+                      onclick={(event) => {
+                        event.stopPropagation();
+                        openRippleFilePicker(idx);
+                      }}
+                    >
+                      変更
+                    </button>
+                    <button
+                      class="icon-btn direct-close"
+                      type="button"
+                      aria-label={`アンカー ${idx + 1} の画像を消す`}
+                      title="画像を消す"
+                      disabled={rippleBusy}
+                      onclick={(event) => {
+                        event.stopPropagation();
+                        clearRippleSlot(idx);
+                      }}
+                    >
+                      <Icon name="x" />
+                    </button>
+                  </div>
+                {:else}
+                  <div class="ripple-pick-row">
+                    {#each rippleStills as cand (cand.job.id)}
+                      <button
+                        class="ripple-chip"
+                        class:from-source={cand.fromSource}
+                        type="button"
+                        disabled={rippleBusy}
+                        title={cand.suggestedTimeSecs !== null
+                          ? `${cand.label}（${cand.suggestedTimeSecs.toFixed(1)}秒のコマ）`
+                          : cand.label}
+                        onclick={(event) => {
+                          event.stopPropagation();
+                          pickRippleStill(idx, cand);
+                        }}
+                      >
+                        <img
+                          class="ripple-chip-thumb"
+                          src={cand.thumbUrl}
+                          alt=""
+                        />
+                        <span class="ripple-chip-text">{cand.label}</span>
+                        {#if cand.suggestedTimeSecs !== null}
+                          <span class="ripple-chip-at"
+                            >{cand.suggestedTimeSecs.toFixed(1)}秒</span
+                          >
+                        {/if}
+                      </button>
+                    {/each}
+                    <button
+                      class="btn ripple-pick-btn"
+                      type="button"
+                      disabled={rippleBusy}
+                      onclick={(event) => {
+                        event.stopPropagation();
+                        openRippleFilePicker(idx);
+                      }}
+                    >
+                      <Icon name="image-plus" />
+                      <span>PNG を選ぶ</span>
+                    </button>
+                  </div>
+                {/if}
+              </div>
+            {/each}
+          </div>
+          <div class="ripple-foot">
+            {#if rippleSlots.length < 2}
+              <button
+                class="btn direct-add"
+                type="button"
+                disabled={rippleBusy}
+                title="2 枚目のアンカー静止画を足す（5.8 秒以内）"
+                onclick={addRippleAnchor}
+              >
+                ＋ アンカー 2
+              </button>
+            {/if}
+            <input
+              type="text"
+              class="ripple-note"
+              bind:value={rippleNote}
+              disabled={rippleBusy}
+              aria-label="コマ編集のメモ"
+              placeholder="メモ（任意・例: 赤ジャケット）"
+            />
+            <button
+              class="btn direct-go ripple-go"
+              type="button"
+              disabled={rippleBusy || rippleValidation !== null}
+              onclick={() => void submitRipple()}
+            >
+              {#if rippleBusy}
+                <span class="spinner" aria-hidden="true"></span>
+                <span>送信中…</span>
+              {:else}
+                <span>動画へ反映</span>
+              {/if}
+            </button>
+          </div>
+          {#if rippleError || rippleSpanError}
+            <p class="direct-err" role="alert">
+              {rippleError ?? rippleSpanError}
+            </p>
+          {/if}
+        </div>
+      {/if}
+
       {#if job.source}
         <div class="provenance" role="group" aria-label="元の動画">
           <span class="prov-label">元の動画</span>
@@ -1528,8 +2056,16 @@
                 type="button"
                 onclick={() => onopenjob(kf.id)}
               >
-                <Icon name={isMilestone(kf) ? "star-filled" : "image"} />
-                <span class="prov-title">{kf.instruction}</span>
+                <Icon
+                  name={kf.kind === "video"
+                    ? "film"
+                    : isMilestone(kf)
+                      ? "star-filled"
+                      : "image"}
+                />
+                <span class="prov-title"
+                  >{kf.instruction || (kf.ripple ? "コマ編集" : "")}</span
+                >
               </button>
             {/each}
           </div>
@@ -1624,10 +2160,10 @@
       {/if}
 
       <!-- 4. Technical details & reference pictures (collapsed by default) -->
-      {#if pictures.length > 0 || job.failure || job.prompt || (job.clip_prompts?.length ?? 0) > 0 || (job.refmods?.length ?? 0) > 0 || (job.loras?.length ?? 0) > 0 || job.control_video || job.bgm || with_ || several}
+      {#if pictures.length > 0 || (job.ripple?.anchors.length ?? 0) > 0 || job.failure || job.prompt || (job.clip_prompts?.length ?? 0) > 0 || (job.refmods?.length ?? 0) > 0 || (job.loras?.length ?? 0) > 0 || job.control_video || job.bgm || with_ || several}
         <details>
           <summary>詳しく</summary>
-          {#if pictures.length > 0}
+          {#if pictures.length > 0 || (job.ripple?.anchors.length ?? 0) > 0}
             <div class="used-row">
               {#each pictures as picture (picture.file)}
                 <figure class="used-item">
@@ -1638,6 +2174,18 @@
                     title={picture.label}
                   />
                   <figcaption>{picture.label}</figcaption>
+                </figure>
+              {/each}
+              {#each job.ripple?.anchors ?? [] as anchor, k (anchor.file)}
+                {@const label = `アンカー ${k + 1}（${anchor.time_secs.toFixed(1)}秒・${anchor.frame}f）`}
+                <figure class="used-item">
+                  <img
+                    class="used"
+                    src={`/api/jobs/${job.id}/pictures/${thumbName(anchor.file)}`}
+                    alt={label}
+                    title={label}
+                  />
+                  <figcaption>{label}</figcaption>
                 </figure>
               {/each}
             </div>
@@ -2363,6 +2911,178 @@
   .direct-err
     color: var(--c-danger)
     font-size: var(--fs-xs)
+
+  .ripple-box
+    display: flex
+    flex-direction: column
+    gap: var(--sp-2)
+    padding: var(--sp-2) var(--sp-3)
+    border: 1px solid var(--c-accent)
+    border-radius: var(--radius-sm)
+    background: var(--c-surface)
+    min-width: 0
+
+  .ripple-title-row
+    display: flex
+    flex-wrap: wrap
+    align-items: baseline
+    gap: 6px
+    min-width: 0
+
+  .ripple-title
+    color: var(--c-on-surface)
+    font-size: var(--fs-sm)
+    font-weight: 600
+
+  .ripple-hint
+    color: var(--c-muted)
+    font-size: var(--fs-xs)
+
+  .ripple-slots
+    display: flex
+    flex-direction: column
+    gap: var(--sp-2)
+    min-width: 0
+
+  .ripple-slot
+    display: flex
+    flex-direction: column
+    gap: 6px
+    padding: var(--sp-2)
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-sm)
+    background: var(--c-surface-raised)
+    min-width: 0
+
+    &.active
+      border-color: var(--c-accent)
+
+    &.dropping
+      border-color: var(--c-accent)
+      background: var(--c-accent-subtle)
+
+  .ripple-slot-head
+    display: flex
+    align-items: center
+    justify-content: space-between
+    gap: var(--sp-2)
+    min-width: 0
+
+  .ripple-slot-name
+    color: var(--c-on-surface)
+    white-space: nowrap
+
+  .ripple-pick-row
+    display: flex
+    flex-wrap: wrap
+    align-items: center
+    gap: 6px
+    min-width: 0
+
+  .ripple-chip
+    display: inline-flex
+    align-items: center
+    gap: 6px
+    max-width: 100%
+    min-height: 32px
+    padding: 2px 8px 2px 3px
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-sm)
+    background: var(--c-surface)
+    color: var(--c-on-surface)
+    font-size: var(--fs-xs)
+    cursor: pointer
+
+    &:hover:not(:disabled)
+      border-color: var(--c-accent)
+      background: var(--c-accent-subtle)
+
+    &.from-source
+      border-color: color-mix(in srgb, var(--c-accent) 45%, var(--c-border))
+
+    &:disabled
+      opacity: 0.45
+      cursor: default
+
+  .ripple-chip-thumb
+    width: 32px
+    height: 24px
+    flex-shrink: 0
+    border-radius: 4px
+    object-fit: cover
+    background: var(--c-wash-base)
+
+  .ripple-chip-text
+    min-width: 0
+    max-width: 14em
+    overflow: hidden
+    text-overflow: ellipsis
+    white-space: nowrap
+
+  .ripple-chip-at
+    flex-shrink: 0
+    color: var(--c-accent)
+    font-weight: 600
+    font-variant-numeric: tabular-nums
+
+  .ripple-pick-btn
+    display: inline-flex
+    align-items: center
+    gap: var(--sp-1)
+    min-height: 32px
+    padding: 2px 10px
+    font-size: var(--fs-xs)
+    white-space: nowrap
+
+  .ripple-picked
+    display: flex
+    align-items: center
+    gap: var(--sp-2)
+    min-width: 0
+
+  .ripple-picked-thumb
+    width: 56px
+    height: 38px
+    flex-shrink: 0
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-sm)
+    object-fit: cover
+    background: var(--c-wash-base)
+
+  .ripple-picked-label
+    flex: 1 1 auto
+    min-width: 0
+    overflow: hidden
+    color: var(--c-on-surface)
+    font-size: var(--fs-xs)
+    text-overflow: ellipsis
+    white-space: nowrap
+
+  .ripple-foot
+    display: flex
+    flex-wrap: wrap
+    align-items: center
+    gap: 6px
+    min-width: 0
+
+  .ripple-note
+    flex: 1 1 160px
+    min-width: 0
+    min-height: 32px
+    padding: 4px 10px
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-sm)
+    background: var(--c-surface-raised)
+    color: var(--c-on-surface)
+    font: inherit
+    font-size: var(--fs-xs)
+
+    &:focus-visible
+      outline: 2px solid var(--c-accent)
+      outline-offset: 1px
+
+  .ripple-go
+    margin-left: auto
 
   .provenance
     display: flex

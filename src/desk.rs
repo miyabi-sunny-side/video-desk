@@ -2998,6 +2998,7 @@ impl Desk {
             loras,
             control_video,
             bgm,
+            ripple: None,
         };
         // the first take is made with the job's models, the others with their own
         let takes = std::iter::once((None, None)).chain(chosen).collect();
@@ -3334,6 +3335,258 @@ impl Desk {
         self.words.notify_one();
         self.wake_workers();
         Ok(again)
+    }
+
+    /// Creates a new `H3 Ripple` frame-edit propagation video job from finished video take `take_n`
+    /// of `source_job_id` and 1..=2 edited anchor images, enqueueing its first take immediately.
+    pub async fn order_ripple(
+        &self,
+        source_job_id: &str,
+        take_n: u32,
+        anchors: Vec<RippleAnchorOrder>,
+        note: Option<&str>,
+        seed: Option<u64>,
+    ) -> Result<Job, RippleRefusal> {
+        if self.config.video.ripple.is_none() {
+            return Err(RippleRefusal::NotOffered);
+        }
+        if anchors.is_empty() || anchors.len() > crate::ripple::MAX_ANCHORS {
+            return Err(RippleRefusal::Invalid(format!(
+                "give 1 to {} edited anchor frames",
+                crate::ripple::MAX_ANCHORS
+            )));
+        }
+        let source_job = self.job(source_job_id).ok_or(RippleRefusal::NoSuchJob)?;
+        if source_job.kind != Kind::Video {
+            return Err(RippleRefusal::NotVideo);
+        }
+        let source_take = source_job
+            .take(take_n)
+            .ok_or(RippleRefusal::NoSuchTake)?
+            .clone();
+        if source_take.phase != Phase::Done {
+            return Err(RippleRefusal::NotDone);
+        }
+        let source_video = self
+            .video_of(&source_job, &source_take)
+            .filter(|p| p.is_file())
+            .ok_or(RippleRefusal::NotDone)?;
+        let (width, height, total_frames) = self
+            .ripple_source_dims(&source_job, &source_take, &source_video)
+            .await;
+
+        let (id, dir) = self
+            .room()
+            .map_err(|e| RippleRefusal::Storage(e.to_string()))?;
+        let spec = match self
+            .stage_ripple_files(&dir, &source_video, width, height, total_frames, anchors)
+            .await
+        {
+            Ok(spec) => spec,
+            Err(err) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                return Err(err);
+            }
+        };
+
+        let mut job = self.build_ripple_job(id, &source_job, &source_take, take_n, note, spec);
+        job.add_takes(
+            vec![(None, None)],
+            seed,
+            fresh_seed,
+            job.created_micros,
+            job.created_unix,
+        );
+        self.admit(&mut job).map_err(|e| match e {
+            Refusal::Storage(msg) => RippleRefusal::Storage(msg),
+            _ => RippleRefusal::NoSuchJob,
+        })?;
+        self.wake_workers();
+        Ok(job)
+    }
+
+    async fn ripple_source_dims(
+        &self,
+        source_job: &Job,
+        source_take: &Take,
+        source_video: &Path,
+    ) -> (u32, u32, u32) {
+        let probed = if self.ffmpeg {
+            export::probe(source_video).await.ok()
+        } else {
+            None
+        };
+        let declared_mp = source_take
+            .megapixels
+            .unwrap_or(self.config.video.megapixels);
+        let (width, height) = probed.as_ref().map_or_else(
+            || upscale::fallback_size(source_job.shape, declared_mp),
+            |f| (f.frames.width, f.frames.height),
+        );
+        let total_frames = probed.as_ref().map_or_else(
+            || shot::frames(source_job.seconds),
+            join::Facts::frame_count,
+        );
+        (width, height, total_frames)
+    }
+
+    async fn stage_ripple_files(
+        &self,
+        dir: &Path,
+        source_video: &Path,
+        width: u32,
+        height: u32,
+        total_frames: u32,
+        anchors: Vec<RippleAnchorOrder>,
+    ) -> Result<job::RippleSpec, RippleRefusal> {
+        let kept_anchors = self.save_ripple_anchors(dir, total_frames, anchors).await?;
+        let anchor_frames: Vec<u32> = kept_anchors.iter().map(|a| a.frame).collect();
+        let plan = crate::ripple::plan_window(total_frames, &anchor_frames)
+            .map_err(RippleRefusal::Invalid)?;
+        if plan.needs_splice && !self.ffmpeg {
+            return Err(RippleRefusal::Invalid(
+                "ffmpeg is required to ripple videos longer than 5.8s".into(),
+            ));
+        }
+        let video_file = "ripple_source.mp4".to_owned();
+        std::fs::copy(source_video, dir.join(&video_file))
+            .map_err(|e| RippleRefusal::Storage(e.to_string()))?;
+        Ok(job::RippleSpec {
+            video_file,
+            width,
+            height,
+            total_frames,
+            anchors: kept_anchors,
+        })
+    }
+
+    fn build_ripple_job(
+        &self,
+        id: String,
+        source_job: &Job,
+        source_take: &Take,
+        take_n: u32,
+        note: Option<&str>,
+        spec: job::RippleSpec,
+    ) -> Job {
+        let base_title = source_job.instruction.trim();
+        let note = note.map(str::trim).filter(|s| !s.is_empty());
+        let instruction = match (base_title.is_empty(), note) {
+            (false, Some(n)) => format!("{base_title}（コマ編集: {n}）"),
+            (false, None) => format!("{base_title}（コマ編集）"),
+            (true, Some(n)) => format!("コマ編集: {n}"),
+            (true, None) => "コマ編集".into(),
+        };
+        let model = source_job
+            .made_with(source_take)
+            .0
+            .cloned()
+            .or_else(|| Some(self.models().1.clone()));
+        let first_time = spec.anchors.first().map(|a| a.time_secs);
+        let micros = now_micros();
+        Job {
+            id,
+            created_unix: now(),
+            created_micros: micros,
+            instruction,
+            setting: String::new(),
+            raw: false,
+            seconds: source_job.seconds,
+            auto_seconds: false,
+            shape: source_job.shape,
+            background: source_job.background,
+            pictures: Pictures::default(),
+            wording: Wording::Given,
+            prompt: Some(crate::ripple::DEFAULT_PROMPT.to_owned()),
+            clip_prompts: Vec::new(),
+            label: source_job.label.clone(),
+            place: 0,
+            model,
+            kind: Kind::Video,
+            image_model: None,
+            steps: Vec::new(),
+            takes: Vec::new(),
+            chosen: None,
+            last_take: 0,
+            pictures_left: false,
+            others: Vec::new(),
+            templates: Vec::new(),
+            milestone: false,
+            archived: false,
+            cut: source_job.cut,
+            between: None,
+            source: Some(job::FrameSource {
+                job_id: source_job.id.clone(),
+                take: take_n,
+                time_secs: first_time,
+            }),
+            refmods: Vec::new(),
+            loras: Vec::new(),
+            control_video: None,
+            bgm: None,
+            ripple: Some(spec),
+        }
+    }
+
+    async fn save_ripple_anchors(
+        &self,
+        dir: &Path,
+        total_frames: u32,
+        anchors: Vec<RippleAnchorOrder>,
+    ) -> Result<Vec<job::RippleAnchor>, RippleRefusal> {
+        let mut kept = Vec::with_capacity(anchors.len());
+        let max_idx = total_frames.saturating_sub(1);
+        for (idx, item) in anchors.into_iter().enumerate() {
+            let slot = format!("anchor_{}", idx + 1);
+            let (bytes, origin) = self.bytes(item.source).map_err(|u| match u {
+                Unread::Gone(message) => RippleRefusal::PictureGone {
+                    slot: slot.clone(),
+                    message,
+                },
+                Unread::Unusable(message) => RippleRefusal::Picture {
+                    slot: slot.clone(),
+                    message,
+                },
+            })?;
+            let frame = if let Some(f) = item.frame {
+                f.min(max_idx)
+            } else if let Some(secs) = item.time_secs {
+                if !secs.is_finite() || secs < 0.0 {
+                    return Err(RippleRefusal::Invalid(format!("{slot}: invalid timestamp")));
+                }
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let computed = (secs * f64::from(shot::FPS)).round() as u32;
+                computed.min(max_idx)
+            } else {
+                0
+            };
+            let time_secs = (f64::from(frame) / f64::from(shot::FPS) * 100.0).round() / 100.0;
+            let dir_owned = dir.to_owned();
+            let file_stem = format!("ripple_anchor_{}", idx + 1);
+            let file = tokio::task::spawn_blocking(move || -> Result<String, String> {
+                let kind = picture::inspect(&bytes)?;
+                let small = picture::jpeg(&bytes, picture::THUMB_EDGE)?;
+                let file = format!("{file_stem}.{}", kind.ext);
+                std::fs::write(dir_owned.join(&file), &bytes).map_err(|e| e.to_string())?;
+                std::fs::write(dir_owned.join(job::thumb(&file)), &small)
+                    .map_err(|e| e.to_string())?;
+                Ok(file)
+            })
+            .await
+            .map_err(|e| RippleRefusal::Picture {
+                slot: slot.clone(),
+                message: e.to_string(),
+            })?
+            .map_err(|message| RippleRefusal::Picture { slot, message })?;
+            kept.push(job::RippleAnchor {
+                frame,
+                time_secs,
+                file,
+                name: origin.name,
+            });
+        }
+        kept.sort_by_key(|a| a.frame);
+        Ok(kept)
     }
 
     /// Whether the LLM is writing the prompt of job `id`.
@@ -5621,6 +5874,15 @@ impl Desk {
                         With::StillUpscale(upscale.clone())
                     }
                 }
+            } else if job.ripple.is_some() {
+                let ripple_cfg = self
+                    .config
+                    .video
+                    .ripple
+                    .as_ref()
+                    .ok_or_else(|| comfyui("video ripple is not set in settings".into()))?;
+                let fallback = video.cloned().unwrap_or_else(|| self.models().1.clone());
+                With::Ripple(ripple_cfg.clone(), fallback)
             } else {
                 match job.kind {
                     Kind::Video => {
@@ -5724,7 +5986,25 @@ impl Desk {
                 .ensure_made_local(job, take.n, made, midway.len(), i + 1 == parts.len())
                 .await
                 .map_err(&comfyui)?;
-            if !stage_upscale
+            if !stage_upscale && let Some(spec) = job.ripple.as_ref() {
+                let anchor_frames: Vec<u32> = spec.anchors.iter().map(|a| a.frame).collect();
+                let plan = crate::ripple::plan_window(spec.total_frames, &anchor_frames)
+                    .map_err(&comfyui)?;
+                if plan.needs_splice && self.ffmpeg {
+                    let source_path = self.dir(job).join(&spec.video_file);
+                    let local_path = self.dir(job).join(&made.file);
+                    export::splice_ripple_window(
+                        &source_path,
+                        &local_path,
+                        plan.start_frame,
+                        plan.length,
+                        spec.total_frames,
+                        &local_path,
+                    )
+                    .await
+                    .map_err(&comfyui)?;
+                }
+            } else if !stage_upscale
                 && job.kind == Kind::Video
                 && (target_frames.is_some() || bgm_spec.is_some())
             {
@@ -5916,6 +6196,89 @@ impl Desk {
         ))
     }
 
+    async fn ripple_graph(
+        &self,
+        job: &Job,
+        take: &Take,
+        ripple_cfg: &crate::config::Ripple,
+        fallback: &Choice,
+        ran: &Mutex<Ran>,
+    ) -> Result<Value, Failure> {
+        let comfyui = failure(Stage::Comfyui);
+        let spec = job
+            .ripple
+            .as_ref()
+            .ok_or_else(|| comfyui("job has no ripple specification".into()))?;
+        let anchor_frames: Vec<u32> = spec.anchors.iter().map(|a| a.frame).collect();
+        let plan =
+            crate::ripple::plan_window(spec.total_frames, &anchor_frames).map_err(&comfyui)?;
+        let source_path = self.dir(job).join(&spec.video_file);
+        if !source_path.is_file() {
+            return Err(comfyui(format!(
+                "ripple source video missing: {}",
+                source_path.display()
+            )));
+        }
+        let video_bytes = if plan.needs_splice {
+            let tmp = self.dir(job).join(format!(".ripple_win_t{}.mp4", take.n));
+            export::slice_control_video(&source_path, plan.start_frame, plan.length, &tmp)
+                .await
+                .map_err(&comfyui)?;
+            let bytes = std::fs::read(&tmp).map_err(|e| comfyui(format!("{}: {e}", tmp.display())));
+            let _ = std::fs::remove_file(&tmp);
+            bytes?
+        } else {
+            std::fs::read(&source_path)
+                .map_err(|e| comfyui(format!("{}: {e}", source_path.display())))?
+        };
+        let upload_name = crate::ripple::video_upload_name(&job.id, take.n);
+        {
+            let mut guard = ran
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.began = true;
+            if !guard.uploads.contains(&upload_name) {
+                guard.uploads.push(upload_name.clone());
+            }
+        }
+        let uploaded_video = self
+            .comfy
+            .upload(&upload_name, video_bytes)
+            .await
+            .map_err(&comfyui)?;
+
+        let mut uploaded_anchors: Vec<(u32, String)> = Vec::with_capacity(spec.anchors.len());
+        for (anchor, &rel_frame) in spec.anchors.iter().zip(&plan.relative_anchors) {
+            let remote = self
+                .hand_over_kept_image(job, &anchor.file, ran)
+                .await
+                .map_err(&comfyui)?;
+            uploaded_anchors.push((rel_frame, remote));
+        }
+        let graph_anchors: Vec<crate::ripple::GraphAnchor<'_>> = uploaded_anchors
+            .iter()
+            .map(|(frame_idx, image)| crate::ripple::GraphAnchor {
+                frame_idx: *frame_idx,
+                image: image.as_str(),
+            })
+            .collect();
+        let stem = job::stem(&job.id, take.n);
+        let prefix = job::prefix(&stem);
+        Ok(crate::ripple::graph(&crate::ripple::GraphParams {
+            ripple: ripple_cfg,
+            fallback_model: fallback,
+            text_encoder: &self.config.model.text_encoder,
+            video_vae: &self.config.model.video_vae,
+            source_video: &uploaded_video,
+            anchors: &graph_anchors,
+            width: spec.width,
+            height: spec.height,
+            length_frames: plan.length,
+            seed: take.seed,
+            prefix: &prefix,
+        }))
+    }
+
     async fn still_upscale_graph(
         &self,
         job: &Job,
@@ -6003,6 +6366,10 @@ impl Desk {
             With::Upscale(upscale) => self.upscale_graph(job, take, piece, upscale, ran).await?,
             With::StillUpscale(upscale) => {
                 self.still_upscale_graph(job, take, upscale, ran).await?
+            }
+            With::Ripple(ripple_cfg, fallback) => {
+                self.ripple_graph(job, take, ripple_cfg, fallback, ran)
+                    .await?
             }
             With::Video(_) | With::Still(_) => {
                 let names = self.hand_over(job, ran).await.map_err(&comfyui)?;
@@ -6283,8 +6650,8 @@ impl Desk {
                     },
                 )
             }
-            With::Upscale(_) | With::StillUpscale(_) => {
-                unreachable!("upscale graphs are built in Desk::queue")
+            With::Upscale(_) | With::StillUpscale(_) | With::Ripple(_, _) => {
+                unreachable!("upscale and ripple graphs are built in Desk::queue")
             }
         }
     }
@@ -6515,7 +6882,32 @@ fn imported_keyframe_job(
         loras: Vec::new(),
         control_video: None,
         bgm: None,
+        ripple: None,
     }
+}
+
+/// One anchor frame input for [`Desk::order_ripple`].
+#[derive(Debug, Clone)]
+pub struct RippleAnchorOrder {
+    pub source: Source,
+    /// Explicit 0-based frame index at 24 fps (takes precedence over `time_secs` when set).
+    pub frame: Option<u32>,
+    /// Timestamp in seconds (converted to 24 fps frame index when `frame` is omitted).
+    pub time_secs: Option<f64>,
+}
+
+/// Why an `H3 Ripple` retake order was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RippleRefusal {
+    NotOffered,
+    NoSuchJob,
+    NoSuchTake,
+    NotVideo,
+    NotDone,
+    Invalid(String),
+    Picture { slot: String, message: String },
+    PictureGone { slot: String, message: String },
+    Storage(String),
 }
 
 /// The model a job is made with.
@@ -6524,6 +6916,7 @@ enum With {
     Still(ImageChoice),
     Upscale(ResolvedUpscale),
     StillUpscale(StillUpscale),
+    Ripple(crate::config::Ripple, Choice),
 }
 
 impl With {
@@ -6534,6 +6927,7 @@ impl With {
             Self::Still(choice) => &choice.unet,
             Self::Upscale(upscale) => upscale.model_file(),
             Self::StillUpscale(upscale) => &upscale.model,
+            Self::Ripple(ripple, fallback) => crate::ripple::effective_unet(ripple, fallback),
         }
     }
 }

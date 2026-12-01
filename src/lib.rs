@@ -20,6 +20,7 @@ pub mod pace;
 pub mod picture;
 pub mod refmod;
 pub mod rewrite;
+pub mod ripple;
 pub mod shot;
 pub mod still;
 pub mod tags;

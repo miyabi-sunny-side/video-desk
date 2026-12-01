@@ -81,6 +81,7 @@ pub fn app(desk: Arc<Desk>) -> Router {
         .route("/jobs/{id}/takes/{n}/retake", post(retake))
         .route("/jobs/{id}/takes/{n}/refine", post(refine_take))
         .route("/jobs/{id}/takes/{n}/upscale", post(upscale_take))
+        .route("/jobs/{id}/takes/{n}/ripple", post(ripple_take))
         .route("/jobs/{id}/takes/{n}/video", get(take_video))
         .route("/jobs/{id}/takes/{n}/still", get(take_still))
         .route("/jobs/{id}/takes/{n}/midway/{k}", get(take_midway))
@@ -314,6 +315,7 @@ async fn info(State(desk): State<Arc<Desk>>) -> Json<Value> {
         "video_loras": video_loras,
         "controlnet": video.controlnet.is_some(),
         "default_control_strength": video.controlnet.as_ref().map(|c| c.default_strength),
+        "ripple": video.ripple.is_some(),
         "version": VERSION,
     }))
 }
@@ -1864,6 +1866,152 @@ async fn translate_cue(
     {
         Ok(cue) => Json(json!({ "cue": cue })).into_response(),
         Err(message) => problem(StatusCode::BAD_GATEWAY, "llm", message),
+    }
+}
+
+#[derive(Default)]
+struct RippleForm {
+    anchors: [Option<Source>; 2],
+    frames: [Option<u32>; 2],
+    times: [Option<f64>; 2],
+    note: Option<String>,
+    seed: Option<u64>,
+}
+
+async fn parse_ripple_multipart(mut multipart: Multipart) -> Result<RippleForm, String> {
+    let mut form = RippleForm::default();
+    while let Some(part) = multipart.next_field().await.map_err(|e| e.to_string())? {
+        let name = part.name().unwrap_or("").to_owned();
+        if let Some(handed) = part.file_name().map(str::to_owned) {
+            let idx = match name.as_str() {
+                "anchor_1" => 0,
+                "anchor_2" => 1,
+                _ => return Err(format!("unknown file field {name:?}")),
+            };
+            let bytes = part.bytes().await.map_err(|e| e.to_string())?;
+            form.anchors[idx] = Some(Source::Upload {
+                bytes: bytes.to_vec(),
+                name: Some(handed),
+            });
+            continue;
+        }
+        let value = part.text().await.map_err(|e| e.to_string())?;
+        let trimmed = value.trim();
+        match name.as_str() {
+            "anchor_1" | "anchor_2" => {
+                let idx = usize::from(name == "anchor_2");
+                if !trimmed.is_empty() {
+                    let src = Source::parse(trimmed)
+                        .ok_or_else(|| format!("{name}: {trimmed:?} is not understood"))?;
+                    form.anchors[idx] = Some(src);
+                }
+            }
+            "frame_1" | "frame_2" => {
+                let idx = usize::from(name == "frame_2");
+                if !trimmed.is_empty() {
+                    let f: u32 = trimmed
+                        .parse()
+                        .map_err(|_| format!("{name}: {trimmed:?} is not understood"))?;
+                    form.frames[idx] = Some(f);
+                }
+            }
+            "time_1" | "time_2" => {
+                let idx = usize::from(name == "time_2");
+                if !trimmed.is_empty() {
+                    let t: f64 = trimmed
+                        .parse()
+                        .map_err(|_| format!("{name}: {trimmed:?} is not understood"))?;
+                    if !t.is_finite() || t < 0.0 {
+                        return Err(format!("{name}: {trimmed:?} is not understood"));
+                    }
+                    form.times[idx] = Some(t);
+                }
+            }
+            "note" | "instruction" => {
+                if !trimmed.is_empty() {
+                    form.note = Some(trimmed.to_owned());
+                }
+            }
+            "seed" => {
+                if !trimmed.is_empty() {
+                    let s: u64 = trimmed
+                        .parse()
+                        .map_err(|_| format!("seed: {trimmed:?} is not understood"))?;
+                    form.seed = Some(s);
+                }
+            }
+            _ => return Err(format!("unknown field {name:?}")),
+        }
+    }
+    Ok(form)
+}
+
+async fn ripple_take(
+    State(desk): State<Arc<Desk>>,
+    Path((id, n)): Path<(String, u32)>,
+    multipart: Multipart,
+) -> Response {
+    let form = match parse_ripple_multipart(multipart).await {
+        Ok(form) => form,
+        Err(message) => return problem(StatusCode::BAD_REQUEST, "invalid", message),
+    };
+    let mut anchors = Vec::new();
+    for idx in 0..2 {
+        if let Some(source) = form.anchors[idx].clone() {
+            anchors.push(crate::desk::RippleAnchorOrder {
+                source,
+                frame: form.frames[idx],
+                time_secs: form.times[idx],
+            });
+        }
+    }
+    if anchors.is_empty() {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "invalid",
+            "give at least one edited anchor frame (anchor_1)".to_owned(),
+        );
+    }
+    match desk
+        .order_ripple(&id, n, anchors, form.note.as_deref(), form.seed)
+        .await
+    {
+        Ok(job) => (StatusCode::CREATED, card(&job)).into_response(),
+        Err(err) => match err {
+            crate::desk::RippleRefusal::NotOffered => problem(
+                StatusCode::BAD_REQUEST,
+                "ripple_not_offered",
+                "H3 Ripple is not configured in settings".to_owned(),
+            ),
+            crate::desk::RippleRefusal::NoSuchJob => not_found(),
+            crate::desk::RippleRefusal::NoSuchTake => no_such_take(),
+            crate::desk::RippleRefusal::NotVideo => problem(
+                StatusCode::BAD_REQUEST,
+                "not_video",
+                "only finished video takes can be rippled".to_owned(),
+            ),
+            crate::desk::RippleRefusal::NotDone => problem(
+                StatusCode::CONFLICT,
+                "not_done",
+                "only a finished video take can be rippled".to_owned(),
+            ),
+            crate::desk::RippleRefusal::Invalid(msg) => {
+                problem(StatusCode::BAD_REQUEST, "invalid", msg)
+            }
+            crate::desk::RippleRefusal::Picture { slot, message } => (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "picture", "message": message, "slot": slot})),
+            )
+                .into_response(),
+            crate::desk::RippleRefusal::PictureGone { slot, message } => (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "picture_gone", "message": message, "slot": slot})),
+            )
+                .into_response(),
+            crate::desk::RippleRefusal::Storage(msg) => {
+                problem(StatusCode::INTERNAL_SERVER_ERROR, "storage", msg)
+            }
+        },
     }
 }
 

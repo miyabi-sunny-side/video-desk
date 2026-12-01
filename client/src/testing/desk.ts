@@ -232,6 +232,7 @@ const ROUTES = [
   "POST /api/jobs/{}/takes/{}/retake",
   "POST /api/jobs/{}/takes/{}/refine",
   "POST /api/jobs/{}/takes/{}/upscale",
+  "POST /api/jobs/{}/takes/{}/ripple",
   "GET /api/jobs/{}/pictures/{}",
   "GET /api/jobs/{}/takes/{}/still",
   "GET /api/jobs/{}/takes/{}/midway/{}",
@@ -1456,6 +1457,78 @@ export function fakeDesk(options: { info?: string } = {}) {
       one.takes.push(take);
       one.last_take = take.n;
       return answer(status("upscaled"), one);
+    }),
+    "POST /api/jobs/{}/takes/{}/ripple": withJob((one, { parts, body }) => {
+      const n = Number(parts[5]);
+      const source = one.takes.find((take) => take.n === n);
+      if (!source) {
+        return answer(404);
+      }
+      if (!info.ripple) {
+        return answer(400, {
+          error: "ripple_not_offered",
+          message: "H3 Ripple is not configured in settings",
+        });
+      }
+      const form = body as FormData;
+      const note = String(
+        form.get("note") ?? form.get("instruction") ?? "",
+      ).trim();
+      const baseTitle = one.instruction.trim();
+      const instruction = note
+        ? `${baseTitle}（コマ編集: ${note}）`
+        : `${baseTitle}（コマ編集）`;
+      const anchors: Array<{
+        frame: number;
+        time_secs: number;
+        file: string;
+        name: string;
+      }> = [];
+      for (const idx of [1, 2]) {
+        const rawAnchor = form.get(`anchor_${idx}`);
+        if (!rawAnchor) {
+          continue;
+        }
+        const frameRaw = form.get(`frame_${idx}`);
+        const timeRaw = form.get(`time_${idx}`);
+        const frame =
+          typeof frameRaw === "string" && frameRaw.trim() !== ""
+            ? Math.max(0, Math.round(Number(frameRaw)))
+            : Math.max(0, Math.round(Number(timeRaw ?? 0) * info.fps));
+        const time_secs = Math.round((frame / info.fps) * 100) / 100;
+        const name =
+          rawAnchor instanceof File ? rawAnchor.name : String(rawAnchor);
+        anchors.push({
+          frame,
+          time_secs,
+          file: `ripple_anchor_${idx}.png`,
+          name,
+        });
+      }
+      if (anchors.length === 0) {
+        return answer(400, {
+          error: "invalid",
+          message: "give at least one edited anchor frame (anchor_1)",
+        });
+      }
+      const created = made(kept("rippled"), instruction);
+      created.label = one.label;
+      created.seconds = one.seconds;
+      created.shape = one.shape;
+      created.source = {
+        job_id: one.id,
+        take: n,
+        time_secs: anchors[0].time_secs,
+      };
+      created.ripple = {
+        video_file: "ripple_source.mp4",
+        width: 160,
+        height: 96,
+        total_frames: Math.max(24, one.seconds * info.fps),
+        anchors,
+      };
+      jobs.push(created);
+      return answer(status("rippled"), created);
     }),
     "POST /api/jobs/{}/takes/{}/settle": withJob((one) => {
       // the takes that go and the one the job then shows are the desk's rule: the state it

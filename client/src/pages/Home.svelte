@@ -25,6 +25,7 @@
     putOrder,
     refineTake,
     retake,
+    rippleTake,
     setArchived,
     setMilestone,
     settleOn,
@@ -38,6 +39,7 @@
     type Kind,
     type RefmodChangeResult,
     type RefmodItem,
+    type RippleAnchorInput,
     type Shape,
     type Take,
     type TakeOptions,
@@ -2298,6 +2300,28 @@
     }
   }
 
+  async function rippleJob(
+    job: Job,
+    shownTake: Take,
+    anchors: RippleAnchorInput[],
+    opts: { note?: string },
+  ) {
+    if (!info || anchors.length === 0) {
+      return;
+    }
+    try {
+      const created = await rippleTake(job.id, shownTake.n, anchors, opts);
+      await showJob(created, false);
+    } catch (error) {
+      if (error instanceof Refused) {
+        throw new Error(
+          refusalText(error.error, error.slot, error.message, "video"),
+        );
+      }
+      throw error;
+    }
+  }
+
   async function edit(job: Job) {
     if (!info || !draft) {
       return;
@@ -2741,6 +2765,9 @@
               null)
             : null}
           {@const derivedJobs = derivedJobsOf(jobs ?? [], selectedJob.id)}
+          {@const stillCandidates = (jobs ?? []).filter(
+            (j) => j.kind === "still" && j.using !== null,
+          )}
           <JobDetail
             bind:this={detailView}
             job={selectedJob}
@@ -2750,6 +2777,7 @@
             wide={shelfCollapsed}
             {sourceJob}
             {derivedJobs}
+            {stillCandidates}
             usual={(made) => usual(jobs ?? [], selectedJob, made)}
             hasPrev={prevJobId !== null}
             hasNext={nextJobId !== null}
@@ -2773,6 +2801,8 @@
             oncopystyle={() => void copyStyleFrom(selectedJob)}
             ondirect={(take, cues, opts) =>
               directJob(selectedJob, take, cues, opts)}
+            onripple={(take, anchors, opts) =>
+              rippleJob(selectedJob, take, anchors, opts)}
             onedit={() => void edit(selectedJob)}
             oncancel={() => void cancel(selectedJob)}
             ondelete={() => askDelete(selectedJob)}

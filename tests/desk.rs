@@ -48,6 +48,8 @@ struct Setup {
     still_upscale: bool,
     /// Whether multi-directory `RefMod` zoning (`["", "alt"]`, save to `"alt"`, managed `refmods_dir`) is enabled.
     refmod_zoning: bool,
+    /// Whether `H3 Ripple` frame-edit propagation is configured under `video.ripple`.
+    ripple: bool,
 }
 
 /// The models the desk under test offers.
@@ -80,6 +82,7 @@ impl Default for Setup {
             video_loras: false,
             still_upscale: false,
             refmod_zoning: false,
+            ripple: false,
         }
     }
 }
@@ -243,6 +246,11 @@ impl Rig {
             std::fs::write(rig.path("refmods_dir"), root.display().to_string()).unwrap();
             let _ = writeln!(video_extra, "  refmods_dir: {}", root.display());
             video_extra.push_str("  refmod_dirs: [\"\", \"alt\"]\n  refmod_save_dir: \"alt\"\n");
+        }
+        if setup.ripple || setup.offer == Offer::All {
+            video_extra.push_str(
+                "  ripple:\n    lora: H3/minimax_H3_Ripple-v1.safetensors\n    unet: minimax_h3_fl2va_pruned_fp8_Q4_0.gguf\n    pika_lora: H3/pika_h3_flex_fl2va_v1_bf16.safetensors\n    steps: 6\n    sampler: lcm\n    scheduler: simple\n",
+            );
         }
         let video_section = if video_extra.is_empty() {
             String::new()
@@ -1780,6 +1788,7 @@ async fn the_page_is_told_what_can_be_ordered() {
             "upscale_presets": [], "default_rough_upscale": null, "default_cut_upscale": null,
             "video_loras": [],
             "controlnet": false, "default_control_strength": null,
+            "ripple": false,
             "models": [{"name": "unet", "unet": "unet.safetensors", "steps": 8, "sampler": "euler", "scheduler": "simple", "volume_db": 0}],
             "default_model": "unet",
             "image_models": [], "default_image_model": null, "max_still_pictures": 8,
@@ -9154,6 +9163,7 @@ mod samples {
         "refused.template-taken",
         "refused.templates",
         "retaken",
+        "rippled",
         "settled",
         "settled.second",
         "settled.stopping",
@@ -9598,8 +9608,9 @@ mod samples {
         samples
             .ask(&rig, "template-removed", "DELETE", &one, Sent::Nothing)
             .await;
-        // refine, upscale, milestone and keyframe import samples
-        let (draft_id, kf_id) = redesign_samples(&rig, &mut samples, &id).await;
+        // refine, upscale, milestone, ripple and keyframe import samples
+        let (draft_id, kf_id, ripple_id) = redesign_samples(&rig, &mut samples, &id).await;
+        gone(ripple_id).await;
         gone(draft_id).await;
         gone(kf_id).await;
         let refmod_form = Form::new()
@@ -9730,7 +9741,11 @@ mod samples {
         samples.compare();
     }
 
-    async fn redesign_samples(rig: &Rig, samples: &mut Samples, label: &str) -> (String, String) {
+    async fn redesign_samples(
+        rig: &Rig,
+        samples: &mut Samples,
+        label: &str,
+    ) -> (String, String, String) {
         let draft_id = rig
             .ordered(
                 words(WORDS)
@@ -9783,7 +9798,23 @@ mod samples {
             )
             .await;
         let kf_id = kf["id"].as_str().unwrap().to_owned();
-        (draft_id, kf_id)
+        let rippled = samples
+            .ask(
+                rig,
+                "rippled",
+                "POST",
+                &format!("/api/jobs/{draft_id}/takes/1/ripple"),
+                Sent::Form(
+                    Form::new()
+                        .text("time_1", "0.5")
+                        .text("note", "赤ジャケット")
+                        .part("anchor_1", file(png(64, 36), "edited.png")),
+                ),
+            )
+            .await;
+        let ripple_id = rippled["id"].as_str().unwrap().to_owned();
+        rig.reaches(&ripple_id, "done").await;
+        (draft_id, kf_id, ripple_id)
     }
 
     #[tokio::test]
@@ -13722,5 +13753,100 @@ model:
             .await
             .unwrap();
         assert_eq!(empty.status(), 400);
+    }
+
+    #[tokio::test]
+    async fn ripple_propagates_still_and_uploaded_anchors_and_rejects_unconfigured_desk() {
+        let plain = Rig::new().await;
+        let v0 = plain.ordered(words("猫が歩く")).await;
+        plain.reaches(&v0, "done").await;
+        let client = reqwest::Client::new();
+        let refused = client
+            .post(plain.url(&format!("/api/jobs/{v0}/takes/1/ripple")))
+            .multipart(
+                Form::new()
+                    .text("frame_1", "10")
+                    .part("anchor_1", file(png(64, 36), "edit.png")),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), 400);
+        let err: Value = refused.json().await.unwrap();
+        assert_eq!(err["error"], "ripple_not_offered");
+
+        let rig = Rig::set_up(Setup {
+            offer: Offer::All,
+            ..Setup::default()
+        })
+        .await;
+        let video_id = rig.ordered(words("ステージで踊る")).await;
+        rig.reaches(&video_id, "done").await;
+        let kf_resp = client
+            .post(rig.url("/api/jobs/keyframe"))
+            .multipart(
+                Form::new()
+                    .text("label", "default")
+                    .text("title", "赤ジャケット版")
+                    .part("picture", file(png(64, 36), "red.png")),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(kf_resp.status(), 201);
+        let kf: Value = kf_resp.json().await.unwrap();
+        let kf_id = kf["id"].as_str().unwrap().to_owned();
+
+        let llm_before = rig.posts("llm", "/v1/chat/completions").len();
+        let resp = client
+            .post(rig.url(&format!("/api/jobs/{video_id}/takes/1/ripple")))
+            .multipart(
+                Form::new()
+                    .text("anchor_1", format!("still:{kf_id}"))
+                    .text("frame_1", "5")
+                    .text("frame_2", "18")
+                    .text("note", "赤ジャケット＋メガネ")
+                    .part("anchor_2", file(png(64, 36), "glasses.png")),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 201);
+        let rippled: Value = resp.json().await.unwrap();
+        let ripple_id = rippled["id"].as_str().unwrap().to_owned();
+        assert_eq!(rippled["source"]["job_id"], video_id);
+        assert_eq!(rippled["source"]["take"], 1);
+        assert_eq!(rippled["ripple"]["anchors"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            rippled["instruction"],
+            "ステージで踊る（コマ編集: 赤ジャケット＋メガネ）"
+        );
+
+        rig.reaches(&ripple_id, "done").await;
+        assert_eq!(
+            rig.posts("llm", "/v1/chat/completions").len(),
+            llm_before,
+            "ripple skips LLM prompt writing"
+        );
+
+        let prompts = rig.posts("comfyui", "/prompt");
+        let last_graph = &prompts.last().unwrap()["prompt"];
+        assert_eq!(last_graph["1"]["class_type"], "UnetLoaderGGUF");
+        assert_eq!(last_graph["2"]["class_type"], "LoraLoaderModelOnly");
+        assert_eq!(last_graph["3"]["class_type"], "LoraLoaderModelOnly");
+        assert_eq!(last_graph["6"]["class_type"], "LoadVideo");
+        assert_eq!(last_graph["9"]["class_type"], "MiniMaxH3AddGuide");
+        assert_eq!(last_graph["9"]["inputs"]["frame_idx"], 0);
+        assert_eq!(last_graph["anchor_guide_1"]["inputs"]["frame_idx"], 5);
+        assert_eq!(last_graph["anchor_guide_2"]["inputs"]["frame_idx"], 18);
+        assert_eq!(last_graph["92"]["class_type"], "SaveVideo");
+
+        let anchor_file = rippled["ripple"]["anchors"][0]["file"].as_str().unwrap();
+        let pic_resp = client
+            .get(rig.url(&format!("/api/jobs/{ripple_id}/pictures/{anchor_file}")))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(pic_resp.status(), 200);
     }
 }

@@ -494,3 +494,65 @@ it("directs a paused video at a timestamp via 演技指導, splices only the tra
   );
   expect((words() as HTMLTextAreaElement).value).toContain("\n---\n");
 });
+
+it("propagates an edited still onto a finished video via コマ編集 and opens the rippled video with provenance", async () => {
+  const video = desk.has("歩道橋を歩く", "done", {
+    seconds: 5,
+    prompt: "Walking across a pedestrian bridge.",
+  });
+  const editedStill = desk.has("赤ジャケット補正", "done", {
+    kind: "still",
+    seconds: 0,
+    source: { job_id: video.id, take: 1, time_secs: 2.1 },
+  });
+  await ready(desk);
+  await waitFor(() => expect(listed()).toContain("歩道橋を歩く"));
+
+  const d = await unfold(cardOf("歩道橋を歩く"));
+  await fireEvent.click(within(d).getByRole("button", { name: "コマ編集" }));
+  const box = within(d).getByRole("region", { name: "コマ編集" });
+
+  // Click the derived still chip; timestamp auto-fills to 2.1s
+  const chip = box.querySelector<HTMLButtonElement>(".ripple-chip")!;
+  expect(chip.textContent).toContain("赤ジャケット補正");
+  await fireEvent.click(chip);
+  expect(
+    (within(box).getByLabelText("アンカー 1 の時刻（秒）") as HTMLInputElement)
+      .value,
+  ).toBe("2.1");
+
+  await fireEvent.input(within(box).getByLabelText("コマ編集のメモ"), {
+    target: { value: "赤ジャケット反映" },
+  });
+  await fireEvent.click(
+    within(box).getByRole("button", { name: "動画へ反映" }),
+  );
+
+  await waitFor(() =>
+    expect(
+      desk.asked.some(
+        (one) =>
+          one.method === "POST" &&
+          one.path === `/api/jobs/${video.id}/takes/1/ripple`,
+      ),
+    ).toBe(true),
+  );
+
+  const req = desk.asked.find(
+    (one) =>
+      one.method === "POST" &&
+      one.path === `/api/jobs/${video.id}/takes/1/ripple`,
+  )!;
+  const form = req.body as FormData;
+  expect(form.get("anchor_1")).toBe(`still:${editedStill.id}`);
+  expect(form.get("time_1")).toBe("2.1");
+  expect(form.get("note")).toBe("赤ジャケット反映");
+
+  // The newly created Ripple video auto-opens in detail with provenance back to the source video
+  await waitFor(() =>
+    expect(detail().textContent).toContain("赤ジャケット反映"),
+  );
+  expect(
+    within(detail()).getByRole("button", { name: /元の動画を開く/ }),
+  ).toBeTruthy();
+});

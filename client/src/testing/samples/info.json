@@ -130,6 +130,7 @@
         "volume_db": -6
       }
     ],
+    "ripple": true,
     "seconds": [
       1,
       3,

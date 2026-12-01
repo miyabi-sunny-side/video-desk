@@ -104,6 +104,13 @@ const MODELS: &str = "  choices:
       scheduler: simple
 video:
   max_refs: 3
+  ripple:
+    lora: H3/minimax_H3_Ripple-v1.safetensors
+    unet: minimax_h3_fl2va_pruned_fp8_Q4_0.gguf
+    pika_lora: H3/pika_h3_flex_fl2va_v1_bf16.safetensors
+    steps: 6
+    sampler: lcm
+    scheduler: simple
 image:
   megapixels: 2
   choices:

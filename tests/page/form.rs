@@ -6,7 +6,7 @@ use std::sync::Arc;
 use super::{
     Group, Hand, LOOKS, MARK_SHOWS, MODEL_B, Page, Rig, box_of, cards_are, choose_model, click,
     enable_reorder, fill, job, jobs, long_words, made, nothing_spills, number, photo_on_its_side,
-    play, press, shows, to_list, to_workbench, unfold, until_is, wholly_in_sight, within,
+    play, png, press, shows, to_list, to_workbench, unfold, until_is, wholly_in_sight, within,
 };
 
 /// The cards of an empty desk become one: the words are ordered with the form.
@@ -775,6 +775,129 @@ async fn a_paused_video_accepts_a_directing_cue_and_retakes_cleanly(
     );
 }
 
+async fn ripple_box_fits(page: &Page) {
+    for (theme, width, height) in [
+        ("dark", 1280, 800),
+        ("light", 1280, 800),
+        ("dark", 800, 800),
+    ] {
+        page.look(theme, width, height).await;
+        page.js(
+            "desk.detail().querySelector('.ripple-box')?.scrollIntoView({ block: 'nearest' });",
+            Value::Null,
+        )
+        .await;
+        nothing_spills(page, &format!("ripple-box {theme} {width}px")).await;
+        page.shot(&format!("ripple-{theme}-{width}"), true).await;
+    }
+    page.look("dark", 1280, 800).await;
+}
+
+async fn a_paused_video_runs_ripple_frame_edit_retake_cleanly(page: Arc<Page>, desk: Arc<Rig>) {
+    let source_id = made(&desk, &[("instruction", "橋を歩く少女"), ("seconds", "5")]).await;
+
+    // Import an edited frame still with provenance pointing at source_id @ 1.5s
+    let form = reqwest::multipart::Form::new()
+        .text("label", "default")
+        .text("title", "赤ジャケット補正")
+        .text("milestone", "false")
+        .text("source_job", source_id.clone())
+        .text("source_take", "1")
+        .text("source_time", "1.5")
+        .part(
+            "picture",
+            reqwest::multipart::Part::bytes(png(64, 36))
+                .file_name("anchor.png")
+                .mime_str("image/png")
+                .unwrap(),
+        );
+    let imported = desk
+        .http
+        .post(desk.url("/api/jobs/keyframe"))
+        .multipart(form)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(imported.status(), 201, "still anchor imported");
+
+    page.look("dark", 1280, 800).await;
+    page.open(&desk.url("/")).await;
+    cards_are(&page, 2, false).await;
+    unfold(&page, 0).await;
+
+    click(
+        &page,
+        "desk.one('button', 'コマ編集', desk.detail())",
+        Value::Null,
+    )
+    .await;
+    shows(
+        &page,
+        "desk.detail().querySelector('.ripple-box')",
+        Value::Null,
+    )
+    .await;
+    wholly_in_sight(
+        &page,
+        "desk.detail().querySelector('.ripple-box')",
+        Value::Null,
+    )
+    .await;
+    ripple_box_fits(&page).await;
+
+    // Select the derived still chip and verify auto-filled timestamp
+    click(
+        &page,
+        "desk.detail().querySelector('.ripple-chip')",
+        Value::Null,
+    )
+    .await;
+    page.until(
+        "anchor timestamp auto-filled to 1.5s",
+        "return desk.detail().querySelector('.ripple-slot .direct-secs')?.value === '1.5';",
+        Value::Null,
+    )
+    .await;
+
+    fill(
+        &page,
+        "desk.detail().querySelector('.ripple-note')",
+        "赤ジャケット",
+    )
+    .await;
+    click(
+        &page,
+        "desk.one('button', '動画へ反映', desk.detail())",
+        Value::Null,
+    )
+    .await;
+
+    cards_are(&page, 3, false).await;
+    cards_are(&page, 2, true).await;
+    let all = jobs(&desk, "default").await;
+    let rippled = all
+        .iter()
+        .find(|j| j.get("ripple").is_some_and(|v| !v.is_null()))
+        .expect("rippled video job created");
+    assert_eq!(
+        rippled["source"]["job_id"].as_str(),
+        Some(source_id.as_str()),
+        "rippled job links back to source video"
+    );
+    assert_eq!(
+        rippled["ripple"]["anchors"].as_array().map(Vec::len),
+        Some(1),
+        "rippled job records 1 anchor"
+    );
+    assert!(
+        rippled["instruction"]
+            .as_str()
+            .unwrap_or("")
+            .contains("赤ジャケット"),
+        "rippled job keeps user note"
+    );
+}
+
 pub(super) const GROUPS: &[Group] = &[
     (
         set_up!(|_desk| {}),
@@ -813,6 +936,13 @@ pub(super) const GROUPS: &[Group] = &[
         &[test!(
             "a paused video accepts a directing cue and retakes cleanly",
             a_paused_video_accepts_a_directing_cue_and_retakes_cleanly
+        )],
+    ),
+    (
+        set_up!(|_desk| {}),
+        &[test!(
+            "a paused video runs ripple frame-edit retake cleanly",
+            a_paused_video_runs_ripple_frame_edit_retake_cleanly
         )],
     ),
     (

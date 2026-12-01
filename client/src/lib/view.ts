@@ -1204,6 +1204,10 @@ function slotName(slot: string | null): string {
   if (stepped) {
     return `${stepped[1]} 行目の設定画 ${stepped[2]} `;
   }
+  const anchor = slot?.match(/^anchor_(\d+)$/)?.[1];
+  if (anchor) {
+    return `アンカー ${anchor} `;
+  }
   const number = slot?.match(/^ref(\d+)$/)?.[1];
   return number ? `設定画 ${number} ` : "絵";
 }
@@ -1271,6 +1275,13 @@ export function refusalText(
       return "指定した LoRA は設定にありません";
     case "auto_seconds_needs_llm":
       return "長さの「おまかせ」は AI プロンプト作成時のみ使えます（そのまま送るをオフにしてください）";
+    case "ripple_not_offered":
+      return "この受付ではコマ編集（H3 Ripple）の設定がありません";
+    case "not_video":
+    case "not_done":
+      return "完成した動画テイクに対してのみコマ編集を実行できます";
+    case "picture":
+      return `${slotName(slot)}を読めません（PNG・JPEG・WebP の絵を選んでください）`;
     default:
       return message;
   }

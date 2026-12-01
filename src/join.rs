@@ -468,6 +468,80 @@ pub fn control_slice_args(
     args
 }
 
+/// What `ffmpeg` is told to splice a rippled window (`rippled`, frames `[start_frame .. start_frame + length)`)
+/// back into `source` (`total_frames` at 24 fps), keeping the full original audio track when `has_audio`.
+#[must_use]
+pub fn ripple_splice_args(
+    source: &Path,
+    rippled: &Path,
+    start_frame: u32,
+    length: u32,
+    total_frames: u32,
+    has_audio: bool,
+    out: &Path,
+) -> Vec<OsString> {
+    let end_frame = start_frame.saturating_add(length).min(total_frames);
+    let mut args = words(&["-nostdin", "-v", "error", "-y", "-i"]);
+    args.push(source.into());
+    args.push("-i".into());
+    args.push(rippled.into());
+
+    let mut filter_parts: Vec<String> = Vec::new();
+    let mut concat_inputs: Vec<&str> = Vec::new();
+    if start_frame > 0 {
+        filter_parts.push(format!(
+            "[0:v]fps=24,trim=start_frame=0:end_frame={start_frame},setpts=PTS-STARTPTS[vpre]"
+        ));
+        concat_inputs.push("[vpre]");
+    }
+    filter_parts.push(format!(
+        "[1:v]fps=24,trim=start_frame=0:end_frame={length},setpts=PTS-STARTPTS[vmid]"
+    ));
+    concat_inputs.push("[vmid]");
+    if end_frame < total_frames {
+        filter_parts.push(format!(
+            "[0:v]fps=24,trim=start_frame={end_frame},setpts=PTS-STARTPTS[vpost]"
+        ));
+        concat_inputs.push("[vpost]");
+    }
+    if concat_inputs.len() > 1 {
+        filter_parts.push(format!(
+            "{}concat=n={}:v=1:a=0[vout]",
+            concat_inputs.join(""),
+            concat_inputs.len()
+        ));
+    } else {
+        filter_parts.push("[vmid]copy[vout]".into());
+    }
+
+    args.push("-filter_complex".into());
+    args.push(filter_parts.join(";").into());
+    args.extend(words(&["-map", "[vout]"]));
+    if has_audio {
+        args.extend(words(&["-map", "0:a:0?", "-c:a", "aac", "-b:a", "192k"]));
+    } else {
+        args.push("-an".into());
+    }
+    args.extend(words(&[
+        "-c:v",
+        "libx264",
+        "-preset",
+        "fast",
+        "-crf",
+        "18",
+        "-pix_fmt",
+        "yuv420p",
+        "-r",
+        "24",
+        "-movflags",
+        "+faststart",
+        "-f",
+        "mp4",
+    ]));
+    args.push(out.into());
+    args
+}
+
 /// What `ffmpeg` is told to concatenate `clips` (1 or more), optionally trim the video to exact
 /// `target_frames`, and optionally replace the soundtrack with `bgm` cleanly trimmed/padded to
 /// the exact video length.
@@ -1042,5 +1116,32 @@ mod tests {
         assert!(fc.contains("trim=end_frame=984"));
         assert!(fc.contains("[2:a:0]aresample=48000"));
         assert!(fc.contains("apad,atrim=duration=41.000000"));
+    }
+
+    #[test]
+    fn ripple_splice_args_replaces_middle_window_and_keeps_source_audio() {
+        let args = ripple_splice_args(
+            Path::new("/tmp/source.mp4"),
+            Path::new("/tmp/rippled.mp4"),
+            60,
+            124,
+            300,
+            true,
+            Path::new("/tmp/out.mp4"),
+        );
+        let text: Vec<String> = args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let fc_idx = text
+            .iter()
+            .position(|a| a == "-filter_complex")
+            .expect("fc");
+        let fc = &text[fc_idx + 1];
+        assert!(fc.contains("trim=start_frame=0:end_frame=60"));
+        assert!(fc.contains("trim=start_frame=0:end_frame=124"));
+        assert!(fc.contains("trim=start_frame=184"));
+        assert!(fc.contains("[vpre][vmid][vpost]concat=n=3:v=1:a=0[vout]"));
+        assert!(text.windows(2).any(|w| w[0] == "-map" && w[1] == "0:a:0?"));
     }
 }

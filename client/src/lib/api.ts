@@ -123,6 +123,30 @@ export interface FrameSource {
   time_secs?: number;
 }
 
+/** One edited anchor frame stored on an H3 Ripple video retake job. */
+export interface RippleAnchor {
+  frame: number;
+  time_secs: number;
+  file: string;
+  name?: string;
+}
+
+/** Self-contained H3 Ripple frame-edit propagation specification stored on a video job. */
+export interface RippleSpec {
+  video_file: string;
+  width: number;
+  height: number;
+  total_frames: number;
+  anchors: RippleAnchor[];
+}
+
+/** One anchor input passed to `rippleTake` (either an uploaded PNG/JPG or `still:<id>` / `asset:<id>`). */
+export interface RippleAnchorInput {
+  source: File | string;
+  timeSecs: number;
+  frame?: number;
+}
+
 /** ControlNet motion-guide video attached to a video job. */
 export interface ControlVideo {
   file: string;
@@ -243,6 +267,8 @@ export interface Job {
   control_video?: ControlVideo;
   /** BGM audio track muxed onto finished takes of this video job. */
   bgm?: Bgm;
+  /** Optional H3 Ripple frame-edit propagation spec (1..=2 edited anchor frames). */
+  ripple?: RippleSpec;
   /** Whether the video length was chosen automatically by the LLM (`seconds=auto`). */
   auto_seconds?: boolean;
 }
@@ -339,6 +365,8 @@ export interface Info {
   controlnet?: boolean;
   /** Default ControlNet strength configured on this desk. */
   default_control_strength?: number | null;
+  /** Whether H3 Ripple frame-edit propagation is configured (`video.ripple`). */
+  ripple?: boolean;
   /** Named upscaling presets offered in the `清書設定` modal (empty when none configured). */
   upscale_presets?: UpscalePreset[];
   /** Default preset name for rough-video (`1MP 化`) upscaling. */
@@ -860,6 +888,41 @@ export async function upscaleTake(
   options?: { upscale_preset?: string },
 ): Promise<Job> {
   return send<Job>("POST", `/api/jobs/${id}/takes/${n}/upscale`, options);
+}
+
+/** Creates a new H3 Ripple frame-edit propagation retake job from finished video take `n` and 1..=2 edited anchors. */
+export async function rippleTake(
+  id: string,
+  n: number,
+  anchors: RippleAnchorInput[],
+  options?: { note?: string; seed?: string },
+): Promise<Job> {
+  const form = new FormData();
+  anchors.slice(0, 2).forEach((anchor, idx) => {
+    const slot = idx + 1;
+    if (typeof anchor.source === "string") {
+      form.set(`anchor_${slot}`, anchor.source);
+    } else {
+      form.append(`anchor_${slot}`, anchor.source, anchor.source.name);
+    }
+    if (anchor.frame !== undefined) {
+      form.set(`frame_${slot}`, String(Math.max(0, Math.round(anchor.frame))));
+    } else {
+      form.set(`time_${slot}`, String(Math.max(0, anchor.timeSecs)));
+    }
+  });
+  if (options?.note && options.note.trim() !== "") {
+    form.set("note", options.note.trim());
+  }
+  if (options?.seed && options.seed.trim() !== "") {
+    form.set("seed", options.seed.trim());
+  }
+  return taken<Job>(
+    await fetch(`/api/jobs/${id}/takes/${n}/ripple`, {
+      method: "POST",
+      body: form,
+    }),
+  );
 }
 
 /** Pins or unpins a job on the label's Milestone shelf, optionally adopting take `chosen` atomically. */

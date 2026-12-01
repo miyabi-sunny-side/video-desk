@@ -1,0 +1,98 @@
+{
+  "asked": "POST /api/jobs/id-6/takes/1/ripple",
+  "body": {
+    "chosen": null,
+    "created_micros": 1800000000000000,
+    "created_unix": 1800000000,
+    "failure": null,
+    "id": "id-8",
+    "image_model": null,
+    "instruction": "猫が振り向く（コマ編集: 赤ジャケット）",
+    "kind": "video",
+    "label": "id-1",
+    "last_take": 1,
+    "model": {
+      "name": "本体 A",
+      "sampler": "euler",
+      "scheduler": "simple",
+      "steps": 8,
+      "unet": "model-a.safetensors"
+    },
+    "phase": "queued",
+    "phase_since_unix": 1800000000,
+    "pictures": {
+      "base": null,
+      "first": null,
+      "last": null,
+      "refs": []
+    },
+    "place": 3,
+    "prompt": "Edit propagation: each edited frame shows exactly how that moment of the video should look after the edit. Apply the same changes to every frame of the clip, before, between and after the edited frames, so the edit stays consistent through the whole video. Keep the guide video's motion, timing, camera movement, composition and all unedited content unchanged.",
+    "prompt_id": null,
+    "raw": false,
+    "ripple": {
+      "anchors": [
+        {
+          "file": "ripple_anchor_1.png",
+          "frame": 12,
+          "name": "edited.png",
+          "time_secs": 0.5
+        }
+      ],
+      "height": 96,
+      "total_frames": 24,
+      "video_file": "ripple_source.mp4",
+      "width": 160
+    },
+    "seconds": 5,
+    "seed": 7,
+    "sends": 0,
+    "shape": "wide",
+    "source": {
+      "job_id": "id-6",
+      "take": 1,
+      "time_secs": 0.5
+    },
+    "take": 1,
+    "takes": [
+      {
+        "asked_micros": 1800000000000000,
+        "failure": null,
+        "image_model": null,
+        "model": {
+          "name": "本体 A",
+          "sampler": "euler",
+          "scheduler": "simple",
+          "steps": 8,
+          "unet": "model-a.safetensors"
+        },
+        "n": 1,
+        "phase": "queued",
+        "phase_since_unix": 1800000000,
+        "prompt_id": null,
+        "seed": 7,
+        "sends": 0,
+        "took": {
+          "generating": null,
+          "swapping": null,
+          "waiting": null,
+          "writing": null
+        },
+        "video": null,
+        "waiting_for": []
+      }
+    ],
+    "took": {
+      "generating": null,
+      "swapping": null,
+      "waiting": null,
+      "writing": null
+    },
+    "using": null,
+    "video": null,
+    "waiting_for": [],
+    "wording": "given"
+  },
+  "status": 201,
+  "type": "application/json"
+}

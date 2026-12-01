@@ -837,4 +837,183 @@ describe("JobDetail (Director selection stage)", () => {
     );
     r2.unmount();
   });
+
+  it("manages コマ編集 drawer visibility, 1-click still chips with auto timestamp, 2-anchor 5.8s span validation, file upload, and onripple submission", async () => {
+    const onripple = vi.fn().mockResolvedValue(undefined);
+    const ondirect = vi.fn().mockResolvedValue(undefined);
+    const vid = job(
+      "video",
+      "猫が歩く",
+      [take(1, "done", { seed: 303, model: MODEL })],
+      {
+        id: "vid1",
+        seconds: 10,
+        prompt: "A cat walks.",
+        model: MODEL,
+      },
+    );
+    // Hidden when info.ripple is absent/false
+    const r0 = renderDetail(vid, { ...INFO, ripple: false }, { onripple });
+    expect(screen.queryByRole("button", { name: "コマ編集" })).toBeNull();
+    r0.unmount();
+
+    // Hidden on still jobs even when info.ripple is true
+    const stillJob = job("still", "笑顔の少女", [take(1, "done")], {
+      id: "st1",
+    });
+    const rStill = renderDetail(
+      stillJob,
+      { ...INFO, ripple: true },
+      { onripple },
+    );
+    expect(screen.queryByRole("button", { name: "コマ編集" })).toBeNull();
+    rStill.unmount();
+
+    // Derived still (extracted from vid1 at 2.1s) + unrelated still
+    const derivedStill = job(
+      "still",
+      "赤ジャケット版（2.1秒）",
+      [take(1, "done")],
+      {
+        id: "st-derived",
+        created_unix: 1050,
+        source: { job_id: "vid1", take: 1, time_secs: 2.1 },
+      },
+    );
+    const otherStill = job("still", "別カット静止画", [take(1, "done")], {
+      id: "st-other",
+      created_unix: 1100,
+    });
+
+    const createObjectURL = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:anchor2");
+    const revokeObjectURL = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => undefined);
+
+    const { container, unmount } = renderDetail(
+      vid,
+      { ...INFO, ripple: true },
+      {
+        onripple,
+        ondirect,
+        stillCandidates: [otherStill, derivedStill],
+      },
+    );
+
+    // Mutually exclusive with 演技指導
+    await fireEvent.click(screen.getByRole("button", { name: "演技指導" }));
+    expect(screen.getByRole("region", { name: "演技指導" })).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "コマ編集" }));
+    expect(screen.queryByRole("region", { name: "演技指導" })).toBeNull();
+
+    const box = screen.getByRole("region", { name: "コマ編集" });
+    const submitBtn = within(box).getByRole("button", {
+      name: "動画へ反映",
+    }) as HTMLButtonElement;
+    expect(submitBtn.disabled).toBe(true);
+
+    // Source-derived still appears first among chips and auto-fills timestamp on click
+    const chips = box.querySelectorAll<HTMLButtonElement>(".ripple-chip");
+    expect(chips).toHaveLength(2);
+    expect(chips[0].textContent).toContain("赤ジャケット版");
+    expect(chips[0].textContent).toContain("2.1秒");
+    await fireEvent.click(chips[0]);
+
+    const t1 = within(box).getByLabelText(
+      "アンカー 1 の時刻（秒）",
+    ) as HTMLInputElement;
+    expect(t1.value).toBe("2.1");
+    expect(box.textContent).toContain("50f");
+    expect(submitBtn.disabled).toBe(false);
+
+    // Add Anchor 2, attach external PNG via file input, verify >5.8s span validation
+    await fireEvent.click(
+      within(box).getByRole("button", { name: "＋ アンカー 2" }),
+    );
+    const t2 = within(box).getByLabelText(
+      "アンカー 2 の時刻（秒）",
+    ) as HTMLInputElement;
+    await fireEvent.input(t2, { target: { value: "9.0" } });
+
+    const pngButtons = within(box).getAllByRole("button", {
+      name: "PNG を選ぶ",
+    });
+    await fireEvent.click(pngButtons[0]);
+    const fileInput =
+      box.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const uploaded = new File([new Uint8Array([1, 2, 3])], "frame2.png", {
+      type: "image/png",
+    });
+    Object.defineProperty(fileInput, "files", {
+      value: [uploaded],
+      configurable: true,
+    });
+    await fireEvent.change(fileInput);
+
+    expect(within(box).getByRole("alert").textContent).toContain("5.8 秒以内");
+    expect(submitBtn.disabled).toBe(true);
+
+    // Bring Anchor 2 within 5.8s, add memo, submit
+    await fireEvent.input(t2, { target: { value: "4.5" } });
+    expect(within(box).queryByRole("alert")).toBeNull();
+    expect(submitBtn.disabled).toBe(false);
+
+    await fireEvent.input(within(box).getByLabelText("コマ編集のメモ"), {
+      target: { value: "赤いジャケットに修正" },
+    });
+    await fireEvent.click(submitBtn);
+
+    expect(onripple).toHaveBeenCalledTimes(1);
+    const [calledTake, calledAnchors, calledOpts] = onripple.mock.calls[0];
+    expect(calledTake).toEqual(vid.takes[0]);
+    expect(calledAnchors).toHaveLength(2);
+    expect(calledAnchors[0]).toEqual({
+      timeSecs: 2.1,
+      source: "still:st-derived",
+    });
+    expect(calledAnchors[1].timeSecs).toBe(4.5);
+    expect(calledAnchors[1].source).toBe(uploaded);
+    expect(calledOpts).toEqual({ note: "赤いジャケットに修正" });
+    expect(screen.queryByRole("region", { name: "コマ編集" })).toBeNull();
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:anchor2");
+    expect(container.querySelector(".ripple-box")).toBeNull();
+
+    createObjectURL.mockRestore();
+    revokeObjectURL.mockRestore();
+    unmount();
+  });
+
+  it("shows ripple anchor thumbnails inside 詳しく for a rippled video job", () => {
+    const rippled = job(
+      "video",
+      "元動画 [コマ編集] 赤ジャケット",
+      [take(1, "done", { model: MODEL })],
+      {
+        id: "rip1",
+        source: { job_id: "vid1", take: 1, time_secs: 2.1 },
+        ripple: {
+          video_file: "ripple_source.mp4",
+          width: 832,
+          height: 480,
+          total_frames: 124,
+          anchors: [{ frame: 50, time_secs: 2.1, file: "ripple_anchor_1.png" }],
+        },
+      },
+    );
+    const { container, unmount } = renderDetail(rippled, {
+      ...INFO,
+      ripple: true,
+    });
+    const details = container.querySelector("details");
+    expect(details).not.toBeNull();
+    const img = details!.querySelector<HTMLImageElement>("img.used");
+    expect(img?.getAttribute("src")).toBe(
+      "/api/jobs/rip1/pictures/ripple_anchor_1.thumb.jpg",
+    );
+    expect(details!.textContent).toContain("アンカー 1（2.1秒・50f）");
+    unmount();
+  });
 });
