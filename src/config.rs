@@ -48,6 +48,10 @@ pub enum UpscaleKind {
     /// Native ComfyUI `MiniMaxH3LatentUpscaleWithModel` 3D convolutional latent upscaler
     /// (`VAEEncode` -> `MiniMaxH3LatentUpscaleWithModel` -> `VAEDecode`).
     H3Latent,
+    /// `ComfyUI-ReCaVSR` one-step streaming diffusion + `FlashDecoder` (`ReCaVSRLoader` -> `ReCaVSRUpscale`).
+    Recavsr,
+    /// `ComfyUI-KandinskySR` 2-step distilled Video SR 2.0 (`KandinskyVideoSRLoader` -> `KandinskyVideoSRUpscale`).
+    KandinskyVsr,
 }
 
 /// One named upscaling preset offered in the UI's `清書設定` modal.
@@ -57,15 +61,16 @@ pub struct UpscaleChoice {
     pub name: String,
     #[serde(default)]
     pub kind: UpscaleKind,
-    /// For `seedvr2` / `relay_vsr`: diffusion model filename (defaults to parent `upscale.unet`
-    /// for `seedvr2`, required for `relay_vsr`).
+    /// For `seedvr2` / `relay_vsr` / `recavsr` / `kandinsky_vsr`: diffusion model filename
+    /// (defaults to parent `upscale.unet` for `seedvr2`, required for the others).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unet: Option<String>,
-    /// For `seedvr2` / `relay_vsr` / `h3_latent`: VAE or Flash decoder filename (defaults to
-    /// parent `upscale.vae` for `seedvr2`, required for `relay_vsr` and `h3_latent`).
+    /// For `seedvr2` / `relay_vsr` / `h3_latent` / `kandinsky_vsr`: VAE, Flash decoder, or KVAE
+    /// filename (defaults to parent `upscale.vae` for `seedvr2`, required for the others).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vae: Option<String>,
     /// For `seedvr2`: color correction (`"none"`, `"wavelet"`, `"lab"`, `"adain"`).
+    /// For `recavsr`: `color_fix` (`"none"`, `"adain"`, `"wavelet"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color_correction: Option<String>,
     /// For `seedvr2`: input resize interpolation (`"lanczos"`, `"bicubic"`, etc.).
@@ -76,11 +81,24 @@ pub struct UpscaleChoice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     /// For `model` / `relay_vsr`: native upscale factor of the checkpoint (default `2.0`).
+    /// For `kandinsky_vsr`: discrete VSR scale (`2.0`, `2.25`, or `4.0`, default `2.0`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_scale: Option<f64>,
     /// For `relay_vsr`: `VSRDecode` detail residual strength (`0.0..=1.0`, default `1.0`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<f64>,
+    /// For `kandinsky_vsr`: x2 latent upscaler inside `models/latent_upscale_models/`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upscaler_x2: Option<String>,
+    /// For `kandinsky_vsr`: x4 latent upscaler inside `models/latent_upscale_models/`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upscaler_x4: Option<String>,
+    /// For `kandinsky_vsr`: tile stitching mode (`"latent"` or `"pixels"`, default `"latent"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stitch: Option<String>,
+    /// For `kandinsky_vsr`: temporal window size on the `1 + 8k` grid (`17..=505`, default `121`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_frames: Option<u32>,
 }
 
 /// Concrete upscaler parameters resolved for a single take execution.
@@ -110,6 +128,21 @@ pub enum ResolvedUpscale {
         vae: String,
         multiplier: f64,
     },
+    Recavsr {
+        unet: String,
+        multiplier: f64,
+        color_correction: String,
+    },
+    KandinskyVsr {
+        unet: String,
+        vae: String,
+        upscaler_x2: String,
+        upscaler_x4: String,
+        multiplier: f64,
+        model_scale: f64,
+        stitch: String,
+        window_frames: u32,
+    },
 }
 
 impl ResolvedUpscale {
@@ -117,7 +150,10 @@ impl ResolvedUpscale {
     #[must_use]
     pub fn model_file(&self) -> &str {
         match self {
-            Self::Seedvr2 { unet, .. } | Self::RelayVsr { unet, .. } => unet,
+            Self::Seedvr2 { unet, .. }
+            | Self::RelayVsr { unet, .. }
+            | Self::Recavsr { unet, .. }
+            | Self::KandinskyVsr { unet, .. } => unet,
             Self::Model { model, .. } | Self::H3Latent { model, .. } => model,
         }
     }
@@ -129,13 +165,21 @@ impl ResolvedUpscale {
             Self::Seedvr2 { multiplier, .. }
             | Self::Model { multiplier, .. }
             | Self::RelayVsr { multiplier, .. }
-            | Self::H3Latent { multiplier, .. } => *multiplier,
+            | Self::H3Latent { multiplier, .. }
+            | Self::Recavsr { multiplier, .. }
+            | Self::KandinskyVsr { multiplier, .. } => *multiplier,
         }
     }
 }
 
 /// Allowed `SeedVR2PostProcessing` color correction methods.
 const UPSCALE_COLOR_CORRECTIONS: [&str; 4] = ["none", "wavelet", "lab", "adain"];
+/// Allowed `ReCaVSRUpscale` color fix methods.
+const RECAVSR_COLOR_CORRECTIONS: [&str; 3] = ["none", "adain", "wavelet"];
+/// Allowed `KandinskyVideoSRUpscale` tile stitching modes.
+const KANDINSKY_VSR_STITCHES: [&str; 2] = ["latent", "pixels"];
+/// Allowed discrete `KandinskyVideoSRUpscale` scale multipliers.
+const KANDINSKY_VSR_SCALES: [f64; 3] = [2.0, 2.25, 4.0];
 
 /// The `SeedVR2` / SR video upscaler configuration and optional selectable presets.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -251,6 +295,24 @@ impl Upscale {
                     model: choice.model.clone().unwrap_or_default(),
                     vae: choice.vae.clone().unwrap_or_default(),
                     multiplier: self.multiplier,
+                },
+                UpscaleKind::Recavsr => ResolvedUpscale::Recavsr {
+                    unet: choice.unet.clone().unwrap_or_default(),
+                    multiplier: self.multiplier,
+                    color_correction: choice
+                        .color_correction
+                        .clone()
+                        .unwrap_or_else(|| "none".to_owned()),
+                },
+                UpscaleKind::KandinskyVsr => ResolvedUpscale::KandinskyVsr {
+                    unet: choice.unet.clone().unwrap_or_default(),
+                    vae: choice.vae.clone().unwrap_or_default(),
+                    upscaler_x2: choice.upscaler_x2.clone().unwrap_or_default(),
+                    upscaler_x4: choice.upscaler_x4.clone().unwrap_or_default(),
+                    multiplier: self.multiplier,
+                    model_scale: choice.model_scale.unwrap_or(2.0),
+                    stitch: choice.stitch.clone().unwrap_or_else(|| "latent".to_owned()),
+                    window_frames: choice.window_frames.unwrap_or(121),
                 },
             };
         }
@@ -1108,6 +1170,13 @@ fn url(name: &str, value: &mut String) -> Result<(), String> {
     Ok(())
 }
 
+fn has_kandinsky_vsr_fields(choice: &UpscaleChoice) -> bool {
+    choice.upscaler_x2.is_some()
+        || choice.upscaler_x4.is_some()
+        || choice.stitch.is_some()
+        || choice.window_frames.is_some()
+}
+
 fn validate_seedvr2_choice(choice: &UpscaleChoice) -> Result<(), String> {
     if choice.unet.as_deref().is_some_and(|s| s.trim().is_empty()) {
         return Err(format!("upscale.choices {:?}: unet is empty", choice.name));
@@ -1133,9 +1202,13 @@ fn validate_seedvr2_choice(choice: &UpscaleChoice) -> Result<(), String> {
             choice.name
         ));
     }
-    if choice.model.is_some() || choice.model_scale.is_some() || choice.detail.is_some() {
+    if choice.model.is_some()
+        || choice.model_scale.is_some()
+        || choice.detail.is_some()
+        || has_kandinsky_vsr_fields(choice)
+    {
         return Err(format!(
-            "upscale.choices {:?}: model/model_scale/detail are not valid for kind: seedvr2",
+            "upscale.choices {:?}: model/model_scale/detail/kandinsky_vsr fields are not valid for kind: seedvr2",
             choice.name
         ));
     }
@@ -1162,9 +1235,10 @@ fn validate_model_choice(choice: &UpscaleChoice) -> Result<(), String> {
         || choice.color_correction.is_some()
         || choice.scale_method.is_some()
         || choice.detail.is_some()
+        || has_kandinsky_vsr_fields(choice)
     {
         return Err(format!(
-            "upscale.choices {:?}: seedvr2/relay_vsr fields are not valid for kind: model",
+            "upscale.choices {:?}: seedvr2/relay_vsr/kandinsky_vsr fields are not valid for kind: model",
             choice.name
         ));
     }
@@ -1200,10 +1274,13 @@ fn validate_relay_vsr_choice(choice: &UpscaleChoice) -> Result<(), String> {
             choice.name
         ));
     }
-    if choice.model.is_some() || choice.color_correction.is_some() || choice.scale_method.is_some()
+    if choice.model.is_some()
+        || choice.color_correction.is_some()
+        || choice.scale_method.is_some()
+        || has_kandinsky_vsr_fields(choice)
     {
         return Err(format!(
-            "upscale.choices {:?}: model/color_correction/scale_method are not valid for kind: relay_vsr",
+            "upscale.choices {:?}: model/color_correction/scale_method/kandinsky_vsr fields are not valid for kind: relay_vsr",
             choice.name
         ));
     }
@@ -1228,9 +1305,93 @@ fn validate_h3_latent_choice(choice: &UpscaleChoice) -> Result<(), String> {
         || choice.scale_method.is_some()
         || choice.model_scale.is_some()
         || choice.detail.is_some()
+        || has_kandinsky_vsr_fields(choice)
     {
         return Err(format!(
-            "upscale.choices {:?}: unet/color_correction/scale_method/model_scale/detail are not valid for kind: h3_latent",
+            "upscale.choices {:?}: unet/color_correction/scale_method/model_scale/detail/kandinsky_vsr fields are not valid for kind: h3_latent",
+            choice.name
+        ));
+    }
+    Ok(())
+}
+
+fn validate_recavsr_choice(choice: &UpscaleChoice) -> Result<(), String> {
+    if choice.unet.as_deref().is_none_or(|s| s.trim().is_empty()) {
+        return Err(format!(
+            "upscale.choices {:?}: unet is required for kind: recavsr",
+            choice.name
+        ));
+    }
+    if let Some(cc) = choice.color_correction.as_deref()
+        && !RECAVSR_COLOR_CORRECTIONS.contains(&cc)
+    {
+        return Err(format!(
+            "upscale.choices {:?}: color_correction {cc:?} is not one of none, adain, wavelet for kind: recavsr",
+            choice.name
+        ));
+    }
+    if choice.vae.is_some()
+        || choice.scale_method.is_some()
+        || choice.model.is_some()
+        || choice.model_scale.is_some()
+        || choice.detail.is_some()
+        || has_kandinsky_vsr_fields(choice)
+    {
+        return Err(format!(
+            "upscale.choices {:?}: vae/scale_method/model/model_scale/detail/kandinsky_vsr fields are not valid for kind: recavsr",
+            choice.name
+        ));
+    }
+    Ok(())
+}
+
+fn validate_kandinsky_vsr_choice(choice: &UpscaleChoice) -> Result<(), String> {
+    for (field, value) in [
+        ("unet", choice.unet.as_deref()),
+        ("vae", choice.vae.as_deref()),
+        ("upscaler_x2", choice.upscaler_x2.as_deref()),
+        ("upscaler_x4", choice.upscaler_x4.as_deref()),
+    ] {
+        if value.is_none_or(|s| s.trim().is_empty()) {
+            return Err(format!(
+                "upscale.choices {:?}: {field} is required for kind: kandinsky_vsr",
+                choice.name
+            ));
+        }
+    }
+    if let Some(scale) = choice.model_scale
+        && !KANDINSKY_VSR_SCALES
+            .iter()
+            .any(|allowed| (scale - allowed).abs() < 1e-6)
+    {
+        return Err(format!(
+            "upscale.choices {:?}: model_scale {scale} is not one of 2.0, 2.25, 4.0 for kind: kandinsky_vsr",
+            choice.name
+        ));
+    }
+    if let Some(stitch) = choice.stitch.as_deref()
+        && !KANDINSKY_VSR_STITCHES.contains(&stitch)
+    {
+        return Err(format!(
+            "upscale.choices {:?}: stitch {stitch:?} is not one of latent, pixels",
+            choice.name
+        ));
+    }
+    if let Some(wf) = choice.window_frames
+        && !((17..=505).contains(&wf) && (wf - 1).is_multiple_of(8))
+    {
+        return Err(format!(
+            "upscale.choices {:?}: window_frames {wf} must be 1 + 8k within 17..=505",
+            choice.name
+        ));
+    }
+    if choice.model.is_some()
+        || choice.color_correction.is_some()
+        || choice.scale_method.is_some()
+        || choice.detail.is_some()
+    {
+        return Err(format!(
+            "upscale.choices {:?}: model/color_correction/scale_method/detail are not valid for kind: kandinsky_vsr",
             choice.name
         ));
     }
@@ -1255,6 +1416,8 @@ fn validate_upscale_choice<'a>(
         UpscaleKind::Model => validate_model_choice(choice),
         UpscaleKind::RelayVsr => validate_relay_vsr_choice(choice),
         UpscaleKind::H3Latent => validate_h3_latent_choice(choice),
+        UpscaleKind::Recavsr => validate_recavsr_choice(choice),
+        UpscaleKind::KandinskyVsr => validate_kandinsky_vsr_choice(choice),
     }
 }
 
@@ -2447,6 +2610,146 @@ mod tests {
             ),
             format!(
                 "{SAMPLE}upscale:\n  unet: u.safetensors\n  vae: v.safetensors\n  choices:\n    - name: ExtraField\n      kind: h3_latent\n      model: h3_up.safetensors\n      vae: h3_vae.safetensors\n      detail: 0.5\n"
+            ),
+        ] {
+            assert!(parse(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn recavsr_preset_parses_resolves_and_validates() {
+        let yaml = format!(
+            "{SAMPLE}upscale:
+  unet: seedvr2_3b_int8_convrot.safetensors
+  vae: seedvr2_ema_vae_fp16.safetensors
+  choices:
+    - name: ReCaVSR
+      kind: recavsr
+      unet: transformer_int8_convrot.safetensors
+    - name: ReCaVSR wavelet
+      kind: recavsr
+      unet: transformer_int8_convrot.safetensors
+      color_correction: wavelet
+"
+        );
+        let up = parse(&yaml)
+            .expect("valid recavsr presets")
+            .upscale
+            .expect("upscale");
+        assert_eq!(
+            up.resolve(Some("ReCaVSR"), None),
+            ResolvedUpscale::Recavsr {
+                unet: "transformer_int8_convrot.safetensors".into(),
+                multiplier: 2.0,
+                color_correction: "none".into(),
+            }
+        );
+        assert_eq!(
+            up.resolve(Some("ReCaVSR wavelet"), None),
+            ResolvedUpscale::Recavsr {
+                unet: "transformer_int8_convrot.safetensors".into(),
+                multiplier: 2.0,
+                color_correction: "wavelet".into(),
+            }
+        );
+        assert_eq!(
+            up.resolve(Some("ReCaVSR"), None).model_file(),
+            "transformer_int8_convrot.safetensors"
+        );
+        for bad in [
+            format!(
+                "{SAMPLE}upscale:\n  unet: u.safetensors\n  vae: v.safetensors\n  choices:\n    - name: NoUnet\n      kind: recavsr\n"
+            ),
+            format!(
+                "{SAMPLE}upscale:\n  unet: u.safetensors\n  vae: v.safetensors\n  choices:\n    - name: BadColor\n      kind: recavsr\n      unet: t.safetensors\n      color_correction: lab\n"
+            ),
+            format!(
+                "{SAMPLE}upscale:\n  unet: u.safetensors\n  vae: v.safetensors\n  choices:\n    - name: ExtraVae\n      kind: recavsr\n      unet: t.safetensors\n      vae: v.safetensors\n"
+            ),
+        ] {
+            assert!(parse(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn kandinsky_vsr_preset_parses_resolves_and_validates() {
+        let yaml = format!(
+            "{SAMPLE}upscale:
+  unet: seedvr2_3b_int8_convrot.safetensors
+  vae: seedvr2_ema_vae_fp16.safetensors
+  choices:
+    - name: Kandinsky 6.0 VSR 2.0
+      kind: kandinsky_vsr
+      unet: kandinsky-sr/kandinsky6_vsr_2.0_distilled2steps_int8_convrot.safetensors
+      vae: kandinsky-sr/kandinsky_kvae_3d_2.0_t4s16_bf16.safetensors
+      upscaler_x2: kandinsky-sr/kandinsky6_sr_latent_upscaler_x2_bf16.safetensors
+      upscaler_x4: kandinsky-sr/kandinsky6_sr_latent_upscaler_x4_bf16.safetensors
+    - name: Kandinsky 6.0 VSR 2.0 (pixels)
+      kind: kandinsky_vsr
+      unet: kandinsky-sr/kandinsky6_vsr_2.0_distilled2steps_int8_convrot.safetensors
+      vae: kandinsky-sr/kandinsky_kvae_3d_2.0_t4s16_bf16.safetensors
+      upscaler_x2: kandinsky-sr/kandinsky6_sr_latent_upscaler_x2_bf16.safetensors
+      upscaler_x4: kandinsky-sr/kandinsky6_sr_latent_upscaler_x4_bf16.safetensors
+      model_scale: 2.25
+      stitch: pixels
+      window_frames: 241
+"
+        );
+        let up = parse(&yaml)
+            .expect("valid kandinsky_vsr presets")
+            .upscale
+            .expect("upscale");
+        assert_eq!(
+            up.resolve(Some("Kandinsky 6.0 VSR 2.0"), None),
+            ResolvedUpscale::KandinskyVsr {
+                unet: "kandinsky-sr/kandinsky6_vsr_2.0_distilled2steps_int8_convrot.safetensors"
+                    .into(),
+                vae: "kandinsky-sr/kandinsky_kvae_3d_2.0_t4s16_bf16.safetensors".into(),
+                upscaler_x2: "kandinsky-sr/kandinsky6_sr_latent_upscaler_x2_bf16.safetensors"
+                    .into(),
+                upscaler_x4: "kandinsky-sr/kandinsky6_sr_latent_upscaler_x4_bf16.safetensors"
+                    .into(),
+                multiplier: 2.0,
+                model_scale: 2.0,
+                stitch: "latent".into(),
+                window_frames: 121,
+            }
+        );
+        assert_eq!(
+            up.resolve(Some("Kandinsky 6.0 VSR 2.0 (pixels)"), None),
+            ResolvedUpscale::KandinskyVsr {
+                unet: "kandinsky-sr/kandinsky6_vsr_2.0_distilled2steps_int8_convrot.safetensors"
+                    .into(),
+                vae: "kandinsky-sr/kandinsky_kvae_3d_2.0_t4s16_bf16.safetensors".into(),
+                upscaler_x2: "kandinsky-sr/kandinsky6_sr_latent_upscaler_x2_bf16.safetensors"
+                    .into(),
+                upscaler_x4: "kandinsky-sr/kandinsky6_sr_latent_upscaler_x4_bf16.safetensors"
+                    .into(),
+                multiplier: 2.0,
+                model_scale: 2.25,
+                stitch: "pixels".into(),
+                window_frames: 241,
+            }
+        );
+        assert_eq!(
+            up.resolve(Some("Kandinsky 6.0 VSR 2.0"), None).model_file(),
+            "kandinsky-sr/kandinsky6_vsr_2.0_distilled2steps_int8_convrot.safetensors"
+        );
+        for bad in [
+            format!(
+                "{SAMPLE}upscale:\n  unet: u.safetensors\n  vae: v.safetensors\n  choices:\n    - name: NoX4\n      kind: kandinsky_vsr\n      unet: d.safetensors\n      vae: k.safetensors\n      upscaler_x2: x2.safetensors\n"
+            ),
+            format!(
+                "{SAMPLE}upscale:\n  unet: u.safetensors\n  vae: v.safetensors\n  choices:\n    - name: BadScale\n      kind: kandinsky_vsr\n      unet: d.safetensors\n      vae: k.safetensors\n      upscaler_x2: x2.safetensors\n      upscaler_x4: x4.safetensors\n      model_scale: 3.0\n"
+            ),
+            format!(
+                "{SAMPLE}upscale:\n  unet: u.safetensors\n  vae: v.safetensors\n  choices:\n    - name: BadStitch\n      kind: kandinsky_vsr\n      unet: d.safetensors\n      vae: k.safetensors\n      upscaler_x2: x2.safetensors\n      upscaler_x4: x4.safetensors\n      stitch: magic\n"
+            ),
+            format!(
+                "{SAMPLE}upscale:\n  unet: u.safetensors\n  vae: v.safetensors\n  choices:\n    - name: BadWindow\n      kind: kandinsky_vsr\n      unet: d.safetensors\n      vae: k.safetensors\n      upscaler_x2: x2.safetensors\n      upscaler_x4: x4.safetensors\n      window_frames: 120\n"
+            ),
+            format!(
+                "{SAMPLE}upscale:\n  unet: u.safetensors\n  vae: v.safetensors\n  choices:\n    - name: BadSeed\n      stitch: latent\n"
             ),
         ] {
             assert!(parse(&bad).is_err(), "{bad}");

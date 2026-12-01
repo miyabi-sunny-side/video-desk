@@ -189,6 +189,18 @@ upscale:
     - name: SPAN 2x
       kind: model
       model: 2xNomosUni_span_multijpg_ldl.safetensors
+    - name: ReCaVSR
+      kind: recavsr                                # requires ComfyUI-ReCaVSR (models/recavsr/)
+      unet: transformer_int8_convrot.safetensors
+      color_correction: none                       # none (default), adain, or wavelet
+    - name: Kandinsky 6.0 VSR 2.0
+      kind: kandinsky_vsr                          # requires ComfyUI-KandinskySR
+      unet: kandinsky-sr/kandinsky6_vsr_2.0_distilled2steps_int8_convrot.safetensors
+      vae: kandinsky-sr/kandinsky_kvae_3d_2.0_t4s16_bf16.safetensors
+      upscaler_x2: kandinsky-sr/kandinsky6_sr_latent_upscaler_x2_bf16.safetensors
+      upscaler_x4: kandinsky-sr/kandinsky6_sr_latent_upscaler_x4_bf16.safetensors
+      stitch: latent                               # latent (default) or pixels
+      window_frames: 121                           # 1 + 8k within 17..=505 (default: 121)
 ```
 
 ## Features & workflow

@@ -12185,6 +12185,16 @@ model:
       kind: relay_vsr
       unet: relayvsr_x2_lightx2v_int8_convrot.safetensors
       vae: relayvsr_flash_vae_x2_fp32.safetensors
+    - name: ReCaVSR
+      kind: recavsr
+      unet: transformer_int8_convrot.safetensors
+      color_correction: wavelet
+    - name: Kandinsky 6.0 VSR 2.0
+      kind: kandinsky_vsr
+      unet: kandinsky-sr/kandinsky6_vsr_2.0_distilled2steps_int8_convrot.safetensors
+      vae: kandinsky-sr/kandinsky_kvae_3d_2.0_t4s16_bf16.safetensors
+      upscaler_x2: kandinsky-sr/kandinsky6_sr_latent_upscaler_x2_bf16.safetensors
+      upscaler_x4: kandinsky-sr/kandinsky6_sr_latent_upscaler_x4_bf16.safetensors
 ",
             comfy = rig.comfy,
             llm = rig.llm,
@@ -12206,7 +12216,7 @@ model:
         );
         assert_eq!(
             info["upscale_presets"].as_array().map(Vec::len),
-            Some(4),
+            Some(6),
             "{info}"
         );
 
@@ -12304,6 +12314,59 @@ model:
         );
         assert_eq!(graph["9"]["class_type"], "RelayVSRConditioning", "cond");
         assert_eq!(graph["12"]["class_type"], "VSRDecode", "decode");
+    }
+
+    #[tokio::test]
+    async fn recavsr_and_kandinsky_vsr_presets_build_streaming_upscale_prompts() {
+        let mut rig = Rig::stand_ins();
+        let yaml = upscale_presets_yaml(&rig);
+        rig.start(&yaml).await;
+        let id = rig.ordered(words("VSR比較")).await;
+        rig.reaches(&id, "done").await;
+
+        let (status, queued) = rig
+            .send(
+                Method::POST,
+                &format!("/api/jobs/{id}/takes/1/upscale"),
+                json!({"upscale_preset": "ReCaVSR"}),
+            )
+            .await;
+        assert_eq!(status, 201, "{queued}");
+        let take2 = rig.take_reaches(&id, 2, "done").await;
+        assert_eq!(take2["upscale_preset"], "ReCaVSR", "ReCaVSR preset stored");
+        let recavsr_graph = &rig.posts("comfyui", "/prompt")[1]["prompt"];
+        assert_eq!(recavsr_graph["3"]["class_type"], "ReCaVSRLoader");
+        assert_eq!(
+            recavsr_graph["3"]["inputs"]["transformer"],
+            "transformer_int8_convrot.safetensors"
+        );
+        assert_eq!(recavsr_graph["4"]["class_type"], "ReCaVSRUpscale");
+        assert_eq!(recavsr_graph["4"]["inputs"]["color_fix"], "wavelet");
+        assert_eq!(recavsr_graph["92"]["class_type"], "SaveVideo");
+
+        let (status, queued2) = rig
+            .send(
+                Method::POST,
+                &format!("/api/jobs/{id}/takes/1/upscale"),
+                json!({"upscale_preset": "Kandinsky 6.0 VSR 2.0"}),
+            )
+            .await;
+        assert_eq!(status, 201, "{queued2}");
+        let take3 = rig.take_reaches(&id, 3, "done").await;
+        assert_eq!(
+            take3["upscale_preset"], "Kandinsky 6.0 VSR 2.0",
+            "Kandinsky VSR preset stored"
+        );
+        let kvsr_graph = &rig.posts("comfyui", "/prompt")[2]["prompt"];
+        assert_eq!(kvsr_graph["3"]["class_type"], "KandinskyVideoSRLoader");
+        assert_eq!(
+            kvsr_graph["3"]["inputs"]["dit"],
+            "kandinsky-sr/kandinsky6_vsr_2.0_distilled2steps_int8_convrot.safetensors"
+        );
+        assert_eq!(kvsr_graph["4"]["class_type"], "KandinskyVideoSRUpscale");
+        assert_eq!(kvsr_graph["4"]["inputs"]["scale"], "2x");
+        assert_eq!(kvsr_graph["4"]["inputs"]["stitch"], "latent");
+        assert_eq!(kvsr_graph["92"]["class_type"], "SaveVideo");
     }
 
     #[tokio::test]

@@ -31,6 +31,11 @@ const RELAY_DECODE: &str = "12";
 const RELAY_RESIZE: &str = "13";
 const H3_LATENT_LOADER: &str = "3";
 const H3_LATENT_UPSCALE: &str = "4";
+const RECAVSR_LOADER: &str = "3";
+const RECAVSR_UPSCALE: &str = "4";
+const KANDINSKY_VSR_LOADER: &str = "3";
+const KANDINSKY_VSR_UPSCALE: &str = "4";
+const KANDINSKY_VSR_RESIZE: &str = "5";
 const SAVE: &str = "92";
 
 /// Geometry of the video being upscaled, used for VRAM segment sizing (`SeedVR2`) and
@@ -307,17 +312,7 @@ fn add_output(g: &mut Map<String, Value>, images: &Value, prefix: &str) {
             "color_space": link(COMPONENTS, 4),
         }),
     );
-    node(
-        g,
-        SAVE,
-        "SaveVideo",
-        json!({
-            "video": link(CREATE, 0),
-            "filename_prefix": prefix,
-            "format": "auto",
-            "format.codec": "auto",
-        }),
-    );
+    save_video(g, &link(CREATE, 0), prefix);
 }
 
 /// The graph for `POST /prompt`: upscales `video` (already uploaded to ComfyUI's input
@@ -555,8 +550,227 @@ fn graph_h3_latent(
     Value::Object(g)
 }
 
+fn save_video(g: &mut Map<String, Value>, video_link: &Value, prefix: &str) {
+    node(
+        g,
+        SAVE,
+        "SaveVideo",
+        json!({
+            "video": video_link,
+            "filename_prefix": prefix,
+            "format": "auto",
+            "format.codec": "auto",
+        }),
+    );
+}
+
+/// Picks the closest `ReCaVSRUpscale` scale near `multiplier` whose half-up rounded output
+/// dimensions (`floor(dim * scale + 0.5)`) are both even, preventing odd `yuv420p` frames on
+/// fractional rough-upscale factors (e.g. `864x480 * 1.553 -> 1342x745`).
+fn recavsr_even_scale(spec: VideoSpec, multiplier: f64) -> f64 {
+    let base = if multiplier.is_finite() {
+        multiplier.clamp(0.5, 8.0)
+    } else {
+        2.0
+    };
+    let both_even = |scale: f64| {
+        let w = (f64::from(spec.width) * scale + 0.5).floor();
+        let h = (f64::from(spec.height) * scale + 0.5).floor();
+        (w % 2.0).abs() < 0.5 && (h % 2.0).abs() < 0.5
+    };
+    if both_even(base) {
+        return base;
+    }
+    for step in 1_u32..=100 {
+        let delta = f64::from(step) * 0.001;
+        for candidate in [base + delta, base - delta] {
+            let clamped = (candidate.clamp(0.5, 8.0) * 1000.0).round() / 1000.0;
+            if both_even(clamped) {
+                return clamped;
+            }
+        }
+    }
+    base
+}
+
+fn graph_recavsr(
+    unet: &str,
+    color_correction: &str,
+    video: &str,
+    spec: VideoSpec,
+    multiplier: f64,
+    seed: u64,
+    prefix: &str,
+) -> Value {
+    let scale = recavsr_even_scale(spec, multiplier);
+    let mut g = Map::new();
+    node(&mut g, LOAD, "LoadVideo", json!({"file": video}));
+    node(
+        &mut g,
+        RECAVSR_LOADER,
+        "ReCaVSRLoader",
+        json!({"transformer": unet}),
+    );
+    node(
+        &mut g,
+        RECAVSR_UPSCALE,
+        "ReCaVSRUpscale",
+        json!({
+            "model": link(RECAVSR_LOADER, 0),
+            "video": link(LOAD, 0),
+            "scale": scale,
+            "color_fix": color_correction,
+            "seed": seed,
+            "decoder": "flashdecoder",
+            "kernels": "fast",
+            "kv_offload": false,
+            "encoder": "h264 nvenc",
+        }),
+    );
+    save_video(&mut g, &link(RECAVSR_UPSCALE, 0), prefix);
+    Value::Object(g)
+}
+
+fn kandinsky_scale_label(model_scale: f64) -> &'static str {
+    if (model_scale - 4.0).abs() < 1e-6 {
+        "4x"
+    } else if (model_scale - 2.25).abs() < 1e-6 {
+        "2.25x"
+    } else {
+        "2x"
+    }
+}
+
+struct KandinskyVsrModels<'a> {
+    unet: &'a str,
+    vae: &'a str,
+    upscaler_x2: &'a str,
+    upscaler_x4: &'a str,
+    model_scale: f64,
+    stitch: &'a str,
+    window_frames: u32,
+}
+
+fn graph_kandinsky_vsr(
+    models: &KandinskyVsrModels<'_>,
+    video: &str,
+    spec: VideoSpec,
+    multiplier: f64,
+    seed: u64,
+    prefix: &str,
+) -> Value {
+    let mut g = Map::new();
+    node(&mut g, LOAD, "LoadVideo", json!({"file": video}));
+    node(
+        &mut g,
+        KANDINSKY_VSR_LOADER,
+        "KandinskyVideoSRLoader",
+        json!({
+            "dit": models.unet,
+            "kvae": models.vae,
+            "upscaler_x2": models.upscaler_x2,
+            "upscaler_x4": models.upscaler_x4,
+            "second_gpu": "none",
+        }),
+    );
+    node(
+        &mut g,
+        KANDINSKY_VSR_UPSCALE,
+        "KandinskyVideoSRUpscale",
+        json!({
+            "models": link(KANDINSKY_VSR_LOADER, 0),
+            "video": link(LOAD, 0),
+            "scale": kandinsky_scale_label(models.model_scale),
+            "seed": seed,
+            "overlap": 0.2,
+            "encoder": "h264 nvenc",
+            "kernels": "fast",
+            "window_frames": models.window_frames,
+            "stitch": models.stitch,
+        }),
+    );
+    if (multiplier - models.model_scale).abs() > 0.01 && models.model_scale > 0.0 {
+        node(
+            &mut g,
+            COMPONENTS,
+            "GetVideoComponents",
+            json!({"video": link(KANDINSKY_VSR_UPSCALE, 0)}),
+        );
+        let out_images = maybe_rescale(
+            &mut g,
+            KANDINSKY_VSR_RESIZE,
+            link(COMPONENTS, 0),
+            spec,
+            multiplier,
+            models.model_scale,
+        );
+        add_output(&mut g, &out_images, prefix);
+    } else {
+        save_video(&mut g, &link(KANDINSKY_VSR_UPSCALE, 0), prefix);
+    }
+    Value::Object(g)
+}
+
+fn graph_seedvr2(
+    (unet, vae): (&str, &str),
+    (color_correction, scale_method): (&str, &str),
+    video: &str,
+    (spec, multiplier): (VideoSpec, f64),
+    seed: u64,
+    prefix: &str,
+) -> Value {
+    let segments = pixel_segments(spec.total_frames, spec.target_mp);
+    let mut g = Map::new();
+    add_seedvr2_loaders(&mut g, unet, vae, video);
+    if segments.len() <= 1 {
+        let images = add_pass(
+            &mut g,
+            color_correction,
+            scale_method,
+            &PassIds::single(),
+            &link(COMPONENTS, 0),
+            multiplier,
+            seed,
+        );
+        add_output(&mut g, &images, prefix);
+        return Value::Object(g);
+    }
+    let mut batch_inputs = Map::new();
+    for (index, (start, length)) in segments.into_iter().enumerate() {
+        let slice_id = format!("s{index}_slice");
+        node(
+            &mut g,
+            &slice_id,
+            "ImageFromBatch",
+            json!({
+                "image": link(COMPONENTS, 0),
+                "batch_index": start,
+                "length": length,
+            }),
+        );
+        let seg_out = add_pass(
+            &mut g,
+            color_correction,
+            scale_method,
+            &PassIds::segment(index),
+            &link(&slice_id, 0),
+            multiplier,
+            seed,
+        );
+        batch_inputs.insert(format!("images.image{index}"), seg_out);
+    }
+    node(
+        &mut g,
+        BATCH,
+        "BatchImagesNode",
+        Value::Object(batch_inputs),
+    );
+    add_output(&mut g, &link(BATCH, 0), prefix);
+    Value::Object(g)
+}
+
 /// Builds the ComfyUI prompt graph for a resolved upscaler (`SeedVR2`, `RelayVSR`, Spandrel
-/// `Model`, or `MiniMaxH3LatentUpscaleWithModel`).
+/// `Model`, `MiniMaxH3LatentUpscaleWithModel`, `ReCaVSR`, or `KandinskyVideoSR`).
 #[must_use]
 pub fn graph_for_resolved(
     resolved: &ResolvedUpscale,
@@ -573,56 +787,14 @@ pub fn graph_for_resolved(
             color_correction,
             scale_method,
             ..
-        } => {
-            let segments = pixel_segments(spec.total_frames, spec.target_mp);
-            let mut g = Map::new();
-            add_seedvr2_loaders(&mut g, unet, vae, video);
-            if segments.len() <= 1 {
-                let images = add_pass(
-                    &mut g,
-                    color_correction,
-                    scale_method,
-                    &PassIds::single(),
-                    &link(COMPONENTS, 0),
-                    multiplier,
-                    seed,
-                );
-                add_output(&mut g, &images, prefix);
-                return Value::Object(g);
-            }
-            let mut batch_inputs = Map::new();
-            for (index, (start, length)) in segments.into_iter().enumerate() {
-                let slice_id = format!("s{index}_slice");
-                node(
-                    &mut g,
-                    &slice_id,
-                    "ImageFromBatch",
-                    json!({
-                        "image": link(COMPONENTS, 0),
-                        "batch_index": start,
-                        "length": length,
-                    }),
-                );
-                let seg_out = add_pass(
-                    &mut g,
-                    color_correction,
-                    scale_method,
-                    &PassIds::segment(index),
-                    &link(&slice_id, 0),
-                    multiplier,
-                    seed,
-                );
-                batch_inputs.insert(format!("images.image{index}"), seg_out);
-            }
-            node(
-                &mut g,
-                BATCH,
-                "BatchImagesNode",
-                Value::Object(batch_inputs),
-            );
-            add_output(&mut g, &link(BATCH, 0), prefix);
-            Value::Object(g)
-        }
+        } => graph_seedvr2(
+            (unet, vae),
+            (color_correction, scale_method),
+            video,
+            (spec, multiplier),
+            seed,
+            prefix,
+        ),
         ResolvedUpscale::Model {
             model, model_scale, ..
         } => graph_model(model, *model_scale, video, spec, multiplier, prefix),
@@ -646,6 +818,44 @@ pub fn graph_for_resolved(
             let target_h = snap_32(f64::from(spec.height) * multiplier);
             graph_h3_latent(model, vae, video, (target_w, target_h), prefix)
         }
+        ResolvedUpscale::Recavsr {
+            unet,
+            color_correction,
+            ..
+        } => graph_recavsr(
+            unet,
+            color_correction,
+            video,
+            spec,
+            multiplier,
+            seed,
+            prefix,
+        ),
+        ResolvedUpscale::KandinskyVsr {
+            unet,
+            vae,
+            upscaler_x2,
+            upscaler_x4,
+            model_scale,
+            stitch,
+            window_frames,
+            ..
+        } => graph_kandinsky_vsr(
+            &KandinskyVsrModels {
+                unet,
+                vae,
+                upscaler_x2,
+                upscaler_x4,
+                model_scale: *model_scale,
+                stitch,
+                window_frames: *window_frames,
+            },
+            video,
+            spec,
+            multiplier,
+            seed,
+            prefix,
+        ),
     }
 }
 
@@ -1052,6 +1262,193 @@ mod tests {
         );
         assert_eq!(rough[H3_LATENT_UPSCALE]["inputs"]["width"], 1344);
         assert_eq!(rough[H3_LATENT_UPSCALE]["inputs"]["height"], 800);
+        assert_all_links_valid(&rough);
+    }
+
+    #[test]
+    fn recavsr_builds_streaming_video_graph_at_requested_multiplier() {
+        let resolved = ResolvedUpscale::Recavsr {
+            unet: "transformer_int8_convrot.safetensors".into(),
+            multiplier: 2.0,
+            color_correction: "wavelet".into(),
+        };
+        let cut = graph_for_resolved(
+            &resolved,
+            "vd-up-j1-t2.mp4",
+            2.0,
+            VideoSpec {
+                width: 864,
+                height: 480,
+                total_frames: 124,
+                target_mp: 1.66,
+            },
+            77,
+            "tmp/j1-t2",
+        );
+        assert_eq!(cut[LOAD]["class_type"], "LoadVideo");
+        assert_eq!(cut[RECAVSR_LOADER]["class_type"], "ReCaVSRLoader");
+        assert_eq!(
+            cut[RECAVSR_LOADER]["inputs"]["transformer"],
+            "transformer_int8_convrot.safetensors"
+        );
+        assert_eq!(cut[RECAVSR_UPSCALE]["class_type"], "ReCaVSRUpscale");
+        assert_eq!(
+            cut[RECAVSR_UPSCALE]["inputs"]["model"],
+            json!([RECAVSR_LOADER, 0])
+        );
+        assert_eq!(cut[RECAVSR_UPSCALE]["inputs"]["video"], json!([LOAD, 0]));
+        assert_eq!(cut[RECAVSR_UPSCALE]["inputs"]["scale"], 2.0);
+        assert_eq!(cut[RECAVSR_UPSCALE]["inputs"]["color_fix"], "wavelet");
+        assert_eq!(cut[RECAVSR_UPSCALE]["inputs"]["seed"], 77);
+        assert_eq!(cut[RECAVSR_UPSCALE]["inputs"]["decoder"], "flashdecoder");
+        assert_eq!(cut[RECAVSR_UPSCALE]["inputs"]["kernels"], "fast");
+        assert_eq!(cut[RECAVSR_UPSCALE]["inputs"]["kv_offload"], false);
+        assert_eq!(cut[RECAVSR_UPSCALE]["inputs"]["encoder"], "h264 nvenc");
+        assert_eq!(cut[SAVE]["class_type"], "SaveVideo");
+        assert_eq!(cut[SAVE]["inputs"]["video"], json!([RECAVSR_UPSCALE, 0]));
+        assert_eq!(cut[SAVE]["inputs"]["filename_prefix"], "tmp/j1-t2");
+        assert!(cut.get(COMPONENTS).is_none());
+        assert_all_links_valid(&cut);
+
+        let rough = graph_for_resolved(
+            &resolved,
+            "vd-up-j1-t2.mp4",
+            1.553,
+            VideoSpec {
+                width: 864,
+                height: 480,
+                total_frames: 124,
+                target_mp: 1.0,
+            },
+            77,
+            "tmp/j1-t2",
+        );
+        // 864x480 * 1.553 would round to odd height 745; nudged to 1.555 -> 1344x746 (both even)
+        assert_eq!(rough[RECAVSR_UPSCALE]["inputs"]["scale"], 1.555);
+        assert_eq!(rough[SAVE]["inputs"]["video"], json!([RECAVSR_UPSCALE, 0]));
+        assert_all_links_valid(&rough);
+    }
+
+    fn kandinsky_vsr_preset() -> ResolvedUpscale {
+        ResolvedUpscale::KandinskyVsr {
+            unet: "kandinsky-sr/kandinsky6_vsr_2.0_distilled2steps_int8_convrot.safetensors".into(),
+            vae: "kandinsky-sr/kandinsky_kvae_3d_2.0_t4s16_bf16.safetensors".into(),
+            upscaler_x2: "kandinsky-sr/kandinsky6_sr_latent_upscaler_x2_bf16.safetensors".into(),
+            upscaler_x4: "kandinsky-sr/kandinsky6_sr_latent_upscaler_x4_bf16.safetensors".into(),
+            multiplier: 2.0,
+            model_scale: 2.0,
+            stitch: "latent".into(),
+            window_frames: 121,
+        }
+    }
+
+    #[test]
+    fn kandinsky_vsr_streams_directly_when_scale_matches() {
+        let resolved = kandinsky_vsr_preset();
+        let cut = graph_for_resolved(
+            &resolved,
+            "vd-up-j1-t2.mp4",
+            2.0,
+            VideoSpec {
+                width: 864,
+                height: 480,
+                total_frames: 124,
+                target_mp: 1.66,
+            },
+            77,
+            "tmp/j1-t2",
+        );
+        assert_eq!(cut[LOAD]["class_type"], "LoadVideo");
+        assert_eq!(
+            cut[KANDINSKY_VSR_LOADER]["class_type"],
+            "KandinskyVideoSRLoader"
+        );
+        assert_eq!(
+            cut[KANDINSKY_VSR_LOADER]["inputs"]["dit"],
+            "kandinsky-sr/kandinsky6_vsr_2.0_distilled2steps_int8_convrot.safetensors"
+        );
+        assert_eq!(
+            cut[KANDINSKY_VSR_LOADER]["inputs"]["kvae"],
+            "kandinsky-sr/kandinsky_kvae_3d_2.0_t4s16_bf16.safetensors"
+        );
+        assert_eq!(
+            cut[KANDINSKY_VSR_LOADER]["inputs"]["upscaler_x2"],
+            "kandinsky-sr/kandinsky6_sr_latent_upscaler_x2_bf16.safetensors"
+        );
+        assert_eq!(
+            cut[KANDINSKY_VSR_LOADER]["inputs"]["upscaler_x4"],
+            "kandinsky-sr/kandinsky6_sr_latent_upscaler_x4_bf16.safetensors"
+        );
+        assert_eq!(cut[KANDINSKY_VSR_LOADER]["inputs"]["second_gpu"], "none");
+        assert_eq!(
+            cut[KANDINSKY_VSR_UPSCALE]["class_type"],
+            "KandinskyVideoSRUpscale"
+        );
+        assert_eq!(
+            cut[KANDINSKY_VSR_UPSCALE]["inputs"]["models"],
+            json!([KANDINSKY_VSR_LOADER, 0])
+        );
+        assert_eq!(
+            cut[KANDINSKY_VSR_UPSCALE]["inputs"]["video"],
+            json!([LOAD, 0])
+        );
+        assert_eq!(cut[KANDINSKY_VSR_UPSCALE]["inputs"]["scale"], "2x");
+        assert_eq!(cut[KANDINSKY_VSR_UPSCALE]["inputs"]["seed"], 77);
+        assert_eq!(cut[KANDINSKY_VSR_UPSCALE]["inputs"]["overlap"], 0.2);
+        assert_eq!(
+            cut[KANDINSKY_VSR_UPSCALE]["inputs"]["encoder"],
+            "h264 nvenc"
+        );
+        assert_eq!(cut[KANDINSKY_VSR_UPSCALE]["inputs"]["kernels"], "fast");
+        assert_eq!(cut[KANDINSKY_VSR_UPSCALE]["inputs"]["window_frames"], 121);
+        assert_eq!(cut[KANDINSKY_VSR_UPSCALE]["inputs"]["stitch"], "latent");
+        assert_eq!(cut[SAVE]["class_type"], "SaveVideo");
+        assert_eq!(
+            cut[SAVE]["inputs"]["video"],
+            json!([KANDINSKY_VSR_UPSCALE, 0])
+        );
+        assert!(cut.get(COMPONENTS).is_none());
+        assert_all_links_valid(&cut);
+    }
+
+    #[test]
+    fn kandinsky_vsr_rescales_when_multiplier_differs() {
+        let resolved = kandinsky_vsr_preset();
+        let rough = graph_for_resolved(
+            &resolved,
+            "vd-up-j1-t2.mp4",
+            1.553,
+            VideoSpec {
+                width: 864,
+                height: 480,
+                total_frames: 124,
+                target_mp: 1.0,
+            },
+            77,
+            "tmp/j1-t2",
+        );
+        assert_eq!(rough[COMPONENTS]["class_type"], "GetVideoComponents");
+        assert_eq!(
+            rough[COMPONENTS]["inputs"]["video"],
+            json!([KANDINSKY_VSR_UPSCALE, 0])
+        );
+        assert_eq!(
+            rough[KANDINSKY_VSR_RESIZE]["class_type"],
+            "ResizeImageMaskNode"
+        );
+        assert_eq!(
+            rough[KANDINSKY_VSR_RESIZE]["inputs"]["resize_type.width"],
+            1342
+        );
+        assert_eq!(
+            rough[KANDINSKY_VSR_RESIZE]["inputs"]["resize_type.height"],
+            746
+        );
+        assert_eq!(
+            rough[CREATE]["inputs"]["images"],
+            json!([KANDINSKY_VSR_RESIZE, 0])
+        );
+        assert_eq!(rough[SAVE]["inputs"]["video"], json!([CREATE, 0]));
         assert_all_links_valid(&rough);
     }
 }

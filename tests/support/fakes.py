@@ -278,7 +278,15 @@ def restarted():
 def is_upscale_graph(graph):
     """Whether `graph` is an upscale workflow rather than video/still generation."""
     return any(
-        node.get("class_type") in ("UpscaleModelLoader", "SeedVR2Conditioning", "RelayVSRConditioning", "MiniMaxH3LatentUpscaleWithModel", "KandinskySRUpscale")
+        node.get("class_type") in (
+            "UpscaleModelLoader",
+            "SeedVR2Conditioning",
+            "RelayVSRConditioning",
+            "MiniMaxH3LatentUpscaleWithModel",
+            "KandinskySRUpscale",
+            "ReCaVSRUpscale",
+            "KandinskyVideoSRUpscale",
+        )
         for node in graph.values()
         if isinstance(node, dict)
     )
