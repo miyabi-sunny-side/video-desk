@@ -1019,6 +1019,22 @@ export async function rebakeRefmod(
   );
 }
 
+/** One translated English timeline directing cue returned by `/api/cue-translate`. */
+export interface CueTranslationResult {
+  cue: string;
+}
+
+/** Translates a short Japanese directing cue into one concise English MiniMax H3 timeline sentence. */
+export async function translateCue(
+  text: string,
+  context?: string,
+): Promise<CueTranslationResult> {
+  return send<CueTranslationResult>("POST", "/api/cue-translate", {
+    text,
+    ...(context && context.trim() !== "" ? { context: context.trim() } : {}),
+  });
+}
+
 /** English RefMod visual description paired with a Japanese confirmation translation. */
 export interface RefmodSummaryResult {
   description: string;

@@ -246,6 +246,7 @@ const ROUTES = [
   "POST /api/refmod-clone",
   "POST /api/refmod-describe",
   "POST /api/refmod-translate",
+  "POST /api/cue-translate",
   "POST /api/refmod-decode",
   "GET /api/hold",
   "PUT /api/hold",
@@ -1131,9 +1132,25 @@ export function fakeDesk(options: { info?: string } = {}) {
         }
       }
       // an empty prompt is none: the LLM writes one
-      if (prompt.trim() !== "" && !raw) {
+      const clipPrompts = form
+        .getAll("clip_prompt")
+        .map((v) => String(v).trim())
+        .filter((v) => v !== "");
+      if (clipPrompts.length > 0 && !still) {
+        one.prompt = clipPrompts[0];
+        one.clip_prompts = clipPrompts;
+        one.wording = "given";
+      } else if (prompt.trim() !== "" && !raw) {
         one.prompt = prompt;
         one.wording = "given";
+      }
+      const seedRaw = form.get("seed");
+      if (typeof seedRaw === "string" && seedRaw.trim() !== "") {
+        const parsedSeed = Number(seedRaw);
+        if (Number.isFinite(parsedSeed)) {
+          one.seed = parsedSeed;
+          one.takes[0].seed = parsedSeed;
+        }
       }
       const { steps, ...pictures } = picturesOf(form);
       one.pictures = pictures;
@@ -1711,6 +1728,19 @@ export function fakeDesk(options: { info?: string } = {}) {
       return answer(200, {
         description: current ? `${current} Revised: ${raw}` : `English: ${raw}`,
         ja: current ? `修正反映: ${raw}` : `確認訳: ${raw}`,
+      });
+    },
+    "POST /api/cue-translate": ({ body }) => {
+      const payload = (body ?? {}) as { text?: string; context?: string };
+      const raw = String(payload.text ?? "").trim();
+      if (!raw) {
+        return answer(400, {
+          error: "invalid",
+          message: "cue text is empty",
+        });
+      }
+      return answer(200, {
+        cue: `Directing cue: ${raw}.`,
       });
     },
     "POST /api/refmod-decode": ({ body }) => {

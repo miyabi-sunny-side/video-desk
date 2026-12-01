@@ -1,0 +1,8 @@
+{
+  "asked": "POST /api/cue-translate",
+  "body": {
+    "cue": "Directing cue: カメラを見て微笑む."
+  },
+  "status": 200,
+  "type": "application/json"
+}

@@ -722,4 +722,119 @@ describe("JobDetail (Director selection stage)", () => {
     );
     unmount();
   });
+
+  it("opens the 演技指導 drawer from the paused timestamp, queues multiple cues, and invokes ondirect", async () => {
+    const ondirect = vi.fn().mockResolvedValue(undefined);
+    const chained = job(
+      "video",
+      "ステージで踊る",
+      [take(1, "done", { seed: 4242, model: MODEL })],
+      {
+        seconds: 15,
+        prompt: "Scene 0.\n\nTimeline:\n- [0s-5.9s] She dances.",
+        clip_prompts: [
+          "Scene 0.\n\nTimeline:\n- [0s-5.9s] She enters.",
+          "Scene 1.\n\nTimeline:\n- [0.9s-5.9s] She spins.",
+          "Scene 2.\n\nTimeline:\n- [0.9s-5.9s] She bows.",
+        ],
+        model: MODEL,
+      },
+    );
+    const { container, unmount } = renderDetail(chained, INFO, { ondirect });
+
+    const videoEl = container.querySelector("video") as HTMLVideoElement;
+    const pauseSpy = vi
+      .spyOn(videoEl, "pause")
+      .mockImplementation(() => undefined);
+    Object.defineProperty(videoEl, "duration", {
+      value: 15,
+      configurable: true,
+    });
+    videoEl.currentTime = 12.4;
+
+    const btn = screen.getByRole("button", { name: "演技指導" });
+    await fireEvent.click(btn);
+    expect(pauseSpy).toHaveBeenCalledTimes(1);
+
+    const box = screen.getByRole("region", { name: "演技指導" });
+    const timeInput = within(box).getByLabelText(
+      "指導する時刻（秒）",
+    ) as HTMLInputElement;
+    expect(timeInput.value).toBe("12.4");
+    expect(box.textContent).toContain("クリップ 3（3.9s）");
+
+    // Queue first cue, then scrub video to second timestamp and submit both
+    const cueInput = within(box).getByLabelText(
+      "演技指導の内容",
+    ) as HTMLInputElement;
+    await fireEvent.input(cueInput, {
+      target: { value: "カメラを見て微笑む" },
+    });
+    await fireEvent.click(
+      within(box).getByRole("button", { name: "＋ 別時刻" }),
+    );
+    expect(box.textContent).toContain("12.4 秒（クリップ 3 / 3.9s）");
+
+    videoEl.currentTime = 2.0;
+    await fireEvent.seeked(videoEl);
+    expect(timeInput.value).toBe("2.0");
+
+    await fireEvent.input(cueInput, { target: { value: "右手を振る" } });
+    await fireEvent.click(
+      within(box).getByRole("button", { name: "翻訳してリテイク" }),
+    );
+
+    expect(ondirect).toHaveBeenCalledTimes(1);
+    expect(ondirect).toHaveBeenCalledWith(
+      chained.takes[0],
+      [
+        { timeSecs: 12.4, text: "カメラを見て微笑む" },
+        { timeSecs: 2.0, text: "右手を振る" },
+      ],
+      { keepSeed: true, mode: "submit" },
+    );
+    // Drawer closes cleanly after successful submission
+    expect(screen.queryByRole("region", { name: "演技指導" })).toBeNull();
+    unmount();
+  });
+
+  it("hides 演技指導 for stills or promptless jobs, and supports 窓口で編集 with keepSeed toggle", async () => {
+    const ondirect = vi.fn().mockResolvedValue(undefined);
+    const stillJob = job("still", "笑顔の少女", [take(1, "done")], {
+      prompt: "A smiling girl.",
+    });
+    const r1 = renderDetail(stillJob, INFO, { ondirect });
+    expect(screen.queryByRole("button", { name: "演技指導" })).toBeNull();
+    r1.unmount();
+
+    const single = job(
+      "video",
+      "猫が歩く",
+      [take(1, "done", { seed: 777, model: MODEL })],
+      {
+        seconds: 5,
+        prompt: "A cat.\n\nTimeline:\n- [0s-5s] The cat walks.",
+        model: MODEL,
+      },
+    );
+    const r2 = renderDetail(single, INFO, { ondirect });
+    await fireEvent.click(screen.getByRole("button", { name: "演技指導" }));
+    const box = screen.getByRole("region", { name: "演技指導" });
+    await fireEvent.input(within(box).getByLabelText("指導する時刻（秒）"), {
+      target: { value: "2.5" },
+    });
+    await fireEvent.input(within(box).getByLabelText("演技指導の内容"), {
+      target: { value: "ゆっくり瞬きする" },
+    });
+    await fireEvent.click(within(box).getByLabelText("同じ seed"));
+    await fireEvent.click(
+      within(box).getByRole("button", { name: "窓口で編集" }),
+    );
+    expect(ondirect).toHaveBeenCalledWith(
+      single.takes[0],
+      [{ timeSecs: 2.5, text: "ゆっくり瞬きする" }],
+      { keepSeed: false, mode: "edit" },
+    );
+    r2.unmount();
+  });
 });

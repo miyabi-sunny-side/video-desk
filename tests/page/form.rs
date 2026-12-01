@@ -657,6 +657,124 @@ async fn the_form_fits(page: Arc<Page>, desk: Arc<Rig>) {
     }
 }
 
+async fn direct_box_fits(page: &Page) {
+    for (theme, width, height) in [
+        ("dark", 1280, 800),
+        ("light", 1280, 800),
+        ("dark", 800, 800),
+    ] {
+        page.look(theme, width, height).await;
+        page.js(
+            "desk.detail().querySelector('.direct-box')?.scrollIntoView({ block: 'nearest' });",
+            Value::Null,
+        )
+        .await;
+        nothing_spills(page, &format!("direct-box {theme} {width}px")).await;
+        page.shot(&format!("direct-cue-{theme}-{width}"), true)
+            .await;
+    }
+    page.look("dark", 1280, 800).await;
+}
+
+async fn a_paused_video_accepts_a_directing_cue_and_retakes_cleanly(
+    page: Arc<Page>,
+    desk: Arc<Rig>,
+) {
+    let base_prompt = "Anime girl standing on a bright stage.\n\nTimeline:\n- [0s-5s] She dances energetically across the stage.\n\nStyle & Constraints:\n- Audio: Crisp footsteps. No speech.\n\nnon_diegetic_music: N/A";
+    let first_id = made(
+        &desk,
+        &[
+            ("instruction", "ステージで踊る少女"),
+            ("prompt", base_prompt),
+            ("seconds", "5"),
+        ],
+    )
+    .await;
+    let first = job(&desk, "ステージで踊る少女").await;
+    let first_seed = first["takes"][0]["seed"].as_u64().unwrap();
+
+    page.look("dark", 1280, 800).await;
+    page.open(&desk.url("/")).await;
+    cards_are(&page, 1, true).await;
+    unfold(&page, 0).await;
+
+    page.until(
+        "the video is ready",
+        "const v = desk.detail().querySelector('video'); return v && v.readyState >= 1;",
+        Value::Null,
+    )
+    .await;
+    page.js(
+        "const v = desk.detail().querySelector('video'); v.currentTime = 1.0;",
+        Value::Null,
+    )
+    .await;
+    page.until(
+        "video moved to 1.0s",
+        "const v = desk.detail().querySelector('video'); return Math.abs(v.currentTime - 1.0) < 0.25;",
+        Value::Null,
+    )
+    .await;
+
+    click(
+        &page,
+        "desk.one('button', '演技指導', desk.detail())",
+        Value::Null,
+    )
+    .await;
+    shows(
+        &page,
+        "desk.detail().querySelector('.direct-box')",
+        Value::Null,
+    )
+    .await;
+    wholly_in_sight(
+        &page,
+        "desk.detail().querySelector('.direct-box')",
+        Value::Null,
+    )
+    .await;
+    direct_box_fits(&page).await;
+
+    fill(
+        &page,
+        "desk.detail().querySelector('.direct-input')",
+        "カメラを見てニコッと微笑む",
+    )
+    .await;
+    click(
+        &page,
+        "desk.one('button', '翻訳してリテイク', desk.detail())",
+        Value::Null,
+    )
+    .await;
+
+    cards_are(&page, 2, true).await;
+    let all = jobs(&desk, "default").await;
+    let retake = all
+        .iter()
+        .find(|j| j["id"].as_str() != Some(first_id.as_str()))
+        .expect("retake job created");
+    assert_eq!(
+        retake["wording"], "given",
+        "directed retake uses spliced prompt directly"
+    );
+    assert_eq!(
+        retake["takes"][0]["seed"].as_u64(),
+        Some(first_seed),
+        "directed retake preserves viewed take seed"
+    );
+    let prompt = retake["prompt"].as_str().unwrap_or("");
+    assert!(
+        prompt.contains("Directing cue: カメラを見てニコッと微笑む."),
+        "spliced cue missing from retake prompt: {prompt}"
+    );
+    assert!(
+        prompt.contains("- [0s-1s]"),
+        "timeline split missing from retake prompt: {prompt}"
+    );
+}
+
 pub(super) const GROUPS: &[Group] = &[
     (
         set_up!(|_desk| {}),
@@ -688,6 +806,13 @@ pub(super) const GROUPS: &[Group] = &[
         &[test!(
             "the model and the main button of the form stand in one row",
             the_form_fits
+        )],
+    ),
+    (
+        set_up!(|_desk| {}),
+        &[test!(
+            "a paused video accepts a directing cue and retakes cleanly",
+            a_paused_video_accepts_a_directing_cue_and_retakes_cleanly
         )],
     ),
     (

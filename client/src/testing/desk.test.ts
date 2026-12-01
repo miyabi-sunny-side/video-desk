@@ -652,6 +652,14 @@ const situations: Record<
       method: "POST",
       body: JSON.stringify({ text: "銀髪ショート・青い目", name: "alt/moka" }),
     }),
+  "cue-translated": (desk) =>
+    desk.fetch("/api/cue-translate", {
+      method: "POST",
+      body: JSON.stringify({
+        text: "カメラを見て微笑む",
+        context: "A girl stands on stage.",
+      }),
+    }),
   "refmod-decoded": (desk) => {
     desk.refmodsAvailable = true;
     desk.refmods.push("alt/moka");

@@ -699,6 +699,14 @@ class Llm(Base):
                     "description": f"English: {raw}",
                     "ja": f"確認訳: {raw}",
                 }, ensure_ascii=False)
+        elif asked == "timeline_cue":
+            body = texts[0]
+            cue = (
+                body.split("Directing cue (Japanese):\n", 1)[1].strip()
+                if "Directing cue (Japanese):\n" in body
+                else body.strip()
+            )
+            reply = json.dumps({"cue": f"Directing cue: {cue}."}, ensure_ascii=False)
         elif flag("llm_reply"):
             reply = open(path("llm_reply")).read()
         elif asked == "still_prompt":

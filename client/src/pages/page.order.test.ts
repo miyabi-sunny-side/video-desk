@@ -410,3 +410,87 @@ it("an open page that holds words and a picture offers to read itself anew and k
   await waitFor(() => expect(read.count).toBe(1));
   await waitFor(() => expect(document.contains(before)).toBe(false));
 });
+
+it("directs a paused video at a timestamp via 演技指導, splices only the translated cue, and retakes or loads into workbench", async () => {
+  const source = desk.has("ステージで踊る", "done", {
+    seconds: 15,
+    seed: 987654,
+    prompt:
+      "Stage scene 0.\n\nTimeline:\n- [0s-5.9s] She enters.\n\nnon_diegetic_music: N/A",
+    clip_prompts: [
+      "Stage scene 0.\n\nTimeline:\n- [0s-5.9s] She enters.\n\nnon_diegetic_music: N/A",
+      "Stage scene 1.\n\nTimeline:\n- [0.9s-5.9s] She spins.\n\nnon_diegetic_music: N/A",
+      "Stage scene 2.\n\nTimeline:\n- [0.9s-5.9s] She dances on stage.\n\nnon_diegetic_music: N/A",
+    ],
+  });
+  source.takes[0].seed = 987654;
+  await ready(desk);
+  await waitFor(() => expect(listed()).toContain("ステージで踊る"));
+
+  const d = await unfold(cardOf("ステージで踊る"));
+  await fireEvent.click(within(d).getByRole("button", { name: "演技指導" }));
+  const box = within(d).getByRole("region", { name: "演技指導" });
+  await fireEvent.input(within(box).getByLabelText("指導する時刻（秒）"), {
+    target: { value: "12.4" },
+  });
+  await fireEvent.input(within(box).getByLabelText("演技指導の内容"), {
+    target: { value: "カメラを見て微笑む" },
+  });
+  await fireEvent.click(
+    within(box).getByRole("button", { name: "翻訳してリテイク" }),
+  );
+
+  await waitFor(() =>
+    expect(
+      desk.asked.some(
+        (one) => one.method === "POST" && one.path === "/api/jobs",
+      ),
+    ).toBe(true),
+  );
+
+  const translateReq = desk.asked.find(
+    (one) => one.method === "POST" && one.path === "/api/cue-translate",
+  );
+  expect(translateReq?.body).toEqual({
+    text: "カメラを見て微笑む",
+    context: "Stage scene 2.",
+  });
+
+  const jobReq = desk.asked.find(
+    (one) => one.method === "POST" && one.path === "/api/jobs",
+  );
+  const form = jobReq!.body as FormData;
+  expect(form.get("seed")).toBe("987654");
+  expect(form.get("seconds")).toBe("15");
+  expect(form.get("instruction")).toContain(
+    "[12.4秒 演技指導] カメラを見て微笑む",
+  );
+  const clips = form.getAll("clip_prompt").map(String);
+  expect(clips).toHaveLength(3);
+  expect(clips[0]).toContain("She enters.");
+  expect(clips[1]).toContain("She spins.");
+  expect(clips[2]).toContain("[3.9s-5.9s]");
+  expect(clips[2]).toContain("Directing cue: カメラを見て微笑む.");
+
+  // Secondary path: 窓口で編集 opens creation workbench in direct-prompt mode with spliced text + seed
+  await unfold(cardOf("ステージで踊る"));
+  const d2 = detail();
+  await fireEvent.click(within(d2).getByRole("button", { name: "演技指導" }));
+  const box2 = within(d2).getByRole("region", { name: "演技指導" });
+  await fireEvent.input(within(box2).getByLabelText("指導する時刻（秒）"), {
+    target: { value: "2.0" },
+  });
+  await fireEvent.input(within(box2).getByLabelText("演技指導の内容"), {
+    target: { value: "右手を振る" },
+  });
+  await fireEvent.click(
+    within(box2).getByRole("button", { name: "窓口で編集" }),
+  );
+
+  await waitFor(() =>
+    expect((words() as HTMLTextAreaElement).value).toContain(
+      "Directing cue: 右手を振る.",
+    ),
+  );
+  expect((words() as HTMLTextAreaElement).value).toContain("\n---\n");
+});

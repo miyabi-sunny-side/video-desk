@@ -2155,6 +2155,18 @@ impl Desk {
         rewrite::read_refmod_summary(&reply)
     }
 
+    /// Translates a short Japanese directing cue into one concise English timeline sentence for
+    /// splicing into an existing video prompt (optionally anchored to `context` for subject naming).
+    pub async fn translate_cue(&self, text: &str, context: Option<&str>) -> Result<String, String> {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Err("cue text is empty".into());
+        }
+        let body = rewrite::translate_cue_body(self.config.llm.model.as_deref(), trimmed, context);
+        let reply = self.chat(&body, Duration::from_secs(45)).await?;
+        rewrite::read_translated_cue(&reply)
+    }
+
     /// Inspects up to 4 reference images with the local vision LLM (without baking or uploading to
     /// ComfyUI) to draft an English `RefMod` appearance summary and Japanese confirmation text.
     pub async fn describe_refmod_preview(

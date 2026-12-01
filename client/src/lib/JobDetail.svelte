@@ -2,6 +2,13 @@
   import { tick } from "svelte";
 
   import type { Info, Job, Take, TakeOptions } from "./api";
+  import {
+    formatCueClock,
+    formatCueLocation,
+    mapTimeToClip,
+    roundTenths,
+    type DirectedCue,
+  } from "./cue";
   import Icon from "./Icon.svelte";
   import Menu, { type MenuEntry } from "./Menu.svelte";
   import { menuOpener, middleClick } from "./press";
@@ -88,6 +95,7 @@
     ongachaFromStill,
     onorbitFromStill,
     oncopystyle,
+    ondirect,
     onedit,
     oncancel,
     ondelete,
@@ -143,6 +151,12 @@
     onorbitFromStill?: (n: number) => void;
     /** Copy prompt, setting and reference pictures into the workbench without wiping start/end frames. */
     oncopystyle?: () => void;
+    /** Translate timestamped Japanese directing cue(s), splice into the prompt timeline, and retake or edit. */
+    ondirect?: (
+      take: Take,
+      cues: DirectedCue[],
+      opts: { keepSeed: boolean; mode: "submit" | "edit" },
+    ) => Promise<void> | void;
     onedit: () => void;
     oncancel: () => void;
     ondelete: () => void;
@@ -162,6 +176,16 @@
   let jobMenu = $state<{ x: number; y: number } | null>(null);
   let refining = $state<number | null>(null);
   let stillShape = $state<number | null>(null);
+  let directOpen = $state(false);
+  let directTimeText = $state("0.0");
+  let directTimeManual = $state(false);
+  let directText = $state("");
+  let directQueue = $state<DirectedCue[]>([]);
+  let directKeepSeed = $state(true);
+  let directBusy = $state(false);
+  let directError = $state<string | null>(null);
+  let directBox = $state<HTMLDivElement | undefined>();
+  let directInput = $state<HTMLInputElement | undefined>();
 
   // When switching to another job, reset view state to that job's default take.
   $effect(() => {
@@ -175,6 +199,14 @@
       jobMenu = null;
       refining = null;
       stillShape = null;
+      directOpen = false;
+      directTimeText = "0.0";
+      directTimeManual = false;
+      directText = "";
+      directQueue = [];
+      directKeepSeed = true;
+      directBusy = false;
+      directError = null;
     }
   });
 
@@ -226,6 +258,41 @@
   const others = $derived(choices(job.kind, info));
   const finished = $derived(!unfinished([job]));
   const still = $derived(job.kind === "still");
+  const directClipCount = $derived(
+    job.clip_prompts && job.clip_prompts.length > 0
+      ? job.clip_prompts.length
+      : job.prompt && job.prompt.trim() !== ""
+        ? 1
+        : 0,
+  );
+  const canDirect = $derived(
+    !still && Boolean(ondirect) && directClipCount > 0,
+  );
+  const directMaxSecs = $derived.by(() => {
+    const d = video?.duration;
+    if (typeof d === "number" && Number.isFinite(d) && d > 0) {
+      return roundTenths(d);
+    }
+    return Math.max(1, job.seconds);
+  });
+  const directTimeSecs = $derived.by(() => {
+    const parsed = Number.parseFloat(directTimeText);
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      return 0;
+    }
+    return Math.min(directMaxSecs, roundTenths(parsed));
+  });
+  const directTarget = $derived(
+    mapTimeToClip(
+      directTimeSecs,
+      Math.max(1, job.seconds),
+      Math.max(1, directClipCount),
+      job.pictures.last !== null,
+    ),
+  );
+  const canSubmitDirect = $derived(
+    directText.trim() !== "" || directQueue.length > 0,
+  );
   const templated = $derived((job.templates?.length ?? 0) > 0);
   const isImportedKeyframe = $derived(
     still && job.raw && job.prompt === null && job.image_model === null,
@@ -639,6 +706,96 @@
     const adopt = next && atMade && job.chosen === null ? at.n : undefined;
     onmilestone(next, adopt);
   }
+
+  function syncDirectTime(force = false) {
+    if (!directOpen || !video || (directTimeManual && !force)) {
+      return;
+    }
+    if (force) {
+      directTimeManual = false;
+    }
+    directTimeText = roundTenths(video.currentTime).toFixed(1);
+  }
+
+  async function toggleDirect() {
+    if (directOpen) {
+      directOpen = false;
+      directError = null;
+      return;
+    }
+    video?.pause();
+    directTimeManual = false;
+    directTimeText = roundTenths(video?.currentTime ?? 0).toFixed(1);
+    directError = null;
+    directOpen = true;
+    await tick();
+    directBox?.scrollIntoView?.({ block: "nearest" });
+    directInput?.focus({ preventScroll: true });
+  }
+
+  function closeDirect() {
+    if (directBusy) {
+      return;
+    }
+    directOpen = false;
+    directError = null;
+  }
+
+  function queueCurrentCue() {
+    const trimmed = directText.trim();
+    if (!trimmed) {
+      return;
+    }
+    directQueue = [...directQueue, { timeSecs: directTimeSecs, text: trimmed }];
+    directText = "";
+    directError = null;
+    directInput?.focus();
+  }
+
+  function removeQueuedCue(index: number) {
+    directQueue = directQueue.filter((_, k) => k !== index);
+  }
+
+  async function submitDirect(mode: "submit" | "edit") {
+    if (!ondirect || directBusy) {
+      return;
+    }
+    const pendingCue = directText.trim();
+    const cues: DirectedCue[] = pendingCue
+      ? [...directQueue, { timeSecs: directTimeSecs, text: pendingCue }]
+      : [...directQueue];
+    if (cues.length === 0) {
+      return;
+    }
+    directBusy = true;
+    directError = null;
+    try {
+      await ondirect(at, cues, { keepSeed: directKeepSeed, mode });
+      directOpen = false;
+      directText = "";
+      directQueue = [];
+    } catch (error) {
+      directError =
+        error instanceof Error && error.message
+          ? error.message
+          : "演技指導を反映できませんでした。もう一度試してください";
+    } finally {
+      directBusy = false;
+    }
+  }
+
+  function onDirectKeydown(event: KeyboardEvent) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeDirect();
+      return;
+    }
+    if (event.key === "Enter" && !event.isComposing && canSubmitDirect) {
+      event.preventDefault();
+      void submitDirect("submit");
+    }
+  }
 </script>
 
 <section
@@ -848,6 +1005,8 @@
           playsinline
           preload="metadata"
           bind:this={video}
+          ontimeupdate={() => syncDirectTime(false)}
+          onseeked={() => syncDirectTime(true)}
         ></video>
       {:else if aside || (anyMade && several)}
         <div
@@ -1045,6 +1204,24 @@
                 <span>{milestone ? "カット OK 済み" : "カット OK"}</span>
               </button>
             {/if}
+            {#if canDirect}
+              <button
+                class="act-btn"
+                class:active={directOpen}
+                type="button"
+                aria-expanded={directOpen}
+                disabled={!atMade || grid}
+                title={!atMade
+                  ? "出来たテイクで使えます"
+                  : grid
+                    ? "動画表示に戻すと演技指導できます"
+                    : "停止コマの時刻に日本語の演技指導を差し込んでリテイクする"}
+                onclick={() => void toggleDirect()}
+              >
+                <Icon name="megaphone" />
+                <span>演技指導</span>
+              </button>
+            {/if}
             <span class="kf-actions">
               <button
                 class="act-btn"
@@ -1169,6 +1346,140 @@
                 <span>保存</span>
               </a>
             {/if}
+          {/if}
+        </div>
+      {/if}
+
+      {#if directOpen && canDirect && atMade && !grid}
+        <div
+          class="direct-box"
+          role="region"
+          aria-label="演技指導"
+          bind:this={directBox}
+        >
+          <div class="direct-head">
+            <label class="direct-time">
+              <input
+                type="number"
+                class="direct-secs"
+                min="0"
+                max={directMaxSecs}
+                step="0.1"
+                aria-label="指導する時刻（秒）"
+                disabled={directBusy}
+                value={directTimeText}
+                oninput={(event) => {
+                  directTimeManual = true;
+                  directTimeText = event.currentTarget.value;
+                }}
+              />
+              <span class="direct-loc">
+                {#if directTarget.clipCount > 1}
+                  秒・クリップ {directTarget.clipIndex + 1}（{formatCueClock(
+                    directTarget.localSecs,
+                  )}）
+                {:else}
+                  秒
+                {/if}
+              </span>
+            </label>
+            <button
+              class="icon-btn direct-close"
+              type="button"
+              aria-label="演技指導を閉じる"
+              title="閉じる"
+              disabled={directBusy}
+              onclick={closeDirect}
+            >
+              <Icon name="x" />
+            </button>
+          </div>
+          {#if directQueue.length > 0}
+            <ul class="direct-queue" aria-label="追加済みの演技指導">
+              {#each directQueue as item, k (k)}
+                {@const itemTarget = mapTimeToClip(
+                  item.timeSecs,
+                  Math.max(1, job.seconds),
+                  Math.max(1, directClipCount),
+                  job.pictures.last !== null,
+                )}
+                <li class="direct-chip">
+                  <span class="direct-chip-at"
+                    >{formatCueLocation(itemTarget, item.timeSecs)}</span
+                  >
+                  <span class="direct-chip-text">{item.text}</span>
+                  <button
+                    class="direct-chip-del"
+                    type="button"
+                    aria-label={`${item.text} を外す`}
+                    disabled={directBusy}
+                    onclick={() => removeQueuedCue(k)}
+                  >
+                    <Icon name="x" />
+                  </button>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+          <div class="direct-row">
+            <input
+              type="text"
+              class="direct-input"
+              bind:this={directInput}
+              bind:value={directText}
+              disabled={directBusy}
+              placeholder="例: ここでカメラを見てニコッと微笑む"
+              aria-label="演技指導の内容"
+              onkeydown={onDirectKeydown}
+            />
+            <button
+              class="btn direct-add"
+              type="button"
+              disabled={directBusy || directText.trim() === ""}
+              title="この時刻の指導を控えて、別の時刻にもう 1 件足す"
+              onclick={queueCurrentCue}
+            >
+              ＋ 別時刻
+            </button>
+          </div>
+          <div class="direct-foot">
+            <label
+              class="direct-seed"
+              title={`今のテイクと同じ seed（${at.seed}）を引き継ぐ`}
+            >
+              <input
+                type="checkbox"
+                bind:checked={directKeepSeed}
+                disabled={directBusy}
+              />
+              <span>同じ seed</span>
+            </label>
+            <div class="direct-actions">
+              <button
+                class="btn direct-edit"
+                type="button"
+                disabled={directBusy || !canSubmitDirect}
+                onclick={() => void submitDirect("edit")}
+              >
+                窓口で編集
+              </button>
+              <button
+                class="btn direct-go"
+                type="button"
+                disabled={directBusy || !canSubmitDirect}
+                onclick={() => void submitDirect("submit")}
+              >
+                {#if directBusy}
+                  <span class="spinner" aria-hidden="true"></span>
+                  <span>翻訳中…</span>
+                {:else}
+                  <span>翻訳してリテイク</span>
+                {/if}
+              </button>
+            </div>
+          </div>
+          {#if directError}
+            <p class="direct-err" role="alert">{directError}</p>
           {/if}
         </div>
       {/if}
@@ -1867,6 +2178,191 @@
     &.adopt-btn
       min-width: 86px
       justify-content: center
+
+  .direct-box
+    display: flex
+    flex-direction: column
+    gap: var(--sp-2)
+    padding: var(--sp-2) var(--sp-3)
+    border: 1px solid var(--c-accent)
+    border-radius: var(--radius-sm)
+    background: var(--c-surface)
+
+  .direct-head
+    display: flex
+    align-items: center
+    justify-content: space-between
+    gap: var(--sp-2)
+    min-width: 0
+
+  .direct-time
+    display: inline-flex
+    flex-wrap: wrap
+    align-items: center
+    gap: 6px
+    min-width: 0
+    color: var(--c-on-surface)
+    font-size: var(--fs-xs)
+    font-weight: 600
+
+  .direct-secs
+    width: 68px
+    min-height: 30px
+    padding: 2px 6px
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-sm)
+    background: var(--c-surface-raised)
+    color: var(--c-on-surface)
+    font: inherit
+    font-variant-numeric: tabular-nums
+
+    &:focus-visible
+      outline: 2px solid var(--c-accent)
+      outline-offset: 1px
+
+  .direct-loc
+    color: var(--c-muted)
+    font-variant-numeric: tabular-nums
+
+  .direct-close
+    width: 28px
+    height: 28px
+    flex-shrink: 0
+    color: var(--c-muted)
+
+  .direct-queue
+    display: flex
+    flex-wrap: wrap
+    gap: 6px
+    margin: 0
+    padding: 0
+    list-style: none
+
+  .direct-chip
+    display: inline-flex
+    align-items: center
+    gap: 6px
+    max-width: 100%
+    padding: 2px 6px 2px 8px
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-full)
+    background: var(--c-surface-raised)
+    font-size: var(--fs-xs)
+
+  .direct-chip-at
+    flex-shrink: 0
+    color: var(--c-accent)
+    font-weight: 600
+    font-variant-numeric: tabular-nums
+
+  .direct-chip-text
+    min-width: 0
+    overflow: hidden
+    text-overflow: ellipsis
+    white-space: nowrap
+
+  .direct-chip-del
+    display: inline-flex
+    align-items: center
+    justify-content: center
+    width: 20px
+    height: 20px
+    padding: 0
+    border: none
+    border-radius: var(--radius-full)
+    background: transparent
+    color: var(--c-muted)
+    cursor: pointer
+
+    &:hover:not(:disabled)
+      background: var(--c-hover-1)
+      color: var(--c-on-surface)
+
+  .direct-row
+    display: flex
+    flex-wrap: wrap
+    align-items: center
+    gap: 6px
+
+  .direct-input
+    flex: 1 1 200px
+    min-width: 0
+    min-height: 34px
+    padding: 6px 10px
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-sm)
+    background: var(--c-surface-raised)
+    color: var(--c-on-surface)
+    font: inherit
+    font-size: var(--fs-sm)
+
+    &:focus-visible
+      outline: 2px solid var(--c-accent)
+      outline-offset: 1px
+
+  .direct-add
+    flex-shrink: 0
+    min-height: 34px
+    padding: 4px 10px
+    font-size: var(--fs-xs)
+    white-space: nowrap
+
+  .direct-foot
+    display: flex
+    flex-wrap: wrap
+    align-items: center
+    justify-content: space-between
+    gap: var(--sp-2)
+
+  .direct-seed
+    display: inline-flex
+    align-items: center
+    gap: 6px
+    color: var(--c-muted)
+    font-size: var(--fs-xs)
+    cursor: pointer
+    user-select: none
+
+    input
+      margin: 0
+      accent-color: var(--c-accent)
+
+  .direct-actions
+    display: inline-flex
+    flex-wrap: wrap
+    align-items: center
+    gap: 6px
+    margin-left: auto
+
+  .direct-edit, .direct-go
+    display: inline-flex
+    align-items: center
+    gap: 6px
+    min-height: 32px
+    padding: 4px 12px
+    font-size: var(--fs-xs)
+    white-space: nowrap
+
+  .direct-go
+    border-color: var(--c-accent)
+    background: var(--c-accent)
+    color: var(--c-surface)
+    font-weight: 600
+
+    &:hover:not(:disabled)
+      background: var(--c-accent)
+      filter: brightness(1.08)
+
+    .spinner
+      width: 12px
+      height: 12px
+      margin: 0
+      border-color: currentColor
+      border-top-color: transparent
+
+  .direct-err
+    color: var(--c-danger)
+    font-size: var(--fs-xs)
 
   .provenance
     display: flex

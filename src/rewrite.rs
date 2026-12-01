@@ -240,6 +240,50 @@ pub fn read_refmod_description(reply: &Value) -> Result<String, String> {
     read_refmod_summary(reply).map(|s| s.description)
 }
 
+const TRANSLATE_CUE_SYSTEM: &str = "\
+You translate a short Japanese directing cue into one concise, literal, present-tense English \
+sentence to splice into an existing MiniMax H3 video timeline.\n\
+Rules:\n\
+- Translate ONLY the directing cue (expression, gesture, action, pose, gaze, outfit/prop detail, \
+or camera nuance). Do NOT rewrite or summarize the whole scene.\n\
+- Match the subject/character pronoun or noun from \"Context:\" when provided.\n\
+- Keep any spoken words in their original language inside English double quotes (not 「」).\n\
+- Write plain concrete visual facts; never add unasked mood, lighting, or timestamps.\n\
+Return JSON with:\n\
+- \"cue\": the single English sentence.\n\
+Return JSON only.";
+
+/// Builds the `/chat/completions` body translating a single short Japanese directing cue into
+/// English for splicing into an existing video timeline prompt.
+#[must_use]
+pub fn translate_cue_body(model: Option<&str>, text: &str, context: Option<&str>) -> Body {
+    let clean_context = context.map(str::trim).filter(|s| !s.is_empty());
+    let user = match clean_context {
+        Some(ctx) => format!(
+            "Context:\n{ctx}\n\nDirecting cue (Japanese):\n{}",
+            text.trim()
+        ),
+        None => format!("Directing cue (Japanese):\n{}", text.trim()),
+    };
+    let messages = json!([
+        {"role": "system", "content": TRANSLATE_CUE_SYSTEM},
+        {"role": "user", "content": user},
+    ]);
+    let schema = RawValue::from_string(object(&[("cue", r#"{"type":"string"}"#.to_owned())]))
+        .expect("the schema is JSON");
+    Body::new(model, messages, 0.2, 1, "timeline_cue", schema, 256)
+}
+
+/// Reads the translated English directing cue from [`translate_cue_body`]'s reply.
+pub fn read_translated_cue(reply: &Value) -> Result<String, String> {
+    let (data, text) = answer(reply)?;
+    let cue = english(data["cue"].as_str());
+    if cue.is_empty() {
+        return Err(brief("no cue in", &text));
+    }
+    Ok(cue)
+}
+
 /// Resolves the final video duration (in seconds) for `seconds=auto` mode from the LLM's
 /// `recommended_seconds` (if valid in `allowed`) or by snapping the natural sum of `steps`
 /// durations up to the shortest choice in `allowed` that fits without cutting off motion.
@@ -2019,5 +2063,49 @@ mod tests {
         // Very long actions clamp to max allowed option.
         let huge_steps = vec![step("A", "", 30.0)];
         assert_eq!(pick_auto_seconds(None, &huge_steps, &allowed, 5), 15);
+    }
+
+    #[test]
+    fn translate_cue_builds_strict_schema_and_normalizes_reply() {
+        let with_ctx = serde_json::to_value(translate_cue_body(
+            None,
+            "カメラを見てニコッと微笑む",
+            Some("A silver-haired girl dances on stage."),
+        ))
+        .expect("JSON");
+        assert_eq!(
+            with_ctx["response_format"]["json_schema"]["name"],
+            "timeline_cue"
+        );
+        assert_eq!(
+            with_ctx["response_format"]["json_schema"]["schema"]["required"],
+            json!(["cue"])
+        );
+        assert_eq!(with_ctx["chat_template_kwargs"]["enable_thinking"], false);
+        let user_msg = with_ctx["messages"][1]["content"].as_str().expect("str");
+        assert!(user_msg.contains("A silver-haired girl dances on stage."));
+        assert!(user_msg.contains("カメラを見てニコッと微笑む"));
+
+        let no_ctx = serde_json::to_value(translate_cue_body(
+            Some("bonsai"),
+            "右手を振る",
+            Some("   "),
+        ))
+        .expect("JSON");
+        assert_eq!(no_ctx["model"], "bonsai");
+        let user_no_ctx = no_ctx["messages"][1]["content"].as_str().expect("str");
+        assert!(!user_no_ctx.contains("Context:"));
+        assert!(user_no_ctx.contains("右手を振る"));
+
+        let ok = read_translated_cue(&reply(
+            &json!({"cue": " She smiles at the camera\nand says 「ありがとう！」 "}).to_string(),
+        ))
+        .expect("cue");
+        assert_eq!(ok, "She smiles at the camera and says \"ありがとう！\"");
+
+        assert!(
+            read_translated_cue(&reply(&json!({"cue": "   "}).to_string())).is_err(),
+            "empty cue is refused"
+        );
     }
 }

@@ -93,6 +93,7 @@ pub fn app(desk: Arc<Desk>) -> Router {
         .route("/refmod-describe", post(describe_refmod))
         .route("/refmod-translate", post(translate_refmod))
         .route("/refmod-decode", post(decode_refmod))
+        .route("/cue-translate", post(translate_cue))
         .route(
             "/refmods/{*name}",
             put(rebake_refmod)
@@ -1834,6 +1835,34 @@ async fn translate_refmod(
             "ja": summary.ja,
         }))
         .into_response(),
+        Err(message) => problem(StatusCode::BAD_GATEWAY, "llm", message),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TranslateCueRequest {
+    text: String,
+    #[serde(default)]
+    context: Option<String>,
+}
+
+async fn translate_cue(
+    State(desk): State<Arc<Desk>>,
+    Json(body): Json<TranslateCueRequest>,
+) -> Response {
+    if body.text.trim().is_empty() {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "invalid",
+            "cue text is empty".to_owned(),
+        );
+    }
+    match desk
+        .translate_cue(&body.text, body.context.as_deref())
+        .await
+    {
+        Ok(cue) => Json(json!({ "cue": cue })).into_response(),
         Err(message) => problem(StatusCode::BAD_GATEWAY, "llm", message),
     }
 }

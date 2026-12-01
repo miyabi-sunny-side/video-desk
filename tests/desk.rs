@@ -9064,6 +9064,7 @@ mod samples {
         "chosen.third",
         "chosen.three-second",
         "chosen.three-third",
+        "cue-translated",
         "deleted",
         "deleted.making",
         "export-forgotten",
@@ -9683,6 +9684,17 @@ mod samples {
                 "POST",
                 "/api/refmod-translate",
                 Sent::Json(json!({"text": "銀髪ショート・青い目", "name": "alt/moka"})),
+            )
+            .await;
+        samples
+            .ask(
+                &rig,
+                "cue-translated",
+                "POST",
+                "/api/cue-translate",
+                Sent::Json(
+                    json!({"text": "カメラを見て微笑む", "context": "A girl stands on stage."}),
+                ),
             )
             .await;
         samples
@@ -13676,5 +13688,39 @@ model:
         assert_eq!(bad_resp.status(), 400);
 
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn cue_translate_translates_short_japanese_cue_and_rejects_empty_text() {
+        let rig = Rig::new().await;
+        let client = reqwest::Client::new();
+
+        let resp = client
+            .post(rig.url("/api/cue-translate"))
+            .json(&json!({
+                "text": "ここでカメラを見てニコッと微笑む",
+                "context": "A silver-haired girl dances on stage."
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        let body: Value = resp.json().await.unwrap();
+        assert_eq!(
+            body["cue"],
+            "Directing cue: ここでカメラを見てニコッと微笑む."
+        );
+
+        let asked = rig.posts("llm", "/v1/chat/completions");
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0]["asked"], "timeline_cue");
+
+        let empty = client
+            .post(rig.url("/api/cue-translate"))
+            .json(&json!({ "text": "   " }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(empty.status(), 400);
     }
 }

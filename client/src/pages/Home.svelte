@@ -29,6 +29,7 @@
     setMilestone,
     settleOn,
     startExport,
+    translateCue,
     updateRefmod,
     upscaleTake,
     type Export,
@@ -38,9 +39,17 @@
     type RefmodChangeResult,
     type RefmodItem,
     type Shape,
+    type Take,
     type TakeOptions,
   } from "../lib/api";
   import { browser } from "../lib/browser";
+  import {
+    applyCuesToJobPrompts,
+    buildCueContext,
+    directedOrderForm,
+    mapTimeToClip,
+    type DirectedCue,
+  } from "../lib/cue";
   import {
     exportBlock,
     exportLine,
@@ -2193,6 +2202,102 @@
     words?.focus({ preventScroll: true });
   }
 
+  async function directJob(
+    job: Job,
+    shownTake: Take,
+    cues: DirectedCue[],
+    opts: { keepSeed: boolean; mode: "submit" | "edit" },
+  ) {
+    if (!info || !draft || cues.length === 0) {
+      return;
+    }
+    const basePrompts =
+      job.clip_prompts && job.clip_prompts.length > 0
+        ? [...job.clip_prompts]
+        : job.prompt && job.prompt.trim() !== ""
+          ? [job.prompt]
+          : [];
+    if (basePrompts.length === 0) {
+      throw new Error("この仕事には元プロンプトがありません");
+    }
+    const hasLastFrame = job.pictures.last !== null;
+    const translated = await Promise.all(
+      cues.map(async (cue) => {
+        const target = mapTimeToClip(
+          cue.timeSecs,
+          job.seconds,
+          basePrompts.length,
+          hasLastFrame,
+        );
+        const context = buildCueContext(basePrompts[target.clipIndex] ?? "");
+        const res = await translateCue(cue.text, context);
+        return { timeSecs: cue.timeSecs, englishCue: res.cue };
+      }),
+    );
+    const { prompts: spliced } = applyCuesToJobPrompts(
+      basePrompts,
+      translated,
+      job.seconds,
+      hasLastFrame,
+    );
+    const got = await copiesOf(job);
+
+    if (opts.mode === "edit") {
+      const mine = ++editing;
+      const targetLabel = job.label;
+      const next = draftFrom(job, info, draft.model, draft.imageModel);
+      const slot = (one: Got | null) => (one === null ? null : held(one));
+      const directSeconds = info.seconds.includes(job.seconds)
+        ? job.seconds
+        : info.default_seconds;
+      fillIn(
+        {
+          ...next,
+          raw: true,
+          setting: "",
+          instruction:
+            spliced.length > 1 ? spliced.join("\n---\n") : (spliced[0] ?? ""),
+          seconds: directSeconds,
+          seed: opts.keepSeed ? String(shownTake.seed) : "",
+          first: slot(got.first),
+          last: slot(got.last),
+          refs: got.refs.map(held),
+          steps: [],
+        },
+        mine,
+        targetLabel,
+        null,
+      );
+      return;
+    }
+
+    const firstFile = got.first && got.first !== "gone" ? got.first.file : null;
+    const lastFile = got.last && got.last !== "gone" ? got.last.file : null;
+    const refFiles = got.refs.flatMap((one) =>
+      one !== "gone" ? [one.file] : [],
+    );
+    const form = directedOrderForm(job, shownTake, cues, spliced, {
+      keepSeed: opts.keepSeed,
+      label: job.label,
+      offeredModels: info.models.map((m) => m.name),
+      fallbackModel: info.default_model,
+      first: firstFile,
+      last: lastFile,
+      refs: refFiles,
+    });
+    try {
+      const created = await postOrder(form);
+      await showJob(created, false);
+    } catch (error) {
+      if (error instanceof Refused) {
+        throw new Error(
+          refusalText(error.error, error.slot, error.message, "video"),
+        );
+      }
+      throw error;
+    }
+  }
+
   async function edit(job: Job) {
     if (!info || !draft) {
       return;
@@ -2666,6 +2771,8 @@
             ongachaFromStill={(n) => void startGachaFrom(selectedJob, n)}
             onorbitFromStill={(n) => void startOrbitFrom(selectedJob, n)}
             oncopystyle={() => void copyStyleFrom(selectedJob)}
+            ondirect={(take, cues, opts) =>
+              directJob(selectedJob, take, cues, opts)}
             onedit={() => void edit(selectedJob)}
             oncancel={() => void cancel(selectedJob)}
             ondelete={() => askDelete(selectedJob)}
