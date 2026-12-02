@@ -13,7 +13,8 @@ use crate::{
     check,
     comfy::{Comfy, Progress, Unsent, Work},
     config::{
-        Choice, Config, ImageChoice, ResolvedUpscale, STILL_PICTURES, STILL_STEPS, StillUpscale,
+        Choice, Config, ImageChoice, ResolvedUpscale, STILL_PICTURES, STILL_STEPS,
+        StillBackgroundRemoval, StillUpscale,
     },
     depict,
     follow::{self, Next},
@@ -119,12 +120,12 @@ fn upload_names(dir: &Path, job: &Job) -> Vec<String> {
         if take.uses_upscale() {
             names.push(upscale::upload_name(&job.id, take.n));
         }
-        if clips > 1 && !take.is_pure_upscale() {
+        if clips > 1 && !take.is_post_pass() {
             for k in 1..clips {
                 names.push(shot::chain_latent_upload_name(&job.id, take.n, k));
             }
         }
-        if job.control_video.is_some() && !take.is_pure_upscale() {
+        if job.control_video.is_some() && !take.is_post_pass() {
             for k in 1..=clips {
                 names.push(shot::control_slice_upload_name(&job.id, take.n, k));
             }
@@ -744,10 +745,14 @@ pub enum Missing {
     ModelsOfTemplates,
     /// An operation or option for videos alone was asked on a still.
     NotVideo,
-    /// A take cannot be refined or upscaled (for example, it is already an upscale).
+    /// An operation for stills alone was asked on a video.
+    NotStill,
+    /// A take cannot be refined, upscaled, or have its background removed further.
     NotRefinable,
     /// Video upscaling is not enabled in the settings.
     UpscaleNotOffered,
+    /// Still background removal is not enabled in the settings.
+    BackgroundRemovalNotOffered,
     /// Named upscaling preset is not in `upscale.choices`.
     NoSuchUpscalePreset,
     /// Custom video sampling steps outside `1..=MAX_SAMPLE_STEPS`.
@@ -1552,7 +1557,9 @@ impl Desk {
         let images = self.config.image.as_ref();
         self.config.model.choices.len()
             + images.map_or(0, |image| {
-                image.choices.len() + usize::from(image.upscale.is_some())
+                image.choices.len()
+                    + usize::from(image.upscale.is_some())
+                    + usize::from(image.background_removal.is_some())
             })
             + usize::from(self.config.upscale.is_some())
     }
@@ -3808,7 +3815,7 @@ impl Desk {
                         if take.uses_upscale() {
                             names.push(upscale::upload_name(&id, take.n));
                         }
-                        if clips > 1 && !take.is_pure_upscale() {
+                        if clips > 1 && !take.is_post_pass() {
                             for k in 1..clips {
                                 names.push(shot::chain_latent_upload_name(&id, take.n, k));
                             }
@@ -4248,7 +4255,7 @@ impl Desk {
                     if source.phase != Phase::Done || source.video.is_none() {
                         return Err(Missing::NotMade);
                     }
-                    if source.uses_upscale() {
+                    if source.uses_upscale() || source.is_cutout() {
                         return Err(Missing::NotRefinable);
                     }
                     (
@@ -4275,7 +4282,7 @@ impl Desk {
                     if source.phase != Phase::Done || source.video.is_none() {
                         return Err(Missing::NotMade);
                     }
-                    if source.uses_upscale() {
+                    if source.uses_upscale() || source.is_cutout() {
                         return Err(Missing::NotRefinable);
                     }
                     (
@@ -4305,6 +4312,58 @@ impl Desk {
             take.ref_image_size = ref_image_size;
             take.upscaled_from = Some(n);
             take.upscale_preset = resolved_preset;
+        }
+        if let Err(e) = self.record(job) {
+            *job = before;
+            return Err(Missing::Storage(e.to_string()));
+        }
+        let updated = job.clone();
+        drop(book);
+        self.wake_workers();
+        Ok(updated)
+    }
+
+    /// Adds a background-removed cutout take from finished still take `n` (`PramaLLC/BEN3`).
+    pub fn remove_background(&self, id: &str, n: u32) -> Result<Job, Missing> {
+        if self
+            .config
+            .image
+            .as_ref()
+            .and_then(|img| img.background_removal.as_ref())
+            .is_none()
+        {
+            return Err(Missing::BackgroundRemovalNotOffered);
+        }
+        let mut book = self.lock();
+        let job = book
+            .jobs
+            .iter_mut()
+            .find(|job| job.id == id)
+            .ok_or(Missing::NoSuchJob)?;
+        if job.kind != Kind::Still {
+            return Err(Missing::NotStill);
+        }
+        let source = job.take(n).ok_or(Missing::NoSuchTake)?;
+        if source.phase != Phase::Done || source.video.is_none() {
+            return Err(Missing::NotMade);
+        }
+        if source.is_cutout() {
+            return Err(Missing::NotRefinable);
+        }
+        let image_model = source.image_model.clone();
+        let seed = source.seed;
+        let before = job.clone();
+        let added = job.add_takes(
+            vec![(None, image_model)],
+            Some(seed),
+            fresh_seed,
+            now_micros(),
+            now(),
+        );
+        if let Some(&new_n) = added.first()
+            && let Some(take) = job.take_mut(new_n)
+        {
+            take.cutout_from = Some(n);
         }
         if let Err(e) = self.record(job) {
             *job = before;
@@ -4399,7 +4458,7 @@ impl Desk {
             if take.uses_upscale() {
                 names.push(upscale::upload_name(&job.id, take.n));
             }
-            if clips > 1 && !take.is_pure_upscale() {
+            if clips > 1 && !take.is_post_pass() {
                 for k in 1..clips {
                     names.push(shot::chain_latent_upload_name(&job.id, take.n, k));
                 }
@@ -5746,12 +5805,14 @@ impl Desk {
     #[allow(clippy::too_many_lines)] // one part after the other
     async fn make(&self, job: &Job, take: &Take, ran: &Mutex<Ran>) -> Result<Made, Failure> {
         let pure_upscale = take.upscaled_from.is_some();
+        let pure_cutout = take.cutout_from.is_some();
+        let post_pass = pure_upscale || pure_cutout;
         let two_stage = take.two_stage_upscale();
-        let chain_clips = if pure_upscale { 1 } else { job.chain_clips() };
+        let chain_clips = if post_pass { 1 } else { job.chain_clips() };
         let is_chain = job.kind == Kind::Video && chain_clips > 1;
         let (video, _) = job.made_with(take);
         let models = job.step_models(Some(take));
-        let prompts: Vec<String> = if pure_upscale {
+        let prompts: Vec<String> = if post_pass {
             Vec::new()
         } else {
             let prompts = job.prompts_for(take);
@@ -5801,7 +5862,7 @@ impl Desk {
             ));
         }
         let parts = job.parts(take);
-        let count = if pure_upscale {
+        let count = if post_pass {
             1
         } else if is_chain {
             chain_clips + usize::from(two_stage)
@@ -5851,7 +5912,15 @@ impl Desk {
             } else {
                 (part.from.checked_sub(2)).and_then(|k| midway.get(k).cloned())
             };
-            let with = if stage_upscale {
+            let with = if pure_cutout {
+                let bg = self
+                    .config
+                    .image
+                    .as_ref()
+                    .and_then(|img| img.background_removal.as_ref())
+                    .ok_or_else(|| comfyui("still background removal is not set".into()))?;
+                With::StillBackgroundRemoval(bg.clone())
+            } else if stage_upscale {
                 match job.kind {
                     Kind::Video => {
                         let upscale = self
@@ -6306,6 +6375,33 @@ impl Desk {
         Ok(still::upscale_graph(upscale, &uploaded, &prefix))
     }
 
+    async fn still_background_removal_graph(
+        &self,
+        job: &Job,
+        take: &Take,
+        bg: &StillBackgroundRemoval,
+        ran: &Mutex<Ran>,
+    ) -> Result<Value, Failure> {
+        let comfyui = failure(Stage::Comfyui);
+        let src_n = take
+            .cutout_from
+            .ok_or_else(|| comfyui("still background removal take has no source".into()))?;
+        let path = self
+            .made(&job.id, Some(src_n), Kind::Still)
+            .ok_or_else(|| comfyui(format!("source take {src_n} has no still")))?;
+        let file_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| comfyui(format!("source take {src_n} has unusable filename")))?;
+        let uploaded = self
+            .hand_over_kept_image(job, file_name, ran)
+            .await
+            .map_err(&comfyui)?;
+        let stem = job::stem(&job.id, take.n);
+        let prefix = job::prefix(&stem);
+        Ok(still::background_removal_graph(bg, &uploaded, &prefix))
+    }
+
     /// Slices clip `clip_idx` of `job`'s `ControlNet` motion video and uploads it to ComfyUI's
     /// `input/` directory for `LoadVideo` + `MiniMaxH3FunControlNetApply`.
     async fn hand_over_control_slice(
@@ -6366,6 +6462,10 @@ impl Desk {
             With::Upscale(upscale) => self.upscale_graph(job, take, piece, upscale, ran).await?,
             With::StillUpscale(upscale) => {
                 self.still_upscale_graph(job, take, upscale, ran).await?
+            }
+            With::StillBackgroundRemoval(bg) => {
+                self.still_background_removal_graph(job, take, bg, ran)
+                    .await?
             }
             With::Ripple(ripple_cfg, fallback) => {
                 self.ripple_graph(job, take, ripple_cfg, fallback, ran)
@@ -6650,8 +6750,13 @@ impl Desk {
                     },
                 )
             }
-            With::Upscale(_) | With::StillUpscale(_) | With::Ripple(_, _) => {
-                unreachable!("upscale and ripple graphs are built in Desk::queue")
+            With::Upscale(_)
+            | With::StillUpscale(_)
+            | With::StillBackgroundRemoval(_)
+            | With::Ripple(_, _) => {
+                unreachable!(
+                    "upscale, background removal, and ripple graphs are built in Desk::queue"
+                )
             }
         }
     }
@@ -6841,6 +6946,7 @@ fn imported_keyframe_job(
         ref_image_size: RefImageSize::Match,
         refined_from: None,
         upscaled_from: None,
+        cutout_from: None,
         upscale: false,
         upscale_megapixels: None,
         upscale_preset: None,
@@ -6916,6 +7022,7 @@ enum With {
     Still(ImageChoice),
     Upscale(ResolvedUpscale),
     StillUpscale(StillUpscale),
+    StillBackgroundRemoval(StillBackgroundRemoval),
     Ripple(crate::config::Ripple, Choice),
 }
 
@@ -6927,6 +7034,7 @@ impl With {
             Self::Still(choice) => &choice.unet,
             Self::Upscale(upscale) => upscale.model_file(),
             Self::StillUpscale(upscale) => &upscale.model,
+            Self::StillBackgroundRemoval(bg) => &bg.model,
             Self::Ripple(ripple, fallback) => crate::ripple::effective_unet(ripple, fallback),
         }
     }

@@ -649,6 +649,50 @@ fn validate_still_upscale(upscale: &StillUpscale) -> Result<(), String> {
     Ok(())
 }
 
+/// `PramaLLC/BEN3` still background removal settings (`image.background_removal`).
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct StillBackgroundRemoval {
+    /// Checkpoint inside ComfyUI's `models/ben3/` (e.g. `ben3.pth`).
+    pub model: String,
+    /// Output background (`"transparent"`, `"white"`, `"black"`, `"green"`, default `"transparent"`).
+    #[serde(default = "default_still_bg_background")]
+    pub background: String,
+    /// Inference precision (`"fp16"` or `"fp32"`, default `"fp16"`).
+    #[serde(default = "default_still_bg_precision")]
+    pub precision: String,
+}
+
+fn default_still_bg_background() -> String {
+    "transparent".to_owned()
+}
+
+fn default_still_bg_precision() -> String {
+    "fp16".to_owned()
+}
+
+const STILL_BG_BACKGROUNDS: [&str; 4] = ["transparent", "white", "black", "green"];
+const STILL_BG_PRECISIONS: [&str; 2] = ["fp16", "fp32"];
+
+fn validate_still_background_removal(cfg: &StillBackgroundRemoval) -> Result<(), String> {
+    if cfg.model.trim().is_empty() {
+        return Err("image.background_removal.model is empty".into());
+    }
+    if !STILL_BG_BACKGROUNDS.contains(&cfg.background.as_str()) {
+        return Err(format!(
+            "image.background_removal.background: {:?} is not one of transparent, white, black, green",
+            cfg.background
+        ));
+    }
+    if !STILL_BG_PRECISIONS.contains(&cfg.precision.as_str()) {
+        return Err(format!(
+            "image.background_removal.precision: {:?} is not one of fp16, fp32",
+            cfg.precision
+        ));
+    }
+    Ok(())
+}
+
 /// The image models a still is made with. Each brings its own text encoder and VAE.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(try_from = "ImageFile")]
@@ -659,6 +703,8 @@ pub struct Image {
     pub formerly: Formerly,
     /// Optional `Kandinsky ImageSR 2.0` still upscaler for finished stills.
     pub upscale: Option<StillUpscale>,
+    /// Optional `PramaLLC/BEN3` background removal for finished stills.
+    pub background_removal: Option<StillBackgroundRemoval>,
 }
 
 /// Which of ComfyUI's image nodes a model is made for: the graph it is run with.
@@ -781,6 +827,8 @@ struct ImageFile {
     choices: Vec<ImageChoiceFile>,
     #[serde(default)]
     upscale: Option<StillUpscale>,
+    #[serde(default)]
+    background_removal: Option<StillBackgroundRemoval>,
 }
 
 #[derive(Deserialize)]
@@ -1045,10 +1093,14 @@ impl TryFrom<ImageFile> for Image {
         if let Some(upscale) = &file.upscale {
             validate_still_upscale(upscale)?;
         }
+        if let Some(bg) = &file.background_removal {
+            validate_still_background_removal(bg)?;
+        }
         Ok(Self {
             choices,
             formerly,
             upscale: file.upscale,
+            background_removal: file.background_removal,
         })
     }
 }
@@ -2834,6 +2886,45 @@ mod tests {
             format!(
                 "{base}  upscale:\n    model: k.safetensors\n    vae: ae.safetensors\n    weight_dtype: int4\n"
             ),
+        ] {
+            assert!(parse(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn still_background_removal_parses_with_defaults_and_validates() {
+        let base = format!(
+            "{SAMPLE}image:
+  choices:
+    - name: 画像 Q
+      family: qwen-image-2.1
+      unet: q.safetensors
+      text_encoder: qte.safetensors
+      vae: qvae.safetensors
+      sampler: euler
+      steps: 8
+      scheduler: simple
+"
+        );
+        let ok = format!(
+            "{base}  background_removal:
+    model: ben3.pth
+"
+        );
+        let cfg = parse(&ok).expect("valid still background removal");
+        let bg = cfg
+            .image
+            .expect("image")
+            .background_removal
+            .expect("still background_removal");
+        assert_eq!(bg.model, "ben3.pth");
+        assert_eq!(bg.background, "transparent");
+        assert_eq!(bg.precision, "fp16");
+
+        for bad in [
+            format!("{base}  background_removal:\n    model: \"\"\n"),
+            format!("{base}  background_removal:\n    model: ben3.pth\n    background: red\n"),
+            format!("{base}  background_removal:\n    model: ben3.pth\n    precision: bf16\n"),
         ] {
             assert!(parse(&bad).is_err(), "{bad}");
         }

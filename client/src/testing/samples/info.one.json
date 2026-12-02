@@ -32,6 +32,7 @@
       5,
       8
     ],
+    "still_background_removal": false,
     "still_upscale": false,
     "upscale": false,
     "upscale_presets": [],

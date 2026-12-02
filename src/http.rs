@@ -81,6 +81,10 @@ pub fn app(desk: Arc<Desk>) -> Router {
         .route("/jobs/{id}/takes/{n}/retake", post(retake))
         .route("/jobs/{id}/takes/{n}/refine", post(refine_take))
         .route("/jobs/{id}/takes/{n}/upscale", post(upscale_take))
+        .route(
+            "/jobs/{id}/takes/{n}/remove-background",
+            post(remove_background_take),
+        )
         .route("/jobs/{id}/takes/{n}/ripple", post(ripple_take))
         .route("/jobs/{id}/takes/{n}/video", get(take_video))
         .route("/jobs/{id}/takes/{n}/still", get(take_still))
@@ -205,6 +209,11 @@ fn missing(missing: Missing, named: bool) -> Response {
             "not_video",
             "only a video supports this option",
         ),
+        Missing::NotStill => problem(
+            StatusCode::BAD_REQUEST,
+            "not_still",
+            "only a still supports this option",
+        ),
         Missing::NotRefinable => problem(
             StatusCode::CONFLICT,
             "not_refinable",
@@ -214,6 +223,11 @@ fn missing(missing: Missing, named: bool) -> Response {
             StatusCode::BAD_REQUEST,
             "upscale_not_offered",
             "video upscaling is not set in the settings",
+        ),
+        Missing::BackgroundRemovalNotOffered => problem(
+            StatusCode::BAD_REQUEST,
+            "background_removal_not_offered",
+            "still background removal is not set in the settings",
         ),
         Missing::NoSuchUpscalePreset => problem(
             StatusCode::BAD_REQUEST,
@@ -309,6 +323,11 @@ async fn info(State(desk): State<Arc<Desk>>) -> Json<Value> {
             .image
             .as_ref()
             .is_some_and(|image| image.upscale.is_some()),
+        "still_background_removal": desk
+            .config
+            .image
+            .as_ref()
+            .is_some_and(|image| image.background_removal.is_some()),
         "upscale_presets": upscale_presets,
         "default_rough_upscale": default_rough_upscale,
         "default_cut_upscale": default_cut_upscale,
@@ -1218,6 +1237,20 @@ async fn upscale_take(
         }
     };
     match desk.upscale(&id, n, req.upscale_preset.as_deref()) {
+        Ok(job) => (StatusCode::CREATED, card(&job)).into_response(),
+        Err(refused) => missing(refused, true),
+    }
+}
+
+/// Adds a background-removed cutout take from finished still take `n` (`PramaLLC/BEN3`).
+async fn remove_background_take(
+    State(desk): State<Arc<Desk>>,
+    Path((id, n)): Path<(String, String)>,
+) -> Response {
+    let Some(n) = take_in(&n) else {
+        return no_such_take();
+    };
+    match desk.remove_background(&id, n) {
         Ok(job) => (StatusCode::CREATED, card(&job)).into_response(),
         Err(refused) => missing(refused, true),
     }

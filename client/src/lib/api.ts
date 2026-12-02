@@ -106,6 +106,8 @@ export interface Take {
   refined_from?: number;
   /** Source take number when this take is a 2x SeedVR2 upscale of an earlier take. */
   upscaled_from?: number;
+  /** Source take number when this take is a BEN3 background-removed cutout of an earlier still take. */
+  cutout_from?: number;
   /** Whether this take chains full-step generation into 2x SeedVR2 upscaling in two stages. */
   upscale?: boolean;
   /** Target megapixels for SeedVR2 upscaling (e.g. `1.0`). When `upscaled_from` is absent, runs two-stage refine -> 1MP. */
@@ -365,6 +367,8 @@ export interface Info {
   upscale: boolean;
   /** Whether Kandinsky ImageSR 2.0 still upscaling (`image.upscale`) is configured on this desk. */
   still_upscale?: boolean;
+  /** Whether BEN3 still background removal (`image.background_removal`) is configured on this desk. */
+  still_background_removal?: boolean;
   /** Optional video LoRAs configured on this desk (`video.loras`). */
   video_loras?: VideoLora[];
   /** Whether Fun ControlNet 2.0 motion video is configured (`video.controlnet`). */
@@ -894,6 +898,14 @@ export async function upscaleTake(
   options?: { upscale_preset?: string },
 ): Promise<Job> {
   return send<Job>("POST", `/api/jobs/${id}/takes/${n}/upscale`, options);
+}
+
+/** Adds a BEN3 background-removed cutout take from finished still take `n`. */
+export async function removeBackgroundTake(
+  id: string,
+  n: number,
+): Promise<Job> {
+  return send<Job>("POST", `/api/jobs/${id}/takes/${n}/remove-background`);
 }
 
 /** Creates a new H3 Ripple frame-edit propagation retake job from finished video take `n` and 1..=2 edited anchors. */

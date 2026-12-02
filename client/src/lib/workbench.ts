@@ -487,9 +487,23 @@ export function canUpscale(job: Job, take: Take, info: Info): boolean {
     return false;
   }
   if (job.kind === "still") {
-    return Boolean(info.still_upscale);
+    return Boolean(info.still_upscale) && take.cutout_from === undefined;
   }
   return info.upscale;
+}
+
+/** Whether a finished still take can have its background removed with BEN3. */
+export function canRemoveBackground(
+  job: Job,
+  take: Take,
+  info: Pick<Info, "still_background_removal">,
+): boolean {
+  return (
+    Boolean(info.still_background_removal) &&
+    job.kind === "still" &&
+    made(take) &&
+    take.cutout_from === undefined
+  );
 }
 
 /** Whether a finished take can be settled (adopting it and removing all other takes in 1 tap). */
@@ -504,6 +518,9 @@ export function takeBadges(take: Take): string[] {
     badges.push(`${take.upscale_megapixels}MP`);
   } else if (take.upscaled_from !== undefined || take.upscale) {
     badges.push("2倍");
+  }
+  if (take.cutout_from !== undefined) {
+    badges.push("透過");
   }
   if (take.sample_steps !== undefined) {
     badges.push(`${take.sample_steps}step`);

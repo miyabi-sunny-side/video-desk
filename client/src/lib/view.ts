@@ -976,6 +976,7 @@ export interface Timed {
   megapixels?: Take["megapixels"];
   ref_image_size?: Take["ref_image_size"];
   upscaled_from?: Take["upscaled_from"];
+  cutout_from?: Take["cutout_from"];
   upscale?: Take["upscale"];
   upscale_megapixels?: Take["upscale_megapixels"];
   upscale_preset?: Take["upscale_preset"];
@@ -989,8 +990,11 @@ function timedOf(made: Timed | Job): Timed {
   return made;
 }
 
-/** Which kind of GPU pass a take runs: pure SeedVR2 upscale, two-stage refine->upscale, or normal generation. */
-function passKind(take: Timed): "upscale" | "finish" | "generate" {
+/** Which kind of GPU pass a take runs: cutout, pure upscale, two-stage refine->upscale, or normal generation. */
+function passKind(take: Timed): "cutout" | "upscale" | "finish" | "generate" {
+  if (take.cutout_from !== undefined) {
+    return "cutout";
+  }
   if (take.upscaled_from !== undefined) {
     return "upscale";
   }
@@ -1010,6 +1014,9 @@ function sameWork(a: Timed, b: Timed): boolean {
   const kind = passKind(a);
   if (kind !== passKind(b)) {
     return false;
+  }
+  if (kind === "cutout") {
+    return true;
   }
   if (kind === "upscale") {
     // Pure upscaling depends on clip length (`job.seconds`), source resolution,
@@ -1105,6 +1112,8 @@ export interface Standing {
   sends?: number;
   /** Whether a two-stage refine -> upscale take is currently in its Stage 2 SeedVR2 pass. */
   upscaling?: boolean;
+  /** Source take number when this take is a BEN3 background-removed cutout. */
+  cutout_from?: number;
   /** Target megapixels of a SeedVR2 upscale take (e.g. `1.0`). */
   upscale_megapixels?: number;
   /** Number of chained clips when a video runs via `H3-Motion-Context`. */
@@ -1149,6 +1158,9 @@ export function status(
     }
     case "generating": {
       const elapsed = clock(nowUnix - job.phase_since_unix);
+      if (job.cutout_from !== undefined) {
+        return { text: `背景除去中 ${elapsed}`, tone: "busy" };
+      }
       if (job.upscaling) {
         const label =
           job.upscale_megapixels !== undefined

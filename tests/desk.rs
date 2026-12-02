@@ -46,6 +46,8 @@ struct Setup {
     video_loras: bool,
     /// Whether `Kandinsky ImageSR 2.0` still upscaling is configured under `image.upscale`.
     still_upscale: bool,
+    /// Whether `PramaLLC/BEN3` still background removal is configured under `image.background_removal`.
+    still_background_removal: bool,
     /// Whether multi-directory `RefMod` zoning (`["", "alt"]`, save to `"alt"`, managed `refmods_dir`) is enabled.
     refmod_zoning: bool,
     /// Whether `H3 Ripple` frame-edit propagation is configured under `video.ripple`.
@@ -81,6 +83,7 @@ impl Default for Setup {
             clean_comfyui: false,
             video_loras: false,
             still_upscale: false,
+            still_background_removal: false,
             refmod_zoning: false,
             ripple: false,
         }
@@ -262,8 +265,13 @@ impl Rig {
         } else {
             ""
         };
+        let still_bg_remove = if setup.still_background_removal || setup.offer == Offer::All {
+            "  background_removal:\n    model: ben3.pth\n"
+        } else {
+            ""
+        };
         let yaml = format!(
-            "comfyui: http://127.0.0.1:{comfy}\n{clean}llm:\n  url: http://127.0.0.1:{llm}/v1\nmodel:\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n{video}{video_section}{stills}{still_upscale}{upscale}",
+            "comfyui: http://127.0.0.1:{comfy}\n{clean}llm:\n  url: http://127.0.0.1:{llm}/v1\nmodel:\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n{video}{video_section}{stills}{still_upscale}{still_bg_remove}{upscale}",
             video = if matches!(setup.offer, Offer::Two | Offer::All) {
                 TWO
             } else {
@@ -1784,7 +1792,7 @@ async fn the_page_is_told_what_can_be_ordered() {
         json!({
             "seconds": [1, 3, 5, 8], "default_seconds": 5, "video_megapixels": 0.4,
             "max_refs": 9, "fps": 24,
-            "ffmpeg": true, "upscale": false, "still_upscale": false,
+            "ffmpeg": true, "upscale": false, "still_upscale": false, "still_background_removal": false,
             "upscale_presets": [], "default_rough_upscale": null, "default_cut_upscale": null,
             "video_loras": [],
             "controlnet": false, "default_control_strength": null,
@@ -9074,6 +9082,7 @@ mod samples {
         "chosen.three-second",
         "chosen.three-third",
         "cue-translated",
+        "cutout",
         "deleted",
         "deleted.making",
         "export-forgotten",
@@ -9798,6 +9807,16 @@ mod samples {
             )
             .await;
         let kf_id = kf["id"].as_str().unwrap().to_owned();
+        samples
+            .ask(
+                rig,
+                "cutout",
+                "POST",
+                &format!("/api/jobs/{kf_id}/takes/1/remove-background"),
+                Sent::Nothing,
+            )
+            .await;
+        rig.take_reaches(&kf_id, 2, "done").await;
         let rippled = samples
             .ask(
                 rig,
@@ -13653,6 +13672,104 @@ model:
             )
             .await;
         assert_eq!(status, 409, "{again}");
+    }
+
+    #[tokio::test]
+    async fn still_background_removal_uses_ben3_and_rejects_invalid_requests() {
+        // 1. Without image.background_removal, POST .../remove-background returns 400.
+        let plain = Rig::stills().await;
+        let (_, plain_info) = plain.get("/api/info").await;
+        assert_eq!(plain_info["still_background_removal"], false);
+        let (_, plain_still) = plain
+            .order(words("立ち絵").text("kind", "still").text("raw", "true"))
+            .await;
+        let plain_id = plain_still["id"].as_str().expect("id");
+        plain.reaches(plain_id, "done").await;
+        let (status, err) = plain
+            .send(
+                Method::POST,
+                &format!("/api/jobs/{plain_id}/takes/1/remove-background"),
+                json!({}),
+            )
+            .await;
+        assert_eq!(status, 400, "{err}");
+        assert_eq!(err["error"], "background_removal_not_offered");
+
+        // 2. With image.background_removal configured, queues BEN3RemoveBackground and produces take 2.
+        let rig = Rig::set_up(Setup {
+            offer: Offer::Stills,
+            still_upscale: true,
+            still_background_removal: true,
+            ..Setup::default()
+        })
+        .await;
+        let (_, info) = rig.get("/api/info").await;
+        assert_eq!(info["still_background_removal"], true);
+
+        let (status, still_job) = rig
+            .order(
+                words("A character standing on stage.")
+                    .text("kind", "still")
+                    .text("raw", "true"),
+            )
+            .await;
+        assert_eq!(status, 201, "{still_job}");
+        let id = still_job["id"].as_str().expect("id");
+        rig.reaches(id, "done").await;
+
+        let (status, queued) = rig
+            .send(
+                Method::POST,
+                &format!("/api/jobs/{id}/takes/1/remove-background"),
+                json!({}),
+            )
+            .await;
+        assert_eq!(status, 201, "{queued}");
+        assert_eq!(queued["takes"][1]["cutout_from"], 1);
+        rig.take_reaches(id, 2, "done").await;
+        let done = rig.job(id).await;
+        assert_eq!(done["takes"][1]["cutout_from"], 1);
+        assert!(done["takes"][1]["video"].as_str().is_some());
+
+        let graph = &rig.posts("comfyui", "/prompt")[1]["prompt"];
+        assert_eq!(graph["load"]["class_type"], "LoadImage");
+        assert_eq!(graph["bg_remove"]["class_type"], "BEN3RemoveBackground");
+        assert_eq!(graph["bg_remove"]["inputs"]["model_name"], "ben3.pth");
+        assert_eq!(graph["bg_remove"]["inputs"]["background"], "transparent");
+        assert_eq!(graph["bg_remove"]["inputs"]["precision"], "fp16");
+        assert_eq!(graph["9"]["class_type"], "SaveImage");
+
+        // 3. Removing background again or upscaling a cutout take is rejected with 409.
+        let (status, again) = rig
+            .send(
+                Method::POST,
+                &format!("/api/jobs/{id}/takes/2/remove-background"),
+                json!({}),
+            )
+            .await;
+        assert_eq!(status, 409, "{again}");
+        let (status, up_cutout) = rig
+            .send(
+                Method::POST,
+                &format!("/api/jobs/{id}/takes/2/upscale"),
+                json!({}),
+            )
+            .await;
+        assert_eq!(status, 409, "{up_cutout}");
+
+        // 4. Calling remove-background on a video job returns 400 not_still.
+        let (_, video_job) = rig.order(words("歩く").text("raw", "true")).await;
+        let vid_id = video_job["id"].as_str().expect("id");
+        rig.reaches(vid_id, "done").await;
+        let (status, not_still) = rig
+            .send(
+                Method::POST,
+                &format!("/api/jobs/{vid_id}/takes/1/remove-background"),
+                json!({}),
+            )
+            .await;
+        assert_eq!(status, 400, "{not_still}");
+        assert_eq!(not_still["error"], "not_still");
     }
 
     #[tokio::test]

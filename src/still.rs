@@ -13,7 +13,7 @@
 //! Every step saves its picture; the last one's is the still. Where a pixel head makes the
 //! pictures, the next step changes what the VAE makes of the step before instead.
 use crate::{
-    config::{self, Family, ImageChoice, StillUpscale},
+    config::{self, Family, ImageChoice, StillBackgroundRemoval, StillUpscale},
     shot::Shape,
 };
 use serde_json::{Map, Value, json};
@@ -714,6 +714,33 @@ pub fn upscale_graph(cfg: &StillUpscale, image: &str, prefix: &str) -> Value {
         "9",
         "SaveImage",
         json!({"images": link("upscale", 0), "filename_prefix": prefix}),
+    );
+    Value::Object(g)
+}
+
+/// Standalone `PramaLLC/BEN3` still background removal graph (`BEN3RemoveBackground`):
+/// `LoadImage` -> `BEN3RemoveBackground` -> `SaveImage` (preserves RGBA alpha when `transparent`).
+#[must_use]
+pub fn background_removal_graph(cfg: &StillBackgroundRemoval, image: &str, prefix: &str) -> Value {
+    let mut g = Map::new();
+    node(&mut g, "load", "LoadImage", json!({"image": image}));
+    node(
+        &mut g,
+        "bg_remove",
+        "BEN3RemoveBackground",
+        json!({
+            "image": link("load", 0),
+            "model_name": cfg.model,
+            "background": cfg.background,
+            "batch_size": 1,
+            "precision": cfg.precision,
+        }),
+    );
+    node(
+        &mut g,
+        "9",
+        "SaveImage",
+        json!({"images": link("bg_remove", 0), "filename_prefix": prefix}),
     );
     Value::Object(g)
 }
@@ -1502,6 +1529,27 @@ mod tests {
         assert_eq!(g["upscale"]["inputs"]["image"], json!(["load", 0]));
         assert_eq!(g["9"]["class_type"], "SaveImage");
         assert_eq!(g["9"]["inputs"]["images"], json!(["upscale", 0]));
+        assert_eq!(g["9"]["inputs"]["filename_prefix"], "video/desk/j1-t2");
+    }
+
+    #[test]
+    fn ben3_background_removal_graph_wires_load_remove_and_save() {
+        let cfg = StillBackgroundRemoval {
+            model: "ben3.pth".into(),
+            background: "transparent".into(),
+            precision: "fp16".into(),
+        };
+        let g = background_removal_graph(&cfg, "src.png", "video/desk/j1-t2");
+        assert_eq!(g["load"]["class_type"], "LoadImage");
+        assert_eq!(g["load"]["inputs"]["image"], "src.png");
+        assert_eq!(g["bg_remove"]["class_type"], "BEN3RemoveBackground");
+        assert_eq!(g["bg_remove"]["inputs"]["image"], json!(["load", 0]));
+        assert_eq!(g["bg_remove"]["inputs"]["model_name"], "ben3.pth");
+        assert_eq!(g["bg_remove"]["inputs"]["background"], "transparent");
+        assert_eq!(g["bg_remove"]["inputs"]["batch_size"], 1);
+        assert_eq!(g["bg_remove"]["inputs"]["precision"], "fp16");
+        assert_eq!(g["9"]["class_type"], "SaveImage");
+        assert_eq!(g["9"]["inputs"]["images"], json!(["bg_remove", 0]));
         assert_eq!(g["9"]["inputs"]["filename_prefix"], "video/desk/j1-t2");
     }
 }

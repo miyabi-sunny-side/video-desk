@@ -60,6 +60,7 @@
     canCopyStyleFrom,
     canFinish1mp,
     canRefine,
+    canRemoveBackground,
     canSettle,
     canUpscale,
     isArchived,
@@ -94,6 +95,7 @@
     onrefine,
     onfinish1mp,
     onupscale,
+    onremoveBackground,
     onmilestone,
     onarchive,
     oncreatekeyframe,
@@ -140,8 +142,10 @@
     onrefine: (n: number, opts?: { upscale?: boolean }) => void;
     /** One-shot rough video finish: standard steps -> SeedVR2 1.0MP in a single take. */
     onfinish1mp?: (n: number) => void;
-    /** 2x AI-upscale a finished video take with SeedVR2. */
+    /** 2x AI-upscale a finished video or still take. */
     onupscale: (n: number) => void;
+    /** Remove background from a finished still take with BEN3. */
+    onremoveBackground?: (n: number) => void;
     /** Promote/confirm or unpin this job on the Storyboard (optionally adopting take `chosen`). */
     onmilestone: (next: boolean, chosen?: number) => void;
     /** Manually move this non-milestone job into or out of the label's archive (`保管庫`). */
@@ -317,6 +321,9 @@
   );
   const refinable = $derived(!finish1mpable && canRefine(job, at));
   const upscalable = $derived(!finish1mpable && canUpscale(job, at, info));
+  const removableBackground = $derived(
+    Boolean(onremoveBackground) && canRemoveBackground(job, at, info),
+  );
   const chainable = $derived(refinable && upscalable);
   const settlable = $derived(canSettle(job, at));
   const adoptedAt = $derived(job.chosen === at.n);
@@ -1274,7 +1281,13 @@
           </div>
         </div>
       {:else if atMade && still}
-        <a class="still" href={made} target="_blank" rel="noreferrer">
+        <a
+          class="still"
+          class:cutout={at.cutout_from !== undefined}
+          href={made}
+          target="_blank"
+          rel="noreferrer"
+        >
           <img
             src={made}
             alt="出来た静止画（別の窓で開く）"
@@ -1609,6 +1622,17 @@
               >
                 <Icon name="maximize-2" />
                 <span>2 倍化</span>
+              </button>
+            {/if}
+            {#if removableBackground && onremoveBackground}
+              <button
+                class="act-btn"
+                type="button"
+                title="BEN3 で静止画の背景を切り抜いて透過 PNG にする"
+                onclick={() => onremoveBackground(at.n)}
+              >
+                <Icon name="scissors" />
+                <span>背景除去</span>
               </button>
             {/if}
             <button
@@ -2541,6 +2565,9 @@
   .still
     display: block
     background: #000
+
+    &.cutout
+      background: repeating-conic-gradient(var(--c-surface) 0% 25%, var(--c-border) 0% 50%) 50% / 16px 16px
 
     img
       display: block

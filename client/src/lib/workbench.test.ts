@@ -12,6 +12,7 @@ import {
   canCopyStyleFrom,
   canFinish1mp,
   canRefine,
+  canRemoveBackground,
   canSettle,
   canUpscale,
   createModeFromJob,
@@ -341,6 +342,40 @@ describe("refine, upscale, settle eligibility and labels", () => {
         { ...INFO, still_upscale: true },
       ),
     ).toBe(false);
+    expect(
+      canUpscale(
+        still,
+        { ...still.takes[0], cutout_from: 1 },
+        { ...INFO, still_upscale: true },
+      ),
+    ).toBe(false);
+    expect(
+      canRemoveBackground(still, still.takes[0], {
+        still_background_removal: true,
+      }),
+    ).toBe(true);
+    expect(
+      canRemoveBackground(
+        still,
+        { ...still.takes[0], upscaled_from: 1 },
+        { still_background_removal: true },
+      ),
+    ).toBe(true);
+    expect(
+      canRemoveBackground(
+        still,
+        { ...still.takes[0], cutout_from: 1 },
+        { still_background_removal: true },
+      ),
+    ).toBe(false);
+    expect(
+      canRemoveBackground(video, take, { still_background_removal: true }),
+    ).toBe(false);
+    expect(
+      canRemoveBackground(still, still.takes[0], {
+        still_background_removal: false,
+      }),
+    ).toBe(false);
   });
 
   it("separates manually archived jobs from 作業場 / 選別待ち and links derived KFs by provenance", () => {
@@ -445,6 +480,7 @@ describe("refine, upscale, settle eligibility and labels", () => {
       takeBadges({ ...one.takes[0], sample_steps: 4, megapixels: 0.2 }),
     ).toEqual(["4step", "0.2MP"]);
     expect(takeBadges({ ...one.takes[0], upscaled_from: 2 })).toEqual(["2倍"]);
+    expect(takeBadges({ ...one.takes[0], cutout_from: 1 })).toEqual(["透過"]);
     expect(takeBadges(done2x)).toEqual(["2倍"]);
     expect(takeBadges(done1mp)).toEqual(["1MP"]);
   });

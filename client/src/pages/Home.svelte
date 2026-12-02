@@ -24,6 +24,7 @@
     postOrder,
     putOrder,
     refineTake,
+    removeBackgroundTake,
     retake,
     rippleTake,
     setArchived,
@@ -2026,6 +2027,10 @@
     );
   }
 
+  function removeBackground(job: Job, n: number) {
+    return added(removeBackgroundTake(job.id, n));
+  }
+
   async function toggleArchive(job: Job, archived: boolean) {
     try {
       const fresh = await setArchived(job.id, archived);
@@ -2789,6 +2794,7 @@
             onrefine={(n, opts) => void refine(selectedJob, n, opts)}
             onfinish1mp={(n) => void finish1mp(selectedJob, n)}
             onupscale={(n) => void upscale(selectedJob, n)}
+            onremoveBackground={(n) => void removeBackground(selectedJob, n)}
             onmilestone={(next, chosen) =>
               void toggleJobMilestone(selectedJob, next, chosen)}
             onarchive={(archived) => void toggleArchive(selectedJob, archived)}

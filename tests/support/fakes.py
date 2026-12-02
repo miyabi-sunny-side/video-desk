@@ -286,6 +286,7 @@ def is_upscale_graph(graph):
             "KandinskySRUpscale",
             "ReCaVSRUpscale",
             "KandinskyVideoSRUpscale",
+            "BEN3RemoveBackground",
         )
         for node in graph.values()
         if isinstance(node, dict)
@@ -593,6 +594,7 @@ class Comfy(Base):
                 one(data["prompt"], "name", "MiniMaxH3RefModExtract") is None
                 and one(data["prompt"], "preview", "MiniMaxH3RefModInspect") is None
                 and one(data["prompt"], "model_name", "KandinskySRModelLoader") is None
+                and one(data["prompt"], "model_name", "BEN3RemoveBackground") is None
             ):
                 hold(one(data["prompt"], "unet_name", "UNETLoader"))
             with lock:

@@ -1745,6 +1745,26 @@ describe("stills", () => {
         30,
       ),
     ).toEqual({ text: "2 倍化中 0:12", tone: "busy" });
+    expect(
+      status(
+        {
+          phase: "generating",
+          phase_since_unix: 100,
+          waiting_for: [],
+          failure: null,
+          took: {
+            writing: null,
+            waiting: null,
+            swapping: null,
+            generating: null,
+          },
+          kind: "still",
+          cutout_from: 1,
+        },
+        102,
+        15,
+      ),
+    ).toEqual({ text: "背景除去中 0:02", tone: "busy" });
   });
 });
 

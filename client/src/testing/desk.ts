@@ -232,6 +232,7 @@ const ROUTES = [
   "POST /api/jobs/{}/takes/{}/retake",
   "POST /api/jobs/{}/takes/{}/refine",
   "POST /api/jobs/{}/takes/{}/upscale",
+  "POST /api/jobs/{}/takes/{}/remove-background",
   "POST /api/jobs/{}/takes/{}/ripple",
   "GET /api/jobs/{}/pictures/{}",
   "GET /api/jobs/{}/takes/{}/still",
@@ -1458,6 +1459,26 @@ export function fakeDesk(options: { info?: string } = {}) {
       one.last_take = take.n;
       return answer(status("upscaled"), one);
     }),
+    "POST /api/jobs/{}/takes/{}/remove-background": withJob(
+      (one, { parts }) => {
+        const source = one.takes.find((take) => take.n === Number(parts[5]));
+        if (!source) {
+          return answer(404);
+        }
+        const added = kept("cutout").takes.at(-1)!;
+        const take: Take = stamped({
+          ...added,
+          n: one.last_take + 1,
+          seed: source.seed,
+          model: source.model,
+          image_model: source.image_model,
+          cutout_from: source.n,
+        });
+        one.takes.push(take);
+        one.last_take = take.n;
+        return answer(status("cutout"), one);
+      },
+    ),
     "POST /api/jobs/{}/takes/{}/ripple": withJob((one, { parts, body }) => {
       const n = Number(parts[5]);
       const source = one.takes.find((take) => take.n === n);

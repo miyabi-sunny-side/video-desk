@@ -547,6 +547,20 @@ const situations: Record<
     form.append("picture", new File(["png"], "kf.png", { type: "image/png" }));
     return desk.fetch("/api/jobs/keyframe", { method: "POST", body: form });
   },
+  cutout: async (desk) => {
+    const form = new FormData();
+    form.set("label", "default");
+    form.set("title", "最初のカット");
+    form.append("picture", new File(["png"], "kf.png", { type: "image/png" }));
+    const res = await desk.fetch("/api/jobs/keyframe", {
+      method: "POST",
+      body: form,
+    });
+    const one = (await res.json()) as { id: string };
+    return desk.fetch(`/api/jobs/${one.id}/takes/1/remove-background`, {
+      method: "POST",
+    });
+  },
   rippled: (desk) => {
     const one = desk.has("猫が振り向く", "done");
     const form = new FormData();

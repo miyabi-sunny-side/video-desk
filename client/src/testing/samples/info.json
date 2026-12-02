@@ -137,6 +137,7 @@
       5,
       8
     ],
+    "still_background_removal": true,
     "still_upscale": false,
     "upscale": true,
     "upscale_presets": [],

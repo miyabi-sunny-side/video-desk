@@ -301,6 +301,9 @@ pub struct Take {
     /// The take number this take was 2x-upscaled from with `SeedVR2` (`None`: generated anew).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upscaled_from: Option<u32>,
+    /// The still take number this take had its background removed from with `BEN3`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cutout_from: Option<u32>,
     /// Whether this take chains full-step generation into 2x `SeedVR2` upscaling in two stages.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub upscale: bool,
@@ -446,11 +449,25 @@ impl Take {
         self.upscaled_from.is_some()
     }
 
-    /// Whether this take is a refine or upscale finish pass (preempts queued gachas).
+    /// Whether this take is a standalone background-removal cutout of a finished still take.
+    #[must_use]
+    pub fn is_cutout(&self) -> bool {
+        self.cutout_from.is_some()
+    }
+
+    /// Whether this take runs a standalone post-processing pass on a finished take (no LLM prompt
+    /// needed; eligible for the parallel upscale/post lane).
+    #[must_use]
+    pub fn is_post_pass(&self) -> bool {
+        self.upscaled_from.is_some() || self.cutout_from.is_some()
+    }
+
+    /// Whether this take is a refine, upscale, or cutout finish pass (preempts queued gachas).
     #[must_use]
     pub fn is_finish(&self) -> bool {
         self.refined_from.is_some()
             || self.upscaled_from.is_some()
+            || self.cutout_from.is_some()
             || self.upscale
             || self.upscale_megapixels.is_some()
     }
@@ -892,6 +909,7 @@ impl TryFrom<Record> for Job {
                 ref_image_size: RefImageSize::Match,
                 refined_from: None,
                 upscaled_from: None,
+                cutout_from: None,
                 upscale: false,
                 upscale_megapixels: None,
                 upscale_preset: None,
@@ -1143,11 +1161,11 @@ impl Job {
         (written && shows && its != own).then_some(its)
     }
 
-    /// Whether `take` has the prompts it is made from ([`Self::prompts_for`]). An upscale take
-    /// needs no prompt of its own.
+    /// Whether `take` has the prompts it is made from ([`Self::prompts_for`]). Standalone
+    /// post-processing takes (upscale / background removal) need no prompt of their own.
     #[must_use]
     pub fn ready_for(&self, take: &Take) -> bool {
-        if take.upscaled_from.is_some() {
+        if take.is_post_pass() {
             return true;
         }
         self.ready().is_some()
@@ -1226,6 +1244,7 @@ impl Job {
             ref_image_size: RefImageSize::Match,
             refined_from: None,
             upscaled_from: None,
+            cutout_from: None,
             upscale: false,
             upscale_megapixels: None,
             upscale_preset: None,
@@ -1292,7 +1311,7 @@ impl Job {
     /// of its steps of one image model.
     #[must_use]
     pub fn parts(&self, take: &Take) -> Vec<Part> {
-        if take.is_pure_upscale() {
+        if take.is_post_pass() {
             return vec![Part { from: 1, to: 1 }];
         }
         match self.kind {
@@ -1547,8 +1566,8 @@ impl Lane {
     pub fn accepts(self, take: &Take) -> bool {
         match self {
             Self::Any => true,
-            Self::Generate => !take.is_pure_upscale(),
-            Self::Upscale => take.is_pure_upscale(),
+            Self::Generate => !take.is_post_pass(),
+            Self::Upscale => take.is_post_pass(),
         }
     }
 }
@@ -1961,6 +1980,7 @@ pub(crate) fn sample(id: &str, phase: Phase) -> Job {
             ref_image_size: RefImageSize::Match,
             refined_from: None,
             upscaled_from: None,
+            cutout_from: None,
             upscale: false,
             upscale_megapixels: None,
             upscale_preset: None,
@@ -3807,6 +3827,25 @@ mod tests {
             upscale_job.ready_for(&upscale_job.takes[0]),
             "upscale takes do not wait for an LLM prompt"
         );
+
+        let mut cutout_job = sample("j3", Phase::Queued);
+        cutout_job.kind = Kind::Still;
+        cutout_job.prompt = None;
+        cutout_job.takes[0].cutout_from = Some(1);
+        assert!(cutout_job.ready_for(&cutout_job.takes[0]));
+        assert!(cutout_job.takes[0].is_cutout());
+        assert!(cutout_job.takes[0].is_post_pass());
+        assert!(cutout_job.takes[0].is_finish());
+        assert!(Lane::Upscale.accepts(&cutout_job.takes[0]));
+        assert!(!Lane::Generate.accepts(&cutout_job.takes[0]));
+        assert_eq!(
+            cutout_job.parts(&cutout_job.takes[0]),
+            vec![Part { from: 1, to: 1 }]
+        );
+        let cutout_json = serde_json::to_value(&cutout_job).expect("json");
+        assert_eq!(cutout_json["takes"][0]["cutout_from"], 1);
+        let cutout_read: Job = serde_json::from_value(cutout_json).expect("roundtrip");
+        assert_eq!(cutout_read.takes[0].cutout_from, Some(1));
     }
 
     #[test]

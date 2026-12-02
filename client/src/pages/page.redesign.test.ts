@@ -1408,6 +1408,35 @@ it("offers 1-tap 2 倍化 button on finished stills when still_upscale is config
   ).toBe(true);
 });
 
+it("offers 1-tap 背景除去 button on finished stills when still_background_removal is configured", async () => {
+  desk.info.still_background_removal = true;
+  desk.info.still_upscale = true;
+  const kf = desk.has("立ち絵切り抜き", "still");
+  await ready(desk);
+  await waitFor(() => expect(cards()).toHaveLength(1));
+
+  const d = await unfold(cardOf(kf.instruction));
+  await fireEvent.click(within(d).getByRole("button", { name: "背景除去" }));
+  await waitFor(() => expect(kf.takes).toHaveLength(2));
+  expect(kf.takes[1].cutout_from).toBe(1);
+  expect(
+    desk.asked.some(
+      (one) =>
+        one.method === "POST" &&
+        one.path === `/api/jobs/${kf.id}/takes/1/remove-background`,
+    ),
+  ).toBe(true);
+
+  // Switch to the finished cutout take: checkerboard preview is active and duplicate cutout/upscale buttons are hidden.
+  kf.takes[1].phase = "done";
+  kf.takes[1].video = "cutout.png";
+  await poll();
+  await fireEvent.click(within(d).getByRole("radio", { name: /テイク 2/ }));
+  await waitFor(() => expect(d.querySelector("a.still.cutout")).not.toBeNull());
+  expect(within(d).queryByRole("button", { name: "背景除去" })).toBeNull();
+  expect(within(d).queryByRole("button", { name: "2 倍化" })).toBeNull();
+});
+
 it("supports おまかせ (auto) video duration, disables it on raw prompt, and inherits source RefMod on 360° 回転", async () => {
   desk.info.video_loras = [{ name: "360° ターンテーブル", orbit: true }];
   desk.refmodsAvailable = true;

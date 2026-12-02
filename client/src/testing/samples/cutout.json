@@ -1,0 +1,89 @@
+{
+  "asked": "POST /api/jobs/id-7/takes/1/remove-background",
+  "body": {
+    "chosen": 1,
+    "created_micros": 1800000000000000,
+    "created_unix": 1800000000,
+    "failure": null,
+    "id": "id-7",
+    "image_model": null,
+    "instruction": "最初のカット",
+    "kind": "still",
+    "label": "id-1",
+    "last_take": 2,
+    "milestone": true,
+    "model": null,
+    "phase": "done",
+    "phase_since_unix": 1800000000,
+    "pictures": {
+      "base": null,
+      "first": null,
+      "last": null,
+      "refs": []
+    },
+    "place": 2,
+    "prompt": null,
+    "prompt_id": null,
+    "raw": true,
+    "seconds": 0,
+    "seed": 7,
+    "sends": 0,
+    "shape": "wide",
+    "take": 1,
+    "takes": [
+      {
+        "asked_micros": 1800000000000000,
+        "failure": null,
+        "image_model": null,
+        "model": null,
+        "n": 1,
+        "phase": "done",
+        "phase_since_unix": 1800000000,
+        "prompt_id": null,
+        "seed": 7,
+        "sends": 0,
+        "took": {
+          "generating": null,
+          "swapping": null,
+          "waiting": null,
+          "writing": null
+        },
+        "video": "still.png",
+        "waiting_for": []
+      },
+      {
+        "asked_micros": 1800000000000000,
+        "cutout_from": 1,
+        "failure": null,
+        "image_model": null,
+        "model": null,
+        "n": 2,
+        "phase": "queued",
+        "phase_since_unix": 1800000000,
+        "prompt_id": null,
+        "seed": 7,
+        "sends": 0,
+        "took": {
+          "generating": null,
+          "swapping": null,
+          "waiting": null,
+          "writing": null
+        },
+        "video": null,
+        "waiting_for": []
+      }
+    ],
+    "took": {
+      "generating": null,
+      "swapping": null,
+      "waiting": null,
+      "writing": null
+    },
+    "using": 1,
+    "video": "still.png",
+    "waiting_for": [],
+    "wording": "given"
+  },
+  "status": 201,
+  "type": "application/json"
+}
