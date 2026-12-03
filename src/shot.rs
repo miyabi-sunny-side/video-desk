@@ -363,6 +363,8 @@ const CTRL_PATCH: &str = "ctrl_patch";
 const CTRL_VIDEO: &str = "ctrl_vid";
 const CTRL_COMP: &str = "ctrl_comp";
 const CTRL_APPLY: &str = "ctrl_apply";
+const SPARSE_ATTN: &str = "sparse_attn";
+const SPARSE_HOLD: &str = "sparse_hold";
 
 fn link(node: &str, slot: u32) -> Value {
     json!([node, slot])
@@ -396,8 +398,9 @@ fn frame(graph: &mut Map<String, Value>, key: &str, image: &str) -> Value {
     link(&fit, 0)
 }
 
-/// The models and the size of the frame. Returns the link to the final model output
-/// (`UNET` directly, or the tail `LoraLoaderModelOnly` when `shot.loras` is non-empty).
+/// The models and the size of the frame. Returns the link to the loaded model output
+/// (`UNET`, tailed by any `LoraLoaderModelOnly` and `BlockSparseAttention` nodes, before
+/// optional `MiniMaxH3SparseHold` and `MiniMaxH3FunControlNetApply` patching).
 fn loaders(g: &mut Map<String, Value>, model: &Model, choice: &Choice, shot: &Shot) -> Value {
     node(
         g,
@@ -415,6 +418,26 @@ fn loaders(g: &mut Map<String, Value>, model: &Model, choice: &Choice, shot: &Sh
             json!({"model": loaded, "lora_name": lora.file, "strength_model": lora.strength}),
         );
         loaded = link(&id, 0);
+    }
+    if let Some(sa) = &model.sparse_attention {
+        node(
+            g,
+            SPARSE_ATTN,
+            "BlockSparseAttention",
+            json!({
+                "model": loaded,
+                "selection": "sol-attn",
+                "selection.tau": sa.tau,
+                "start_percent": sa.start_percent,
+                "end_percent": sa.end_percent,
+                "dense_blocks": sa.dense_blocks,
+                "min_tokens": sa.min_tokens,
+                "extra_tokens": sa.extra_tokens,
+                "sink_conditioning": sa.sink_conditioning,
+                "verbose": false,
+            }),
+        );
+        loaded = link(SPARSE_ATTN, 0);
     }
     node(
         g,
@@ -440,7 +463,18 @@ fn loaders(g: &mut Map<String, Value>, model: &Model, choice: &Choice, shot: &Sh
         "ResolutionSelector",
         json!({"aspect_ratio": shot.shape.aspect(), "megapixels": shot.megapixels, "multiple": 32}),
     );
-    if let Some(ctrl) = shot.control {
+    loaded
+}
+
+/// Attaches `MiniMaxH3FunControlNetApply` after any `BlockSparseAttention` / `MiniMaxH3SparseHold`
+/// patches so `FunControlNet` chains onto the sparse attention block patches instead of being
+/// overwritten by `BlockSparseAttention`.
+fn apply_control(
+    g: &mut Map<String, Value>,
+    mut loaded: Value,
+    control: Option<Control<'_>>,
+) -> Value {
+    if let Some(ctrl) = control {
         node(
             g,
             CTRL_PATCH,
@@ -791,6 +825,7 @@ fn save_video(
 pub fn graph(model: &Model, choice: &Choice, shot: &Shot) -> Value {
     let mut g = Map::new();
     let loaded_model = loaders(&mut g, model, choice, shot);
+    let loaded_model = apply_control(&mut g, loaded_model, shot.control);
     let conditioning = take(&mut g, shot);
     sample_and_decode(
         &mut g,
@@ -820,7 +855,7 @@ pub fn graph(model: &Model, choice: &Choice, shot: &Shot) -> Value {
 #[must_use]
 pub fn chain_graph(model: &Model, choice: &Choice, shot: &Shot, clip: &ChainClip<'_>) -> Value {
     let mut g = Map::new();
-    let loaded_model = loaders(&mut g, model, choice, shot);
+    let mut loaded_model = loaders(&mut g, model, choice, shot);
     let first = (clip.index == 1).then_some(shot.first).flatten();
     let last = (clip.index == clip.total).then_some(shot.last).flatten();
     let conditioning = take_with_length(&mut g, shot, CHAIN_CLIP_FRAMES, first, last);
@@ -851,6 +886,20 @@ pub fn chain_graph(model: &Model, choice: &Choice, shot: &Shot, clip: &ChainClip
             "context_latent": link(LOAD_LATENT, 0),
         }),
     );
+    if let Some(sa) = &model.sparse_attention {
+        node(
+            &mut g,
+            SPARSE_HOLD,
+            "MiniMaxH3SparseHold",
+            json!({
+                "model": loaded_model,
+                "hold_frames": link(MOTION_CONTEXT, 1),
+                "dense_after": sa.dense_after,
+            }),
+        );
+        loaded_model = link(SPARSE_HOLD, 0);
+    }
+    loaded_model = apply_control(&mut g, loaded_model, shot.control);
     sample_and_decode(
         &mut g,
         choice,
@@ -920,6 +969,7 @@ mod tests {
             text_encoder: "te.safetensors".into(),
             video_vae: "vae.safetensors".into(),
             audio_vae: "audio.safetensors".into(),
+            sparse_attention: None,
             choices: vec![
                 choice("unet.safetensors", 8, "euler", "simple"),
                 choice("model-b.safetensors", 20, "lcm", "beta"),
@@ -1617,6 +1667,69 @@ mod tests {
         assert_eq!(g["128"]["inputs"]["model"], json!([CTRL_APPLY, 0]));
         for (from, input, to) in links(&g) {
             assert!(g.get(&to).is_some(), "{from}.{input} -> missing {to}");
+        }
+    }
+
+    #[test]
+    fn sparse_attention_wires_before_controlnet_and_chains_sparse_hold() {
+        let mut m = model();
+        m.sparse_attention = Some(crate::config::SparseAttention::default());
+
+        // Single clip with LoRA + ControlNet: UNET -> lora_1 -> sparse_attn -> ctrl_apply -> guider/scheduler
+        let loras = [Lora {
+            file: "orbit.safetensors".into(),
+            strength: 1.0,
+        }];
+        let mut s = shot(Some("first.png"), None, &[]);
+        s.loras = &loras;
+        s.control = Some(Control {
+            model_patch: "ctrl.safetensors",
+            video: "ctrl.mp4",
+            strength: 1.1,
+        });
+        let g = super::graph(&m, &m.choices[0], &s);
+        assert_eq!(g[SPARSE_ATTN]["class_type"], "BlockSparseAttention");
+        assert_eq!(g[SPARSE_ATTN]["inputs"]["model"], json!(["lora_1", 0]));
+        assert_eq!(g[SPARSE_ATTN]["inputs"]["selection"], "sol-attn");
+        assert_eq!(g[SPARSE_ATTN]["inputs"]["selection.tau"], 1.3);
+        assert_eq!(g[SPARSE_ATTN]["inputs"]["start_percent"], 0.1);
+        assert_eq!(g[SPARSE_ATTN]["inputs"]["end_percent"], 1.0);
+        assert_eq!(g[SPARSE_ATTN]["inputs"]["min_tokens"], 8192);
+        assert_eq!(g[SPARSE_ATTN]["inputs"]["extra_tokens"], 256);
+        assert_eq!(
+            g[SPARSE_ATTN]["inputs"]["sink_conditioning"],
+            "exact_kv_and_rows"
+        );
+        assert!(g.get(SPARSE_HOLD).is_none());
+        assert_eq!(g[CTRL_APPLY]["inputs"]["model"], json!([SPARSE_ATTN, 0]));
+        assert_eq!(g["130"]["inputs"]["model"], json!([CTRL_APPLY, 0]));
+        assert_eq!(g["128"]["inputs"]["model"], json!([CTRL_APPLY, 0]));
+        for (from, input, to) in links(&g) {
+            assert!(g.get(&to).is_some(), "{from}.{input} -> missing {to}");
+        }
+
+        // Chained clip with ControlNet: UNET -> lora_1 -> sparse_attn -> sparse_hold -> ctrl_apply
+        let clip = ChainClip {
+            index: 2,
+            total: 3,
+            prev_latent: Some("vd-lat-j1-t1-c1.safetensors"),
+            save_latent_prefix: Some("vd-lat-j1-t1-c2"),
+            keep_tail: false,
+        };
+        let cg = super::chain_graph(&m, &m.choices[0], &s, &clip);
+        assert_eq!(cg[SPARSE_ATTN]["inputs"]["model"], json!(["lora_1", 0]));
+        assert_eq!(cg[SPARSE_HOLD]["class_type"], "MiniMaxH3SparseHold");
+        assert_eq!(cg[SPARSE_HOLD]["inputs"]["model"], json!([SPARSE_ATTN, 0]));
+        assert_eq!(
+            cg[SPARSE_HOLD]["inputs"]["hold_frames"],
+            json!([MOTION_CONTEXT, 1])
+        );
+        assert_eq!(cg[SPARSE_HOLD]["inputs"]["dense_after"], 24);
+        assert_eq!(cg[CTRL_APPLY]["inputs"]["model"], json!([SPARSE_HOLD, 0]));
+        assert_eq!(cg["130"]["inputs"]["model"], json!([CTRL_APPLY, 0]));
+        assert_eq!(cg["128"]["inputs"]["model"], json!([CTRL_APPLY, 0]));
+        for (from, input, to) in links(&cg) {
+            assert!(cg.get(&to).is_some(), "{from}.{input} -> missing {to}");
         }
     }
 }

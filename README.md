@@ -92,6 +92,14 @@ model:                               # single video model, or use `choices:` bel
   sampler: euler
   scheduler: simple
   volume_db: 0                       # optional: audio gain in dB (-100 to 100)
+  sparse_attention:                  # optional: ComfyUI BlockSparseAttention (sol-attn) + MiniMaxH3SparseHold on chains
+    tau: 1.3                         # sigma threshold (0.0 to 4.0)
+    start_percent: 0.1               # keep step 0 dense to avoid frame-0 jumps
+    end_percent: 1.0
+    min_tokens: 8192                 # sequences below this stay dense
+    extra_tokens: 256                # 0 to 256, multiple of 64
+    sink_conditioning: exact_kv_and_rows
+    dense_after: 24                  # frames past chained-clip joins kept dense
 
 video:                               # optional defaults
   megapixels: 0.4                    # base frame size (0.4 is 864x480 in 16:9)

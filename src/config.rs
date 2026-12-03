@@ -348,6 +348,136 @@ pub struct Llm {
     pub model: Option<String>,
 }
 
+/// ComfyUI `BlockSparseAttention` (`sol-attn`) settings applied to `MiniMax` H3 video models,
+/// paired with `MiniMaxH3SparseHold` on chained clips to keep the seam dense.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SparseAttention {
+    /// Score-distribution sigma threshold (`0.0..=4.0`, default `1.3`). Higher is sparser.
+    #[serde(default = "default_sparse_tau")]
+    pub tau: f64,
+    /// Sampling fraction where sparse attention starts (`0.0..=1.0`, default `0.1`).
+    /// Keeping at least step 0 dense (`>= 0.1` on 8-step turbo) avoids frame-0 scene jumps.
+    #[serde(default = "default_sparse_start_percent")]
+    pub start_percent: f64,
+    /// Sampling fraction where sparse attention ends (`0.0..=1.0`, default `1.0`).
+    #[serde(default = "default_sparse_end_percent")]
+    pub end_percent: f64,
+    /// Sequences shorter than this stay dense (default `8192`, accelerating 3s+ clips).
+    #[serde(default = "default_sparse_min_tokens")]
+    pub min_tokens: u32,
+    /// Extra top-scoring tokens attended per query block (`0..=256`, multiple of 64, default `256`).
+    #[serde(default = "default_sparse_extra_tokens")]
+    pub extra_tokens: u32,
+    /// Conditioning sink mode (`"exact_kv"`, `"exact_kv_and_rows"`, or `"off"`, default `"exact_kv_and_rows"`).
+    #[serde(default = "default_sparse_sink_conditioning")]
+    pub sink_conditioning: String,
+    /// Transformer block indices kept dense (e.g. `"0, 1, 48-49"`, default `""`).
+    #[serde(default)]
+    pub dense_blocks: String,
+    /// Frames past a chained clip's held head kept dense by `MiniMaxH3SparseHold` (`0..=120`, default `24`).
+    #[serde(default = "default_sparse_dense_after")]
+    pub dense_after: u32,
+}
+
+impl Default for SparseAttention {
+    fn default() -> Self {
+        Self {
+            tau: default_sparse_tau(),
+            start_percent: default_sparse_start_percent(),
+            end_percent: default_sparse_end_percent(),
+            min_tokens: default_sparse_min_tokens(),
+            extra_tokens: default_sparse_extra_tokens(),
+            sink_conditioning: default_sparse_sink_conditioning(),
+            dense_blocks: String::new(),
+            dense_after: default_sparse_dense_after(),
+        }
+    }
+}
+
+const fn default_sparse_tau() -> f64 {
+    1.3
+}
+
+const fn default_sparse_start_percent() -> f64 {
+    0.1
+}
+
+const fn default_sparse_end_percent() -> f64 {
+    1.0
+}
+
+const fn default_sparse_min_tokens() -> u32 {
+    8192
+}
+
+const fn default_sparse_extra_tokens() -> u32 {
+    256
+}
+
+fn default_sparse_sink_conditioning() -> String {
+    "exact_kv_and_rows".to_owned()
+}
+
+const fn default_sparse_dense_after() -> u32 {
+    24
+}
+
+const SPARSE_SINK_MODES: [&str; 3] = ["exact_kv", "exact_kv_and_rows", "off"];
+
+fn validate_sparse_attention(sa: &SparseAttention) -> Result<(), String> {
+    if !(sa.tau.is_finite() && (0.0..=4.0).contains(&sa.tau)) {
+        return Err(format!(
+            "model.sparse_attention.tau: {} is outside 0.0 to 4.0",
+            sa.tau
+        ));
+    }
+    if !(sa.start_percent.is_finite() && (0.0..=1.0).contains(&sa.start_percent)) {
+        return Err(format!(
+            "model.sparse_attention.start_percent: {} is outside 0.0 to 1.0",
+            sa.start_percent
+        ));
+    }
+    if !(sa.end_percent.is_finite() && (0.0..=1.0).contains(&sa.end_percent)) {
+        return Err(format!(
+            "model.sparse_attention.end_percent: {} is outside 0.0 to 1.0",
+            sa.end_percent
+        ));
+    }
+    if sa.start_percent > sa.end_percent {
+        return Err(format!(
+            "model.sparse_attention.start_percent ({}) exceeds end_percent ({})",
+            sa.start_percent, sa.end_percent
+        ));
+    }
+    if sa.min_tokens > (1 << 20) {
+        return Err(format!(
+            "model.sparse_attention.min_tokens: {} is outside 0 to {}",
+            sa.min_tokens,
+            1_u32 << 20
+        ));
+    }
+    if sa.extra_tokens > 256 || !sa.extra_tokens.is_multiple_of(64) {
+        return Err(format!(
+            "model.sparse_attention.extra_tokens: {} must be a multiple of 64 within 0 to 256",
+            sa.extra_tokens
+        ));
+    }
+    if !SPARSE_SINK_MODES.contains(&sa.sink_conditioning.as_str()) {
+        return Err(format!(
+            "model.sparse_attention.sink_conditioning: {:?} is not one of exact_kv, exact_kv_and_rows, off",
+            sa.sink_conditioning
+        ));
+    }
+    if sa.dense_after > 120 {
+        return Err(format!(
+            "model.sparse_attention.dense_after: {} is outside 0 to 120",
+            sa.dense_after
+        ));
+    }
+    Ok(())
+}
+
 /// The models a video is made with. The text encoder and the two VAEs are shared; the video
 /// model itself is one of `choices`.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -356,6 +486,8 @@ pub struct Model {
     pub text_encoder: String,
     pub video_vae: String,
     pub audio_vae: String,
+    /// Optional ComfyUI `BlockSparseAttention` (`sol-attn`) applied to every video model.
+    pub sparse_attention: Option<SparseAttention>,
     /// The video models on offer, in the order they are written. At least one.
     pub choices: Vec<Choice>,
     /// The names video models on offer had before.
@@ -423,6 +555,7 @@ struct ModelFile {
     text_encoder: String,
     video_vae: String,
     audio_vae: String,
+    sparse_attention: Option<SparseAttention>,
     unet: Option<String>,
     steps: Option<u32>,
     sampler: Option<String>,
@@ -552,10 +685,14 @@ impl TryFrom<ModelFile> for Model {
         }
         let names: Vec<&str> = choices.iter().map(|one| one.name.as_str()).collect();
         let formerly = formerly("model.choices", &names, before)?;
+        if let Some(sa) = &file.sparse_attention {
+            validate_sparse_attention(sa)?;
+        }
         Ok(Self {
             text_encoder: file.text_encoder,
             video_vae: file.video_vae,
             audio_vae: file.audio_vae,
+            sparse_attention: file.sparse_attention,
             choices,
             formerly,
         })
@@ -3074,6 +3211,76 @@ mod tests {
             format!("{SAMPLE}video:\n  ripple:\n    lora: r.safetensors\n    steps: 0\n"),
         ] {
             assert!(parse(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn model_sparse_attention_parses_defaults_and_validates() {
+        let base = parse(SAMPLE).expect("base config");
+        assert_eq!(base.model.sparse_attention, None);
+
+        let with_defaults = parse(&SAMPLE.replace(
+            "  audio_vae: audio.safetensors\n",
+            "  audio_vae: audio.safetensors\n  sparse_attention: {}\n",
+        ))
+        .expect("default sparse attention");
+        assert_eq!(
+            with_defaults.model.sparse_attention,
+            Some(SparseAttention {
+                tau: 1.3,
+                start_percent: 0.1,
+                end_percent: 1.0,
+                min_tokens: 8192,
+                extra_tokens: 256,
+                sink_conditioning: "exact_kv_and_rows".into(),
+                dense_blocks: String::new(),
+                dense_after: 24,
+            })
+        );
+
+        let custom = parse(&SAMPLE.replace(
+            "  audio_vae: audio.safetensors\n",
+            "  audio_vae: audio.safetensors\n  sparse_attention:\n    tau: 1.5\n    start_percent: 0.2\n    end_percent: 0.9\n    min_tokens: 12288\n    extra_tokens: 128\n    sink_conditioning: exact_kv\n    dense_blocks: \"0, 1, 48-49\"\n    dense_after: 32\n",
+        ))
+        .expect("custom sparse attention");
+        assert_eq!(
+            custom.model.sparse_attention,
+            Some(SparseAttention {
+                tau: 1.5,
+                start_percent: 0.2,
+                end_percent: 0.9,
+                min_tokens: 12288,
+                extra_tokens: 128,
+                sink_conditioning: "exact_kv".into(),
+                dense_blocks: "0, 1, 48-49".into(),
+                dense_after: 32,
+            })
+        );
+
+        for (bad_block, needle) in [
+            ("    tau: 4.5\n", "model.sparse_attention.tau"),
+            (
+                "    start_percent: 0.8\n    end_percent: 0.5\n",
+                "model.sparse_attention.start_percent",
+            ),
+            (
+                "    extra_tokens: 100\n",
+                "model.sparse_attention.extra_tokens",
+            ),
+            (
+                "    sink_conditioning: bogus\n",
+                "model.sparse_attention.sink_conditioning",
+            ),
+            (
+                "    dense_after: 121\n",
+                "model.sparse_attention.dense_after",
+            ),
+        ] {
+            let yaml = SAMPLE.replace(
+                "  audio_vae: audio.safetensors\n",
+                &format!("  audio_vae: audio.safetensors\n  sparse_attention:\n{bad_block}"),
+            );
+            refused(&yaml, needle);
         }
     }
 }
