@@ -282,7 +282,6 @@ def is_upscale_graph(graph):
             "UpscaleModelLoader",
             "SeedVR2Conditioning",
             "RelayVSRConditioning",
-            "MiniMaxH3LatentUpscaleWithModel",
             "KandinskySRUpscale",
             "ReCaVSRUpscale",
             "KandinskyVideoSRUpscale",

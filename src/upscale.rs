@@ -29,8 +29,6 @@ const RELAY_COND: &str = "9";
 const RELAY_SAMPLE: &str = "10";
 const RELAY_DECODE: &str = "12";
 const RELAY_RESIZE: &str = "13";
-const H3_LATENT_LOADER: &str = "3";
-const H3_LATENT_UPSCALE: &str = "4";
 const RECAVSR_LOADER: &str = "3";
 const RECAVSR_UPSCALE: &str = "4";
 const KANDINSKY_VSR_LOADER: &str = "3";
@@ -39,7 +37,7 @@ const KANDINSKY_VSR_RESIZE: &str = "5";
 const SAVE: &str = "92";
 
 /// Geometry of the video being upscaled, used for VRAM segment sizing (`SeedVR2`) and
-/// 32-pixel-aligned target dimensions (`MiniMaxH3LatentUpscaleWithModel`).
+/// output target dimension calculation.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VideoSpec {
     pub width: u32,
@@ -60,8 +58,7 @@ pub fn snap_even(px: f64) -> u32 {
     snapped
 }
 
-/// Snaps a pixel dimension to the nearest multiple of 32 within `MiniMaxH3LatentUpscaleWithModel`'s
-/// valid `32..=16384` range.
+/// Snaps a pixel dimension to the nearest multiple of 32 within `32..=16384`.
 #[must_use]
 pub fn snap_32(px: f64) -> u32 {
     if !px.is_finite() || px <= 0.0 {
@@ -507,49 +504,6 @@ fn graph_relay_vsr(
     Value::Object(g)
 }
 
-fn graph_h3_latent(
-    model: &str,
-    vae: &str,
-    video: &str,
-    target_size: (u32, u32),
-    prefix: &str,
-) -> Value {
-    let mut g = Map::new();
-    add_video_input(&mut g, video);
-    node(&mut g, VAE, "VAELoader", json!({"vae_name": vae}));
-    node(
-        &mut g,
-        ENCODE,
-        "VAEEncode",
-        json!({"pixels": link(COMPONENTS, 0), "vae": link(VAE, 0)}),
-    );
-    node(
-        &mut g,
-        H3_LATENT_LOADER,
-        "LatentUpscaleModelLoader",
-        json!({"model_name": model}),
-    );
-    node(
-        &mut g,
-        H3_LATENT_UPSCALE,
-        "MiniMaxH3LatentUpscaleWithModel",
-        json!({
-            "model": link(H3_LATENT_LOADER, 0),
-            "samples": link(ENCODE, 0),
-            "width": target_size.0,
-            "height": target_size.1,
-        }),
-    );
-    node(
-        &mut g,
-        DECODE,
-        "VAEDecode",
-        json!({"samples": link(H3_LATENT_UPSCALE, 0), "vae": link(VAE, 0)}),
-    );
-    add_output(&mut g, &link(DECODE, 0), prefix);
-    Value::Object(g)
-}
-
 fn save_video(g: &mut Map<String, Value>, video_link: &Value, prefix: &str) {
     node(
         g,
@@ -770,7 +724,7 @@ fn graph_seedvr2(
 }
 
 /// Builds the ComfyUI prompt graph for a resolved upscaler (`SeedVR2`, `RelayVSR`, Spandrel
-/// `Model`, `MiniMaxH3LatentUpscaleWithModel`, `ReCaVSR`, or `KandinskyVideoSR`).
+/// `Model`, `ReCaVSR`, or `KandinskyVideoSR`).
 #[must_use]
 pub fn graph_for_resolved(
     resolved: &ResolvedUpscale,
@@ -813,11 +767,6 @@ pub fn graph_for_resolved(
             seed,
             prefix,
         ),
-        ResolvedUpscale::H3Latent { model, vae, .. } => {
-            let target_w = snap_32(f64::from(spec.width) * multiplier);
-            let target_h = snap_32(f64::from(spec.height) * multiplier);
-            graph_h3_latent(model, vae, video, (target_w, target_h), prefix)
-        }
         ResolvedUpscale::Recavsr {
             unet,
             color_correction,
@@ -1173,7 +1122,7 @@ mod tests {
     }
 
     #[test]
-    fn h3_latent_builds_native_3d_latent_upscaler_graph_snapped_to_32px_grid() {
+    fn snap_32_and_fallback_size_snap_to_32px_grid() {
         assert_eq!(snap_32(1728.0), 1728);
         assert_eq!(snap_32(608.0 * 2.236), 1344);
         assert_eq!(snap_32(352.0 * 2.236), 800);
@@ -1182,87 +1131,6 @@ mod tests {
         assert_eq!(fallback_size(crate::shot::Shape::Wide, 0.4), (832, 480));
         assert_eq!(fallback_size(crate::shot::Shape::Tall, 0.4), (480, 832));
         assert_eq!(fallback_size(crate::shot::Shape::Square, 0.4), (640, 640));
-
-        let resolved = ResolvedUpscale::H3Latent {
-            model: "minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors".into(),
-            vae: "minimax_h3_video_vae_fp16.safetensors".into(),
-            multiplier: 2.0,
-        };
-        let cut = graph_for_resolved(
-            &resolved,
-            "vd-up-j1-t2.mp4",
-            2.0,
-            VideoSpec {
-                width: 864,
-                height: 480,
-                total_frames: 192,
-                target_mp: 1.66,
-            },
-            42,
-            "tmp/j1-t2",
-        );
-        assert_eq!(cut[LOAD]["class_type"], "LoadVideo");
-        assert_eq!(cut[VAE]["class_type"], "VAELoader");
-        assert_eq!(
-            cut[VAE]["inputs"]["vae_name"],
-            "minimax_h3_video_vae_fp16.safetensors"
-        );
-        assert_eq!(cut[ENCODE]["class_type"], "VAEEncode");
-        assert_eq!(cut[ENCODE]["inputs"]["pixels"], json!([COMPONENTS, 0]));
-        assert_eq!(cut[ENCODE]["inputs"]["vae"], json!([VAE, 0]));
-        assert_eq!(
-            cut[H3_LATENT_LOADER]["class_type"],
-            "LatentUpscaleModelLoader"
-        );
-        assert_eq!(
-            cut[H3_LATENT_LOADER]["inputs"]["model_name"],
-            "minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors"
-        );
-        assert_eq!(
-            cut[H3_LATENT_UPSCALE]["class_type"],
-            "MiniMaxH3LatentUpscaleWithModel"
-        );
-        assert_eq!(
-            cut[H3_LATENT_UPSCALE]["inputs"]["model"],
-            json!([H3_LATENT_LOADER, 0])
-        );
-        assert_eq!(
-            cut[H3_LATENT_UPSCALE]["inputs"]["samples"],
-            json!([ENCODE, 0])
-        );
-        assert_eq!(cut[H3_LATENT_UPSCALE]["inputs"]["width"], 1728);
-        assert_eq!(cut[H3_LATENT_UPSCALE]["inputs"]["height"], 960);
-        assert_eq!(cut[DECODE]["class_type"], "VAEDecode");
-        assert_eq!(
-            cut[DECODE]["inputs"]["samples"],
-            json!([H3_LATENT_UPSCALE, 0])
-        );
-        assert_eq!(cut[DECODE]["inputs"]["vae"], json!([VAE, 0]));
-        assert_eq!(cut[CREATE]["inputs"]["images"], json!([DECODE, 0]));
-        assert_eq!(cut[CREATE]["inputs"]["audio"], json!([COMPONENTS, 1]));
-        assert_eq!(cut[CREATE]["inputs"]["fps"], json!([COMPONENTS, 2]));
-        assert_eq!(cut[CREATE]["inputs"]["bit_depth"], json!([COMPONENTS, 3]));
-        assert_eq!(cut[CREATE]["inputs"]["color_space"], json!([COMPONENTS, 4]));
-        assert_eq!(cut[SAVE]["class_type"], "SaveVideo");
-        assert_eq!(cut[SAVE]["inputs"]["filename_prefix"], "tmp/j1-t2");
-        assert_all_links_valid(&cut);
-
-        let rough = graph_for_resolved(
-            &resolved,
-            "vd-up-j1-t2.mp4",
-            2.236,
-            VideoSpec {
-                width: 608,
-                height: 352,
-                total_frames: 124,
-                target_mp: 1.0,
-            },
-            42,
-            "tmp/j1-t2",
-        );
-        assert_eq!(rough[H3_LATENT_UPSCALE]["inputs"]["width"], 1344);
-        assert_eq!(rough[H3_LATENT_UPSCALE]["inputs"]["height"], 800);
-        assert_all_links_valid(&rough);
     }
 
     #[test]

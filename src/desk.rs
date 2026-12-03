@@ -6202,7 +6202,7 @@ impl Desk {
     }
 
     /// Builds the ComfyUI upscale graph for a resolved upscaler preset, probing the source video
-    /// when `ffmpeg` is available so `SeedVR2` segments and `H3Latent` target dimensions stay exact.
+    /// when `ffmpeg` is available so `SeedVR2` segments and target dimensions stay exact.
     async fn upscale_graph(
         &self,
         job: &Job,

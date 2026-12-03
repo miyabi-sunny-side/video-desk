@@ -325,13 +325,7 @@ export interface Export {
 
 export interface UpscalePreset {
   name: string;
-  kind:
-    | "seedvr2"
-    | "model"
-    | "relay_vsr"
-    | "h3_latent"
-    | "recavsr"
-    | "kandinsky_vsr";
+  kind: "seedvr2" | "model" | "relay_vsr" | "recavsr" | "kandinsky_vsr";
 }
 
 export interface VideoLora {
