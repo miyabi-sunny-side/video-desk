@@ -74,6 +74,12 @@ pub fn app(desk: Arc<Desk>) -> Router {
         .route("/jobs/{id}/still", get(still))
         .route("/jobs/{id}/control", get(control_video))
         .route("/jobs/{id}/bgm", get(bgm_audio))
+        .route("/jobs/{id}/speech", get(speech_audio))
+        .route("/voice/voices", get(list_voice_voices))
+        .route("/voice/voices/{id}/audio", get(proxy_voice_audio))
+        .route("/voice/generations", get(list_voice_generations))
+        .route("/voice/generations/{id}/audio", get(proxy_generation_audio))
+        .route("/voice/speech", post(synthesize_voice_speech))
         .route("/jobs/{id}/takes", post(add_take))
         .route("/jobs/{id}/takes/{n}", axum::routing::delete(delete_take))
         .route("/jobs/{id}/takes/{n}/cancel", post(cancel_take))
@@ -335,6 +341,7 @@ async fn info(State(desk): State<Arc<Desk>>) -> Json<Value> {
         "controlnet": video.controlnet.is_some(),
         "default_control_strength": video.controlnet.as_ref().map(|c| c.default_strength),
         "ripple": video.ripple.is_some(),
+        "voice_studio": desk.voice_studio(),
         "version": VERSION,
     }))
 }
@@ -1295,6 +1302,11 @@ struct Form {
     control_strength: Option<f64>,
     bgm: Option<MediaSource>,
     bgm_start: Option<f64>,
+    speech: Option<crate::desk::SpeechSource>,
+    speech_start: Option<f64>,
+    speech_text: Option<String>,
+    speech_character: Option<String>,
+    speech_voice_id: Option<u64>,
     count: Option<u32>,
     cut: bool,
     between_first: Option<String>,
@@ -1323,6 +1335,13 @@ fn file_field(form: &mut Form, name: &str, bytes: Vec<u8>, handed: String) -> Re
         }
         "bgm" => {
             form.bgm = Some(MediaSource::Upload {
+                bytes,
+                name: Some(handed),
+            });
+            return Ok(());
+        }
+        "speech" => {
+            form.speech = Some(crate::desk::SpeechSource::Upload {
                 bytes,
                 name: Some(handed),
             });
@@ -1367,7 +1386,8 @@ fn field(form: &mut Form, name: &str, value: &str) -> Result<(), String> {
             form.background = crate::job::Background::parse(value).ok_or_else(bad)?;
         }
         "seed" | "steps" | "megapixels" | "ref_image_size" | "count" | "control_strength"
-        | "bgm_start" | "control_video" | "control_video_url" | "bgm" | "bgm_url"
+        | "bgm_start" | "control_video" | "control_video_url" | "bgm" | "bgm_url" | "speech"
+        | "speech_start" | "speech_text" | "speech_character" | "speech_voice_id"
             if value.trim().is_empty() => {}
         "seed" => form.seed = Some(value.trim().parse().map_err(|_| bad())?),
         "first" => form.first = Some(Source::parse(value).ok_or_else(bad)?),
@@ -1413,6 +1433,21 @@ fn field(form: &mut Form, name: &str, value: &str) -> Result<(), String> {
         }
         "bgm_start" => {
             form.bgm_start = Some(value.trim().parse().map_err(|_| bad())?);
+        }
+        "speech" => {
+            form.speech = Some(crate::desk::SpeechSource::parse(value).ok_or_else(bad)?);
+        }
+        "speech_start" => {
+            form.speech_start = Some(value.trim().parse().map_err(|_| bad())?);
+        }
+        "speech_text" => {
+            form.speech_text = Some(typed());
+        }
+        "speech_character" => {
+            form.speech_character = Some(value.trim().to_owned());
+        }
+        "speech_voice_id" => {
+            form.speech_voice_id = Some(value.trim().parse().map_err(|_| bad())?);
         }
         "count" => form.count = Some(value.trim().parse().map_err(|_| bad())?),
         "cut" => form.cut = matches!(value, "true" | "1" | "on"),
@@ -1589,6 +1624,21 @@ fn refusal_option(refusal: &Refusal) -> (&'static str, String, Option<String>) {
             "bgm_start must be a non-negative number of seconds".to_owned(),
             None,
         ),
+        Refusal::SpeechUnusable(message) => (
+            "speech_unusable",
+            message.clone(),
+            Some("speech".to_owned()),
+        ),
+        Refusal::SpeechStartOutOfRange => (
+            "speech_start_out_of_range",
+            "speech_start must be a non-negative number of seconds".to_owned(),
+            None,
+        ),
+        Refusal::VoiceStudioNotOffered => (
+            "voice_studio_not_offered",
+            "voice studio is not configured in settings".to_owned(),
+            Some("speech".to_owned()),
+        ),
         Refusal::NoFfmpegForMedia => (
             "no_ffmpeg",
             "ffmpeg and ffprobe are required for motion control videos and BGM".to_owned(),
@@ -1666,8 +1716,8 @@ async fn read_order(desk: &Desk, mut multipart: Multipart) -> Result<Order, Resp
             ));
         }
     };
-    let auto_seconds =
-        form.auto_seconds || (form.seconds.is_none() && form.control_video.is_some());
+    let auto_seconds = form.auto_seconds
+        || (form.seconds.is_none() && (form.control_video.is_some() || form.speech.is_some()));
     let seconds = match form.seconds {
         Some(seconds) => seconds,
         None if form.clip_prompts.len() >= 2 => {
@@ -1705,6 +1755,13 @@ async fn read_order(desk: &Desk, mut multipart: Multipart) -> Result<Order, Resp
         control_strength: form.control_strength,
         bgm: form.bgm,
         bgm_start: form.bgm_start.unwrap_or(0.0),
+        speech: form.speech,
+        speech_start: form.speech_start.unwrap_or(0.0),
+        speech_meta: crate::desk::SpeechMeta {
+            text: form.speech_text,
+            character: form.speech_character,
+            voice_id: form.speech_voice_id,
+        },
         count: form.count.unwrap_or(1),
         cut: form.cut,
         between,
@@ -2443,6 +2500,153 @@ async fn bgm_audio(
     }
 }
 
+/// The locked lip-sync speech audio kept for a job.
+async fn speech_audio(
+    State(desk): State<Arc<Desk>>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    match desk.speech_file(&id) {
+        Some(path) => serve(path, request).await,
+        None => not_found(),
+    }
+}
+
+async fn list_voice_voices(State(desk): State<Arc<Desk>>) -> Json<Value> {
+    if !desk.voice_studio() {
+        return Json(json!({"available": false, "voices": []}));
+    }
+    match desk.voice_voices().await {
+        Ok(voices) => Json(json!({"available": true, "voices": voices})),
+        Err(error) => Json(json!({"available": false, "voices": [], "error": error})),
+    }
+}
+
+async fn list_voice_generations(State(desk): State<Arc<Desk>>) -> Json<Value> {
+    if !desk.voice_studio() {
+        return Json(json!({"available": false, "generations": []}));
+    }
+    match desk.voice_generations().await {
+        Ok(generations) => Json(json!({"available": true, "generations": generations})),
+        Err(error) => Json(json!({"available": false, "generations": [], "error": error})),
+    }
+}
+
+async fn proxy_generation_audio(State(desk): State<Arc<Desk>>, Path(id): Path<u64>) -> Response {
+    if !desk.voice_studio() {
+        return problem(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "voice_studio_not_offered",
+            "voice studio is not configured",
+        );
+    }
+    match desk.voice_generation_audio(id).await {
+        Ok(bytes) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "audio/wav"),
+                (header::CACHE_CONTROL, "private, max-age=3600"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(msg) => problem(StatusCode::BAD_GATEWAY, "voice_studio_error", msg),
+    }
+}
+
+async fn proxy_voice_audio(State(desk): State<Arc<Desk>>, Path(id): Path<u64>) -> Response {
+    if !desk.voice_studio() {
+        return problem(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "voice_studio_not_offered",
+            "voice studio is not configured",
+        );
+    }
+    match desk.voice_voice_audio(id).await {
+        Ok(bytes) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "audio/wav"),
+                (header::CACHE_CONTROL, "private, max-age=3600"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(msg) => problem(StatusCode::BAD_GATEWAY, "voice_studio_error", msg),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VoiceSpeechBody {
+    voice_id: u64,
+    text: String,
+    #[serde(default)]
+    speed: Option<f64>,
+    #[serde(default)]
+    seed: Option<String>,
+}
+
+async fn synthesize_voice_speech(
+    State(desk): State<Arc<Desk>>,
+    body: Result<Json<VoiceSpeechBody>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    if !desk.voice_studio() {
+        return problem(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "voice_studio_not_offered",
+            "voice studio is not configured",
+        );
+    }
+    let Json(req) = match body {
+        Ok(body) => body,
+        Err(err) => return problem(StatusCode::BAD_REQUEST, "invalid", err.body_text()),
+    };
+    if req.voice_id == 0 {
+        return problem(StatusCode::BAD_REQUEST, "invalid", "voice_id is required");
+    }
+    let text = req.text.trim().to_owned();
+    if text.is_empty() {
+        return problem(StatusCode::BAD_REQUEST, "invalid", "text is empty");
+    }
+    let rate = req.speed.unwrap_or(1.0);
+    if !(rate.is_finite() && (0.75..=1.5).contains(&rate)) {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "invalid",
+            "speed must be between 0.75 and 1.5",
+        );
+    }
+    let seed = req.seed.unwrap_or_default().trim().to_owned();
+    let voice_req = crate::voice::SpeechRequest {
+        voice_id: req.voice_id,
+        text: text.clone(),
+        speed: rate,
+        seed,
+    };
+    match desk.voice_speech(&voice_req).await {
+        Ok(generated) => {
+            let Some(gen_id) = generated.generation_id else {
+                return problem(
+                    StatusCode::BAD_GATEWAY,
+                    "voice_studio_error",
+                    "voice studio did not return X-Generation-Id",
+                );
+            };
+            Json(json!({
+                "generation_id": gen_id,
+                "seed": generated.seed,
+                "audio_url": format!("/api/voice/generations/{gen_id}/audio"),
+                "duration_secs": generated.duration_secs,
+                "voice_id": req.voice_id,
+                "text": text,
+            }))
+            .into_response()
+        }
+        Err(msg) => problem(StatusCode::BAD_GATEWAY, "voice_studio_error", msg),
+    }
+}
+
 /// The video of one take of a job.
 async fn take_video(
     State(desk): State<Arc<Desk>>,
@@ -3125,5 +3329,61 @@ mod tests {
         assert!(field(&mut empty, "bgm_url", "file:///tmp/x.mp3").is_err());
         assert!(field(&mut empty, "control_strength", "abc").is_err());
         assert!(field(&mut empty, "bgm_start", "xyz").is_err());
+    }
+
+    #[test]
+    fn speech_fields_parse_voice_gen_job_upload_and_metadata() {
+        let mut form = Form::default();
+        field(&mut form, "speech", "voice_gen:42").expect("voice_gen");
+        field(&mut form, "speech_start", "0.5").expect("speech_start");
+        field(&mut form, "speech_text", "おはようございます").expect("speech_text");
+        field(&mut form, "speech_character", "Aoi").expect("speech_character");
+        field(&mut form, "speech_voice_id", "3").expect("speech_voice_id");
+        assert_eq!(
+            form.speech,
+            Some(crate::desk::SpeechSource::VoiceGeneration(42))
+        );
+        assert_eq!(form.speech_start, Some(0.5));
+        assert_eq!(form.speech_text.as_deref(), Some("おはようございます"));
+        assert_eq!(form.speech_character.as_deref(), Some("Aoi"));
+        assert_eq!(form.speech_voice_id, Some(3));
+
+        let mut reuse = Form::default();
+        field(
+            &mut reuse,
+            "speech",
+            "job:20261203-010203-abcdef01/speech.wav",
+        )
+        .expect("job ref");
+        assert_eq!(
+            reuse.speech,
+            Some(crate::desk::SpeechSource::Job {
+                id: "20261203-010203-abcdef01".into(),
+                file: "speech.wav".into(),
+            })
+        );
+
+        let mut uploaded = Form::default();
+        file_field(&mut uploaded, "speech", b"RIFF".to_vec(), "line.wav".into())
+            .expect("speech upload");
+        assert!(matches!(
+            uploaded.speech,
+            Some(crate::desk::SpeechSource::Upload { .. })
+        ));
+
+        let mut empty = Form::default();
+        for name in [
+            "speech",
+            "speech_start",
+            "speech_text",
+            "speech_character",
+            "speech_voice_id",
+        ] {
+            field(&mut empty, name, "   ").expect(name);
+        }
+        assert!(empty.speech.is_none());
+        assert!(field(&mut empty, "speech", "voice_gen:0").is_err());
+        assert!(field(&mut empty, "speech", "../etc/passwd").is_err());
+        assert!(field(&mut empty, "speech_start", "nan?").is_err());
     }
 }

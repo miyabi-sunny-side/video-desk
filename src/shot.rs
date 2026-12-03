@@ -305,6 +305,31 @@ pub struct Control<'a> {
     pub strength: f64,
 }
 
+/// Upload filename inside ComfyUI's `input/` directory for a job's lip-sync speech audio.
+#[must_use]
+pub fn speech_upload_name(
+    job_id: &str,
+    take_n: u32,
+    clip_index: Option<usize>,
+    ext: &str,
+) -> String {
+    let stem = crate::job::stem(job_id, take_n);
+    match clip_index {
+        Some(index) => format!("vd-speech-{stem}-c{index}.{ext}"),
+        None => format!("vd-speech-{stem}.{ext}"),
+    }
+}
+
+/// Optional locked lip-sync speech audio anchored onto the `MiniMax` H3 audio stream via
+/// `LoadAudio` -> `VAEEncodeAudio` -> `SetLatentNoiseMask(0)` -> `LTXVConcatAVLatent`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpeechAudio<'a> {
+    /// Uploaded audio filename inside ComfyUI's `input/` directory.
+    pub audio: &'a str,
+    /// Optional leading silence in seconds before speech begins (`0.0` = start at frame 0).
+    pub start_secs: f64,
+}
+
 /// What one video is made from. The pictures are names ComfyUI knows (already uploaded).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Shot<'a> {
@@ -326,6 +351,8 @@ pub struct Shot<'a> {
     pub loras: &'a [Lora],
     /// Optional `MiniMax-H3-Fun-Controlnet` motion control applied onto the video model.
     pub control: Option<Control<'a>>,
+    /// Optional locked lip-sync speech audio anchored onto the H3 audio latent stream.
+    pub speech: Option<SpeechAudio<'a>>,
     /// Where ComfyUI saves, without the counter and the extension.
     pub prefix: &'a str,
 }
@@ -365,6 +392,13 @@ const CTRL_COMP: &str = "ctrl_comp";
 const CTRL_APPLY: &str = "ctrl_apply";
 const SPARSE_ATTN: &str = "sparse_attn";
 const SPARSE_HOLD: &str = "sparse_hold";
+const LOAD_SPEECH: &str = "load_speech";
+const SPEECH_PAD: &str = "speech_pad";
+const SPEECH_CONCAT: &str = "speech_concat";
+const ENCODE_SPEECH: &str = "enc_speech";
+const SPEECH_MASK: &str = "speech_mask";
+const LOCK_SPEECH: &str = "lock_speech";
+const CONCAT_AV: &str = "concat_av";
 
 fn link(node: &str, slot: u32) -> Value {
     json!([node, slot])
@@ -819,6 +853,76 @@ fn save_video(
     );
 }
 
+/// Replaces the audio stream of `av_latent` with the locked speech audio latent (`noise_mask = 0`)
+/// using stock ComfyUI nodes (`LoadAudio`, `VAEEncodeAudio`, `SolidMask`, `SetLatentNoiseMask`,
+/// `LTXVConcatAVLatent`). Preserves any existing video `noise_mask` (such as Motion Context hold).
+fn attach_speech(
+    g: &mut Map<String, Value>,
+    av_latent: Value,
+    speech: Option<SpeechAudio<'_>>,
+) -> Value {
+    let Some(sp) = speech else {
+        return av_latent;
+    };
+    node(g, LOAD_SPEECH, "LoadAudio", json!({"audio": sp.audio}));
+    let audio_link = if sp.start_secs > 1e-3 {
+        node(
+            g,
+            SPEECH_PAD,
+            "EmptyAudio",
+            json!({
+                "duration": sp.start_secs,
+                "sample_rate": 32_000,
+                "channels": 2,
+            }),
+        );
+        node(
+            g,
+            SPEECH_CONCAT,
+            "AudioConcat",
+            json!({
+                "audio1": link(SPEECH_PAD, 0),
+                "audio2": link(LOAD_SPEECH, 0),
+                "direction": "after",
+            }),
+        );
+        link(SPEECH_CONCAT, 0)
+    } else {
+        link(LOAD_SPEECH, 0)
+    };
+    node(
+        g,
+        ENCODE_SPEECH,
+        "VAEEncodeAudio",
+        json!({"audio": audio_link, "vae": link(AUDIO_VAE, 0)}),
+    );
+    node(
+        g,
+        SPEECH_MASK,
+        "SolidMask",
+        json!({"value": 0.0, "width": 1, "height": 1}),
+    );
+    node(
+        g,
+        LOCK_SPEECH,
+        "SetLatentNoiseMask",
+        json!({
+            "samples": link(ENCODE_SPEECH, 0),
+            "mask": link(SPEECH_MASK, 0),
+        }),
+    );
+    node(
+        g,
+        CONCAT_AV,
+        "LTXVConcatAVLatent",
+        json!({
+            "video_latent": av_latent,
+            "audio_latent": link(LOCK_SPEECH, 0),
+        }),
+    );
+    link(CONCAT_AV, 0)
+}
+
 /// The graph for `POST /prompt`: `shot`, made with the video model `choice` and the files
 /// every choice shares.
 #[must_use]
@@ -827,17 +931,23 @@ pub fn graph(model: &Model, choice: &Choice, shot: &Shot) -> Value {
     let loaded_model = loaders(&mut g, model, choice, shot);
     let loaded_model = apply_control(&mut g, loaded_model, shot.control);
     let conditioning = take(&mut g, shot);
+    let latent_image = attach_speech(&mut g, link(TAKE, 1), shot.speech);
     sample_and_decode(
         &mut g,
         choice,
         &loaded_model,
         shot.seed,
         &conditioning,
-        &link(TAKE, 1),
+        &latent_image,
     );
+    let volume_db = if shot.speech.is_some() {
+        0
+    } else {
+        choice.volume_db
+    };
     save_video(
         &mut g,
-        choice.volume_db,
+        volume_db,
         &link("126", 0),
         link("125", 0),
         shot.prefix,
@@ -900,13 +1010,14 @@ pub fn chain_graph(model: &Model, choice: &Choice, shot: &Shot, clip: &ChainClip
         loaded_model = link(SPARSE_HOLD, 0);
     }
     loaded_model = apply_control(&mut g, loaded_model, shot.control);
+    let latent_image = attach_speech(&mut g, link(MOTION_CONTEXT, 2), shot.speech);
     sample_and_decode(
         &mut g,
         choice,
         &loaded_model,
         shot.seed,
         &link(MOTION_CONTEXT, 0),
-        &link(MOTION_CONTEXT, 2),
+        &latent_image,
     );
     if let Some(save_prefix) = clip.save_latent_prefix {
         node(
@@ -934,9 +1045,14 @@ pub fn chain_graph(model: &Model, choice: &Choice, shot: &Shot, clip: &ChainClip
         trim_inputs["geiru_drop"] = link(MOTION_CONTEXT, 3);
     }
     node(&mut g, TRIM, "MiniMaxH3MotionContextTrim", trim_inputs);
+    let volume_db = if shot.speech.is_some() {
+        0
+    } else {
+        choice.volume_db
+    };
     save_video(
         &mut g,
-        choice.volume_db,
+        volume_db,
         &link(TRIM, 0),
         link(TRIM, 1),
         shot.prefix,
@@ -993,6 +1109,7 @@ mod tests {
             refmods: &[],
             loras: &[],
             control: None,
+            speech: None,
             prefix: "video/desk/j1",
         }
     }
@@ -1728,6 +1845,90 @@ mod tests {
         assert_eq!(cg[CTRL_APPLY]["inputs"]["model"], json!([SPARSE_HOLD, 0]));
         assert_eq!(cg["130"]["inputs"]["model"], json!([CTRL_APPLY, 0]));
         assert_eq!(cg["128"]["inputs"]["model"], json!([CTRL_APPLY, 0]));
+        for (from, input, to) in links(&cg) {
+            assert!(cg.get(&to).is_some(), "{from}.{input} -> missing {to}");
+        }
+    }
+
+    #[test]
+    fn speech_audio_locks_av_latent_with_stock_nodes_and_bypasses_volume_db() {
+        let mut m = model();
+        m.choices[0].volume_db = -6;
+        let mut s = shot(Some("first.png"), None, &[]);
+        s.speech = Some(SpeechAudio {
+            audio: "vd-speech-j1.wav",
+            start_secs: 0.0,
+        });
+        let g = super::graph(&m, &m.choices[0], &s);
+        assert_eq!(g[LOAD_SPEECH]["class_type"], "LoadAudio");
+        assert_eq!(g[LOAD_SPEECH]["inputs"]["audio"], "vd-speech-j1.wav");
+        assert!(g.get(SPEECH_PAD).is_none());
+        assert_eq!(g[ENCODE_SPEECH]["class_type"], "VAEEncodeAudio");
+        assert_eq!(g[ENCODE_SPEECH]["inputs"]["audio"], json!([LOAD_SPEECH, 0]));
+        assert_eq!(g[ENCODE_SPEECH]["inputs"]["vae"], json!([AUDIO_VAE, 0]));
+        assert_eq!(g[SPEECH_MASK]["class_type"], "SolidMask");
+        assert_eq!(g[SPEECH_MASK]["inputs"]["value"], 0.0);
+        assert_eq!(g[LOCK_SPEECH]["class_type"], "SetLatentNoiseMask");
+        assert_eq!(
+            g[LOCK_SPEECH]["inputs"]["samples"],
+            json!([ENCODE_SPEECH, 0])
+        );
+        assert_eq!(g[LOCK_SPEECH]["inputs"]["mask"], json!([SPEECH_MASK, 0]));
+        assert_eq!(g[CONCAT_AV]["class_type"], "LTXVConcatAVLatent");
+        assert_eq!(g[CONCAT_AV]["inputs"]["video_latent"], json!([TAKE, 1]));
+        assert_eq!(
+            g[CONCAT_AV]["inputs"]["audio_latent"],
+            json!([LOCK_SPEECH, 0])
+        );
+        assert_eq!(g["129"]["inputs"]["latent_image"], json!([CONCAT_AV, 0]));
+        assert!(
+            g.get(VOLUME).is_none(),
+            "model volume_db must not attenuate locked speech"
+        );
+        for (from, input, to) in links(&g) {
+            assert!(g.get(&to).is_some(), "{from}.{input} -> missing {to}");
+        }
+
+        // With leading offset > 0: prepends EmptyAudio + AudioConcat before VAEEncodeAudio
+        s.speech = Some(SpeechAudio {
+            audio: "vd-speech-j1.wav",
+            start_secs: 0.75,
+        });
+        let g_off = super::graph(&m, &m.choices[0], &s);
+        assert_eq!(g_off[SPEECH_PAD]["class_type"], "EmptyAudio");
+        assert_eq!(g_off[SPEECH_PAD]["inputs"]["duration"], 0.75);
+        assert_eq!(g_off[SPEECH_CONCAT]["class_type"], "AudioConcat");
+        assert_eq!(
+            g_off[SPEECH_CONCAT]["inputs"]["audio1"],
+            json!([SPEECH_PAD, 0])
+        );
+        assert_eq!(
+            g_off[SPEECH_CONCAT]["inputs"]["audio2"],
+            json!([LOAD_SPEECH, 0])
+        );
+        assert_eq!(
+            g_off[ENCODE_SPEECH]["inputs"]["audio"],
+            json!([SPEECH_CONCAT, 0])
+        );
+        for (from, input, to) in links(&g_off) {
+            assert!(g_off.get(&to).is_some(), "{from}.{input} -> missing {to}");
+        }
+
+        // Chained clip preserves MotionContext video latent mask via LTXVConcatAVLatent
+        let clip = ChainClip {
+            index: 2,
+            total: 2,
+            prev_latent: Some("vd-lat-j1-t1-c1.safetensors"),
+            save_latent_prefix: None,
+            keep_tail: false,
+        };
+        let cg = super::chain_graph(&m, &m.choices[0], &s, &clip);
+        assert_eq!(
+            cg[CONCAT_AV]["inputs"]["video_latent"],
+            json!([MOTION_CONTEXT, 2])
+        );
+        assert_eq!(cg["129"]["inputs"]["latent_image"], json!([CONCAT_AV, 0]));
+        assert!(cg.get(VOLUME).is_none());
         for (from, input, to) in links(&cg) {
             assert!(cg.get(&to).is_some(), "{from}.{input} -> missing {to}");
         }

@@ -9,6 +9,9 @@ import type {
   Job,
   Label,
   Listing,
+  VoiceGenerationsResponse,
+  VoiceListResponse,
+  VoiceSpeechResult,
 } from "../lib/api";
 import cancelled from "./samples/cancelled.json";
 import chosen from "./samples/chosen.json";
@@ -93,6 +96,9 @@ import refusedGoneFirst from "./samples/refused.gone-first.json";
 import retaken from "./samples/retaken.json";
 import settled from "./samples/settled.json";
 import takeAdded from "./samples/take-added.json";
+import voiceGenerations from "./samples/voice-generations.json";
+import voiceSpeech from "./samples/voice-speech.json";
+import voiceVoices from "./samples/voice-voices.json";
 
 /** `T` as a JSON file is read: a string where `T` names one of some strings. */
 type Read<T> = T extends string
@@ -199,4 +205,7 @@ export const checked = [
   holdAgent.body satisfies Read<Holding>,
   holdPlaced.body satisfies Read<Holding>,
   holdLifted.body satisfies Read<Holding>,
+  voiceVoices.body satisfies Read<VoiceListResponse>,
+  voiceGenerations.body satisfies Read<VoiceGenerationsResponse>,
+  voiceSpeech.body satisfies Read<VoiceSpeechResult>,
 ];

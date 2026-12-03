@@ -253,6 +253,9 @@ const ROUTES = [
   "GET /api/hold",
   "PUT /api/hold",
   "DELETE /api/hold",
+  "GET /api/voice/voices",
+  "GET /api/voice/generations",
+  "POST /api/voice/speech",
 ] as const;
 export const routes: readonly string[] = ROUTES;
 
@@ -1933,6 +1936,39 @@ export function fakeDesk(options: { info?: string } = {}) {
         ...holds.filter((one) => by !== null && one.by !== by),
       );
       return standing("hold-lifted");
+    },
+    "GET /api/voice/voices": () =>
+      answer(
+        status("voice-voices"),
+        info.voice_studio
+          ? sample("voice-voices").body
+          : { available: false, voices: [] },
+      ),
+    "GET /api/voice/generations": () =>
+      answer(
+        status("voice-generations"),
+        info.voice_studio
+          ? sample("voice-generations").body
+          : { available: false, generations: [] },
+      ),
+    "POST /api/voice/speech": ({ body }) => {
+      if (!info.voice_studio) {
+        return answer(503, {
+          error: "voice_studio_not_offered",
+          message: "voice studio is not configured",
+          slot: null,
+        });
+      }
+      const req = (body ?? {}) as {
+        voice_id?: number;
+        text?: string;
+        speed?: number;
+      };
+      return answer(status("voice-speech"), {
+        ...(sample("voice-speech").body as Record<string, unknown>),
+        voice_id: req.voice_id ?? 1,
+        text: req.text ?? "",
+      });
     },
   };
 

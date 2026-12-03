@@ -492,6 +492,7 @@ impl Desk {
             loras: Vec::new(),
             control_video: None,
             bgm: None,
+            speech: None,
             ripple: None,
         };
         let more = vec![(None, None); takes as usize - 1];

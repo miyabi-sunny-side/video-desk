@@ -226,6 +226,62 @@ pub(crate) async fn probe(file: &Path) -> Result<Facts, String> {
     join::facts(&serde_json::from_slice(&told).map_err(|e| e.to_string())?)
 }
 
+/// Probes the duration in seconds of an audio file using `ffprobe`.
+pub(crate) async fn probe_audio_duration(file: &Path) -> Result<f64, String> {
+    let mut args: Vec<OsString> = join::AUDIO_PROBE.iter().map(OsString::from).collect();
+    args.push(file.into());
+    let told = run_tool("ffprobe", args, PROBING).await?;
+    join::audio_duration(&serde_json::from_slice(&told).map_err(|e| e.to_string())?)
+}
+
+/// Slices a speech track segment into a 32 kHz stereo PCM WAV for one chained clip.
+pub(crate) async fn slice_speech_audio(
+    src: &Path,
+    src_start: f64,
+    duration: f64,
+    pad_lead: f64,
+    out: &Path,
+) -> Result<(), String> {
+    let mut tmp_name = out.file_name().unwrap_or_default().to_owned();
+    tmp_name.push(".part");
+    let tmp = out.with_file_name(tmp_name);
+    let args = join::speech_slice_args(src, src_start, duration, pad_lead, &tmp);
+    let ran = run_tool("ffmpeg", args, Duration::from_mins(2)).await;
+    if let Err(e) = ran {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    std::fs::rename(&tmp, out).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("{}: {e}", out.display())
+    })
+}
+
+/// Replaces the locked speech window of `video` with the lossless original speech audio while
+/// copying the video stream without re-encoding.
+pub(crate) async fn mux_speech(
+    video: &Path,
+    speech: join::SpeechMux<'_>,
+    out: &Path,
+) -> Result<(), String> {
+    let facts = probe(video)
+        .await
+        .map_err(|e| format!("{}: {e}", video.display()))?;
+    let mut tmp_name = out.file_name().unwrap_or_default().to_owned();
+    tmp_name.push(".part");
+    let tmp = out.with_file_name(tmp_name);
+    let args = join::speech_mux_args(video, facts.seconds, facts.sound.is_some(), speech, &tmp);
+    let ran = run_tool("ffmpeg", args, JOINING).await;
+    if let Err(e) = ran {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    std::fs::rename(&tmp, out).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("{}: {e}", out.display())
+    })
+}
+
 /// Concatenates 1 or more clips into `out`, optionally trimming the video track to exact
 /// `target_frames` and/or muxing `bgm` cleanly in one single `ffmpeg` pass.
 pub(crate) async fn concat_chain_with(

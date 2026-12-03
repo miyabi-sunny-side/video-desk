@@ -94,6 +94,12 @@
     type ShortcutScope,
   } from "../lib/shortcuts";
   import Slot from "../lib/Slot.svelte";
+  import {
+    extractDialogueHint,
+    formatSpeechBadge,
+    formatSpeechLabel,
+  } from "../lib/speech";
+  import SpeechModal, { type SpeechPick } from "../lib/SpeechModal.svelte";
   import { heard } from "../lib/stale";
   import { refRow, sentAt } from "../lib/steps";
   import Steps from "../lib/Steps.svelte";
@@ -259,6 +265,7 @@
   let draft = $state<Draft | null>(null);
   const stills = $derived((info?.image_models.length ?? 0) > 0);
   const controlnetOffered = $derived(Boolean(info?.controlnet));
+  const voiceStudioOffered = $derived(Boolean(info?.voice_studio));
   const createMode = $derived<CreateMode>(
     draft?.mode === "keyframe" && stills
       ? "keyframe"
@@ -272,6 +279,19 @@
   );
   const still = $derived(createMode === "keyframe");
   const danceMode = $derived(createMode === "dance");
+  const hasSpeech = $derived(
+    !still && Boolean(draft?.speechFile || draft?.speechRef?.trim()),
+  );
+  const speechSummary = $derived(
+    draft && hasSpeech
+      ? formatSpeechLabel({
+          character: draft.speechCharacter,
+          text: draft.speechText,
+          name: draft.speechLabel ?? draft.speechFile?.name,
+          duration_secs: draft.speechDurationSecs,
+        })
+      : "",
+  );
   const ordering = $derived<Kind>(still ? "still" : "video");
   const activeQuality = $derived(
     draft?.quality ?? defaultQualityFor(createMode),
@@ -363,6 +383,10 @@
   let fileInput = $state<HTMLInputElement | undefined>();
   let controlFileInput = $state<HTMLInputElement | undefined>();
   let bgmFileInput = $state<HTMLInputElement | undefined>();
+  let speechFileInput = $state<HTMLInputElement | undefined>();
+  let speechModalOpen = $state(false);
+  let speechPlaying = $state(false);
+  let speechAudioEl: HTMLAudioElement | null = null;
   let words = $state<HTMLTextAreaElement | undefined>();
   let setting = $state<HTMLTextAreaElement | undefined>();
   let stageBox = $state<HTMLElement | undefined>();
@@ -541,6 +565,7 @@
   // Release object URLs across all label workspaces when Home unmounts.
   $effect(() => {
     return () => {
+      stopSpeechPreview();
       if (draft) {
         releaseAll(draft);
       }
@@ -770,9 +795,118 @@
     }
   }
 
+  function stopSpeechPreview() {
+    if (speechAudioEl) {
+      speechAudioEl.pause();
+      speechAudioEl.currentTime = 0;
+      speechAudioEl = null;
+    }
+    speechPlaying = false;
+  }
+
+  function toggleSpeechPreview() {
+    const url = draft?.speechAudioUrl;
+    if (!url) {
+      return;
+    }
+    if (speechPlaying) {
+      stopSpeechPreview();
+      return;
+    }
+    stopSpeechPreview();
+    const audio = new Audio(url);
+    speechAudioEl = audio;
+    speechPlaying = true;
+    const done = () => {
+      if (speechAudioEl === audio) {
+        speechAudioEl = null;
+        speechPlaying = false;
+      }
+    };
+    audio.addEventListener("ended", done);
+    audio.addEventListener("error", done);
+    void audio.play().catch(done);
+  }
+
+  function releaseSpeech(form: Draft) {
+    if (form.speechObjectUrl) {
+      URL.revokeObjectURL(form.speechObjectUrl);
+      form.speechObjectUrl = undefined;
+    }
+  }
+
   function releaseAll(form: Draft) {
     [form.first, form.last, ...form.refs].forEach(release);
     form.steps.forEach((step) => step.refs.forEach(release));
+    releaseSpeech(form);
+  }
+
+  function clearSpeech() {
+    stopSpeechPreview();
+    if (!draft) {
+      return;
+    }
+    releaseSpeech(draft);
+    draft.speechFile = null;
+    draft.speechRef = undefined;
+    draft.speechLabel = undefined;
+    draft.speechAudioUrl = undefined;
+    draft.speechDurationSecs = undefined;
+    draft.speechText = undefined;
+    draft.speechCharacter = undefined;
+    draft.speechVoiceId = undefined;
+    draft.speechStart = "";
+  }
+
+  function maybeAutoSecondsForSpeech(durationSecs?: number) {
+    if (!draft || !info || typeof draft.seconds !== "number") {
+      return;
+    }
+    if (
+      draft.seconds === info.default_seconds ||
+      (durationSecs !== undefined && durationSecs > draft.seconds)
+    ) {
+      draft.seconds = "auto";
+    }
+  }
+
+  function applySpeechPick(pick: SpeechPick) {
+    speechModalOpen = false;
+    stopSpeechPreview();
+    if (!draft) {
+      return;
+    }
+    releaseSpeech(draft);
+    draft.speechFile = null;
+    draft.speechRef = pick.ref;
+    draft.speechLabel = pick.label;
+    draft.speechAudioUrl = pick.audioUrl;
+    draft.speechDurationSecs = pick.durationSecs;
+    draft.speechText = pick.text;
+    draft.speechCharacter = pick.character;
+    draft.speechVoiceId = pick.voiceId;
+    maybeAutoSecondsForSpeech(pick.durationSecs);
+    problem = null;
+  }
+
+  function applySpeechFile(file: File) {
+    stopSpeechPreview();
+    if (!draft) {
+      return;
+    }
+    releaseSpeech(draft);
+    const url = URL.createObjectURL(file);
+    draft.speechFile = file;
+    draft.speechRef = undefined;
+    draft.speechLabel = file.name;
+    draft.speechAudioUrl = url;
+    draft.speechObjectUrl = url;
+    draft.speechDurationSecs = undefined;
+    draft.speechText = undefined;
+    draft.speechCharacter = undefined;
+    draft.speechVoiceId = undefined;
+    maybeAutoSecondsForSpeech();
+    problem = null;
   }
 
   function refsOf(into: Draft, row = 0): Pick[] {
@@ -1081,6 +1215,7 @@
           : mode;
     const nextKind: Kind = next === "keyframe" ? "still" : "video";
     if (draft.kind !== nextKind) {
+      stopSpeechPreview();
       const prev = draft;
       const restored = otherKindDraft ?? emptyForMode(info, next);
       otherKindDraft = prev;
@@ -1092,7 +1227,12 @@
     draft.quality = defaultQualityFor(next);
     if (next === "dance") {
       draft.seconds = "auto";
-    } else if (draft.raw && draft.seconds === "auto") {
+    } else if (
+      draft.raw &&
+      draft.seconds === "auto" &&
+      !draft.speechFile &&
+      !draft.speechRef?.trim()
+    ) {
       draft.seconds = info.default_seconds;
     }
     if (next !== "cut") {
@@ -1388,6 +1528,7 @@
     if (!draft || !info) {
       return;
     }
+    stopSpeechPreview();
     releaseAll(draft);
     draft = {
       ...draft,
@@ -1397,6 +1538,16 @@
       background: undefined,
       refmods: undefined,
       loras: undefined,
+      speechFile: null,
+      speechRef: undefined,
+      speechLabel: undefined,
+      speechAudioUrl: undefined,
+      speechObjectUrl: undefined,
+      speechDurationSecs: undefined,
+      speechText: undefined,
+      speechCharacter: undefined,
+      speechVoiceId: undefined,
+      speechStart: "",
       seed: "",
       count: 1,
       between: null,
@@ -3103,6 +3254,56 @@
                 ? "英語プロンプトをそのまま入力（クリップ別に分けるときは --- の行で区切る）"
                 : "タイムライン：起きる事を順に（動き・セリフ。日本語で書けます）"}
               {onkeydown}></textarea>
+            {#if hasSpeech}
+              <div class="speech-bar" role="region" aria-label="セリフ音声">
+                {#if draft.speechAudioUrl}
+                  <button
+                    class="icon-btn mini"
+                    type="button"
+                    aria-label={speechPlaying
+                      ? "セリフ音声を停止"
+                      : "セリフ音声を試聴"}
+                    title={speechPlaying ? "停止" : "試聴"}
+                    onclick={toggleSpeechPreview}
+                  >
+                    <Icon name={speechPlaying ? "square" : "play"} />
+                  </button>
+                {/if}
+                <span class="speech-icon" aria-hidden="true">
+                  <Icon name="mic" />
+                </span>
+                <span class="speech-summary" title={speechSummary}>
+                  {speechSummary}
+                </span>
+                <input
+                  class="media-offset"
+                  type="text"
+                  inputmode="decimal"
+                  aria-label="セリフ開始秒"
+                  title="音声の開始位置（秒・空欄で 0 秒）"
+                  placeholder="開始秒"
+                  bind:value={draft.speechStart}
+                />
+                {#if voiceStudioOffered}
+                  <button
+                    class="btn media-pick"
+                    type="button"
+                    onclick={() => (speechModalOpen = true)}
+                  >
+                    変更
+                  </button>
+                {/if}
+                <button
+                  class="icon-btn mini"
+                  type="button"
+                  aria-label="セリフ音声を外す"
+                  title="セリフ音声を外す"
+                  onclick={clearSpeech}
+                >
+                  <Icon name="x" />
+                </button>
+              </div>
+            {/if}
           {/if}
 
           <div class="options">
@@ -3112,15 +3313,17 @@
                 <label
                   title={danceMode
                     ? "お手本動画の長さに合わせて自動連結します"
-                    : draft.raw
-                      ? "プロンプトをそのまま送る場合は長さを明示してください"
-                      : "AI がプロンプト作成時に動きに合う最適な長さを自動で選びます"}
+                    : hasSpeech
+                      ? "セリフ音声の長さに合わせて最適な長さを自動で選びます"
+                      : draft.raw
+                        ? "プロンプトをそのまま送る場合は長さを明示してください"
+                        : "AI がプロンプト作成時に動きに合う最適な長さを自動で選びます"}
                 >
                   <input
                     type="radio"
                     name="seconds"
                     value="auto"
-                    disabled={Boolean(draft.raw) && !danceMode}
+                    disabled={Boolean(draft.raw) && !danceMode && !hasSpeech}
                     bind:group={draft.seconds}
                   />
                   <span>おまかせ</span>
@@ -3228,6 +3431,7 @@
                   ...((draft.loras?.length ?? 0) > 0
                     ? [`LoRA ${draft.loras!.length}`]
                     : []),
+                  ...(hasSpeech ? [formatSpeechBadge(draft)] : []),
                 ]}
                 {`詳しい設定（${parts.join("・")}）`}
               {/if}
@@ -3351,6 +3555,36 @@
                     {/each}
                   </fieldset>
                 {/if}
+                <fieldset class="speech-controls">
+                  <legend>セリフ音声</legend>
+                  {#if voiceStudioOffered}
+                    <button
+                      class="all-models"
+                      type="button"
+                      title="声工房（irodori-server）でセリフ音声を作成・選択する"
+                      onclick={() => (speechModalOpen = true)}
+                    >
+                      声工房から選ぶ
+                    </button>
+                  {/if}
+                  <button
+                    class="all-models"
+                    type="button"
+                    title="手元の音声ファイル（WAV 等）をリップシンク用に指定する"
+                    onclick={() => speechFileInput?.click()}
+                  >
+                    音声ファイルを選ぶ
+                  </button>
+                  {#if hasSpeech}
+                    <button
+                      class="all-models"
+                      type="button"
+                      onclick={clearSpeech}
+                    >
+                      外す
+                    </button>
+                  {/if}
+                </fieldset>
               {/if}
               {#if danceMode}
                 <label class="seed">
@@ -3384,6 +3618,7 @@
                         if (
                           draft.raw &&
                           !danceMode &&
+                          !hasSpeech &&
                           draft.seconds === "auto" &&
                           info
                         ) {
@@ -3446,6 +3681,23 @@
         }
         if (bgmFileInput) {
           bgmFileInput.value = "";
+        }
+      }}
+    />
+    <input
+      class="file"
+      type="file"
+      accept="audio/*,.wav,.mp3,.flac,.ogg,.m4a"
+      aria-label="セリフ音声ファイル"
+      tabindex="-1"
+      bind:this={speechFileInput}
+      onchange={() => {
+        const picked = speechFileInput?.files?.[0] ?? null;
+        if (picked) {
+          applySpeechFile(picked);
+        }
+        if (speechFileInput) {
+          speechFileInput.value = "";
         }
       }}
     />
@@ -3765,6 +4017,15 @@
     ondelete={openDeleteRefmod}
     onapplied={(res) => applyRefmods(res)}
     onclose={closeRefmodLibrary}
+  />
+{/if}
+
+{#if speechModalOpen && draft}
+  <SpeechModal
+    initialText={draft.speechText ?? extractDialogueHint(draft.instruction)}
+    initialVoiceId={draft.speechVoiceId}
+    onpick={applySpeechPick}
+    onclose={() => (speechModalOpen = false)}
   />
 {/if}
 
@@ -4244,6 +4505,36 @@
     flex-shrink: 0
     padding: var(--sp-1) var(--sp-2)
     font-size: var(--fs-xs)
+    white-space: nowrap
+
+  .speech-bar
+    display: flex
+    flex-wrap: wrap
+    align-items: center
+    gap: var(--sp-1) var(--sp-2)
+    min-width: 0
+    padding: var(--sp-1) var(--sp-2)
+    border: 1px solid var(--c-accent)
+    border-radius: var(--radius-md)
+    background: var(--c-accent-subtle)
+    color: var(--c-on-surface)
+    font-size: var(--fs-sm)
+
+    .mini
+      flex-shrink: 0
+      width: 28px
+      height: 28px
+
+  .speech-icon
+    display: inline-flex
+    flex-shrink: 0
+    color: var(--c-accent)
+
+  .speech-summary
+    flex: 1 1 10em
+    min-width: 0
+    overflow: hidden
+    text-overflow: ellipsis
     white-space: nowrap
 
   .options

@@ -1614,6 +1614,7 @@ mod tests {
             missed: &[],
             refmod_hints: &[],
             control_video: false,
+            speech_hint: None,
         };
         assert!(fits_single_call(&base), "short request stays single-call");
         let med_setting = "あ".repeat(220);

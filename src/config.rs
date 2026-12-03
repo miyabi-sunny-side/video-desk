@@ -31,6 +31,17 @@ pub struct Config {
     /// The `SeedVR2` upscaler for finished videos. Without it the desk offers no 2x upscaling.
     #[serde(default)]
     pub upscale: Option<Upscale>,
+    /// Optional decoupled voice studio (`irodori-server`) for fixed character speech WAVs.
+    #[serde(default)]
+    pub voice: Option<Voice>,
+}
+
+/// Decoupled voice studio (`irodori-server`) HTTP endpoint.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Voice {
+    /// Root URL of `irodori-server`, for example `http://127.0.0.1:7860`.
+    pub url: String,
 }
 
 /// Kind of upscaler backend executed in ComfyUI.
@@ -1625,6 +1636,9 @@ pub fn parse(yaml: &str) -> Result<Config, String> {
     let mut config: Config = serde_norway::from_str(yaml).map_err(|e| e.to_string())?;
     url("comfyui", &mut config.comfyui)?;
     url("llm.url", &mut config.llm.url)?;
+    if let Some(voice) = &mut config.voice {
+        url("voice.url", &mut voice.url)?;
+    }
     let video = &config.video;
     if !(0.1..=2.0).contains(&video.megapixels) {
         return Err(format!(
@@ -3194,5 +3208,26 @@ mod tests {
             );
             refused(&yaml, needle);
         }
+    }
+
+    #[test]
+    fn voice_studio_url_is_optional_and_validated() {
+        let base = parse(SAMPLE).expect("sample parses");
+        assert!(base.voice.is_none());
+
+        let with_voice = format!("{SAMPLE}\nvoice:\n  url: http://127.0.0.1:7860/\n");
+        let parsed = parse(&with_voice).expect("voice config parses");
+        assert_eq!(
+            parsed.voice,
+            Some(Voice {
+                url: "http://127.0.0.1:7860".into()
+            })
+        );
+
+        refused(&format!("{SAMPLE}\nvoice:\n  url: ''\n"), "voice.url");
+        refused(
+            &format!("{SAMPLE}\nvoice:\n  url: ftp://127.0.0.1:7860\n"),
+            "voice.url",
+        );
     }
 }

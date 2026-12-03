@@ -370,6 +370,33 @@ pub struct Bgm {
     pub start_secs: f64,
 }
 
+/// Optional locked lip-sync speech audio kept with a video job and anchored into `MiniMax` H3.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Speech {
+    /// Filename stored inside the job directory (e.g. `speech.wav`).
+    pub file: String,
+    /// Original filename or display title shown in the UI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Spoken line text when imported or synthesized from the voice studio.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Speaker display name when synthesized or imported from the voice studio.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub character: Option<String>,
+    /// Voice studio registered speaker ID when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_id: Option<u64>,
+    /// Voice studio generation ID when imported/synthesized from `irodori-server`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation_id: Option<u64>,
+    /// Probed duration of the speech audio in seconds.
+    pub duration_secs: f64,
+    /// Start offset in seconds on the video timeline (default `0.0`).
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub start_secs: f64,
+}
+
 /// One edited anchor frame for an `H3 Ripple` frame-edit propagation retake.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RippleAnchor {
@@ -780,6 +807,9 @@ pub struct Job {
     /// Optional BGM audio track kept in the job directory and muxed onto finished video takes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bgm: Option<Bgm>,
+    /// Optional locked lip-sync speech audio kept in the job directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speech: Option<Speech>,
     /// Optional `H3 Ripple` frame-edit propagation spec (source video + 1..=2 edited anchors).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ripple: Option<RippleSpec>,
@@ -854,6 +884,8 @@ struct Record {
     control_video: Option<ControlVideo>,
     #[serde(default)]
     bgm: Option<Bgm>,
+    #[serde(default)]
+    speech: Option<Speech>,
     #[serde(default)]
     ripple: Option<RippleSpec>,
     // the take of a record from before there were takes
@@ -954,6 +986,7 @@ impl TryFrom<Record> for Job {
             loras: record.loras,
             control_video: record.control_video,
             bgm: record.bgm,
+            speech: record.speech,
             ripple: record.ripple,
         })
     }
@@ -1007,6 +1040,26 @@ impl Job {
         }
     }
 
+    /// Exact target frame count at 24 fps when locked lip-sync speech drives an auto-length video.
+    #[must_use]
+    pub fn speech_target_frames(&self) -> Option<u32> {
+        let speech = self.speech.as_ref()?;
+        if self.kind != Kind::Video || self.control_video.is_some() || !self.auto_seconds {
+            return None;
+        }
+        let total_secs = (speech.start_secs.max(0.0) + speech.duration_secs.max(0.0)).max(0.1);
+        let max_frames = crate::shot::effective_chain_frames(crate::shot::MAX_CHAIN_CLIPS, false);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let raw_frames = (total_secs * f64::from(crate::shot::FPS)).ceil() as u32;
+        let clamped = raw_frames.clamp(22, max_frames);
+        let single_max = crate::shot::frames(crate::shot::SINGLE_CLIP_MAX_SECONDS);
+        if clamped <= single_max {
+            Some(crate::shot::single_clip_frames_covering(clamped))
+        } else {
+            Some(clamped)
+        }
+    }
+
     /// Number of sequential `H3-Motion-Context` clips for this video job (`1` for a standard
     /// single-clip video or a still).
     #[must_use]
@@ -1014,7 +1067,10 @@ impl Job {
         if self.kind != Kind::Video || self.ripple.is_some() {
             return 1;
         }
-        if let Some(target_frames) = self.control_target_frames() {
+        if let Some(target_frames) = self
+            .control_target_frames()
+            .or_else(|| self.speech_target_frames())
+        {
             return crate::shot::chain_clips_for_frames(
                 target_frames,
                 self.pictures.last.is_some(),
@@ -2001,6 +2057,7 @@ pub(crate) fn sample(id: &str, phase: Phase) -> Job {
         loras: Vec::new(),
         control_video: None,
         bgm: None,
+        speech: None,
         ripple: None,
     }
 }
@@ -4258,5 +4315,33 @@ mod tests {
         assert!(green_new.contains(
             "The background is a completely flat, solid uniform chroma-key bright green"
         ));
+    }
+
+    #[test]
+    fn speech_target_frames_and_chain_clips_fit_auto_seconds_speech_audio() {
+        let mut job = sample("j1", Phase::Queued);
+        job.auto_seconds = true;
+        job.speech = Some(Speech {
+            file: "speech.wav".into(),
+            name: Some("Aoi #1.wav".into()),
+            text: Some("こんにちは".into()),
+            character: Some("Aoi".into()),
+            voice_id: Some(1),
+            generation_id: Some(10),
+            duration_secs: 3.72,
+            start_secs: 0.0,
+        });
+        assert_eq!(job.speech_target_frames(), Some(90));
+        assert_eq!(job.chain_clips(), 1);
+
+        // Explicit seconds overrides auto frame fitting
+        job.auto_seconds = false;
+        assert_eq!(job.speech_target_frames(), None);
+
+        // Long speech (> 8s) with auto_seconds triggers chaining
+        job.auto_seconds = true;
+        job.speech.as_mut().unwrap().duration_secs = 9.5;
+        assert_eq!(job.speech_target_frames(), Some(228));
+        assert_eq!(job.chain_clips(), 3);
     }
 }

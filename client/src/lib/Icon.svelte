@@ -53,6 +53,7 @@
     "panel-left-close",
     "panel-left-open",
     "archive",
+    "mic",
   ] as const;
 </script>
 
@@ -280,6 +281,10 @@
     <rect width="20" height="5" x="2" y="3" rx="1" />
     <path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8" />
     <path d="M10 12h4" />
+  {:else if name === "mic"}
+    <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+    <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+    <line x1="12" y1="19" x2="12" y2="22" />
   {/if}
 </svg>
 

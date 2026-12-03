@@ -1,0 +1,24 @@
+{
+  "asked": "GET /api/voice/voices",
+  "body": {
+    "available": true,
+    "voices": [
+      {
+        "caption": "明るく透明感のある声",
+        "created_at": "2026-12-01T10:00:00Z",
+        "id": 1,
+        "model": "irodori",
+        "name": "あかり"
+      },
+      {
+        "caption": "落ち着いた低音",
+        "created_at": "2026-12-01T11:00:00Z",
+        "id": 2,
+        "model": "irodori",
+        "name": "れん"
+      }
+    ]
+  },
+  "status": 200,
+  "type": "application/json"
+}

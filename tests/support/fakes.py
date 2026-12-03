@@ -55,7 +55,7 @@ import urllib.parse
 import uuid
 import zlib
 
-d, ports = sys.argv[1], [int(p) for p in sys.argv[2:4]]
+d, ports = sys.argv[1], [int(p) for p in sys.argv[2:5]]
 SAMPLE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sample.mp4")
 lock = threading.Lock()
 prompts = {}  # id -> filename_prefix
@@ -802,7 +802,151 @@ def checked(text):
     return json.dumps({"orders": orders, "stays": []})
 
 
-servers = [http.server.ThreadingHTTPServer(("127.0.0.1", port), handler) for port, handler in zip(ports, [Comfy, Llm])]
+def make_wav(duration_secs=1.5, sample_rate=16000, freq_hz=440.0):
+    """Synthesizes a valid mono 16-bit PCM WAV of `duration_secs` seconds."""
+    import math
+    n_samples = max(1, int(round(duration_secs * sample_rate)))
+    data_size = n_samples * 2
+    header = struct.pack(
+        "<4sI4s4sIHHIIHH4sI",
+        b"RIFF",
+        36 + data_size,
+        b"WAVE",
+        b"fmt ",
+        16,
+        1,
+        1,
+        sample_rate,
+        sample_rate * 2,
+        2,
+        16,
+        b"data",
+        data_size,
+    )
+    samples = bytearray(data_size)
+    for i in range(n_samples):
+        val = int(6000 * math.sin(2.0 * math.pi * freq_hz * i / sample_rate))
+        struct.pack_into("<h", samples, i * 2, val)
+    return header + bytes(samples)
+
+
+VOICE_ITEMS = [
+    {
+        "id": 1,
+        "name": "あかり",
+        "model": "irodori",
+        "caption": "明るく透明感のある声",
+        "created_at": "2026-12-01T10:00:00Z",
+    },
+    {
+        "id": 2,
+        "name": "れん",
+        "model": "irodori",
+        "caption": "落ち着いた低音",
+        "created_at": "2026-12-01T11:00:00Z",
+    },
+]
+VOICE_GENS = [
+    {
+        "id": 10,
+        "created_at": "2026-12-03T10:00:00Z",
+        "text": "おはよう！",
+        "character": "あかり",
+        "voice_id": 1,
+        "favorite": True,
+        "saved": True,
+        "seed": "42",
+        "speed": 1.0,
+        "model": "irodori",
+    }
+]
+VOICE_NEXT_ID = [11]
+VOICE_SAMPLE_WAV = make_wav(0.6, 16000, 330.0)
+VOICE_GEN_WAVS = {10: make_wav(1.5, 16000, 440.0)}
+
+
+class Voice(Base):
+    service = "voice"
+
+    def do_GET(self):
+        note(self.service, "GET", self.path)
+        if flag("voice_down"):
+            return self.answer({"error": "unavailable"}, 503)
+        url = urllib.parse.urlsplit(self.path)
+        p = url.path
+        if p == "/api/voices":
+            return self.answer({"voices": VOICE_ITEMS})
+        m = re.match(r"^/api/voices/(\d+)/audio$", p)
+        if m:
+            vid = int(m.group(1))
+            if any(v["id"] == vid for v in VOICE_ITEMS):
+                return self.answer(VOICE_SAMPLE_WAV, 200, "audio/wav")
+            return self.answer({"error": "not_found"}, 404)
+        if p == "/api/generations":
+            with lock:
+                gens = list(reversed(VOICE_GENS))
+            return self.answer({"generations": gens})
+        m = re.match(r"^/api/generations/(\d+)$", p)
+        if m:
+            gid = int(m.group(1))
+            with lock:
+                found = next((g for g in VOICE_GENS if g["id"] == gid), None)
+            if found:
+                return self.answer(found)
+            return self.answer({"error": "not_found"}, 404)
+        m = re.match(r"^/api/generations/(\d+)/audio$", p)
+        if m:
+            gid = int(m.group(1))
+            with lock:
+                wav = VOICE_GEN_WAVS.get(gid)
+            if wav is not None:
+                return self.answer(wav, 200, "audio/wav")
+            return self.answer({"error": "not_found"}, 404)
+        return self.answer({"error": "not_found"}, 404)
+
+    def do_POST(self):
+        if flag("voice_down"):
+            note(self.service, "POST", self.path)
+            return self.answer({"error": "unavailable"}, 503)
+        data = self.json()
+        if self.path == "/api/speech":
+            voice_id = int(data.get("voice_id") or 0)
+            text = str(data.get("text") or "").strip()
+            speed = float(data.get("speed") or 1.0)
+            seed = str(data.get("seed") or "").strip() or "777"
+            speaker = next((v["name"] for v in VOICE_ITEMS if v["id"] == voice_id), None)
+            if not speaker or not text:
+                return self.answer({"error": "invalid"}, 400)
+            wav = make_wav(1.8, 16000, 520.0)
+            with lock:
+                gid = VOICE_NEXT_ID[0]
+                VOICE_NEXT_ID[0] += 1
+                VOICE_GENS.append({
+                    "id": gid,
+                    "created_at": "2026-12-03T10:15:00Z",
+                    "text": text,
+                    "character": speaker,
+                    "voice_id": voice_id,
+                    "favorite": False,
+                    "saved": True,
+                    "seed": seed,
+                    "speed": speed,
+                    "model": "irodori",
+                })
+                VOICE_GEN_WAVS[gid] = wav
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/wav")
+            self.send_header("Content-Length", str(len(wav)))
+            self.send_header("X-Generation-Id", str(gid))
+            self.send_header("X-Seed", seed)
+            self.send_header("X-Duration", "1.800")
+            self.end_headers()
+            self.wfile.write(wav)
+            return
+        return self.answer({"error": "not_found"}, 404)
+
+
+servers = [http.server.ThreadingHTTPServer(("127.0.0.1", port), handler) for port, handler in zip(ports, [Comfy, Llm, Voice])]
 # said once every port is ours: a port that answers may be another process's
 print("ready", flush=True)
 for server in servers[1:]:

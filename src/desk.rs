@@ -279,6 +279,65 @@ impl MediaSource {
     }
 }
 
+/// Where a locked lip-sync speech audio track comes from when ordering a video.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpeechSource {
+    /// Audio file uploaded in the multipart order (`speech`).
+    Upload {
+        bytes: Vec<u8>,
+        name: Option<String>,
+    },
+    /// Saved generation in the decoupled voice studio (`voice_gen:<id>`).
+    VoiceGeneration(u64),
+    /// Reuse a speech audio file already stored on an existing job (`job:<id>/<file>`).
+    Job { id: String, file: String },
+}
+
+impl SpeechSource {
+    /// Parses a text reference (`voice_gen:<id>` or `job:<id>/<file>`).
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        let trimmed = text.trim();
+        if let Some(rest) = trimmed.strip_prefix("voice_gen:") {
+            let id = rest.trim().parse::<u64>().ok().filter(|&id| id > 0)?;
+            return Some(Self::VoiceGeneration(id));
+        }
+        if let Some(rest) = trimmed.strip_prefix("job:") {
+            let (id, file) = rest.split_once('/')?;
+            if job::is_id(id)
+                && !file.is_empty()
+                && !file.contains('/')
+                && !file.contains('\\')
+                && !file.contains("..")
+            {
+                return Some(Self::Job {
+                    id: id.to_owned(),
+                    file: file.to_owned(),
+                });
+            }
+        }
+        None
+    }
+}
+
+/// Optional metadata accompanying a speech audio order.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SpeechMeta {
+    pub text: Option<String>,
+    pub character: Option<String>,
+    pub voice_id: Option<u64>,
+}
+
+struct ResolvedSpeech {
+    bytes: Vec<u8>,
+    ext: String,
+    name: Option<String>,
+    text: Option<String>,
+    character: Option<String>,
+    voice_id: Option<u64>,
+    generation_id: Option<u64>,
+}
+
 /// What the page asks for.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Order {
@@ -337,6 +396,12 @@ pub struct Order {
     pub bgm: Option<MediaSource>,
     /// Start offset in seconds when muxing `bgm` onto finished takes (default `0.0`).
     pub bgm_start: f64,
+    /// For a video, optional locked lip-sync speech audio anchored onto the H3 audio stream.
+    pub speech: Option<SpeechSource>,
+    /// Start offset in seconds on the video timeline for `speech` (default `0.0`).
+    pub speech_start: f64,
+    /// Optional transcript/speaker metadata accompanying `speech`.
+    pub speech_meta: SpeechMeta,
     /// How many rounds of the selected model(s) to queue at once (`1..=MAX_ROUNDS`; default 1).
     pub count: u32,
     /// For a video, explicitly ordered in `本動画カット` (production cut) mode rather than `ラフ動画`.
@@ -656,6 +721,12 @@ pub enum Refusal {
     BgmUnusable(String),
     /// BGM start offset is negative or non-finite.
     BgmStartOutOfRange,
+    /// Locked lip-sync speech audio could not be read, fetched, or validated.
+    SpeechUnusable(String),
+    /// Speech start offset is negative or non-finite.
+    SpeechStartOutOfRange,
+    /// A voice studio generation was requested when `voice.url` is not configured.
+    VoiceStudioNotOffered,
     /// `ffmpeg`/`ffprobe` is required for `ControlNet` slicing and BGM muxing.
     NoFfmpegForMedia,
     Storage(String),
@@ -922,6 +993,8 @@ pub struct Desk {
     writing: Mutex<Option<Writing>>,
     http: reqwest::Client,
     comfy: Comfy,
+    /// Optional decoupled voice studio (`irodori-server`) HTTP client.
+    voice: Option<crate::voice::VoiceClient>,
     /// The video model ComfyUI holds, as far as the desk knows.
     held: Mutex<Held>,
     /// What the desk saw of ComfyUI's work before it queued its last prompt: what others have
@@ -1188,8 +1261,13 @@ impl Desk {
             ))
         });
         let http = reqwest::Client::new();
+        let voice = config
+            .voice
+            .as_ref()
+            .map(|cfg| crate::voice::VoiceClient::new(http.clone(), &cfg.url));
         let desk = Self {
             comfy: Comfy::new(http.clone(), &config.comfyui),
+            voice,
             config,
             state_dir: state.to_owned(),
             jobs_dir,
@@ -1531,6 +1609,55 @@ impl Desk {
             return Err(Unchanged::Storage(e.to_string()));
         }
         Ok(arrangement(jobs, label))
+    }
+
+    /// Whether the decoupled voice studio (`voice.url`) is configured.
+    #[must_use]
+    pub fn voice_studio(&self) -> bool {
+        self.voice.is_some()
+    }
+
+    /// Lists registered speakers from the configured voice studio (`irodori-server`).
+    pub async fn voice_voices(&self) -> Result<Vec<crate::voice::VoiceItem>, String> {
+        let Some(client) = self.voice.as_ref() else {
+            return Err("voice studio is not configured".into());
+        };
+        client.voices().await
+    }
+
+    /// Lists saved speech generations from the configured voice studio (`irodori-server`).
+    pub async fn voice_generations(&self) -> Result<Vec<crate::voice::VoiceGeneration>, String> {
+        let Some(client) = self.voice.as_ref() else {
+            return Err("voice studio is not configured".into());
+        };
+        client.generations().await
+    }
+
+    /// Fetches a saved generation's WAV audio bytes from the voice studio.
+    pub async fn voice_generation_audio(&self, id: u64) -> Result<Vec<u8>, String> {
+        let Some(client) = self.voice.as_ref() else {
+            return Err("voice studio is not configured".into());
+        };
+        client.generation_audio(id).await
+    }
+
+    /// Fetches a registered speaker's sample WAV bytes from the voice studio.
+    pub async fn voice_voice_audio(&self, id: u64) -> Result<Vec<u8>, String> {
+        let Some(client) = self.voice.as_ref() else {
+            return Err("voice studio is not configured".into());
+        };
+        client.voice_audio(id).await
+    }
+
+    /// Synthesizes a fixed-voice speech WAV via `POST /api/speech` on `irodori-server`.
+    pub async fn voice_speech(
+        &self,
+        req: &crate::voice::SpeechRequest,
+    ) -> Result<crate::voice::SpeechGenerated, String> {
+        let Some(client) = self.voice.as_ref() else {
+            return Err("voice studio is not configured".into());
+        };
+        client.speech(req).await
     }
 
     /// The video models on offer, and the one among them that is offered first: the first
@@ -2718,6 +2845,7 @@ impl Desk {
                 }
                 if order.auto_seconds
                     && order.control_video.is_none()
+                    && order.speech.is_none()
                     && (order.raw || order.prompt.is_some() || !order.clip_prompts.is_empty())
                 {
                     return Err(Refusal::AutoSecondsNeedsLlm);
@@ -2740,6 +2868,14 @@ impl Desk {
                 }
                 if !order.bgm_start.is_finite() || order.bgm_start < 0.0 {
                     return Err(Refusal::BgmStartOutOfRange);
+                }
+                if !order.speech_start.is_finite() || order.speech_start < 0.0 {
+                    return Err(Refusal::SpeechStartOutOfRange);
+                }
+                if matches!(order.speech, Some(SpeechSource::VoiceGeneration(_)))
+                    && self.voice.is_none()
+                {
+                    return Err(Refusal::VoiceStudioNotOffered);
                 }
                 let max_control_secs =
                     shot::effective_chain_frames(shot::MAX_CHAIN_CLIPS, false) / shot::FPS;
@@ -2800,6 +2936,8 @@ impl Desk {
                     || order.control_strength.is_some()
                     || order.bgm.is_some()
                     || order.bgm_start != 0.0
+                    || order.speech.is_some()
+                    || order.speech_start != 0.0
                     || order.cut
                     || order.between.is_some()
                     || !order.clip_prompts.is_empty()
@@ -2927,28 +3065,44 @@ impl Desk {
                 Some(source) => Some(self.keep_bgm(&dir, source, order.bgm_start).await?),
                 None => None,
             };
-            Ok::<_, Refusal>((pictures, steps, control_video, bgm))
+            let speech = match order.speech {
+                Some(source) => Some(
+                    self.keep_speech(&dir, source, order.speech_start, order.speech_meta)
+                        .await?,
+                ),
+                None => None,
+            };
+            Ok::<_, Refusal>((pictures, steps, control_video, bgm, speech))
         }
         .await;
-        let (pictures, steps, control_video, bgm) = match kept {
+        let (pictures, steps, control_video, bgm, speech) = match kept {
             Ok(kept) => kept,
             Err(refusal) => {
                 let _ = std::fs::remove_dir_all(&dir);
                 return Err(refusal);
             }
         };
-        // a still has no length, and the shape of the picture it changes; a control video with
-        // `seconds=auto` locks to the control video's exact probed length and aspect ratio
-        let (seconds, shape) = match (order.kind, &pictures.base, &control_video) {
-            (Kind::Video, _, Some(ctrl)) if order.auto_seconds => {
+        // a still has no length, and the shape of the picture it changes; a control video or
+        // lip-sync speech track with `seconds=auto` locks to its probed length
+        let (seconds, shape) = match (order.kind, &pictures.base, &control_video, &speech) {
+            (Kind::Video, _, Some(ctrl), _) if order.auto_seconds => {
                 let max_secs =
                     shot::effective_chain_frames(shot::MAX_CHAIN_CLIPS, false) / shot::FPS;
                 let auto_secs = ((ctrl.frames + shot::FPS / 2) / shot::FPS).clamp(1, max_secs);
                 (auto_secs, Shape::of(ctrl.width, ctrl.height))
             }
-            (Kind::Video, _, _) => (order.seconds, order.shape),
-            (Kind::Still, None, _) => (0, order.shape),
-            (Kind::Still, Some(base), _) => (0, Shape::of(base.width, base.height)),
+            (Kind::Video, _, None, Some(sp)) if order.auto_seconds => {
+                let max_secs =
+                    shot::effective_chain_frames(shot::MAX_CHAIN_CLIPS, false) / shot::FPS;
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let auto_secs = (sp.start_secs + sp.duration_secs)
+                    .round()
+                    .clamp(1.0, f64::from(max_secs)) as u32;
+                (auto_secs, order.shape)
+            }
+            (Kind::Video, _, _, _) => (order.seconds, order.shape),
+            (Kind::Still, None, _, _) => (0, order.shape),
+            (Kind::Still, Some(base), _, _) => (0, Shape::of(base.width, base.height)),
         };
         let mut refmods = Vec::with_capacity(order.refmods.len());
         for name in order.refmods {
@@ -3005,6 +3159,7 @@ impl Desk {
             loras,
             control_video,
             bgm,
+            speech,
             ripple: None,
         };
         // the first take is made with the job's models, the others with their own
@@ -3159,11 +3314,136 @@ impl Desk {
         }
     }
 
+    async fn resolve_speech_source(
+        &self,
+        source: SpeechSource,
+        meta: SpeechMeta,
+    ) -> Result<ResolvedSpeech, Refusal> {
+        match source {
+            SpeechSource::Upload { bytes, name } => {
+                let ext = crate::voice::valid_audio_ext(name.as_deref(), &bytes)
+                    .map_err(Refusal::SpeechUnusable)?;
+                Ok(ResolvedSpeech {
+                    bytes,
+                    ext: ext.to_owned(),
+                    name,
+                    text: meta.text,
+                    character: meta.character,
+                    voice_id: meta.voice_id,
+                    generation_id: None,
+                })
+            }
+            SpeechSource::VoiceGeneration(gen_id) => {
+                let client = self.voice.as_ref().ok_or(Refusal::VoiceStudioNotOffered)?;
+                let info = client
+                    .generation(gen_id)
+                    .await
+                    .map_err(Refusal::SpeechUnusable)?;
+                let bytes = client
+                    .generation_audio(gen_id)
+                    .await
+                    .map_err(Refusal::SpeechUnusable)?;
+                let ext = crate::voice::valid_audio_ext(Some("speech.wav"), &bytes)
+                    .map_err(Refusal::SpeechUnusable)?;
+                let display_name = info
+                    .character
+                    .as_deref()
+                    .map(|c| format!("{c} #{gen_id}.{ext}"))
+                    .or_else(|| Some(format!("voice-{gen_id}.{ext}")));
+                let text = meta
+                    .text
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| (!info.text.trim().is_empty()).then_some(info.text));
+                Ok(ResolvedSpeech {
+                    bytes,
+                    ext: ext.to_owned(),
+                    name: display_name,
+                    text,
+                    character: meta.character.or(info.character),
+                    voice_id: meta.voice_id.or(info.voice_id),
+                    generation_id: Some(gen_id),
+                })
+            }
+            SpeechSource::Job { id, file } => {
+                let prev = {
+                    let book = self.lock();
+                    book.jobs
+                        .iter()
+                        .find(|job| job.id == id)
+                        .and_then(|job| job.speech.clone())
+                };
+                let src = self
+                    .media_from_job(&id, &file)
+                    .ok_or_else(|| Refusal::SpeechUnusable("source speech file is gone".into()))?;
+                let bytes = std::fs::read(&src)
+                    .map_err(|e| Refusal::SpeechUnusable(format!("{}: {e}", src.display())))?;
+                let ext = crate::voice::valid_audio_ext(Some(&file), &bytes)
+                    .map_err(Refusal::SpeechUnusable)?;
+                Ok(ResolvedSpeech {
+                    bytes,
+                    ext: ext.to_owned(),
+                    name: prev.as_ref().and_then(|s| s.name.clone()).or(Some(file)),
+                    text: meta
+                        .text
+                        .or_else(|| prev.as_ref().and_then(|s| s.text.clone())),
+                    character: meta
+                        .character
+                        .or_else(|| prev.as_ref().and_then(|s| s.character.clone())),
+                    voice_id: meta
+                        .voice_id
+                        .or_else(|| prev.as_ref().and_then(|s| s.voice_id)),
+                    generation_id: prev.as_ref().and_then(|s| s.generation_id),
+                })
+            }
+        }
+    }
+
+    /// Keeps a locked lip-sync speech audio track in `dir` as `speech.<ext>`.
+    async fn keep_speech(
+        &self,
+        dir: &Path,
+        source: SpeechSource,
+        start_secs: f64,
+        meta: SpeechMeta,
+    ) -> Result<job::Speech, Refusal> {
+        let resolved = self.resolve_speech_source(source, meta).await?;
+        let file = format!("speech.{}", resolved.ext);
+        let dest = dir.join(&file);
+        keep_file(&dest, &resolved.bytes).map_err(|e| Refusal::Storage(e.to_string()))?;
+        let duration_secs = if let Some(dur) = crate::voice::parse_wav_duration(&resolved.bytes) {
+            dur
+        } else if self.ffmpeg {
+            export::probe_audio_duration(&dest)
+                .await
+                .map_err(|e| Refusal::SpeechUnusable(format!("invalid speech audio: {e}")))?
+        } else {
+            return Err(Refusal::SpeechUnusable(
+                "speech audio must be a valid WAV file when ffprobe is unavailable".into(),
+            ));
+        };
+        if !(duration_secs.is_finite() && duration_secs > 0.05) {
+            return Err(Refusal::SpeechUnusable(
+                "speech audio is too short or unreadable".into(),
+            ));
+        }
+        Ok(job::Speech {
+            file,
+            name: resolved.name,
+            text: resolved.text,
+            character: resolved.character,
+            voice_id: resolved.voice_id,
+            generation_id: resolved.generation_id,
+            duration_secs,
+            start_secs,
+        })
+    }
+
     fn media_from_job(&self, id: &str, file: &str) -> Option<PathBuf> {
         let book = self.lock();
         let job = book.jobs.iter().find(|job| job.id == id)?;
         let allowed = job.control_video.as_ref().is_some_and(|c| c.file == file)
-            || job.bgm.as_ref().is_some_and(|b| b.file == file);
+            || job.bgm.as_ref().is_some_and(|b| b.file == file)
+            || job.speech.as_ref().is_some_and(|s| s.file == file);
         if !allowed {
             return None;
         }
@@ -3188,6 +3468,16 @@ impl Desk {
         let job = book.jobs.iter().find(|job| job.id == id)?;
         let bgm = job.bgm.as_ref()?;
         let path = self.dir(job).join(&bgm.file);
+        path.is_file().then_some(path)
+    }
+
+    /// Returns the path to a job's kept lip-sync speech audio file (`GET /api/jobs/{id}/speech`).
+    #[must_use]
+    pub fn speech_file(&self, id: &str) -> Option<PathBuf> {
+        let book = self.lock();
+        let job = book.jobs.iter().find(|job| job.id == id)?;
+        let speech = job.speech.as_ref()?;
+        let path = self.dir(job).join(&speech.file);
         path.is_file().then_some(path)
     }
 
@@ -3531,6 +3821,7 @@ impl Desk {
             loras: Vec::new(),
             control_video: None,
             bgm: None,
+            speech: None,
             ripple: Some(spec),
         }
     }
@@ -3922,7 +4213,12 @@ impl Desk {
                 paid &= self.take_out(prompt).await;
             }
             for name in &owing.uploads {
-                paid &= self.comfy.upload(name, picture::blank()).await.is_ok();
+                let placeholder = if name.starts_with("vd-speech-") {
+                    crate::voice::silent_wav()
+                } else {
+                    picture::blank()
+                };
+                paid &= self.comfy.upload(name, placeholder).await.is_ok();
             }
             if paid {
                 let _ = std::fs::remove_file(&file);
@@ -4463,6 +4759,18 @@ impl Desk {
                     names.push(shot::chain_latent_upload_name(&job.id, take.n, k));
                 }
             }
+            if let Some(speech) = job.speech.as_ref()
+                && !take.is_post_pass()
+            {
+                let ext = speech.file.rsplit_once('.').map_or("wav", |(_, ext)| ext);
+                if clips > 1 {
+                    for k in 1..=clips {
+                        names.push(shot::speech_upload_name(&job.id, take.n, Some(k), "wav"));
+                    }
+                } else {
+                    names.push(shot::speech_upload_name(&job.id, take.n, None, ext));
+                }
+            }
         }
         names
     }
@@ -4819,12 +5127,17 @@ impl Desk {
         model::since(&mark, &work, |id| self.ours(id)) == Since::Nobody
     }
 
-    /// Overwrites uploaded input files in ComfyUI with a 1x1 transparent PNG when `clean_comfyui`
-    /// is enabled.
+    /// Overwrites uploaded input files in ComfyUI with a minimal blank placeholder when
+    /// `clean_comfyui` is enabled.
     async fn blank(&self, job: &Job) -> bool {
         let mut stay = 0;
         for name in self.uploads_of(job) {
-            if self.comfy.upload(&name, picture::blank()).await.is_err() {
+            let placeholder = if name.starts_with("vd-speech-") {
+                crate::voice::silent_wav()
+            } else {
+                picture::blank()
+            };
+            if self.comfy.upload(&name, placeholder).await.is_err() {
                 stay += 1;
             }
         }
@@ -5116,6 +5429,7 @@ impl Desk {
                 missed: &[],
                 refmod_hints: ask.refmod_hints,
                 control_video: ask.control_video,
+                speech_hint: ask.speech_hint,
             };
             match self.write_up_to(&init_ask, 2).await {
                 Ok(w) => (w, 1),
@@ -5221,6 +5535,7 @@ impl Desk {
                 missed: &[],
                 refmod_hints: run.ask.refmod_hints,
                 control_video: run.ask.control_video,
+                speech_hint: run.ask.speech_hint,
             };
             match self.write_up_to(&init_ask, max_tries).await {
                 Ok(w) => break w,
@@ -5552,12 +5867,20 @@ impl Desk {
                 let sights = self.sights(job, pictures.collect()).await?;
                 let refmod_hints = self.refmod_hints(&job.refmods).await;
                 let has_control = job.control_video.is_some();
-                let llm_auto_seconds = job.auto_seconds && !has_control;
+                let llm_auto_seconds = job.auto_seconds && !has_control && job.speech.is_none();
                 let allowed: &[u32] = if llm_auto_seconds {
                     &self.config.video.seconds
                 } else {
                     &[]
                 };
+                let speech_hint = job.speech.as_ref().map(|sp| {
+                    rewrite::format_speech_hint(
+                        sp.character.as_deref(),
+                        sp.text.as_deref(),
+                        sp.start_secs,
+                        sp.duration_secs,
+                    )
+                });
                 let ask = rewrite::Ask {
                     setting: &job.setting,
                     instruction: &job.instruction,
@@ -5570,6 +5893,7 @@ impl Desk {
                     missed: &[],
                     refmod_hints: &refmod_hints,
                     control_video: has_control,
+                    speech_hint: speech_hint.as_deref(),
                 };
                 let written = self.write_video(&ask).await?;
                 let effective_seconds = if llm_auto_seconds {
@@ -5584,7 +5908,10 @@ impl Desk {
                 };
                 let chosen = llm_auto_seconds.then_some(effective_seconds);
                 let refs = job.pictures.refs.len();
-                let clips = if let Some(target_frames) = job.control_target_frames() {
+                let clips = if let Some(target_frames) = job
+                    .control_target_frames()
+                    .or_else(|| job.speech_target_frames())
+                {
                     shot::chain_clips_for_frames(
                         target_frames,
                         job.pictures.last.is_some(),
@@ -5885,6 +6212,15 @@ impl Desk {
                 start_secs: b.start_secs,
             })
         });
+        let speech_path_buf = job.speech.as_ref().map(|s| self.dir(job).join(&s.file));
+        let speech_mux = job.speech.as_ref().and_then(|s| {
+            let p = speech_path_buf.as_deref()?;
+            (bgm_spec.is_none() && self.ffmpeg && p.is_file()).then_some(crate::join::SpeechMux {
+                path: p,
+                start_secs: s.start_secs,
+                duration_secs: s.duration_secs,
+            })
+        });
         let target_frames = job.control_target_frames();
         for (i, part) in parts.iter().enumerate() {
             if part.to <= midway.len() {
@@ -5907,6 +6243,11 @@ impl Desk {
                     export::concat_chain_with(&clip_paths, target_frames, bgm_spec, &joined_path)
                         .await
                         .map_err(&comfyui)?;
+                    if let Some(sp) = speech_mux {
+                        export::mux_speech(&joined_path, sp, &joined_path)
+                            .await
+                            .map_err(&comfyui)?;
+                    }
                 }
                 Some(joined_name)
             } else {
@@ -6024,6 +6365,11 @@ impl Desk {
                     export::concat_chain_with(&clip_paths, target_frames, bgm_spec, &final_path)
                         .await
                         .map_err(&comfyui)?;
+                    if let Some(sp) = speech_mux {
+                        export::mux_speech(&final_path, sp, &final_path)
+                            .await
+                            .map_err(&comfyui)?;
+                    }
                     self.remove_chain_files(job, take.n);
                     midway.clear();
                     let started = started.unwrap_or_else(Instant::now);
@@ -6075,17 +6421,24 @@ impl Desk {
                 }
             } else if !stage_upscale
                 && job.kind == Kind::Video
-                && (target_frames.is_some() || bgm_spec.is_some())
+                && (target_frames.is_some() || bgm_spec.is_some() || speech_mux.is_some())
             {
                 let local_path = self.dir(job).join(&made.file);
-                export::concat_chain_with(
-                    std::slice::from_ref(&local_path),
-                    target_frames,
-                    bgm_spec,
-                    &local_path,
-                )
-                .await
-                .map_err(&comfyui)?;
+                if target_frames.is_some() || bgm_spec.is_some() {
+                    export::concat_chain_with(
+                        std::slice::from_ref(&local_path),
+                        target_frames,
+                        bgm_spec,
+                        &local_path,
+                    )
+                    .await
+                    .map_err(&comfyui)?;
+                }
+                if let Some(sp) = speech_mux {
+                    export::mux_speech(&local_path, sp, &local_path)
+                        .await
+                        .map_err(&comfyui)?;
+                }
             }
             midway.extend(made.midway);
             if i + 1 == parts.len() {
@@ -6444,6 +6797,130 @@ impl Desk {
         Ok((uploaded, frame_count))
     }
 
+    /// Uploads a job's locked lip-sync speech audio (or its per-clip slice for chained videos) to
+    /// ComfyUI's `input/` directory for `LoadAudio` + `LTXVConcatAVLatent`. Returns `Ok(None)` when
+    /// a chained clip's time window does not overlap the speech audio.
+    async fn hand_over_speech(
+        &self,
+        job: &Job,
+        take_n: u32,
+        chain: Option<(usize, usize)>,
+        ran: &Mutex<Ran>,
+    ) -> Result<Option<(String, f64)>, String> {
+        let Some(speech) = job.speech.as_ref() else {
+            return Ok(None);
+        };
+        let src = self.dir(job).join(&speech.file);
+        if !src.is_file() {
+            return Err(format!("speech audio file missing: {}", src.display()));
+        }
+        let (name, bytes, start_secs) = if let Some((clip_idx, _total)) = chain {
+            let clip_start = f64::from(
+                u32::try_from(clip_idx.saturating_sub(1))
+                    .unwrap_or(0)
+                    .saturating_mul(shot::CHAIN_STEP_FRAMES),
+            ) / f64::from(shot::FPS);
+            let clip_dur = f64::from(shot::CHAIN_CLIP_FRAMES) / f64::from(shot::FPS);
+            let Some((trim_start, trim_dur, pad_lead)) = crate::voice::speech_clip_window(
+                clip_start,
+                clip_dur,
+                speech.start_secs,
+                speech.duration_secs,
+            ) else {
+                return Ok(None);
+            };
+            if !self.ffmpeg {
+                return Err("ffmpeg is required to slice speech audio for chained videos".into());
+            }
+            let slice_path = self
+                .dir(job)
+                .join(format!(".speech_slice_t{take_n}_c{clip_idx}.wav"));
+            export::slice_speech_audio(&src, trim_start, trim_dur, pad_lead, &slice_path).await?;
+            let bytes =
+                std::fs::read(&slice_path).map_err(|e| format!("{}: {e}", slice_path.display()));
+            let _ = std::fs::remove_file(&slice_path);
+            let name = shot::speech_upload_name(&job.id, take_n, Some(clip_idx), "wav");
+            (name, bytes?, 0.0)
+        } else {
+            let bytes = std::fs::read(&src).map_err(|e| format!("{}: {e}", src.display()))?;
+            let ext = speech.file.rsplit_once('.').map_or("wav", |(_, ext)| ext);
+            let name = shot::speech_upload_name(&job.id, take_n, None, ext);
+            (name, bytes, speech.start_secs)
+        };
+        {
+            let mut guard = ran
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.began = true;
+            if !guard.uploads.contains(&name) {
+                guard.uploads.push(name.clone());
+            }
+        }
+        let uploaded = self.comfy.upload(&name, bytes).await?;
+        Ok(Some((uploaded, start_secs)))
+    }
+
+    async fn generation_graph(
+        &self,
+        job: &Job,
+        take: &Take,
+        prompts: &[String],
+        ran: &Mutex<Ran>,
+        piece: &Piece,
+    ) -> Result<Value, Failure> {
+        let comfyui = failure(Stage::Comfyui);
+        let names = self.hand_over(job, ran).await.map_err(&comfyui)?;
+        let prev_latent = match piece.chain {
+            Some((clip_idx, _)) if clip_idx > 1 => Some(
+                self.hand_over_latent(job, take.n, clip_idx - 1, ran)
+                    .await
+                    .map_err(&comfyui)?,
+            ),
+            _ => None,
+        };
+        let handed_image = match (&piece.with, piece.handed.as_deref()) {
+            (With::Still(_), Some(file)) => Some(
+                self.hand_over_kept_image(job, file, ran)
+                    .await
+                    .map_err(&comfyui)?,
+            ),
+            _ => None,
+        };
+        let control_slice = if matches!(&piece.with, With::Video(_)) && job.control_video.is_some()
+        {
+            let (clip_idx, total) = piece.chain.unwrap_or((1, 1));
+            Some(
+                self.hand_over_control_slice(job, take.n, clip_idx, total, ran)
+                    .await
+                    .map_err(&comfyui)?,
+            )
+        } else {
+            None
+        };
+        let speech_upload = if matches!(&piece.with, With::Video(_)) && job.speech.is_some() {
+            self.hand_over_speech(job, take.n, piece.chain, ran)
+                .await
+                .map_err(&comfyui)?
+        } else {
+            None
+        };
+        Ok(self.graph(
+            job,
+            take,
+            prompts,
+            names,
+            prev_latent.as_deref(),
+            handed_image.as_deref(),
+            control_slice
+                .as_ref()
+                .map(|(name, frames)| (name.as_str(), *frames)),
+            speech_upload
+                .as_ref()
+                .map(|(name, start)| (name.as_str(), *start)),
+            piece,
+        ))
+    }
+
     /// Uploads a job's pictures and queues its graph under prompt `id`, and counts that on the
     /// job. The id is written down before the graph is sent, so a server that stops in
     /// between finds the prompt by it.
@@ -6472,46 +6949,8 @@ impl Desk {
                     .await?
             }
             With::Video(_) | With::Still(_) => {
-                let names = self.hand_over(job, ran).await.map_err(&comfyui)?;
-                let prev_latent = match piece.chain {
-                    Some((clip_idx, _)) if clip_idx > 1 => Some(
-                        self.hand_over_latent(job, take.n, clip_idx - 1, ran)
-                            .await
-                            .map_err(&comfyui)?,
-                    ),
-                    _ => None,
-                };
-                let handed_image = match (&piece.with, piece.handed.as_deref()) {
-                    (With::Still(_), Some(file)) => Some(
-                        self.hand_over_kept_image(job, file, ran)
-                            .await
-                            .map_err(&comfyui)?,
-                    ),
-                    _ => None,
-                };
-                let control_slice =
-                    if matches!(&piece.with, With::Video(_)) && job.control_video.is_some() {
-                        let (clip_idx, total) = piece.chain.unwrap_or((1, 1));
-                        Some(
-                            self.hand_over_control_slice(job, take.n, clip_idx, total, ran)
-                                .await
-                                .map_err(&comfyui)?,
-                        )
-                    } else {
-                        None
-                    };
-                self.graph(
-                    job,
-                    take,
-                    prompts,
-                    names,
-                    prev_latent.as_deref(),
-                    handed_image.as_deref(),
-                    control_slice
-                        .as_ref()
-                        .map(|(name, frames)| (name.as_str(), *frames)),
-                    piece,
-                )
+                self.generation_graph(job, take, prompts, ran, piece)
+                    .await?
             }
         };
         // from here on ComfyUI holds this model, or is about to, and the prompt is the desk's
@@ -6558,28 +6997,8 @@ impl Desk {
         Ok(queued)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn video_graph(
-        &self,
-        job: &Job,
-        take: &Take,
-        choice: &Choice,
-        prompts: &[String],
-        first: Option<&str>,
-        last: Option<&str>,
-        refs: &[String],
-        prev_latent: Option<&str>,
-        control_slice: Option<(&str, u32)>,
-        piece: &Piece,
-        stem: &str,
-    ) -> Value {
-        let mut effective = choice.clone();
-        if let Some(steps) = take.sample_steps {
-            effective.steps = steps;
-        }
-        let megapixels = take.megapixels.unwrap_or(self.config.video.megapixels);
-        let loras: Vec<crate::config::Lora> = job
-            .loras
+    fn resolve_video_loras(&self, names: &[String]) -> Vec<crate::config::Lora> {
+        names
             .iter()
             .filter_map(|name| {
                 self.config
@@ -6592,19 +7011,52 @@ impl Desk {
                         strength: lora.strength,
                     })
             })
-            .collect();
-        let control = control_slice.and_then(|(video, _)| {
-            let patch = self.config.video.controlnet.as_ref()?;
-            let strength = job
-                .control_video
-                .as_ref()
-                .map_or(patch.default_strength, |c| c.strength);
-            Some(shot::Control {
-                model_patch: &patch.model_patch,
-                video,
-                strength,
-            })
-        });
+            .collect()
+    }
+
+    fn resolve_video_control<'a>(
+        &'a self,
+        job: &Job,
+        control_slice: Option<(&'a str, u32)>,
+    ) -> Option<shot::Control<'a>> {
+        let (video, _) = control_slice?;
+        let patch = self.config.video.controlnet.as_ref()?;
+        let strength = job
+            .control_video
+            .as_ref()
+            .map_or(patch.default_strength, |c| c.strength);
+        Some(shot::Control {
+            model_patch: &patch.model_patch,
+            video,
+            strength,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn video_graph(
+        &self,
+        job: &Job,
+        take: &Take,
+        choice: &Choice,
+        prompts: &[String],
+        first: Option<&str>,
+        last: Option<&str>,
+        refs: &[String],
+        prev_latent: Option<&str>,
+        control_slice: Option<(&str, u32)>,
+        speech_upload: Option<(&str, f64)>,
+        piece: &Piece,
+        stem: &str,
+    ) -> Value {
+        let mut effective = choice.clone();
+        if let Some(steps) = take.sample_steps {
+            effective.steps = steps;
+        }
+        let megapixels = take.megapixels.unwrap_or(self.config.video.megapixels);
+        let loras = self.resolve_video_loras(&job.loras);
+        let control = self.resolve_video_control(job, control_slice);
+        let speech =
+            speech_upload.map(|(audio, start_secs)| shot::SpeechAudio { audio, start_secs });
         if let Some((clip_idx, total)) = piece.chain {
             let clip_prompt = job.background.apply_video(
                 prompts
@@ -6632,6 +7084,7 @@ impl Desk {
                     refmods: &job.refmods,
                     loras: &loras,
                     control,
+                    speech,
                     prefix: &video_prefix,
                 },
                 &shot::ChainClip {
@@ -6651,6 +7104,9 @@ impl Desk {
         } else {
             job::midway_prefix(stem, piece.part.from)
         };
+        let length_frames = control_slice
+            .map(|(_, frames)| frames)
+            .or_else(|| job.speech_target_frames());
         shot::graph(
             &self.config.model,
             &effective,
@@ -6658,7 +7114,7 @@ impl Desk {
                 prompt: &prompt,
                 seed: take.seed,
                 seconds: job.seconds,
-                length_frames: control_slice.map(|(_, frames)| frames),
+                length_frames,
                 shape: job.shape,
                 megapixels,
                 ref_image_size: take.ref_image_size,
@@ -6668,6 +7124,7 @@ impl Desk {
                 refmods: &job.refmods,
                 loras: &loras,
                 control,
+                speech,
                 prefix: &video_prefix,
             },
         )
@@ -6683,6 +7140,7 @@ impl Desk {
         prev_latent: Option<&str>,
         handed_image: Option<&str>,
         control_slice: Option<(&str, u32)>,
+        speech_upload: Option<(&str, f64)>,
         piece: &Piece,
     ) -> Value {
         let mut names = names.into_iter();
@@ -6709,6 +7167,7 @@ impl Desk {
                 &refs,
                 prev_latent,
                 control_slice,
+                speech_upload,
                 piece,
                 &stem,
             ),
@@ -6988,6 +7447,7 @@ fn imported_keyframe_job(
         loras: Vec::new(),
         control_video: None,
         bgm: None,
+        speech: None,
         ripple: None,
     }
 }

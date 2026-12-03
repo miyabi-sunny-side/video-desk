@@ -19,7 +19,8 @@ video-desk has no built-in authentication. Run it on a trusted local network or 
   - `p-h3-image` ([P-Image-OSS](https://huggingface.co/PrunaAI/P-Image-OSS-Comfy), node `PH3ImageConditioning`)
   - `qwen-image-2.1` ([Qwen-Image 2.1](https://github.com/QwenLM/Qwen-Image-2.1), nodes `TextEncodeQwenImage21` and `QwenImage21Cache`; optional `pixel_head` requires [ComfyUI-QwenImage21-PixelHead](https://github.com/Wither033/ComfyUI-QwenImage21-PixelHead))
 - Optional (upscaling): ComfyUI's native SeedVR2 nodes or an image upscale model (`upscale` block in `desk.yaml`).
-- Optional (joined MP4 export): `ffmpeg` and `ffprobe` on `PATH` with `libx264` and `aac` encoders.
+- Optional (locked character lip-sync speech): an external voice studio HTTP service (such as `irodori-server`, configured via `voice.url` in `desk.yaml`) or uploaded local WAV/audio files. Uses ComfyUI's built-in MiniMax H3 audio-latent locking (`LoadAudio`, `VAEEncodeAudio`, `SolidMask`, `SetLatentNoiseMask`, `LTXVConcatAVLatent`) with no extra custom nodes.
+- Optional (joined MP4 export): `ffmpeg` and `ffprobe` on `PATH` with `libx264` and `aac` encoders (also used to mux original lossless speech WAV onto finished takes and slice audio for multi-clip chains).
 - To build from source: Rust (version pinned in `rust-toolchain.toml`) and Node.js 24.
 
 ## Quick start
@@ -82,6 +83,9 @@ parallel_upscale: false              # optional: allow standalone upscales to ru
 llm:
   url: http://127.0.0.1:8000/v1      # OpenAI-compatible API root
   model: gemma                       # optional: model name when the LLM server exposes several
+
+voice:                               # optional: decoupled voice studio (irodori-server) for locked lip-sync speech
+  url: http://127.0.0.1:7860
 
 model:                               # single video model, or use `choices:` below for multiple
   text_encoder: qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors
@@ -234,6 +238,14 @@ Uploaded reference, start, end, and base images are automatically deduplicated a
 - Reusing a stored asset sends `asset:<id>` instead of re-uploading the file and tags the asset with the current label.
 - Unused assets can be removed from the library directly from the picker (`DELETE /api/assets/{id}`); existing jobs keep their own copies under `<state_dir>/jobs/<id>/`.
 
+### Locked character voice lip-sync (`voice`)
+
+Attach a fixed character speech track under **詳しい設定 → セリフ音声** in any video mode (`ラフ動画`, `本動画カット`, `ダンス`) to preserve the exact voice timbre while MiniMax H3 synchronizes mouth movements and acting to the waveform:
+
+- **Voice studio integration (`voice.url`)**: Opens a modal to synthesize new lines with registered speakers or pick from saved history on an external `irodori-server` instance over HTTP + WAV (no shared database).
+- **Local audio upload**: Works even without `voice.url` configured by selecting a local audio file (`.wav`, `.mp3`, `.flac`, `.ogg`, `.m4a`).
+- **Timing & lossless mux**: Specify an optional start offset (`開始秒`), let **おまかせ** fit the clip length (or multi-clip chain) to cover the speech, and let `ffmpeg` mux the original lossless WAV back onto finished takes while preserving H3 ambience outside the speech window.
+
 ### In-browser preview and MP4 download
 
 - Choose **動画をつなぐ** from a label tab menu (or the storyboard toolbar) to play the label's confirmed cuts (or all finished videos if no cuts exist) seamlessly back-to-back in the browser without creating a file.
@@ -295,11 +307,15 @@ If video-desk restarts while a take is running, it reconnects to ComfyUI by the 
 | `GET /api/jobs/{id}/video`, `GET /api/jobs/{id}/still` | Serve the adopted take's video (with range support) or PNG (`?download`) |
 | `GET /api/jobs/{id}/takes/{n}/video`, `.../still`, `.../midway/{k}` | Serve a specific take's media or intermediate step/clip |
 | `GET /api/jobs/{id}/pictures/{file}` | Serve an input image or its thumbnail (`first.thumb.jpg`) |
+| `GET /api/jobs/{id}/speech` | Serve the locked lip-sync speech audio attached to a video job |
+| `GET /api/voice/voices`, `GET /api/voice/voices/{id}/audio` | Proxy registered speakers and sample WAVs from the configured voice studio |
+| `GET /api/voice/generations`, `GET /api/voice/generations/{id}/audio` | Proxy saved speech history and WAVs from the configured voice studio |
+| `POST /api/voice/speech` | Synthesize a new speech line via the configured voice studio (`voice_id`, `text`, optional `speed`/`seed`) |
 | `GET/PUT/DELETE /api/hold` | Read, acquire, or release queue holds |
 | `POST /mcp` | Streamable HTTP MCP endpoint (`queue_status`, `queue_hold`, `queue_resume`) |
 | `GET /healthz`, `GET /api/health` | Liveness probe |
 
-Image fields on `POST /api/jobs` (`first`, `last`, `base`, repeatable `ref`) accept uploaded files as well as server-side references: `asset:<16-hex-id>`, `job:<id>/<file>`, `still:<id>`, or `still:<id>/<n>`.
+Image fields on `POST /api/jobs` (`first`, `last`, `base`, repeatable `ref`) accept uploaded files as well as server-side references: `asset:<16-hex-id>`, `job:<id>/<file>`, `still:<id>`, or `still:<id>/<n>`. The optional `speech` field accepts an uploaded audio file, `voice_gen:<id>` (when `voice.url` is set), or `job:<id>/<file>`, alongside optional `speech_start`, `speech_text`, `speech_character`, and `speech_voice_id`.
 
 ## Limits
 

@@ -898,6 +898,142 @@ async fn a_paused_video_runs_ripple_frame_edit_retake_cleanly(page: Arc<Page>, d
     );
 }
 
+async fn pick_synthesized_speech(page: &Page) {
+    click(
+        page,
+        "document.querySelector('details.more summary')",
+        Value::Null,
+    )
+    .await;
+    click(
+        page,
+        "desk.one('button', '声工房から選ぶ', document.querySelector('form.order'))",
+        Value::Null,
+    )
+    .await;
+    shows(page, "desk.dialog('声工房から選ぶ')", Value::Null).await;
+    page.until(
+        "voice modal prefills quoted dialogue",
+        "return desk.dialog('声工房から選ぶ')?.querySelector('textarea')?.value === 'こんにちは！';",
+        Value::Null,
+    )
+    .await;
+    for theme in ["dark", "light"] {
+        page.look(theme, 1280, 800).await;
+        nothing_spills(page, &format!("speech modal ({theme}, 1280px)")).await;
+        page.shot(&format!("speech-modal-{theme}-1280"), false)
+            .await;
+    }
+    page.look("dark", 1280, 800).await;
+    click(
+        page,
+        "desk.one('tab', /履歴から選ぶ/, desk.dialog('声工房から選ぶ'))",
+        Value::Null,
+    )
+    .await;
+    page.until(
+        "history row shows existing generation",
+        "return desk.dialog('声工房から選ぶ')?.textContent.includes('おはよう！') ?? false;",
+        Value::Null,
+    )
+    .await;
+    click(
+        page,
+        "desk.one('tab', '声を作る', desk.dialog('声工房から選ぶ'))",
+        Value::Null,
+    )
+    .await;
+    click(
+        page,
+        "desk.one('radio', 'れん', desk.dialog('声工房から選ぶ'))",
+        Value::Null,
+    )
+    .await;
+    click(
+        page,
+        "desk.one('button', '声を生成', desk.dialog('声工房から選ぶ'))",
+        Value::Null,
+    )
+    .await;
+    shows(
+        page,
+        "desk.one('button', 'この音声を使う', desk.dialog('声工房から選ぶ'))",
+        Value::Null,
+    )
+    .await;
+    click(
+        page,
+        "desk.one('button', 'この音声を使う', desk.dialog('声工房から選ぶ'))",
+        Value::Null,
+    )
+    .await;
+}
+
+/// Picking/synthesizing a character voice in the voice studio modal, attaching it as locked
+/// lip-sync speech, submitting a video job, and verifying its detail audio player across themes.
+async fn speech_studio_modal_and_locked_lipsync_video(page: Arc<Page>, desk: Arc<Rig>) {
+    page.look("dark", 1280, 800).await;
+    page.open(&desk.url("/")).await;
+    shows(&page, "desk.words()", Value::Null).await;
+    let initial_bar = page
+        .js(
+            "return document.querySelector('.speech-bar') !== null;",
+            Value::Null,
+        )
+        .await;
+    assert_eq!(initial_bar, json!(false), "speech bar hidden initially");
+
+    fill(
+        &page,
+        "desk.words()",
+        "カメラ目線で「こんにちは！」と微笑む",
+    )
+    .await;
+    pick_synthesized_speech(&page).await;
+
+    shows(&page, "document.querySelector('.speech-bar')", Value::Null).await;
+    fill(&page, "document.querySelector('.speech-bar input')", "0.5").await;
+    for (theme, width) in [("dark", 1280), ("light", 390)] {
+        page.look(theme, width, 800).await;
+        to_workbench(&page).await;
+        nothing_spills(&page, &format!("attached speech bar ({theme}, {width}px)")).await;
+        page.shot(&format!("speech-bar-{theme}-{width}"), false)
+            .await;
+    }
+    page.look("dark", 1280, 800).await;
+
+    click(&page, "desk.make()", Value::Null).await;
+    cards_are(&page, 1, true).await;
+    shows(&page, "desk.detail()", Value::Null).await;
+    click(&page, "desk.text('詳しく', desk.detail())", Value::Null).await;
+    shows(
+        &page,
+        "desk.detail().querySelector('audio.speech-audio')",
+        Value::Null,
+    )
+    .await;
+    let detail_ok = page
+        .js(
+            "const d = desk.detail(); \
+             const audio = d?.querySelector('audio.speech-audio'); \
+             return Boolean(audio && audio.getAttribute('src')?.endsWith('/speech') && d.textContent.includes('セリフ音声：') && d.textContent.includes('れん'));",
+            Value::Null,
+        )
+        .await;
+    assert_eq!(detail_ok, json!(true), "detail view shows speech player");
+    page.js(
+        "desk.detail()?.querySelector('audio.speech-audio')?.scrollIntoView({ block: 'center' });",
+        Value::Null,
+    )
+    .await;
+    for theme in ["dark", "light"] {
+        page.look(theme, 1280, 800).await;
+        nothing_spills(&page, &format!("speech detail ({theme}, 1280px)")).await;
+        page.shot(&format!("speech-detail-{theme}-1280"), false)
+            .await;
+    }
+}
+
 pub(super) const GROUPS: &[Group] = &[
     (
         set_up!(|_desk| {}),
@@ -950,6 +1086,13 @@ pub(super) const GROUPS: &[Group] = &[
         &[test!(
             "a photo turned by its EXIF data is upright in the slot and on the card",
             a_photo_turned_by_its_exif_data_is_upright_in_the_slot_and_on_the_card
+        )],
+    ),
+    (
+        set_up!(|_desk| {}),
+        &[test!(
+            "speech studio modal and locked lip-sync video render cleanly",
+            speech_studio_modal_and_locked_lipsync_video
         )],
     ),
     (

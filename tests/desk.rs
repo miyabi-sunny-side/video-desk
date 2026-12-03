@@ -52,6 +52,8 @@ struct Setup {
     refmod_zoning: bool,
     /// Whether `H3 Ripple` frame-edit propagation is configured under `video.ripple`.
     ripple: bool,
+    /// Whether the decoupled voice studio (`irodori-server`) is configured under `voice.url`.
+    voice_studio: bool,
 }
 
 /// The models the desk under test offers.
@@ -86,6 +88,7 @@ impl Default for Setup {
             still_background_removal: false,
             refmod_zoning: false,
             ripple: false,
+            voice_studio: false,
         }
     }
 }
@@ -270,8 +273,13 @@ impl Rig {
         } else {
             ""
         };
+        let voice = if setup.voice_studio || setup.offer == Offer::All {
+            format!("voice:\n  url: http://127.0.0.1:{}\n", rig.voice)
+        } else {
+            String::new()
+        };
         let yaml = format!(
-            "comfyui: http://127.0.0.1:{comfy}\n{clean}llm:\n  url: http://127.0.0.1:{llm}/v1\nmodel:\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n{video}{video_section}{stills}{still_upscale}{still_bg_remove}{upscale}",
+            "comfyui: http://127.0.0.1:{comfy}\n{clean}{voice}llm:\n  url: http://127.0.0.1:{llm}/v1\nmodel:\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n{video}{video_section}{stills}{still_upscale}{still_bg_remove}{upscale}",
             video = if matches!(setup.offer, Offer::Two | Offer::All) {
                 TWO
             } else {
@@ -1796,7 +1804,7 @@ async fn the_page_is_told_what_can_be_ordered() {
             "upscale_presets": [], "default_rough_upscale": null, "default_cut_upscale": null,
             "video_loras": [],
             "controlnet": false, "default_control_strength": null,
-            "ripple": false,
+            "ripple": false, "voice_studio": false,
             "models": [{"name": "unet", "unet": "unet.safetensors", "steps": 8, "sampler": "euler", "scheduler": "simple", "volume_db": 0}],
             "default_model": "unet",
             "image_models": [], "default_image_model": null, "max_still_pictures": 8,
@@ -9192,6 +9200,9 @@ mod samples {
         "templates",
         "templates-arranged",
         "upscaled",
+        "voice-generations",
+        "voice-speech",
+        "voice-voices",
     ];
 
     /// The words every job of the samples is ordered with: the page's stand-in puts its own
@@ -9654,6 +9665,33 @@ mod samples {
                 "DELETE",
                 "/api/refmods/moka",
                 Sent::Nothing,
+            )
+            .await;
+        samples
+            .ask(
+                &rig,
+                "voice-voices",
+                "GET",
+                "/api/voice/voices",
+                Sent::Nothing,
+            )
+            .await;
+        samples
+            .ask(
+                &rig,
+                "voice-generations",
+                "GET",
+                "/api/voice/generations",
+                Sent::Nothing,
+            )
+            .await;
+        samples
+            .ask(
+                &rig,
+                "voice-speech",
+                "POST",
+                "/api/voice/speech",
+                Sent::Json(json!({"voice_id": 1, "text": "おはよう！", "speed": 1.0})),
             )
             .await;
         samples
@@ -14028,5 +14066,269 @@ model:
             .await
             .unwrap();
         assert_eq!(pic_resp.status(), 200);
+    }
+
+    fn pcm_wav_1s() -> Vec<u8> {
+        let sr: u32 = 16_000;
+        let data_size = sr * 2;
+        let mut buf = Vec::with_capacity(44 + data_size as usize);
+        buf.extend_from_slice(b"RIFF");
+        buf.extend_from_slice(&(36 + data_size).to_le_bytes());
+        buf.extend_from_slice(b"WAVEfmt ");
+        buf.extend_from_slice(&16_u32.to_le_bytes());
+        buf.extend_from_slice(&1_u16.to_le_bytes());
+        buf.extend_from_slice(&1_u16.to_le_bytes());
+        buf.extend_from_slice(&sr.to_le_bytes());
+        buf.extend_from_slice(&(sr * 2).to_le_bytes());
+        buf.extend_from_slice(&2_u16.to_le_bytes());
+        buf.extend_from_slice(&16_u16.to_le_bytes());
+        buf.extend_from_slice(b"data");
+        buf.extend_from_slice(&data_size.to_le_bytes());
+        buf.resize(44 + data_size as usize, 0);
+        buf
+    }
+
+    #[tokio::test]
+    async fn voice_studio_unconfigured_is_graceful_and_local_wav_still_works() {
+        let client = reqwest::Client::new();
+        let bare = Rig::new().await;
+        let (st, info) = bare.get("/api/info").await;
+        assert_eq!(st, 200);
+        assert_eq!(info["voice_studio"], false);
+
+        let (st, voices) = bare.get("/api/voice/voices").await;
+        assert_eq!(st, 200);
+        assert_eq!(voices["available"], false);
+        assert_eq!(voices["voices"], json!([]));
+
+        let synth_resp = client
+            .post(bare.url("/api/voice/speech"))
+            .json(&json!({"voice_id": 1, "text": "こんにちは"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(synth_resp.status(), 503);
+        let err: Value = synth_resp.json().await.unwrap();
+        assert_eq!(err["error"], "voice_studio_not_offered");
+
+        let refused = client
+            .post(bare.url("/api/jobs"))
+            .multipart(words("「おはよう」と微笑む").text("speech", "voice_gen:10"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), 400);
+        let refused_body: Value = refused.json().await.unwrap();
+        assert_eq!(refused_body["error"], "voice_studio_not_offered");
+
+        let local_resp = client
+            .post(bare.url("/api/jobs"))
+            .multipart(
+                words("「おはよう」と微笑む").part(
+                    "speech",
+                    Part::bytes(pcm_wav_1s())
+                        .file_name("local.wav")
+                        .mime_str("audio/wav")
+                        .unwrap(),
+                ),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(local_resp.status(), 201);
+        let local_job: Value = local_resp.json().await.unwrap();
+        assert_eq!(local_job["speech"]["name"], "local.wav");
+        bare.reaches(local_job["id"].as_str().unwrap(), "done")
+            .await;
+    }
+
+    #[tokio::test]
+    async fn voice_studio_proxy_and_graceful_outage() {
+        let client = reqwest::Client::new();
+        let rig = Rig::set_up(Setup {
+            voice_studio: true,
+            ..Setup::default()
+        })
+        .await;
+        let (st, info) = rig.get("/api/info").await;
+        assert_eq!(st, 200);
+        assert_eq!(info["voice_studio"], true);
+
+        let (st, voices) = rig.get("/api/voice/voices").await;
+        assert_eq!(st, 200);
+        assert_eq!(voices["available"], true);
+        assert_eq!(voices["voices"].as_array().unwrap().len(), 2);
+        assert_eq!(voices["voices"][0]["name"], "あかり");
+
+        let (st, gens) = rig.get("/api/voice/generations").await;
+        assert_eq!(st, 200);
+        assert_eq!(gens["available"], true);
+        assert_eq!(gens["generations"][0]["id"], 10);
+
+        let sample_audio = client
+            .get(rig.url("/api/voice/voices/1/audio"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(sample_audio.status(), 200);
+        assert_eq!(
+            sample_audio.headers().get("content-type").unwrap(),
+            "audio/wav"
+        );
+        assert_eq!(&sample_audio.bytes().await.unwrap()[..4], b"RIFF");
+
+        let synth = client
+            .post(rig.url("/api/voice/speech"))
+            .json(&json!({"voice_id": 2, "text": "また明日ね", "speed": 1.15}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(synth.status(), 200);
+        let synth_body: Value = synth.json().await.unwrap();
+        let gen_id = synth_body["generation_id"].as_u64().unwrap();
+        assert!(gen_id >= 11);
+        assert_eq!(
+            synth_body["audio_url"],
+            format!("/api/voice/generations/{gen_id}/audio")
+        );
+        assert!(synth_body["duration_secs"].as_f64().unwrap() > 1.0);
+
+        let gen_audio = client
+            .get(rig.url(synth_body["audio_url"].as_str().unwrap()))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(gen_audio.status(), 200);
+        assert_eq!(&gen_audio.bytes().await.unwrap()[..4], b"RIFF");
+
+        rig.set("voice_down", "1");
+        let (st, down_voices) = rig.get("/api/voice/voices").await;
+        assert_eq!(st, 200);
+        assert_eq!(down_voices["available"], false);
+        assert!(down_voices["error"].as_str().is_some());
+        rig.clear("voice_down");
+    }
+
+    fn graph_classes(graph: &Value) -> Vec<&str> {
+        graph
+            .as_object()
+            .unwrap()
+            .values()
+            .filter_map(|n| n.get("class_type").and_then(Value::as_str))
+            .collect()
+    }
+
+    fn assert_speech_locked_graph(graph: &Value) {
+        let classes = graph_classes(graph);
+        for required in [
+            "LoadAudio",
+            "EmptyAudio",
+            "AudioConcat",
+            "VAEEncodeAudio",
+            "SolidMask",
+            "SetLatentNoiseMask",
+            "LTXVConcatAVLatent",
+        ] {
+            assert!(
+                classes.contains(&required),
+                "expected stock node {required} in speech-locked graph, got {classes:?}"
+            );
+        }
+        assert_eq!(
+            graph["speech_mask"]["inputs"]["value"], 0.0,
+            "locked speech audio noise mask must stay at 0.0"
+        );
+        assert!(
+            !classes.contains(&"AudioAdjustVolume"),
+            "locked speech must bypass model volume_db adjustment, got {classes:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn locked_speech_lip_sync_graph_mux_retake_and_clean_comfyui() {
+        let client = reqwest::Client::new();
+        let rig = Rig::set_up(Setup {
+            offer: Offer::Two,
+            voice_studio: true,
+            clean_comfyui: true,
+            ..Setup::default()
+        })
+        .await;
+
+        let resp = client
+            .post(rig.url("/api/jobs"))
+            .multipart(
+                with_model("カメラ目線で「おはよう！」と微笑む", "本体 B")
+                    .text("seconds", "auto")
+                    .text("speech", "voice_gen:10")
+                    .text("speech_start", "0.5"),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 201);
+        let job: Value = resp.json().await.unwrap();
+        let job_id = job["id"].as_str().unwrap().to_owned();
+        assert_eq!(job["speech"]["character"], "あかり");
+        assert_eq!(job["speech"]["text"], "おはよう！");
+        assert_eq!(job["speech"]["voice_id"], 1);
+        assert_eq!(job["speech"]["generation_id"], 10);
+        assert_eq!(job["speech"]["start_secs"], 0.5);
+        assert!(job["speech"]["duration_secs"].as_f64().unwrap() > 1.0);
+        rig.reaches(&job_id, "done").await;
+
+        let llm_calls = rig.posts("llm", "/v1/chat/completions");
+        let llm_texts = llm_calls.last().unwrap()["texts"].as_array().unwrap();
+        assert!(llm_texts.iter().any(|t| {
+            let s = t.as_str().unwrap_or("");
+            s.contains("あかり") && s.contains("おはよう！") && s.contains("0.5")
+        }));
+
+        let prompts = rig.posts("comfyui", "/prompt");
+        assert_speech_locked_graph(&prompts.last().unwrap()["prompt"]);
+
+        let speech_resp = client
+            .get(rig.url(&format!("/api/jobs/{job_id}/speech")))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(speech_resp.status(), 200);
+        let speech_bytes = speech_resp.bytes().await.unwrap();
+        assert_eq!(&speech_bytes[..4], b"RIFF");
+        assert!(speech_bytes.len() > 20_000);
+
+        let uploaded_speech = std::fs::read_dir(rig.path("input"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .find(|e| e.file_name().to_string_lossy().starts_with("vd-speech-"))
+            .expect("expected vd-speech-* file in ComfyUI input/");
+        assert!(uploaded_speech.metadata().unwrap().len() < 2_000);
+
+        let voice_calls_before = rig.calls("voice").len();
+        let retake_resp = client
+            .post(rig.url("/api/jobs"))
+            .multipart(
+                with_model("リテイク：ゆっくり頷く", "本体 A")
+                    .text("speech", format!("job:{job_id}/speech.wav"))
+                    .text("speech_character", "あかり")
+                    .text("speech_text", "おはよう！"),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(retake_resp.status(), 201);
+        let retake_id = retake_resp.json::<Value>().await.unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        rig.reaches(&retake_id, "done").await;
+        assert_eq!(rig.calls("voice").len(), voice_calls_before);
+
+        let plain_id = rig.ordered(words("風になびく草原")).await;
+        rig.reaches(&plain_id, "done").await;
+        let plain_prompts = rig.posts("comfyui", "/prompt");
+        let plain_classes = graph_classes(&plain_prompts.last().unwrap()["prompt"]);
+        assert!(!plain_classes.contains(&"LoadAudio"));
+        assert!(!plain_classes.contains(&"LTXVConcatAVLatent"));
     }
 }

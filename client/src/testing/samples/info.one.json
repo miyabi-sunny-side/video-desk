@@ -38,7 +38,8 @@
     "upscale_presets": [],
     "version": "0.0.0",
     "video_loras": [],
-    "video_megapixels": 0.4
+    "video_megapixels": 0.4,
+    "voice_studio": false
   },
   "status": 200,
   "type": "application/json"

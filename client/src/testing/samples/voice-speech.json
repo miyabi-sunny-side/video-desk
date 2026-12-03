@@ -1,0 +1,13 @@
+{
+  "asked": "POST /api/voice/speech",
+  "body": {
+    "audio_url": "/api/voice/generations/11/audio",
+    "duration_secs": 1.8,
+    "generation_id": 11,
+    "seed": "777",
+    "text": "おはよう！",
+    "voice_id": 1
+  },
+  "status": 200,
+  "type": "application/json"
+}

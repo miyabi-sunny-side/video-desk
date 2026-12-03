@@ -688,6 +688,13 @@ const situations: Record<
         context: "A girl stands on stage.",
       }),
     }),
+  "voice-voices": (desk) => desk.fetch("/api/voice/voices"),
+  "voice-generations": (desk) => desk.fetch("/api/voice/generations"),
+  "voice-speech": (desk) =>
+    desk.fetch("/api/voice/speech", {
+      method: "POST",
+      body: JSON.stringify({ voice_id: 1, text: "おはよう！", speed: 1.0 }),
+    }),
   "refmod-decoded": (desk) => {
     desk.refmodsAvailable = true;
     desk.refmods.push("alt/moka");

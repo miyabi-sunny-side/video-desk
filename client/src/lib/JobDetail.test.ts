@@ -1016,4 +1016,37 @@ describe("JobDetail (Director selection stage)", () => {
     expect(details!.textContent).toContain("アンカー 1（2.1秒・50f）");
     unmount();
   });
+
+  it("shows locked speech audio metadata and player inside 詳しく", () => {
+    const spoke = job(
+      "video",
+      "「おはよう！」と微笑む",
+      [take(1, "done", { model: MODEL })],
+      {
+        id: "sp1",
+        speech: {
+          file: "speech.wav",
+          name: "あかり_01.wav",
+          text: "おはよう！",
+          character: "あかり",
+          voice_id: 1,
+          generation_id: 42,
+          duration_secs: 2.8,
+          start_secs: 0.5,
+        },
+      },
+    );
+    const { container, unmount } = renderDetail(spoke);
+    const details = container.querySelector("details");
+    expect(details).not.toBeNull();
+    expect(details!.textContent).toContain("セリフ音声：");
+    expect(details!.textContent).toContain("あかり");
+    expect(details!.textContent).toContain("「おはよう！」");
+    expect(details!.textContent).toContain("2.8 秒");
+    expect(details!.textContent).toContain("開始 0.5 秒");
+    const audio =
+      details!.querySelector<HTMLAudioElement>("audio.speech-audio");
+    expect(audio?.getAttribute("src")).toBe("/api/jobs/sp1/speech");
+    unmount();
+  });
 });

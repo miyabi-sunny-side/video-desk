@@ -169,6 +169,18 @@ export interface Bgm {
   start_secs?: number;
 }
 
+/** Locked lip-sync speech audio attached to a video job. */
+export interface Speech {
+  file: string;
+  name?: string;
+  text?: string;
+  character?: string;
+  voice_id?: number;
+  generation_id?: number;
+  duration_secs?: number;
+  start_secs?: number;
+}
+
 /** A step of a still after its first: it changes the picture the step before it made. */
 export interface Step {
   instruction: string;
@@ -269,6 +281,8 @@ export interface Job {
   control_video?: ControlVideo;
   /** BGM audio track muxed onto finished takes of this video job. */
   bgm?: Bgm;
+  /** Locked lip-sync speech audio attached to this video job. */
+  speech?: Speech;
   /** Optional H3 Ripple frame-edit propagation spec (1..=2 edited anchor frames). */
   ripple?: RippleSpec;
   /** Whether the video length was chosen automatically by the LLM (`seconds=auto`). */
@@ -377,6 +391,8 @@ export interface Info {
   default_rough_upscale?: string | null;
   /** Default preset name for main-cut (`2 倍化`) upscaling. */
   default_cut_upscale?: string | null;
+  /** Whether a decoupled voice studio (`irodori-server`) is configured (`voice.url`). */
+  voice_studio?: boolean;
   /** The version of video-desk that answers. */
   version: string;
 }
@@ -1202,4 +1218,87 @@ export async function holdQueue(): Promise<Holding> {
 /** Lifts every hold: the queue goes on. */
 export async function resumeQueue(): Promise<Holding> {
   return send<Holding>("DELETE", "/api/hold");
+}
+
+/** One registered speaker from `irodori-server` proxied by `/api/voice/voices`. */
+export interface VoiceItem {
+  id: number;
+  name: string;
+  model: string;
+  caption: string;
+  created_at: string;
+}
+
+/** One saved speech generation from `irodori-server` proxied by `/api/voice/generations`. */
+export interface VoiceGeneration {
+  id: number;
+  created_at: string;
+  text: string;
+  character: string | null;
+  voice_id: number | null;
+  favorite: boolean;
+  saved: boolean;
+  seed: string;
+  speed: number;
+  model: string;
+}
+
+export interface VoiceListResponse {
+  available: boolean;
+  voices: VoiceItem[];
+  error?: string;
+}
+
+export interface VoiceGenerationsResponse {
+  available: boolean;
+  generations: VoiceGeneration[];
+  error?: string;
+}
+
+export interface VoiceSpeechRequest {
+  voice_id: number;
+  text: string;
+  speed?: number;
+  seed?: string;
+}
+
+export interface VoiceSpeechResult {
+  generation_id: number;
+  seed: string | null;
+  audio_url: string;
+  duration_secs: number | null;
+  voice_id: number;
+  text: string;
+}
+
+/** Lists registered character voices from the configured voice studio. */
+export async function fetchVoiceVoices(): Promise<VoiceListResponse> {
+  return json<VoiceListResponse>(await fetch("/api/voice/voices"));
+}
+
+/** Lists generated speech history from the configured voice studio. */
+export async function fetchVoiceGenerations(): Promise<VoiceGenerationsResponse> {
+  return json<VoiceGenerationsResponse>(await fetch("/api/voice/generations"));
+}
+
+/** Synthesizes a new locked speech line on the voice studio and returns its metadata and preview URL. */
+export async function synthesizeVoiceSpeech(
+  req: VoiceSpeechRequest,
+): Promise<VoiceSpeechResult> {
+  return send<VoiceSpeechResult>("POST", "/api/voice/speech", req);
+}
+
+/** Proxied WAV URL of a voice-studio generation. */
+export function voiceGenerationAudioUrl(id: number): string {
+  return `/api/voice/generations/${id}/audio`;
+}
+
+/** Proxied sample WAV URL of a registered voice-studio speaker. */
+export function voiceSampleAudioUrl(id: number): string {
+  return `/api/voice/voices/${id}/audio`;
+}
+
+/** Stored speech WAV URL attached to a video job. */
+export function jobSpeechUrl(id: string): string {
+  return `/api/jobs/${id}/speech`;
 }

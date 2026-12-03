@@ -1,7 +1,14 @@
 <script lang="ts">
   import { tick } from "svelte";
 
-  import type { Info, Job, RippleAnchorInput, Take, TakeOptions } from "./api";
+  import {
+    jobSpeechUrl,
+    type Info,
+    type Job,
+    type RippleAnchorInput,
+    type Take,
+    type TakeOptions,
+  } from "./api";
   import {
     formatCueClock,
     formatCueLocation,
@@ -20,6 +27,7 @@
     type RippleStillCandidate,
   } from "./ripple";
   import { shelf } from "./shelf.svelte";
+  import { formatSpeechLabel } from "./speech";
   import {
     byModel,
     choices,
@@ -2184,7 +2192,7 @@
       {/if}
 
       <!-- 4. Technical details & reference pictures (collapsed by default) -->
-      {#if pictures.length > 0 || (job.ripple?.anchors.length ?? 0) > 0 || job.failure || job.prompt || (job.clip_prompts?.length ?? 0) > 0 || (job.refmods?.length ?? 0) > 0 || (job.loras?.length ?? 0) > 0 || job.control_video || job.bgm || with_ || several}
+      {#if pictures.length > 0 || (job.ripple?.anchors.length ?? 0) > 0 || job.failure || job.prompt || (job.clip_prompts?.length ?? 0) > 0 || (job.refmods?.length ?? 0) > 0 || (job.loras?.length ?? 0) > 0 || job.control_video || job.bgm || job.speech || with_ || several}
         <details>
           <summary>詳しく</summary>
           {#if pictures.length > 0 || (job.ripple?.anchors.length ?? 0) > 0}
@@ -2284,6 +2292,24 @@
                 ? `（開始 ${job.bgm.start_secs} 秒）`
                 : ""}
             </p>
+          {/if}
+          {#if job.speech}
+            <div class="lines speech-detail">
+              <p class="meta speech-meta">
+                セリフ音声：<a
+                  href={jobSpeechUrl(job.id)}
+                  target="_blank"
+                  rel="noopener">{formatSpeechLabel(job.speech)}</a
+                >
+              </p>
+              <!-- svelte-ignore a11y_media_has_caption -->
+              <audio
+                class="speech-audio"
+                controls
+                preload="none"
+                src={jobSpeechUrl(job.id)}
+              ></audio>
+            </div>
           {/if}
           {#if with_}
             <p class="lines meta made">{with_}</p>
@@ -3432,4 +3458,19 @@
 
   .lines
     margin-top: var(--sp-2)
+
+  .speech-detail
+    display: flex
+    flex-direction: column
+    gap: var(--sp-1)
+
+  .speech-meta
+    margin: 0
+    white-space: normal
+    overflow-wrap: anywhere
+
+  .speech-audio
+    width: 100%
+    max-width: 360px
+    height: 32px
 </style>

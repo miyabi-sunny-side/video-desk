@@ -99,6 +99,38 @@ pub struct Ask<'a> {
     pub refmod_hints: &'a [(String, String)],
     /// When true, a `ControlNet` motion video drives choreography/timing frame-by-frame.
     pub control_video: bool,
+    /// Optional context describing a locked lip-sync speech track attached to this video.
+    pub speech_hint: Option<&'a str>,
+}
+
+/// Formats a concise English lip-sync context hint for the LLM when locked speech audio is
+/// attached to a video job.
+#[must_use]
+pub(crate) fn format_speech_hint(
+    character: Option<&str>,
+    text: Option<&str>,
+    start_secs: f64,
+    duration_secs: f64,
+) -> String {
+    let start = start_secs.max(0.0);
+    let end = start + duration_secs.max(0.0);
+    let mut parts = vec![format!(
+        "A locked lip-sync voice track is attached from {start:.2}s to {end:.2}s (duration {duration_secs:.2}s)."
+    )];
+    if let Some(name) = character.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(format!("Speaker voice: {name}."));
+    }
+    if let Some(line) = text.map(str::trim).filter(|s| !s.is_empty()) {
+        let single_line = line.replace(['\r', '\n'], " ");
+        parts.push(format!("Spoken words: \"{single_line}\"."));
+    }
+    parts.push(
+        "Show the speaking character moving their lips clearly in sync during that window; \
+         do not invent different spoken words or background music, and do NOT copy this note \
+         into \"setting\" or any step's \"words\"."
+            .to_owned(),
+    );
+    parts.join(" ")
 }
 
 /// Formats non-empty `(name, description)` `RefMod` hints as visual context for the LLM.
@@ -374,6 +406,9 @@ pub fn body(model: Option<&str>, ask: &Ask) -> Body {
     }
     if let Some(hints) = format_refmod_hints(ask.refmod_hints) {
         content.push(json!({"type": "text", "text": hints}));
+    }
+    if let Some(speech_hint) = ask.speech_hint.map(str::trim).filter(|s| !s.is_empty()) {
+        content.push(json!({"type": "text", "text": speech_hint}));
     }
     // the two parts the user wrote apart, each under its own head: none that is empty
     for (head, text) in [("Setting", ask.setting), ("Timeline", ask.instruction)] {
@@ -1174,6 +1209,7 @@ mod tests {
             missed: &[],
             refmod_hints: &[],
             control_video: false,
+            speech_hint: None,
         }
     }
 
@@ -2106,6 +2142,23 @@ mod tests {
         assert!(
             read_translated_cue(&reply(&json!({"cue": "   "}).to_string())).is_err(),
             "empty cue is refused"
+        );
+    }
+
+    #[test]
+    fn speech_hint_formats_timing_speaker_and_line_and_injects_into_body() {
+        let hint = format_speech_hint(Some("Aoi"), Some("こんにちは！"), 0.5, 3.2);
+        assert!(hint.contains("0.50s to 3.70s"));
+        assert!(hint.contains("Speaker voice: Aoi."));
+        assert!(hint.contains("Spoken words: \"こんにちは！\"."));
+        let mut ask = ask(&[]);
+        ask.speech_hint = Some(&hint);
+        let built = serde_json::to_value(body(None, &ask)).expect("JSON");
+        let parts = built["messages"][1]["content"].as_array().expect("parts");
+        assert!(
+            parts
+                .iter()
+                .any(|p| p["text"].as_str().is_some_and(|t| t.contains("lip-sync")))
         );
     }
 }

@@ -232,6 +232,14 @@ describe("applyCuesToJobPrompts & helpers", () => {
         strength: 1.2,
       },
       bgm: { file: "bgm.mp3", start_secs: 4.5 },
+      speech: {
+        file: "speech.wav",
+        text: "おはよう！",
+        character: "あかり",
+        voice_id: 3,
+        duration_secs: 3.2,
+        start_secs: 0.4,
+      },
       cut: true,
       between: ["kf-a", "kf-b"],
     };
@@ -266,5 +274,10 @@ describe("applyCuesToJobPrompts & helpers", () => {
     expect(form.get("control_strength")).toBe("1.2");
     expect(form.get("bgm_url")).toBe("job:j-dance/bgm.mp3");
     expect(form.get("bgm_start")).toBe("4.5");
+    expect(form.get("speech")).toBe("job:j-dance/speech.wav");
+    expect(form.get("speech_start")).toBe("0.4");
+    expect(form.get("speech_text")).toBe("おはよう！");
+    expect(form.get("speech_character")).toBe("あかり");
+    expect(form.get("speech_voice_id")).toBe("3");
   });
 });

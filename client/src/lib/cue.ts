@@ -407,6 +407,21 @@ export function directedOrderForm(
       form.set("bgm_start", String(job.bgm.start_secs));
     }
   }
+  if (job.speech) {
+    form.set("speech", `job:${job.id}/${job.speech.file}`);
+    if (job.speech.start_secs && job.speech.start_secs > 0) {
+      form.set("speech_start", String(job.speech.start_secs));
+    }
+    if (job.speech.text) {
+      form.set("speech_text", job.speech.text);
+    }
+    if (job.speech.character) {
+      form.set("speech_character", job.speech.character);
+    }
+    if (job.speech.voice_id && job.speech.voice_id > 0) {
+      form.set("speech_voice_id", String(job.speech.voice_id));
+    }
+  }
   if (opts.first) {
     form.append("first", opts.first, opts.first.name);
   }

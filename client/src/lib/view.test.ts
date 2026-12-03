@@ -2132,3 +2132,90 @@ describe("imageUrls", () => {
     ).toEqual([]);
   });
 });
+
+describe("locked speech audio in draft and orderForm", () => {
+  it("tracks speech attachment in untouched, unready, orderForm, and sameness", () => {
+    const base = emptyDraft(INFO);
+    expect(untouched(base)).toBe(true);
+
+    const withVoice: Draft = {
+      ...base,
+      instruction: "「おはよう！」と微笑む",
+      speechRef: "voice_gen:42",
+      speechStart: "0.5",
+      speechText: "おはよう！",
+      speechCharacter: "あかり",
+      speechVoiceId: 3,
+    };
+    expect(untouched(withVoice)).toBe(false);
+    expect(unready(withVoice, INFO)).toBeNull();
+
+    const badStart: Draft = { ...withVoice, speechStart: "-1" };
+    expect(unready(badStart, INFO)).toContain("0 以上");
+
+    const form = orderForm(withVoice, "default");
+    expect(form.get("speech")).toBe("voice_gen:42");
+    expect(form.get("speech_start")).toBe("0.5");
+    expect(form.get("speech_text")).toBe("おはよう！");
+    expect(form.get("speech_character")).toBe("あかり");
+    expect(form.get("speech_voice_id")).toBe("3");
+
+    const diffSpeech: Draft = { ...withVoice, speechRef: "voice_gen:43" };
+    expect(sameness(withVoice, "default")).not.toBe(
+      sameness(diffSpeech, "default"),
+    );
+
+    const wav = new File([new Uint8Array([1, 2, 3])], "line.wav", {
+      type: "audio/wav",
+    });
+    const withFile: Draft = {
+      ...base,
+      instruction: "話す",
+      speechFile: wav,
+      speechRef: "voice_gen:99",
+    };
+    expect(orderForm(withFile, "default").get("speech")).toBe(wav);
+  });
+
+  it("restores speech on draftFrom and clears it on followFrom", () => {
+    const spoke = job({
+      id: "20261203-120000-sp01",
+      speech: {
+        file: "speech.wav",
+        name: "あかり_01.wav",
+        text: "おはよう！",
+        character: "あかり",
+        voice_id: 3,
+        generation_id: 42,
+        duration_secs: 3.4,
+        start_secs: 0.5,
+      },
+    });
+    const edited = draftFrom(spoke, INFO, MODEL_A.name);
+    expect(edited.speechRef).toBe("job:20261203-120000-sp01/speech.wav");
+    expect(edited.speechAudioUrl).toBe("/api/jobs/20261203-120000-sp01/speech");
+    expect(edited.speechCharacter).toBe("あかり");
+    expect(edited.speechText).toBe("おはよう！");
+    expect(edited.speechVoiceId).toBe(3);
+    expect(edited.speechDurationSecs).toBe(3.4);
+    expect(edited.speechStart).toBe("0.5");
+
+    const followed = followFrom(spoke, INFO, MODEL_A.name);
+    expect(followed.speechRef).toBeUndefined();
+    expect(followed.speechFile).toBeUndefined();
+    expect(followed.speechAudioUrl).toBeUndefined();
+    expect(followed.speechStart).toBeUndefined();
+  });
+
+  it("maps speech refusal codes to Japanese messages", () => {
+    expect(refusalText("speech_unusable", "speech", "bad wav")).toContain(
+      "セリフ音声を読めません",
+    );
+    expect(
+      refusalText("speech_start_out_of_range", null, "negative"),
+    ).toContain("開始秒");
+    expect(
+      refusalText("voice_studio_not_offered", "speech", "not configured"),
+    ).toContain("声工房");
+  });
+});

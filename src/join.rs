@@ -421,6 +421,144 @@ pub fn fit_args(clips: &[(PathBuf, Facts)], frame: &Frame, out: &Path) -> Vec<Os
     args
 }
 
+/// What `ffprobe` is asked for one audio file; the file's name follows.
+pub const AUDIO_PROBE: [&str; 6] = [
+    "-v",
+    "error",
+    "-show_entries",
+    "stream=codec_type,duration:format=duration",
+    "-of",
+    "json",
+];
+
+/// Parses the duration in seconds of an audio file from `ffprobe` (`AUDIO_PROBE`).
+pub fn audio_duration(probe: &Value) -> Result<f64, String> {
+    let streams = probe["streams"].as_array().map_or(&[][..], Vec::as_slice);
+    let audio = streams
+        .iter()
+        .find(|s| s["codec_type"] == "audio")
+        .ok_or("it has no audio track")?;
+    let parse_dur = |v: &Value| {
+        v.as_str()
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|d| d.is_finite() && *d > 0.0)
+    };
+    parse_dur(&probe["format"]["duration"])
+        .or_else(|| parse_dur(&audio["duration"]))
+        .ok_or_else(|| "it tells no audio duration".into())
+}
+
+/// Optional locked lip-sync speech track spliced cleanly onto a finished video take.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpeechMux<'a> {
+    pub path: &'a Path,
+    pub start_secs: f64,
+    pub duration_secs: f64,
+}
+
+/// What `ffmpeg` is told to slice a speech audio window `[src_start .. src_start + duration)`
+/// into a 32 kHz stereo PCM WAV with optional `pad_lead` seconds of leading silence.
+#[must_use]
+pub fn speech_slice_args(
+    src: &Path,
+    src_start: f64,
+    duration: f64,
+    pad_lead: f64,
+    out: &Path,
+) -> Vec<OsString> {
+    let mut args = words(&["-nostdin", "-v", "error", "-y"]);
+    if src_start > 1e-4 {
+        args.push("-ss".into());
+        args.push(format!("{src_start:.6}").into());
+    }
+    args.push("-i".into());
+    args.push(src.into());
+    let mut filter = format!(
+        "aresample=32000,aformat=sample_fmts=s16:channel_layouts=stereo,atrim=duration={duration:.6},asetpts=PTS-STARTPTS"
+    );
+    if pad_lead > 1e-3 {
+        use std::fmt::Write as _;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let delay_ms = (pad_lead * 1000.0).round() as u64;
+        let _ = write!(filter, ",adelay={delay_ms}|{delay_ms}");
+    }
+    args.push("-af".into());
+    args.push(filter.into());
+    args.extend(words(&["-c:a", "pcm_s16le", "-f", "wav"]));
+    args.push(out.into());
+    args
+}
+
+/// What `ffmpeg` is told to replace the locked `[start_secs .. start_secs + duration_secs)` window
+/// of `video`'s audio track with the lossless original `speech` WAV while copying the video stream
+/// unchanged and keeping any H3-generated ambience outside the speech window.
+#[must_use]
+pub fn speech_mux_args(
+    video: &Path,
+    video_secs: f64,
+    has_video_audio: bool,
+    speech: SpeechMux<'_>,
+    out: &Path,
+) -> Vec<OsString> {
+    let mut args = words(&["-nostdin", "-v", "error", "-y", "-i"]);
+    args.push(video.into());
+    args.push("-i".into());
+    args.push(speech.path.into());
+
+    let start = speech.start_secs.max(0.0);
+    let end = (start + speech.duration_secs).min(video_secs);
+    let active_dur = (end - start).max(0.001);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let delay_ms = (start * 1000.0).round() as u64;
+    let full_cover = !has_video_audio || (start <= 1e-3 && end >= video_secs - 0.05);
+
+    let fc = if full_cover {
+        if delay_ms > 0 {
+            format!(
+                "[1:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,adelay={delay_ms}|{delay_ms},apad,atrim=duration={video_secs:.6},asetpts=PTS-STARTPTS[a]"
+            )
+        } else {
+            format!(
+                "[1:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=duration={video_secs:.6},asetpts=PTS-STARTPTS[a]"
+            )
+        }
+    } else {
+        let fade = 0.015_f64.min(active_dur / 4.0);
+        let fade_out = (active_dur - fade).max(0.0);
+        let sp_delay = if delay_ms > 0 {
+            format!(",adelay={delay_ms}|{delay_ms}")
+        } else {
+            String::new()
+        };
+        format!(
+            "[0:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=0:enable='between(t,{start:.6},{end:.6})',atrim=duration={video_secs:.6},asetpts=PTS-STARTPTS[bg];\
+             [1:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=duration={active_dur:.6},asetpts=PTS-STARTPTS,afade=t=in:st=0:d={fade:.4},afade=t=out:st={fade_out:.4}:d={fade:.4}{sp_delay},apad,atrim=duration={video_secs:.6},asetpts=PTS-STARTPTS[sp];\
+             [bg][sp]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.98[a]"
+        )
+    };
+
+    args.push("-filter_complex".into());
+    args.push(fc.into());
+    args.extend(words(&[
+        "-map",
+        "0:v:0",
+        "-c:v",
+        "copy",
+        "-map",
+        "[a]",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "192k",
+        "-movflags",
+        "+faststart",
+        "-f",
+        "mp4",
+    ]));
+    args.push(out.into());
+    args
+}
+
 /// Optional BGM audio track muxed onto a finished video take.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BgmSpec<'a> {
@@ -1143,5 +1281,91 @@ mod tests {
         assert!(fc.contains("trim=start_frame=184"));
         assert!(fc.contains("[vpre][vmid][vpost]concat=n=3:v=1:a=0[vout]"));
         assert!(text.windows(2).any(|w| w[0] == "-map" && w[1] == "0:a:0?"));
+    }
+
+    #[test]
+    fn speech_audio_probe_slice_and_mux_args() {
+        let probe = serde_json::json!({
+            "streams": [{"codec_type": "audio", "duration": "3.720000"}],
+            "format": {"duration": "3.720000"}
+        });
+        assert!((audio_duration(&probe).unwrap() - 3.72).abs() < 1e-6);
+        assert!(audio_duration(&serde_json::json!({"streams": []})).is_err());
+
+        let slice = speech_slice_args(
+            Path::new("/tmp/speech.wav"),
+            1.25,
+            3.5,
+            0.5,
+            Path::new("/tmp/slice.wav"),
+        );
+        let slice_txt: Vec<String> = slice
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            slice_txt
+                .windows(2)
+                .any(|w| w[0] == "-ss" && w[1] == "1.250000")
+        );
+        assert!(
+            slice_txt
+                .iter()
+                .any(|s| s.contains("atrim=duration=3.500000"))
+        );
+        assert!(slice_txt.iter().any(|s| s.contains("adelay=500|500")));
+
+        // Full coverage: direct audio track replacement with -c:v copy
+        let full = speech_mux_args(
+            Path::new("/tmp/vid.mp4"),
+            3.75,
+            true,
+            SpeechMux {
+                path: Path::new("/tmp/speech.wav"),
+                start_secs: 0.0,
+                duration_secs: 3.72,
+            },
+            Path::new("/tmp/out.mp4"),
+        );
+        let full_txt: Vec<String> = full
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            full_txt
+                .windows(2)
+                .any(|w| w[0] == "-c:v" && w[1] == "copy")
+        );
+        assert!(
+            full_txt
+                .iter()
+                .any(|s| s.contains("[1:a:0]aresample=48000"))
+        );
+        assert!(!full_txt.iter().any(|s| s.contains("amix")));
+
+        // Partial coverage: mutes [0:a] only inside [0.5, 2.5) and mixes original speech WAV
+        let partial = speech_mux_args(
+            Path::new("/tmp/vid.mp4"),
+            5.17,
+            true,
+            SpeechMux {
+                path: Path::new("/tmp/speech.wav"),
+                start_secs: 0.5,
+                duration_secs: 2.0,
+            },
+            Path::new("/tmp/out.mp4"),
+        );
+        let partial_txt: Vec<String> = partial
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let fc_idx = partial_txt
+            .iter()
+            .position(|a| a == "-filter_complex")
+            .expect("fc");
+        let fc = &partial_txt[fc_idx + 1];
+        assert!(fc.contains("between(t,0.500000,2.500000)"));
+        assert!(fc.contains("adelay=500|500"));
+        assert!(fc.contains("amix=inputs=2"));
     }
 }

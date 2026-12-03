@@ -79,9 +79,10 @@ pub struct Rig {
     fakes: Child,
     server: Option<Child>,
     pub port: u16,
-    /// The ports of the stand-ins for ComfyUI and the LLM.
+    /// The ports of the stand-ins for ComfyUI, the LLM, and the voice studio (`irodori-server`).
     pub comfy: u16,
     pub llm: u16,
+    pub voice: u16,
     /// The `PATH` the desk is started with, when it is not the one of the tests.
     pub tools: Option<OsString>,
     pub http: reqwest::Client,
@@ -103,7 +104,7 @@ impl Rig {
         let mut tries = 0..TRIES;
         let (ports, fakes) = loop {
             assert!(tries.next().is_some(), "the stand-ins did not start");
-            let ports: Vec<u16> = (0..2).map(|_| free_port()).collect();
+            let ports: Vec<u16> = (0..3).map(|_| free_port()).collect();
             let mut fakes = Command::new("python3")
                 .arg(format!("{SUPPORT}/fakes.py"))
                 .arg(dir.path())
@@ -124,6 +125,7 @@ impl Rig {
             port: free_port(),
             comfy: ports[0],
             llm: ports[1],
+            voice: ports[2],
             tools: None,
             http: reqwest::Client::new(),
         }

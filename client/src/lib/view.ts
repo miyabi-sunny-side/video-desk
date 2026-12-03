@@ -38,6 +38,7 @@ export function backgroundLabel(bg: Background | undefined): string {
       ?.label ?? "風景一体"
   );
 }
+import { validateSpeechDraft } from "./speech";
 import { blank, rowsOf, says, sent, sentAt, type DraftStep } from "./steps";
 import {
   createModeFromJob,
@@ -123,6 +124,26 @@ export interface Draft {
   bgmUrl?: string;
   /** Start offset in seconds for BGM audio as entered text (empty = 0). */
   bgmStart?: string;
+  /** Uploaded locked lip-sync speech audio file. */
+  speechFile?: File | null;
+  /** Voice-studio (`voice_gen:<id>`) or job (`job:<id>/<file>`) speech reference. */
+  speechRef?: string;
+  /** Display label/filename of the attached speech track. */
+  speechLabel?: string;
+  /** Preview audio URL (proxied `/api/voice/...`, `/api/jobs/.../speech`, or blob URL). */
+  speechAudioUrl?: string;
+  /** Blob URL owned by this draft for an uploaded `speechFile` (revoked on replace/clear/destroy). */
+  speechObjectUrl?: string;
+  /** Known duration of the attached speech audio in seconds. */
+  speechDurationSecs?: number;
+  /** Optional dialogue transcript forwarded as LLM lip-sync hint and stored on the job. */
+  speechText?: string;
+  /** Optional speaker/character display name stored on the job. */
+  speechCharacter?: string;
+  /** Optional `irodori-server` voice id stored on the job. */
+  speechVoiceId?: number;
+  /** Start offset in seconds for locked speech audio as entered text (empty = 0). */
+  speechStart?: string;
   /** How many rounds of the checked model(s) to queue at once (1, 3, or 5). */
   count?: number;
   /** When creating a Storyboard video cut bridging two keyframes: `[start_kf_id, end_kf_id]`. */
@@ -228,6 +249,8 @@ export function untouched(draft: Draft): boolean {
     draft.controlStrength ?? "",
     draft.bgmUrl ?? "",
     draft.bgmStart ?? "",
+    draft.speechRef ?? "",
+    draft.speechStart ?? "",
   ].some((text) => text.trim() !== "");
   const picked =
     draft.first ||
@@ -236,7 +259,8 @@ export function untouched(draft: Draft): boolean {
     (draft.refmods?.length ?? 0) > 0 ||
     (draft.loras?.length ?? 0) > 0 ||
     Boolean(draft.controlVideo) ||
-    Boolean(draft.bgmFile);
+    Boolean(draft.bgmFile) ||
+    Boolean(draft.speechFile);
   return !written && !picked && draft.steps.every(blank);
 }
 
@@ -419,6 +443,22 @@ export function draftFrom(
               : "",
         }
       : {}),
+    ...(job.kind === "video" && job.speech
+      ? {
+          speechFile: null,
+          speechRef: `job:${job.id}/${job.speech.file}`,
+          speechLabel: job.speech.name ?? job.speech.file,
+          speechAudioUrl: `/api/jobs/${job.id}/speech`,
+          speechDurationSecs: job.speech.duration_secs,
+          speechText: job.speech.text,
+          speechCharacter: job.speech.character,
+          speechVoiceId: job.speech.voice_id,
+          speechStart:
+            job.speech.start_secs && job.speech.start_secs > 0
+              ? String(job.speech.start_secs)
+              : "",
+        }
+      : {}),
     count: 1,
     between: job.between ?? null,
     first: null,
@@ -451,6 +491,16 @@ export function followFrom(
     bgmFile: _bgmFile,
     bgmUrl: _bgmUrl,
     bgmStart: _bgmStart,
+    speechFile: _speechFile,
+    speechRef: _speechRef,
+    speechLabel: _speechLabel,
+    speechAudioUrl: _speechAudioUrl,
+    speechObjectUrl: _speechObjectUrl,
+    speechDurationSecs: _speechDurationSecs,
+    speechText: _speechText,
+    speechCharacter: _speechCharacter,
+    speechVoiceId: _speechVoiceId,
+    speechStart: _speechStart,
     ...rest
   } = draftFrom(job, info, model, imageModel);
   return {
@@ -822,6 +872,12 @@ export function unready(draft: Draft, info: Info): string | null {
   ) {
     return "お手本動画（ファイルまたは URL）を指定してください";
   }
+  if (draft.kind === "video") {
+    const speechProblem = validateSpeechDraft(draft);
+    if (speechProblem !== null) {
+      return speechProblem;
+    }
+  }
   return null;
 }
 
@@ -887,6 +943,25 @@ function ordered(
       }
       if (draft.bgmStart?.trim()) {
         fields.push(["bgm_start", draft.bgmStart.trim()]);
+      }
+    }
+    if (draft.speechFile) {
+      fields.push(["speech", draft.speechFile]);
+    } else if (draft.speechRef?.trim()) {
+      fields.push(["speech", draft.speechRef.trim()]);
+    }
+    if (draft.speechFile || draft.speechRef?.trim()) {
+      if (draft.speechStart?.trim()) {
+        fields.push(["speech_start", draft.speechStart.trim()]);
+      }
+      if (draft.speechText?.trim()) {
+        fields.push(["speech_text", draft.speechText.trim()]);
+      }
+      if (draft.speechCharacter?.trim()) {
+        fields.push(["speech_character", draft.speechCharacter.trim()]);
+      }
+      if (draft.speechVoiceId && draft.speechVoiceId > 0) {
+        fields.push(["speech_voice_id", String(draft.speechVoiceId)]);
       }
     }
   }
@@ -1294,6 +1369,18 @@ export function refusalText(
       return "完成した動画テイクに対してのみコマ編集を実行できます";
     case "picture":
       return `${slotName(slot)}を読めません（PNG・JPEG・WebP の絵を選んでください）`;
+    case "speech_unusable":
+      return message
+        ? `セリフ音声を読めません（${message}）`
+        : "セリフ音声を読めません（WAV・MP3・FLAC・OGG・M4A を選んでください）";
+    case "speech_start_out_of_range":
+      return "セリフ音声の開始秒は 0 以上の数値で入力してください";
+    case "voice_studio_not_offered":
+      return "この受付では声工房（irodori-server）の連携設定がありません";
+    case "voice_studio_error":
+      return message
+        ? `声工房と通信できませんでした（${message}）`
+        : "声工房と通信できませんでした";
     default:
       return message;
   }
