@@ -9112,10 +9112,13 @@ mod samples {
         "hold-lifted",
         "hold-placed",
         "hold.agent",
+        "image-desk-album",
         "image-desk-characters",
         "image-desk-finals",
         "image-desk-finals.unreachable",
         "image-desk-imported",
+        "image-desk-labels",
+        "image-desk-labels.outdated",
         "info",
         "info.one",
         "jobs.cancelled",
@@ -9742,6 +9745,35 @@ mod samples {
                 Sent::Json(json!({"pictures": [5, 3], "label": "default"})),
             )
             .await;
+        samples
+            .ask(
+                &rig,
+                "image-desk-labels",
+                "GET",
+                "/api/image-desk/labels",
+                Sent::Nothing,
+            )
+            .await;
+        samples
+            .ask(
+                &rig,
+                "image-desk-album",
+                "GET",
+                "/api/image-desk/album?labels=1",
+                Sent::Nothing,
+            )
+            .await;
+        rig.set("image_desk_old", "");
+        samples
+            .ask(
+                &rig,
+                "image-desk-labels.outdated",
+                "GET",
+                "/api/image-desk/labels",
+                Sent::Nothing,
+            )
+            .await;
+        rig.clear("image_desk_old");
         // image-desk stopped: nothing listens where the settings say it is
         rig.stop_server();
         let settings = std::fs::read_to_string(rig.path("desk.yaml")).unwrap();
@@ -14505,6 +14537,8 @@ mod image_desk {
         for path in [
             "/api/image-desk/finals",
             "/api/image-desk/finals/1/small",
+            "/api/image-desk/labels",
+            "/api/image-desk/album",
             "/api/image-desk/characters",
             "/api/image-desk/characters/1",
         ] {
@@ -14599,6 +14633,94 @@ mod image_desk {
             (status, &answer["error"]),
             (404, &json!("image_desk_not_found"))
         );
+    }
+
+    #[tokio::test]
+    async fn the_album_is_relayed_by_its_labels_a_page_at_a_time() {
+        let rig = desk().await;
+        let (status, labels) = rig.get("/api/image-desk/labels").await;
+        assert_eq!(status, 200, "{labels}");
+        assert_eq!(
+            labels,
+            json!({"labels": [
+                {"id": 1, "name": "海", "reading": "うみ", "count": 2},
+                {"id": 2, "name": "建物", "reading": "たてもの", "count": 1},
+            ], "album": 3})
+        );
+        let ids = |album: &Value| {
+            album["pictures"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|one| one["id"].as_u64().unwrap())
+                .collect::<Vec<_>>()
+        };
+        let (status, whole) = rig.get("/api/image-desk/album").await;
+        assert_eq!(status, 200, "{whole}");
+        assert_eq!(
+            (ids(&whole), &whole["total"], &whole["limit"]),
+            (vec![12, 7, 5], &json!(3), &json!(50)),
+            "the last put in first"
+        );
+        assert_eq!(
+            whole["pictures"][1],
+            json!({
+                "id": 7, "kind": "edit", "width": 48, "height": 32, "model": "anima-turbo",
+                "name": null, "created_unix": 1_764_800_007, "added_unix": 1_764_900_000,
+                "small": "/api/image-desk/finals/7/small",
+                "labels": [{"id": 1, "name": "海"}, {"id": 2, "name": "建物"}],
+            })
+        );
+        let (_, both) = rig.get("/api/image-desk/album?labels=1,2").await;
+        assert_eq!(ids(&both), [7], "every label asked for");
+        let (_, sea) = rig
+            .get("/api/image-desk/album?labels=1&offset=1&limit=1")
+            .await;
+        assert_eq!(
+            (ids(&sea), &sea["total"], &sea["offset"]),
+            (vec![7], &json!(2), &json!(1))
+        );
+        let (_, brought) = rig.get("/api/image-desk/album?kind=import").await;
+        assert_eq!(ids(&brought), [5]);
+        let asked: Vec<Value> = rig
+            .calls("image-desk")
+            .iter()
+            .map(|call| call["path"].clone())
+            .collect();
+        assert_eq!(
+            asked,
+            [
+                "/api/labels",
+                "/api/album?offset=0&limit=50",
+                "/api/album?offset=0&limit=50&labels=1,2",
+                "/api/album?offset=1&limit=1&labels=1",
+                "/api/album?offset=0&limit=50&kind=import",
+            ]
+        );
+        for path in [
+            "/api/image-desk/album?labels=sea",
+            "/api/image-desk/album?kind=video",
+        ] {
+            let (status, answer) = rig.get(path).await;
+            assert_eq!(
+                (status, &answer["error"]),
+                (400, &json!("invalid")),
+                "{path}"
+            );
+        }
+
+        // an image-desk of a version before the album: it says so, and the shelf goes on
+        rig.set("image_desk_old", "");
+        for path in ["/api/image-desk/labels", "/api/image-desk/album"] {
+            let (status, answer) = rig.get(path).await;
+            assert_eq!(
+                (status, &answer["error"]),
+                (502, &json!("image_desk_outdated")),
+                "{path}"
+            );
+        }
+        let (status, _) = rig.get("/api/image-desk/finals").await;
+        assert_eq!(status, 200, "the shelf as ever");
     }
 
     #[tokio::test]

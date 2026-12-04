@@ -3,7 +3,7 @@
 // the samples to what the desk answers, and these keep the stand-in to the samples.
 import { describe, expect, it } from "vitest";
 
-import type { Asset, Job } from "../lib/api";
+import type { Asset, DeskAlbumPicture, Job } from "../lib/api";
 import api from "../lib/api.ts?raw";
 import {
   fakeDesk,
@@ -699,6 +699,30 @@ const situations: Record<
       sample("image-desk-finals.unreachable"),
     );
     return desk.fetch("/api/image-desk/finals");
+  },
+  "image-desk-labels": (desk) => {
+    desk.info.image_desk = true;
+    desk.album.push(
+      ...sample<{ pictures: DeskAlbumPicture[] }>("image-desk-album").body
+        .pictures,
+    );
+    return desk.fetch("/api/image-desk/labels");
+  },
+  "image-desk-labels.outdated": (desk) => {
+    desk.info.image_desk = true;
+    desk.fails(
+      "GET /api/image-desk/labels",
+      sample("image-desk-labels.outdated"),
+    );
+    return desk.fetch("/api/image-desk/labels");
+  },
+  "image-desk-album": (desk) => {
+    desk.info.image_desk = true;
+    desk.album.push(
+      ...sample<{ pictures: DeskAlbumPicture[] }>("image-desk-album").body
+        .pictures,
+    );
+    return desk.fetch("/api/image-desk/album?labels=1");
   },
   "image-desk-characters": (desk) => {
     desk.info.image_desk = true;

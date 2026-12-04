@@ -167,6 +167,10 @@ describe("deskTrouble", () => {
       text: "image-desk がエラーを返しました",
       detail: "unavailable",
     });
+    expect(refused("image_desk_outdated", "no such route")).toEqual({
+      text: "image-desk が古い版で、この機能がありません",
+      detail: "no such route",
+    });
     expect(refused("image_desk_not_found", "no finished picture 3")).toEqual({
       text: "image-desk にその絵がありません",
       detail: "no finished picture 3",

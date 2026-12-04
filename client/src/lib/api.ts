@@ -779,6 +779,53 @@ export interface DeskHeld {
   small: string;
 }
 
+/** A label of image-desk's album, with how many pictures bear it. */
+export interface DeskLabel {
+  id: number;
+  name: string;
+  reading: string | null;
+  count: number;
+}
+
+/** A picture of image-desk's album: a finished picture with its labels and when it was put in. */
+export interface DeskAlbumPicture extends DeskFinal {
+  labels: { id: number; name: string }[];
+  added_unix: number;
+}
+
+/** One page of image-desk's album, the last put in first; `total` pictures are of what was asked for. */
+export interface DeskAlbum {
+  pictures: DeskAlbumPicture[];
+  total: number;
+  offset: number;
+  limit: number;
+}
+
+/** The labels of image-desk's album, and how many pictures it holds. `Refused` says why there are none (`image_desk_outdated`: an image-desk of a version before the album). */
+export async function fetchDeskLabels(): Promise<{
+  labels: DeskLabel[];
+  album: number;
+}> {
+  return taken(await fetch("/api/image-desk/labels"));
+}
+
+/** A page of image-desk's album: the pictures that bear every label of `labels`, from `offset` on. */
+export async function fetchAlbum(
+  labels: number[],
+  offset = 0,
+): Promise<DeskAlbum> {
+  const asked = new URLSearchParams();
+  if (labels.length > 0) {
+    asked.set("labels", labels.join(","));
+  }
+  if (offset > 0) {
+    asked.set("offset", String(offset));
+  }
+  return taken<DeskAlbum>(
+    await fetch(`/api/image-desk/album?${asked.toString()}`),
+  );
+}
+
 /** A character of image-desk: a name and the pictures that show it, in their order. */
 export interface DeskCharacter {
   id: number;

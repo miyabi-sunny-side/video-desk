@@ -1,0 +1,9 @@
+{
+  "asked": "GET /api/image-desk/labels",
+  "body": {
+    "error": "image_desk_outdated",
+    "message": "image-desk has no such route: it is of a version before it"
+  },
+  "status": 502,
+  "type": "application/json"
+}

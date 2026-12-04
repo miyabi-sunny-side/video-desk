@@ -7,8 +7,10 @@
 import {
   PAGE_VERSION,
   type Asset,
+  type DeskAlbumPicture,
   type DeskCharacter,
   type DeskFinal,
+  type DeskLabel,
   type Export,
   type Flow,
   type Hold,
@@ -259,6 +261,8 @@ const ROUTES = [
   "GET /api/voice/generations",
   "POST /api/voice/speech",
   "GET /api/image-desk/finals",
+  "GET /api/image-desk/labels",
+  "GET /api/image-desk/album",
   "GET /api/image-desk/characters",
   "POST /api/image-desk/import",
 ] as const;
@@ -408,6 +412,11 @@ export function fakeDesk(options: { info?: string } = {}) {
   const characters: DeskCharacter[] = sample<{ characters: DeskCharacter[] }>(
     "image-desk-characters",
   ).body.characters;
+  /** image-desk's labels, and the pictures of its album, the last put in first: none until a test puts some in. */
+  const deskLabels: DeskLabel[] = sample<{ labels: DeskLabel[] }>(
+    "image-desk-labels",
+  ).body.labels;
+  const album: DeskAlbumPicture[] = [];
 
   function buildRefmodItem(name: string): RefmodItem {
     const existing = refmodItems.get(name);
@@ -1984,6 +1993,41 @@ export function fakeDesk(options: { info?: string } = {}) {
         next: older.length > 30 ? page[page.length - 1].id : null,
       });
     },
+    "GET /api/image-desk/labels": () => {
+      if (!info.image_desk) {
+        return deskNotOffered();
+      }
+      // each label counts the pictures of the album that bear it
+      const counted = deskLabels.map((label) => ({
+        ...label,
+        count: album.filter((one) => one.labels.some((l) => l.id === label.id))
+          .length,
+      }));
+      return answer(status("image-desk-labels"), {
+        labels: counted,
+        album: album.length,
+      });
+    },
+    "GET /api/image-desk/album": ({ query }) => {
+      if (!info.image_desk) {
+        return deskNotOffered();
+      }
+      const wanted = (query.get("labels") ?? "")
+        .split(",")
+        .filter(Boolean)
+        .map(Number);
+      const offset = Number(query.get("offset") ?? 0);
+      const limit = Number(query.get("limit") ?? 50);
+      const chosen = album.filter((one) =>
+        wanted.every((id) => one.labels.some((label) => label.id === id)),
+      );
+      return answer(status("image-desk-album"), {
+        pictures: structuredClone(chosen.slice(offset, offset + limit)),
+        total: chosen.length,
+        offset,
+        limit,
+      });
+    },
     "GET /api/image-desk/characters": () =>
       info.image_desk
         ? answer(status("image-desk-characters"), {
@@ -2149,6 +2193,9 @@ export function fakeDesk(options: { info?: string } = {}) {
     shelf,
     /** image-desk's characters, as a test puts them. */
     characters,
+    /** image-desk's labels, and the pictures of its album, the last put in first, as a test puts them. */
+    deskLabels,
+    album,
     /** Whether ComfyUI advertises MiniMaxH3RefModsLoader in this test. */
     get refmodsAvailable() {
       return refmodsAvailable;

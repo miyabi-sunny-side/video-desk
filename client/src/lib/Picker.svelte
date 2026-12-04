@@ -5,13 +5,17 @@
     Refused,
     deleteAsset,
     fetchAssets,
+    fetchAlbum,
     fetchCharacters,
+    fetchDeskLabels,
     fetchShelf,
     importAssetUrl,
     importFromImageDesk,
     type Asset,
+    type DeskAlbumPicture,
     type DeskCharacter,
     type DeskFinal,
+    type DeskLabel,
     type Label,
   } from "./api";
   import Icon from "./Icon.svelte";
@@ -215,9 +219,19 @@
     ),
   );
 
-  /** image-desk's finished pictures read so far, newest first, and where the next page begins. */
-  let shelf = $state<DeskFinal[] | null>(null);
+  /** Where image-desk's finished pictures are chosen from: its album, by its labels, or the whole shelf. `null` until its labels are read. */
+  let source = $state<"album" | "shelf" | null>(null);
+  /** image-desk's labels, how many pictures its album holds, and the labels chosen (every one is borne). */
+  let deskLabels = $state<DeskLabel[]>([]);
+  let albumCount = $state(0);
+  let chosenLabels = $state<number[]>([]);
+  /** image-desk is of a version before the album: its shelf alone is offered. */
+  let outdated = $state(false);
+  /** image-desk's finished pictures read so far, newest first, and where the next page begins: the picture before which on the shelf, how many are read of the album. */
+  let shelf = $state<(DeskFinal | DeskAlbumPicture)[] | null>(null);
   let next = $state<number | null>(null);
+  /** Counts the readings of image-desk's pictures: only the answer to the newest one is shown. */
+  let deskReading = 0;
   let readingMore = $state(false);
   let shelfTrouble = $state<{ text: string; detail: string } | null>(null);
   let shelfAsked = false;
@@ -236,7 +250,12 @@
   const replace = $derived(full || how === "replace");
 
   const shownFinals = $derived(
-    (shelf ?? []).filter((final) => wanted([finalName(final)])),
+    (shelf ?? []).filter((final) =>
+      wanted([
+        finalName(final),
+        ...("labels" in final ? final.labels.map((label) => label.name) : []),
+      ]),
+    ),
   );
   const shownCharacters = $derived(
     (characters ?? []).filter((character) =>
@@ -248,21 +267,72 @@
     ),
   );
 
-  /** Reads a page of image-desk's shelf: the newest, or the one before `before`, after those shown. */
-  async function readShelf(before: number | null) {
+  /** Reads image-desk's labels, and with them where its pictures are chosen from: the album, while it holds any, else the shelf; the shelf alone for an image-desk without an album. Then the first page. */
+  async function openDesk() {
     shelfAsked = true;
     shelfTrouble = null;
-    readingMore = before !== null;
     try {
-      const page = await fetchShelf(before);
-      shelf =
-        before === null ? page.finals : moreFinals(shelf ?? [], page.finals);
-      next = page.next;
+      const got = await fetchDeskLabels();
+      deskLabels = got.labels;
+      albumCount = got.album;
+      source = got.album > 0 ? "album" : "shelf";
     } catch (error) {
-      shelfTrouble = deskTrouble(error);
-    } finally {
-      readingMore = false;
+      if (!(
+        error instanceof Refused && error.error === "image_desk_outdated"
+      )) {
+        shelfTrouble = deskTrouble(error);
+        return;
+      }
+      outdated = true;
+      source = "shelf";
     }
+    await readShelf(null);
+  }
+
+  /** Reads a page of image-desk's pictures, after those shown, or with `null` the first: of the album, by the labels chosen, or of the shelf. */
+  async function readShelf(from: number | null) {
+    const mine = ++deskReading;
+    shelfTrouble = null;
+    readingMore = from !== null;
+    try {
+      let got: (DeskFinal | DeskAlbumPicture)[];
+      let after: number | null;
+      if (source === "album") {
+        const page = await fetchAlbum(chosenLabels, from ?? 0);
+        got = page.pictures;
+        const read = page.offset + page.pictures.length;
+        after = read < page.total ? read : null;
+      } else {
+        const page = await fetchShelf(from);
+        got = page.finals;
+        after = page.next;
+      }
+      if (mine === deskReading) {
+        shelf = from === null ? got : moreFinals(shelf ?? [], got);
+        next = after;
+      }
+    } catch (error) {
+      if (mine === deskReading) {
+        shelfTrouble = deskTrouble(error);
+      }
+    } finally {
+      if (mine === deskReading) {
+        readingMore = false;
+      }
+    }
+  }
+
+  /** Chooses where image-desk's pictures come from, or a label to narrow the album by (chosen again, it is let go of), and reads them anew. */
+  function narrowDesk(to: "album" | "shelf", label?: number) {
+    source = to;
+    if (label !== undefined) {
+      chosenLabels = chosenLabels.includes(label)
+        ? chosenLabels.filter((one) => one !== label)
+        : [...chosenLabels, label];
+    }
+    shelf = null;
+    next = null;
+    void readShelf(null);
   }
 
   async function readCharacters() {
@@ -279,7 +349,7 @@
   // image-desk is asked once its tab is first opened
   $effect(() => {
     if (stock === "finals" && !untrack(() => shelfAsked)) {
-      void readShelf(null);
+      void openDesk();
     }
     if (stock === "characters" && !untrack(() => charactersAsked)) {
       void readCharacters();
@@ -546,14 +616,60 @@
       {@render trouble(takeTrouble, null)}
     {/if}
     {#if stock === "finals"}
+      {#if source !== null}
+        <div class="desk-from" role="group" aria-label="完成画像の絞り込み">
+          {#if !outdated}
+            <button
+              class="chip"
+              type="button"
+              aria-pressed={source === "album"}
+              onclick={() => narrowDesk("album")}
+            >
+              アルバム <span class="count">{albumCount}</span>
+            </button>
+          {/if}
+          <button
+            class="chip"
+            type="button"
+            aria-pressed={source === "shelf"}
+            onclick={() => narrowDesk("shelf")}
+          >
+            棚のすべて
+          </button>
+          {#if source === "album"}
+            {#each deskLabels as label (label.id)}
+              <button
+                class="chip label"
+                type="button"
+                title={label.reading ?? undefined}
+                aria-pressed={chosenLabels.includes(label.id)}
+                onclick={() => narrowDesk("album", label.id)}
+              >
+                {label.name} <span class="count">{label.count}</span>
+              </button>
+            {/each}
+          {/if}
+        </div>
+        {#if outdated}
+          <p class="note">この image-desk にはアルバムがありません（古い版）</p>
+        {/if}
+      {/if}
       {#if shelf === null && shelfTrouble}
-        {@render trouble(shelfTrouble, () => void readShelf(null))}
+        {@render trouble(shelfTrouble, () =>
+          source === null ? void openDesk() : void readShelf(null),
+        )}
       {:else if shelf === null}
         <p class="state">
           <span class="spinner" aria-hidden="true"></span>読み込み中…
         </p>
       {:else if shelf.length === 0}
-        <p class="state">完成画像がありません</p>
+        <p class="state">
+          {source === "album"
+            ? chosenLabels.length > 0
+              ? "このラベルの絵はありません"
+              : "アルバムに絵がありません"
+            : "完成画像がありません"}
+        </p>
       {:else}
         {#if shownFinals.length === 0}
           <p class="state">絵がありません</p>
@@ -838,6 +954,43 @@
   .more
     display: block
     margin: var(--sp-3) auto 0
+
+  // Where image-desk's pictures come from, and the labels the album is narrowed by: chips in
+  // one row that wraps, the chosen ones pressed.
+  .desk-from
+    display: flex
+    flex-wrap: wrap
+    gap: var(--sp-1)
+    margin-bottom: var(--sp-2)
+
+    .chip
+      display: inline-flex
+      align-items: center
+      gap: var(--sp-1)
+      padding: 2px var(--sp-2)
+      border: 1px solid var(--c-border)
+      border-radius: var(--radius-full)
+      background: var(--c-surface)
+      color: var(--c-on-surface)
+      font: inherit
+      font-size: var(--fs-sm)
+      cursor: pointer
+
+      &:hover
+        background: var(--c-hover-1)
+
+      &[aria-pressed="true"]
+        border-color: var(--c-accent)
+        background: var(--c-accent-subtle)
+
+    .count
+      color: var(--c-muted)
+      font-size: var(--fs-xs)
+
+  .note
+    margin: 0 0 var(--sp-2)
+    color: var(--c-muted)
+    font-size: var(--fs-sm)
 
   // How a character goes in: two radios in one row, the slots that are there named first.
   .how

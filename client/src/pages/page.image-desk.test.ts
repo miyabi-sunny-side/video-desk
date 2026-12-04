@@ -9,6 +9,7 @@ import {
 } from "@testing-library/svelte";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
+import type { DeskAlbumPicture } from "../lib/api";
 import { fakeDesk, sample, type Desk } from "../testing/desk";
 import {
   closed,
@@ -18,6 +19,7 @@ import {
   ready,
   send,
   shown,
+  shown as shownIn,
   slot,
   stockTab,
   words,
@@ -275,6 +277,7 @@ it("a character of image-desk fills the reference slots in its order: after the 
 
 it("an image-desk that cannot be reached is told in its tabs, and the rest of the window works", async () => {
   const unreachable = sample("image-desk-finals.unreachable");
+  desk.fails("GET /api/image-desk/labels", unreachable);
   desk.fails("GET /api/image-desk/finals", unreachable);
   desk.fails("GET /api/image-desk/characters", unreachable);
   await ready(desk);
@@ -301,6 +304,7 @@ it("an image-desk that cannot be reached is told in its tabs, and the rest of th
   expect(within(window).queryByRole("alert")).toBeNull();
 
   // image-desk is back: asked again, it answers
+  desk.mends("GET /api/image-desk/labels");
   desk.mends("GET /api/image-desk/finals");
   await fireEvent.click(stockTab(window, "完成画像"));
   await fireEvent.click(within(window).getByRole("button", { name: "再試行" }));
@@ -318,4 +322,96 @@ it("an image-desk that cannot be reached is told in its tabs, and the rest of th
   );
   expect(dialog("設定画を選ぶ")).toBe(window);
   expect(twelve.getAttribute("aria-pressed")).toBe("false");
+});
+
+it("the album of image-desk is opened first and narrowed by its labels; the shelf stays a press away", async () => {
+  desk.album.push(
+    ...sample<{ pictures: DeskAlbumPicture[] }>("image-desk-album").body
+      .pictures,
+  );
+  await ready(desk);
+  await fireEvent.click(within(slot("開始画")).getAllByRole("button")[0]);
+  const window_ = dialog("開始画を選ぶ");
+  await fireEvent.click(stockTab(window_, "完成画像"));
+  const narrow = await within(window_).findByRole("group", {
+    name: "完成画像の絞り込み",
+  });
+  const chip = (name: RegExp) => within(narrow).getByRole("button", { name });
+  expect(chip(/^アルバム/).getAttribute("aria-pressed")).toBe("true");
+  expect(
+    within(narrow)
+      .getAllByRole("button")
+      .map((one) => one.textContent?.replace(/\s+/g, " ").trim()),
+  ).toEqual(["アルバム 2", "棚のすべて", "海 2", "建物 1"]);
+  const shown = () =>
+    within(window_)
+      .getAllByRole("button", { name: /#\d+$/ })
+      .map((one) => one.getAttribute("aria-label"));
+  await waitFor(() =>
+    expect(shown()).toEqual(["ガチャ anima-turbo #12", "加工 anima-turbo #7"]),
+  );
+
+  // a label narrows the album; another narrows it further, every one borne
+  await fireEvent.click(chip(/^建物/));
+  await waitFor(() => expect(shown()).toEqual(["加工 anima-turbo #7"]));
+  expect(chip(/^建物/).getAttribute("aria-pressed")).toBe("true");
+  const asked = desk.asked
+    .filter((one) => one.path.startsWith("/api/image-desk/album"))
+    .map((one) => one.path);
+  expect(asked).toEqual([
+    "/api/image-desk/album?",
+    "/api/image-desk/album?labels=2",
+  ]);
+
+  // the whole shelf, as before
+  await fireEvent.click(chip(/^棚のすべて/));
+  await waitFor(() => expect(shown()).toHaveLength(13));
+  expect(within(narrow).queryByRole("button", { name: /^海/ })).toBeNull();
+
+  // back in the album, a picture chosen is taken as one of the shelf is
+  await fireEvent.click(chip(/^アルバム/));
+  await fireEvent.click(
+    await within(window_).findByRole("button", {
+      name: "加工 anima-turbo #7",
+    }),
+  );
+  await closed("開始画を選ぶ");
+  expect(imports()).toEqual([{ pictures: [7], label: "default" }]);
+  expect(shownIn("開始画")).toBe(`/api/assets/${copyOf(7)}/thumb`);
+});
+
+it("an image-desk of a version before the album offers its shelf, and says why there is no album", async () => {
+  desk.album.push(
+    ...sample<{ pictures: DeskAlbumPicture[] }>("image-desk-album").body
+      .pictures,
+  );
+  desk.fails(
+    "GET /api/image-desk/labels",
+    sample("image-desk-labels.outdated"),
+  );
+  await ready(desk);
+  await fireEvent.click(within(slot("開始画")).getAllByRole("button")[0]);
+  const window_ = dialog("開始画を選ぶ");
+  await fireEvent.click(stockTab(window_, "完成画像"));
+  expect(
+    await within(window_).findByText(
+      "この image-desk にはアルバムがありません（古い版）",
+    ),
+  ).toBeTruthy();
+  const narrow = within(window_).getByRole("group", {
+    name: "完成画像の絞り込み",
+  });
+  expect(
+    within(narrow)
+      .getAllByRole("button")
+      .map((one) => one.textContent?.trim()),
+  ).toEqual(["棚のすべて"]);
+  expect(
+    await within(window_).findByRole("button", {
+      name: "ガチャ anima-turbo #12",
+    }),
+  ).toBeTruthy();
+  expect(
+    desk.asked.some((one) => one.path.startsWith("/api/image-desk/album")),
+  ).toBe(false);
 });

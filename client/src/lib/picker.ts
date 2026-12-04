@@ -102,6 +102,7 @@ export function deskTrouble(error: unknown): { text: string; detail: string } {
     image_desk_odd: "image-desk の応答の形が違います",
     image_desk_not_found: "image-desk にその絵がありません",
     image_desk_not_offered: "image-desk は設定されていません",
+    image_desk_outdated: "image-desk が古い版で、この機能がありません",
   };
   return {
     text: texts[error.error] ?? "image-desk がエラーを返しました",

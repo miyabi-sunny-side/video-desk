@@ -1,0 +1,50 @@
+{
+  "asked": "GET /api/image-desk/album?labels=1",
+  "body": {
+    "limit": 50,
+    "offset": 0,
+    "pictures": [
+      {
+        "added_unix": 1800000000,
+        "created_unix": 1800000000,
+        "height": 32,
+        "id": 12,
+        "kind": "gacha",
+        "labels": [
+          {
+            "id": 1,
+            "name": "海"
+          }
+        ],
+        "model": "anima-turbo",
+        "name": null,
+        "small": "/api/image-desk/finals/12/small",
+        "width": 48
+      },
+      {
+        "added_unix": 1800000000,
+        "created_unix": 1800000000,
+        "height": 32,
+        "id": 7,
+        "kind": "edit",
+        "labels": [
+          {
+            "id": 1,
+            "name": "海"
+          },
+          {
+            "id": 2,
+            "name": "建物"
+          }
+        ],
+        "model": "anima-turbo",
+        "name": null,
+        "small": "/api/image-desk/finals/7/small",
+        "width": 48
+      }
+    ],
+    "total": 2
+  },
+  "status": 200,
+  "type": "application/json"
+}

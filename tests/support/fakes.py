@@ -38,10 +38,14 @@ LLM (LLM_PORT)
   llm_check     the replies to the next prompt_check requests, one line each
   llm_check_down  while present, prompt_check answers 500
   DIR/llm_most holds the most requests the LLM had at once
-image-desk (IMAGE_DESK_PORT): a shelf of 14 finished pictures (13 is still being drawn) and two
-characters, one of three pictures and one of eleven
+image-desk (IMAGE_DESK_PORT): a shelf of 14 finished pictures (13 is still being drawn), two
+characters, one of three pictures and one of eleven, an album of three of the pictures under two
+labels, and an inbox the pictures handed in are kept in (DIR/inbox.json, their bodies alone in
+DIR/inbox-<n>.bin)
   image_desk_down  while present, every request answers 503
   image_desk_odd   while present, the lists answer in a shape of another kind
+  image_desk_old   while present, it is of a version before the album and the inbox: those
+                   routes answer 404 with no JSON, as a route it has not
 
 Every request is appended to DIR/calls as one JSON object per line. "ready" is printed when
 every port is bound; a port that is taken ends the process instead.
@@ -978,6 +982,21 @@ def character(cid, name, reading, held):
                          for n, role in held]}
 
 
+LABELS = [{"id": 1, "name": "海", "reading": "うみ", "count": 2, "created": 1, "updated": 1},
+          {"id": 2, "name": "建物", "reading": "たてもの", "count": 1, "created": 1, "updated": 1}]
+# the album, the last put in first: each picture's id and its labels
+ALBUM = [(12, [1]), (7, [1, 2]), (5, [])]
+
+
+def album_picture(n, labels):
+    item = dict(next(one for one in SHELF if one["id"] == n))
+    item["added"] = 1_764_900_000_000 + n
+    item["labels"] = [{"id": label["id"], "name": label["name"]} for label in LABELS if label["id"] in labels]
+    item["picture"] = f"/api/finals/{n}/picture"
+    item["small"] = f"/api/finals/{n}/small"
+    return item
+
+
 CHARACTERS = [
     character(2, "大きな束", None, [(n, f"カット {n}") for n in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]]),
     character(1, "灯台守", "とうだいもり", [(5, "正面"), (3, "全身"), (7, "")]),
@@ -987,12 +1006,30 @@ CHARACTERS = [
 class ImageDesk(Base):
     service = "image-desk"
 
+    def old(self, p):
+        """Whether `p` is a route an image-desk of before has not."""
+        return flag("image_desk_old") and p in ("/api/labels", "/api/album", "/api/inbox")
+
     def do_GET(self):
         note(self.service, "GET", self.path)
         if flag("image_desk_down"):
             return self.answer({"error": "unavailable"}, 503)
         url = urllib.parse.urlsplit(self.path)
         p, query = url.path, urllib.parse.parse_qs(url.query)
+        if self.old(p):
+            return self.answer(b"API route not found", 404, "text/plain; charset=utf-8")
+        if p == "/api/labels":
+            return self.answer({"labels": LABELS, "album": len(ALBUM)})
+        if p == "/api/album":
+            wanted = [int(one) for one in query.get("labels", [""])[0].split(",") if one]
+            kind = query.get("kind", [None])[0]
+            offset = int(query.get("offset", ["0"])[0])
+            limit = int(query.get("limit", ["50"])[0])
+            chosen = [album_picture(n, labels) for n, labels in ALBUM
+                      if all(one in labels for one in wanted)]
+            chosen = [one for one in chosen if kind is None or one["kind"] == kind]
+            return self.answer({"pictures": chosen[offset:offset + limit], "total": len(chosen),
+                                "offset": offset, "limit": limit})
         if p == "/api/finals":
             if flag("image_desk_odd"):
                 return self.answer({"pictures": []})

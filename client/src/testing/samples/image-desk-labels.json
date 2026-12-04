@@ -1,0 +1,22 @@
+{
+  "asked": "GET /api/image-desk/labels",
+  "body": {
+    "album": 3,
+    "labels": [
+      {
+        "count": 2,
+        "id": 1,
+        "name": "海",
+        "reading": "うみ"
+      },
+      {
+        "count": 1,
+        "id": 2,
+        "name": "建物",
+        "reading": "たてもの"
+      }
+    ]
+  },
+  "status": 200,
+  "type": "application/json"
+}

@@ -251,12 +251,17 @@ With `image_desk.url` set, the window that chooses a picture also offers the fin
 the characters of an [image-desk](https://github.com/miyabi-sunny-side/image-desk). video-desk
 asks image-desk over HTTP (no shared database); the browser talks to video-desk alone.
 
-- **完成画像** lists image-desk's finished pictures that are drawn, newest first, each marked with what
-  made it (ガチャ, 加工 or 取込); **続きを読み込む** reads the next page. It is a tab of every picture
-  window: beside **素材** (the library) for the start, end and base slots, and after the three
-  library tabs for the reference slots. A picture chosen is copied into the local asset library
-  under the open label, once however often it is chosen, and goes in as any asset does
-  (`asset:<id>`). Jobs keep their own copies, whatever image-desk does with the picture later.
+- **完成画像** lists image-desk's finished pictures, each marked with what made it (ガチャ, 加工 or
+  取込), from its album or its whole shelf. **アルバム** (opened first while the album holds any)
+  lists the pictures the user keeps there, the last put in first, with image-desk's labels and
+  how many pictures bear each above them: a label pressed narrows the album to the pictures that
+  bear it, and more labels pressed to those that bear every one. **棚のすべて** lists every drawn
+  picture, newest first. **続きを読み込む** reads the next page of either. It is a tab of every
+  picture window: beside **素材** (the library) for the start, end and base slots and in RefMod,
+  and after the three library tabs for the reference slots. Only the small pictures shown are
+  fetched; a picture chosen is copied into the local asset library under the open label, once
+  however often it is chosen, and goes in as any asset does (`asset:<id>`). Jobs keep their own
+  copies, whatever image-desk does with the picture later.
 - **キャラクター** (reference slots) lists image-desk's characters with their pictures in their order and
   each picture's role. Choosing one puts its pictures into the reference slots, from the first,
   as many as the slots take (`video.max_refs`, up to 9); the card tells how many fit, and the
@@ -264,7 +269,8 @@ asks image-desk over HTTP (no shared database); the browser talks to video-desk 
   them (**続きに足す**, the default) or in their place (**置き換える**); full slots can only be
   replaced.
 - When image-desk is stopped or answers in a shape video-desk does not read, those two tabs say
-  why and offer **再試行**; the rest of the window and the desk go on. Without `image_desk`,
+  why and offer **再試行**; the rest of the window and the desk go on. An image-desk of a version
+  before the album offers **棚のすべて** alone, and says it has no album. Without `image_desk`,
   nothing of it is shown.
 
 ### Locked character voice lip-sync (`voice`)
@@ -351,6 +357,8 @@ If video-desk restarts while a take is running, it reconnects to ComfyUI by the 
 | `POST /api/voice/speech` | Synthesize a new speech line via the configured voice studio (`voice_id`, `text`, optional `speed`/`seed`) |
 | `GET /api/image-desk/finals` | image-desk's drawn finished pictures, newest first (`?before=<id>&limit=<1-100>`, default 30): `finals` (`id`, `kind`, `width`, `height`, `model`, `name`, `created_unix`, `small`) and `next` (the `before` of the next page, or `null`) |
 | `GET /api/image-desk/finals/{id}/small` | A finished picture of image-desk, small |
+| `GET /api/image-desk/labels` | The labels of image-desk's album (`id`, `name`, `reading`, `count`: how many pictures bear it) and how many pictures the album holds (`album`); 502 `image_desk_outdated` from an image-desk before the album |
+| `GET /api/image-desk/album` | A page of image-desk's album, the last put in first (`?labels=<id,id>&kind=gacha\|edit\|import&offset=<n>&limit=<1-200>`, default 50; every label asked for is borne): `pictures` (as `finals` tells them, with `labels` (`id`, `name`) and `added_unix`), `total`, `offset`, `limit` |
 | `GET /api/image-desk/characters`, `GET /api/image-desk/characters/{id}` | image-desk's characters (`id`, `name`, `reading`, `updated_unix`, and `pictures` in their order: `id`, `role`, `width`, `height`, `small`) |
 | `POST /api/image-desk/import` | Copy finished pictures of image-desk into the local asset library (`{"pictures": [ids], "label"?: "<label id>"}`, at most 16): answers 201 with `assets` in that order |
 | `GET/PUT/DELETE /api/hold` | Read, acquire, or release queue holds |

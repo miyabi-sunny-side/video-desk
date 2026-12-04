@@ -82,6 +82,8 @@ pub fn app(desk: Arc<Desk>) -> Router {
         .route("/voice/speech", post(synthesize_voice_speech))
         .route("/image-desk/finals", get(image_desk_shelf))
         .route("/image-desk/finals/{id}/small", get(image_desk_small))
+        .route("/image-desk/labels", get(image_desk_labels))
+        .route("/image-desk/album", get(image_desk_album))
         .route("/image-desk/characters", get(image_desk_characters))
         .route("/image-desk/characters/{id}", get(image_desk_character))
         .route("/image-desk/import", post(import_from_image_desk))
@@ -2675,6 +2677,7 @@ fn image_desk_trouble(trouble: crate::image_desk::Trouble) -> Response {
         Trouble::Failed(message) => (StatusCode::BAD_GATEWAY, "image_desk_failed", message),
         Trouble::NotFound(message) => (StatusCode::NOT_FOUND, "image_desk_not_found", message),
         Trouble::Odd(message) => (StatusCode::BAD_GATEWAY, "image_desk_odd", message),
+        Trouble::Outdated(message) => (StatusCode::BAD_GATEWAY, "image_desk_outdated", message),
     };
     problem(status, error, message)
 }
@@ -2716,6 +2719,67 @@ async fn image_desk_small(State(desk): State<Arc<Desk>>, Path(id): Path<u64>) ->
             picture.bytes,
         )
             .into_response(),
+        Err(trouble) => image_desk_trouble(trouble),
+    }
+}
+
+/// The labels of image-desk's album, with how many pictures bear each.
+async fn image_desk_labels(State(desk): State<Arc<Desk>>) -> Response {
+    let Some(client) = desk.image_desk() else {
+        return image_desk_not_offered();
+    };
+    match client.labels().await {
+        Ok(labels) => Json(labels).into_response(),
+        Err(trouble) => image_desk_trouble(trouble),
+    }
+}
+
+#[derive(Deserialize)]
+struct AlbumQuery {
+    /// The ids of the labels every picture bears, separated by commas.
+    labels: Option<String>,
+    kind: Option<String>,
+    offset: Option<u64>,
+    limit: Option<u32>,
+}
+
+/// How many pictures of the album a page holds when it is not told, and at most.
+const ALBUM_PAGE: u32 = 50;
+const ALBUM_PAGE_MOST: u32 = 200;
+
+/// One page of image-desk's album, the last put in first, by its labels and what made them.
+async fn image_desk_album(
+    State(desk): State<Arc<Desk>>,
+    Query(asked): Query<AlbumQuery>,
+) -> Response {
+    let invalid = |message: String| problem(StatusCode::BAD_REQUEST, "invalid", message);
+    let Some(client) = desk.image_desk() else {
+        return image_desk_not_offered();
+    };
+    let labels: Result<Vec<u64>, _> = asked
+        .labels
+        .as_deref()
+        .unwrap_or("")
+        .split(',')
+        .map(str::trim)
+        .filter(|one| !one.is_empty())
+        .map(str::parse::<u64>)
+        .collect();
+    let Ok(labels) = labels else {
+        return invalid("labels: ids of labels, separated by commas".to_owned());
+    };
+    let kind = asked.kind.as_deref().filter(|kind| !kind.is_empty());
+    if let Some(kind) = kind
+        && !matches!(kind, "gacha" | "edit" | "import")
+    {
+        return invalid(format!("kind: {kind:?} is not gacha, edit or import"));
+    }
+    let limit = asked.limit.unwrap_or(ALBUM_PAGE).clamp(1, ALBUM_PAGE_MOST);
+    match client
+        .album(&labels, kind, asked.offset.unwrap_or(0), limit)
+        .await
+    {
+        Ok(album) => Json(album).into_response(),
         Err(trouble) => image_desk_trouble(trouble),
     }
 }
