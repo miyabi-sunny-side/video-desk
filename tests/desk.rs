@@ -14445,6 +14445,59 @@ mod image_desk {
     }
 
     #[tokio::test]
+    async fn an_instance_is_linked_to_services_of_its_own_by_its_environment() {
+        // one settings file, linked to the voice studio and to image-desk somewhere else
+        let mut rig = Rig::set_up(Setup {
+            voice_studio: true,
+            ..Setup::default()
+        })
+        .await;
+        rig.stop_server();
+        let settings = std::fs::read_to_string(rig.path("desk.yaml")).unwrap();
+        let elsewhere = format!(
+            "{settings}image_desk:\n  url: http://127.0.0.1:{}\n",
+            free_port()
+        );
+        std::fs::write(rig.path("desk.yaml"), elsewhere).unwrap();
+
+        // this instance: its own image-desk, and no voice studio
+        rig.env = vec![
+            (
+                "DESK_IMAGE_DESK_URL".to_owned(),
+                format!("http://127.0.0.1:{}/", rig.image_desk),
+            ),
+            ("DESK_VOICE_URL".to_owned(), String::new()),
+        ];
+        rig.start_server().await;
+        let (_, info) = rig.get("/api/info").await;
+        assert_eq!(
+            (&info["image_desk"], &info["voice_studio"]),
+            (&json!(true), &json!(false))
+        );
+        let (status, shelf) = rig.get("/api/image-desk/finals?limit=1").await;
+        assert_eq!((status, &shelf["finals"][0]["id"]), (200, &json!(14)));
+        let (status, voices) = rig.get("/api/voice/voices").await;
+        assert_eq!((status, &voices["available"]), (200, &json!(false)));
+        assert!(
+            rig.calls("voice").is_empty(),
+            "the voice studio is not asked"
+        );
+
+        // an address that is none stops the start, naming the variable
+        rig.stop_server();
+        rig.env = vec![("DESK_VOICE_URL".to_owned(), "127.0.0.1:7863".to_owned())];
+        let checked = Command::new(env!("CARGO_BIN_EXE_video-desk"))
+            .arg("--check")
+            .arg(rig.path("desk.yaml"))
+            .envs(rig.env.iter().map(|(key, value)| (key, value)))
+            .output()
+            .unwrap();
+        assert!(!checked.status.success());
+        let said = String::from_utf8_lossy(&checked.stderr);
+        assert!(said.contains("DESK_VOICE_URL"), "{said}");
+    }
+
+    #[tokio::test]
     async fn without_its_url_nothing_of_image_desk_is_offered() {
         let rig = Rig::new().await;
         let (_, info) = rig.get("/api/info").await;

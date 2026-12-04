@@ -1367,6 +1367,17 @@ fn url(name: &str, value: &mut String) -> Result<(), String> {
     Ok(())
 }
 
+/// The address environment variable `name` gives a service, checked as the settings file's
+/// are: `None` for an empty value, which links the instance to none.
+fn linked(name: &str, raw: &str) -> Result<Option<String>, String> {
+    let mut value = raw.trim().to_owned();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    url(name, &mut value)?;
+    Ok(Some(value))
+}
+
 fn has_kandinsky_vsr_fields(choice: &UpscaleChoice) -> bool {
     choice.upscaler_x2.is_some()
         || choice.upscaler_x4.is_some()
@@ -1797,8 +1808,9 @@ pub fn parse(yaml: &str) -> Result<Config, String> {
 }
 
 /// Applies optional instance-specific environment overrides (`DESK_CLEAN_COMFYUI`,
-/// `DESK_REFMOD_DIRS`, `DESK_REFMOD_SAVE_DIR`) on top of a parsed [`Config`], so multiple
-/// instances can share one canonical `desk.yaml` without duplicating model/upscale settings.
+/// `DESK_IMAGE_DESK_URL`, `DESK_VOICE_URL`, `DESK_REFMOD_DIRS`, `DESK_REFMOD_SAVE_DIR`) on top
+/// of a parsed [`Config`], so multiple instances can share one canonical `desk.yaml` without
+/// duplicating model/upscale settings, each linked to services of its own.
 pub fn apply_env<F>(config: &mut Config, get: F) -> Result<(), String>
 where
     F: Fn(&str) -> Option<String>,
@@ -1816,6 +1828,13 @@ where
                 }
             };
         }
+    }
+    // the services an instance is linked to: another address, or none with an empty value
+    if let Some(raw) = get("DESK_IMAGE_DESK_URL") {
+        config.image_desk = linked("DESK_IMAGE_DESK_URL", &raw)?.map(|url| ImageDesk { url });
+    }
+    if let Some(raw) = get("DESK_VOICE_URL") {
+        config.voice = linked("DESK_VOICE_URL", &raw)?.map(|url| Voice { url });
     }
     if let Some(raw) = get("DESK_REFMOD_DIRS") {
         let mut norm_dirs = Vec::new();
@@ -3070,6 +3089,89 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn env_sets_or_clears_the_image_desk_and_the_voice_studio_of_one_instance() {
+        let linked = format!(
+            "{SAMPLE}voice:\n  url: http://127.0.0.1:7860\nimage_desk:\n  url: http://127.0.0.1:5020\n"
+        );
+        let applied = |yaml: &str, vars: &[(&str, &str)]| {
+            let mut cfg = parse(yaml).expect("settings");
+            apply_env(&mut cfg, |k| {
+                vars.iter()
+                    .find(|(key, _)| *key == k)
+                    .map(|(_, value)| (*value).to_owned())
+            })
+            .map(|()| cfg)
+        };
+        let urls = |cfg: &Config| {
+            (
+                cfg.image_desk.as_ref().map(|one| one.url.clone()),
+                cfg.voice.as_ref().map(|one| one.url.clone()),
+            )
+        };
+
+        // without the variables, the settings file says
+        let kept = applied(&linked, &[]).expect("no override");
+        assert_eq!(
+            urls(&kept),
+            (
+                Some("http://127.0.0.1:5020".to_owned()),
+                Some("http://127.0.0.1:7860".to_owned())
+            )
+        );
+
+        // another address in the place of the file's, checked and trimmed as the file's are
+        let other = applied(
+            &linked,
+            &[
+                ("DESK_IMAGE_DESK_URL", " http://127.0.0.1:5021/ "),
+                ("DESK_VOICE_URL", "http://127.0.0.1:7863/"),
+            ],
+        )
+        .expect("overrides");
+        assert_eq!(
+            urls(&other),
+            (
+                Some("http://127.0.0.1:5021".to_owned()),
+                Some("http://127.0.0.1:7863".to_owned())
+            )
+        );
+
+        // an address where the file names none links the instance all the same
+        let added = applied(
+            SAMPLE,
+            &[
+                ("DESK_IMAGE_DESK_URL", "http://127.0.0.1:5021"),
+                ("DESK_VOICE_URL", "https://voice.example"),
+            ],
+        )
+        .expect("links added");
+        assert_eq!(
+            urls(&added),
+            (
+                Some("http://127.0.0.1:5021".to_owned()),
+                Some("https://voice.example".to_owned())
+            )
+        );
+
+        // an empty value unlinks this instance alone
+        let unlinked = applied(
+            &linked,
+            &[("DESK_IMAGE_DESK_URL", ""), ("DESK_VOICE_URL", "  ")],
+        )
+        .expect("unlinked");
+        assert_eq!(urls(&unlinked), (None, None));
+
+        // a value that is no http(s) address stops the start, naming the variable
+        for (key, value) in [
+            ("DESK_IMAGE_DESK_URL", "127.0.0.1:5021"),
+            ("DESK_VOICE_URL", "ftp://127.0.0.1:7863"),
+        ] {
+            let error = applied(&linked, &[(key, value)]).expect_err(key);
+            assert!(error.starts_with(key), "{error:?} names {key}");
+        }
     }
 
     #[test]

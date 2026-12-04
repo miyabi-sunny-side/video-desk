@@ -87,6 +87,8 @@ pub struct Rig {
     pub image_desk: u16,
     /// The `PATH` the desk is started with, when it is not the one of the tests.
     pub tools: Option<OsString>,
+    /// More environment variables the desk is started with, as one instance of several is.
+    pub env: Vec<(String, String)>,
     pub http: reqwest::Client,
 }
 
@@ -130,6 +132,7 @@ impl Rig {
             voice: ports[2],
             image_desk: ports[3],
             tools: None,
+            env: Vec::new(),
             http: reqwest::Client::new(),
         }
     }
@@ -173,6 +176,7 @@ impl Rig {
             if let Some(tools) = &self.tools {
                 command.env("PATH", tools);
             }
+            command.envs(self.env.iter().map(|(key, value)| (key, value)));
             let log = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)

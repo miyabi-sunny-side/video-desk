@@ -68,6 +68,10 @@ usage: video-desk <DESK.yaml> [--state DIR]
 | --- | --- | --- |
 | `PORT` | HTTP listen port | `5018` |
 | `LOG_LEVEL` | `off`, `error`, `warn`, `info`, `debug`, or `trace` | `info` |
+| `DESK_IMAGE_DESK_URL` | This instance's image-desk, in the place of `image_desk.url`; empty links it to none | `image_desk.url` |
+| `DESK_VOICE_URL` | This instance's voice studio, in the place of `voice.url`; empty links it to none | `voice.url` |
+| `DESK_CLEAN_COMFYUI` | `true` or `false`, in the place of `clean_comfyui` | `clean_comfyui` |
+| `DESK_REFMOD_DIRS`, `DESK_REFMOD_SAVE_DIR` | This instance's RefMod directories (comma-separated) and the one it saves to, in the place of `video.refmod_dirs` and `video.refmod_save_dir` | the settings |
 | `--state DIR` | Directory where jobs, media, local assets, and labels are stored | `$XDG_STATE_HOME/video-desk` or `~/.local/state/video-desk` |
 
 ## Configuration (`desk.yaml`)
@@ -297,6 +301,15 @@ Because all data lives under `--state`, you can run separate workspaces on the s
 ```sh
 PORT=5018 video-desk ~/.config/video-desk/desk.yaml --state ~/.local/state/video-desk
 PORT=5019 video-desk ~/.config/video-desk/desk-2.yaml --state ~/.local/state/video-desk-2
+```
+
+Instances can also share one `desk.yaml` (the models, ComfyUI, the LLM) and differ by environment variables alone. Each can be linked to services of its own: `DESK_IMAGE_DESK_URL` and `DESK_VOICE_URL` take the place of `image_desk.url` and `voice.url` (or link an instance whose settings name none), and an empty value links that instance to none. Their values are checked as the settings file's are: a value that is no `http://` or `https://` address stops the start (and `--check`) with the variable named. `GET /api/info` tells `image_desk` and `voice_studio` as the instance is linked.
+
+```sh
+PORT=5018 video-desk ~/.config/video-desk/desk.yaml --state ~/.local/state/video-desk
+PORT=5019 DESK_IMAGE_DESK_URL=http://127.0.0.1:5021 DESK_VOICE_URL=http://127.0.0.1:7863 \
+  DESK_CLEAN_COMFYUI=true \
+  video-desk ~/.config/video-desk/desk.yaml --state ~/.local/state/video-desk-2
 ```
 
 Enable `clean_comfyui: true` in an instance's `desk.yaml` if you want video-desk to delete its ComfyUI prompt history entries and overwrite uploaded input images with a blank 1×1 PNG after each take completes. When multiple instances share one ComfyUI backend, each detects the other's queued prompts via ComfyUI's `/queue` and `/history` APIs.
