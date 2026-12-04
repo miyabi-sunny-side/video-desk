@@ -1,5 +1,5 @@
 {
-  "asked": "GET /api/jobs?label=id-4",
+  "asked": "GET /api/jobs?label=id-1",
   "body": {
     "jobs": [
       {
@@ -7,7 +7,7 @@
         "created_micros": 1800000000000000,
         "created_unix": 1800000000,
         "failure": null,
-        "id": "id-3",
+        "id": "id-2",
         "image_model": {
           "family": "minimax-h3-image",
           "megapixels": 2.0,
@@ -22,7 +22,7 @@
         },
         "instruction": "猫が振り向く",
         "kind": "still",
-        "label": "id-4",
+        "label": "id-1",
         "last_take": 1,
         "model": null,
         "phase": "done",
@@ -68,7 +68,7 @@
             "sends": 1,
             "took": {
               "generating": 60,
-              "swapping": 60,
+              "swapping": null,
               "waiting": null,
               "writing": 60
             },
@@ -78,7 +78,7 @@
         ],
         "took": {
           "generating": 60,
-          "swapping": 60,
+          "swapping": null,
           "waiting": null,
           "writing": 60
         },

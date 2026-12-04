@@ -494,17 +494,13 @@ it("a take that failed or was stopped is made again under its number by a double
   await waitFor(() => expect(pillName(detail(), 1)).toBe("テイク 1・順番待ち"));
   expect(numbers(detail())).toEqual([1, 2]);
 
+  // a still is made in image-desk now: one stopped is not made again
   await unfold(cardOf("止めた静止画"));
   expect(pickOf(detail(), 5).getAttribute("title")).toBe(
-    "テイク 5・止めました（ダブルクリックで作り直す・中クリックで削除・右クリックでメニュー）",
+    "テイク 5・止めました（中クリックで削除・右クリックでメニュー）",
   );
   await doubleClick(detail(), 5);
-  await waitFor(() => expect(retaken(still.id)).toEqual([5]));
-  await menuOf(detail(), 6);
-  await fireEvent.click(takeItem("作り直す"));
-  await waitFor(() => expect(retaken(still.id)).toEqual([5, 6]));
-  expect(takeMenu()).toBeNull();
-  await waitFor(() => expect(pillName(detail(), 6)).toBe("テイク 6・順番待ち"));
+  expect(retaken(still.id)).toEqual([]);
   expect(numbers(detail())).toEqual([1, 2, 3, 4, 5, 6]);
 
   await unfold(cardOf("一本の失敗"));

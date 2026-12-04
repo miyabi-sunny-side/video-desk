@@ -1,0 +1,10 @@
+{
+  "asked": "POST /api/jobs",
+  "body": {
+    "error": "stills_moved",
+    "message": "stills are made in image-desk now: choose its finished pictures where pictures go",
+    "slot": null
+  },
+  "status": 400,
+  "type": "application/json"
+}

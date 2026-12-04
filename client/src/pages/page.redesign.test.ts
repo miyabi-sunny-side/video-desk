@@ -351,20 +351,14 @@ it("hides drag grips by default and enables reordering only when 並び替え mo
   ).toHaveLength(0);
 });
 
-it("sends a finished still to もう 1 段補正 or ここからラフ動画, isolates job delete in ⋯ menu, and clears draft", async () => {
+it("sends a finished still to ここからラフ動画, isolates job delete in ⋯ menu, and clears draft", async () => {
   desk.has("補正したモカ", "still");
   await ready(desk);
   await waitFor(() => expect(cards()).toHaveLength(1));
 
+  // a still is made in image-desk now: none is refined here
   let d = await unfold(cardOf("補正したモカ"));
-  await fireEvent.click(
-    within(d).getByRole("button", { name: "もう 1 段補正" }),
-  );
-  await waitFor(() => expect(queryDetail()).toBeNull());
-  await waitFor(() => expect(shown("元画像")).toMatch(/^blob:/));
-  expect(stillWords()).toBeTruthy();
-
-  d = await unfold(cardOf("補正したモカ"));
+  expect(within(d).queryByRole("button", { name: "もう 1 段補正" })).toBeNull();
   await fireEvent.click(
     within(d).getByRole("button", { name: "ここからラフ動画" }),
   );
@@ -559,23 +553,6 @@ it("reorders Storyboard keyframes (moving a later KF to the top as KF 1)", async
       (one) => one.method === "PUT" && one.path === "/api/labels/default/order",
     ),
   ).toBe(true);
-});
-
-it("preserves video draft setting, prompt, and pictures when switching to KF候補", async () => {
-  await ready(desk);
-  await fill(setting(), "白いワンピースを着た黒髪の少女");
-  await fill(words(), "ゆっくり振り返る");
-  await pictureInto("開始画", "開始画を選ぶ", png("start.png"));
-  const startUrl = shown("開始画");
-
-  await pickMode("KF候補");
-  await fill(stillWords(), "背景を海辺に変える");
-  await pickMode("ラフ動画");
-  expect((setting() as HTMLTextAreaElement).value).toBe(
-    "白いワンピースを着た黒髪の少女",
-  );
-  expect((words() as HTMLTextAreaElement).value).toBe("ゆっくり振り返る");
-  expect(shown("開始画")).toBe(startUrl);
 });
 
 it("exits 最後のコマ一覧 cleanly via 動画に戻る button or Escape without closing while a take menu is open", async () => {
@@ -996,8 +973,8 @@ it("opens a thoughtful right-click context menu on Storyboard KF and cut items",
     within(menu).getByRole("menuitem", { name: "ここからラフ動画を撮る" }),
   ).toBeTruthy();
   expect(
-    within(menu).getByRole("menuitem", { name: "もう 1 段補正する" }),
-  ).toBeTruthy();
+    within(menu).queryByRole("menuitem", { name: "もう 1 段補正する" }),
+  ).toBeNull();
   expect(
     within(menu)
       .getByRole("menuitem", { name: "上へ移動" })
@@ -1387,54 +1364,6 @@ it("offers 1-tap 360° 回転 preset from a finished still and sends the video L
   await waitFor(() =>
     expect(detail().textContent).toContain("LoRA：360° ターンテーブル"),
   );
-});
-
-it("offers 1-tap 2 倍化 button on finished stills when still_upscale is configured", async () => {
-  desk.info.still_upscale = true;
-  const kf = desk.has("立ち絵ベース", "still");
-  await ready(desk);
-  await waitFor(() => expect(cards()).toHaveLength(1));
-
-  const d = await unfold(cardOf(kf.instruction));
-  await fireEvent.click(within(d).getByRole("button", { name: "2 倍化" }));
-  await waitFor(() => expect(kf.takes).toHaveLength(2));
-  expect(kf.takes[1].upscaled_from).toBe(1);
-  expect(
-    desk.asked.some(
-      (one) =>
-        one.method === "POST" &&
-        one.path === `/api/jobs/${kf.id}/takes/1/upscale`,
-    ),
-  ).toBe(true);
-});
-
-it("offers 1-tap 背景除去 button on finished stills when still_background_removal is configured", async () => {
-  desk.info.still_background_removal = true;
-  desk.info.still_upscale = true;
-  const kf = desk.has("立ち絵切り抜き", "still");
-  await ready(desk);
-  await waitFor(() => expect(cards()).toHaveLength(1));
-
-  const d = await unfold(cardOf(kf.instruction));
-  await fireEvent.click(within(d).getByRole("button", { name: "背景除去" }));
-  await waitFor(() => expect(kf.takes).toHaveLength(2));
-  expect(kf.takes[1].cutout_from).toBe(1);
-  expect(
-    desk.asked.some(
-      (one) =>
-        one.method === "POST" &&
-        one.path === `/api/jobs/${kf.id}/takes/1/remove-background`,
-    ),
-  ).toBe(true);
-
-  // Switch to the finished cutout take: checkerboard preview is active and duplicate cutout/upscale buttons are hidden.
-  kf.takes[1].phase = "done";
-  kf.takes[1].video = "cutout.png";
-  await poll();
-  await fireEvent.click(within(d).getByRole("radio", { name: /テイク 2/ }));
-  await waitFor(() => expect(d.querySelector("a.still.cutout")).not.toBeNull());
-  expect(within(d).queryByRole("button", { name: "背景除去" })).toBeNull();
-  expect(within(d).queryByRole("button", { name: "2 倍化" })).toBeNull();
 });
 
 it("supports おまかせ (auto) video duration, disables it on raw prompt, and inherits source RefMod on 360° 回転", async () => {

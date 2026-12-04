@@ -1,8 +1,8 @@
 # video-desk
 
-video-desk is a self-hosted web studio for generating short videos and keyframes with [ComfyUI](https://github.com/comfyanonymous/ComfyUI) and an OpenAI-compatible vision LLM. You write what a shot should look like in your own language, attach optional start, end, and reference images, and iterate through takes in a film-production storyboard workflow.
+video-desk is a self-hosted web studio for generating short videos with [ComfyUI](https://github.com/comfyanonymous/ComfyUI) and an OpenAI-compatible vision LLM. You write what a shot should look like in your own language, attach optional start, end, and reference images, and iterate through takes in a film-production storyboard workflow.
 
-1. Prompt writing: An OpenAI-compatible vision LLM reads your instruction and images and converts them into a structured English prompt for the video or image model (or you can bypass the LLM with raw or multi-clip prompts).
+1. Prompt writing: An OpenAI-compatible vision LLM reads your instruction and images and converts them into a structured English prompt for the video model (or you can bypass the LLM with raw or multi-clip prompts).
 2. ComfyUI generation: video-desk uploads input images to ComfyUI over HTTP, manages model swaps via `POST /free` when multiple models are configured, queues the workflow, and downloads the finished media via `GET /view` into its own state directory.
 3. Storyboard and selection: Organize work into labels, generate rough drafts (`ラフ動画`), extract lossless PNG frames into keyframe candidates (`KF候補`), bridge adjacent keyframes with production cuts (`本動画カット`), compare multiple takes side by side, refine or 2× upscale, preview the sequence in-browser, and export a joined MP4 download.
 
@@ -14,10 +14,7 @@ video-desk has no built-in authentication. Run it on a trusted local network or 
 
 - ComfyUI reachable over HTTP (`comfyui` URL in `desk.yaml`), with the MiniMax H3 video nodes (`MiniMaxH3ImageToVideo`, `MiniMaxH3ReferenceToVideo`, `MiniMaxH3AddGuide`) and model weights (`diffusion_models`, `text_encoders`, `vae`; see [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3)). No shared filesystem with ComfyUI is required: all outputs are fetched over ComfyUI's `/view` API.
 - An OpenAI-compatible vision LLM API that accepts `image_url` content parts and JSON Schema `response_format` (for example, `llama-server` running Gemma 4).
-- Optional (stills and keyframes): an image model in ComfyUI from one of three supported families:
-  - `minimax-h3-image` ([MiniMax H3-Image](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image), node `MiniMaxH3ImageConditioning`)
-  - `p-h3-image` ([P-Image-OSS](https://huggingface.co/PrunaAI/P-Image-OSS-Comfy), node `PH3ImageConditioning`)
-  - `qwen-image-2.1` ([Qwen-Image 2.1](https://github.com/QwenLM/Qwen-Image-2.1), nodes `TextEncodeQwenImage21` and `QwenImage21Cache`; optional `pixel_head` requires [ComfyUI-QwenImage21-PixelHead](https://github.com/Wither033/ComfyUI-QwenImage21-PixelHead))
+- Optional (stills and keyframes): an [image-desk](https://github.com/miyabi-sunny-side/image-desk), where stills are drawn and edited (see [Stills](#stills-image-desk)).
 - Optional (upscaling): ComfyUI's native SeedVR2 nodes or an image upscale model (`upscale` block in `desk.yaml`).
 - Optional (locked character lip-sync speech): an external voice studio HTTP service (such as `irodori-server`, configured via `voice.url` in `desk.yaml`) or uploaded local WAV/audio files. Uses ComfyUI's built-in MiniMax H3 audio-latent locking (`LoadAudio`, `VAEEncodeAudio`, `SolidMask`, `SetLatentNoiseMask`, `LTXVConcatAVLatent`) with no extra custom nodes.
 - Optional (joined MP4 export): `ffmpeg` and `ffprobe` on `PATH` with `libx264` and `aac` encoders (also used to mux original lossless speech WAV onto finished takes and slice audio for multi-clip chains).
@@ -140,46 +137,19 @@ model:
       max_seconds: 15                # optional: cap maximum duration selectable for this model
 ```
 
-When multiple models (video or image) are configured and `manage_models: true`, video-desk tracks which model file ComfyUI currently holds, waits for external ComfyUI queue items to finish, and calls `POST /free` (`unload_models`, `free_memory`) before queuing a job for a different model. Set `manage_models: false` if an upstream proxy already handles model lifecycle.
+When multiple video models are configured and `manage_models: true`, video-desk tracks which model file ComfyUI currently holds, waits for external ComfyUI queue items to finish, and calls `POST /free` (`unload_models`, `free_memory`) before queuing a job for a different model. Set `manage_models: false` if an upstream proxy already handles model lifecycle.
 
-### Image models (stills / keyframes)
+### Stills (image-desk)
 
-Add an `image` block to enable keyframe (`KF候補`) generation and editing:
+video-desk makes videos; stills are drawn and edited in [image-desk](https://github.com/miyabi-sunny-side/image-desk)
+and chosen from there (see [Pictures from image-desk](#pictures-from-image-desk-image_desk)). An `image`
+block that settings of earlier versions name is no longer used: video-desk starts with it, says so in its
+log, and lists it under `unused_settings` in `GET /api/info`. An order of a still, of templates, or of
+another take of a still is refused with `stills_moved`.
 
-```yaml
-image:
-  megapixels: 4                      # optional default (0.25 to 16)
-  choices:
-    - name: H3 Image
-      family: minimax-h3-image
-      unet: your_h3_image_model.safetensors
-      text_encoder: qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors
-      vae: minimax_h3_image_vae_fp16.safetensors
-      steps: 6
-      sampler: euler
-      scheduler: simple
-    - name: P-Image
-      family: p-h3-image
-      unet: your_p_h3_image_model.safetensors
-      text_encoder: its_text_encoder.safetensors
-      vae: its_vae.safetensors
-      sampler: euler
-      sigmas: [1.0, 0.984753, 0.967905, 0.951688, 0.925372, 0.881923, 0.810083, 0.528718, 0.0]
-      megapixels: 2
-    - name: Qwen Image
-      family: qwen-image-2.1
-      unet: your_qwen_image_2.1_model.safetensors
-      text_encoder: qwen3vl_8b_int8_convrot.safetensors
-      vae: qwen_image_2.1_vae_bf16.safetensors
-      sampler: euler
-      steps: 35                      # use `steps` + `scheduler`, or `sigmas` (not both)
-      scheduler: simple
-      cfg: 5                         # optional (default: 1)
-      pixel_head: qwen_image_2.1_pixel_head_v03_bf16.safetensors   # optional
-      loras:                         # optional
-        - file: your_lora.safetensors
-          strength: 0.8
-```
+The stills made before stay as they were: listed under their labels, opened with their takes, adopted,
+promoted to keyframes, deleted, and used in videos as `still:<id>` or `still:<id>/<n>`. A still that was
+being made when video-desk stopped is told as not made (`stills are made in image-desk now`).
 
 ### Upscaling (`upscale`)
 
@@ -224,7 +194,7 @@ upscale:
 
 - Jobs are grouped under **labels** (tabs in the top header; `default` / `未分類` is always present). Right-click a tab (or drag / use `Alt+Left`/`Alt+Right`) to preview, rename, reorder, or delete an empty label.
 - Within a label, the left column offers four views: **絵コンテ** (confirmed keyframes and production cuts), **選別待ち** (finished jobs awaiting review), **作業場** (active drafts), and **保管庫** (manually archived drafts).
-- The right workbench switches between three modes: **ラフ動画** (fast rough exploration), **KF候補** (single- or multi-step still generation and editing), and **本動画カット** (production cuts bridging start/end keyframes).
+- The right workbench switches between **ラフ動画** (fast rough exploration) and **本動画カット** (production cuts bridging start/end keyframes). With [`image_desk`](#pictures-from-image-desk-image_desk) set, beside them **image-desk で作る** opens image-desk, where stills are made, and **完成画像から KF** adds one of its finished pictures to the storyboard as a keyframe.
 
 ### Takes and comparison
 
@@ -303,7 +273,7 @@ Enable `clean_comfyui: true` in an instance's `desk.yaml` if you want video-desk
 
 ### Crash recovery and storage layout
 
-All job records (`jobs/<id>/job.json`), input images, downloaded outputs (`video.mp4`, `video-2.mp4`, `still.png`, `still-2.png`, intermediate clips/steps), labels (`labels.json`), templates (`phrases/`), holds (`hold.json`), joined exports (`exports/`), and reusable assets (`assets/`) live under `--state`.
+All job records (`jobs/<id>/job.json`), input images, downloaded outputs (`video.mp4`, `video-2.mp4`, `still.png`, `still-2.png`, intermediate clips/steps), labels (`labels.json`), templates of the stills of earlier versions (`phrases/`), holds (`hold.json`), joined exports (`exports/`), and reusable assets (`assets/`) live under `--state`.
 
 If video-desk restarts while a take is running, it reconnects to ComfyUI by the saved `prompt_id`: completed outputs are fetched from ComfyUI `/view`, running prompts continue to be watched without re-queuing, and queued takes resume in priority order.
 
@@ -311,7 +281,7 @@ If video-desk restarts while a take is running, it reconnects to ComfyUI by the 
 
 | Endpoint | Purpose |
 | --- | --- |
-| `GET /api/info` | Server configuration summary: offered models, durations, `ffmpeg`, `upscale`, `voice_studio`, `image_desk`, `version` |
+| `GET /api/info` | Server configuration summary: offered models, durations, `ffmpeg`, `upscale`, `voice_studio`, `image_desk`, `image_desk_url`, `unused_settings`, `version` |
 | `GET /api/assets` | List local assets (`?label=<id>` to filter by label) |
 | `POST /api/assets` | Upload an image (`multipart/form-data`: `file`, optional `label`) into the local asset library |
 | `DELETE /api/assets/{id}` | Remove an asset and its thumbnail from the library |
@@ -322,7 +292,7 @@ If video-desk restarts while a take is running, it reconnects to ComfyUI by the 
 | `GET /api/labels/{id}/order`, `PUT /api/labels/{id}/order` | Read or update job order within a label |
 | `POST /api/labels/{id}/export`, `GET /api/labels/{id}/export` | Start or poll joined MP4 export |
 | `GET /api/labels/{id}/export/video` | Download the finished joined MP4 (`Content-Disposition: attachment`) |
-| `GET /api/jobs`, `POST /api/jobs` | List jobs (`?label=<id>`) or submit a video/still order (`multipart/form-data`) |
+| `GET /api/jobs`, `POST /api/jobs` | List jobs (`?label=<id>`) or submit a video order (`multipart/form-data`) |
 | `PATCH /api/jobs/{id}`, `DELETE /api/jobs/{id}` | Move label / choose take / archive / update role, or delete a job |
 | `POST /api/jobs/{id}/cancel` | Cancel active takes of a job |
 | `POST /api/jobs/{id}/takes` | Add one or more takes (`seed`, `model` or `models`, draft quality, refine/upscale) |
@@ -344,7 +314,7 @@ If video-desk restarts while a take is running, it reconnects to ComfyUI by the 
 | `POST /mcp` | Streamable HTTP MCP endpoint (`queue_status`, `queue_hold`, `queue_resume`) |
 | `GET /healthz`, `GET /api/health` | Liveness probe |
 
-Image fields on `POST /api/jobs` (`first`, `last`, `base`, repeatable `ref`) accept uploaded files as well as server-side references: `asset:<16-hex-id>`, `job:<id>/<file>`, `still:<id>`, or `still:<id>/<n>`. The optional `speech` field accepts an uploaded audio file, `voice_gen:<id>` (when `voice.url` is set), or `job:<id>/<file>`, alongside optional `speech_start`, `speech_text`, `speech_character`, and `speech_voice_id`.
+Image fields on `POST /api/jobs` (`first`, `last`, repeatable `ref`) accept uploaded files as well as server-side references: `asset:<16-hex-id>`, `job:<id>/<file>`, `still:<id>`, or `still:<id>/<n>`. The optional `speech` field accepts an uploaded audio file, `voice_gen:<id>` (when `voice.url` is set), or `job:<id>/<file>`, alongside optional `speech_start`, `speech_text`, `speech_character`, and `speech_voice_id`.
 
 ## Limits
 

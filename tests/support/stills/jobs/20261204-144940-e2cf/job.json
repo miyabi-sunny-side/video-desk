@@ -1,0 +1,55 @@
+{
+  "id": "20261204-144940-e2cf",
+  "created_unix": 1796363380,
+  "created_micros": 1796363380068636,
+  "instruction": "猫が振り向く",
+  "raw": false,
+  "seconds": 0,
+  "shape": "wide",
+  "pictures": {
+    "first": null,
+    "last": null,
+    "base": null,
+    "refs": []
+  },
+  "prompt": "Make it: 猫が振り向く. Keep the light. A plain photograph.",
+  "wording": "written",
+  "label": "20261204-144940-a2eb",
+  "place": 1,
+  "model": null,
+  "kind": "still",
+  "image_model": {
+    "name": "画像 A",
+    "family": "minimax-h3-image",
+    "unet": "image-a.safetensors",
+    "text_encoder": "te.safetensors",
+    "vae": "image-a-vae.safetensors",
+    "sampler": "euler",
+    "steps": 6,
+    "scheduler": "simple",
+    "sigmas": null,
+    "megapixels": 2.0
+  },
+  "takes": [
+    {
+      "n": 1,
+      "asked_micros": 1796363380068636,
+      "seed": 4041715721595909,
+      "phase": "done",
+      "phase_since_unix": 1796363380,
+      "waiting_for": [],
+      "failure": null,
+      "video": "still.png",
+      "took": {
+        "writing": 0.002021312,
+        "waiting": null,
+        "swapping": null,
+        "generating": 0.003950281
+      },
+      "prompt_id": "fd0d8eb4-1694-818a-b21c-0075d5b5d514",
+      "sends": 1
+    }
+  ],
+  "chosen": null,
+  "last_take": 1
+}

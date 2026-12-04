@@ -68,7 +68,6 @@
     canCopyStyleFrom,
     canFinish1mp,
     canRefine,
-    canRemoveBackground,
     canSettle,
     canUpscale,
     isArchived,
@@ -103,12 +102,10 @@
     onrefine,
     onfinish1mp,
     onupscale,
-    onremoveBackground,
     onmilestone,
     onarchive,
     oncreatekeyframe,
     onopenjob,
-    onrefineStill,
     ongachaFromStill,
     onorbitFromStill,
     oncopystyle,
@@ -152,8 +149,6 @@
     onfinish1mp?: (n: number) => void;
     /** 2x AI-upscale a finished video or still take. */
     onupscale: (n: number) => void;
-    /** Remove background from a finished still take with BEN3. */
-    onremoveBackground?: (n: number) => void;
     /** Promote/confirm or unpin this job on the Storyboard (optionally adopting take `chosen`). */
     onmilestone: (next: boolean, chosen?: number) => void;
     /** Manually move this non-milestone job into or out of the label's archive (`保管庫`). */
@@ -165,8 +160,6 @@
     ) => Promise<Job | null> | void;
     /** Open another job in detail (provenance link between source video and derived KF). */
     onopenjob?: (id: string) => void;
-    /** Send finished still take `n` to KF候補 mode as base image for another refinement pass. */
-    onrefineStill: (n: number) => void;
     /** Send finished still take `n` to ラフ動画 mode as starting frame. */
     ongachaFromStill: (n: number) => void;
     /** Send finished still take `n` to 本動画カット mode as a 360° frozen-instant camera orbit turnaround. */
@@ -329,9 +322,6 @@
   );
   const refinable = $derived(!finish1mpable && canRefine(job, at));
   const upscalable = $derived(!finish1mpable && canUpscale(job, at, info));
-  const removableBackground = $derived(
-    Boolean(onremoveBackground) && canRemoveBackground(job, at, info),
-  );
   const chainable = $derived(refinable && upscalable);
   const settlable = $derived(canSettle(job, at));
   const adoptedAt = $derived(job.chosen === at.n);
@@ -616,11 +606,11 @@
     }
     items.push({
       text: "条件を丸ごと読み込む",
-      disabled: templated || isImportedKeyframe,
+      disabled: still,
       note: isImportedKeyframe
         ? "直接追加した画像です"
-        : templated
-          ? "調整テンプレートの仕事です"
+        : still
+          ? "静止画は image-desk で作ります"
           : undefined,
       onselect: onedit,
     });
@@ -1361,8 +1351,8 @@
     </div>
 
     <div class="body">
-      <!-- 1. Extra-take strip (anchored right under media so spam-clicking never shifts vertically) -->
-      {#if !isImportedKeyframe && !templated}
+      <!-- 1. Extra-take strip (anchored right under media so spam-clicking never shifts vertically); a still is made in image-desk now -->
+      {#if !still}
         <div class="reroll-bar" role="group" aria-label="追加テイク">
           <span class="reroll-label">
             <span>追加テイク</span>
@@ -1621,40 +1611,6 @@
                 <span>本採用（他を消す）</span>
               </button>
             {/if}
-            {#if upscalable}
-              <button
-                class="act-btn"
-                type="button"
-                title="Kandinsky ImageSR 2.0 で静止画の解像度を 2 倍に高解像度化する"
-                onclick={() => onupscale(at.n)}
-              >
-                <Icon name="maximize-2" />
-                <span>2 倍化</span>
-              </button>
-            {/if}
-            {#if removableBackground && onremoveBackground}
-              <button
-                class="act-btn"
-                type="button"
-                title="BEN3 で静止画の背景を切り抜いて透過 PNG にする"
-                onclick={() => onremoveBackground(at.n)}
-              >
-                <Icon name="scissors" />
-                <span>背景除去</span>
-              </button>
-            {/if}
-            <button
-              class="act-btn"
-              type="button"
-              disabled={!atMade}
-              title={atMade
-                ? "この静止画を元画像にして、もう 1 段階補正する"
-                : "出来たテイクで使えます"}
-              onclick={() => onrefineStill(at.n)}
-            >
-              <Icon name="image-plus" />
-              <span>もう 1 段補正</span>
-            </button>
             <button
               class="act-btn"
               type="button"

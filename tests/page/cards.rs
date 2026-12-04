@@ -6,7 +6,7 @@ use std::sync::Arc;
 use super::{
     Group, Instant, LOOKS_AT_800, Page, Rig, another_take, box_of, cards_are, click, click_at,
     enable_reorder, film, gone, job, made, nothing_spills, number, ordered, pictured, play, sent,
-    shows, takes_over, to_list, unfold, until_is, wholly_in_sight,
+    shows, still, takes_over, to_list, unfold, until_is, wholly_in_sight,
 };
 
 /// The colour of the menu item called `name` in the open job menu, as a computed style says it.
@@ -86,7 +86,7 @@ pub(super) async fn six(desk: &Rig) {
     for words in &SIX[..3] {
         made(desk, &[("instruction", words)]).await;
     }
-    made(desk, &[("instruction", SIX[3]), ("kind", "still")]).await;
+    still(desk, SIX[3]).await;
     desk.set("llm_down", "");
     made(desk, &[("instruction", SIX[4])]).await;
     desk.clear("llm_down");
@@ -340,11 +340,9 @@ const STILL: &str = "青い空と白い雲";
 const THREE: &str = "三本の動画";
 const LONG: &str = "白い猫が窓辺で外を眺めてから、ゆっくりと振り向いて尻尾を揺らし、日の当たる床の上で丸くなって眠る";
 const FAILED_VIDEO: &str = "犬が庭を走る";
-const FAILED_STILL: &str = "鳥が木の枝にとまる";
 const STOPPED: &str = "雪が静かに降る";
 const TWELVE: &str = "十二本の動画";
 const MAKING: &str = "波が岩に打ち寄せる";
-const WAITING_STILL: &str = "月と星の夜空";
 /// The jobs of `kinds` that show a small picture: a take of each was made.
 const PICTURED: [&str; 7] = [WIDE, TALL, SQUARE, STILL, THREE, LONG, TWELVE];
 
@@ -373,16 +371,15 @@ async fn kinds(desk: &Rig) {
         made(desk, &[("instruction", words), ("shape", shape)]).await;
     }
     desk.clear("sample");
-    made(desk, &[("instruction", STILL), ("kind", "still")]).await;
+    still(desk, STILL).await;
     made(desk, &[("instruction", THREE)]).await;
     for _ in 0..2 {
         another_take(desk, THREE).await;
     }
     takes_over(desk, THREE, 3).await;
-    made(desk, &[("instruction", LONG), ("kind", "still")]).await;
+    still(desk, LONG).await;
     desk.set("comfy_error", "");
     made(desk, &[("instruction", FAILED_VIDEO)]).await;
-    made(desk, &[("instruction", FAILED_STILL), ("kind", "still")]).await;
     desk.clear("comfy_error");
     desk.set("hold", "");
     let stopped = ordered(desk, &[("instruction", STOPPED)]).await;
@@ -404,7 +401,6 @@ async fn kinds(desk: &Rig) {
     ordered(desk, &[("instruction", MAKING)]).await;
     stands(desk, MAKING, "generating").await;
     another_take(desk, TWELVE).await;
-    ordered(desk, &[("instruction", WAITING_STILL), ("kind", "still")]).await;
 }
 
 /// Opens the page on the jobs of `kinds` at `width`, once every card and every small picture
@@ -412,7 +408,7 @@ async fn kinds(desk: &Rig) {
 async fn on_kinds(page: &Page, desk: &Rig, theme: &str, width: u32) {
     page.look(theme, width, 800).await;
     page.open(&desk.url("/")).await;
-    cards_are(page, 12, false).await;
+    cards_are(page, 10, false).await;
     pictured(page).await;
 }
 
@@ -518,7 +514,7 @@ async fn a_folded_row_tells_a_video_from_a_still_by_its_mark(page: Arc<Page>, de
         widths[0] > widths[2] && widths[2] > widths[1],
         "wide, square, tall: {widths:?}"
     );
-    for words in [FAILED_VIDEO, FAILED_STILL, STOPPED, MAKING, WAITING_STILL] {
+    for words in [FAILED_VIDEO, STOPPED, MAKING] {
         let card = card_of(words);
         let mark = box_of(&page, &format!("desk.kindMark({card})"), Value::Null).await;
         let said = box_of(
@@ -547,7 +543,7 @@ async fn a_folded_row_tells_a_video_from_a_still_by_its_mark(page: Arc<Page>, de
             .js("return desk.resolved('--c-on-surface');", Value::Null)
             .await;
         let colours = colours.as_array().unwrap();
-        assert_eq!(colours.len(), 12, "{theme}");
+        assert_eq!(colours.len(), 10, "{theme}");
         assert!(
             colours.iter().all(|colour| *colour == ink),
             "{theme}: {colours:?} are {ink}"
@@ -573,7 +569,7 @@ async fn a_folded_row_tells_a_video_from_a_still_by_its_mark(page: Arc<Page>, de
             Value::Null
         )
         .await,
-        json!(12),
+        json!(10),
         "the stops of the keyboard with reorder off"
     );
     enable_reorder(&page).await;
@@ -584,7 +580,7 @@ async fn a_folded_row_tells_a_video_from_a_still_by_its_mark(page: Arc<Page>, de
             Value::Null
         )
         .await,
-        json!(2 * 12),
+        json!(2 * 10),
         "the stops of the keyboard with reorder on"
     );
 }

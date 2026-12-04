@@ -120,11 +120,6 @@ describe("Header menu and theme flow", () => {
       ffmpeg: true,
       models: [],
       default_model: "本体 A",
-      image_models: [],
-      default_image_model: null,
-      max_still_pictures: 8,
-      max_steps: 8,
-      max_takes: 8,
       video_megapixels: 0.4,
       upscale: true,
       upscale_presets: [

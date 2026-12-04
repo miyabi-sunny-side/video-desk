@@ -674,11 +674,6 @@ const INFO: Info = {
   ffmpeg: true,
   models: [MODEL_A, { ...MODEL_B, volume_db: 0 }],
   default_model: "本体 A",
-  image_models: [IMAGE_A],
-  default_image_model: "画像 A",
-  max_still_pictures: 8,
-  max_steps: 8,
-  max_takes: 8,
   video_megapixels: 0.4,
   upscale: false,
   version: "0.1.21",
@@ -741,11 +736,9 @@ describe("onOffer", () => {
     expect(onOffer(job([renamed]), renamed, INFO)).toBe(false);
   });
 
-  it("reads the image models for a still, and offers a take from before there was a choice", () => {
+  it("offers no take of a still, which image-desk makes now, and a take from before there was a choice", () => {
     const still = take(1, "done", { image_model: IMAGE_A });
-    expect(onOffer(job([still], { kind: "still" }), still, INFO)).toBe(true);
-    const other = take(1, "done", { image_model: IMAGE_B });
-    expect(onOffer(job([other], { kind: "still" }), other, INFO)).toBe(false);
+    expect(onOffer(job([still], { kind: "still" }), still, INFO)).toBe(false);
     // made as its job is
     const old = take(1, "done");
     expect(onOffer(job([old]), old, INFO)).toBe(true);
@@ -854,7 +847,7 @@ describe("byModel", () => {
     expect(said(job([b(1), quiet]))).toEqual([["本体 B", [1, 2]]]);
   });
 
-  it("tells models apart by their name and their file, and the models of a still by its image models", () => {
+  it("tells models apart by their name and their file, and the models of a still by its image models, by name: none is offered any more", () => {
     const moved = take(2, "done", {
       model: { ...MODEL_A, unet: "a-2.safetensors" },
     });
@@ -867,12 +860,10 @@ describe("byModel", () => {
       ],
       { kind: "still" },
     );
-    expect(said(stills, { ...INFO, image_models: [IMAGE_A, IMAGE_B] })).toEqual(
-      [
-        ["画像 A", [2]],
-        ["画像 B", [1, 3]],
-      ],
-    );
+    expect(said(stills, INFO)).toEqual([
+      ["画像 A", [2]],
+      ["画像 B", [1, 3]],
+    ]);
   });
 });
 

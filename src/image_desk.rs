@@ -206,6 +206,12 @@ impl Client {
         }
     }
 
+    /// The root URL of image-desk, as the settings give it.
+    #[must_use]
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
     /// Answers a GET of `path` that succeeded, or why there is none.
     async fn get(&self, path: &str, wait: Duration) -> Result<reqwest::Response, Trouble> {
         let response = self

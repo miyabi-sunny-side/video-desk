@@ -9,10 +9,8 @@ import {
   draftFrom,
   emptyDraft,
   failureText,
-  formKind,
   formSlot,
   goneAt,
-  imageModelFor,
   imageUrls,
   images,
   stillName,
@@ -198,21 +196,12 @@ const INFO = {
   ffmpeg: true,
   models: [MODEL_A, MODEL_B],
   default_model: "本体 B",
-  image_models: [IMAGE_A, IMAGE_B],
-  default_image_model: "画像 B",
-  max_still_pictures: 8,
-  max_steps: 8,
-  max_takes: 8,
   video_megapixels: 0.4,
   upscale: false,
   version: "0.1.20",
 };
-/** A desk whose settings name no image model. */
-const VIDEOS_ONLY = {
-  ...INFO,
-  image_models: [],
-  default_image_model: null,
-};
+/** A desk of videos: every desk is now, as stills are made in image-desk. */
+const VIDEOS_ONLY = INFO;
 
 describe("clock", () => {
   it("shows seconds as minutes and seconds", () => {
@@ -683,8 +672,8 @@ describe("drafts", () => {
       seed: "",
       model: "本体 B",
       models: ["本体 B"],
-      imageModel: "画像 B",
-      imageModels: ["画像 B"],
+      imageModel: "",
+      imageModels: [],
       quality: 2,
       count: 1,
       between: null,
@@ -745,8 +734,8 @@ describe("drafts", () => {
       seed: "",
       model: "本体 A",
       models: ["本体 A"],
-      imageModel: "画像 B",
-      imageModels: ["画像 B"],
+      imageModel: "",
+      imageModels: [],
       quality: "full",
       count: 1,
       between: null,
@@ -820,13 +809,6 @@ describe("unready", () => {
     expect(unready({ ...draft, refs: refs(6) }, INFO)).toBe(
       "設定画は 4 枚までです（2 枚を外してください）",
     );
-    const still: Draft = { ...draft, kind: "still", refs: refs(8) };
-    expect(unready(still, INFO)).toBeNull();
-    expect(unready({ ...still, first: picture }, INFO)).toBe(
-      "元画像が在る時、設定画は 7 枚までです（1 枚を外してください）",
-    );
-    // the picture a video ends with is no picture of a still
-    expect(unready({ ...still, last: picture }, INFO)).toBeNull();
   });
 
   it("names the first slot whose picture is gone, as the server would, and is not sent", () => {
@@ -884,7 +866,7 @@ describe("a video that goes on from where a job's video ends", () => {
         refs: [{ file: "ref1.jpg", width: 1, height: 1 }],
       },
     });
-    expect(followFrom(made, INFO, "本体 A", "画像 A")).toEqual({
+    expect(followFrom(made, INFO, "本体 A")).toEqual({
       mode: "gacha",
       kind: "video",
       setting: "",
@@ -894,8 +876,8 @@ describe("a video that goes on from where a job's video ends", () => {
       seed: "",
       model: "本体 B",
       models: ["本体 B"],
-      imageModel: "画像 A",
-      imageModels: ["画像 A"],
+      imageModel: "",
+      imageModels: [],
       quality: 2,
       count: 1,
       between: null,
@@ -1087,177 +1069,6 @@ describe("sameness", () => {
     // its image model is the take's
     expect(sameness({ ...still, imageModel: "画像 Q" }, "default")).toBe(one);
     expect(sameness({ ...still, instruction: "猫" }, "default")).not.toBe(one);
-  });
-});
-
-describe("a still of steps", () => {
-  const hat: Pick = { kind: "asset", id: "0000000000000001", name: "hat.png" };
-  const sea: Pick = { kind: "asset", id: "0000000000000002", name: "sea.png" };
-  const draft: Draft = {
-    ...emptyDraft(INFO),
-    kind: "still",
-    imageModel: "画像 B",
-    instruction: "猫の毛を白くする",
-    refs: [hat],
-    steps: [
-      { instruction: "帽子をかぶせる", refs: [sea] },
-      { instruction: "", refs: [] },
-      { instruction: "背景を夜にする", refs: [] },
-    ],
-  };
-  const fields = (form: FormData) =>
-    [...form.entries()]
-      .filter(([name]) => !["kind", "shape", "label", "model"].includes(name))
-      .map(([name, value]) => [name, String(value)]);
-
-  it("is ordered row by row, each with its reference pictures, without the rows that say nothing", () => {
-    expect(fields(orderForm(draft, "default"))).toEqual([
-      ["instruction", "猫の毛を白くする"],
-      ["ref", "asset:0000000000000001"],
-      ["step", "帽子をかぶせる"],
-      ["ref", "asset:0000000000000002"],
-      ["step", "背景を夜にする"],
-    ]);
-    // one row: as a still always was
-    const one: Draft = { ...draft, steps: [{ instruction: " ", refs: [] }] };
-    expect(fields(orderForm(one, "default"))).toEqual([
-      ["instruction", "猫の毛を白くする"],
-      ["ref", "asset:0000000000000001"],
-    ]);
-    // a first row that says nothing is left out as well, its pictures with it
-    const later: Draft = { ...draft, instruction: " " };
-    expect(fields(orderForm(later, "default"))).toEqual([
-      ["instruction", "帽子をかぶせる"],
-      ["ref", "asset:0000000000000002"],
-      ["step", "背景を夜にする"],
-    ]);
-    // so is a row of pictures alone after one that says something: they go into no other
-    const after: Draft = {
-      ...draft,
-      steps: [{ instruction: "", refs: [sea] }, draft.steps[2]],
-    };
-    expect(fields(orderForm(after, "default"))).toEqual([
-      ["instruction", "猫の毛を白くする"],
-      ["ref", "asset:0000000000000001"],
-      ["step", "背景を夜にする"],
-    ]);
-    // no row says anything: words that say nothing, and no picture, which the desk refuses
-    const none: Draft = {
-      ...draft,
-      instruction: "",
-      steps: [{ instruction: " ", refs: [sea] }],
-    };
-    expect(fields(orderForm(none, "default"))).toEqual([["instruction", ""]]);
-    // a video has no steps: the rows after the first wait for the next still
-    const video = orderForm({ ...draft, kind: "video" }, "default");
-    expect(video.getAll("step")).toEqual([]);
-  });
-
-  it("orders the same once every row is the same, in the same order", () => {
-    const same = sameness(draft, "default");
-    expect(sameness({ ...draft, steps: [...draft.steps] }, "default")).toBe(
-      same,
-    );
-    const changes: Draft["steps"][] = [
-      [draft.steps[2], draft.steps[1], draft.steps[0]],
-      [{ instruction: "帽子をかぶせる", refs: [] }, draft.steps[2]],
-      [draft.steps[0]],
-      [{ instruction: "帽子をかぶる", refs: [sea] }, draft.steps[2]],
-    ];
-    for (const steps of changes) {
-      expect(
-        sameness({ ...draft, steps }, "default"),
-        JSON.stringify(steps),
-      ).not.toBe(same);
-    }
-    // the rows that say nothing are no part of it
-    expect(
-      sameness(
-        { ...draft, steps: [draft.steps[0], draft.steps[2]] },
-        "default",
-      ),
-    ).toBe(same);
-  });
-
-  it("comes back into the form with every row from the pencil", () => {
-    const made = still({
-      steps: [
-        {
-          instruction: "帽子をかぶせる",
-          refs: [
-            { file: "step2-ref1.png", width: 1, height: 1, name: "帽子.png" },
-          ],
-          prompt: "Put the hat on.",
-        },
-        { instruction: "背景を夜にする", refs: [], prompt: null },
-      ],
-    });
-    const back = draftFrom(made, INFO, "本体 A");
-    expect(back.instruction).toBe("猫の毛を白くする");
-    expect(back.steps).toEqual([
-      { instruction: "帽子をかぶせる", refs: [] },
-      { instruction: "背景を夜にする", refs: [] },
-    ]);
-    const at = "/api/jobs/20261124-153012-2abc/pictures";
-    expect(wanted(made).steps).toEqual([
-      [{ url: `${at}/step2-ref1.png`, name: "帽子.png" }],
-      [],
-    ]);
-    expect(draftFrom(still(), INFO, "本体 A").steps).toEqual([]);
-    expect(followFrom(made, INFO, "本体 A").steps).toEqual([]);
-  });
-
-  it("is touched by what its rows hold", () => {
-    const empty = emptyDraft(INFO);
-    expect(empty.steps).toEqual([]);
-    expect(
-      untouched({ ...empty, steps: [{ instruction: "", refs: [] }] }),
-    ).toBe(true);
-    expect(
-      untouched({ ...empty, steps: [{ instruction: "帽子", refs: [] }] }),
-    ).toBe(false);
-    expect(
-      untouched({ ...empty, steps: [{ instruction: "", refs: [sea] }] }),
-    ).toBe(false);
-  });
-
-  it("names the rows of a picture that is gone, and takes each row's own count of pictures", () => {
-    const gone: Draft = {
-      ...draft,
-      steps: [{ instruction: "帽子", refs: [sea, { kind: "gone" }] }],
-    };
-    expect(unready(gone, INFO)).toBe(
-      "2 行目の設定画 2 の絵が無くなっています。選び直すか、外してください",
-    );
-    expect(goneAt("step2-ref1")).toEqual({ row: 1, ref: 0 });
-    expect(goneAt("step3-ref2")).toEqual({ row: 2, ref: 1 });
-    expect(goneAt("step1-ref1")).toBeNull();
-    // rows that say nothing are not sent: a picture of theirs that is gone, or one too many,
-    // is no matter, and the rows are named as the form has them
-    const wordless: Draft = {
-      ...draft,
-      instruction: "",
-      refs: Array<Pick>(9).fill(hat),
-      steps: [
-        { instruction: "", refs: [{ kind: "gone" }] },
-        { instruction: "帽子", refs: [sea, { kind: "gone" }] },
-      ],
-    };
-    expect(unready(wordless, INFO)).toBe(
-      "3 行目の設定画 2 の絵が無くなっています。選び直すか、外してください",
-    );
-    expect(
-      unready({ ...wordless, steps: [wordless.steps[0]] }, INFO),
-    ).toBeNull();
-    // the desk numbers the rows it is sent; the form, every row
-    expect(formSlot("ref2", [2, 3])).toBe("step3-ref2");
-    expect(formSlot("step2-ref1", [0, 2])).toBe("step3-ref1");
-    expect(formSlot("step2-ref1", [1, 2])).toBe("step3-ref1");
-    expect(formSlot("ref1", [0, 2])).toBe("ref1");
-    expect(formSlot("base", [1])).toBe("base");
-    expect(refsRoom(draft, INFO, 1)).toBe(7);
-    expect(refsRoom({ ...draft, first: hat }, INFO, 0)).toBe(7);
-    expect(refsRoom(draft, INFO, 0)).toBe(8);
   });
 });
 
@@ -1545,53 +1356,6 @@ describe("stills", () => {
       value instanceof File ? `file:${value.name}` : value,
     ]);
 
-  it("are no part of a draft until they are asked for", () => {
-    const draft = emptyDraft(INFO);
-    expect(draft.kind).toBe("video");
-    expect(draft.first).toBeNull();
-    expect(draft.imageModel).toBe("画像 B");
-    expect(emptyDraft(VIDEOS_ONLY).imageModel).toBe("");
-  });
-
-  it("are ordered with the picture to change and the image model, and without a length", () => {
-    const last: Pick = {
-      kind: "asset",
-      id: "0000000000000003",
-      name: "end.png",
-    };
-    const draft: Draft = {
-      ...emptyDraft(INFO),
-      kind: "still",
-      instruction: "猫の毛を白くする",
-      seed: " 7 ",
-      shape: "tall",
-      first: base,
-      refs: [made],
-      // the picture a video ends with stays out of a still
-      last,
-    };
-    expect(fields(orderForm(draft, "default"))).toEqual([
-      ["kind", "still"],
-      ["instruction", "猫の毛を白くする"],
-      ["seed", "7"],
-      ["base", "file:frame.png"],
-      ["ref", "file:20261124-153012-2abc-2.png"],
-      ["label", "default"],
-      ["model", "画像 B"],
-    ]);
-    // without a picture to change the shape is the user's to choose
-    expect(fields(orderForm({ ...draft, first: null, refs: [] }, "x"))).toEqual(
-      [
-        ["kind", "still"],
-        ["instruction", "猫の毛を白くする"],
-        ["shape", "tall"],
-        ["seed", "7"],
-        ["label", "x"],
-        ["model", "画像 B"],
-      ],
-    );
-  });
-
   it("leave the order of a video as it was", () => {
     const draft: Draft = {
       ...emptyDraft(INFO),
@@ -1628,35 +1392,6 @@ describe("stills", () => {
     expect(still.map(([name]) => name)).not.toContain("last");
   });
 
-  it("come back into the form as a still, with the picture they changed where a video begins", () => {
-    const draft = draftFrom(still(), INFO, "本体 A", "画像 A");
-    expect(draft.kind).toBe("still");
-    expect(draft.instruction).toBe("猫の毛を白くする");
-    // its pictures come as copies (wanted): the picture it changed where a video begins
-    expect([draft.first, draft.last, draft.refs]).toEqual([null, null, []]);
-    expect(draft.imageModel).toBe("画像 B");
-    expect(draft.model, "the video model the form shows").toBe("本体 A");
-    expect(draft.seconds, "a length that is on offer").toBe(5);
-    // a video keeps the image model the form shows
-    const video = draftFrom(job(), INFO, "本体 B", "画像 A");
-    expect(video.kind).toBe("video");
-    expect(video.imageModel).toBe("画像 A");
-    expect(video.first).toBeNull();
-  });
-
-  it("are made again with their image model as far as it is still on offer", () => {
-    expect(imageModelFor(still(), INFO, "画像 A")).toBe("画像 B");
-    const renamed = still({ image_model: { ...IMAGE_B, name: "旧い名前" } });
-    expect(imageModelFor(renamed, INFO, "画像 A"), "found by its file").toBe(
-      "画像 B",
-    );
-    const gone = still({
-      image_model: { ...IMAGE_B, unet: "image-c.safetensors" },
-    });
-    expect(imageModelFor(gone, INFO, "画像 A")).toBe("画像 A");
-    expect(imageModelFor(job(), INFO, "画像 A"), "a video").toBe("画像 A");
-  });
-
   it("name the image model they were made with, and how it was sampled", () => {
     expect(madeWith(still())).toBe("seed 42・画像 B（3 step・euler・4MP）");
     expect(madeWith(still({ image_model: IMAGE_A }))).toBe(
@@ -1677,20 +1412,6 @@ describe("stills", () => {
     ).toBe("seed 42・画像 Q（3 step・euler・2MP・PixelHead）");
   });
 
-  it("take as many reference pictures as their model has room for", () => {
-    const draft = emptyDraft(INFO);
-    expect(refsRoom(draft, INFO), "a video").toBe(4);
-    expect(refsRoom({ ...draft, kind: "still" }, INFO)).toBe(8);
-    expect(
-      refsRoom({ ...draft, kind: "still", first: base }, INFO),
-      "the picture to change is one of them",
-    ).toBe(7);
-    expect(
-      refsRoom({ ...draft, kind: "still", last: base }, INFO),
-      "the picture a video ends with is not",
-    ).toBe(8);
-  });
-
   it("have a usual time of their own, by image model", () => {
     const jobs = [
       still(),
@@ -1706,13 +1427,6 @@ describe("stills", () => {
     // a video is told nothing by the stills, and the other way round
     expect(usual([still()], job())).toBeNull();
     expect(usual([job()], still())).toBeNull();
-  });
-
-  it("are no kind of order on a desk that offers none", () => {
-    // stills were made, and the image models were taken out of the settings since
-    expect(formKind("still", INFO)).toBe("still");
-    expect(formKind("still", VIDEOS_ONLY)).toBe("video");
-    expect(formKind("video", VIDEOS_ONLY)).toBe("video");
   });
 
   it("say what failed and what to change in their own words", () => {

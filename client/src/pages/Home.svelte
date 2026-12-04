@@ -24,7 +24,6 @@
     postOrder,
     putOrder,
     refineTake,
-    removeBackgroundTake,
     retake,
     rippleTake,
     setArchived,
@@ -68,6 +67,7 @@
   import { labelProblem } from "../lib/labels";
   import Menu, { type MenuEntry } from "../lib/Menu.svelte";
   import Modal from "../lib/Modal.svelte";
+  import { deskPage, type Stock } from "../lib/picker";
   import Picker from "../lib/Picker.svelte";
   import { closesStage, sequence, sources, taken } from "../lib/preview";
   import Preview from "../lib/Preview.svelte";
@@ -102,7 +102,6 @@
   import SpeechModal, { type SpeechPick } from "../lib/SpeechModal.svelte";
   import { heard } from "../lib/stale";
   import { refRow, sentAt } from "../lib/steps";
-  import Steps from "../lib/Steps.svelte";
   import Storyboard from "../lib/Storyboard.svelte";
   import {
     addsTo,
@@ -121,7 +120,6 @@
     draftFrom,
     draftModels,
     emptyDraft,
-    formKind,
     formSlot,
     goneAt,
     leftText,
@@ -264,24 +262,22 @@
   let exported = $state<Export | null>(null);
   let exportProblem = $state<string | null>(null);
   let draft = $state<Draft | null>(null);
-  const stills = $derived((info?.image_models.length ?? 0) > 0);
   const controlnetOffered = $derived(Boolean(info?.controlnet));
   const voiceStudioOffered = $derived(Boolean(info?.voice_studio));
   const createMode = $derived<CreateMode>(
-    draft?.mode === "keyframe" && stills
-      ? "keyframe"
-      : draft?.mode === "cut"
-        ? "cut"
-        : draft?.mode === "dance" && controlnetOffered
-          ? "dance"
-          : draft?.kind === "still" && stills
-            ? "keyframe"
-            : "gacha",
+    draft?.mode === "cut"
+      ? "cut"
+      : draft?.mode === "dance" && controlnetOffered
+        ? "dance"
+        : "gacha",
   );
-  const still = $derived(createMode === "keyframe");
+  /** Where the browser opens image-desk, where stills are made: nowhere without it. */
+  const deskAt = $derived(
+    info?.image_desk ? deskPage(info.image_desk_url, window.location) : null,
+  );
   const danceMode = $derived(createMode === "dance");
   const hasSpeech = $derived(
-    !still && Boolean(draft?.speechFile || draft?.speechRef?.trim()),
+    Boolean(draft?.speechFile || draft?.speechRef?.trim()),
   );
   const speechSummary = $derived(
     draft && hasSpeech
@@ -293,9 +289,26 @@
         })
       : "",
   );
-  const ordering = $derived<Kind>(still ? "still" : "video");
   const activeQuality = $derived(
     draft?.quality ?? defaultQualityFor(createMode),
+  );
+  /** What the folded settings of the form say of themselves while they are folded. */
+  const moreParts = $derived(
+    draft
+      ? [
+          `品質：${qualityLabel(activeQuality, draft.ref_image_size)}`,
+          ...(draft.background && draft.background !== "scene"
+            ? [backgroundLabel(draft.background)]
+            : []),
+          ...((draft.refmods?.length ?? 0) > 0
+            ? [`RefMod ${draft.refmods!.length}`]
+            : []),
+          ...((draft.loras?.length ?? 0) > 0
+            ? [`LoRA ${draft.loras!.length}`]
+            : []),
+          ...(hasSpeech ? [formatSpeechBadge(draft)] : []),
+        ]
+      : [],
   );
   const bridgeLabels = $derived.by(() => {
     if (createMode !== "cut" || !draft?.between) {
@@ -312,19 +325,10 @@
       to: toIdx !== null ? `KF ${toIdx}` : "終了 KF",
     };
   });
-  const offered = $derived(
-    (still ? info?.image_models : info?.models)?.map((model) => model.name) ??
-      [],
-  );
+  const offered = $derived(info?.models.map((model) => model.name) ?? []);
   const checkedModels = $derived(
     draft
-      ? normalizeModels(
-          draftModels(draft),
-          offered,
-          still
-            ? (info?.default_image_model ?? undefined)
-            : info?.default_model,
-        )
+      ? normalizeModels(draftModels(draft), offered, info?.default_model)
       : [],
   );
   const allChecked = $derived(allModelsSelected(checkedModels, offered));
@@ -359,6 +363,8 @@
   let choosing = $state<PickTarget | null>(null);
   let chosenFor: PickTarget | null = null;
   let pickerOpen = $state(false);
+  /** The tab the window that chooses a picture opens on: the finished pictures of image-desk, when it was asked for them. */
+  let pickerStock = $state<Stock | undefined>(undefined);
   let deleting = $state<Job | null>(null);
   let settlingOn = $state<{ job: Job; n: number } | null>(null);
   let moving = $state<Job | null>(null);
@@ -973,7 +979,7 @@
     if (!draft || !info || picks.length === 0) {
       return;
     }
-    const most = refsRoom(draft, info, row);
+    const most = refsRoom(info);
     const { refs, left } = addRefs(refsOf(draft, row), picks, most);
     if (row === 0) {
       draft.refs = refs;
@@ -990,7 +996,7 @@
     }
     const row = target.row ?? 0;
     const held = row <= draft.steps.length ? refsOf(draft, row).length : 0;
-    return target.ref < held ? 1 : refsRoom(draft, info, row) - held;
+    return target.ref < held ? 1 : refsRoom(info) - held;
   }
 
   function openFiles() {
@@ -1000,14 +1006,20 @@
     }
   }
 
-  function choose(target: PickTarget) {
+  function choose(target: PickTarget, stock?: Stock) {
     choosing = target;
     chosenFor = target;
+    pickerStock = stock;
     pickerOpen = true;
   }
 
   function startKeyframeImport() {
     choose("keyframe");
+  }
+
+  /** Opens the window that adds a keyframe on image-desk's finished pictures. */
+  function keyframeFromImageDesk() {
+    choose("keyframe", "finals");
   }
 
   async function importPickedKeyframe(pick: Pick) {
@@ -1050,7 +1062,7 @@
       const row = choosing?.row ?? 0;
       addMany(marked, row);
       const held = refsOf(draft, row).length;
-      if (held >= refsRoom(draft, info, row)) {
+      if (held >= refsRoom(info)) {
         choosing = null;
         return;
       }
@@ -1086,7 +1098,7 @@
     }
     const row = target.row ?? 0;
     const held = row <= draft.steps.length ? refsOf(draft, row).length : 0;
-    return { row, held, most: refsRoom(draft, info, row) };
+    return { row, held, most: refsRoom(info) };
   }
 
   /** A character of image-desk was chosen: its pictures go after the reference pictures there, or in their place. */
@@ -1190,7 +1202,7 @@
   function emptyForMode(currentInfo: Info, mode: CreateMode): Draft {
     const base = emptyDraft(currentInfo);
     base.mode = mode;
-    base.kind = mode === "keyframe" ? "still" : "video";
+    base.kind = "video";
     base.quality = defaultQualityFor(mode);
     if (mode === "dance") {
       base.seconds = "auto";
@@ -1222,7 +1234,7 @@
     mode: CreateMode,
   ): Draft {
     const ws = ensureWorkspace(labelId, currentInfo);
-    const kind: Kind = mode === "keyframe" ? "still" : "video";
+    const kind: Kind = "video";
     if (ws.draft.kind !== kind) {
       const prev = ws.draft;
       ws.draft = ws.otherKindDraft ?? emptyForMode(currentInfo, mode);
@@ -1247,12 +1259,8 @@
       return;
     }
     const next: CreateMode =
-      mode === "keyframe" && !stills
-        ? "gacha"
-        : mode === "dance" && !controlnetOffered
-          ? "gacha"
-          : mode;
-    const nextKind: Kind = next === "keyframe" ? "still" : "video";
+      mode === "dance" && !controlnetOffered ? "gacha" : mode;
+    const nextKind: Kind = "video";
     if (draft.kind !== nextKind) {
       stopSpeechPreview();
       const prev = draft;
@@ -1287,13 +1295,8 @@
     if (!draft) {
       return;
     }
-    if (still) {
-      draft.imageModels = next;
-      draft.imageModel = next[0] ?? "";
-    } else {
-      draft.models = next;
-      draft.model = next[0] ?? info?.default_model ?? "";
-    }
+    draft.models = next;
+    draft.model = next[0] ?? info?.default_model ?? "";
   }
 
   function onToggleModel(name: string) {
@@ -1301,13 +1304,7 @@
   }
 
   function onToggleAllModels() {
-    setModels(
-      toggleAllModels(
-        checkedModels,
-        offered,
-        still ? (info?.default_image_model ?? undefined) : info?.default_model,
-      ),
-    );
+    setModels(toggleAllModels(checkedModels, offered, info?.default_model));
   }
 
   function toggleRefmod(name: string) {
@@ -1466,7 +1463,7 @@
     const incoming: Pick[] = item.assets
       .filter((asset) => !existingIds.has(asset.id))
       .map((asset) => ({ kind: "asset", id: asset.id, name: asset.name }));
-    const max = refsRoom(draft, info);
+    const max = refsRoom(info);
     const added = addRefs(draft.refs, incoming, max);
     draft.refs = added.refs;
     if (added.left.length > 0) {
@@ -1873,26 +1870,6 @@
     }
   }
 
-  /** 1-tap from still detail: refine this still another pass in KF候補 mode. */
-  async function refineStill(job: Job, n: number) {
-    if (!draft || !info || !stills) {
-      return;
-    }
-    const targetLabel = job.label;
-    const file = await fetchPicture(takeFile(job, n), stillName(job.id, n));
-    const pick: Pick = file ? fromFile(file) : { kind: "gone" };
-    if (shelf.current === targetLabel) {
-      switchCreateMode("keyframe");
-      use(job, "first", pick);
-      void tick().then(() => words?.focus({ preventScroll: true }));
-      return;
-    }
-    const other = workspaceDraftFor(targetLabel, info, "keyframe");
-    other.between = null;
-    put("first", pick, other);
-    other.shape = job.shape;
-  }
-
   /** 1-tap from still detail or Storyboard KF: start a ラフ動画 from this still. */
   async function startGachaFrom(kf: Job | null, takeN?: number) {
     if (!draft || !info) {
@@ -2217,10 +2194,6 @@
     );
   }
 
-  function removeBackground(job: Job, n: number) {
-    return added(removeBackgroundTake(job.id, n));
-  }
-
   async function toggleArchive(job: Job, archived: boolean) {
     try {
       const fresh = await setArchived(job.id, archived);
@@ -2319,10 +2292,7 @@
       putBack(next, again);
       return;
     }
-    next.kind = info ? formKind(next.kind, info) : next.kind;
-    if (next.kind === "video" && next.mode === "keyframe") {
-      next.mode = "gacha";
-    }
+    next.kind = "video";
     if (!info) {
       releaseAll(next);
       return;
@@ -2442,7 +2412,7 @@
     if (opts.mode === "edit") {
       const mine = ++editing;
       const targetLabel = job.label;
-      const next = draftFrom(job, info, draft.model, draft.imageModel);
+      const next = draftFrom(job, info, draft.model);
       const slot = (one: Got | null) => (one === null ? null : held(one));
       const directSeconds = info.seconds.includes(job.seconds)
         ? job.seconds
@@ -2523,7 +2493,7 @@
     }
     const mine = ++editing;
     const targetLabel = job.label;
-    const next = draftFrom(job, info, draft.model, draft.imageModel);
+    const next = draftFrom(job, info, draft.model);
     const got = await copiesOf(job);
     const slot = (one: Got | null) => (one === null ? null : held(one));
     fillIn(
@@ -2544,10 +2514,7 @@
   }
 
   function putBack(next: Draft, again: Job | null) {
-    next.kind = info ? formKind(next.kind, info) : next.kind;
-    if (next.kind === "video" && next.mode === "keyframe") {
-      next.mode = "gacha";
-    }
+    next.kind = "video";
     if (draft) {
       if (draft.kind !== next.kind) {
         // Stash the other kind's draft instead of discarding it (e.g. loading a KF候補 won't wipe video prompts/refs).
@@ -2842,18 +2809,14 @@
     },
   );
 
-  const refHint = $derived(
-    still
-      ? "人物や物の見た目を伝えます。言葉では「2 枚目の絵」のように指せます"
-      : "人物や場所の見た目を伝えます。動画のコマにはなりません",
-  );
+  const refHint = "人物や場所の見た目を伝えます。動画のコマにはなりません";
 
   function pickerTitle(target: PickTarget | null): string {
     if (target === "keyframe") {
       return "キーフレームにする画像を選ぶ";
     }
     const place = typeof target === "string" ? target : "ref";
-    return `${placeName(place, ordering)}を選ぶ`;
+    return `${placeName(place, "video")}を選ぶ`;
   }
 </script>
 
@@ -2984,14 +2947,12 @@
             onrefine={(n, opts) => void refine(selectedJob, n, opts)}
             onfinish1mp={(n) => void finish1mp(selectedJob, n)}
             onupscale={(n) => void upscale(selectedJob, n)}
-            onremoveBackground={(n) => void removeBackground(selectedJob, n)}
             onmilestone={(next, chosen) =>
               void toggleJobMilestone(selectedJob, next, chosen)}
             onarchive={(archived) => void toggleArchive(selectedJob, archived)}
             oncreatekeyframe={(file, meta) =>
               createKeyframeFromFrame(selectedJob, file, meta)}
             onopenjob={(id) => selectJobById(id)}
-            onrefineStill={(n) => void refineStill(selectedJob, n)}
             ongachaFromStill={(n) => void startGachaFrom(selectedJob, n)}
             onorbitFromStill={(n) => void startOrbitFrom(selectedJob, n)}
             oncopystyle={() => void copyStyleFrom(selectedJob)}
@@ -3016,10 +2977,8 @@
             <div class="slots">
               <Slot
                 id={slotId("first", draft.refs.length)}
-                label={placeName("first", ordering)}
-                hint={still
-                  ? "この絵を補正して KF候補を作ります（無ければ言葉から生成）"
-                  : "動画の最初のコマになります"}
+                label={placeName("first", "video")}
+                hint="動画の最初のコマになります"
                 pick={draft.first}
                 onchoose={() => choose("first")}
                 onfiles={(files) => void putFile("first", files)}
@@ -3029,7 +2988,7 @@
               {#if createMode === "cut"}
                 <Slot
                   id={slotId("last", draft.refs.length)}
-                  label={placeName("last", ordering)}
+                  label={placeName("last", "video")}
                   hint="動画の最後のコマになります"
                   pick={draft.last}
                   onchoose={() => choose("last")}
@@ -3038,7 +2997,7 @@
                   onclear={() => void clear("last")}
                 />
               {/if}
-              {#each still ? [] : draft.refs as pick, n (n)}
+              {#each draft.refs as pick, n (n)}
                 <Slot
                   id={slotId({ ref: n }, draft.refs.length)}
                   label={draft.refs.length > 1 ? `設定画 ${n + 1}` : "設定画"}
@@ -3050,7 +3009,7 @@
                   onclear={() => void clear({ ref: n })}
                 />
               {/each}
-              {#if !still && draft.refs.length < refsRoom(draft, info)}
+              {#if draft.refs.length < refsRoom(info)}
                 <Slot
                   id={slotId({ ref: draft.refs.length }, draft.refs.length)}
                   label="設定画"
@@ -3083,18 +3042,7 @@
                 />
                 <span>ラフ動画</span>
               </label>
-              {#if stills}
-                <label>
-                  <input
-                    type="radio"
-                    name="create-mode"
-                    value="keyframe"
-                    checked={createMode === "keyframe"}
-                    onchange={() => switchCreateMode("keyframe")}
-                  />
-                  <span>KF候補</span>
-                </label>
-              {/if}
+
               <label>
                 <input
                   type="radio"
@@ -3118,6 +3066,28 @@
                 </label>
               {/if}
             </fieldset>
+            {#if deskAt}
+              <div class="elsewhere" role="group" aria-label="静止画">
+                <a
+                  class="btn quiet"
+                  href={deskAt}
+                  target="_blank"
+                  rel="noopener"
+                  title="静止画は image-desk で作ります"
+                >
+                  <span>image-desk で作る</span>
+                  <Icon name="external-link" />
+                </a>
+                <button
+                  class="btn quiet"
+                  type="button"
+                  title="image-desk の完成画像を絵コンテの KF にします"
+                  onclick={keyframeFromImageDesk}
+                >
+                  完成画像から KF
+                </button>
+              </div>
+            {/if}
             {#if hasDraftInput}
               <button class="btn clear-btn" type="button" onclick={clearDraft}>
                 クリア
@@ -3259,143 +3229,124 @@
             <p class="problem" role="alert">{problem}</p>
           {/if}
 
-          {#if still}
-            <Steps
-              bind:draft
-              {info}
-              bind:first={words}
-              onchoose={(row) =>
-                choose({ ref: refsOf(draft!, row).length, row })}
-              onfiles={(row, files) =>
-                void change({ ref: 0, row }, () =>
-                  addMany(files.map(fromFile), row),
-                )}
-              onurls={(row, urls) => void putUrls({ ref: 0, row }, urls, true)}
-              onclear={(row, n) => put({ ref: n, row }, null)}
-              {onkeydown}
-            />
-          {:else}
-            {#if !draft.raw}
-              <textarea
-                bind:this={setting}
-                bind:value={draft.setting}
-                rows="2"
-                aria-label="設定"
-                placeholder="設定：場所・見た目・カメラなど（省略可）"
-                {onkeydown}></textarea>
-            {/if}
+          {#if !draft.raw}
             <textarea
-              bind:this={words}
-              bind:value={draft.instruction}
-              rows={draft.raw ? 5 : 3}
-              aria-label="タイムライン"
-              placeholder={draft.raw
-                ? "英語プロンプトをそのまま入力（クリップ別に分けるときは --- の行で区切る）"
-                : "タイムライン：起きる事を順に（動き・セリフ。日本語で書けます）"}
+              bind:this={setting}
+              bind:value={draft.setting}
+              rows="2"
+              aria-label="設定"
+              placeholder="設定：場所・見た目・カメラなど（省略可）"
               {onkeydown}></textarea>
-            {#if hasSpeech}
-              <div class="speech-bar" role="region" aria-label="セリフ音声">
-                {#if draft.speechAudioUrl}
-                  <button
-                    class="icon-btn mini"
-                    type="button"
-                    aria-label={speechPlaying
-                      ? "セリフ音声を停止"
-                      : "セリフ音声を試聴"}
-                    title={speechPlaying ? "停止" : "試聴"}
-                    onclick={toggleSpeechPreview}
-                  >
-                    <Icon name={speechPlaying ? "square" : "play"} />
-                  </button>
-                {/if}
-                <span class="speech-icon" aria-hidden="true">
-                  <Icon name="mic" />
-                </span>
-                <span class="speech-summary" title={speechSummary}>
-                  {speechSummary}
-                </span>
-                <input
-                  class="media-offset"
-                  type="text"
-                  inputmode="decimal"
-                  aria-label="セリフ開始秒"
-                  title="音声の開始位置（秒・空欄で 0 秒）"
-                  placeholder="開始秒"
-                  bind:value={draft.speechStart}
-                />
-                {#if voiceStudioOffered}
-                  <button
-                    class="btn media-pick"
-                    type="button"
-                    onclick={() => (speechModalOpen = true)}
-                  >
-                    変更
-                  </button>
-                {/if}
+          {/if}
+          <textarea
+            bind:this={words}
+            bind:value={draft.instruction}
+            rows={draft.raw ? 5 : 3}
+            aria-label="タイムライン"
+            placeholder={draft.raw
+              ? "英語プロンプトをそのまま入力（クリップ別に分けるときは --- の行で区切る）"
+              : "タイムライン：起きる事を順に（動き・セリフ。日本語で書けます）"}
+            {onkeydown}></textarea>
+          {#if hasSpeech}
+            <div class="speech-bar" role="region" aria-label="セリフ音声">
+              {#if draft.speechAudioUrl}
                 <button
                   class="icon-btn mini"
                   type="button"
-                  aria-label="セリフ音声を外す"
-                  title="セリフ音声を外す"
-                  onclick={clearSpeech}
+                  aria-label={speechPlaying
+                    ? "セリフ音声を停止"
+                    : "セリフ音声を試聴"}
+                  title={speechPlaying ? "停止" : "試聴"}
+                  onclick={toggleSpeechPreview}
                 >
-                  <Icon name="x" />
+                  <Icon name={speechPlaying ? "square" : "play"} />
                 </button>
-              </div>
-            {/if}
+              {/if}
+              <span class="speech-icon" aria-hidden="true">
+                <Icon name="mic" />
+              </span>
+              <span class="speech-summary" title={speechSummary}>
+                {speechSummary}
+              </span>
+              <input
+                class="media-offset"
+                type="text"
+                inputmode="decimal"
+                aria-label="セリフ開始秒"
+                title="音声の開始位置（秒・空欄で 0 秒）"
+                placeholder="開始秒"
+                bind:value={draft.speechStart}
+              />
+              {#if voiceStudioOffered}
+                <button
+                  class="btn media-pick"
+                  type="button"
+                  onclick={() => (speechModalOpen = true)}
+                >
+                  変更
+                </button>
+              {/if}
+              <button
+                class="icon-btn mini"
+                type="button"
+                aria-label="セリフ音声を外す"
+                title="セリフ音声を外す"
+                onclick={clearSpeech}
+              >
+                <Icon name="x" />
+              </button>
+            </div>
           {/if}
 
           <div class="options">
-            {#if !still}
-              <fieldset>
-                <legend>長さ</legend>
-                <label
-                  title={danceMode
-                    ? "お手本動画の長さに合わせて自動連結します"
-                    : hasSpeech
-                      ? "セリフ音声の長さに合わせて最適な長さを自動で選びます"
-                      : draft.raw
-                        ? "プロンプトをそのまま送る場合は長さを明示してください"
-                        : "AI がプロンプト作成時に動きに合う最適な長さを自動で選びます"}
-                >
+            <fieldset>
+              <legend>長さ</legend>
+              <label
+                title={danceMode
+                  ? "お手本動画の長さに合わせて自動連結します"
+                  : hasSpeech
+                    ? "セリフ音声の長さに合わせて最適な長さを自動で選びます"
+                    : draft.raw
+                      ? "プロンプトをそのまま送る場合は長さを明示してください"
+                      : "AI がプロンプト作成時に動きに合う最適な長さを自動で選びます"}
+              >
+                <input
+                  type="radio"
+                  name="seconds"
+                  value="auto"
+                  disabled={Boolean(draft.raw) && !danceMode && !hasSpeech}
+                  bind:group={draft.seconds}
+                />
+                <span>おまかせ</span>
+              </label>
+              {#each info.seconds as seconds (seconds)}
+                <label>
                   <input
                     type="radio"
                     name="seconds"
-                    value="auto"
-                    disabled={Boolean(draft.raw) && !danceMode && !hasSpeech}
+                    value={seconds}
                     bind:group={draft.seconds}
                   />
-                  <span>おまかせ</span>
+                  <span>{seconds} 秒</span>
                 </label>
-                {#each info.seconds as seconds (seconds)}
-                  <label>
-                    <input
-                      type="radio"
-                      name="seconds"
-                      value={seconds}
-                      bind:group={draft.seconds}
-                    />
-                    <span>{seconds} 秒</span>
-                  </label>
-                {/each}
-              </fieldset>
-            {/if}
-            {#if !(still && draft.first)}
-              <fieldset>
-                <legend>向き</legend>
-                {#each SHAPES as shape (shape.value)}
-                  <label>
-                    <input
-                      type="radio"
-                      name="shape"
-                      value={shape.value}
-                      bind:group={draft.shape}
-                    />
-                    <span>{shape.label}</span>
-                  </label>
-                {/each}
-              </fieldset>
-            {/if}
+              {/each}
+            </fieldset>
+
+            <fieldset>
+              <legend>向き</legend>
+              {#each SHAPES as shape (shape.value)}
+                <label>
+                  <input
+                    type="radio"
+                    name="shape"
+                    value={shape.value}
+                    bind:group={draft.shape}
+                  />
+                  <span>{shape.label}</span>
+                </label>
+              {/each}
+            </fieldset>
+
             <fieldset class="rounds">
               <legend>回数</legend>
               {#each ROUNDS_OPTIONS as n (n)}
@@ -3411,7 +3362,7 @@
                       }
                     }}
                   />
-                  <span>{n} {still ? "枚" : "回"}</span>
+                  <span>{n} 回</span>
                 </label>
               {/each}
             </fieldset>
@@ -3453,28 +3404,7 @@
           </div>
 
           <details class="more">
-            <summary>
-              {#if still}
-                {draft.background && draft.background !== "scene"
-                  ? `詳しい設定（${backgroundLabel(draft.background)}）`
-                  : "詳しい設定"}
-              {:else}
-                {@const parts = [
-                  `品質：${qualityLabel(activeQuality, draft.ref_image_size)}`,
-                  ...(draft.background && draft.background !== "scene"
-                    ? [backgroundLabel(draft.background)]
-                    : []),
-                  ...((draft.refmods?.length ?? 0) > 0
-                    ? [`RefMod ${draft.refmods!.length}`]
-                    : []),
-                  ...((draft.loras?.length ?? 0) > 0
-                    ? [`LoRA ${draft.loras!.length}`]
-                    : []),
-                  ...(hasSpeech ? [formatSpeechBadge(draft)] : []),
-                ]}
-                {`詳しい設定（${parts.join("・")}）`}
-              {/if}
-            </summary>
+            <summary>{`詳しい設定（${moreParts.join("・")}）`}</summary>
             <div class="more-body">
               <fieldset class="bg-mode">
                 <legend>背景</legend>
@@ -3496,135 +3426,133 @@
                   </label>
                 {/each}
               </fieldset>
-              {#if !still}
-                <fieldset class="ref-image-size">
-                  <legend>設定画サイズ</legend>
-                  {#each REF_IMAGE_SIZE_OPTIONS as option (option.value)}
-                    <label title={option.hint}>
+
+              <fieldset class="ref-image-size">
+                <legend>設定画サイズ</legend>
+                {#each REF_IMAGE_SIZE_OPTIONS as option (option.value)}
+                  <label title={option.hint}>
+                    <input
+                      type="radio"
+                      name="ref-image-size"
+                      value={option.value}
+                      checked={(draft.ref_image_size ?? "match") ===
+                        option.value}
+                      onchange={() => {
+                        if (draft) {
+                          draft.ref_image_size =
+                            option.value === "match" ? undefined : option.value;
+                        }
+                      }}
+                    />
+                    <span>{option.label}</span>
+                  </label>
+                {/each}
+              </fieldset>
+              <fieldset class="quality-steps">
+                <legend>ステップ</legend>
+                {#each STEPS_OPTIONS as option (option.value)}
+                  <label title={option.hint}>
+                    <input
+                      type="radio"
+                      name="quality-steps"
+                      value={option.value}
+                      checked={activeQuality === option.value}
+                      onchange={() => {
+                        if (draft) {
+                          draft.quality = option.value;
+                        }
+                      }}
+                    />
+                    <span>{option.label}</span>
+                  </label>
+                {/each}
+              </fieldset>
+              {#if !danceMode && (shelf.refmodsAvailable || shelf.refmods.length > 0)}
+                <fieldset class="refmods">
+                  <legend>RefMod</legend>
+                  {#each shelf.refmods as name (name)}
+                    {@const item = findRefmodItem(name)}
+                    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+                    <label
+                      title={refmodChipTitle(name, item)}
+                      oncontextmenu={(event) => openRefmodMenu(event, name)}
+                    >
                       <input
-                        type="radio"
-                        name="ref-image-size"
-                        value={option.value}
-                        checked={(draft.ref_image_size ?? "match") ===
-                          option.value}
-                        onchange={() => {
-                          if (draft) {
-                            draft.ref_image_size =
-                              option.value === "match"
-                                ? undefined
-                                : option.value;
-                          }
-                        }}
+                        type="checkbox"
+                        checked={draft.refmods?.includes(name) ?? false}
+                        onchange={() => toggleRefmod(name)}
+                        onkeydown={(event) =>
+                          openRefmodMenuFromKey(event, name)}
                       />
-                      <span>{option.label}</span>
+                      <span>{name}</span>
                     </label>
                   {/each}
-                </fieldset>
-                <fieldset class="quality-steps">
-                  <legend>ステップ</legend>
-                  {#each STEPS_OPTIONS as option (option.value)}
-                    <label title={option.hint}>
-                      <input
-                        type="radio"
-                        name="quality-steps"
-                        value={option.value}
-                        checked={activeQuality === option.value}
-                        onchange={() => {
-                          if (draft) {
-                            draft.quality = option.value;
-                          }
-                        }}
-                      />
-                      <span>{option.label}</span>
-                    </label>
-                  {/each}
-                </fieldset>
-                {#if !danceMode && (shelf.refmodsAvailable || shelf.refmods.length > 0)}
-                  <fieldset class="refmods">
-                    <legend>RefMod</legend>
-                    {#each shelf.refmods as name (name)}
-                      {@const item = findRefmodItem(name)}
-                      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-                      <label
-                        title={refmodChipTitle(name, item)}
-                        oncontextmenu={(event) => openRefmodMenu(event, name)}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={draft.refmods?.includes(name) ?? false}
-                          onchange={() => toggleRefmod(name)}
-                          onkeydown={(event) =>
-                            openRefmodMenuFromKey(event, name)}
-                        />
-                        <span>{name}</span>
-                      </label>
-                    {/each}
-                    {#if shelf.refmodsAvailable}
-                      <button
-                        class="all-models"
-                        type="button"
-                        title="RefMod スタジオを開いて新しい RefMod を作成する"
-                        onclick={openCreateRefmod}
-                      >
-                        + 新規作成
-                      </button>
-                      <button
-                        class="all-models"
-                        type="button"
-                        title="RefMod 一覧・複製・編集を開く"
-                        onclick={openRefmodLibrary}
-                      >
-                        管理
-                      </button>
-                    {/if}
-                  </fieldset>
-                {/if}
-                {#if (info.video_loras?.length ?? 0) > 0}
-                  <fieldset class="video-loras">
-                    <legend>LoRA</legend>
-                    {#each info.video_loras ?? [] as lora (lora.name)}
-                      <label title={`動画 LoRA「${lora.name}」を適用する`}>
-                        <input
-                          type="checkbox"
-                          checked={draft.loras?.includes(lora.name) ?? false}
-                          onchange={() => toggleVideoLora(lora.name)}
-                        />
-                        <span>{lora.name}</span>
-                      </label>
-                    {/each}
-                  </fieldset>
-                {/if}
-                <fieldset class="speech-controls">
-                  <legend>セリフ音声</legend>
-                  {#if voiceStudioOffered}
+                  {#if shelf.refmodsAvailable}
                     <button
                       class="all-models"
                       type="button"
-                      title="声工房（irodori-server）でセリフ音声を作成・選択する"
-                      onclick={() => (speechModalOpen = true)}
+                      title="RefMod スタジオを開いて新しい RefMod を作成する"
+                      onclick={openCreateRefmod}
                     >
-                      声工房から選ぶ
+                      + 新規作成
                     </button>
-                  {/if}
-                  <button
-                    class="all-models"
-                    type="button"
-                    title="手元の音声ファイル（WAV 等）をリップシンク用に指定する"
-                    onclick={() => speechFileInput?.click()}
-                  >
-                    音声ファイルを選ぶ
-                  </button>
-                  {#if hasSpeech}
                     <button
                       class="all-models"
                       type="button"
-                      onclick={clearSpeech}
+                      title="RefMod 一覧・複製・編集を開く"
+                      onclick={openRefmodLibrary}
                     >
-                      外す
+                      管理
                     </button>
                   {/if}
                 </fieldset>
               {/if}
+              {#if (info.video_loras?.length ?? 0) > 0}
+                <fieldset class="video-loras">
+                  <legend>LoRA</legend>
+                  {#each info.video_loras ?? [] as lora (lora.name)}
+                    <label title={`動画 LoRA「${lora.name}」を適用する`}>
+                      <input
+                        type="checkbox"
+                        checked={draft.loras?.includes(lora.name) ?? false}
+                        onchange={() => toggleVideoLora(lora.name)}
+                      />
+                      <span>{lora.name}</span>
+                    </label>
+                  {/each}
+                </fieldset>
+              {/if}
+              <fieldset class="speech-controls">
+                <legend>セリフ音声</legend>
+                {#if voiceStudioOffered}
+                  <button
+                    class="all-models"
+                    type="button"
+                    title="声工房（irodori-server）でセリフ音声を作成・選択する"
+                    onclick={() => (speechModalOpen = true)}
+                  >
+                    声工房から選ぶ
+                  </button>
+                {/if}
+                <button
+                  class="all-models"
+                  type="button"
+                  title="手元の音声ファイル（WAV 等）をリップシンク用に指定する"
+                  onclick={() => speechFileInput?.click()}
+                >
+                  音声ファイルを選ぶ
+                </button>
+                {#if hasSpeech}
+                  <button
+                    class="all-models"
+                    type="button"
+                    onclick={clearSpeech}
+                  >
+                    外す
+                  </button>
+                {/if}
+              </fieldset>
+
               {#if danceMode}
                 <label class="seed">
                   ControlNet 強度
@@ -3646,32 +3574,30 @@
                   bind:value={draft.seed}
                 />
               </label>
-              {#if !still}
-                <label class="direct">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(draft.raw)}
-                    onchange={(event) => {
-                      if (draft) {
-                        draft.raw = event.currentTarget.checked;
-                        if (
-                          draft.raw &&
-                          !danceMode &&
-                          !hasSpeech &&
-                          draft.seconds === "auto" &&
-                          info
-                        ) {
-                          draft.seconds = info.default_seconds;
-                        }
+
+              <label class="direct">
+                <input
+                  type="checkbox"
+                  checked={Boolean(draft.raw)}
+                  onchange={(event) => {
+                    if (draft) {
+                      draft.raw = event.currentTarget.checked;
+                      if (
+                        draft.raw &&
+                        !danceMode &&
+                        !hasSpeech &&
+                        draft.seconds === "auto" &&
+                        info
+                      ) {
+                        draft.seconds = info.default_seconds;
                       }
-                    }}
-                  />
-                  <span
-                    >LLM を使わずプロンプトをそのまま送る（---
-                    行でクリップ分割）</span
-                  >
-                </label>
-              {/if}
+                    }
+                  }}
+                />
+                <span
+                  >LLM を使わずプロンプトをそのまま送る（--- 行でクリップ分割）</span
+                >
+              </label>
             </div>
           </details>
         </form>
@@ -3920,7 +3846,6 @@
             }}
             onmovekf={moveKeyframe}
             onreorderkf={reorderKeyframe}
-            onrefineStill={(kf, n) => void refineStill(kf, n)}
             onrefine={(cut, n, opts) => void refine(cut, n, opts)}
             onupscale={(cut, n) => void upscale(cut, n)}
             oncopystyle={(job) => void copyStyleFrom(job)}
@@ -3973,6 +3898,7 @@
     labels={shelf.labels ?? []}
     current={shelf.current}
     imageDesk={info?.image_desk ?? false}
+    firstStock={pickerStock}
     refsHeld={open?.held ?? 0}
     refsMost={open?.most ?? 1}
     instead={() => slotButton(chosenFor)}
@@ -4429,6 +4355,26 @@
     display: flex
     align-items: center
     gap: var(--sp-2)
+
+  // Where stills are made now: two quiet controls beside the modes, in the place of the mode
+  // that made them.
+  .elsewhere
+    display: flex
+    flex-wrap: wrap
+    gap: var(--sp-1)
+
+    .btn
+      display: inline-flex
+      align-items: center
+      gap: var(--sp-1)
+      padding: var(--sp-1) var(--sp-2)
+      color: var(--c-muted)
+      font-size: var(--fs-xs)
+      text-decoration: none
+
+      :global(.icon)
+        width: 12px
+        height: 12px
 
   .clear-btn
     margin-left: auto

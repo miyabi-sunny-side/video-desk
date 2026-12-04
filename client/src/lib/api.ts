@@ -299,26 +299,6 @@ export interface Label {
   videos: number;
 }
 
-/** What a label keeps of a still that came out well, to make it again from another picture: the prompt its image model was sent, the model, and the reference pictures. */
-export interface Template {
-  id: string;
-  name: string;
-  /** What the image model is sent, as it is: no LLM writes it again. */
-  prompt: string;
-  /** The name of the image model it is made with; `null` while the desk offers none. */
-  model: string | null;
-  /** Its model is on offer now. */
-  offered: boolean;
-  /** Its reference pictures, served at `/api/labels/{label}/templates/{id}/pictures/{file}`. */
-  refs: Picture[];
-}
-
-/** The templates a label orders a still of a frame in, in the order of the steps, and how many takes: what it keeps of them for the next time. */
-export interface Flow {
-  templates: string[];
-  takes: number;
-}
-
 /** Where the joining of a label's videos stands. */
 export type ExportPhase = "joining" | "done" | "failed";
 /** Where it stopped. */
@@ -359,24 +339,10 @@ export interface Info {
   models: Model[];
   /** The name of the one offered first: the first of the settings. */
   default_model: string;
-  /** The image models on offer. None: the desk makes videos only. */
-  image_models: ImageModel[];
-  /** The name of the one offered first for a still: the first of the settings. */
-  default_image_model: string | null;
-  /** How many pictures one still takes, the one to change among them: in each step of it. */
-  max_still_pictures: number;
-  /** How many steps one still may be ordered in. */
-  max_steps: number;
-  /** How many takes a still of templates may be ordered in. */
-  max_takes: number;
   /** Default resolution of generated videos, in megapixels. */
   video_megapixels: number;
   /** Whether 2x SeedVR2 video upscaling is configured on this desk. */
   upscale: boolean;
-  /** Whether Kandinsky ImageSR 2.0 still upscaling (`image.upscale`) is configured on this desk. */
-  still_upscale?: boolean;
-  /** Whether BEN3 still background removal (`image.background_removal`) is configured on this desk. */
-  still_background_removal?: boolean;
   /** Optional video LoRAs configured on this desk (`video.loras`). */
   video_loras?: VideoLora[];
   /** Whether Fun ControlNet 2.0 motion video is configured (`video.controlnet`). */
@@ -395,6 +361,10 @@ export interface Info {
   voice_studio?: boolean;
   /** Whether a decoupled still desk (`image-desk`) is configured (`image_desk.url`): its finished pictures and characters are offered where pictures are chosen. */
   image_desk?: boolean;
+  /** Where image-desk is, as the settings give it (`image_desk.url`); `null` without it. */
+  image_desk_url?: string | null;
+  /** The sections of the settings that are there but no longer used: `image`, whose stills image-desk makes now. */
+  unused_settings?: string[];
   /** The version of video-desk that answers. */
   version: string;
 }
@@ -557,127 +527,6 @@ export async function arrangeLabels(labels: string[]): Promise<Label[]> {
     labels,
   });
   return answer.labels;
-}
-
-/** The templates of a label, in their order. They are always asked for by the label's name. */
-export async function fetchTemplates(label: string): Promise<Template[]> {
-  const answer = await json<{ templates: Template[] }>(
-    await fetch(`/api/labels/${label}/templates`),
-  );
-  return answer.templates;
-}
-
-/** Keeps take `take` of still `job` as a template of its label, by the name `name`: with the prompt it was sent and its model, or with those given. Answers with all the templates of the label. */
-export async function addTemplate(
-  label: string,
-  taken: {
-    job: string;
-    take: number;
-    name: string;
-    prompt?: string;
-    model?: string;
-  },
-): Promise<Template[]> {
-  const answer = await send<{ templates: Template[] }>(
-    "POST",
-    `/api/labels/${label}/templates`,
-    taken,
-  );
-  return answer.templates;
-}
-
-/** Gives a template another name, prompt or model. Answers with all the templates of its label. */
-export async function changeTemplate(
-  label: string,
-  id: string,
-  change: { name?: string; prompt?: string; model?: string },
-): Promise<Template[]> {
-  const answer = await send<{ templates: Template[] }>(
-    "PATCH",
-    `/api/labels/${label}/templates/${id}`,
-    change,
-  );
-  return answer.templates;
-}
-
-export async function removeTemplate(
-  label: string,
-  id: string,
-): Promise<Template[]> {
-  const answer = await send<{ templates: Template[] }>(
-    "DELETE",
-    `/api/labels/${label}/templates/${id}`,
-  );
-  return answer.templates;
-}
-
-/** Puts the templates of a label in the order of `templates`, their ids. */
-export async function arrangeTemplates(
-  label: string,
-  templates: string[],
-): Promise<Template[]> {
-  const answer = await send<{ templates: Template[] }>(
-    "PUT",
-    `/api/labels/${label}/templates/order`,
-    { templates },
-  );
-  return answer.templates;
-}
-
-/** Adds `pictures` after the reference pictures of a template: each a file, or a picture as an order names it (`asset:<id>`). Answers with all the templates of its label. */
-export async function addTemplatePictures(
-  label: string,
-  id: string,
-  pictures: (File | string)[],
-): Promise<Template[]> {
-  const form = new FormData();
-  for (const picture of pictures) {
-    form.append("ref", picture);
-  }
-  const answer = await taken<{ templates: Template[] }>(
-    await fetch(`/api/labels/${label}/templates/${id}/pictures`, {
-      method: "POST",
-      body: form,
-    }),
-  );
-  return answer.templates;
-}
-
-/** Takes the reference picture of `file` out of a template. */
-export async function removeTemplatePicture(
-  label: string,
-  id: string,
-  file: string,
-): Promise<Template[]> {
-  const answer = await send<{ templates: Template[] }>(
-    "DELETE",
-    `/api/labels/${label}/templates/${id}/pictures/${encodeURIComponent(file)}`,
-  );
-  return answer.templates;
-}
-
-/** Puts the reference pictures of a template in the order of `refs`, their files. */
-export async function arrangeTemplatePictures(
-  label: string,
-  id: string,
-  refs: string[],
-): Promise<Template[]> {
-  const answer = await send<{ templates: Template[] }>(
-    "PUT",
-    `/api/labels/${label}/templates/${id}/pictures/order`,
-    { refs },
-  );
-  return answer.templates;
-}
-
-/** The flow of templates a label keeps, without those removed since. */
-export async function fetchFlow(label: string): Promise<Flow> {
-  return json<Flow>(await fetch(`/api/labels/${label}/flow`));
-}
-
-/** Keeps the flow of templates of a label. Answers with it as it is kept. */
-export async function putFlow(label: string, flow: Flow): Promise<Flow> {
-  return send<Flow>("PUT", `/api/labels/${label}/flow`, flow);
 }
 
 /** The last export of a label, if there was one. */
@@ -978,14 +827,6 @@ export async function upscaleTake(
   options?: { upscale_preset?: string },
 ): Promise<Job> {
   return send<Job>("POST", `/api/jobs/${id}/takes/${n}/upscale`, options);
-}
-
-/** Adds a BEN3 background-removed cutout take from finished still take `n`. */
-export async function removeBackgroundTake(
-  id: string,
-  n: number,
-): Promise<Job> {
-  return send<Job>("POST", `/api/jobs/${id}/takes/${n}/remove-background`);
 }
 
 /** Creates a new H3 Ripple frame-edit propagation retake job from finished video take `n` and 1..=2 edited anchors. */

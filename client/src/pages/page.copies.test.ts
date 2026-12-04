@@ -187,50 +187,6 @@ it("a job put back into the form with its pictures and ordered unchanged gets an
   ]);
 });
 
-it("a still used next stays in the form when its take is deleted", async () => {
-  await ready(desk);
-  await orderStill(desk, "窓辺で眠る猫");
-  const card = cardOf("窓辺で眠る猫");
-  const id = card.getAttribute("id")!.replace("job-", "");
-  await unfold(card);
-  await fireEvent.click(againOf(detail()));
-  await waitFor(() => expect(desk.jobs[0].takes).toHaveLength(2));
-  desk.becomes(id, "still-again");
-  await poll();
-  await waitFor(() =>
-    expect(takePill(detail(), 2).getAttribute("aria-label")).toMatch(
-      /^テイク 2・出来た/,
-    ),
-  );
-  await fireEvent.click(takePill(detail(), 2));
-  await fireEvent.click(
-    within(detail()).getByRole("button", { name: "もう 1 段補正" }),
-  );
-  await waitFor(() => expect(shown("元画像")).toMatch(/^blob:/));
-
-  await unfold(cardOf("窓辺で眠る猫"));
-  await fireEvent.contextMenu(takePill(detail(), 2).closest(".pick")!);
-  const menu = screen.getByRole("menu", { name: "テイク 2" });
-  await fireEvent.click(within(menu).getByRole("menuitem", { name: /^削除/ }));
-  await waitFor(() =>
-    expect(
-      within(detail()).queryAllByRole("radio", {
-        name: /^テイク 2・/,
-      }),
-    ).toHaveLength(0),
-  );
-  await toWorkbench();
-  await fill(
-    screen.getByRole("textbox", { name: "どんな絵にするか" }),
-    "猫に帽子をかぶせる",
-  );
-  await fireEvent.click(make());
-  await waitFor(() => expect(cards()).toHaveLength(2));
-  await made("猫に帽子をかぶせる", "still");
-  quiet();
-  expect(named(orders(desk).at(-1)!, "base")).toEqual([`file ${id}-2.png`]);
-});
-
 it("an asset the library no longer has says so in its slot, stops the order, and is chosen again", async () => {
   await ready(desk);
   await fill(words(), "執務室の猫");
@@ -365,7 +321,7 @@ it("under another tab an asset tagged with that label is ordered, put back, and 
   quiet();
 });
 
-it("a job or a still sent on under one tab goes into that tab's form when another tab is opened before its copies come", async () => {
+it("a job sent on under one tab goes into that tab's form when another tab is opened before its copies come", async () => {
   await ready(desk);
   await addLabel("別室");
   await waitFor(() =>
@@ -394,23 +350,4 @@ it("a job or a still sent on under one tab goes into that tab's form when anothe
     expect((words() as HTMLTextAreaElement).value).toBe("別室の一本目"),
   );
   expect(shown("設定画")).toMatch(/^blob:/);
-
-  await orderStill(desk, "窓辺で眠る猫");
-  const still = cardOf("窓辺で眠る猫");
-  const stillPanel = await unfold(still);
-  desk.hold("GET /api/jobs/{}/takes/{}/still");
-  await fireEvent.click(
-    within(stillPanel).getByRole("button", { name: "もう 1 段補正" }),
-  );
-  await fireEvent.click(tab("未分類"));
-  await waitFor(() =>
-    expect(tab("未分類").getAttribute("aria-selected")).toBe("true"),
-  );
-  await letGo("GET /api/jobs/{}/takes/{}/still");
-  expect(
-    screen.getByRole<HTMLInputElement>("radio", { name: "ラフ動画" }).checked,
-  ).toBe(true);
-  expect(shown("開始画")).toBeNull();
-  await fireEvent.click(tab("別室"));
-  await waitFor(() => expect(shown("元画像")).toMatch(/^blob:/));
 });

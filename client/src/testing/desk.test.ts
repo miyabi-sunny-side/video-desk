@@ -101,17 +101,6 @@ const PICTURE = {
   asset: "06cea122f3543d97",
 };
 
-/** A made still of one step that changes a picture with a reference picture, under the default label. */
-function madeStill(desk: ReturnType<typeof fakeDesk>): Job {
-  const one = desk.has("猫を白くする", "still");
-  one.pictures = {
-    ...one.pictures,
-    base: { file: "base.png", width: 64, height: 36, name: "frame.png" },
-    refs: [{ ...PICTURE }],
-  };
-  return one;
-}
-
 /** Puts the stand-in where the real desk was when it gave each sample, and asks what was asked of it then. */
 const situations: Record<
   string,
@@ -162,6 +151,12 @@ const situations: Record<
     desk.fails("POST /api/labels/{}/export", sample("refused.export-running"));
     return desk.fetch("/api/labels/default/export", { method: "POST" });
   },
+  "refused.still": (desk) => {
+    const form = new FormData();
+    form.set("kind", "still");
+    form.set("instruction", "猫を白くする");
+    return desk.fetch("/api/jobs", { method: "POST", body: form });
+  },
   "refused.name-taken": (desk) => {
     // another label has the name
     desk.fails("PATCH /api/labels/{}", sample("refused.name-taken"));
@@ -189,151 +184,6 @@ const situations: Record<
   },
   "label-removed": (desk) =>
     desk.fetch(`/api/labels/${desk.label("解説").id}`, { method: "DELETE" }),
-  templates: (desk) => {
-    desk.keeps(
-      "default",
-      { name: "線を細く", refs: [{ ...PICTURE }] },
-      { name: "白い猫", refs: [{ ...PICTURE }] },
-    );
-    return desk.fetch("/api/labels/default/templates");
-  },
-  "template-added": (desk) => {
-    const one = madeStill(desk);
-    return desk.fetch("/api/labels/default/templates", {
-      method: "POST",
-      body: JSON.stringify({ job: one.id, take: 1, name: "白い猫" }),
-    });
-  },
-  "template-added.changed": (desk) => {
-    const one = madeStill(desk);
-    desk.keeps("default", { name: "白い猫", refs: [{ ...PICTURE }] });
-    return desk.fetch("/api/labels/default/templates", {
-      method: "POST",
-      body: JSON.stringify({
-        job: one.id,
-        take: 1,
-        name: "線",
-        prompt: "Thicken the lines.",
-        model: "画像 Q",
-      }),
-    });
-  },
-  "refused.template-taken": (desk) => {
-    // another template of the label has the name
-    const one = madeStill(desk);
-    desk.keeps("default", { name: "白い猫" });
-    return desk.fetch("/api/labels/default/templates", {
-      method: "POST",
-      body: JSON.stringify({ job: one.id, take: 1, name: "白い猫" }),
-    });
-  },
-  "template-changed": (desk) => {
-    desk.keeps(
-      "default",
-      { name: "白い猫", refs: [{ ...PICTURE }] },
-      { name: "線", refs: [{ ...PICTURE }] },
-    );
-    return desk.fetch(
-      `/api/labels/default/templates/${desk.templates.get("default")![1].id}`,
-      {
-        method: "PATCH",
-        body: JSON.stringify({ name: "線を細く", model: "画像 B" }),
-      },
-    );
-  },
-  "templates-arranged": (desk) => {
-    desk.keeps(
-      "default",
-      { name: "白い猫", refs: [{ ...PICTURE }] },
-      { name: "線を細く", refs: [{ ...PICTURE }] },
-    );
-    const [white, lines] = desk.templates.get("default")!;
-    return desk.fetch("/api/labels/default/templates/order", {
-      method: "PUT",
-      body: JSON.stringify({ templates: [lines.id, white.id] }),
-    });
-  },
-  "template-removed": (desk) => {
-    desk.keeps(
-      "default",
-      { name: "線を細く", refs: [{ ...PICTURE }] },
-      { name: "白い猫", refs: [{ ...PICTURE }] },
-    );
-    return desk.fetch(
-      `/api/labels/default/templates/${desk.templates.get("default")![0].id}`,
-      { method: "DELETE" },
-    );
-  },
-  "template-pictures-added": (desk) => {
-    desk.keeps(
-      "default",
-      { name: "線を細く", refs: [{ ...PICTURE }] },
-      { name: "白い猫", refs: [{ ...PICTURE }] },
-    );
-    const form = new FormData();
-    form.append("ref", new File(["png"], "hat.png", { type: "image/png" }));
-    const [lines] = desk.templates.get("default")!;
-    return desk.fetch(`/api/labels/default/templates/${lines.id}/pictures`, {
-      method: "POST",
-      body: form,
-    });
-  },
-  "template-pictures-arranged": (desk) => {
-    const hat = { file: "ref-2.png", width: 30, height: 20, name: "hat.png" };
-    desk.keeps(
-      "default",
-      { name: "線を細く", refs: [{ ...PICTURE }, hat] },
-      { name: "白い猫", refs: [{ ...PICTURE }] },
-    );
-    const [lines] = desk.templates.get("default")!;
-    return desk.fetch(
-      `/api/labels/default/templates/${lines.id}/pictures/order`,
-      { method: "PUT", body: JSON.stringify({ refs: [hat.file, "ref1.png"] }) },
-    );
-  },
-  "template-picture-removed": (desk) => {
-    const hat = { file: "ref-2.png", width: 30, height: 20, name: "hat.png" };
-    desk.keeps(
-      "default",
-      { name: "線を細く", refs: [hat, { ...PICTURE }] },
-      { name: "白い猫", refs: [{ ...PICTURE }] },
-    );
-    const [lines] = desk.templates.get("default")!;
-    return desk.fetch(
-      `/api/labels/default/templates/${lines.id}/pictures/ref1.png`,
-      { method: "DELETE" },
-    );
-  },
-  flow: (desk) => desk.fetch("/api/labels/default/flow"),
-  "flow-kept": (desk) => {
-    desk.keeps("default", { name: "白い猫" }, { name: "線を細く" });
-    const [white, lines] = desk.templates.get("default")!;
-    return desk.fetch("/api/labels/default/flow", {
-      method: "PUT",
-      body: JSON.stringify({ templates: [white.id, lines.id], takes: 2 }),
-    });
-  },
-  "ordered.templates": (desk) => {
-    desk.keeps(
-      "default",
-      { name: "白い猫", model: "画像 A", refs: [{ ...PICTURE }] },
-      { name: "線を細く", model: "画像 B", refs: [{ ...PICTURE }] },
-    );
-    const form = new FormData();
-    form.set("kind", "still");
-    form.set("label", "default");
-    form.set("base", new File(["png"], "frame.png", { type: "image/png" }));
-    for (const one of desk.templates.get("default")!) {
-      form.append("templates", one.id);
-    }
-    form.set("takes", "1");
-    return desk.fetch("/api/jobs", { method: "POST", body: form });
-  },
-  "refused.templates": (desk) => {
-    // more takes than the desk makes
-    desk.fails("POST /api/jobs", sample("refused.templates"));
-    return desk.fetch("/api/jobs", { method: "POST", body: new FormData() });
-  },
   refused: (desk) => {
     desk.fails("POST /api/jobs", sample("refused"));
     return desk.fetch("/api/jobs", { method: "POST", body: new FormData() });
@@ -356,12 +206,6 @@ const situations: Record<
   },
   ordered: (desk) => {
     const form = new FormData();
-    form.set("instruction", "一本目");
-    return desk.fetch("/api/jobs", { method: "POST", body: form });
-  },
-  "ordered.still": (desk) => {
-    const form = new FormData();
-    form.set("kind", "still");
     form.set("instruction", "一本目");
     return desk.fetch("/api/jobs", { method: "POST", body: form });
   },
@@ -506,8 +350,6 @@ const situations: Record<
   },
   milestone: (desk) => {
     const one = desk.has("一本目");
-    one.took.swapping = 60;
-    one.takes[0].took.swapping = 60;
     one.takes[0].sample_steps = 2;
     (one as unknown as Record<string, unknown>).sample_steps = 2;
     return desk.fetch(`/api/jobs/${one.id}`, {
@@ -518,8 +360,6 @@ const situations: Record<
   refined: (desk) => {
     const one = desk.has("一本目");
     one.milestone = true;
-    one.took.swapping = 60;
-    one.takes[0].took.swapping = 60;
     one.takes[0].sample_steps = 2;
     (one as unknown as Record<string, unknown>).sample_steps = 2;
     return desk.fetch(`/api/jobs/${one.id}/takes/1/refine`, {
@@ -529,8 +369,6 @@ const situations: Record<
   upscaled: (desk) => {
     const one = desk.has("一本目", "done-again");
     one.milestone = true;
-    one.took.swapping = 60;
-    one.takes[0].took.swapping = 60;
     one.takes[0].sample_steps = 2;
     delete one.takes[1].sample_steps;
     one.takes[1].refined_from = 1;
@@ -546,20 +384,6 @@ const situations: Record<
     form.set("title", "最初のカット");
     form.append("picture", new File(["png"], "kf.png", { type: "image/png" }));
     return desk.fetch("/api/jobs/keyframe", { method: "POST", body: form });
-  },
-  cutout: async (desk) => {
-    const form = new FormData();
-    form.set("label", "default");
-    form.set("title", "最初のカット");
-    form.append("picture", new File(["png"], "kf.png", { type: "image/png" }));
-    const res = await desk.fetch("/api/jobs/keyframe", {
-      method: "POST",
-      body: form,
-    });
-    const one = (await res.json()) as { id: string };
-    return desk.fetch(`/api/jobs/${one.id}/takes/1/remove-background`, {
-      method: "POST",
-    });
   },
   rippled: (desk) => {
     const one = desk.has("猫が振り向く", "done");

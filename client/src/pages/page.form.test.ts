@@ -332,7 +332,7 @@ it("今のコマで KF候補作成 and 最終コマで KF候補作成 are disabl
   });
 });
 
-it("a video is ordered with a setting above its timeline, both or either alone, which the form keeps across the kinds and the pencil puts back apart", async () => {
+it("a video is ordered with a setting above its timeline, both or either alone, which the pencil puts back apart", async () => {
   await ready(desk);
   const value = (box: HTMLElement) => (box as HTMLTextAreaElement).value;
   const scene = "夕方の海辺。カメラは引きで固定。";
@@ -357,14 +357,6 @@ it("a video is ordered with a setting above its timeline, both or either alone, 
     orders(desk)[2].get("setting"),
     orders(desk)[2].get("instruction"),
   ]).toEqual([scene, ""]);
-
-  // a still neither shows the setting nor loses it
-  await toWorkbench();
-  await fill(words(), "書きかけ");
-  await pickKind("静止画");
-  expect(screen.queryByRole("textbox", { name: "設定" })).toBeNull();
-  await pickKind("動画");
-  expect([value(setting()), value(words())]).toEqual([scene, "書きかけ"]);
 
   // the detail stage shows both; the pencil puts each back in its own box
   await made(desk, both.id);

@@ -11,7 +11,6 @@ import {
 
 export type KfMenuAction =
   | "gacha"
-  | "refine-still"
   | "bridge"
   | "copy-style"
   | "save"
@@ -49,9 +48,8 @@ export function kfMenuEntries(opts: {
   index: number;
   total: number;
   nextKf: Job | null;
-  stillsOffered: boolean;
 }): StoryboardMenuEntry<KfMenuAction>[] {
-  const { kf, index, total, nextKf, stillsOffered } = opts;
+  const { kf, index, total, nextKf } = opts;
   const at = viewed(kf, null);
   const ready = hasMade(at);
   const copyable = canCopyStyleFrom(kf);
@@ -63,14 +61,6 @@ export function kfMenuEntries(opts: {
       note: ready ? undefined : "まだ出来ていません",
     },
   ];
-  if (stillsOffered) {
-    items.push({
-      action: "refine-still",
-      text: "もう 1 段補正する",
-      disabled: !ready,
-      note: ready ? undefined : "まだ出来ていません",
-    });
-  }
   if (nextKf) {
     items.push({
       action: "bridge",

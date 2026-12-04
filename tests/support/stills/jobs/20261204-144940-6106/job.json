@@ -1,0 +1,64 @@
+{
+  "id": "20261204-144940-6106",
+  "created_unix": 1796363380,
+  "created_micros": 1796363380611319,
+  "instruction": "猫が振り向く",
+  "raw": false,
+  "seconds": 0,
+  "shape": "wide",
+  "pictures": {
+    "first": null,
+    "last": null,
+    "base": null,
+    "refs": []
+  },
+  "prompt": "Make it: 猫が振り向く. Keep the light. A plain photograph.",
+  "wording": "written",
+  "label": "20261204-144940-6b0c",
+  "place": 1,
+  "model": null,
+  "kind": "still",
+  "image_model": {
+    "name": "画像 Q",
+    "family": "qwen-image-2.1",
+    "unet": "image-q.safetensors",
+    "text_encoder": "image-q-te.safetensors",
+    "vae": "image-q-vae.safetensors",
+    "sampler": "euler",
+    "steps": null,
+    "scheduler": null,
+    "sigmas": [
+      1.0,
+      0.9,
+      0.5,
+      0.0
+    ],
+    "megapixels": 2.0,
+    "pixel_head": "head.safetensors"
+  },
+  "takes": [
+    {
+      "n": 1,
+      "asked_micros": 1796363380611319,
+      "seed": 3765085842995210,
+      "phase": "failed",
+      "phase_since_unix": 1796363380,
+      "waiting_for": [],
+      "failure": {
+        "at": "comfyui",
+        "message": "Node 'QwenImage21PixelDecode' not found. The custom node may not be installed."
+      },
+      "video": null,
+      "took": {
+        "writing": 0.002633,
+        "waiting": null,
+        "swapping": 0.158091064,
+        "generating": null
+      },
+      "prompt_id": null,
+      "sends": 1
+    }
+  ],
+  "chosen": null,
+  "last_take": 1
+}

@@ -43,11 +43,9 @@ export function takeModel(job: Job, take: Take): Model | ImageModel | null {
   return job.kind === "still" ? take.image_model : take.model;
 }
 
-/** The names of the models the desk offers for what a job of `kind` makes, in the order of its settings. */
+/** The names of the models the desk offers for what a job of `kind` makes, in the order of its settings: none for a still, which image-desk makes now. */
 export function choices(kind: Kind, info: Info): string[] {
-  return (kind === "still" ? info.image_models : info.models).map(
-    (model) => model.name,
-  );
+  return kind === "still" ? [] : info.models.map((model) => model.name);
 }
 
 /** Whether `a` and `b` are one model: of one name, which loads one file. How loud a video model makes its sound is not what makes it. */
@@ -57,14 +55,15 @@ function sameModel(a: Model | ImageModel, b: Model | ImageModel): boolean {
 
 /**
  * Whether a take can be added with the model take `take` was made with: the desk offers one
- * of its name and file. A take of a job from before there was a choice is made as its job
- * is, and can.
+ * of its name and file. A take of a video from before there was a choice is made as its job
+ * is, and can. No take of a still is added: image-desk makes stills now.
  */
 export function onOffer(job: Job, take: Take, info: Info): boolean {
+  if (job.kind === "still") {
+    return false;
+  }
   const own = takeModel(job, take);
-  const offered: (Model | ImageModel)[] =
-    job.kind === "still" ? info.image_models : info.models;
-  return own === null || offered.some((model) => sameModel(model, own));
+  return own === null || info.models.some((model) => sameModel(model, own));
 }
 
 /** The takes of one model, among those of a job: the model's name, and its takes in the order of their numbers. */
@@ -84,7 +83,7 @@ export interface ModelTakes {
  */
 export function byModel(job: Job, info: Info): ModelTakes[] {
   const offered: (Model | ImageModel)[] =
-    job.kind === "still" ? info.image_models : info.models;
+    job.kind === "still" ? [] : info.models;
   const groups: (ModelTakes & { model: Model | ImageModel | null })[] = [];
   for (const take of [...job.takes].sort((a, b) => a.n - b.n)) {
     const model = takeModel(job, take);
