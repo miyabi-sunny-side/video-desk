@@ -1412,6 +1412,70 @@ impl Desk {
         Ok(assets)
     }
 
+    /// Hands the picture of `source` in to image-desk's inbox, from `sender`, with what is asked
+    /// of it (`note`), telling where it came from: the still or asset it is, or for a picture
+    /// handed in by the page, the frame of a video it was drawn from (`frame`).
+    pub async fn deposit_to_image_desk(
+        &self,
+        source: Source,
+        frame: Option<&job::FrameSource>,
+        note: &str,
+        sender: &str,
+    ) -> Result<crate::image_desk::Deposited, Refusal> {
+        use crate::image_desk::{Handing, Whence, told};
+        let client = self
+            .image_shelf
+            .as_ref()
+            .ok_or(Refusal::ImageDeskNotOffered)?;
+        let still = match &source {
+            Source::Still { id, take } => Some((id.clone(), *take)),
+            _ => None,
+        };
+        let (bytes, origin) = self
+            .bytes(source)
+            .map_err(|unread| unread.refusal("picture".into()))?;
+        let refuse = |message: String| Refusal::Picture {
+            slot: "picture".into(),
+            message,
+        };
+        let kind = picture::inspect(&bytes).map_err(refuse)?;
+        let name = origin.name.as_deref();
+        let whence = if let Some((job, take)) = &still {
+            Whence::Still { job, take: *take }
+        } else if let Some(frame) = frame {
+            Whence::Frame {
+                job: &frame.job_id,
+                take: frame.take,
+                time: frame.time_secs,
+            }
+        } else if origin.asset.is_some() {
+            Whence::Asset {
+                name: name.unwrap_or_default(),
+            }
+        } else {
+            Whence::Handed
+        };
+        let media = match kind.ext {
+            "jpg" => "image/jpeg",
+            "webp" => "image/webp",
+            _ => "image/png",
+        };
+        let source = told(&whence);
+        client
+            .deposit(
+                bytes,
+                media,
+                Handing {
+                    sender,
+                    note,
+                    source: source.as_deref(),
+                    name,
+                },
+            )
+            .await
+            .map_err(Refusal::ImageDesk)
+    }
+
     /// Downloads an image from an HTTP(S) URL (automatically upgrading depot `/view/` and
     /// `/thumbs/` URLs to full-resolution `/files/` originals) and stores it in the local asset
     /// library under `label`.

@@ -12,9 +12,13 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { DeskAlbumPicture } from "../lib/api";
 import { fakeDesk, sample, type Desk } from "../testing/desk";
 import {
+  cardOf,
   closed,
+  detail,
   dialog,
   fill,
+  fire,
+  media,
   orders,
   ready,
   send,
@@ -22,6 +26,8 @@ import {
   shown as shownIn,
   slot,
   stockTab,
+  toWorkbench,
+  unfold,
   words,
 } from "../testing/page";
 
@@ -414,4 +420,180 @@ it("an image-desk of a version before the album offers its shelf, and says why t
   expect(
     desk.asked.some((one) => one.path.startsWith("/api/image-desk/album")),
   ).toBe(false);
+});
+
+/** What the page handed in to image-desk's inbox: the bodies of its deposits, as plain fields. */
+const deposits = () =>
+  desk.asked
+    .filter((one) => one.path === "/api/image-desk/inbox")
+    .map((one) =>
+      Object.fromEntries(
+        [...(one.body as FormData).entries()].map(([key, value]) => [
+          key,
+          value instanceof File ? `file:${value.name}` : value,
+        ]),
+      ),
+    );
+
+/** Writes what is asked of the picture in the window that hands it in, and hands it in. */
+async function handIn(window_: HTMLElement, note: string) {
+  const send_ = within(window_).getByRole<HTMLButtonElement>("button", {
+    name: "預ける",
+  });
+  expect(send_.disabled, "nothing is asked yet").toBe(true);
+  await fill(
+    within(window_).getByRole("textbox", { name: "してほしい事" }),
+    note,
+  );
+  await fireEvent.click(send_);
+}
+
+it("a still is handed in to image-desk's inbox with what is asked of it, and the window says it was kept", async () => {
+  const still = desk.has("灯台の夕景", "still");
+  await ready(desk);
+  await waitFor(() => expect(cardOf("灯台の夕景")).toBeTruthy());
+  await unfold(cardOf("灯台の夕景"));
+  await fireEvent.click(
+    within(detail()).getByRole("button", { name: "image-desk へ預ける" }),
+  );
+  const window_ = dialog("image-desk へ預ける");
+  expect(within(window_).getByRole("img").getAttribute("alt")).toBe(
+    "テイク 1 の静止画",
+  );
+  await handIn(window_, "  背景を消して  ");
+  expect((await within(window_).findByRole("status")).textContent).toContain(
+    "image-desk の受信箱へ預けました",
+  );
+  expect(deposits()).toEqual([
+    { picture: `still:${still.id}/1`, note: "背景を消して" },
+  ]);
+  expect(desk.inbox.map((one) => one.note)).toEqual(["背景を消して"]);
+  await fireEvent.click(
+    within(window_).getAllByRole("button", { name: "閉じる" }).at(-1)!,
+  );
+  await closed("image-desk へ預ける");
+});
+
+it("a frame of a video is drawn and handed in, telling its job, take and time", async () => {
+  const video = desk.has("港の朝");
+  await ready(desk);
+  await waitFor(() => expect(cardOf("港の朝")).toBeTruthy());
+  await unfold(cardOf("港の朝"));
+  const player = detail().querySelector("video")!;
+  media(player, {
+    duration: 1,
+    currentTime: 0.5,
+    readyState: 4,
+    seeking: false,
+    videoWidth: 160,
+    videoHeight: 96,
+  });
+  fire(player, "durationchange");
+  await fireEvent.click(
+    within(detail()).getByRole("button", {
+      name: "今のコマを image-desk へ預ける",
+    }),
+  );
+  const window_ = await waitFor(() => dialog("image-desk へ預ける"));
+  expect(within(window_).getByText("テイク 1・0.50 秒のコマ")).toBeTruthy();
+  await handIn(window_, "空を夕焼けにして");
+  await within(window_).findByRole("status");
+  expect(deposits()).toEqual([
+    {
+      picture: `file:${video.id}-013.png`,
+      source_job: video.id,
+      source_take: "1",
+      source_time: "0.5",
+      note: "空を夕焼けにして",
+    },
+  ]);
+  expect(desk.jobs, "no KF候補 is made of it").toHaveLength(1);
+});
+
+it("an asset of the library is handed in from the window that chooses pictures", async () => {
+  await ready(desk);
+  await fireEvent.click(within(slot("開始画")).getAllByRole("button")[0]);
+  const window_ = dialog("開始画を選ぶ");
+  await fireEvent.click(
+    await within(window_).findByRole("button", {
+      name: "office.pngを image-desk へ預ける",
+    }),
+  );
+  const handing = dialog("image-desk へ預ける");
+  expect(within(handing).getByText("office.png")).toBeTruthy();
+  await handIn(handing, "倍の大きさに");
+  await within(handing).findByRole("status");
+  const office = desk.assets.find((one) => one.name === "office.png")!;
+  expect(deposits()).toEqual([
+    { picture: `asset:${office.id}`, note: "倍の大きさに" },
+  ]);
+  // closing it goes back to the window that chooses
+  await fireEvent.click(
+    within(handing).getAllByRole("button", { name: "閉じる" }).at(-1)!,
+  );
+  await closed("image-desk へ預ける");
+  expect(dialog("開始画を選ぶ")).toBe(window_);
+});
+
+it("what image-desk refuses, and an image-desk without an inbox, are told, and the picture can be handed in again", async () => {
+  desk.has("灯台の夕景", "still");
+  desk.fails(
+    "POST /api/image-desk/inbox",
+    sample("image-desk-deposited.refused"),
+  );
+  await ready(desk);
+  await waitFor(() => expect(cardOf("灯台の夕景")).toBeTruthy());
+  await unfold(cardOf("灯台の夕景"));
+  await fireEvent.click(
+    within(detail()).getByRole("button", { name: "image-desk へ預ける" }),
+  );
+  const window_ = dialog("image-desk へ預ける");
+  await handIn(window_, "背景を消して");
+  const told = await within(window_).findByRole("alert");
+  expect(told.textContent).toContain("image-desk に断られました");
+  expect(told.textContent).toContain("the inbox holds 100 pictures");
+  expect(within(window_).queryByRole("status")).toBeNull();
+
+  desk.fails(
+    "POST /api/image-desk/inbox",
+    sample("image-desk-deposited.outdated"),
+  );
+  await fireEvent.click(
+    within(window_).getByRole("button", { name: "預ける" }),
+  );
+  await waitFor(() =>
+    expect(within(window_).getByRole("alert").textContent).toContain(
+      "この image-desk には受信箱がありません（古い版）",
+    ),
+  );
+
+  desk.mends("POST /api/image-desk/inbox");
+  await fireEvent.click(
+    within(window_).getByRole("button", { name: "預ける" }),
+  );
+  expect(await within(window_).findByRole("status")).toBeTruthy();
+  expect(within(window_).queryByRole("alert")).toBeNull();
+});
+
+it("without image-desk, nothing offers to hand a picture in", async () => {
+  desk.info.image_desk = false;
+  desk.has("灯台の夕景", "still");
+  desk.has("港の朝");
+  await ready(desk);
+  await waitFor(() => expect(cardOf("灯台の夕景")).toBeTruthy());
+  await unfold(cardOf("灯台の夕景"));
+  expect(
+    within(detail()).queryByRole("button", { name: /image-desk へ預ける/ }),
+  ).toBeNull();
+  await unfold(cardOf("港の朝"));
+  expect(
+    within(detail()).queryByRole("button", { name: /image-desk へ預ける/ }),
+  ).toBeNull();
+  await toWorkbench();
+  await fireEvent.click(within(slot("開始画")).getAllByRole("button")[0]);
+  const window_ = dialog("開始画を選ぶ");
+  await within(window_).findByRole("button", { name: "office.png" });
+  expect(
+    within(window_).queryByRole("button", { name: /image-desk へ預ける/ }),
+  ).toBeNull();
 });

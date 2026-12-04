@@ -112,6 +112,20 @@ function madeStill(desk: ReturnType<typeof fakeDesk>): Job {
   return one;
 }
 
+/** A frame the page drew, handed in to image-desk's inbox as the samples of the real desk were. */
+function deposited(): FormData {
+  const form = new FormData();
+  form.append(
+    "picture",
+    new File([new Uint8Array(8)], "id-1-f0077.png", { type: "image/png" }),
+  );
+  form.append("note", "空を夕焼けにして");
+  form.append("source_job", "id-1");
+  form.append("source_take", "1");
+  form.append("source_time", "3.2");
+  return form;
+}
+
 /** Puts the stand-in where the real desk was when it gave each sample, and asks what was asked of it then. */
 const situations: Record<
   string,
@@ -723,6 +737,35 @@ const situations: Record<
         .pictures,
     );
     return desk.fetch("/api/image-desk/album?labels=1");
+  },
+  "image-desk-deposited": (desk) => {
+    desk.info.image_desk = true;
+    return desk.fetch("/api/image-desk/inbox", {
+      method: "POST",
+      body: deposited(),
+    });
+  },
+  "image-desk-deposited.refused": (desk) => {
+    desk.info.image_desk = true;
+    desk.fails(
+      "POST /api/image-desk/inbox",
+      sample("image-desk-deposited.refused"),
+    );
+    return desk.fetch("/api/image-desk/inbox", {
+      method: "POST",
+      body: deposited(),
+    });
+  },
+  "image-desk-deposited.outdated": (desk) => {
+    desk.info.image_desk = true;
+    desk.fails(
+      "POST /api/image-desk/inbox",
+      sample("image-desk-deposited.outdated"),
+    );
+    return desk.fetch("/api/image-desk/inbox", {
+      method: "POST",
+      body: deposited(),
+    });
   },
   "image-desk-characters": (desk) => {
     desk.info.image_desk = true;

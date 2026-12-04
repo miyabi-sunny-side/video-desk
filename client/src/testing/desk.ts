@@ -11,6 +11,7 @@ import {
   type DeskCharacter,
   type DeskFinal,
   type DeskLabel,
+  type Deposited,
   type Export,
   type Flow,
   type Hold,
@@ -265,6 +266,7 @@ const ROUTES = [
   "GET /api/image-desk/album",
   "GET /api/image-desk/characters",
   "POST /api/image-desk/import",
+  "POST /api/image-desk/inbox",
 ] as const;
 export const routes: readonly string[] = ROUTES;
 
@@ -417,6 +419,8 @@ export function fakeDesk(options: { info?: string } = {}) {
     "image-desk-labels",
   ).body.labels;
   const album: DeskAlbumPicture[] = [];
+  /** The pictures image-desk's inbox was handed, in the order they came. */
+  const inbox: Deposited[] = [];
 
   function buildRefmodItem(name: string): RefmodItem {
     const existing = refmodItems.get(name);
@@ -2064,6 +2068,24 @@ export function fakeDesk(options: { info?: string } = {}) {
       });
       return answer(status("image-desk-imported"), { assets: copies });
     },
+    "POST /api/image-desk/inbox": ({ body }) => {
+      if (!info.image_desk) {
+        return deskNotOffered();
+      }
+      // image-desk keeps what it is told, as the sample tells a frame
+      const form = body as FormData;
+      const handed = form.get("picture");
+      inbox.push({
+        ...sample<Deposited>("image-desk-deposited").body,
+        id: inbox.length + 1,
+        note: String(form.get("note")),
+        name: handed instanceof File ? handed.name : null,
+      });
+      return answer(
+        status("image-desk-deposited"),
+        structuredClone(inbox[inbox.length - 1]),
+      );
+    },
     "POST /api/voice/speech": ({ body }) => {
       if (!info.voice_studio) {
         return answer(503, {
@@ -2196,6 +2218,8 @@ export function fakeDesk(options: { info?: string } = {}) {
     /** image-desk's labels, and the pictures of its album, the last put in first, as a test puts them. */
     deskLabels,
     album,
+    /** The pictures image-desk's inbox was handed, in the order they came. */
+    inbox,
     /** Whether ComfyUI advertises MiniMaxH3RefModsLoader in this test. */
     get refmodsAvailable() {
       return refmodsAvailable;

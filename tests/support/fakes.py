@@ -46,6 +46,7 @@ DIR/inbox-<n>.bin)
   image_desk_odd   while present, the lists answer in a shape of another kind
   image_desk_old   while present, it is of a version before the album and the inbox: those
                    routes answer 404 with no JSON, as a route it has not
+  image_desk_full  while present, the inbox refuses a picture: it holds 100
 
 Every request is appended to DIR/calls as one JSON object per line. "ready" is printed when
 every port is bound; a port that is taken ends the process instead.
@@ -1055,6 +1056,40 @@ class ImageDesk(Base):
                 return self.answer(found)
             return self.answer({"error": "no such character"}, 404)
         return self.answer({"error": "not_found"}, 404)
+
+    def do_POST(self):
+        url = urllib.parse.urlsplit(self.path)
+        p, query = url.path, urllib.parse.parse_qs(url.query)
+        kind = self.headers.get("Content-Type") or ""
+        data = self.body()
+        note(self.service, "POST", self.path, {"type": kind, "bytes": len(data)})
+        if flag("image_desk_down"):
+            return self.answer({"error": "unavailable"}, 503)
+        if self.old(p):
+            return self.answer(b"API route not found", 404, "text/plain; charset=utf-8")
+        if p != "/api/inbox":
+            return self.answer({"error": "not_found"}, 404)
+        if not kind.startswith("image/"):
+            return self.answer({"error": "send the picture as image/png, image/jpeg or image/webp"}, 415)
+        told = {key: query.get(key, [None])[0] for key in ("sender", "note", "source", "name")}
+        if not told["note"]:
+            return self.answer({"error": "note: say what is asked of it"}, 400)
+        if flag("image_desk_full"):
+            return self.answer({"error": "the inbox holds 100 pictures"}, 409)
+        with lock:
+            kept = json.load(open(path("inbox.json"))) if flag("inbox.json") else []
+            n = len(kept) + 1
+            # a PNG tells its size in its header; other kinds are kept without it
+            png = data[:8] == b"\x89PNG\r\n\x1a\n"
+            width, height = struct.unpack(">II", data[16:24]) if png else (0, 0)
+            item = {"id": n, **told, "width": width, "height": height,
+                    "received": 1_764_900_000_000 + n, "picture": f"/api/inbox/{n}/picture",
+                    "small": f"/api/inbox/{n}/small"}
+            kept.append({**item, "type": kind})
+            json.dump(kept, open(path("inbox.json"), "w"), ensure_ascii=False)
+            with open(path(f"inbox-{n}.bin"), "wb") as f:
+                f.write(data)
+        return self.answer(item, 201)
 
 
 servers = [http.server.ThreadingHTTPServer(("127.0.0.1", port), handler) for port, handler in zip(ports, [Comfy, Llm, Voice, ImageDesk])]

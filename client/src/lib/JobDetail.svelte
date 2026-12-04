@@ -3,6 +3,7 @@
 
   import {
     jobSpeechUrl,
+    type Handed,
     type Info,
     type Job,
     type RippleAnchorInput,
@@ -16,6 +17,7 @@
     roundTenths,
     type DirectedCue,
   } from "./cue";
+  import Deposit from "./Deposit.svelte";
   import Icon from "./Icon.svelte";
   import Menu, { type MenuEntry } from "./Menu.svelte";
   import { menuOpener, middleClick } from "./press";
@@ -786,38 +788,94 @@
 
   let creatingKf = $state(false);
 
+  /** Draws the frame shown of the take shown, or with `last` its last frame, and tells where it is. */
+  async function captureFrame(
+    kind: "current" | "last",
+  ): Promise<{ file: File; take: number; timeSecs: number } | null> {
+    const source = grid ? tiles[at.n] : video;
+    if (!source) {
+      return null;
+    }
+    source.pause();
+    await measured(source);
+    const prevTime = source.currentTime;
+    if (kind === "last") {
+      toEnd(source);
+    }
+    await settled(source);
+    const timeSecs = Math.round(source.currentTime * 100) / 100;
+    const of = frameCount(source.duration, fps);
+    const n = frameAt(source.currentTime, fps, of);
+    const file = await drawn(source, frameName(job.id, n));
+    if (
+      kind === "last" &&
+      !grid &&
+      Math.abs(source.currentTime - prevTime) > 0.01
+    ) {
+      source.currentTime = prevTime;
+    }
+    return file ? { file, take: at.n, timeSecs } : null;
+  }
+
   /** Captures either the current scrubbed frame or the last frame and drops it straight into 作業場 as a KF候補. */
   async function captureForKeyframe(kind: "current" | "last") {
-    const source = grid ? tiles[at.n] : video;
-    if (!source || creatingKf) {
+    if (creatingKf) {
       return;
     }
     creatingKf = true;
     try {
-      source.pause();
-      await measured(source);
-      const prevTime = source.currentTime;
-      if (kind === "last") {
-        toEnd(source);
-      }
-      await settled(source);
-      const timeSecs = Math.round(source.currentTime * 100) / 100;
-      const of = frameCount(source.duration, fps);
-      const n = frameAt(source.currentTime, fps, of);
-      const file = await drawn(source, frameName(job.id, n));
-      if (
-        kind === "last" &&
-        !grid &&
-        Math.abs(source.currentTime - prevTime) > 0.01
-      ) {
-        source.currentTime = prevTime;
-      }
-      if (file) {
-        await oncreatekeyframe(file, { take: at.n, timeSecs, kind });
+      const frame = await captureFrame(kind);
+      if (frame) {
+        await oncreatekeyframe(frame.file, {
+          take: frame.take,
+          timeSecs: frame.timeSecs,
+          kind,
+        });
       }
     } finally {
       creatingKf = false;
     }
+  }
+
+  /** The picture being handed in to image-desk's inbox, shown from `preview`, and what it is. */
+  let depositing = $state<{
+    handed: Handed;
+    preview: string;
+    what: string;
+  } | null>(null);
+
+  /** Draws the frame shown and opens the window that hands it in to image-desk's inbox. */
+  async function depositFrame() {
+    if (creatingKf) {
+      return;
+    }
+    creatingKf = true;
+    try {
+      const frame = await captureFrame("current");
+      if (frame) {
+        depositing = {
+          handed: {
+            file: frame.file,
+            frame: {
+              job_id: job.id,
+              take: frame.take,
+              time_secs: frame.timeSecs,
+            },
+          },
+          preview: URL.createObjectURL(frame.file),
+          what: `テイク ${frame.take}・${frame.timeSecs.toFixed(2)} 秒のコマ`,
+        };
+      }
+    } finally {
+      creatingKf = false;
+    }
+  }
+
+  function closeDeposit() {
+    if (depositing?.preview.startsWith("blob:")) {
+      URL.revokeObjectURL(depositing.preview);
+    }
+    depositing = null;
   }
 
   function toggleFrames() {
@@ -1586,6 +1644,22 @@
                 <span>最終コマで KF候補作成</span>
               </button>
             </span>
+            {#if info.image_desk}
+              <button
+                class="act-btn"
+                type="button"
+                disabled={!atMade || grid || creatingKf}
+                title={!atMade
+                  ? "出来たテイクで使えます"
+                  : grid
+                    ? "動画表示に戻すと今のコマを預けられます"
+                    : "再生位置のコマを、してほしい事を添えて image-desk の受信箱へ預ける"}
+                onclick={() => void depositFrame()}
+              >
+                <Icon name="corner-up-right" />
+                <span>今のコマを image-desk へ預ける</span>
+              </button>
+            {/if}
           {:else}
             <button
               class="act-btn"
@@ -1679,6 +1753,25 @@
               >
                 <Icon name="refresh-cw" />
                 <span>360° 回転</span>
+              </button>
+            {/if}
+            {#if info.image_desk}
+              <button
+                class="act-btn"
+                type="button"
+                disabled={!atMade}
+                title={atMade
+                  ? "この静止画を、してほしい事を添えて image-desk の受信箱へ預ける"
+                  : "出来たテイクで使えます"}
+                onclick={() =>
+                  (depositing = {
+                    handed: { still: job.id, take: at.n },
+                    preview: made,
+                    what: `テイク ${at.n} の静止画`,
+                  })}
+              >
+                <Icon name="corner-up-right" />
+                <span>image-desk へ預ける</span>
               </button>
             {/if}
             {#if atMade}
@@ -2344,6 +2437,14 @@
       y={jobMenu.y}
       items={jobMenuItems}
       onclose={closeJobMenu}
+    />
+  {/if}
+  {#if depositing}
+    <Deposit
+      handed={depositing.handed}
+      preview={depositing.preview}
+      what={depositing.what}
+      onclose={closeDeposit}
     />
   {/if}
   {#if refining !== null}

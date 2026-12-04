@@ -219,6 +219,127 @@ pub fn refusal(status: u16, body: &str) -> Trouble {
     }
 }
 
+/// How long the sender, the note, and where a picture came from and its name may be, in
+/// characters, as image-desk's inbox takes them.
+pub const SENDER_MOST: usize = 40;
+pub const NOTE_MOST: usize = 500;
+pub const SOURCE_MOST: usize = 200;
+
+/// Where a picture handed in to image-desk's inbox came from.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Whence<'a> {
+    /// A frame of take `take` of video job `job`, drawn at `time` seconds when it is told.
+    Frame {
+        job: &'a str,
+        take: u32,
+        time: Option<f64>,
+    },
+    /// The still of take `take` of job `job`, or of the take it uses.
+    Still { job: &'a str, take: Option<u32> },
+    /// A picture of the asset library, by its name.
+    Asset { name: &'a str },
+    /// A picture of nothing video-desk keeps.
+    Handed,
+}
+
+/// What is told with a picture handed in to image-desk's inbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Handing<'a> {
+    pub sender: &'a str,
+    /// What is asked of it.
+    pub note: &'a str,
+    /// Where it came from.
+    pub source: Option<&'a str>,
+    /// The name of its file.
+    pub name: Option<&'a str>,
+}
+
+/// A picture image-desk's inbox keeps, as it tells it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Deposited {
+    pub id: u64,
+    pub sender: String,
+    pub note: String,
+    pub source: Option<String>,
+    pub name: Option<String>,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// `text`, cut to `most` characters with an ellipsis when it is longer.
+fn cap(text: String, most: usize) -> String {
+    if text.chars().count() <= most {
+        return text;
+    }
+    let mut cut: String = text.chars().take(most - 1).collect();
+    cut.push('…');
+    cut
+}
+
+/// Who hands pictures in, as image-desk is told: video-desk, with the machine and port the
+/// page opened it by (`host`, the `Host` it asked with), which tells one video-desk from another.
+#[must_use]
+pub fn sender_of(host: Option<&str>) -> String {
+    const NAME: &str = "video-desk";
+    let Some(host) = host.map(str::trim).filter(|host| {
+        !host.is_empty()
+            && host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-._:[]".contains(c))
+    }) else {
+        return NAME.to_owned();
+    };
+    // an address is told whole; a name by its first part, the machine's own
+    let (machine, port) = match host.rfind(']') {
+        Some(end) => host.split_at(end + 1),
+        None => host.split_at(host.rfind(':').unwrap_or(host.len())),
+    };
+    let machine = if machine.starts_with('[') || machine.parse::<std::net::IpAddr>().is_ok() {
+        machine
+    } else {
+        machine.split('.').next().unwrap_or(machine)
+    };
+    cap(format!("{NAME} {machine}{port}"), SENDER_MOST)
+}
+
+/// Where a picture handed in came from, in the words image-desk shows it with.
+#[must_use]
+pub fn told(whence: &Whence) -> Option<String> {
+    let said = match *whence {
+        Whence::Frame {
+            job,
+            take,
+            time: Some(time),
+        } => format!("ジョブ {job} のテイク {take}、{time:.2} 秒のコマ"),
+        Whence::Frame {
+            job,
+            take,
+            time: None,
+        } => format!("ジョブ {job} のテイク {take} のコマ"),
+        Whence::Still {
+            job,
+            take: Some(take),
+        } => format!("ジョブ {job} のテイク {take} の静止画"),
+        Whence::Still { job, take: None } => format!("ジョブ {job} の静止画"),
+        Whence::Asset { name } => format!("素材「{name}」"),
+        Whence::Handed => return None,
+    };
+    Some(cap(said, SOURCE_MOST))
+}
+
+/// Reads a picture of image-desk's inbox, as `POST /api/inbox` answers it.
+pub fn read_deposited(body: &Value) -> Result<Deposited, Trouble> {
+    Ok(Deposited {
+        id: id(body, "a picture of the inbox")?,
+        sender: text(body, "sender").unwrap_or_default(),
+        note: text(body, "note").unwrap_or_default(),
+        source: text(body, "source"),
+        name: text(body, "name"),
+        width: size(body, "width"),
+        height: size(body, "height"),
+    })
+}
+
 /// Where the page fetches finished picture `id` small, through video-desk.
 #[must_use]
 pub fn small_of(id: u64) -> String {
@@ -440,6 +561,40 @@ impl Client {
             bytes: bytes.to_vec(),
             kind,
         })
+    }
+
+    /// Hands picture `bytes` (of media type `kind`) in to image-desk's inbox, with what is told
+    /// of it, and answers it as the inbox keeps it.
+    pub async fn deposit(
+        &self,
+        bytes: Vec<u8>,
+        kind: &str,
+        handing: Handing<'_>,
+    ) -> Result<Deposited, Trouble> {
+        let mut query = vec![("sender", handing.sender), ("note", handing.note)];
+        query.extend(handing.source.map(|source| ("source", source)));
+        query.extend(handing.name.map(|name| ("name", name)));
+        let url = reqwest::Url::parse_with_params(&format!("{}/api/inbox", self.base), &query)
+            .map_err(|e| Trouble::Unreachable(format!("image-desk's url will not do: {e}")))?;
+        let response = self
+            .http
+            .post(url)
+            .header(reqwest::header::CONTENT_TYPE, kind)
+            .body(bytes)
+            .timeout(WHOLE)
+            .send()
+            .await
+            .map_err(|e| Trouble::Unreachable(format!("image-desk cannot be reached: {e}")))?;
+        let status = response.status();
+        if !status.is_success() {
+            let said = response.text().await.unwrap_or_default();
+            return Err(refusal(status.as_u16(), &said));
+        }
+        let body: Value = response
+            .json()
+            .await
+            .map_err(|e| Trouble::Odd(format!("image-desk answered no JSON: {e}")))?;
+        read_deposited(&body)
     }
 
     /// Finished picture `id` shrunk, as image-desk serves it.
@@ -688,6 +843,102 @@ mod tests {
             refusal(503, "busy"),
             Trouble::Failed("image-desk answered HTTP 503".into())
         );
+    }
+
+    #[test]
+    fn the_sender_is_video_desk_with_the_machine_and_port_the_page_is_opened_by() {
+        let cases = [
+            (Some("agent-hub:5019"), "video-desk agent-hub:5019"),
+            (
+                Some("agent-hub.tail0c2f3.ts.net:5019"),
+                "video-desk agent-hub:5019",
+            ),
+            (Some("127.0.0.1:5018"), "video-desk 127.0.0.1:5018"),
+            (Some("[::1]:5018"), "video-desk [::1]:5018"),
+            (Some("localhost"), "video-desk localhost"),
+            (Some(""), "video-desk"),
+            (Some("bad host/<>"), "video-desk"),
+            (None, "video-desk"),
+        ];
+        for (host, sender) in cases {
+            assert_eq!(sender_of(host), sender, "{host:?}");
+        }
+        let long = format!("{}:5018", "a".repeat(60));
+        assert_eq!(sender_of(Some(&long)).chars().count(), SENDER_MOST);
+    }
+
+    #[test]
+    fn where_a_picture_handed_in_came_from_is_told_in_words_of_the_desk() {
+        let cases = [
+            (
+                Whence::Frame {
+                    job: "20261204-083000-ab12",
+                    take: 2,
+                    time: Some(3.2),
+                },
+                Some("ジョブ 20261204-083000-ab12 のテイク 2、3.20 秒のコマ"),
+            ),
+            (
+                Whence::Frame {
+                    job: "20261204-083000-ab12",
+                    take: 1,
+                    time: None,
+                },
+                Some("ジョブ 20261204-083000-ab12 のテイク 1 のコマ"),
+            ),
+            (
+                Whence::Still {
+                    job: "20261204-083000-ab12",
+                    take: Some(3),
+                },
+                Some("ジョブ 20261204-083000-ab12 のテイク 3 の静止画"),
+            ),
+            (
+                Whence::Still {
+                    job: "20261204-083000-ab12",
+                    take: None,
+                },
+                Some("ジョブ 20261204-083000-ab12 の静止画"),
+            ),
+            (
+                Whence::Asset { name: "harbor.png" },
+                Some("素材「harbor.png」"),
+            ),
+            (Whence::Handed, None),
+        ];
+        for (whence, said) in cases {
+            assert_eq!(told(&whence).as_deref(), said, "{whence:?}");
+        }
+        let long = "灯".repeat(300);
+        let said = told(&Whence::Asset { name: &long }).unwrap();
+        assert_eq!(said.chars().count(), SOURCE_MOST);
+        assert!(said.ends_with('…'), "{said}");
+    }
+
+    #[test]
+    fn a_picture_handed_in_is_read_as_the_inbox_tells_it() {
+        let body = json!({
+            "id": 4, "sender": "video-desk agent-hub:5018", "note": "背景を消して",
+            "source": "素材「harbor.png」", "name": "harbor.png", "width": 64, "height": 48,
+            "received": 1_764_900_000_000_u64, "picture": "/api/inbox/4/picture",
+            "small": "/api/inbox/4/small",
+        });
+        assert_eq!(
+            read_deposited(&body),
+            Ok(Deposited {
+                id: 4,
+                sender: "video-desk agent-hub:5018".into(),
+                note: "背景を消して".into(),
+                source: Some("素材「harbor.png」".into()),
+                name: Some("harbor.png".into()),
+                width: 64,
+                height: 48,
+            })
+        );
+        assert!(matches!(
+            read_deposited(&json!({"sender": "x"})),
+            Err(Trouble::Odd(_))
+        ));
     }
 
     #[test]

@@ -18,6 +18,7 @@
     type DeskLabel,
     type Label,
   } from "./api";
+  import Deposit from "./Deposit.svelte";
   import Icon from "./Icon.svelte";
   import { stepTab } from "./labels";
   import Modal from "./Modal.svelte";
@@ -186,6 +187,9 @@
       marked.push(pick);
     }
   }
+
+  /** The asset being handed in to image-desk's inbox. */
+  let depositing = $state<Asset | null>(null);
 
   async function removeAsset(asset: Asset) {
     try {
@@ -834,12 +838,36 @@
             >
               <Icon name="x" />
             </button>
+            {#if imageDesk}
+              <button
+                class="deposit"
+                type="button"
+                title="image-desk へ預ける"
+                aria-label={`${asset.name}を image-desk へ預ける`}
+                onclick={() => (depositing = asset)}
+              >
+                <Icon name="corner-up-right" />
+              </button>
+            {/if}
           </li>
         {/each}
       </ul>
     {/if}
   </div>
 </Modal>
+
+{#if depositing}
+  <Deposit
+    handed={{ asset: depositing.id }}
+    preview={pickThumb({
+      kind: "asset",
+      id: depositing.id,
+      name: depositing.name,
+    })}
+    what={depositing.name}
+    onclose={() => (depositing = null)}
+  />
+{/if}
 
 <style lang="sass">
   // The tabs look as the tabs of the labels do: the open one is told by its line and the
@@ -1123,7 +1151,7 @@
     li
       position: relative
 
-      &:hover .remove, &:focus-within .remove
+      &:hover .remove, &:focus-within .remove, &:hover .deposit, &:focus-within .deposit
         opacity: 1
 
     .card
@@ -1170,6 +1198,33 @@
       &:hover
         color: var(--c-danger)
         border-color: var(--c-danger)
+
+      :global(.icon)
+        width: 12px
+        height: 12px
+
+    // hands the asset in to image-desk: at the other top corner, shown as the one that removes it
+    .deposit
+      position: absolute
+      top: 2px
+      left: 2px
+      display: inline-flex
+      align-items: center
+      justify-content: center
+      width: 22px
+      height: 22px
+      padding: 0
+      border: 1px solid var(--c-border)
+      border-radius: var(--radius-full)
+      background: var(--c-surface-raised)
+      color: var(--c-muted)
+      opacity: 0
+      cursor: pointer
+      transition: opacity 0.12s ease
+
+      &:hover
+        color: var(--c-accent)
+        border-color: var(--c-accent)
 
       :global(.icon)
         width: 12px

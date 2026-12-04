@@ -9114,6 +9114,9 @@ mod samples {
         "hold.agent",
         "image-desk-album",
         "image-desk-characters",
+        "image-desk-deposited",
+        "image-desk-deposited.outdated",
+        "image-desk-deposited.refused",
         "image-desk-finals",
         "image-desk-finals.unreachable",
         "image-desk-imported",
@@ -9745,6 +9748,35 @@ mod samples {
                 Sent::Json(json!({"pictures": [5, 3], "label": "default"})),
             )
             .await;
+        // image-desk stopped: nothing listens where the settings say it is
+        rig.stop_server();
+        let settings = std::fs::read_to_string(rig.path("desk.yaml")).unwrap();
+        let stopped = settings.replace(
+            &format!("127.0.0.1:{}\n", rig.image_desk),
+            &format!("127.0.0.1:{}\n", free_port()),
+        );
+        std::fs::write(rig.path("desk.yaml"), stopped).unwrap();
+        rig.start_server().await;
+        samples
+            .ask(
+                &rig,
+                "image-desk-finals.unreachable",
+                "GET",
+                shelf,
+                Sent::Nothing,
+            )
+            .await;
+        samples.compare();
+    }
+
+    #[tokio::test]
+    async fn the_answers_about_image_desks_album_and_inbox_are_the_samples() {
+        let rig = Rig::set_up(Setup {
+            image_desk: true,
+            ..Setup::default()
+        })
+        .await;
+        let mut samples = Samples::default();
         samples
             .ask(
                 &rig,
@@ -9773,25 +9805,38 @@ mod samples {
                 Sent::Nothing,
             )
             .await;
-        rig.clear("image_desk_old");
-        // image-desk stopped: nothing listens where the settings say it is
-        rig.stop_server();
-        let settings = std::fs::read_to_string(rig.path("desk.yaml")).unwrap();
-        let stopped = settings.replace(
-            &format!("127.0.0.1:{}\n", rig.image_desk),
-            &format!("127.0.0.1:{}\n", free_port()),
-        );
-        std::fs::write(rig.path("desk.yaml"), stopped).unwrap();
-        rig.start_server().await;
+        let frame = || {
+            Sent::Form(
+                Form::new()
+                    .part(
+                        "picture",
+                        file(png(48, 32), "20261204-083000-ab12-f0077.png"),
+                    )
+                    .text("note", "空を夕焼けにして")
+                    .text("source_job", "20261204-083000-ab12")
+                    .text("source_take", "1")
+                    .text("source_time", "3.2"),
+            )
+        };
+        let inbox = "/api/image-desk/inbox";
         samples
             .ask(
                 &rig,
-                "image-desk-finals.unreachable",
-                "GET",
-                shelf,
-                Sent::Nothing,
+                "image-desk-deposited.outdated",
+                "POST",
+                inbox,
+                frame(),
             )
             .await;
+        rig.clear("image_desk_old");
+        samples
+            .ask(&rig, "image-desk-deposited", "POST", inbox, frame())
+            .await;
+        rig.set("image_desk_full", "");
+        samples
+            .ask(&rig, "image-desk-deposited.refused", "POST", inbox, frame())
+            .await;
+        rig.clear("image_desk_full");
         samples.compare();
     }
 
@@ -14554,6 +14599,17 @@ mod image_desk {
             (status, &answer["error"]),
             (503, &json!("image_desk_not_offered"))
         );
+        let (status, answer) = deposit(
+            &rig,
+            Form::new()
+                .part("picture", file(png(8, 8), "f.png"))
+                .text("note", "背景を消して"),
+        )
+        .await;
+        assert_eq!(
+            (status, &answer["error"]),
+            (503, &json!("image_desk_not_offered"))
+        );
         assert!(
             rig.calls("image-desk").is_empty(),
             "image-desk is not asked"
@@ -14721,6 +14777,209 @@ mod image_desk {
         }
         let (status, _) = rig.get("/api/image-desk/finals").await;
         assert_eq!(status, 200, "the shelf as ever");
+    }
+
+    /// Hands a picture in to image-desk's inbox through the desk, as the page does.
+    async fn deposit(rig: &Rig, form: Form) -> (u16, Value) {
+        let response = rig
+            .http
+            .post(rig.url("/api/image-desk/inbox"))
+            .multipart(form)
+            .send()
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        (status, response.json().await.unwrap_or(Value::Null))
+    }
+
+    /// What the stand-in's inbox keeps, in the order it came, each with its picture.
+    fn inbox(rig: &Rig) -> Vec<(Value, Vec<u8>)> {
+        let Ok(kept) = std::fs::read(rig.path("inbox.json")) else {
+            return Vec::new();
+        };
+        let kept: Vec<Value> = serde_json::from_slice(&kept).unwrap();
+        kept.into_iter()
+            .map(|item| {
+                let picture =
+                    std::fs::read(rig.path(&format!("inbox-{}.bin", item["id"]))).unwrap();
+                (item, picture)
+            })
+            .collect()
+    }
+
+    /// The id of a still made of a picture brought in, as a keyframe is.
+    async fn still(rig: &Rig) -> String {
+        let made: Value = rig
+            .http
+            .post(rig.url("/api/jobs/keyframe"))
+            .multipart(
+                Form::new()
+                    .text("label", "default")
+                    .text("title", "灯台")
+                    .part("picture", file(png(64, 36), "kf.png")),
+            )
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        made["id"].as_str().unwrap().to_owned()
+    }
+
+    #[tokio::test]
+    async fn frames_stills_and_assets_are_handed_in_to_the_inbox_telling_whence_and_who_sends() {
+        let rig = desk().await;
+        let asset = rig.add_asset(png(40, 30), "harbor.png", None).await;
+        let asset = asset["id"].as_str().unwrap();
+        let job = still(&rig).await;
+
+        // a frame the page drew of a video, its still, and an asset
+        let frame = png(48, 32);
+        let (status, handed) = deposit(
+            &rig,
+            Form::new()
+                .part("picture", file(frame.clone(), "frame-0077.png"))
+                .text("note", "  空を夕焼けにして  ")
+                .text("source_job", job.clone())
+                .text("source_take", "1")
+                .text("source_time", "3.2"),
+        )
+        .await;
+        assert_eq!(status, 201, "{handed}");
+        let sender = format!("video-desk 127.0.0.1:{}", rig.port);
+        let of_frame = format!("ジョブ {job} のテイク 1、3.20 秒のコマ");
+        assert_eq!(
+            handed,
+            json!({
+                "id": 1, "sender": sender, "note": "空を夕焼けにして", "source": of_frame,
+                "name": "frame-0077.png", "width": 48, "height": 32,
+            })
+        );
+        for (picture, note) in [
+            (format!("still:{job}/1"), "背景を消して"),
+            (format!("asset:{asset}"), "倍の大きさに"),
+        ] {
+            let form = Form::new().text("picture", picture).text("note", note);
+            assert_eq!(deposit(&rig, form).await.0, 201, "{note}");
+        }
+        let kept = inbox(&rig);
+        let told: Vec<Value> = kept
+            .iter()
+            .map(|(item, _)| {
+                json!([
+                    item["sender"],
+                    item["note"],
+                    item["source"],
+                    item["name"],
+                    item["type"]
+                ])
+            })
+            .collect();
+        assert_eq!(
+            told,
+            [
+                json!([
+                    sender,
+                    "空を夕焼けにして",
+                    of_frame,
+                    "frame-0077.png",
+                    "image/png"
+                ]),
+                json!([
+                    sender,
+                    "背景を消して",
+                    format!("ジョブ {job} のテイク 1 の静止画"),
+                    format!("{job}.png"),
+                    "image/png"
+                ]),
+                json!([
+                    sender,
+                    "倍の大きさに",
+                    "素材「harbor.png」",
+                    "harbor.png",
+                    "image/png"
+                ]),
+            ]
+        );
+        let (_, kept_still) = rig.bytes(&format!("/api/jobs/{job}/still")).await;
+        let (_, kept_asset) = rig.bytes(&format!("/api/assets/{asset}")).await;
+        assert_eq!(
+            [&kept[0].1, &kept[1].1, &kept[2].1],
+            [&frame, &kept_still, &kept_asset],
+            "each picture as it is kept"
+        );
+    }
+
+    #[tokio::test]
+    async fn what_will_not_do_and_what_image_desk_refuses_are_told_and_nothing_is_kept() {
+        let rig = desk().await;
+        let job = still(&rig).await;
+
+        // what will not do is refused before image-desk is asked
+        for (form, why) in [
+            (
+                Form::new().text("picture", format!("still:{job}")),
+                "a note",
+            ),
+            (
+                Form::new()
+                    .text("picture", format!("still:{job}"))
+                    .text("note", "あ".repeat(501)),
+                "a note of 500 characters at most",
+            ),
+            (Form::new().text("note", "背景を消して"), "a picture"),
+            (
+                Form::new()
+                    .part("picture", file(png(8, 8), "f.png"))
+                    .text("note", "背景を消して")
+                    .text("source_take", "1"),
+                "the job of a take",
+            ),
+        ] {
+            let (status, answer) = deposit(&rig, form).await;
+            assert_eq!(
+                (status, &answer["error"]),
+                (400, &json!("invalid")),
+                "{why}"
+            );
+        }
+        let gone = Form::new()
+            .text("picture", "asset:0000000000000000")
+            .text("note", "背景を消して");
+        let (status, answer) = deposit(&rig, gone).await;
+        assert_eq!(
+            (status, &answer["error"]),
+            (400, &json!("picture_gone")),
+            "{answer}"
+        );
+        assert!(
+            rig.calls("image-desk").is_empty(),
+            "image-desk is not asked"
+        );
+
+        // what image-desk refuses, an image-desk without an inbox, and one that fails, are told
+        for (flag, error, message) in [
+            (
+                "image_desk_full",
+                "image_desk_failed",
+                Some("the inbox holds 100 pictures"),
+            ),
+            ("image_desk_old", "image_desk_outdated", None),
+            ("image_desk_down", "image_desk_failed", Some("unavailable")),
+        ] {
+            rig.set(flag, "");
+            let form = Form::new()
+                .text("picture", format!("still:{job}"))
+                .text("note", "背景を消して");
+            let (status, answer) = deposit(&rig, form).await;
+            rig.clear(flag);
+            assert_eq!((status, &answer["error"]), (502, &json!(error)), "{flag}");
+            if let Some(message) = message {
+                assert_eq!(answer["message"], message, "{flag}");
+            }
+        }
+        assert!(inbox(&rig).is_empty(), "nothing was kept");
     }
 
     #[tokio::test]

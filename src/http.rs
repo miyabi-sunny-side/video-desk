@@ -84,6 +84,7 @@ pub fn app(desk: Arc<Desk>) -> Router {
         .route("/image-desk/finals/{id}/small", get(image_desk_small))
         .route("/image-desk/labels", get(image_desk_labels))
         .route("/image-desk/album", get(image_desk_album))
+        .route("/image-desk/inbox", post(image_desk_inbox))
         .route("/image-desk/characters", get(image_desk_characters))
         .route("/image-desk/characters/{id}", get(image_desk_character))
         .route("/image-desk/import", post(import_from_image_desk))
@@ -2781,6 +2782,106 @@ async fn image_desk_album(
     {
         Ok(album) => Json(album).into_response(),
         Err(trouble) => image_desk_trouble(trouble),
+    }
+}
+
+/// Hands a picture in to image-desk's inbox (multipart): `picture`, a file the page drew or
+/// `asset:<id>` / `still:<id>[/<take>]`; `note`, what is asked of it; and for a frame the page
+/// drew, `source_job`, `source_take` and `source_time`. The sender is told by video-desk.
+async fn image_desk_inbox(
+    State(desk): State<Arc<Desk>>,
+    headers: HeaderMap,
+    mut multipart: Multipart,
+) -> Response {
+    use crate::image_desk::{NOTE_MOST, sender_of};
+    let invalid = |message: String| problem(StatusCode::BAD_REQUEST, "invalid", message);
+    if desk.image_desk().is_none() {
+        return image_desk_not_offered();
+    }
+    let mut picture: Option<Source> = None;
+    let mut note = String::new();
+    let mut source_job: Option<String> = None;
+    let mut source_take: Option<u32> = None;
+    let mut source_time: Option<f64> = None;
+    while let Some(part) = match multipart.next_field().await {
+        Ok(part) => part,
+        Err(e) => return invalid(e.to_string()),
+    } {
+        let name = part.name().unwrap_or("").to_owned();
+        if let Some(file) = part.file_name() {
+            if name != "picture" {
+                return invalid(format!("unknown file field {name:?}"));
+            }
+            let handed = file.to_owned();
+            let bytes = match part.bytes().await {
+                Ok(bytes) => bytes,
+                Err(e) => return invalid(e.to_string()),
+            };
+            picture = Some(Source::Upload {
+                bytes: bytes.to_vec(),
+                name: Some(handed),
+            });
+            continue;
+        }
+        let value = match part.text().await {
+            Ok(value) => value,
+            Err(e) => return invalid(e.to_string()),
+        };
+        match name.as_str() {
+            "note" => value.trim().clone_into(&mut note),
+            "source_job" => {
+                let id = value.trim();
+                if !job::is_id(id) {
+                    return invalid(format!("source_job: {value:?} is not a job id"));
+                }
+                source_job = Some(id.to_owned());
+            }
+            "source_take" => {
+                let Some(n) = take_in(value.trim()) else {
+                    return invalid(format!("source_take: {value:?} is not a take number"));
+                };
+                source_take = Some(n);
+            }
+            "source_time" => match value.trim().parse::<f64>() {
+                Ok(secs) if secs.is_finite() && secs >= 0.0 => source_time = Some(secs),
+                _ => return invalid(format!("source_time: {value:?} is no time in seconds")),
+            },
+            "picture" => {
+                let Some(parsed) = Source::parse(&value) else {
+                    return invalid(format!("picture: {value:?} is not understood"));
+                };
+                picture = Some(parsed);
+            }
+            _ => return invalid(format!("unknown field {name:?}")),
+        }
+    }
+    let Some(source) = picture else {
+        return invalid("picture is required".to_owned());
+    };
+    if note.is_empty() {
+        return invalid("note: say what is asked of the picture".to_owned());
+    }
+    if note.chars().count() > NOTE_MOST {
+        return invalid(format!("note: at most {NOTE_MOST} characters"));
+    }
+    let frame = match (source_job, source_take) {
+        (Some(job_id), Some(take)) => Some(job::FrameSource {
+            job_id,
+            take,
+            time_secs: source_time,
+        }),
+        (None, None) if source_time.is_none() => None,
+        _ => return invalid("source_job and source_take must be given together".to_owned()),
+    };
+    let host = headers
+        .get(header::HOST)
+        .and_then(|host| host.to_str().ok());
+    match desk
+        .deposit_to_image_desk(source, frame.as_ref(), &note, &sender_of(host))
+        .await
+    {
+        Ok(deposited) => (StatusCode::CREATED, Json(deposited)).into_response(),
+        Err(refused) => refusal(refused),
     }
 }
 

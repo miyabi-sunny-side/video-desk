@@ -826,6 +826,48 @@ export async function fetchAlbum(
   );
 }
 
+/** A picture image-desk's inbox keeps, as it tells it. */
+export interface Deposited {
+  id: number;
+  sender: string;
+  note: string;
+  source: string | null;
+  name: string | null;
+  width: number;
+  height: number;
+}
+
+/** What is handed in to image-desk's inbox: a frame the page drew of a take of a video, the still of a take, or an asset. */
+export type Handed =
+  | {
+      file: File;
+      frame: { job_id: string; take: number; time_secs: number };
+    }
+  | { still: string; take: number }
+  | { asset: string };
+
+/** Hands a picture in to image-desk's inbox, with what is asked of it: video-desk tells who sends it and where it came from. */
+export async function depositToImageDesk(
+  handed: Handed,
+  note: string,
+): Promise<Deposited> {
+  const form = new FormData();
+  if ("file" in handed) {
+    form.append("picture", handed.file, handed.file.name);
+    form.append("source_job", handed.frame.job_id);
+    form.append("source_take", String(handed.frame.take));
+    form.append("source_time", String(handed.frame.time_secs));
+  } else if ("still" in handed) {
+    form.append("picture", `still:${handed.still}/${handed.take}`);
+  } else {
+    form.append("picture", `asset:${handed.asset}`);
+  }
+  form.append("note", note.trim());
+  return taken<Deposited>(
+    await fetch("/api/image-desk/inbox", { method: "POST", body: form }),
+  );
+}
+
 /** A character of image-desk: a name and the pictures that show it, in their order. */
 export interface DeskCharacter {
   id: number;

@@ -1,0 +1,9 @@
+{
+  "asked": "POST /api/image-desk/inbox",
+  "body": {
+    "error": "image_desk_failed",
+    "message": "the inbox holds 100 pictures"
+  },
+  "status": 502,
+  "type": "application/json"
+}

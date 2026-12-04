@@ -1,0 +1,14 @@
+{
+  "asked": "POST /api/image-desk/inbox",
+  "body": {
+    "height": 32,
+    "id": 1,
+    "name": "id-1-f0077.png",
+    "note": "空を夕焼けにして",
+    "sender": "video-desk 127.0.0.1:0",
+    "source": "ジョブ id-1 のテイク 1、3.20 秒のコマ",
+    "width": 48
+  },
+  "status": 201,
+  "type": "application/json"
+}

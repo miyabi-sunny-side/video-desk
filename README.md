@@ -268,6 +268,16 @@ asks image-desk over HTTP (no shared database); the browser talks to video-desk 
   form tells how many were left out. While the slots hold pictures, the character goes after
   them (**続きに足す**, the default) or in their place (**置き換える**); full slots can only be
   replaced.
+- **image-desk へ預ける** hands a picture to image-desk's inbox, to have something done with it
+  there: the frame shown of a finished video (**今のコマを image-desk へ預ける**), a still (**image-desk
+  へ預ける** beside its other actions), or an asset (the round button at the top left of its card in
+  the picture window). A small window shows the picture and asks what is to be done with it
+  (**してほしい事**, 500 characters at most); video-desk tells image-desk who sends it (`video-desk`
+  with the machine and port the page opened it by, such as `video-desk agent-hub:5018`) and where
+  it came from (the job, the take and the second of a frame; the job and take of a still; the
+  name of an asset). The window then says it was kept, or why not (image-desk's inbox is full,
+  the picture will not do, image-desk is stopped or of a version before the inbox), and the
+  picture may be handed in again. What image-desk makes of it is taken back from its album later.
 - When image-desk is stopped or answers in a shape video-desk does not read, those two tabs say
   why and offer **再試行**; the rest of the window and the desk go on. An image-desk of a version
   before the album offers **棚のすべて** alone, and says it has no album. Without `image_desk`,
@@ -360,6 +370,7 @@ If video-desk restarts while a take is running, it reconnects to ComfyUI by the 
 | `GET /api/image-desk/labels` | The labels of image-desk's album (`id`, `name`, `reading`, `count`: how many pictures bear it) and how many pictures the album holds (`album`); 502 `image_desk_outdated` from an image-desk before the album |
 | `GET /api/image-desk/album` | A page of image-desk's album, the last put in first (`?labels=<id,id>&kind=gacha\|edit\|import&offset=<n>&limit=<1-200>`, default 50; every label asked for is borne): `pictures` (as `finals` tells them, with `labels` (`id`, `name`) and `added_unix`), `total`, `offset`, `limit` |
 | `GET /api/image-desk/characters`, `GET /api/image-desk/characters/{id}` | image-desk's characters (`id`, `name`, `reading`, `updated_unix`, and `pictures` in their order: `id`, `role`, `width`, `height`, `small`) |
+| `POST /api/image-desk/inbox` | Hand a picture to image-desk's inbox (multipart): `picture` (a file, `asset:<id>` or `still:<id>[/<take>]`), `note` (what is asked of it, 1–500 characters) and, for a frame drawn of a video, `source_job`, `source_take` and `source_time`. Answers 201 with what the inbox keeps (`id`, `sender`, `note`, `source`, `name`, `width`, `height`); 502 `image_desk_failed` with image-desk's reason when it refuses, `image_desk_outdated` from an image-desk before the inbox |
 | `POST /api/image-desk/import` | Copy finished pictures of image-desk into the local asset library (`{"pictures": [ids], "label"?: "<label id>"}`, at most 16): answers 201 with `assets` in that order |
 | `GET/PUT/DELETE /api/hold` | Read, acquire, or release queue holds |
 | `POST /mcp` | Streamable HTTP MCP endpoint (`queue_status`, `queue_hold`, `queue_resume`) |
