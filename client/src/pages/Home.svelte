@@ -4353,6 +4353,7 @@
 
   .order-top
     display: flex
+    flex-wrap: wrap
     align-items: center
     gap: var(--sp-2)
 
@@ -4371,6 +4372,7 @@
       color: var(--c-muted)
       font-size: var(--fs-xs)
       text-decoration: none
+      white-space: nowrap
 
       :global(.icon)
         width: 12px
@@ -4378,6 +4380,7 @@
 
   .clear-btn
     margin-left: auto
+    white-space: nowrap
     padding: var(--sp-1) var(--sp-3)
     font-size: var(--fs-xs)
     color: var(--c-muted)
