@@ -393,6 +393,8 @@ export interface Info {
   default_cut_upscale?: string | null;
   /** Whether a decoupled voice studio (`irodori-server`) is configured (`voice.url`). */
   voice_studio?: boolean;
+  /** Whether a decoupled still desk (`image-desk`) is configured (`image_desk.url`): its finished pictures and characters are offered where pictures are chosen. */
+  image_desk?: boolean;
   /** The version of video-desk that answers. */
   version: string;
 }
@@ -743,6 +745,74 @@ export async function importAssetUrl(
 /** Deletes an asset from the local library. */
 export async function deleteAsset(id: string): Promise<void> {
   await send<void>("DELETE", `/api/assets/${encodeURIComponent(id)}`);
+}
+
+/** A finished picture of image-desk's shelf, as video-desk relays it. */
+export interface DeskFinal {
+  /** Its id in image-desk. */
+  id: number;
+  /** What made it: `gacha`, `edit` or `import`, or whatever a later image-desk names. */
+  kind: string;
+  width: number;
+  height: number;
+  /** The model it was drawn with; `null` for a picture brought. */
+  model: string | null;
+  /** The name of the file it was brought as; `null` for one that was drawn. */
+  name: string | null;
+  created_unix: number;
+  /** Where it is fetched small, through video-desk. */
+  small: string;
+}
+
+/** One page of image-desk's shelf, newest first, and where the next begins (`null`: no more). */
+export interface Shelf {
+  finals: DeskFinal[];
+  next: number | null;
+}
+
+/** A picture a character of image-desk holds, with its role (the front, the whole body…). */
+export interface DeskHeld {
+  id: number;
+  role: string;
+  width: number;
+  height: number;
+  small: string;
+}
+
+/** A character of image-desk: a name and the pictures that show it, in their order. */
+export interface DeskCharacter {
+  id: number;
+  name: string;
+  reading: string | null;
+  pictures: DeskHeld[];
+  updated_unix: number;
+}
+
+/** A page of image-desk's finished pictures that are drawn: the newest, or those before `before`. `Refused` says why there is none. */
+export async function fetchShelf(before: number | null = null): Promise<Shelf> {
+  const query = before === null ? "" : `?before=${before}`;
+  return taken<Shelf>(await fetch(`/api/image-desk/finals${query}`));
+}
+
+/** image-desk's characters, the last changed first. `Refused` says why there are none. */
+export async function fetchCharacters(): Promise<DeskCharacter[]> {
+  const listed = await taken<{ characters: DeskCharacter[] }>(
+    await fetch("/api/image-desk/characters"),
+  );
+  return listed.characters;
+}
+
+/** Copies finished pictures of image-desk into the local asset library under `label`: the assets, in the order of `pictures`. */
+export async function importFromImageDesk(
+  pictures: number[],
+  label?: string,
+): Promise<Asset[]> {
+  const copied = await send<{ assets: Asset[] }>(
+    "POST",
+    "/api/image-desk/import",
+    label ? { pictures, label } : { pictures },
+  );
+  return copied.assets;
 }
 
 /** Thumbnail URL of a saved local asset. */

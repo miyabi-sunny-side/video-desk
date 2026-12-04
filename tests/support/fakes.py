@@ -1,7 +1,7 @@
-"""Stand-ins for the services video-desk talks to (ComfyUI and OpenAI-compatible LLM), driven by
-files in one directory.
+"""Stand-ins for the services video-desk talks to (ComfyUI, an OpenAI-compatible LLM, the voice
+studio and image-desk), driven by files in one directory.
 
-usage: fakes.py DIR COMFY_PORT LLM_PORT
+usage: fakes.py DIR COMFY_PORT LLM_PORT VOICE_PORT IMAGE_DESK_PORT
 
 ComfyUI (COMFY_PORT). Videos are saved as copies of sample.mp4 under DIR/output, and the
 picture of a graph that ends in SaveImage as a PNG; uploaded pictures are kept under DIR/input.
@@ -38,9 +38,13 @@ LLM (LLM_PORT)
   llm_check     the replies to the next prompt_check requests, one line each
   llm_check_down  while present, prompt_check answers 500
   DIR/llm_most holds the most requests the LLM had at once
+image-desk (IMAGE_DESK_PORT): a shelf of 14 finished pictures (13 is still being drawn) and two
+characters, one of three pictures and one of eleven
+  image_desk_down  while present, every request answers 503
+  image_desk_odd   while present, the lists answer in a shape of another kind
 
 Every request is appended to DIR/calls as one JSON object per line. "ready" is printed when
-both ports are bound; a port that is taken ends the process instead.
+every port is bound; a port that is taken ends the process instead.
 """
 import http.server
 import json
@@ -55,7 +59,7 @@ import urllib.parse
 import uuid
 import zlib
 
-d, ports = sys.argv[1], [int(p) for p in sys.argv[2:5]]
+d, ports = sys.argv[1], [int(p) for p in sys.argv[2:6]]
 SAMPLE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sample.mp4")
 lock = threading.Lock()
 prompts = {}  # id -> filename_prefix
@@ -946,7 +950,77 @@ class Voice(Base):
         return self.answer({"error": "not_found"}, 404)
 
 
-servers = [http.server.ThreadingHTTPServer(("127.0.0.1", port), handler) for port, handler in zip(ports, [Comfy, Llm, Voice])]
+def shelf_picture(n, small=False):
+    """The PNG of finished picture `n` of the shelf: a colour of its own, smaller when `small`."""
+    colour = ((n * 37) % 256, (n * 91) % 256, (n * 53 + 80) % 256)
+    return png(12, 8, colour) if small else png(48, 32, colour)
+
+
+KINDS = ["gacha", "edit", "import"]
+SHELF = []  # newest first, as image-desk lists it
+for n in range(14, 0, -1):
+    kind = KINDS[n % 3]
+    shelved = {"id": n, "kind": kind, "gacha": None, "candidate": None, "seed": n,
+               "state": "running" if n == 13 else "done", "error": None,
+               "created": 1_764_800_000_000 + n * 1000, "started": None, "finished": None,
+               "width": 48, "height": 32,
+               "recipe": None if kind == "import" else {"model": "anima-turbo", "family": "anima"}}
+    if kind == "import":
+        shelved["name"] = f"harbor-{n}.png"
+    SHELF.append(shelved)
+
+
+def character(cid, name, reading, held):
+    return {"id": cid, "name": name, "reading": reading, "memo": "", "tags": "", "description": "",
+            "voice_id": None, "created": 1_764_800_000_000, "updated": 1_764_800_000_000 + cid,
+            "pictures": [{"id": n, "role": role, "width": 48, "height": 32,
+                          "picture": f"/api/finals/{n}/picture", "small": f"/api/finals/{n}/small"}
+                         for n, role in held]}
+
+
+CHARACTERS = [
+    character(2, "大きな束", None, [(n, f"カット {n}") for n in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]]),
+    character(1, "灯台守", "とうだいもり", [(5, "正面"), (3, "全身"), (7, "")]),
+]
+
+
+class ImageDesk(Base):
+    service = "image-desk"
+
+    def do_GET(self):
+        note(self.service, "GET", self.path)
+        if flag("image_desk_down"):
+            return self.answer({"error": "unavailable"}, 503)
+        url = urllib.parse.urlsplit(self.path)
+        p, query = url.path, urllib.parse.parse_qs(url.query)
+        if p == "/api/finals":
+            if flag("image_desk_odd"):
+                return self.answer({"pictures": []})
+            before = int(query.get("before", ["9999"])[0])
+            limit = int(query.get("limit", ["20"])[0])
+            return self.answer({"finals": [item for item in SHELF if item["id"] < before][:limit]})
+        m = re.match(r"^/api/finals/(\d+)/(picture|small)$", p)
+        if m:
+            n = int(m.group(1))
+            if not any(item["id"] == n and item["state"] == "done" for item in SHELF):
+                return self.answer({"error": f"no finished picture {n}"}, 404)
+            if m.group(2) == "small":
+                return self.answer(shelf_picture(n, small=True), 200, "image/png")
+            return self.answer(shelf_picture(n), 200, "image/png")
+        if p == "/api/characters":
+            if flag("image_desk_odd"):
+                return self.answer({"people": []})
+            return self.answer({"characters": CHARACTERS})
+        m = re.match(r"^/api/characters/(\d+)$", p)
+        if m:
+            found = next((item for item in CHARACTERS if item["id"] == int(m.group(1))), None)
+            if found:
+                return self.answer(found)
+            return self.answer({"error": "no such character"}, 404)
+        return self.answer({"error": "not_found"}, 404)
+
+
+servers = [http.server.ThreadingHTTPServer(("127.0.0.1", port), handler) for port, handler in zip(ports, [Comfy, Llm, Voice, ImageDesk])]
 # said once every port is ours: a port that answers may be another process's
 print("ready", flush=True)
 for server in servers[1:]:

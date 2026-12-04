@@ -198,9 +198,10 @@ async fn open_desk(ffmpeg: bool) -> Rig {
         1,
     );
     let settings = format!(
-        "comfyui: http://127.0.0.1:{comfy}\nvoice:\n  url: http://127.0.0.1:{voice}\nllm:\n  url: http://127.0.0.1:{llm}/v1\nmodel:\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n{models}",
+        "comfyui: http://127.0.0.1:{comfy}\nvoice:\n  url: http://127.0.0.1:{voice}\nimage_desk:\n  url: http://127.0.0.1:{image_desk}\nllm:\n  url: http://127.0.0.1:{llm}/v1\nmodel:\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n{models}",
         comfy = desk.comfy,
         voice = desk.voice,
+        image_desk = desk.image_desk,
         llm = desk.llm,
     );
     if !ffmpeg {

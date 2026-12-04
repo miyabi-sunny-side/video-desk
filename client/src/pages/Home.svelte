@@ -115,6 +115,7 @@
   } from "../lib/takes";
   import {
     addRefs,
+    withCharacter,
     BACKGROUND_OPTIONS,
     backgroundLabel,
     draftFrom,
@@ -1074,6 +1075,44 @@
     } else if (target !== null && picks.length > 0) {
       put(target, picks[0]);
     }
+  }
+
+  /** The reference pictures the window was opened for: their row, how many it holds and takes. */
+  function refsOpen(
+    target: PickTarget | null,
+  ): { row: number; held: number; most: number } | null {
+    if (!draft || !info || target === null || typeof target !== "object") {
+      return null;
+    }
+    const row = target.row ?? 0;
+    const held = row <= draft.steps.length ? refsOf(draft, row).length : 0;
+    return { row, held, most: refsRoom(draft, info, row) };
+  }
+
+  /** A character of image-desk was chosen: its pictures go after the reference pictures there, or in their place. */
+  function characterChosen(picks: Pick[], replace: boolean, left: number) {
+    const open = refsOpen(choosing);
+    pickerOpen = false;
+    choosing = null;
+    if (!draft || !open) {
+      picks.forEach(release);
+      return;
+    }
+    const placed = withCharacter(
+      refsOf(draft, open.row),
+      picks,
+      open.most,
+      replace,
+    );
+    if (open.row === 0) {
+      draft.refs = placed.refs;
+    } else {
+      draft.steps[open.row - 1].refs = placed.refs;
+    }
+    placed.dropped.forEach(release);
+    placed.left.forEach(release);
+    const out = left + placed.left.length;
+    problem = out > 0 ? leftText(out, open.most) : null;
   }
 
   function pastedInto(marked: Pick[], files: File[]) {
@@ -3926,16 +3965,21 @@
 </div>
 
 {#if pickerOpen}
+  {@const open = refsOpen(choosing)}
   <Picker
     title={pickerTitle(choosing)}
     room={room(choosing)}
     stocks={choosing !== null && typeof choosing !== "string"}
     labels={shelf.labels ?? []}
     current={shelf.current}
+    imageDesk={info?.image_desk ?? false}
+    refsHeld={open?.held ?? 0}
+    refsMost={open?.most ?? 1}
     instead={() => slotButton(chosenFor)}
     onfiles={filesInstead}
     onpaste={pastedInto}
     onpick={chosen}
+    oncharacter={open ? characterChosen : undefined}
     onclose={() => {
       pickerOpen = false;
       choosing = null;
@@ -4062,6 +4106,7 @@
   <RefmodStudioModal
     item={studioItem}
     allNames={shelf.refmods}
+    imageDesk={info?.image_desk ?? false}
     labels={shelf.labels ?? []}
     currentLabel={shelf.current}
     formRefs={draft?.refs ?? []}

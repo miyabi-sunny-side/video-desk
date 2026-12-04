@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { Job } from "./api";
 import {
   addRefs,
+  withCharacter,
   clock,
   destinations,
   draftFrom,
@@ -1389,6 +1390,42 @@ describe("addRefs", () => {
     expect(addRefs([asset("1"), asset("2")], [asset("3")], 2)).toEqual({
       refs: [asset("1"), asset("2")],
       left: [asset("3")],
+    });
+  });
+});
+
+describe("withCharacter", () => {
+  const asset = (n: string): Pick => ({
+    kind: "asset",
+    id: n.padStart(16, "0"),
+    name: `${n}.png`,
+  });
+  const held = [asset("1"), asset("2")];
+  const pictures = [asset("a"), asset("b"), asset("c")];
+
+  it("puts a character's pictures after the ones there, in their order, as far as they fit", () => {
+    expect(withCharacter(held, pictures, 9, false)).toEqual({
+      refs: [...held, ...pictures],
+      left: [],
+      dropped: [],
+    });
+    expect(withCharacter(held, pictures, 4, false)).toEqual({
+      refs: [...held, asset("a"), asset("b")],
+      left: [asset("c")],
+      dropped: [],
+    });
+  });
+
+  it("puts a character's pictures in the place of the ones there, and hands those back", () => {
+    expect(withCharacter(held, pictures, 9, true)).toEqual({
+      refs: pictures,
+      left: [],
+      dropped: held,
+    });
+    expect(withCharacter(held, pictures, 2, true)).toEqual({
+      refs: [asset("a"), asset("b")],
+      left: [asset("c")],
+      dropped: held,
     });
   });
 });

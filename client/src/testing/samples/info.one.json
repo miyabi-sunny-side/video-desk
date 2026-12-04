@@ -10,6 +10,7 @@
     "default_seconds": 5,
     "ffmpeg": true,
     "fps": 24,
+    "image_desk": false,
     "image_models": [],
     "max_refs": 9,
     "max_steps": 8,

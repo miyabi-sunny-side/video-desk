@@ -54,6 +54,8 @@ struct Setup {
     ripple: bool,
     /// Whether the decoupled voice studio (`irodori-server`) is configured under `voice.url`.
     voice_studio: bool,
+    /// Whether the decoupled still desk (`image-desk`) is configured under `image_desk.url`.
+    image_desk: bool,
 }
 
 /// The models the desk under test offers.
@@ -89,6 +91,7 @@ impl Default for Setup {
             refmod_zoning: false,
             ripple: false,
             voice_studio: false,
+            image_desk: false,
         }
     }
 }
@@ -278,8 +281,13 @@ impl Rig {
         } else {
             String::new()
         };
+        let image_desk = if setup.image_desk {
+            format!("image_desk:\n  url: http://127.0.0.1:{}\n", rig.image_desk)
+        } else {
+            String::new()
+        };
         let yaml = format!(
-            "comfyui: http://127.0.0.1:{comfy}\n{clean}{voice}llm:\n  url: http://127.0.0.1:{llm}/v1\nmodel:\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n{video}{video_section}{stills}{still_upscale}{still_bg_remove}{upscale}",
+            "comfyui: http://127.0.0.1:{comfy}\n{clean}{voice}{image_desk}llm:\n  url: http://127.0.0.1:{llm}/v1\nmodel:\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n{video}{video_section}{stills}{still_upscale}{still_bg_remove}{upscale}",
             video = if matches!(setup.offer, Offer::Two | Offer::All) {
                 TWO
             } else {
@@ -1804,7 +1812,7 @@ async fn the_page_is_told_what_can_be_ordered() {
             "upscale_presets": [], "default_rough_upscale": null, "default_cut_upscale": null,
             "video_loras": [],
             "controlnet": false, "default_control_strength": null,
-            "ripple": false, "voice_studio": false,
+            "ripple": false, "voice_studio": false, "image_desk": false,
             "models": [{"name": "unet", "unet": "unet.safetensors", "steps": 8, "sampler": "euler", "scheduler": "simple", "volume_db": 0}],
             "default_model": "unet",
             "image_models": [], "default_image_model": null, "max_still_pictures": 8,
@@ -9104,6 +9112,10 @@ mod samples {
         "hold-lifted",
         "hold-placed",
         "hold.agent",
+        "image-desk-characters",
+        "image-desk-finals",
+        "image-desk-finals.unreachable",
+        "image-desk-imported",
         "info",
         "info.one",
         "jobs.cancelled",
@@ -9696,6 +9708,57 @@ mod samples {
             .await;
         samples
             .ask(&rig, "label-removed", "DELETE", &path, Sent::Nothing)
+            .await;
+        samples.compare();
+    }
+
+    #[tokio::test]
+    async fn the_answers_about_image_desk_are_the_samples() {
+        let mut rig = Rig::set_up(Setup {
+            image_desk: true,
+            ..Setup::default()
+        })
+        .await;
+        let mut samples = Samples::default();
+        let shelf = "/api/image-desk/finals";
+        samples
+            .ask(&rig, "image-desk-finals", "GET", shelf, Sent::Nothing)
+            .await;
+        samples
+            .ask(
+                &rig,
+                "image-desk-characters",
+                "GET",
+                "/api/image-desk/characters",
+                Sent::Nothing,
+            )
+            .await;
+        samples
+            .ask(
+                &rig,
+                "image-desk-imported",
+                "POST",
+                "/api/image-desk/import",
+                Sent::Json(json!({"pictures": [5, 3], "label": "default"})),
+            )
+            .await;
+        // image-desk stopped: nothing listens where the settings say it is
+        rig.stop_server();
+        let settings = std::fs::read_to_string(rig.path("desk.yaml")).unwrap();
+        let stopped = settings.replace(
+            &format!("127.0.0.1:{}\n", rig.image_desk),
+            &format!("127.0.0.1:{}\n", free_port()),
+        );
+        std::fs::write(rig.path("desk.yaml"), stopped).unwrap();
+        rig.start_server().await;
+        samples
+            .ask(
+                &rig,
+                "image-desk-finals.unreachable",
+                "GET",
+                shelf,
+                Sent::Nothing,
+            )
             .await;
         samples.compare();
     }
@@ -14302,7 +14365,15 @@ model:
             .filter_map(Result::ok)
             .find(|e| e.file_name().to_string_lossy().starts_with("vd-speech-"))
             .expect("expected vd-speech-* file in ComfyUI input/");
-        assert!(uploaded_speech.metadata().unwrap().len() < 2_000);
+        // clean_comfyui silences the uploaded speech after the take is done, not with it
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while uploaded_speech.metadata().unwrap().len() >= 2_000 {
+            assert!(
+                Instant::now() < deadline,
+                "uploaded speech was not silenced"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
 
         let voice_calls_before = rig.calls("voice").len();
         let retake_resp = client
@@ -14330,5 +14401,327 @@ model:
         let plain_classes = graph_classes(&plain_prompts.last().unwrap()["prompt"]);
         assert!(!plain_classes.contains(&"LoadAudio"));
         assert!(!plain_classes.contains(&"LTXVConcatAVLatent"));
+    }
+}
+
+mod image_desk {
+    use super::*;
+    use reqwest::Method;
+
+    /// A desk whose settings name the stand-in for image-desk.
+    async fn desk() -> Rig {
+        Rig::set_up(Setup {
+            image_desk: true,
+            ..Setup::default()
+        })
+        .await
+    }
+
+    /// The ids of the finished pictures a page of the shelf lists, and where the next begins.
+    fn page(shelf: &Value) -> (Vec<u64>, Value) {
+        let ids = shelf["finals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|one| one["id"].as_u64().unwrap())
+            .collect();
+        (ids, shelf["next"].clone())
+    }
+
+    /// The PNG image-desk keeps of finished picture `n`, asked of the stand-in itself.
+    async fn whole(rig: &Rig, n: u64) -> Vec<u8> {
+        let url = format!("http://127.0.0.1:{}/api/finals/{n}/picture", rig.image_desk);
+        reqwest::get(url)
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap()
+            .to_vec()
+    }
+
+    async fn import(rig: &Rig, body: Value) -> (u16, Value) {
+        rig.send(Method::POST, "/api/image-desk/import", body).await
+    }
+
+    #[tokio::test]
+    async fn without_its_url_nothing_of_image_desk_is_offered() {
+        let rig = Rig::new().await;
+        let (_, info) = rig.get("/api/info").await;
+        assert_eq!(info["image_desk"], false);
+        for path in [
+            "/api/image-desk/finals",
+            "/api/image-desk/finals/1/small",
+            "/api/image-desk/characters",
+            "/api/image-desk/characters/1",
+        ] {
+            let (status, answer) = rig.get(path).await;
+            assert_eq!(
+                (status, &answer["error"]),
+                (503, &json!("image_desk_not_offered")),
+                "{path}"
+            );
+        }
+        let (status, answer) = import(&rig, json!({"pictures": [1]})).await;
+        assert_eq!(
+            (status, &answer["error"]),
+            (503, &json!("image_desk_not_offered"))
+        );
+        assert!(
+            rig.calls("image-desk").is_empty(),
+            "image-desk is not asked"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_shelf_is_relayed_drawn_and_newest_first_a_page_at_a_time() {
+        let rig = desk().await;
+        let (_, info) = rig.get("/api/info").await;
+        assert_eq!(info["image_desk"], true);
+
+        let (status, first) = rig.get("/api/image-desk/finals?limit=5").await;
+        assert_eq!(status, 200, "{first}");
+        assert_eq!(
+            page(&first),
+            (vec![14, 12, 11, 10], json!(10)),
+            "13 is still being drawn; the page was full, so the next begins before 10"
+        );
+        assert_eq!(
+            first["finals"][0],
+            json!({
+                "id": 14, "kind": "import", "width": 48, "height": 32, "model": null,
+                "name": "harbor-14.png", "created_unix": 1_764_800_014,
+                "small": "/api/image-desk/finals/14/small",
+            })
+        );
+        assert_eq!(
+            (
+                &first["finals"][1]["kind"],
+                &first["finals"][1]["model"],
+                &first["finals"][1]["name"]
+            ),
+            (&json!("gacha"), &json!("anima-turbo"), &Value::Null)
+        );
+        let (_, second) = rig.get("/api/image-desk/finals?before=10&limit=5").await;
+        assert_eq!(page(&second), (vec![9, 8, 7, 6, 5], json!(5)));
+        let (_, last) = rig.get("/api/image-desk/finals?before=5&limit=5").await;
+        assert_eq!(
+            page(&last),
+            (vec![4, 3, 2, 1], Value::Null),
+            "the last page"
+        );
+        let (_, whole) = rig.get("/api/image-desk/finals?limit=500").await;
+        assert_eq!(page(&whole).0.len(), 13, "every drawn picture, at most 100");
+        let asked: Vec<Value> = rig
+            .calls("image-desk")
+            .iter()
+            .map(|call| call["path"].clone())
+            .collect();
+        assert_eq!(
+            asked,
+            [
+                "/api/finals?limit=5",
+                "/api/finals?limit=5&before=10",
+                "/api/finals?limit=5&before=5",
+                "/api/finals?limit=100",
+            ]
+        );
+
+        let small = rig
+            .http
+            .get(rig.url("/api/image-desk/finals/12/small"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(small.status(), 200);
+        assert_eq!(small.headers()["content-type"], "image/png");
+        let bytes = small.bytes().await.unwrap();
+        assert_eq!(
+            image::load_from_memory(&bytes).unwrap().width(),
+            12,
+            "image-desk's small picture, as it is"
+        );
+        let (status, answer) = rig.get("/api/image-desk/finals/13/small").await;
+        assert_eq!(
+            (status, &answer["error"]),
+            (404, &json!("image_desk_not_found"))
+        );
+    }
+
+    #[tokio::test]
+    async fn the_characters_are_relayed_with_their_pictures_in_order_and_their_roles() {
+        let rig = desk().await;
+        let (status, listed) = rig.get("/api/image-desk/characters").await;
+        assert_eq!(status, 200, "{listed}");
+        let characters = listed["characters"].as_array().unwrap();
+        assert_eq!(
+            characters
+                .iter()
+                .map(|one| (
+                    one["name"].clone(),
+                    one["pictures"].as_array().unwrap().len()
+                ))
+                .collect::<Vec<_>>(),
+            [(json!("大きな束"), 11), (json!("灯台守"), 3)],
+            "the last changed first, as image-desk lists them"
+        );
+        let keeper = &characters[1];
+        assert_eq!(
+            keeper,
+            &json!({
+                "id": 1, "name": "灯台守", "reading": "とうだいもり", "updated_unix": 1_764_800_000,
+                "pictures": [
+                    {"id": 5, "role": "正面", "width": 48, "height": 32, "small": "/api/image-desk/finals/5/small"},
+                    {"id": 3, "role": "全身", "width": 48, "height": 32, "small": "/api/image-desk/finals/3/small"},
+                    {"id": 7, "role": "", "width": 48, "height": 32, "small": "/api/image-desk/finals/7/small"},
+                ],
+            })
+        );
+        let (status, one) = rig.get("/api/image-desk/characters/1").await;
+        assert_eq!((status, &one), (200, keeper));
+        let (status, answer) = rig.get("/api/image-desk/characters/9").await;
+        assert_eq!(
+            (status, &answer["error"]),
+            (404, &json!("image_desk_not_found"))
+        );
+    }
+
+    #[tokio::test]
+    async fn pictures_taken_from_image_desk_are_kept_once_as_assets_in_their_order() {
+        let rig = desk().await;
+        let harbor = rig.label("港").await;
+        let (status, taken) = import(&rig, json!({"pictures": [5, 3, 7], "label": harbor})).await;
+        assert_eq!(status, 201, "{taken}");
+        let assets = taken["assets"].as_array().unwrap();
+        assert_eq!(
+            assets
+                .iter()
+                .map(|one| one["name"].clone())
+                .collect::<Vec<_>>(),
+            ["image-desk-5.png", "image-desk-3.png", "image-desk-7.png"],
+            "in the order asked for"
+        );
+        for (asset, n) in assets.iter().zip([5, 3, 7]) {
+            let id = asset["id"].as_str().unwrap();
+            assert_eq!(id, video_desk::assets::id_of(&whole(&rig, n).await));
+            assert_eq!(asset["labels"], json!([harbor]));
+            let kept = rig
+                .http
+                .get(rig.url(&format!("/api/assets/{id}")))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                kept.bytes().await.unwrap().to_vec(),
+                whole(&rig, n).await,
+                "a copy of image-desk's PNG"
+            );
+        }
+        let three = assets[1]["id"].clone();
+
+        // the same picture again, under another label: the same asset
+        let (status, again) = import(&rig, json!({"pictures": [3], "label": "default"})).await;
+        assert_eq!(status, 201, "{again}");
+        assert_eq!(again["assets"][0]["id"], three);
+        assert_eq!(again["assets"][0]["labels"], json!([harbor, "default"]));
+        let (_, library) = rig.get("/api/assets").await;
+        assert_eq!(library["assets"].as_array().unwrap().len(), 3, "{library}");
+
+        // it is an asset as any other: an order names it, and keeps its own copy
+        let order =
+            words("灯台の上を飛ぶ鳥").text("ref", format!("asset:{}", three.as_str().unwrap()));
+        let job = rig.ordered(order).await;
+        rig.reaches(&job, "done").await;
+
+        let refused = [
+            (json!({"pictures": []}), 400, "invalid"),
+            (
+                json!({"pictures": (1..=17).collect::<Vec<_>>()}),
+                400,
+                "invalid",
+            ),
+            (json!({"pictures": [0]}), 400, "invalid"),
+            (
+                json!({"pictures": [5], "label": "nowhere"}),
+                400,
+                "no_such_label",
+            ),
+            (json!({"pictures": [13]}), 404, "image_desk_not_found"),
+        ];
+        for (body, status, error) in refused {
+            let answer = import(&rig, body.clone()).await;
+            assert_eq!(
+                (answer.0, &answer.1["error"]),
+                (status, &json!(error)),
+                "{body}"
+            );
+        }
+        let (_, library) = rig.get("/api/assets").await;
+        assert_eq!(
+            library["assets"].as_array().unwrap().len(),
+            3,
+            "nothing more kept"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_image_desk_that_cannot_be_used_is_told_and_the_rest_goes_on() {
+        let mut rig = desk().await;
+        rig.set("image_desk_down", "");
+        let (status, answer) = rig.get("/api/image-desk/finals").await;
+        assert_eq!(
+            (status, &answer["error"], &answer["message"]),
+            (502, &json!("image_desk_failed"), &json!("unavailable")),
+            "what image-desk said"
+        );
+        let (status, answer) = import(&rig, json!({"pictures": [5]})).await;
+        assert_eq!(
+            (status, &answer["error"]),
+            (502, &json!("image_desk_failed"))
+        );
+        rig.clear("image_desk_down");
+
+        rig.set("image_desk_odd", "");
+        for path in ["/api/image-desk/finals", "/api/image-desk/characters"] {
+            let (status, answer) = rig.get(path).await;
+            assert_eq!(
+                (status, &answer["error"]),
+                (502, &json!("image_desk_odd")),
+                "{path}"
+            );
+        }
+        rig.clear("image_desk_odd");
+
+        // image-desk stopped: nothing listens where the settings say it is
+        rig.stop_server();
+        let settings = std::fs::read_to_string(rig.path("desk.yaml")).unwrap();
+        let stopped = settings.replace(
+            &format!("127.0.0.1:{}\n", rig.image_desk),
+            &format!("127.0.0.1:{}\n", free_port()),
+        );
+        std::fs::write(rig.path("desk.yaml"), stopped).unwrap();
+        rig.start_server().await;
+        for path in ["/api/image-desk/finals", "/api/image-desk/characters"] {
+            let (status, answer) = rig.get(path).await;
+            assert_eq!(
+                (status, &answer["error"]),
+                (502, &json!("image_desk_unreachable")),
+                "{path}"
+            );
+        }
+        let (status, answer) = import(&rig, json!({"pictures": [5]})).await;
+        assert_eq!(
+            (status, &answer["error"]),
+            (502, &json!("image_desk_unreachable"))
+        );
+
+        // the rest goes on
+        let (status, library) = rig.get("/api/assets").await;
+        assert_eq!(
+            (status, library["assets"].as_array().unwrap().len()),
+            (200, 0)
+        );
+        let job = rig.ordered(words("港に入る船")).await;
+        rig.reaches(&job, "done").await;
     }
 }

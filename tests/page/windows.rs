@@ -285,6 +285,8 @@ async fn the_window_of_a_reference_picture_fits(page: Arc<Page>, desk: Arc<Rig>)
         ("同ラベル", "same"),
         ("別ラベル", "other"),
         ("すべて", "all"),
+        ("完成画像", "finals"),
+        ("キャラクター", "characters"),
     ] {
         page.look("light", 1280, 800).await;
         click(

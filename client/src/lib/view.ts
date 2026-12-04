@@ -544,6 +544,19 @@ export function addRefs(
   return { refs: [...refs, ...picks.slice(0, room)], left: picks.slice(room) };
 }
 
+/** Puts the pictures of a character among the reference pictures: after the ones there, or in their place (`dropped`), up to `max`. `left` did not fit. */
+export function withCharacter(
+  refs: Pick[],
+  picks: Pick[],
+  max: number,
+  replace: boolean,
+): { refs: Pick[]; left: Pick[]; dropped: Pick[] } {
+  if (!replace) {
+    return { ...addRefs(refs, picks, max), dropped: [] };
+  }
+  return { ...addRefs([], picks, max), dropped: refs };
+}
+
 /** The pictures among the files pasted or dropped, in their order: all of them where several go in at once, else the first. */
 export function images(
   handed: { files: ArrayLike<File> } | null,

@@ -10,6 +10,7 @@ pub mod desk;
 pub mod follow;
 pub mod hold;
 pub mod http;
+pub mod image_desk;
 pub mod job;
 pub mod join;
 pub mod label;

@@ -1,0 +1,31 @@
+{
+  "asked": "POST /api/image-desk/import",
+  "body": {
+    "assets": [
+      {
+        "created_unix": 1800000000,
+        "file": "fcfbc9877393f0e1.png",
+        "height": 32,
+        "id": "fcfbc9877393f0e1",
+        "labels": [
+          "default"
+        ],
+        "name": "image-desk-5.png",
+        "width": 48
+      },
+      {
+        "created_unix": 1800000000,
+        "file": "d5f60cec7dc9bdd5.png",
+        "height": 32,
+        "id": "d5f60cec7dc9bdd5",
+        "labels": [
+          "default"
+        ],
+        "name": "image-desk-3.png",
+        "width": 48
+      }
+    ]
+  },
+  "status": 201,
+  "type": "application/json"
+}

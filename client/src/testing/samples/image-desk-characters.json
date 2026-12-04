@@ -1,0 +1,123 @@
+{
+  "asked": "GET /api/image-desk/characters",
+  "body": {
+    "characters": [
+      {
+        "id": 2,
+        "name": "大きな束",
+        "pictures": [
+          {
+            "height": 32,
+            "id": 1,
+            "role": "カット 1",
+            "small": "/api/image-desk/finals/1/small",
+            "width": 48
+          },
+          {
+            "height": 32,
+            "id": 2,
+            "role": "カット 2",
+            "small": "/api/image-desk/finals/2/small",
+            "width": 48
+          },
+          {
+            "height": 32,
+            "id": 3,
+            "role": "カット 3",
+            "small": "/api/image-desk/finals/3/small",
+            "width": 48
+          },
+          {
+            "height": 32,
+            "id": 4,
+            "role": "カット 4",
+            "small": "/api/image-desk/finals/4/small",
+            "width": 48
+          },
+          {
+            "height": 32,
+            "id": 5,
+            "role": "カット 5",
+            "small": "/api/image-desk/finals/5/small",
+            "width": 48
+          },
+          {
+            "height": 32,
+            "id": 6,
+            "role": "カット 6",
+            "small": "/api/image-desk/finals/6/small",
+            "width": 48
+          },
+          {
+            "height": 32,
+            "id": 7,
+            "role": "カット 7",
+            "small": "/api/image-desk/finals/7/small",
+            "width": 48
+          },
+          {
+            "height": 32,
+            "id": 8,
+            "role": "カット 8",
+            "small": "/api/image-desk/finals/8/small",
+            "width": 48
+          },
+          {
+            "height": 32,
+            "id": 9,
+            "role": "カット 9",
+            "small": "/api/image-desk/finals/9/small",
+            "width": 48
+          },
+          {
+            "height": 32,
+            "id": 10,
+            "role": "カット 10",
+            "small": "/api/image-desk/finals/10/small",
+            "width": 48
+          },
+          {
+            "height": 32,
+            "id": 11,
+            "role": "カット 11",
+            "small": "/api/image-desk/finals/11/small",
+            "width": 48
+          }
+        ],
+        "reading": null,
+        "updated_unix": 1800000000
+      },
+      {
+        "id": 1,
+        "name": "灯台守",
+        "pictures": [
+          {
+            "height": 32,
+            "id": 5,
+            "role": "正面",
+            "small": "/api/image-desk/finals/5/small",
+            "width": 48
+          },
+          {
+            "height": 32,
+            "id": 3,
+            "role": "全身",
+            "small": "/api/image-desk/finals/3/small",
+            "width": 48
+          },
+          {
+            "height": 32,
+            "id": 7,
+            "role": "",
+            "small": "/api/image-desk/finals/7/small",
+            "width": 48
+          }
+        ],
+        "reading": "とうだいもり",
+        "updated_unix": 1800000000
+      }
+    ]
+  },
+  "status": 200,
+  "type": "application/json"
+}

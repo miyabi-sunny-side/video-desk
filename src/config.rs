@@ -34,6 +34,10 @@ pub struct Config {
     /// Optional decoupled voice studio (`irodori-server`) for fixed character speech WAVs.
     #[serde(default)]
     pub voice: Option<Voice>,
+    /// Optional decoupled still desk (`image-desk`), whose finished pictures and characters
+    /// the picture slots offer.
+    #[serde(default)]
+    pub image_desk: Option<ImageDesk>,
 }
 
 /// Decoupled voice studio (`irodori-server`) HTTP endpoint.
@@ -41,6 +45,14 @@ pub struct Config {
 #[serde(deny_unknown_fields)]
 pub struct Voice {
     /// Root URL of `irodori-server`, for example `http://127.0.0.1:7860`.
+    pub url: String,
+}
+
+/// Decoupled still desk (`image-desk`) HTTP endpoint.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ImageDesk {
+    /// Root URL of `image-desk`, for example `http://127.0.0.1:5020`.
     pub url: String,
 }
 
@@ -1639,6 +1651,9 @@ pub fn parse(yaml: &str) -> Result<Config, String> {
     if let Some(voice) = &mut config.voice {
         url("voice.url", &mut voice.url)?;
     }
+    if let Some(image_desk) = &mut config.image_desk {
+        url("image_desk.url", &mut image_desk.url)?;
+    }
     let video = &config.video;
     if !(0.1..=2.0).contains(&video.megapixels) {
         return Err(format!(
@@ -3228,6 +3243,32 @@ mod tests {
         refused(
             &format!("{SAMPLE}\nvoice:\n  url: ftp://127.0.0.1:7860\n"),
             "voice.url",
+        );
+    }
+
+    #[test]
+    fn image_desk_url_is_optional_and_validated() {
+        assert!(parse(SAMPLE).expect("sample parses").image_desk.is_none());
+
+        let with = format!("{SAMPLE}\nimage_desk:\n  url: http://127.0.0.1:5020/\n");
+        assert_eq!(
+            parse(&with).expect("image_desk parses").image_desk,
+            Some(ImageDesk {
+                url: "http://127.0.0.1:5020".into()
+            })
+        );
+
+        refused(
+            &format!("{SAMPLE}\nimage_desk:\n  url: ''\n"),
+            "image_desk.url",
+        );
+        refused(
+            &format!("{SAMPLE}\nimage_desk:\n  url: 127.0.0.1:5020\n"),
+            "image_desk.url",
+        );
+        refused(
+            &format!("{SAMPLE}\nimage_desk:\n  url: http://127.0.0.1:5020\n  token: x\n"),
+            "token",
         );
     }
 }

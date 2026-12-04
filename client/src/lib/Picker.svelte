@@ -1,16 +1,33 @@
 <script lang="ts">
+  import { untrack } from "svelte";
+
   import {
     Refused,
     deleteAsset,
     fetchAssets,
+    fetchCharacters,
+    fetchShelf,
     importAssetUrl,
+    importFromImageDesk,
     type Asset,
+    type DeskCharacter,
+    type DeskFinal,
     type Label,
   } from "./api";
   import Icon from "./Icon.svelte";
   import { stepTab } from "./labels";
   import Modal from "./Modal.svelte";
-  import { assetsQuery, otherLabels, type Stock } from "./picker";
+  import {
+    assetsQuery,
+    characterFit,
+    deskTrouble,
+    finalName,
+    madeName,
+    moreFinals,
+    otherLabels,
+    stockTabs,
+    type Stock,
+  } from "./picker";
   import { imageUrls, images, pickThumb, type Pick } from "./view";
 
   let {
@@ -19,10 +36,14 @@
     stocks = false,
     labels = [],
     current = "",
+    imageDesk = false,
+    refsHeld = 0,
+    refsMost = room,
     instead,
     onfiles,
     onpaste,
     onpick,
+    oncharacter,
     onclose,
   }: {
     title: string;
@@ -33,6 +54,11 @@
     /** The labels of the desk, and the id of the open one. */
     labels?: Label[];
     current?: string;
+    /** Whether image-desk is configured: its finished pictures are offered in a tab of their own, and its characters where `oncharacter` takes them. */
+    imageDesk?: boolean;
+    /** How many reference pictures the slots hold now, and how many they take: where a character goes. */
+    refsHeld?: number;
+    refsMost?: number;
     /** Where the focus goes when the window is gone and what opened it went with it. */
     instead?: () => HTMLElement | null | undefined;
     /** The user wants files from this computer instead; `picks` are the pictures marked so far. */
@@ -40,20 +66,26 @@
     /** Pictures were pasted while the window is open: they go in as files chosen instead would, after `picks`, the pictures marked so far. One, or all of them where several go in. */
     onpaste: (picks: Pick[], files: File[]) => void;
     onpick: (picks: Pick[]) => void;
+    /** A character of image-desk was chosen: its pictures that fit, in their order, go after the reference pictures there or in their place (`replace`); `left` of them did not fit. */
+    oncharacter?: (picks: Pick[], replace: boolean, left: number) => void;
     onclose: () => void;
   } = $props();
 
   type AssetPick = Extract<Pick, { kind: "asset" }>;
 
-  const TABS: { id: Stock; name: string }[] = [
-    { id: "same", name: "同ラベル" },
-    { id: "other", name: "別ラベル" },
-    { id: "all", name: "すべて" },
-  ];
+  const TABS = $derived(
+    stockTabs(stocks, imageDesk).filter(
+      (tab) => tab.id !== "characters" || oncharacter !== undefined,
+    ),
+  );
 
   /** The tab that was opened; the first one until one is. */
-  let opened = $state<Stock>("same");
-  const stock = $derived<Stock>(stocks ? opened : "all");
+  let opened = $state<Stock | null>(null);
+  const stock = $derived<Stock>(
+    TABS.find((tab) => tab.id === opened)?.id ?? (stocks ? "same" : "all"),
+  );
+  /** Whether the open tab lists the local asset library: the others list image-desk's. */
+  const library = $derived(stock !== "finals" && stock !== "characters");
   let tabs = $state<HTMLButtonElement[]>([]);
   const others = $derived(otherLabels(labels, current));
   const labelNames = $derived(new Map(labels.map((l) => [l.id, l.name])));
@@ -164,21 +196,171 @@
     }
   }
 
+  /** Whether `texts` hold every word of the filter. */
+  function wanted(texts: string[]): boolean {
+    const text = texts.join(" ").toLowerCase();
+    return words
+      .toLowerCase()
+      .split(/\s+/)
+      .every((word) => text.includes(word));
+  }
+
   const shown = $derived(
-    (assets ?? []).filter((asset) => {
-      const text = [
+    (assets ?? []).filter((asset) =>
+      wanted([
         asset.name,
         asset.file,
         ...asset.labels.map((id) => labelNames.get(id) ?? id),
-      ]
-        .join(" ")
-        .toLowerCase();
-      return words
-        .toLowerCase()
-        .split(/\s+/)
-        .every((word) => text.includes(word));
-    }),
+      ]),
+    ),
   );
+
+  /** image-desk's finished pictures read so far, newest first, and where the next page begins. */
+  let shelf = $state<DeskFinal[] | null>(null);
+  let next = $state<number | null>(null);
+  let readingMore = $state(false);
+  let shelfTrouble = $state<{ text: string; detail: string } | null>(null);
+  let shelfAsked = false;
+  let characters = $state<DeskCharacter[] | null>(null);
+  let charactersTrouble = $state<{ text: string; detail: string } | null>(null);
+  let charactersAsked = false;
+  /** What is being copied from image-desk (`final:<id>` or `character:<id>`), and why the last copy failed. */
+  let taking = $state<string | null>(null);
+  let takeTrouble = $state<{ text: string; detail: string } | null>(null);
+  /** The assets image-desk's finished pictures were copied to, by their id there. */
+  let copied = $state<Record<number, AssetPick>>({});
+  /** How a character goes in, as chosen: after the reference pictures there, or in their place. */
+  let how = $state<"add" | "replace" | null>(null);
+  /** Whether the slots are full: a character can only take the place of the pictures there. */
+  const full = $derived(refsHeld >= refsMost);
+  const replace = $derived(full || how === "replace");
+
+  const shownFinals = $derived(
+    (shelf ?? []).filter((final) => wanted([finalName(final)])),
+  );
+  const shownCharacters = $derived(
+    (characters ?? []).filter((character) =>
+      wanted([
+        character.name,
+        character.reading ?? "",
+        ...character.pictures.map((picture) => picture.role),
+      ]),
+    ),
+  );
+
+  /** Reads a page of image-desk's shelf: the newest, or the one before `before`, after those shown. */
+  async function readShelf(before: number | null) {
+    shelfAsked = true;
+    shelfTrouble = null;
+    readingMore = before !== null;
+    try {
+      const page = await fetchShelf(before);
+      shelf =
+        before === null ? page.finals : moreFinals(shelf ?? [], page.finals);
+      next = page.next;
+    } catch (error) {
+      shelfTrouble = deskTrouble(error);
+    } finally {
+      readingMore = false;
+    }
+  }
+
+  async function readCharacters() {
+    charactersAsked = true;
+    charactersTrouble = null;
+    characters = null;
+    try {
+      characters = await fetchCharacters();
+    } catch (error) {
+      charactersTrouble = deskTrouble(error);
+    }
+  }
+
+  // image-desk is asked once its tab is first opened
+  $effect(() => {
+    if (stock === "finals" && !untrack(() => shelfAsked)) {
+      void readShelf(null);
+    }
+    if (stock === "characters" && !untrack(() => charactersAsked)) {
+      void readCharacters();
+    }
+  });
+
+  /** The place among the marked pictures of the asset a finished picture was copied to; -1 while it is not marked. */
+  function deskPlace(final: DeskFinal): number {
+    const copy = copied[final.id];
+    return copy === undefined
+      ? -1
+      : marked.findIndex((pick) => pick.id === copy.id);
+  }
+
+  /** Copies a finished picture of image-desk into the library and takes it: at once where one picture goes, else it is marked (or unmarked, when it was). */
+  async function takeFinal(final: DeskFinal) {
+    const at = deskPlace(final);
+    if (many && at >= 0) {
+      marked.splice(at, 1);
+      return;
+    }
+    const copy = copied[final.id];
+    if (many && copy !== undefined) {
+      if (marked.length < room) {
+        marked.push(copy);
+      }
+      return;
+    }
+    if (taking !== null) {
+      return;
+    }
+    taking = `final:${final.id}`;
+    takeTrouble = null;
+    try {
+      const [asset] = await importFromImageDesk(
+        [final.id],
+        current || undefined,
+      );
+      const pick: AssetPick = { kind: "asset", id: asset.id, name: asset.name };
+      copied[final.id] = pick;
+      if (!many) {
+        onpick([pick]);
+      } else if (place(pick) < 0 && marked.length < room) {
+        marked.push(pick);
+      }
+    } catch (error) {
+      takeTrouble = deskTrouble(error);
+    } finally {
+      taking = null;
+    }
+  }
+
+  /** Copies the pictures of a character that fit into the library, and hands them in. */
+  async function takeCharacter(character: DeskCharacter) {
+    const count = character.pictures.length;
+    const fit = characterFit(count, refsHeld, refsMost, replace);
+    if (fit === 0 || taking !== null || !oncharacter) {
+      return;
+    }
+    taking = `character:${character.id}`;
+    takeTrouble = null;
+    try {
+      const assets = await importFromImageDesk(
+        character.pictures.slice(0, fit).map((picture) => picture.id),
+        current || undefined,
+      );
+      oncharacter(
+        assets.map((asset) => ({
+          kind: "asset",
+          id: asset.id,
+          name: asset.name,
+        })),
+        replace,
+        count - fit,
+      );
+    } catch (error) {
+      takeTrouble = deskTrouble(error);
+    } finally {
+      taking = null;
+    }
+  }
 
   async function load(asked: string | null) {
     const mine = ++reading;
@@ -249,8 +431,26 @@
 
 <svelte:window onpaste={pasted} />
 
+{#snippet trouble(
+  said: { text: string; detail: string },
+  again: (() => void) | null,
+)}
+  <div class="state-wrap" role="alert">
+    <p class="state error">{said.text}</p>
+    {#if again}
+      <button class="btn" type="button" onclick={again}>再試行</button>
+    {/if}
+    {#if said.detail}
+      <details class="detail">
+        <summary>詳しく</summary>
+        <p>{said.detail}</p>
+      </details>
+    {/if}
+  </div>
+{/snippet}
+
 <Modal {title} {instead} {onclose} wide>
-  {#if stocks}
+  {#if TABS.length > 0}
     <div class="tabs" role="tablist" aria-label="絵の置き場">
       {#each TABS as tab, at (tab.id)}
         <button
@@ -273,8 +473,8 @@
   <div
     id="picker-stock"
     class:drag-over={dragOver}
-    role={stocks ? "tabpanel" : undefined}
-    aria-labelledby={stocks ? `picker-${stock}` : undefined}
+    role={TABS.length > 0 ? "tabpanel" : undefined}
+    aria-labelledby={TABS.length > 0 ? `picker-${stock}` : undefined}
     ondragover={(event) => {
       event.preventDefault();
       dragOver = true;
@@ -342,7 +542,133 @@
     {#if importError}
       <p class="import-error" role="alert">{importError}</p>
     {/if}
-    {#if stock === "other" && others.length === 0}
+    {#if !library && takeTrouble}
+      {@render trouble(takeTrouble, null)}
+    {/if}
+    {#if stock === "finals"}
+      {#if shelf === null && shelfTrouble}
+        {@render trouble(shelfTrouble, () => void readShelf(null))}
+      {:else if shelf === null}
+        <p class="state">
+          <span class="spinner" aria-hidden="true"></span>読み込み中…
+        </p>
+      {:else if shelf.length === 0}
+        <p class="state">完成画像がありません</p>
+      {:else}
+        {#if shownFinals.length === 0}
+          <p class="state">絵がありません</p>
+        {:else}
+          <ul class="grid">
+            {#each shownFinals as final (final.id)}
+              {@const at = deskPlace(final)}
+              {@const name = finalName(final)}
+              <li>
+                <button
+                  class="card"
+                  type="button"
+                  title={name}
+                  aria-label={name}
+                  aria-pressed={many ? at >= 0 : undefined}
+                  aria-busy={taking === `final:${final.id}`}
+                  disabled={many && at < 0 && marked.length >= room}
+                  onclick={() => void takeFinal(final)}
+                >
+                  <img src={final.small} alt="" loading="lazy" />
+                  {#if at >= 0}
+                    <span class="order">{at + 1}</span>
+                  {/if}
+                  <span class="made">{madeName(final.kind)}</span>
+                </button>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+        {#if shelfTrouble}
+          {@render trouble(shelfTrouble, () => void readShelf(next))}
+        {:else if next !== null}
+          <button
+            class="btn more"
+            type="button"
+            disabled={readingMore}
+            onclick={() => void readShelf(next)}
+          >
+            {readingMore ? "読み込み中…" : "続きを読み込む"}
+          </button>
+        {/if}
+      {/if}
+    {:else if stock === "characters"}
+      {#if charactersTrouble}
+        {@render trouble(charactersTrouble, () => void readCharacters())}
+      {:else if characters === null}
+        <p class="state">
+          <span class="spinner" aria-hidden="true"></span>読み込み中…
+        </p>
+      {:else if characters.length === 0}
+        <p class="state">キャラクターがありません</p>
+      {:else}
+        {#if refsHeld > 0}
+          <fieldset class="how">
+            <legend>今の {refsHeld} 枚に</legend>
+            <label>
+              <input
+                type="radio"
+                name="picker-how"
+                checked={!replace}
+                disabled={full}
+                onchange={() => (how = "add")}
+              />
+              続きに足す
+            </label>
+            <label>
+              <input
+                type="radio"
+                name="picker-how"
+                checked={replace}
+                onchange={() => (how = "replace")}
+              />
+              置き換える
+            </label>
+          </fieldset>
+        {/if}
+        {#if shownCharacters.length === 0}
+          <p class="state">キャラクターがありません</p>
+        {:else}
+          <ul class="characters">
+            {#each shownCharacters as character (character.id)}
+              {@const count = character.pictures.length}
+              {@const fit = characterFit(count, refsHeld, refsMost, replace)}
+              <li>
+                <button
+                  class="character"
+                  type="button"
+                  title={character.reading ?? undefined}
+                  aria-busy={taking === `character:${character.id}`}
+                  disabled={fit === 0 || taking !== null}
+                  onclick={() => void takeCharacter(character)}
+                >
+                  <span class="who">
+                    <span class="name">{character.name}</span>
+                    <span class="count">
+                      {fit < count
+                        ? `${count} 枚中 ${fit} 枚が入ります`
+                        : `${count} 枚`}
+                    </span>
+                  </span>
+                  <span class="held">
+                    {#each character.pictures as picture, at (picture.id)}
+                      <span class="one" class:out={at >= fit}>
+                        <img src={picture.small} alt="" loading="lazy" />
+                        <span class="role">{picture.role}</span>
+                      </span>
+                    {/each}
+                  </span>
+                </button>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      {/if}
+    {:else if stock === "other" && others.length === 0}
       <p class="state">ほかのラベルがありません</p>
     {:else if failed}
       <div class="state-wrap">
@@ -497,6 +823,127 @@
       padding: var(--sp-1) var(--sp-3)
       font-size: var(--fs-sm)
 
+  .detail
+    flex-basis: 100%
+    color: var(--c-muted)
+    font-size: var(--fs-sm)
+
+    summary
+      cursor: pointer
+
+    p
+      margin: var(--sp-1) 0 0
+      overflow-wrap: anywhere
+
+  .more
+    display: block
+    margin: var(--sp-3) auto 0
+
+  // How a character goes in: two radios in one row, the slots that are there named first.
+  .how
+    display: flex
+    flex-wrap: wrap
+    align-items: center
+    gap: var(--sp-1) var(--sp-3)
+    margin: 0 0 var(--sp-3)
+    padding: 0
+    border: none
+    font-size: var(--fs-sm)
+
+    legend
+      float: left
+      margin-right: var(--sp-1)
+      padding: 0
+      color: var(--c-muted)
+
+    label
+      display: inline-flex
+      align-items: center
+      gap: var(--sp-1)
+      cursor: pointer
+
+      &:has(input:disabled)
+        color: var(--c-muted)
+        cursor: default
+
+  // A character is one button: its name and how many of its pictures go in, then its
+  // pictures in their order, each with its role; those that do not fit are faint.
+  .characters
+    display: grid
+    gap: var(--sp-2)
+    max-height: calc(80dvh - 190px)
+    margin: 0
+    padding: 2px
+    overflow-y: auto
+    list-style: none
+
+    .character
+      display: block
+      width: 100%
+      padding: var(--sp-2)
+      border: 1px solid var(--c-border)
+      border-radius: var(--radius-md)
+      background: var(--c-surface)
+      color: var(--c-on-surface)
+      font: inherit
+      text-align: left
+      cursor: pointer
+
+      &:hover:not(:disabled)
+        border-color: var(--c-accent)
+
+      &:disabled
+        opacity: 0.5
+        cursor: default
+
+      &[aria-busy="true"]
+        border-color: var(--c-accent)
+
+    .who
+      display: flex
+      flex-wrap: wrap
+      align-items: baseline
+      gap: var(--sp-1) var(--sp-2)
+      margin-bottom: var(--sp-2)
+
+    .name
+      font-size: var(--fs-md)
+      font-weight: 500
+      overflow-wrap: anywhere
+
+    .count
+      color: var(--c-muted)
+      font-size: var(--fs-sm)
+
+    .held
+      display: flex
+      flex-wrap: wrap
+      gap: var(--sp-1)
+
+    .one
+      display: flex
+      flex-direction: column
+      gap: 2px
+      width: 64px
+
+      &.out
+        opacity: 0.35
+
+      img
+        width: 64px
+        height: 64px
+        border-radius: var(--radius-sm)
+        background: var(--c-surface-raised)
+        object-fit: contain
+
+    .role
+      overflow: hidden
+      color: var(--c-muted)
+      font-size: var(--fs-xs)
+      line-height: 1.4
+      text-overflow: ellipsis
+      white-space: nowrap
+
   .import-error
     margin: 0 0 var(--sp-2)
     padding: var(--sp-1) var(--sp-2)
@@ -574,6 +1021,21 @@
       :global(.icon)
         width: 12px
         height: 12px
+
+    .made
+      position: absolute
+      bottom: 2px
+      left: 2px
+      padding: 0 var(--sp-1)
+      border-radius: var(--radius-full)
+      background: var(--c-surface-raised)
+      color: var(--c-muted)
+      font-size: var(--fs-xs)
+      line-height: 18px
+
+    .card[aria-busy="true"]
+      border-color: var(--c-accent)
+      opacity: 0.6
 
     .order
       position: absolute

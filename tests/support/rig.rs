@@ -1,4 +1,4 @@
-//! The real binary of the desk, against stand-ins for ComfyUI and the LLM (`fakes.py`), each rig
+//! The real binary of the desk, against stand-ins for the services it talks to (`fakes.py`), each rig
 //! in a directory of its own, on ports nothing else held.
 use std::{
     ffi::OsString,
@@ -79,10 +79,12 @@ pub struct Rig {
     fakes: Child,
     server: Option<Child>,
     pub port: u16,
-    /// The ports of the stand-ins for ComfyUI, the LLM, and the voice studio (`irodori-server`).
+    /// The ports of the stand-ins for ComfyUI, the LLM, the voice studio (`irodori-server`), and
+    /// the still desk (`image-desk`).
     pub comfy: u16,
     pub llm: u16,
     pub voice: u16,
+    pub image_desk: u16,
     /// The `PATH` the desk is started with, when it is not the one of the tests.
     pub tools: Option<OsString>,
     pub http: reqwest::Client,
@@ -104,7 +106,7 @@ impl Rig {
         let mut tries = 0..TRIES;
         let (ports, fakes) = loop {
             assert!(tries.next().is_some(), "the stand-ins did not start");
-            let ports: Vec<u16> = (0..3).map(|_| free_port()).collect();
+            let ports: Vec<u16> = (0..4).map(|_| free_port()).collect();
             let mut fakes = Command::new("python3")
                 .arg(format!("{SUPPORT}/fakes.py"))
                 .arg(dir.path())
@@ -126,6 +128,7 @@ impl Rig {
             comfy: ports[0],
             llm: ports[1],
             voice: ports[2],
+            image_desk: ports[3],
             tools: None,
             http: reqwest::Client::new(),
         }

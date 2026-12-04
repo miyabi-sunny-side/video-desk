@@ -80,6 +80,11 @@ pub fn app(desk: Arc<Desk>) -> Router {
         .route("/voice/generations", get(list_voice_generations))
         .route("/voice/generations/{id}/audio", get(proxy_generation_audio))
         .route("/voice/speech", post(synthesize_voice_speech))
+        .route("/image-desk/finals", get(image_desk_shelf))
+        .route("/image-desk/finals/{id}/small", get(image_desk_small))
+        .route("/image-desk/characters", get(image_desk_characters))
+        .route("/image-desk/characters/{id}", get(image_desk_character))
+        .route("/image-desk/import", post(import_from_image_desk))
         .route("/jobs/{id}/takes", post(add_take))
         .route("/jobs/{id}/takes/{n}", axum::routing::delete(delete_take))
         .route("/jobs/{id}/takes/{n}/cancel", post(cancel_take))
@@ -342,6 +347,7 @@ async fn info(State(desk): State<Arc<Desk>>) -> Json<Value> {
         "default_control_strength": video.controlnet.as_ref().map(|c| c.default_strength),
         "ripple": video.ripple.is_some(),
         "voice_studio": desk.voice_studio(),
+        "image_desk": desk.image_desk().is_some(),
         "version": VERSION,
     }))
 }
@@ -1533,6 +1539,8 @@ fn refusal(refusal: Refusal) -> Response {
             None,
         ),
         Refusal::Templates(why) => return untemplated_order(why),
+        Refusal::ImageDeskNotOffered => return image_desk_not_offered(),
+        Refusal::ImageDesk(trouble) => return image_desk_trouble(trouble),
         Refusal::Storage(message) => {
             return problem(StatusCode::INTERNAL_SERVER_ERROR, "storage", message);
         }
@@ -2644,6 +2652,135 @@ async fn synthesize_voice_speech(
             .into_response()
         }
         Err(msg) => problem(StatusCode::BAD_GATEWAY, "voice_studio_error", msg),
+    }
+}
+
+/// The answer while `image_desk.url` is not configured.
+fn image_desk_not_offered() -> Response {
+    problem(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "image_desk_not_offered",
+        "image_desk.url is not configured",
+    )
+}
+
+/// The answer when image-desk gave nothing to use, with why: the part of the page that asked
+/// says so, and the rest goes on.
+fn image_desk_trouble(trouble: crate::image_desk::Trouble) -> Response {
+    use crate::image_desk::Trouble;
+    let (status, error, message) = match trouble {
+        Trouble::Unreachable(message) => {
+            (StatusCode::BAD_GATEWAY, "image_desk_unreachable", message)
+        }
+        Trouble::Failed(message) => (StatusCode::BAD_GATEWAY, "image_desk_failed", message),
+        Trouble::NotFound(message) => (StatusCode::NOT_FOUND, "image_desk_not_found", message),
+        Trouble::Odd(message) => (StatusCode::BAD_GATEWAY, "image_desk_odd", message),
+    };
+    problem(status, error, message)
+}
+
+#[derive(Deserialize)]
+struct ShelfQuery {
+    before: Option<u64>,
+    limit: Option<u32>,
+}
+
+/// One page of image-desk's finished pictures that are drawn, newest first.
+async fn image_desk_shelf(
+    State(desk): State<Arc<Desk>>,
+    Query(asked): Query<ShelfQuery>,
+) -> Response {
+    use crate::image_desk::{PAGE, PAGE_MOST};
+    let Some(client) = desk.image_desk() else {
+        return image_desk_not_offered();
+    };
+    let limit = asked.limit.unwrap_or(PAGE).clamp(1, PAGE_MOST);
+    match client.shelf(asked.before, limit).await {
+        Ok(shelf) => Json(shelf).into_response(),
+        Err(trouble) => image_desk_trouble(trouble),
+    }
+}
+
+/// A finished picture of image-desk, small.
+async fn image_desk_small(State(desk): State<Arc<Desk>>, Path(id): Path<u64>) -> Response {
+    let Some(client) = desk.image_desk() else {
+        return image_desk_not_offered();
+    };
+    match client.small(id).await {
+        Ok(picture) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, picture.kind),
+                (header::CACHE_CONTROL, "private, max-age=3600".to_owned()),
+            ],
+            picture.bytes,
+        )
+            .into_response(),
+        Err(trouble) => image_desk_trouble(trouble),
+    }
+}
+
+/// image-desk's characters, the last changed first, each with its pictures in their order.
+async fn image_desk_characters(State(desk): State<Arc<Desk>>) -> Response {
+    let Some(client) = desk.image_desk() else {
+        return image_desk_not_offered();
+    };
+    match client.characters().await {
+        Ok(characters) => Json(json!({"characters": characters})).into_response(),
+        Err(trouble) => image_desk_trouble(trouble),
+    }
+}
+
+/// One character of image-desk.
+async fn image_desk_character(State(desk): State<Arc<Desk>>, Path(id): Path<u64>) -> Response {
+    let Some(client) = desk.image_desk() else {
+        return image_desk_not_offered();
+    };
+    match client.character(id).await {
+        Ok(character) => Json(character).into_response(),
+        Err(trouble) => image_desk_trouble(trouble),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImageDeskImport {
+    /// The ids of image-desk's finished pictures, in the order they go in.
+    pictures: Vec<u64>,
+    /// The label the copies are kept under.
+    #[serde(default)]
+    label: Option<String>,
+}
+
+/// Copies finished pictures of image-desk into the local asset library: the assets answer in
+/// the order of the pictures asked for.
+async fn import_from_image_desk(
+    State(desk): State<Arc<Desk>>,
+    body: Result<Json<ImageDeskImport>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    use crate::image_desk::IMPORT_MOST;
+    let invalid = |message: String| problem(StatusCode::BAD_REQUEST, "invalid", message);
+    let Json(asked) = match body {
+        Ok(body) => body,
+        Err(err) => return invalid(err.body_text()),
+    };
+    if asked.pictures.is_empty() {
+        return invalid("pictures is empty".to_owned());
+    }
+    if asked.pictures.len() > IMPORT_MOST {
+        return invalid(format!("at most {IMPORT_MOST} pictures at once"));
+    }
+    if asked.pictures.contains(&0) {
+        return invalid("a picture id is a number from 1".to_owned());
+    }
+    let label = asked
+        .label
+        .as_deref()
+        .map(str::trim)
+        .filter(|l| !l.is_empty());
+    match desk.import_from_image_desk(&asked.pictures, label).await {
+        Ok(assets) => (StatusCode::CREATED, Json(json!({"assets": assets}))).into_response(),
+        Err(refused) => refusal(refused),
     }
 }
 

@@ -1,0 +1,9 @@
+{
+  "asked": "GET /api/image-desk/finals",
+  "body": {
+    "error": "image_desk_unreachable",
+    "message": "image-desk cannot be reached: error sending request for url (http://127.0.0.1:0/api/finals?limit=30)"
+  },
+  "status": 502,
+  "type": "application/json"
+}

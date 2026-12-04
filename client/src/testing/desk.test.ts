@@ -688,6 +688,29 @@ const situations: Record<
         context: "A girl stands on stage.",
       }),
     }),
+  "image-desk-finals": (desk) => {
+    desk.info.image_desk = true;
+    return desk.fetch("/api/image-desk/finals");
+  },
+  "image-desk-finals.unreachable": (desk) => {
+    desk.info.image_desk = true;
+    desk.fails(
+      "GET /api/image-desk/finals",
+      sample("image-desk-finals.unreachable"),
+    );
+    return desk.fetch("/api/image-desk/finals");
+  },
+  "image-desk-characters": (desk) => {
+    desk.info.image_desk = true;
+    return desk.fetch("/api/image-desk/characters");
+  },
+  "image-desk-imported": (desk) => {
+    desk.info.image_desk = true;
+    return desk.fetch("/api/image-desk/import", {
+      method: "POST",
+      body: JSON.stringify({ pictures: [5, 3], label: "default" }),
+    });
+  },
   "voice-voices": (desk) => desk.fetch("/api/voice/voices"),
   "voice-generations": (desk) => desk.fetch("/api/voice/generations"),
   "voice-speech": (desk) =>

@@ -38,6 +38,7 @@
   let {
     item = null,
     allNames,
+    imageDesk = false,
     labels = [],
     currentLabel = "",
     formRefs = [],
@@ -48,6 +49,8 @@
     /** Existing RefMod to edit, or `null` to create a brand-new RefMod inside the studio. */
     item: RefmodItem | null;
     allNames: readonly string[];
+    /** Whether image-desk is configured: its finished pictures are offered beside the library. */
+    imageDesk?: boolean;
     labels?: Label[];
     currentLabel?: string;
     formRefs?: Pick[];
@@ -1149,6 +1152,7 @@
     stocks={labels.length > 0}
     {labels}
     current={currentLabel}
+    {imageDesk}
     onfiles={onPickerFiles}
     onpaste={onPickerPaste}
     onpick={onPickerChosen}

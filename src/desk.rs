@@ -727,6 +727,10 @@ pub enum Refusal {
     SpeechStartOutOfRange,
     /// A voice studio generation was requested when `voice.url` is not configured.
     VoiceStudioNotOffered,
+    /// A picture of image-desk was asked for when `image_desk.url` is not configured.
+    ImageDeskNotOffered,
+    /// image-desk gave no picture to copy.
+    ImageDesk(crate::image_desk::Trouble),
     /// `ffmpeg`/`ffprobe` is required for `ControlNet` slicing and BGM muxing.
     NoFfmpegForMedia,
     Storage(String),
@@ -995,6 +999,8 @@ pub struct Desk {
     comfy: Comfy,
     /// Optional decoupled voice studio (`irodori-server`) HTTP client.
     voice: Option<crate::voice::VoiceClient>,
+    /// Optional decoupled still desk (`image-desk`) HTTP client: its shelf of finished pictures.
+    image_shelf: Option<crate::image_desk::Client>,
     /// The video model ComfyUI holds, as far as the desk knows.
     held: Mutex<Held>,
     /// What the desk saw of ComfyUI's work before it queued its last prompt: what others have
@@ -1265,9 +1271,14 @@ impl Desk {
             .voice
             .as_ref()
             .map(|cfg| crate::voice::VoiceClient::new(http.clone(), &cfg.url));
+        let image_shelf = config
+            .image_desk
+            .as_ref()
+            .map(|cfg| crate::image_desk::Client::new(http.clone(), &cfg.url));
         let desk = Self {
             comfy: Comfy::new(http.clone(), &config.comfyui),
             voice,
+            image_shelf,
             config,
             state_dir: state.to_owned(),
             jobs_dir,
@@ -1367,6 +1378,38 @@ impl Desk {
         let (id, file, display, kind, bytes, small) = prepared;
         self.register_asset_prepared(id, file, display, kind, &bytes, &small, label)
             .map_err(|e| Refusal::Storage(e.to_string()))
+    }
+
+    /// The decoupled still desk (`image_desk.url`), when it is configured.
+    #[must_use]
+    pub fn image_desk(&self) -> Option<&crate::image_desk::Client> {
+        self.image_shelf.as_ref()
+    }
+
+    /// Copies the finished pictures `ids` of image-desk, in their order, into the local asset
+    /// library under `label`: one asset for each picture, however often it is taken. A job
+    /// that uses one keeps working whatever image-desk does with the picture later.
+    pub async fn import_from_image_desk(
+        &self,
+        ids: &[u64],
+        label: Option<&str>,
+    ) -> Result<Vec<Asset>, Refusal> {
+        let client = self
+            .image_shelf
+            .as_ref()
+            .ok_or(Refusal::ImageDeskNotOffered)?;
+        if let Some(label_id) = label
+            && self.lock().shelf.get(label_id).is_none()
+        {
+            return Err(Refusal::NoSuchLabel);
+        }
+        let mut assets = Vec::with_capacity(ids.len());
+        for &id in ids {
+            let picture = client.whole(id).await.map_err(Refusal::ImageDesk)?;
+            let name = format!("image-desk-{id}.png");
+            assets.push(self.add_asset(picture.bytes, Some(name), label).await?);
+        }
+        Ok(assets)
     }
 
     /// Downloads an image from an HTTP(S) URL (automatically upgrading depot `/view/` and

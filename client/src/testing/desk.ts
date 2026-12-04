@@ -7,6 +7,8 @@
 import {
   PAGE_VERSION,
   type Asset,
+  type DeskCharacter,
+  type DeskFinal,
   type Export,
   type Flow,
   type Hold,
@@ -256,6 +258,9 @@ const ROUTES = [
   "GET /api/voice/voices",
   "GET /api/voice/generations",
   "POST /api/voice/speech",
+  "GET /api/image-desk/finals",
+  "GET /api/image-desk/characters",
+  "POST /api/image-desk/import",
 ] as const;
 export const routes: readonly string[] = ROUTES;
 
@@ -396,6 +401,13 @@ export function fakeDesk(options: { info?: string } = {}) {
   let refmodsAvailable = false;
   const refmods: string[] = [];
   const refmodItems = new Map<string, RefmodItem>();
+  /** image-desk's drawn finished pictures, newest first, and its characters: those of the samples until a test puts others. */
+  const shelf: DeskFinal[] = sample<{ finals: DeskFinal[] }>(
+    "image-desk-finals",
+  ).body.finals;
+  const characters: DeskCharacter[] = sample<{ characters: DeskCharacter[] }>(
+    "image-desk-characters",
+  ).body.characters;
 
   function buildRefmodItem(name: string): RefmodItem {
     const existing = refmodItems.get(name);
@@ -639,6 +651,14 @@ export function fakeDesk(options: { info?: string } = {}) {
 
   /** The status of sample `name`. */
   const status = (name: string) => samples[name].status;
+
+  /** The answer of a desk whose settings name no image-desk. */
+  function deskNotOffered(): Response {
+    return answer(503, {
+      error: "image_desk_not_offered",
+      message: "image_desk.url is not configured",
+    });
+  }
 
   /**
    * Puts the hold of `by` (in the place of one of the same name, whose beginning it keeps) as
@@ -1951,6 +1971,55 @@ export function fakeDesk(options: { info?: string } = {}) {
           ? sample("voice-generations").body
           : { available: false, generations: [] },
       ),
+    "GET /api/image-desk/finals": ({ query }) => {
+      if (!info.image_desk) {
+        return deskNotOffered();
+      }
+      // a page as the desk reads it: at most 30, those before `before`
+      const before = Number(query.get("before") ?? Infinity);
+      const older = shelf.filter((one) => one.id < before);
+      const page = older.slice(0, 30);
+      return answer(status("image-desk-finals"), {
+        finals: structuredClone(page),
+        next: older.length > 30 ? page[page.length - 1].id : null,
+      });
+    },
+    "GET /api/image-desk/characters": () =>
+      info.image_desk
+        ? answer(status("image-desk-characters"), {
+            characters: structuredClone(characters),
+          })
+        : deskNotOffered(),
+    "POST /api/image-desk/import": ({ body }) => {
+      if (!info.image_desk) {
+        return deskNotOffered();
+      }
+      const { pictures, label } = body as {
+        pictures: number[];
+        label?: string;
+      };
+      // a copy of a picture is one asset however often it is taken, as its content names it
+      const copies = pictures.map((n) => {
+        const id = (0xd0000 + n).toString(16).padStart(16, "0");
+        let one = assets.find((asset) => asset.id === id);
+        if (!one) {
+          one = {
+            ...sample<{ assets: Asset[] }>("image-desk-imported").body
+              .assets[0],
+            id,
+            file: `${id}.png`,
+            name: `image-desk-${n}.png`,
+            labels: [],
+          };
+          assets.unshift(one);
+        }
+        if (label && !one.labels.includes(label)) {
+          one.labels.push(label);
+        }
+        return structuredClone(one);
+      });
+      return answer(status("image-desk-imported"), { assets: copies });
+    },
     "POST /api/voice/speech": ({ body }) => {
       if (!info.voice_studio) {
         return answer(503, {
@@ -2076,6 +2145,10 @@ export function fakeDesk(options: { info?: string } = {}) {
     },
     /** Those who hold the queue. */
     holds,
+    /** image-desk's drawn finished pictures, newest first, as a test puts them. */
+    shelf,
+    /** image-desk's characters, as a test puts them. */
+    characters,
     /** Whether ComfyUI advertises MiniMaxH3RefModsLoader in this test. */
     get refmodsAvailable() {
       return refmodsAvailable;

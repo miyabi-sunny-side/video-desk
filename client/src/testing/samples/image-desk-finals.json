@@ -1,0 +1,140 @@
+{
+  "asked": "GET /api/image-desk/finals",
+  "body": {
+    "finals": [
+      {
+        "created_unix": 1800000000,
+        "height": 32,
+        "id": 14,
+        "kind": "import",
+        "model": null,
+        "name": "harbor-14.png",
+        "small": "/api/image-desk/finals/14/small",
+        "width": 48
+      },
+      {
+        "created_unix": 1800000000,
+        "height": 32,
+        "id": 12,
+        "kind": "gacha",
+        "model": "anima-turbo",
+        "name": null,
+        "small": "/api/image-desk/finals/12/small",
+        "width": 48
+      },
+      {
+        "created_unix": 1800000000,
+        "height": 32,
+        "id": 11,
+        "kind": "import",
+        "model": null,
+        "name": "harbor-11.png",
+        "small": "/api/image-desk/finals/11/small",
+        "width": 48
+      },
+      {
+        "created_unix": 1800000000,
+        "height": 32,
+        "id": 10,
+        "kind": "edit",
+        "model": "anima-turbo",
+        "name": null,
+        "small": "/api/image-desk/finals/10/small",
+        "width": 48
+      },
+      {
+        "created_unix": 1800000000,
+        "height": 32,
+        "id": 9,
+        "kind": "gacha",
+        "model": "anima-turbo",
+        "name": null,
+        "small": "/api/image-desk/finals/9/small",
+        "width": 48
+      },
+      {
+        "created_unix": 1800000000,
+        "height": 32,
+        "id": 8,
+        "kind": "import",
+        "model": null,
+        "name": "harbor-8.png",
+        "small": "/api/image-desk/finals/8/small",
+        "width": 48
+      },
+      {
+        "created_unix": 1800000000,
+        "height": 32,
+        "id": 7,
+        "kind": "edit",
+        "model": "anima-turbo",
+        "name": null,
+        "small": "/api/image-desk/finals/7/small",
+        "width": 48
+      },
+      {
+        "created_unix": 1800000000,
+        "height": 32,
+        "id": 6,
+        "kind": "gacha",
+        "model": "anima-turbo",
+        "name": null,
+        "small": "/api/image-desk/finals/6/small",
+        "width": 48
+      },
+      {
+        "created_unix": 1800000000,
+        "height": 32,
+        "id": 5,
+        "kind": "import",
+        "model": null,
+        "name": "harbor-5.png",
+        "small": "/api/image-desk/finals/5/small",
+        "width": 48
+      },
+      {
+        "created_unix": 1800000000,
+        "height": 32,
+        "id": 4,
+        "kind": "edit",
+        "model": "anima-turbo",
+        "name": null,
+        "small": "/api/image-desk/finals/4/small",
+        "width": 48
+      },
+      {
+        "created_unix": 1800000000,
+        "height": 32,
+        "id": 3,
+        "kind": "gacha",
+        "model": "anima-turbo",
+        "name": null,
+        "small": "/api/image-desk/finals/3/small",
+        "width": 48
+      },
+      {
+        "created_unix": 1800000000,
+        "height": 32,
+        "id": 2,
+        "kind": "import",
+        "model": null,
+        "name": "harbor-2.png",
+        "small": "/api/image-desk/finals/2/small",
+        "width": 48
+      },
+      {
+        "created_unix": 1800000000,
+        "height": 32,
+        "id": 1,
+        "kind": "edit",
+        "model": "anima-turbo",
+        "name": null,
+        "small": "/api/image-desk/finals/1/small",
+        "width": 48
+      }
+    ],
+    "next": null
+  },
+  "status": 200,
+  "type": "application/json"
+}
