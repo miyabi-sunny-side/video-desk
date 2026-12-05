@@ -924,7 +924,8 @@ pub struct ImageChoice {
     /// smaller than a pixel head draws cleanly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pixel_head: Option<String>,
-    /// The `LoRAs` a `qwen-image-2.1` model is loaded with, in the order they are applied.
+    /// The `LoRAs` a `minimax-h3-image` or `qwen-image-2.1` model is loaded with, in the order
+    /// they are applied.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub loras: Vec<Lora>,
 }
@@ -1091,14 +1092,13 @@ fn sampled(at: &str, written: &ImageChoiceFile) -> Result<(), String> {
     Ok(())
 }
 
-/// Checks what only a `qwen-image-2.1` model takes, and answers with its `LoRAs`. `at` is
-/// how the file names the model, for the message.
+/// Checks optional family-specific settings (`cfg`, `pixel_head`, `loras`), and answers with
+/// the model's `LoRAs`. `at` is how the file names the model, for the message.
 fn extras(at: &str, written: &mut ImageChoiceFile) -> Result<Vec<Lora>, String> {
     if written.family != Family::QwenImage21 {
         for (key, given) in [
             ("cfg", written.cfg.is_some()),
             ("pixel_head", written.pixel_head.is_some()),
-            ("loras", written.loras.is_some()),
         ] {
             if given {
                 return Err(format!(
@@ -1108,6 +1108,16 @@ fn extras(at: &str, written: &mut ImageChoiceFile) -> Result<Vec<Lora>, String> 
                 ));
             }
         }
+    }
+    if !matches!(written.family, Family::MinimaxH3Image | Family::QwenImage21)
+        && written.loras.is_some()
+    {
+        return Err(format!(
+            "{at}.loras: a {} model takes none; only a {} or {} model does",
+            written.family.name(),
+            Family::MinimaxH3Image.name(),
+            Family::QwenImage21.name()
+        ));
     }
     if written.cfg.is_some_and(|cfg| !GUIDANCE.contains(&cfg)) {
         return Err(format!(
@@ -2545,7 +2555,6 @@ mod tests {
         for (key, written) in [
             ("cfg", "      cfg: 1\n"),
             ("pixel_head", "      pixel_head: head.safetensors\n"),
-            ("loras", "      loras:\n        - file: look.safetensors\n"),
         ] {
             for (n, sampler) in [
                 (1, "      sampler: euler\n      scheduler"),
@@ -2556,6 +2565,50 @@ mod tests {
                 refused(&with_images(&yaml), &format!("image.choices[{n}].{key}"));
             }
         }
+        let sampler = "      sampler: euler\n      sigmas";
+        assert!(STILLS.contains(sampler), "{sampler:?} is in the sample");
+        let yaml = STILLS.replace(
+            sampler,
+            &format!("      loras:\n        - file: look.safetensors\n{sampler}"),
+        );
+        refused(&with_images(&yaml), "image.choices[2].loras");
+    }
+
+    #[test]
+    fn minimax_h3_image_accepts_and_validates_loras() {
+        let anchor = "      sampler: euler\n      scheduler";
+        assert!(STILLS.contains(anchor));
+        let with_loras = STILLS.replace(
+            anchor,
+            &format!(
+                "      loras:\n        - file: H3/fidelity.safetensors\n        - file: H3/style.safetensors\n          strength: 0.75\n{anchor}"
+            ),
+        );
+        let image = parse(&with_images(&with_loras))
+            .expect("minimax-h3-image accepts loras")
+            .image
+            .expect("stills");
+        assert_eq!(
+            image.choices[0].loras,
+            [
+                Lora {
+                    file: "H3/fidelity.safetensors".into(),
+                    strength: 1.0,
+                },
+                Lora {
+                    file: "H3/style.safetensors".into(),
+                    strength: 0.75,
+                },
+            ]
+        );
+        refused(
+            &with_images(&with_loras.replace("file: H3/fidelity.safetensors", "file: ''")),
+            "image.choices[1].loras[1].file",
+        );
+        refused(
+            &with_images(&with_loras.replace("strength: 0.75", "strength: 101")),
+            "image.choices[1].loras[2].strength",
+        );
     }
 
     #[test]

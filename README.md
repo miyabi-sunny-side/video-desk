@@ -163,6 +163,9 @@ image:
       steps: 6
       sampler: euler
       scheduler: simple
+      loras:                         # optional (supported for minimax-h3-image and qwen-image-2.1)
+        - file: H3/H3_Image_Fidelity_E10.safetensors
+          strength: 1.0
     - name: P-Image
       family: p-h3-image
       unet: your_p_h3_image_model.safetensors

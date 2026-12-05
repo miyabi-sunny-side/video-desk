@@ -84,14 +84,31 @@ fn written(sigmas: &[f64]) -> String {
     sigmas.join(", ")
 }
 
+/// Applies `loras` in order through `LoraLoaderModelOnly`, returning the final model link.
+fn apply_loras(g: &mut Map<String, Value>, mut model: Value, loras: &[config::Lora]) -> Value {
+    for (n, lora) in loras.iter().enumerate() {
+        let id = format!("lora_{}", n + 1);
+        node(
+            g,
+            &id,
+            "LoraLoaderModelOnly",
+            json!({"model": model, "lora_name": lora.file, "strength_model": lora.strength}),
+        );
+        model = link(&id, 0);
+    }
+    model
+}
+
 /// The models, and the size of a still that is made from words alone.
-fn loaders(g: &mut Map<String, Value>, choice: &ImageChoice, still: &Still) {
+/// Answers with the model link after applying any configured `LoRAs`.
+fn loaders(g: &mut Map<String, Value>, choice: &ImageChoice, still: &Still) -> Value {
     node(
         g,
         UNET,
         "UNETLoader",
         json!({"unet_name": choice.unet, "weight_dtype": "default"}),
     );
+    let model = apply_loras(g, link(UNET, 0), &choice.loras);
     node(
         g,
         TEXT_ENCODER,
@@ -107,6 +124,7 @@ fn loaders(g: &mut Map<String, Value>, choice: &ImageChoice, still: &Still) {
             json!({"aspect_ratio": still.shape.aspect(), "megapixels": choice.megapixels, "multiple": GRID}),
         );
     }
+    model
 }
 
 /// Loads the pictures and answers with what the model takes of each, in the order the
@@ -244,7 +262,14 @@ fn noise(g: &mut Map<String, Value>, seed: u64, k: usize) -> Value {
 /// and the sampler that makes its picture, from a noise of its own ([`step_seed`] of the
 /// take's `seed`). The steps after the first share what does not change from one to the
 /// next: the sigmas and the sampler.
-fn sampler(g: &mut Map<String, Value>, choice: &ImageChoice, seed: u64, take: Value, k: usize) {
+fn sampler(
+    g: &mut Map<String, Value>,
+    choice: &ImageChoice,
+    model: &Value,
+    seed: u64,
+    take: Value,
+    k: usize,
+) {
     let (taken, sampled) = (of_step(TAKE, k), of_step(SAMPLED, k));
     match choice.family {
         // has a graph of its own: [`qwen`]
@@ -263,7 +288,7 @@ fn sampler(g: &mut Map<String, Value>, choice: &ImageChoice, seed: u64, take: Va
                 &sampled,
                 "KSampler",
                 json!({
-                    "model": link(UNET, 0),
+                    "model": model.clone(),
                     "seed": step_seed(seed, k),
                     "steps": choice.steps.unwrap_or(1),
                     "cfg": 1.0,
@@ -284,7 +309,7 @@ fn sampler(g: &mut Map<String, Value>, choice: &ImageChoice, seed: u64, take: Va
                     g,
                     "shift",
                     "MiniMaxH3SigmaShift",
-                    json!({"model": link(UNET, 0), "shift_video": 1.0, "shift_audio": 1.0}),
+                    json!({"model": model.clone(), "shift_video": 1.0, "shift_audio": 1.0}),
                 );
                 node(
                     g,
@@ -348,7 +373,7 @@ pub fn graph(choice: &ImageChoice, still: &Still) -> Value {
         qwen(&mut g, choice, still);
         return Value::Object(g);
     }
-    loaders(&mut g, choice, still);
+    let model = loaders(&mut g, choice, still);
     let taken = pictures(&mut g, choice, still);
     // With a picture to change the still has its size; without one, the size of the shape.
     // The size is named to both families: left to the node, `PH3ImageConditioning` would
@@ -374,6 +399,7 @@ pub fn graph(choice: &ImageChoice, still: &Still) -> Value {
     sampler(
         &mut g,
         choice,
+        &model,
         still.seed,
         conditioning(still.prompt, taken),
         1,
@@ -388,6 +414,7 @@ pub fn graph(choice: &ImageChoice, still: &Still) -> Value {
         sampler(
             &mut g,
             choice,
+            &model,
             still.seed,
             conditioning(then.prompt, pictures),
             k,
@@ -428,17 +455,7 @@ fn qwen_model(g: &mut Map<String, Value>, choice: &ImageChoice) -> (Value, Value
         "UNETLoader",
         json!({"unet_name": choice.unet, "weight_dtype": "default"}),
     );
-    let mut model = link(UNET, 0);
-    for (n, lora) in choice.loras.iter().enumerate() {
-        let id = format!("lora_{}", n + 1);
-        node(
-            g,
-            &id,
-            "LoraLoaderModelOnly",
-            json!({"model": model, "lora_name": lora.file, "strength_model": lora.strength}),
-        );
-        model = link(&id, 0);
-    }
+    let model = apply_loras(g, link(UNET, 0), &choice.loras);
     node(
         g,
         "cache",
@@ -869,6 +886,62 @@ mod tests {
         assert_eq!(g["9"]["class_type"], "SaveImage");
         assert_eq!(g["9"]["inputs"]["images"], json!(["126", 0]));
         assert_eq!(g["9"]["inputs"]["filename_prefix"], "video/desk/j1");
+    }
+
+    #[test]
+    fn minimax_h3_image_chains_loras_into_every_step_sampler() {
+        let mut choice = stepped();
+        choice.loras = vec![
+            config::Lora {
+                file: "H3/H3_Image_Fidelity_E10.safetensors".into(),
+                strength: 1.0,
+            },
+            config::Lora {
+                file: "H3/extra.safetensors".into(),
+                strength: 0.6,
+            },
+        ];
+        let first = Still {
+            prompt: "Step one.",
+            prefix: "video/desk/j1_step1",
+            then: &THEN[..1],
+            ..still(Some("frame.png"), &[])
+        };
+        let g = graph(&choice, &first);
+        let loras = of_class(&g, "LoraLoaderModelOnly");
+        assert_eq!(
+            loras.len(),
+            2,
+            "loaded once even across multiple steps: {:?}",
+            classes(&g)
+        );
+        let first_lora = loras
+            .iter()
+            .find(|id| g[**id]["inputs"]["model"] == json!([UNET, 0]))
+            .expect("first lora chains from UNETLoader");
+        assert_eq!(
+            g[*first_lora]["inputs"]["lora_name"],
+            "H3/H3_Image_Fidelity_E10.safetensors"
+        );
+        assert_eq!(g[*first_lora]["inputs"]["strength_model"], 1.0);
+        let second_lora = loras
+            .iter()
+            .find(|id| *id != first_lora)
+            .expect("second lora");
+        assert_eq!(g[*second_lora]["inputs"]["model"], json!([first_lora, 0]));
+        assert_eq!(
+            g[*second_lora]["inputs"]["lora_name"],
+            "H3/extra.safetensors"
+        );
+        assert_eq!(g[*second_lora]["inputs"]["strength_model"], 0.6);
+        assert_eq!(g[SAMPLED]["inputs"]["model"], json!([second_lora, 0]));
+        assert_eq!(
+            g[&of_step(SAMPLED, 2)]["inputs"]["model"],
+            json!([second_lora, 0])
+        );
+        for (from, input, to) in links(&g) {
+            assert!(g.get(&to).is_some(), "{from}.{input} leads to {to}");
+        }
     }
 
     #[test]
