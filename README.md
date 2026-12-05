@@ -72,6 +72,7 @@ usage: video-desk <DESK.yaml> [--state DIR]
 | `DESK_VOICE_URL` | This instance's voice studio, in the place of `voice.url`; empty links it to none | `voice.url` |
 | `DESK_CLEAN_COMFYUI` | `true` or `false`, in the place of `clean_comfyui` | `clean_comfyui` |
 | `DESK_REFMOD_DIRS`, `DESK_REFMOD_SAVE_DIR` | This instance's RefMod directories (comma-separated) and the one it saves to, in the place of `video.refmod_dirs` and `video.refmod_save_dir` | the settings |
+| `DESK_VIDEO_LORAS_FILE` | Path to a YAML list of extra `video.loras` entries appended for this instance alone | none |
 | `--state DIR` | Directory where jobs, media, local assets, and labels are stored | `$XDG_STATE_HOME/video-desk` or `~/.local/state/video-desk` |
 
 ## Configuration (`desk.yaml`)

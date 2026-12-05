@@ -1696,28 +1696,7 @@ pub fn parse(yaml: &str) -> Result<Config, String> {
             video.max_refs
         ));
     }
-    let mut seen_loras = std::collections::HashSet::new();
-    for (n, lora) in config.video.loras.iter_mut().enumerate() {
-        let at = format!("video.loras[{}]", n + 1);
-        lora.name = lora.name.trim().to_owned();
-        if lora.name.is_empty() {
-            return Err(format!("{at}.name is empty"));
-        }
-        if !seen_loras.insert(lora.name.clone()) {
-            return Err(format!("video.loras: duplicate lora name {:?}", lora.name));
-        }
-        if lora.file.trim().is_empty() {
-            return Err(format!("{at}.file is empty"));
-        }
-        if !(lora.strength.is_finite() && STRENGTH.contains(&lora.strength)) {
-            return Err(format!(
-                "{at}.strength: {} is outside {} to {}",
-                lora.strength,
-                STRENGTH.start(),
-                STRENGTH.end()
-            ));
-        }
-    }
+    validate_video_loras(&mut config.video.loras)?;
     if let Some(ctrl) = &config.video.controlnet {
         if ctrl.model_patch.trim().is_empty() {
             return Err("video.controlnet.model_patch is empty".into());
@@ -1807,10 +1786,53 @@ pub fn parse(yaml: &str) -> Result<Config, String> {
     Ok(config)
 }
 
+/// Normalizes and validates every entry in `video.loras`.
+fn validate_video_loras(loras: &mut [VideoLora]) -> Result<(), String> {
+    let mut seen_loras = std::collections::HashSet::new();
+    for (n, lora) in loras.iter_mut().enumerate() {
+        let at = format!("video.loras[{}]", n + 1);
+        lora.name = lora.name.trim().to_owned();
+        if lora.name.is_empty() {
+            return Err(format!("{at}.name is empty"));
+        }
+        if !seen_loras.insert(lora.name.clone()) {
+            return Err(format!("video.loras: duplicate lora name {:?}", lora.name));
+        }
+        if lora.file.trim().is_empty() {
+            return Err(format!("{at}.file is empty"));
+        }
+        if !(lora.strength.is_finite() && STRENGTH.contains(&lora.strength)) {
+            return Err(format!(
+                "{at}.strength: {} is outside {} to {}",
+                lora.strength,
+                STRENGTH.start(),
+                STRENGTH.end()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Parses an instance-specific YAML list of extra [`VideoLora`] entries, appends them to
+/// `config.video.loras`, and validates the combined list.
+pub fn merge_video_loras_yaml(config: &mut Config, yaml: &str) -> Result<(), String> {
+    let extra = serde_norway::from_str::<Option<Vec<VideoLora>>>(yaml)
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
+    let orig_len = config.video.loras.len();
+    config.video.loras.extend(extra);
+    if let Err(err) = validate_video_loras(&mut config.video.loras) {
+        config.video.loras.truncate(orig_len);
+        return Err(err);
+    }
+    Ok(())
+}
+
 /// Applies optional instance-specific environment overrides (`DESK_CLEAN_COMFYUI`,
-/// `DESK_IMAGE_DESK_URL`, `DESK_VOICE_URL`, `DESK_REFMOD_DIRS`, `DESK_REFMOD_SAVE_DIR`) on top
-/// of a parsed [`Config`], so multiple instances can share one canonical `desk.yaml` without
-/// duplicating model/upscale settings, each linked to services of its own.
+/// `DESK_IMAGE_DESK_URL`, `DESK_VOICE_URL`, `DESK_REFMOD_DIRS`, `DESK_REFMOD_SAVE_DIR`,
+/// `DESK_VIDEO_LORAS_FILE`) on top of a parsed [`Config`], so multiple instances can share
+/// one canonical `desk.yaml` without duplicating model/upscale settings, each linked to
+/// services and `LoRA` lists of its own.
 pub fn apply_env<F>(config: &mut Config, get: F) -> Result<(), String>
 where
     F: Fn(&str) -> Option<String>,
@@ -1864,6 +1886,15 @@ where
             "video.refmod_save_dir: {:?} is not listed in video.refmod_dirs",
             config.video.refmod_save_dir
         ));
+    }
+    if let Some(raw) = get("DESK_VIDEO_LORAS_FILE") {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            let yaml = std::fs::read_to_string(trimmed)
+                .map_err(|e| format!("DESK_VIDEO_LORAS_FILE ({trimmed}): {e}"))?;
+            merge_video_loras_yaml(config, &yaml)
+                .map_err(|e| format!("DESK_VIDEO_LORAS_FILE ({trimmed}): {e}"))?;
+        }
     }
     Ok(())
 }
@@ -3172,6 +3203,102 @@ mod tests {
             let error = applied(&linked, &[(key, value)]).expect_err(key);
             assert!(error.starts_with(key), "{error:?} names {key}");
         }
+    }
+
+    #[test]
+    fn merge_video_loras_yaml_appends_and_validates_instance_loras() {
+        let base_yaml = format!(
+            "{SAMPLE}video:\n  loras:\n    - name: 360° ターンテーブル\n      file: orbit.safetensors\n      orbit: true\n"
+        );
+        let mut cfg = parse(&base_yaml).expect("base config");
+        let extra = r#"
+- name: " Motion Boost (+) "
+  file: H3/extra/motion_boost.safetensors
+  strength: 1.5
+- name: Motion Boost (-)
+  file: H3/extra/motion_boost.safetensors
+  strength: -1.5
+- name: Default Strength
+  file: H3/extra/default.safetensors
+"#;
+        merge_video_loras_yaml(&mut cfg, extra).expect("valid extra loras");
+        assert_eq!(cfg.video.loras.len(), 4);
+        assert_eq!(cfg.video.loras[0].name, "360° ターンテーブル");
+        assert!(cfg.video.loras[0].orbit);
+        assert_eq!(cfg.video.loras[1].name, "Motion Boost (+)");
+        assert_eq!(cfg.video.loras[1].file, "H3/extra/motion_boost.safetensors");
+        assert!((cfg.video.loras[1].strength - 1.5).abs() < f64::EPSILON);
+        assert_eq!(cfg.video.loras[2].name, "Motion Boost (-)");
+        assert!((cfg.video.loras[2].strength - (-1.5)).abs() < f64::EPSILON);
+        assert_eq!(cfg.video.loras[3].name, "Default Strength");
+        assert!((cfg.video.loras[3].strength - 1.0).abs() < f64::EPSILON);
+
+        // empty or comment-only YAML appends nothing
+        let mut empty_cfg = parse(&base_yaml).expect("base config");
+        merge_video_loras_yaml(&mut empty_cfg, "# no extra loras\n").expect("empty extra");
+        assert_eq!(empty_cfg.video.loras.len(), 1);
+
+        // duplicate against base config is rejected
+        let mut dup_base = parse(&base_yaml).expect("base config");
+        assert!(
+            merge_video_loras_yaml(
+                &mut dup_base,
+                "- name: 360° ターンテーブル\n  file: other.safetensors\n"
+            )
+            .is_err()
+        );
+
+        // invalid entries inside extra YAML are rejected
+        for bad in [
+            "- name: \"\"\n  file: a.safetensors\n",
+            "- name: A\n  file: \"\"\n",
+            "- name: A\n  file: a.safetensors\n- name: A\n  file: b.safetensors\n",
+            "- name: A\n  file: a.safetensors\n  strength: 999\n",
+            "- name: A\n  file: a.safetensors\n  unknown_key: 1\n",
+        ] {
+            let mut c = parse(&base_yaml).expect("base");
+            assert!(merge_video_loras_yaml(&mut c, bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn apply_env_loads_extra_video_loras_from_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let extra_path = dir.path().join("extra-loras.yaml");
+        std::fs::write(
+            &extra_path,
+            "- name: Extra Style\n  file: H3/extra/style.safetensors\n  strength: 0.75\n",
+        )
+        .expect("write extra");
+
+        let mut cfg = parse(SAMPLE).expect("sample");
+        apply_env(&mut cfg, |k| {
+            (k == "DESK_VIDEO_LORAS_FILE").then(|| extra_path.display().to_string())
+        })
+        .expect("load extra loras file");
+        assert_eq!(cfg.video.loras.len(), 1);
+        assert_eq!(cfg.video.loras[0].name, "Extra Style");
+        assert!((cfg.video.loras[0].strength - 0.75).abs() < f64::EPSILON);
+
+        // blank value is ignored
+        let mut blank = parse(SAMPLE).expect("sample");
+        apply_env(&mut blank, |k| {
+            (k == "DESK_VIDEO_LORAS_FILE").then(|| "   ".to_owned())
+        })
+        .expect("blank ignored");
+        assert!(blank.video.loras.is_empty());
+
+        // missing file fails naming DESK_VIDEO_LORAS_FILE
+        let missing = dir.path().join("missing.yaml");
+        let mut bad = parse(SAMPLE).expect("sample");
+        let err = apply_env(&mut bad, |k| {
+            (k == "DESK_VIDEO_LORAS_FILE").then(|| missing.display().to_string())
+        })
+        .expect_err("missing file");
+        assert!(
+            err.starts_with("DESK_VIDEO_LORAS_FILE"),
+            "{err:?} names DESK_VIDEO_LORAS_FILE"
+        );
     }
 
     #[test]
