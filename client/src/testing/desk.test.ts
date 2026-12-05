@@ -150,9 +150,60 @@ const situations: Record<
     form.append("file", new File(["png"], "猫.png", { type: "image/png" }));
     return desk.fetch("/api/assets", { method: "POST", body: form });
   },
+  "asset-patched": (desk) => {
+    const id = desk.assets[0].id;
+    return desk.fetch(`/api/assets/${id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ category: "pose", tags: ["立ち姿"] }),
+    });
+  },
   "asset-removed": (desk) => {
     const id = desk.assets[0].id;
     return desk.fetch(`/api/assets/${id}`, { method: "DELETE" });
+  },
+  "catalog-video-added": (desk) => {
+    const form = new FormData();
+    form.append("file", new File(["mp4"], "turn.mp4", { type: "video/mp4" }));
+    form.set("role", "reference");
+    form.set("category", "dance");
+    form.set("tags", "ターン");
+    return desk.fetch("/api/catalog/videos", { method: "POST", body: form });
+  },
+  "catalog-video-patched": async (desk) => {
+    const form = new FormData();
+    form.append("file", new File(["mp4"], "turn.mp4", { type: "video/mp4" }));
+    form.set("role", "reference");
+    form.set("category", "dance");
+    form.set("tags", "ターン");
+    const added = await (
+      await desk.fetch("/api/catalog/videos", { method: "POST", body: form })
+    ).json();
+    return desk.fetch(`/api/catalog/videos/${added.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "360度ターン", tags: ["ターン", "全身"] }),
+    });
+  },
+  "catalog-videos": async (desk) => {
+    const form = new FormData();
+    form.append("file", new File(["mp4"], "turn.mp4", { type: "video/mp4" }));
+    form.set("role", "reference");
+    form.set("category", "dance");
+    form.set("tags", "ターン");
+    await desk.fetch("/api/catalog/videos", { method: "POST", body: form });
+    return desk.fetch("/api/catalog/videos");
+  },
+  "catalog-video-removed": async (desk) => {
+    const form = new FormData();
+    form.append("file", new File(["mp4"], "turn.mp4", { type: "video/mp4" }));
+    form.set("role", "reference");
+    form.set("category", "dance");
+    form.set("tags", "ターン");
+    const added = await (
+      await desk.fetch("/api/catalog/videos", { method: "POST", body: form })
+    ).json();
+    return desk.fetch(`/api/catalog/videos/${added.id}`, { method: "DELETE" });
   },
   "export.none": (desk) => desk.fetch("/api/labels/default/export"),
   "export.done": (desk) => {

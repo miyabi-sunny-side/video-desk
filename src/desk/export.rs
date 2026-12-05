@@ -340,6 +340,46 @@ pub(crate) async fn slice_control_video(
     })
 }
 
+/// Normalizes `src` to a 24 fps H.264 MP4 capped at `max_frames` frames, preserving its audio
+/// track when `keep_audio` is true.
+pub(crate) async fn normalize_ref_video(
+    src: &Path,
+    max_frames: u32,
+    keep_audio: bool,
+    out: &Path,
+) -> Result<(), String> {
+    let mut tmp_name = out.file_name().unwrap_or_default().to_owned();
+    tmp_name.push(".part");
+    let tmp = out.with_file_name(tmp_name);
+    let args = join::normalize_ref_video_args(src, max_frames, keep_audio, &tmp);
+    let ran = run_tool("ffmpeg", args, Duration::from_mins(2)).await;
+    if let Err(e) = ran {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    std::fs::rename(&tmp, out).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("{}: {e}", out.display())
+    })
+}
+
+/// Generates a first-frame JPEG thumbnail for a video file.
+pub(crate) async fn make_video_thumb(src: &Path, out: &Path) -> Result<(), String> {
+    let mut tmp_name = out.file_name().unwrap_or_default().to_owned();
+    tmp_name.push(".part");
+    let tmp = out.with_file_name(tmp_name);
+    let args = join::video_thumb_args(src, &tmp);
+    let ran = run_tool("ffmpeg", args, PROBING).await;
+    if let Err(e) = ran {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    std::fs::rename(&tmp, out).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("{}: {e}", out.display())
+    })
+}
+
 /// Splices a rippled window clip (`rippled`, frames `[start_frame .. start_frame + length)`) back
 /// into the full original video `source`, keeping the full original soundtrack.
 pub(crate) async fn splice_ripple_window(

@@ -99,6 +99,8 @@ pub struct Ask<'a> {
     pub refmod_hints: &'a [(String, String)],
     /// When true, a `ControlNet` motion video drives choreography/timing frame-by-frame.
     pub control_video: bool,
+    /// Number of 24 fps reference videos (`<Video 1>`..`<Video N>`) attached to `MiniMaxH3ReferenceToVideo`.
+    pub ref_video_count: usize,
     /// Optional context describing a locked lip-sync speech track attached to this video.
     pub speech_hint: Option<&'a str>,
 }
@@ -394,6 +396,19 @@ pub fn body(model: Option<&str>, ask: &Ask) -> Body {
              description on consistent character appearance and outfit from every angle, \
              visual style, stage/background, lighting, and a completely fixed static camera. \
              Do not invent conflicting choreography or camera movement.",
+        );
+    }
+    if ask.ref_video_count > 0 {
+        use std::fmt::Write as _;
+        let tags: Vec<String> = (1..=ask.ref_video_count)
+            .map(|n| format!("<Video {n}>"))
+            .collect();
+        let joined = tags.join(", ");
+        let _ = write!(
+            header,
+            " Reference video(s) {joined} are attached for motion, pose, or framing reference. \
+             Mention {joined} verbatim in \"scene\" or the relevant step's \"does\" so the video \
+             model follows them."
         );
     }
     let mut content = vec![json!({
@@ -1209,6 +1224,7 @@ mod tests {
             missed: &[],
             refmod_hints: &[],
             control_video: false,
+            ref_video_count: 0,
             speech_hint: None,
         }
     }

@@ -1614,6 +1614,7 @@ mod tests {
             missed: &[],
             refmod_hints: &[],
             control_video: false,
+            ref_video_count: 0,
             speech_hint: None,
         };
         assert!(fits_single_call(&base), "short request stays single-call");

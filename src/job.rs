@@ -328,6 +328,33 @@ pub struct FrameSource {
     pub time_secs: Option<f64>,
 }
 
+/// Reference 24 fps video clip kept with a video job for `MiniMaxH3ReferenceToVideo` (`<Video N>`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefVideo {
+    /// Filename stored inside the job directory (e.g. `ref_video_1.mp4`).
+    pub file: String,
+    /// Original filename or catalog title shown in the UI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Catalog video ID when chosen from the local motion catalog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_id: Option<String>,
+    /// Probed picture width in pixels.
+    pub width: u32,
+    /// Probed picture height in pixels.
+    pub height: u32,
+    /// Probed frame count at 24 fps.
+    pub frames: u32,
+    /// Duration in milliseconds.
+    pub duration_ms: u64,
+    /// Whether the stored clip contains an audio stream.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_audio: bool,
+    /// Whether the audio stream is wired into `MiniMaxH3ReferenceToVideo` (`<Audio j>`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub use_audio: bool,
+}
+
 /// Motion-control reference video kept with a video job for `MiniMaxH3FunControlNetApply`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ControlVideo {
@@ -804,6 +831,9 @@ pub struct Job {
     /// Optional `ControlNet` motion-guide video kept in the job directory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control_video: Option<ControlVideo>,
+    /// Optional 24 fps reference videos (`<Video 1>`..`<Video 3>`) for `MiniMaxH3ReferenceToVideo`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ref_videos: Vec<RefVideo>,
     /// Optional BGM audio track kept in the job directory and muxed onto finished video takes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bgm: Option<Bgm>,
@@ -882,6 +912,8 @@ struct Record {
     loras: Vec<String>,
     #[serde(default)]
     control_video: Option<ControlVideo>,
+    #[serde(default)]
+    ref_videos: Vec<RefVideo>,
     #[serde(default)]
     bgm: Option<Bgm>,
     #[serde(default)]
@@ -985,6 +1017,7 @@ impl TryFrom<Record> for Job {
             refmods: record.refmods,
             loras: record.loras,
             control_video: record.control_video,
+            ref_videos: record.ref_videos,
             bgm: record.bgm,
             speech: record.speech,
             ripple: record.ripple,
@@ -2056,6 +2089,7 @@ pub(crate) fn sample(id: &str, phase: Phase) -> Job {
         refmods: Vec::new(),
         loras: Vec::new(),
         control_video: None,
+        ref_videos: Vec::new(),
         bgm: None,
         speech: None,
         ripple: None,

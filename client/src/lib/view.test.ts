@@ -2256,3 +2256,67 @@ describe("locked speech audio in draft and orderForm", () => {
     ).toContain("声工房");
   });
 });
+
+describe("native 24fps ref_videos in draft and orderForm", () => {
+  it("tracks refVideos in untouched, orderForm, draftFrom, followFrom, and refusalText", () => {
+    const base = emptyDraft(INFO);
+    expect(untouched(base)).toBe(true);
+
+    const withRefVid: Draft = {
+      ...base,
+      instruction: "<Video 1> の動きで踊る",
+      refVideos: [
+        {
+          source: "catalog",
+          id: "0123456789abcdef",
+          name: "spin.mp4",
+          durationMs: 5000,
+          hasAudio: true,
+          useAudio: true,
+        },
+      ],
+    };
+    expect(untouched(withRefVid)).toBe(false);
+    const form = orderForm(withRefVid, "default");
+    expect(form.getAll("ref_video")).toEqual(["catalog:0123456789abcdef"]);
+    expect(form.getAll("ref_video_audio")).toEqual(["true"]);
+
+    const jobWithRefVid = job({
+      id: "20261206-120000-rv01",
+      ref_videos: [
+        {
+          file: "ref_video_1.mp4",
+          name: "spin.mp4",
+          catalog_id: "0123456789abcdef",
+          width: 864,
+          height: 480,
+          frames: 120,
+          duration_ms: 5000,
+          has_audio: true,
+          use_audio: true,
+        },
+      ],
+    });
+    const edited = draftFrom(jobWithRefVid, INFO, MODEL_A.name);
+    expect(edited.refVideos).toEqual([
+      {
+        source: "job",
+        jobId: "20261206-120000-rv01",
+        file: "ref_video_1.mp4",
+        name: "spin.mp4",
+        durationMs: 5000,
+        hasAudio: true,
+        useAudio: true,
+      },
+    ]);
+    const followed = followFrom(jobWithRefVid, INFO, MODEL_A.name);
+    expect(followed.refVideos).toBeUndefined();
+
+    expect(
+      refusalText("too_many_ref_videos", "ref_video", "too many"),
+    ).toContain("3 本");
+    expect(
+      refusalText("ref_video_unusable", "ref_video", "bad clip"),
+    ).toContain("参照動画");
+  });
+});

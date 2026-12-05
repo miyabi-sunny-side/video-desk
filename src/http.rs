@@ -1,9 +1,9 @@
 //! The JSON API and the compiled page.
 use crate::{
     desk::{
-        self, Desk, Export, MediaSource, Missing, NewSeed, NewTakes, Order, OrderStep,
-        RefineUpscale, RefmodCreateError, RefmodManageError, Refusal, Source, Taking, Templated,
-        Told, Unchanged, Unheld, Unstarted,
+        self, Desk, Export, MediaSource, Missing, NewCatalogVideo, NewSeed, NewTakes, Order,
+        OrderStep, RefVideoOrder, RefineUpscale, RefmodCreateError, RefmodManageError, Refusal,
+        Source, Taking, Templated, Told, Unchanged, Unheld, Unstarted,
     },
     hold,
     job::{self, Job, Kind},
@@ -92,6 +92,7 @@ fn api_routes() -> Router<Arc<Desk>> {
         .route("/jobs/{id}/video", get(video))
         .route("/jobs/{id}/still", get(still))
         .route("/jobs/{id}/control", get(control_video))
+        .route("/jobs/{id}/ref-videos/{n}", get(job_ref_video))
         .route("/jobs/{id}/bgm", get(bgm_audio))
         .route("/jobs/{id}/speech", get(speech_audio))
         .route("/voice/voices", get(list_voice_voices))
@@ -124,8 +125,12 @@ fn api_routes() -> Router<Arc<Desk>> {
         .route("/jobs/{id}/takes/{n}/midway/{k}", get(take_midway))
         .route("/jobs/{id}/pictures/{file}", get(picture))
         .route("/assets", get(assets_list).post(upload_asset))
-        .route("/assets/{id}", get(asset_image).delete(delete_asset))
+        .route(
+            "/assets/{id}",
+            get(asset_image).patch(patch_asset).delete(delete_asset),
+        )
         .route("/assets/{id}/thumb", get(asset_thumb))
+        .merge(catalog_routes())
         .route("/refmods", get(list_refmods).post(create_refmod))
         .route("/refmod-clone", post(clone_refmod))
         .route("/refmod-describe", post(describe_refmod))
@@ -140,6 +145,21 @@ fn api_routes() -> Router<Arc<Desk>> {
         )
         .route("/hold", get(standing).put(hold_queue).delete(resume_queue))
         .fallback(api_not_found)
+}
+
+fn catalog_routes() -> Router<Arc<Desk>> {
+    Router::new()
+        .route(
+            "/catalog/videos",
+            get(catalog_videos_list).post(upload_catalog_video),
+        )
+        .route(
+            "/catalog/videos/{id}",
+            get(catalog_video_media)
+                .patch(patch_catalog_video)
+                .delete(delete_catalog_video),
+        )
+        .route("/catalog/videos/{id}/thumb", get(catalog_video_thumb))
 }
 
 /// Names the version that answers.
@@ -336,6 +356,7 @@ async fn info(State(desk): State<Arc<Desk>>) -> Json<Value> {
         "default_seconds": video.default_seconds,
         "video_megapixels": video.megapixels,
         "max_refs": video.max_refs,
+        "max_ref_videos": crate::shot::MAX_REF_VIDEOS,
         "fps": crate::shot::FPS,
         "ffmpeg": desk.joins(),
         "upscale": desk.config.upscale.is_some(),
@@ -1316,6 +1337,8 @@ struct Form {
     loras: Vec<String>,
     control_video: Option<MediaSource>,
     control_strength: Option<f64>,
+    ref_videos: Vec<MediaSource>,
+    ref_video_audios: Vec<bool>,
     bgm: Option<MediaSource>,
     bgm_start: Option<f64>,
     speech: Option<crate::desk::SpeechSource>,
@@ -1344,6 +1367,13 @@ fn file_field(form: &mut Form, name: &str, bytes: Vec<u8>, handed: String) -> Re
     match name {
         "control_video" => {
             form.control_video = Some(MediaSource::Upload {
+                bytes,
+                name: Some(handed),
+            });
+            return Ok(());
+        }
+        "ref_video" => {
+            form.ref_videos.push(MediaSource::Upload {
                 bytes,
                 name: Some(handed),
             });
@@ -1402,8 +1432,9 @@ fn field(form: &mut Form, name: &str, value: &str) -> Result<(), String> {
             form.background = crate::job::Background::parse(value).ok_or_else(bad)?;
         }
         "seed" | "steps" | "megapixels" | "ref_image_size" | "count" | "control_strength"
-        | "bgm_start" | "control_video" | "control_video_url" | "bgm" | "bgm_url" | "speech"
-        | "speech_start" | "speech_text" | "speech_character" | "speech_voice_id"
+        | "bgm_start" | "control_video" | "control_video_url" | "ref_video" | "ref_video_url"
+        | "ref_video_audio" | "bgm" | "bgm_url" | "speech" | "speech_start" | "speech_text"
+        | "speech_character" | "speech_voice_id"
             if value.trim().is_empty() => {}
         "seed" => form.seed = Some(value.trim().parse().map_err(|_| bad())?),
         "first" => form.first = Some(Source::parse(value).ok_or_else(bad)?),
@@ -1438,32 +1469,10 @@ fn field(form: &mut Form, name: &str, value: &str) -> Result<(), String> {
                 form.loras.push(trimmed.to_owned());
             }
         }
-        "control_video" | "control_video_url" => {
-            form.control_video = Some(MediaSource::parse(value).ok_or_else(bad)?);
-        }
-        "control_strength" => {
-            form.control_strength = Some(value.trim().parse().map_err(|_| bad())?);
-        }
-        "bgm" | "bgm_url" => {
-            form.bgm = Some(MediaSource::parse(value).ok_or_else(bad)?);
-        }
-        "bgm_start" => {
-            form.bgm_start = Some(value.trim().parse().map_err(|_| bad())?);
-        }
-        "speech" => {
-            form.speech = Some(crate::desk::SpeechSource::parse(value).ok_or_else(bad)?);
-        }
-        "speech_start" => {
-            form.speech_start = Some(value.trim().parse().map_err(|_| bad())?);
-        }
-        "speech_text" => {
-            form.speech_text = Some(typed());
-        }
-        "speech_character" => {
-            form.speech_character = Some(value.trim().to_owned());
-        }
-        "speech_voice_id" => {
-            form.speech_voice_id = Some(value.trim().parse().map_err(|_| bad())?);
+        "control_video" | "control_video_url" | "control_strength" | "ref_video"
+        | "ref_video_url" | "ref_video_audio" | "bgm" | "bgm_url" | "bgm_start" | "speech"
+        | "speech_start" | "speech_text" | "speech_character" | "speech_voice_id" => {
+            media_field(form, name, value, &typed, &bad)?;
         }
         "count" => form.count = Some(value.trim().parse().map_err(|_| bad())?),
         "cut" => form.cut = matches!(value, "true" | "1" | "on"),
@@ -1480,6 +1489,55 @@ fn field(form: &mut Form, name: &str, value: &str) -> Result<(), String> {
             }
         }
         _ => return Err(format!("unknown field {name:?}")),
+    }
+    Ok(())
+}
+
+fn media_field(
+    form: &mut Form,
+    name: &str,
+    value: &str,
+    typed: &dyn Fn() -> String,
+    bad: &dyn Fn() -> String,
+) -> Result<(), String> {
+    match name {
+        "control_video" | "control_video_url" => {
+            form.control_video = Some(MediaSource::parse(value).ok_or_else(bad)?);
+        }
+        "control_strength" => {
+            form.control_strength = Some(value.trim().parse().map_err(|_| bad())?);
+        }
+        "ref_video" | "ref_video_url" => {
+            form.ref_videos
+                .push(MediaSource::parse(value).ok_or_else(bad)?);
+        }
+        "ref_video_audio" => {
+            let v = value.trim().to_ascii_lowercase();
+            let flag = match v.as_str() {
+                "true" | "1" | "on" => true,
+                "false" | "0" | "off" => false,
+                _ => return Err(bad()),
+            };
+            form.ref_video_audios.push(flag);
+        }
+        "bgm" | "bgm_url" => {
+            form.bgm = Some(MediaSource::parse(value).ok_or_else(bad)?);
+        }
+        "bgm_start" => {
+            form.bgm_start = Some(value.trim().parse().map_err(|_| bad())?);
+        }
+        "speech" => {
+            form.speech = Some(crate::desk::SpeechSource::parse(value).ok_or_else(bad)?);
+        }
+        "speech_start" => {
+            form.speech_start = Some(value.trim().parse().map_err(|_| bad())?);
+        }
+        "speech_text" => form.speech_text = Some(typed()),
+        "speech_character" => form.speech_character = Some(value.trim().to_owned()),
+        "speech_voice_id" => {
+            form.speech_voice_id = Some(value.trim().parse().map_err(|_| bad())?);
+        }
+        _ => return Err(bad()),
     }
     Ok(())
 }
@@ -1621,6 +1679,12 @@ fn refusal_option(refusal: &Refusal) -> (&'static str, String, Option<String>) {
             "seconds=auto requires LLM prompt writing (not raw or given prompts)".to_owned(),
             None,
         ),
+        other => refusal_media(other),
+    }
+}
+
+fn refusal_media(refusal: &Refusal) -> (&'static str, String, Option<String>) {
+    match refusal {
         Refusal::ControlNetNotOffered => (
             "controlnet_not_offered",
             "ControlNet is not configured in settings".to_owned(),
@@ -1635,6 +1699,16 @@ fn refusal_option(refusal: &Refusal) -> (&'static str, String, Option<String>) {
             "control_video_unusable",
             message.clone(),
             Some("control_video".to_owned()),
+        ),
+        Refusal::TooManyRefVideos(most) => (
+            "too_many_ref_videos",
+            format!("at most {most} reference videos per video"),
+            Some("ref_video".to_owned()),
+        ),
+        Refusal::RefVideoUnusable(message) => (
+            "ref_video_unusable",
+            message.clone(),
+            Some("ref_video".to_owned()),
         ),
         Refusal::BgmUnusable(message) => ("bgm_unusable", message.clone(), Some("bgm".to_owned())),
         Refusal::BgmStartOutOfRange => (
@@ -1770,6 +1844,15 @@ async fn read_order(desk: &Desk, mut multipart: Multipart) -> Result<Order, Resp
         refmods: form.refmods,
         loras: form.loras,
         control_video: form.control_video,
+        ref_videos: form
+            .ref_videos
+            .into_iter()
+            .enumerate()
+            .map(|(i, source)| RefVideoOrder {
+                source,
+                use_audio: form.ref_video_audios.get(i).copied().unwrap_or(false),
+            })
+            .collect(),
         control_strength: form.control_strength,
         bgm: form.bgm,
         bgm_start: form.bgm_start.unwrap_or(0.0),
@@ -2191,6 +2274,10 @@ struct PatchRefmod {
     new_name: Option<String>,
     #[serde(default)]
     description: Option<String>,
+    #[serde(default)]
+    category: Option<String>,
+    #[serde(default)]
+    tags: Option<Vec<String>>,
 }
 
 async fn update_refmod(
@@ -2199,11 +2286,26 @@ async fn update_refmod(
     Json(patch): Json<PatchRefmod>,
 ) -> Response {
     let target = name.trim_start_matches('/');
+    let category = match patch.category {
+        Some(raw) => match crate::catalog::clean_category(&raw) {
+            Some(clean) => Some(clean),
+            None => {
+                return problem(
+                    StatusCode::BAD_REQUEST,
+                    "invalid",
+                    format!("unknown category: {raw:?}"),
+                );
+            }
+        },
+        None => None,
+    };
     match desk
         .update_refmod(
             target,
             patch.new_name.as_deref(),
             patch.description.as_deref(),
+            category,
+            patch.tags,
         )
         .await
     {
@@ -2501,6 +2603,21 @@ async fn control_video(
     request: Request,
 ) -> Response {
     match desk.control_file(&id) {
+        Some(path) => serve(path, request).await,
+        None => not_found(),
+    }
+}
+
+/// One 24 fps reference video slot (1-based) kept for a job (`GET /api/jobs/{id}/ref-videos/{n}`).
+async fn job_ref_video(
+    State(desk): State<Arc<Desk>>,
+    Path((id, n)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let Some(index) = crate::desk::take_number(&n).and_then(|v| usize::try_from(v).ok()) else {
+        return not_found();
+    };
+    match desk.ref_video_file(&id, index) {
         Some(path) => serve(path, request).await,
         None => not_found(),
     }
@@ -3042,6 +3159,9 @@ async fn picture(
 #[derive(Deserialize)]
 struct AssetsQuery {
     label: Option<String>,
+    category: Option<String>,
+    tag: Option<String>,
+    q: Option<String>,
 }
 
 async fn assets_list(State(desk): State<Arc<Desk>>, Query(asked): Query<AssetsQuery>) -> Response {
@@ -3050,7 +3170,12 @@ async fn assets_list(State(desk): State<Arc<Desk>>, Query(asked): Query<AssetsQu
     {
         return no_such_label();
     }
-    let assets = desk.assets(asked.label.as_deref());
+    let assets = desk.assets_filtered(
+        asked.label.as_deref(),
+        asked.category.as_deref(),
+        asked.tag.as_deref(),
+        asked.q.as_deref(),
+    );
     Json(json!({"assets": assets})).into_response()
 }
 
@@ -3141,10 +3266,325 @@ async fn asset_thumb(
     response
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PatchAssetBody {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    category: Option<String>,
+    #[serde(default)]
+    tags: Option<Vec<String>>,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+async fn patch_asset(
+    State(desk): State<Arc<Desk>>,
+    Path(id): Path<String>,
+    Json(body): Json<PatchAssetBody>,
+) -> Response {
+    let category = match body.category {
+        Some(raw) => match crate::catalog::clean_category(&raw) {
+            Some(clean) => Some(clean),
+            None => {
+                return problem(
+                    StatusCode::BAD_REQUEST,
+                    "invalid",
+                    format!("unknown category: {raw:?}"),
+                );
+            }
+        },
+        None => None,
+    };
+    match desk.patch_asset(&id, body.name, category, body.tags, body.note) {
+        Ok(Some(asset)) => Json(asset).into_response(),
+        Ok(None) => problem(StatusCode::NOT_FOUND, "not_found", "no such asset"),
+        Err(message) => problem(StatusCode::INTERNAL_SERVER_ERROR, "storage", message),
+    }
+}
+
 async fn delete_asset(State(desk): State<Arc<Desk>>, Path(id): Path<String>) -> Response {
     match desk.delete_asset(&id) {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => problem(StatusCode::NOT_FOUND, "not_found", "no such asset"),
+        Err(message) => problem(StatusCode::INTERNAL_SERVER_ERROR, "storage", message),
+    }
+}
+
+#[derive(Deserialize)]
+struct CatalogVideosQuery {
+    role: Option<String>,
+    category: Option<String>,
+    tag: Option<String>,
+    q: Option<String>,
+}
+
+async fn catalog_videos_list(
+    State(desk): State<Arc<Desk>>,
+    Query(asked): Query<CatalogVideosQuery>,
+) -> Response {
+    let role = match asked
+        .role
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => match crate::catalog::VideoRole::parse(raw) {
+            Some(r) => Some(r),
+            None => {
+                return problem(
+                    StatusCode::BAD_REQUEST,
+                    "invalid",
+                    format!("unknown role: {raw:?}"),
+                );
+            }
+        },
+        None => None,
+    };
+    let filter = crate::catalog::Filter {
+        role,
+        category: asked.category.as_deref(),
+        tag: asked.tag.as_deref(),
+        query: asked.q.as_deref(),
+    };
+    let videos = desk.catalog_videos(&filter);
+    Json(json!({"videos": videos})).into_response()
+}
+
+struct CatalogUploadForm {
+    file: Option<(Vec<u8>, Option<String>)>,
+    url: Option<String>,
+    name: Option<String>,
+    role: crate::catalog::VideoRole,
+    category: String,
+    tags: Vec<String>,
+    note: String,
+    recommended_strength: Option<f64>,
+    avoid_models: Vec<String>,
+}
+
+async fn parse_catalog_upload(mut multipart: Multipart) -> Result<CatalogUploadForm, String> {
+    let mut form = CatalogUploadForm {
+        file: None,
+        url: None,
+        name: None,
+        role: crate::catalog::VideoRole::Reference,
+        category: String::new(),
+        tags: Vec::new(),
+        note: String::new(),
+        recommended_strength: None,
+        avoid_models: Vec::new(),
+    };
+    while let Some(part) = multipart.next_field().await.map_err(|e| e.to_string())? {
+        let field_name = part.name().unwrap_or("").to_owned();
+        if let Some(handed) = part.file_name().map(str::to_owned) {
+            if !matches!(field_name.as_str(), "file" | "video") {
+                return Err(format!("unknown file field {field_name:?}"));
+            }
+            let bytes = part.bytes().await.map_err(|e| e.to_string())?;
+            form.file = Some((bytes.to_vec(), Some(handed)));
+            continue;
+        }
+        let value = part.text().await.map_err(|e| e.to_string())?;
+        match field_name.as_str() {
+            "url" => {
+                let t = value.trim();
+                if !t.is_empty() {
+                    form.url = Some(t.to_owned());
+                }
+            }
+            "name" => {
+                let t = value.trim();
+                if !t.is_empty() {
+                    form.name = Some(t.to_owned());
+                }
+            }
+            "role" => {
+                form.role = crate::catalog::VideoRole::parse(&value)
+                    .ok_or_else(|| format!("unknown role: {value:?}"))?;
+            }
+            "category" => form.category = value,
+            "tags" | "tag" => {
+                if !value.trim().is_empty() {
+                    form.tags.push(value);
+                }
+            }
+            "note" => form.note = value,
+            "recommended_strength" => {
+                let t = value.trim();
+                if !t.is_empty() {
+                    let parsed = t
+                        .parse::<f64>()
+                        .map_err(|_| format!("recommended_strength: {value:?} is not a number"))?;
+                    form.recommended_strength = Some(parsed);
+                }
+            }
+            "avoid_model" | "avoid_models" => {
+                for item in value.split([',', '、']) {
+                    let t = item.trim();
+                    if !t.is_empty() {
+                        form.avoid_models.push(t.to_owned());
+                    }
+                }
+            }
+            _ => return Err(format!("unknown field {field_name:?}")),
+        }
+    }
+    Ok(form)
+}
+
+async fn upload_catalog_video(State(desk): State<Arc<Desk>>, multipart: Multipart) -> Response {
+    let invalid = |message: String| problem(StatusCode::BAD_REQUEST, "invalid", message);
+    let form = match parse_catalog_upload(multipart).await {
+        Ok(form) => form,
+        Err(message) => return invalid(message),
+    };
+    let source = match (form.file, form.url) {
+        (Some(_), Some(_)) => return invalid("give either file or url, not both".to_owned()),
+        (Some((bytes, name)), None) => MediaSource::Upload { bytes, name },
+        (None, Some(remote)) => MediaSource::Url(remote),
+        (None, None) => return invalid("file or url is required".to_owned()),
+    };
+    let req = NewCatalogVideo {
+        source,
+        name: form.name,
+        role: form.role,
+        category: form.category,
+        tags: form.tags,
+        note: form.note,
+        recommended_strength: form.recommended_strength,
+        avoid_models: form.avoid_models,
+    };
+    match desk.add_catalog_video(req).await {
+        Ok(video) => (StatusCode::CREATED, Json(video)).into_response(),
+        Err(refused) => refusal(refused),
+    }
+}
+
+async fn catalog_video_media(
+    State(desk): State<Arc<Desk>>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    let Some(path) = desk.catalog_video_file(&id, false) else {
+        return problem(StatusCode::NOT_FOUND, "not_found", "no such catalog video");
+    };
+    let mut response = serve(path, request).await;
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=31536000, immutable"),
+    );
+    response
+}
+
+async fn catalog_video_thumb(
+    State(desk): State<Arc<Desk>>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    let Some(path) = desk.catalog_video_file(&id, true) else {
+        return problem(StatusCode::NOT_FOUND, "not_found", "no such catalog video");
+    };
+    let mut response = serve(path, request).await;
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=31536000, immutable"),
+    );
+    response
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PatchCatalogVideoBody {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    role: Option<String>,
+    #[serde(default)]
+    category: Option<String>,
+    #[serde(default)]
+    tags: Option<Vec<String>>,
+    #[serde(default)]
+    note: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_strength_patch")]
+    recommended_strength: crate::catalog::StrengthPatch,
+    #[serde(default)]
+    avoid_models: Option<Vec<String>>,
+}
+
+fn deserialize_strength_patch<'de, D>(
+    deserializer: D,
+) -> Result<crate::catalog::StrengthPatch, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(match Option::<f64>::deserialize(deserializer)? {
+        Some(v) => crate::catalog::StrengthPatch::Set(v),
+        None => crate::catalog::StrengthPatch::Clear,
+    })
+}
+
+async fn patch_catalog_video(
+    State(desk): State<Arc<Desk>>,
+    Path(id): Path<String>,
+    Json(body): Json<PatchCatalogVideoBody>,
+) -> Response {
+    let role = match body.role {
+        Some(raw) => match crate::catalog::VideoRole::parse(&raw) {
+            Some(r) => Some(r),
+            None => {
+                return problem(
+                    StatusCode::BAD_REQUEST,
+                    "invalid",
+                    format!("unknown role: {raw:?}"),
+                );
+            }
+        },
+        None => None,
+    };
+    let category = match body.category {
+        Some(raw) => match crate::catalog::clean_category(&raw) {
+            Some(c) => Some(c),
+            None => {
+                return problem(
+                    StatusCode::BAD_REQUEST,
+                    "invalid",
+                    format!("unknown category: {raw:?}"),
+                );
+            }
+        },
+        None => None,
+    };
+    let recommended_strength = match body.recommended_strength {
+        crate::catalog::StrengthPatch::Set(v) => {
+            if let Err(msg) = crate::catalog::validate_strength(Some(v)) {
+                return problem(StatusCode::BAD_REQUEST, "invalid", msg);
+            }
+            crate::catalog::StrengthPatch::Set(v)
+        }
+        other => other,
+    };
+    let patch = crate::catalog::VideoPatch {
+        name: body.name,
+        role,
+        category,
+        tags: body.tags,
+        note: body.note,
+        recommended_strength,
+        avoid_models: body.avoid_models,
+    };
+    match desk.patch_catalog_video(&id, patch) {
+        Ok(Some(video)) => Json(video).into_response(),
+        Ok(None) => problem(StatusCode::NOT_FOUND, "not_found", "no such catalog video"),
+        Err(message) => problem(StatusCode::INTERNAL_SERVER_ERROR, "storage", message),
+    }
+}
+
+async fn delete_catalog_video(State(desk): State<Arc<Desk>>, Path(id): Path<String>) -> Response {
+    match desk.delete_catalog_video(&id) {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => problem(StatusCode::NOT_FOUND, "not_found", "no such catalog video"),
         Err(message) => problem(StatusCode::INTERNAL_SERVER_ERROR, "storage", message),
     }
 }
@@ -3638,6 +4078,53 @@ mod tests {
         assert!(field(&mut empty, "bgm_url", "file:///tmp/x.mp3").is_err());
         assert!(field(&mut empty, "control_strength", "abc").is_err());
         assert!(field(&mut empty, "bgm_start", "xyz").is_err());
+    }
+
+    #[test]
+    fn ref_video_fields_and_catalog_refs_are_parsed() {
+        let mut form = Form::default();
+        field(&mut form, "ref_video", "catalog:0123456789abcdef").expect("catalog ref");
+        field(&mut form, "ref_video_audio", "true").expect("audio true");
+        field(
+            &mut form,
+            "ref_video_url",
+            "http://agent-hub:5015/files/motion/turn.mp4",
+        )
+        .expect("url ref");
+        field(&mut form, "ref_video_audio", "false").expect("audio false");
+        file_field(
+            &mut form,
+            "ref_video",
+            b"mp4".to_vec(),
+            "pose.mp4".to_owned(),
+        )
+        .expect("upload ref");
+        assert_eq!(form.ref_videos.len(), 3, "three reference videos");
+        assert_eq!(
+            form.ref_videos[0],
+            MediaSource::Catalog("0123456789abcdef".into()),
+            "catalog id parsed"
+        );
+        assert_eq!(
+            form.ref_videos[1],
+            MediaSource::Url("http://agent-hub:5015/files/motion/turn.mp4".into()),
+            "url parsed"
+        );
+        assert!(
+            matches!(form.ref_videos[2], MediaSource::Upload { .. }),
+            "upload parsed"
+        );
+        assert_eq!(form.ref_video_audios, vec![true, false], "audio flags");
+
+        let mut bad = Form::default();
+        assert!(
+            field(&mut bad, "ref_video", "catalog:not-hex").is_err(),
+            "invalid catalog id rejected"
+        );
+        assert!(
+            field(&mut bad, "ref_video_audio", "maybe").is_err(),
+            "invalid audio flag rejected"
+        );
     }
 
     #[test]

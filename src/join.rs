@@ -606,6 +606,57 @@ pub fn control_slice_args(
     args
 }
 
+/// What `ffmpeg` is told to normalize an uploaded or downloaded video clip into 24 fps H.264 MP4
+/// (capped at `max_frames` frames, keeping or stripping audio according to `keep_audio`) for
+/// `MiniMaxH3ReferenceToVideo` and the motion catalog.
+#[must_use]
+pub fn normalize_ref_video_args(
+    src: &Path,
+    max_frames: u32,
+    keep_audio: bool,
+    out: &Path,
+) -> Vec<OsString> {
+    let mut args = words(&["-nostdin", "-v", "error", "-y", "-i"]);
+    args.push(src.into());
+    let vf = format!("fps={},scale=trunc(iw/2)*2:trunc(ih/2)*2", crate::shot::FPS);
+    args.push("-vf".into());
+    args.push(vf.into());
+    args.push("-frames:v".into());
+    args.push(max_frames.to_string().into());
+    args.extend(words(&[
+        "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p", "-r", "24",
+    ]));
+    if keep_audio {
+        let max_secs = f64::from(max_frames) / f64::from(crate::shot::FPS);
+        args.extend(words(&["-c:a", "aac", "-b:a", "128k", "-t"]));
+        args.push(format!("{max_secs:.3}").into());
+    } else {
+        args.push("-an".into());
+    }
+    args.extend(words(&["-movflags", "+faststart", "-f", "mp4"]));
+    args.push(out.into());
+    args
+}
+
+/// What `ffmpeg` is told to extract a JPEG thumbnail from the first frame of a video.
+#[must_use]
+pub fn video_thumb_args(src: &Path, out: &Path) -> Vec<OsString> {
+    let mut args = words(&["-nostdin", "-v", "error", "-y", "-i"]);
+    args.push(src.into());
+    args.extend(words(&[
+        "-frames:v",
+        "1",
+        "-vf",
+        "scale=min(480\\,iw):-2",
+        "-q:v",
+        "4",
+        "-f",
+        "image2",
+    ]));
+    args.push(out.into());
+    args
+}
+
 /// What `ffmpeg` is told to splice a rippled window (`rippled`, frames `[start_frame .. start_frame + length)`)
 /// back into `source` (`total_frames` at 24 fps), keeping the full original audio track when `has_audio`.
 #[must_use]

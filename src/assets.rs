@@ -26,6 +26,15 @@ pub struct Asset {
     /// Label IDs this asset has been used or uploaded under.
     #[serde(default)]
     pub labels: Vec<String>,
+    /// Optional catalog category (`motion`, `dance`, `pose`, `composition`, `camera`, `other`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub category: String,
+    /// Optional catalog tags for search/filtering.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// Optional short memo (framing, usage tips).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
     pub created_unix: u64,
 }
 
@@ -102,6 +111,9 @@ impl Library {
             }
             asset.labels.sort();
             asset.labels.dedup();
+            asset.category = crate::catalog::clean_category(&asset.category).unwrap_or_default();
+            asset.tags = crate::catalog::clean_tags(&asset.tags);
+            asset.note = crate::catalog::clean_note(&asset.note);
             lib.0.push(asset);
         }
         Ok(lib)
@@ -123,10 +135,33 @@ impl Library {
     /// Lists assets newest-first, optionally filtered to those tagged with `label`.
     #[must_use]
     pub fn list(&self, label: Option<&str>) -> Vec<Asset> {
+        self.list_filtered(label, None, None, None)
+    }
+
+    /// Lists assets newest-first with optional label, category, tag, and keyword filters.
+    #[must_use]
+    pub fn list_filtered(
+        &self,
+        label: Option<&str>,
+        category: Option<&str>,
+        tag: Option<&str>,
+        query: Option<&str>,
+    ) -> Vec<Asset> {
         let mut items: Vec<Asset> = self
             .0
             .iter()
             .filter(|asset| label.is_none_or(|id| asset.labels.iter().any(|l| l == id)))
+            .filter(|asset| {
+                crate::catalog::matches_metadata(
+                    &asset.name,
+                    &asset.category,
+                    &asset.tags,
+                    &asset.note,
+                    category,
+                    tag,
+                    query,
+                )
+            })
             .cloned()
             .collect();
         items.sort_by(|a, b| {
@@ -135,6 +170,31 @@ impl Library {
                 .then_with(|| a.id.cmp(&b.id))
         });
         items
+    }
+
+    /// Updates editable catalog metadata on an existing asset.
+    pub fn patch(
+        &mut self,
+        id: &str,
+        name: Option<String>,
+        category: Option<String>,
+        tags: Option<Vec<String>>,
+        note: Option<String>,
+    ) -> Option<Asset> {
+        let asset = self.0.iter_mut().find(|a| a.id == id)?;
+        if let Some(name) = name {
+            asset.name = clean_name(Some(&name), &asset.name);
+        }
+        if let Some(category) = category {
+            asset.category = category;
+        }
+        if let Some(tags) = tags {
+            asset.tags = crate::catalog::clean_tags(&tags);
+        }
+        if let Some(note) = note {
+            asset.note = crate::catalog::clean_note(&note);
+        }
+        Some(asset.clone())
     }
 
     /// Registers an asset or adds `label` to an existing asset with the same `id`.
@@ -168,6 +228,9 @@ impl Library {
             width,
             height,
             labels,
+            category: String::new(),
+            tags: Vec::new(),
+            note: String::new(),
             created_unix,
         };
         self.0.push(asset.clone());

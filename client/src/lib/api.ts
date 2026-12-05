@@ -279,6 +279,8 @@ export interface Job {
   loras?: string[];
   /** ControlNet motion-guide video attached to this video job. */
   control_video?: ControlVideo;
+  /** Native 24 fps reference videos (`<Video 1>`..`<Video 3>`) attached to this video job. */
+  ref_videos?: JobRefVideo[];
   /** BGM audio track muxed onto finished takes of this video job. */
   bgm?: Bgm;
   /** Locked lip-sync speech audio attached to this video job. */
@@ -371,6 +373,8 @@ export interface Info {
   max_takes: number;
   /** Default resolution of generated videos, in megapixels. */
   video_megapixels: number;
+  /** Maximum native 24 fps reference videos per video job (`<Video 1>`..`<Video 3>`). */
+  max_ref_videos?: number;
   /** Whether 2x SeedVR2 video upscaling is configured on this desk. */
   upscale: boolean;
   /** Whether Kandinsky ImageSR 2.0 still upscaling (`image.upscale`) is configured on this desk. */
@@ -399,6 +403,46 @@ export interface Info {
   version: string;
 }
 
+/** One native 24 fps reference video stored on a video job (`MiniMaxH3ReferenceToVideo`). */
+export interface JobRefVideo {
+  file: string;
+  name?: string | null;
+  catalog_id?: string | null;
+  width: number;
+  height: number;
+  frames: number;
+  duration_ms: number;
+  has_audio?: boolean;
+  use_audio?: boolean;
+}
+
+/** Intended use of a cataloged 24 fps video clip. */
+export type CatalogVideoRole = "reference" | "depth" | "pose";
+
+/** Standard catalog category shared across reference videos, pictures, and RefMods. */
+export type CatalogCategory =
+  "" | "motion" | "dance" | "pose" | "composition" | "camera" | "other";
+
+/** One reusable 24 fps clip stored in the pose/motion/composition catalog. */
+export interface CatalogVideo {
+  id: string;
+  file: string;
+  thumb: string;
+  name: string;
+  role: CatalogVideoRole;
+  category?: string;
+  tags?: string[];
+  note?: string;
+  recommended_strength?: number | null;
+  avoid_models?: string[];
+  width: number;
+  height: number;
+  frame_count: number;
+  duration_ms: number;
+  has_audio?: boolean;
+  created_unix: number;
+}
+
 /** A reusable reference picture stored in the local asset library. */
 export interface Asset {
   id: string;
@@ -407,6 +451,9 @@ export interface Asset {
   width: number;
   height: number;
   labels: string[];
+  category?: string;
+  tags?: string[];
+  note?: string;
   created_unix: number;
 }
 
@@ -1175,6 +1222,8 @@ export interface RefmodItem {
   resolution: number;
   description: string;
   assets: RefmodAsset[];
+  category?: string;
+  tags?: string[];
   can_manage: boolean;
   can_overwrite: boolean;
   can_decode: boolean;
@@ -1340,10 +1389,15 @@ export async function decodeRefmod(name: string): Promise<RefmodChangeResult> {
   return send<RefmodChangeResult>("POST", "/api/refmod-decode", { name });
 }
 
-/** Renames a managed RefMod file and/or updates its appearance summary. */
+/** Renames a managed RefMod file and/or updates its appearance summary and catalog metadata. */
 export async function updateRefmod(
   name: string,
-  patch: { new_name?: string; description?: string },
+  patch: {
+    new_name?: string;
+    description?: string;
+    category?: string;
+    tags?: string[];
+  },
 ): Promise<RefmodChangeResult> {
   return send<RefmodChangeResult>(
     "PATCH",
@@ -1460,4 +1514,112 @@ export function voiceSampleAudioUrl(id: number): string {
 /** Stored speech WAV URL attached to a video job. */
 export function jobSpeechUrl(id: string): string {
   return `/api/jobs/${id}/speech`;
+}
+
+/** Stored 24 fps reference video URL (1-based index) attached to a video job. */
+export function jobRefVideoUrl(id: string, index: number): string {
+  return `/api/jobs/${id}/ref-videos/${index}`;
+}
+
+/** Catalog video MP4 URL. */
+export function catalogVideoUrl(id: string): string {
+  return `/api/catalog/videos/${encodeURIComponent(id)}`;
+}
+
+/** Catalog video JPEG thumbnail URL. */
+export function catalogVideoThumbUrl(id: string): string {
+  return `/api/catalog/videos/${encodeURIComponent(id)}/thumb`;
+}
+
+/** Lists cataloged 24 fps videos with optional role/category/tag/query filters. */
+export async function fetchCatalogVideos(params?: {
+  role?: CatalogVideoRole | "";
+  category?: string;
+  tag?: string;
+  q?: string;
+}): Promise<CatalogVideo[]> {
+  const qs = new URLSearchParams();
+  if (params?.role) qs.set("role", params.role);
+  if (params?.category) qs.set("category", params.category);
+  if (params?.tag) qs.set("tag", params.tag);
+  if (params?.q?.trim()) qs.set("q", params.q.trim());
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  const data = await json<{ videos: CatalogVideo[] }>(
+    await fetch(`/api/catalog/videos${suffix}`),
+  );
+  return data.videos;
+}
+
+/** Uploads a file or URL into the 24 fps motion/pose/composition catalog. */
+export async function uploadCatalogVideo(input: {
+  file?: File;
+  url?: string;
+  name?: string;
+  role?: CatalogVideoRole;
+  category?: string;
+  tags?: string[];
+  note?: string;
+  recommendedStrength?: number | null;
+  avoidModels?: string[];
+}): Promise<CatalogVideo> {
+  const form = new FormData();
+  if (input.file) form.append("file", input.file, input.file.name);
+  if (input.url?.trim()) form.append("url", input.url.trim());
+  if (input.name?.trim()) form.append("name", input.name.trim());
+  if (input.role) form.append("role", input.role);
+  if (input.category !== undefined) form.append("category", input.category);
+  if (input.tags && input.tags.length > 0) {
+    form.append("tags", input.tags.join(","));
+  }
+  if (input.note?.trim()) form.append("note", input.note.trim());
+  if (
+    input.recommendedStrength !== undefined &&
+    input.recommendedStrength !== null
+  ) {
+    form.append("recommended_strength", String(input.recommendedStrength));
+  }
+  if (input.avoidModels && input.avoidModels.length > 0) {
+    form.append("avoid_models", input.avoidModels.join(","));
+  }
+  return taken<CatalogVideo>(
+    await fetch("/api/catalog/videos", { method: "POST", body: form }),
+  );
+}
+
+/** Updates editable metadata of an existing catalog video. */
+export async function patchCatalogVideo(
+  id: string,
+  patch: {
+    name?: string;
+    role?: CatalogVideoRole;
+    category?: string;
+    tags?: string[];
+    note?: string;
+    recommended_strength?: number | null;
+    avoid_models?: string[];
+  },
+): Promise<CatalogVideo> {
+  return send<CatalogVideo>(
+    "PATCH",
+    `/api/catalog/videos/${encodeURIComponent(id)}`,
+    patch,
+  );
+}
+
+/** Deletes a catalog video from disk and index. */
+export async function deleteCatalogVideo(id: string): Promise<void> {
+  await send<void>("DELETE", `/api/catalog/videos/${encodeURIComponent(id)}`);
+}
+
+/** Updates editable catalog metadata on a local picture asset. */
+export async function patchAsset(
+  id: string,
+  patch: {
+    name?: string;
+    category?: string;
+    tags?: string[];
+    note?: string;
+  },
+): Promise<Asset> {
+  return send<Asset>("PATCH", `/api/assets/${encodeURIComponent(id)}`, patch);
 }

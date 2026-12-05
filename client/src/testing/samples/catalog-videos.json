@@ -1,0 +1,27 @@
+{
+  "asked": "GET /api/catalog/videos",
+  "body": {
+    "videos": [
+      {
+        "category": "dance",
+        "created_unix": 1800000000,
+        "duration_ms": 1000,
+        "file": "b956807e3b9d320f.mp4",
+        "frame_count": 24,
+        "has_audio": false,
+        "height": 180,
+        "id": "b956807e3b9d320f",
+        "name": "360度ターン",
+        "role": "reference",
+        "tags": [
+          "ターン",
+          "全身"
+        ],
+        "thumb": "b956807e3b9d320f.thumb.jpg",
+        "width": 320
+      }
+    ]
+  },
+  "status": 200,
+  "type": "application/json"
+}

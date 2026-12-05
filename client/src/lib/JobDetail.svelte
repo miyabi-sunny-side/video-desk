@@ -2,6 +2,7 @@
   import { tick, type Snippet } from "svelte";
 
   import {
+    jobRefVideoUrl,
     jobSpeechUrl,
     type Handed,
     type Info,
@@ -2414,7 +2415,7 @@
           </div>
         {/if}
 
-        {#if job.failure || job.prompt || (job.clip_prompts?.length ?? 0) > 0 || (job.refmods?.length ?? 0) > 0 || (job.loras?.length ?? 0) > 0 || job.control_video || job.bgm || job.speech || with_ || several}
+        {#if job.failure || job.prompt || (job.clip_prompts?.length ?? 0) > 0 || (job.refmods?.length ?? 0) > 0 || (job.loras?.length ?? 0) > 0 || job.control_video || (job.ref_videos?.length ?? 0) > 0 || job.bgm || job.speech || with_ || several}
           <details class="tech-details">
             <summary>詳しく</summary>
             {#if job.failure && !several}
@@ -2475,6 +2476,16 @@
                   >{job.control_video.name ?? job.control_video.file}</a
                 >（{job.control_video.frames}f・強度 {job.control_video
                   .strength}）
+              </p>
+            {/if}
+            {#if job.ref_videos && job.ref_videos.length > 0}
+              <p class="lines meta">
+                参照動画：{#each job.ref_videos as rv, idx (rv.file)}{#if idx > 0}・{/if}<a
+                    href={jobRefVideoUrl(job.id, idx + 1)}
+                    target="_blank"
+                    rel="noopener"
+                    >&lt;Video {idx + 1}&gt; {rv.name ?? rv.file}</a
+                  >（{rv.frames}f{rv.use_audio ? "・音声あり" : ""}）{/each}
               </p>
             {/if}
             {#if job.bgm}

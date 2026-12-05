@@ -11,6 +11,7 @@
   let shortcutsOpen = $state(false);
   let themeOpen = $state(false);
   let settingsOpen = $state(false);
+  let catalogOpen = $state(false);
   let refmodLibraryOpen = $state(false);
   let home = $state<Home | undefined>();
 
@@ -33,6 +34,7 @@
   <NavRail
     onselectview={onSelectView}
     oncreate={onCreate}
+    oncatalog={() => (catalogOpen = true)}
     onrefmods={() => (refmodLibraryOpen = true)}
     ontheme={() => (themeOpen = true)}
     onsettings={() => (settingsOpen = true)}
@@ -45,6 +47,9 @@
         bind:this={home}
         {shortcutsOpen}
         ontoggleshortcuts={() => (shortcutsOpen = !shortcutsOpen)}
+        {catalogOpen}
+        onopencatalog={() => (catalogOpen = true)}
+        onclosecatalog={() => (catalogOpen = false)}
         {refmodLibraryOpen}
         onopenrefmodlibrary={() => (refmodLibraryOpen = true)}
         oncloserefmodlibrary={() => (refmodLibraryOpen = false)}

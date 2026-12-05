@@ -3,6 +3,7 @@
 // Nothing runs this file. Answers without a body (204, pictures) have nothing to check.
 import type {
   Asset,
+  CatalogVideo,
   Export,
   Holding,
   Info,
@@ -43,9 +44,13 @@ import jobsTakesThree from "./samples/jobs.takes-three.json";
 import settledSecond from "./samples/settled.second.json";
 import settledStopping from "./samples/settled.stopping.json";
 import assetAdded from "./samples/asset-added.json";
+import assetPatched from "./samples/asset-patched.json";
 import assets from "./samples/assets.json";
 import assetsLabel from "./samples/assets.label.json";
 import assetsNone from "./samples/assets.none.json";
+import catalogVideoAdded from "./samples/catalog-video-added.json";
+import catalogVideoPatched from "./samples/catalog-video-patched.json";
+import catalogVideos from "./samples/catalog-videos.json";
 import exportStarted from "./samples/export-started.json";
 import exportDone from "./samples/export.done.json";
 import exportNone from "./samples/export.none.json";
@@ -117,7 +122,11 @@ export const checked = [
   labelAdded.body satisfies Read<Label>,
   labelChanged.body satisfies Read<Label>,
   assetAdded.body satisfies Read<Asset>,
+  assetPatched.body satisfies Read<Asset>,
   assets.body satisfies Read<{ assets: Asset[] }>,
+  catalogVideoAdded.body satisfies Read<CatalogVideo>,
+  catalogVideoPatched.body satisfies Read<CatalogVideo>,
+  catalogVideos.body satisfies Read<{ videos: CatalogVideo[] }>,
   assetsNone.body satisfies Read<{ assets: Asset[] }>,
   assetsLabel.body satisfies Read<{ assets: Asset[] }>,
   exportNone.body satisfies Read<{ export: Export | null }>,

@@ -34,6 +34,9 @@
     translateCue,
     updateRefmod,
     upscaleTake,
+    type Asset,
+    type CatalogVideo,
+    type CatalogVideoRole,
     type Export,
     type Info,
     type Job,
@@ -46,6 +49,8 @@
     type TakeOptions,
   } from "../lib/api";
   import { browser } from "../lib/browser";
+  import { formatDurationMs, type CatalogTab } from "../lib/catalog";
+  import CatalogModal from "../lib/CatalogModal.svelte";
   import {
     applyCuesToJobPrompts,
     buildCueContext,
@@ -184,12 +189,18 @@
   let {
     shortcutsOpen = false,
     ontoggleshortcuts,
+    catalogOpen = false,
+    onopencatalog,
+    onclosecatalog,
     refmodLibraryOpen = false,
     onopenrefmodlibrary,
     oncloserefmodlibrary,
   }: {
     shortcutsOpen?: boolean;
     ontoggleshortcuts?: () => void;
+    catalogOpen?: boolean;
+    onopencatalog?: () => void;
+    onclosecatalog?: () => void;
     refmodLibraryOpen?: boolean;
     onopenrefmodlibrary?: () => void;
     oncloserefmodlibrary?: () => void;
@@ -398,6 +409,10 @@
   let settlingOn = $state<{ job: Job; n: number } | null>(null);
   let moving = $state<Job | null>(null);
   let moveProblem = $state<string | null>(null);
+  let localCatalogOpen = $state(false);
+  let catalogTab = $state<CatalogTab>("videos");
+  let catalogRole = $state<CatalogVideoRole | "">("");
+  const showingCatalog = $derived(catalogOpen || localCatalogOpen);
   let localRefmodLibraryOpen = $state(false);
   const showingRefmodLibrary = $derived(
     refmodLibraryOpen || localRefmodLibraryOpen,
@@ -418,6 +433,7 @@
   );
   let fileInput = $state<HTMLInputElement | undefined>();
   let controlFileInput = $state<HTMLInputElement | undefined>();
+  let refVideoFileInput = $state<HTMLInputElement | undefined>();
   let bgmFileInput = $state<HTMLInputElement | undefined>();
   let speechFileInput = $state<HTMLInputElement | undefined>();
   let speechModalOpen = $state(false);
@@ -1365,6 +1381,107 @@
         still ? (info?.default_image_model ?? undefined) : info?.default_model,
       ),
     );
+  }
+
+  function openCatalog(
+    tab: CatalogTab = "videos",
+    role: CatalogVideoRole | "" = "",
+  ) {
+    catalogTab = tab;
+    catalogRole = role;
+    if (onopencatalog) {
+      onopencatalog();
+    } else {
+      localCatalogOpen = true;
+    }
+  }
+
+  function closeCatalog() {
+    localCatalogOpen = false;
+    onclosecatalog?.();
+  }
+
+  function ensureVideoCreateDraft() {
+    if (stageMode !== "create") {
+      openCreateFromRail();
+    }
+    if (draft && draft.kind !== "video") {
+      draft.kind = "video";
+      if (draft.mode === "keyframe") {
+        draft.mode = "gacha";
+      }
+    }
+  }
+
+  function applyCatalogRefVideo(video: CatalogVideo) {
+    ensureVideoCreateDraft();
+    if (!draft) return;
+    const maxVideos = info?.max_ref_videos ?? 3;
+    const cur = draft.refVideos ?? [];
+    if (cur.some((rv) => rv.source === "catalog" && rv.id === video.id)) {
+      return;
+    }
+    if (cur.length >= maxVideos) {
+      return;
+    }
+    draft.refVideos = [
+      ...cur,
+      {
+        source: "catalog",
+        id: video.id,
+        name: video.name,
+        durationMs: video.duration_ms,
+        hasAudio: Boolean(video.has_audio),
+        useAudio: false,
+      },
+    ];
+  }
+
+  function applyCatalogControlVideo(video: CatalogVideo) {
+    ensureVideoCreateDraft();
+    if (!draft) return;
+    if (info?.controlnet) {
+      draft.mode = "dance";
+      draft.seconds = "auto";
+    }
+    draft.controlVideo = null;
+    draft.controlVideoUrl = `catalog:${video.id}`;
+    if (video.recommended_strength != null) {
+      draft.controlStrength = String(video.recommended_strength);
+    }
+  }
+
+  function applyCatalogAsset(asset: Asset) {
+    if (stageMode !== "create") {
+      openCreateFromRail();
+    }
+    if (!draft || !info) return;
+    const pick = {
+      kind: "asset" as const,
+      id: asset.id,
+      name: asset.name,
+      width: asset.width,
+      height: asset.height,
+    };
+    draft.refs = addRefs(draft.refs, [pick], info.max_refs).refs;
+  }
+
+  function removeRefVideo(index: number) {
+    if (!draft?.refVideos) return;
+    const next = draft.refVideos.filter((_, i) => i !== index);
+    draft.refVideos = next.length > 0 ? next : undefined;
+  }
+
+  function toggleRefVideoAudio(index: number) {
+    if (!draft?.refVideos?.[index]) return;
+    draft.refVideos = draft.refVideos.map((rv, i) =>
+      i === index ? { ...rv, useAudio: !rv.useAudio } : rv,
+    );
+  }
+
+  function toggleRefmodFromCatalog(name: string) {
+    ensureVideoCreateDraft();
+    toggleRefmod(name);
   }
 
   function toggleRefmod(name: string) {
@@ -3267,6 +3384,13 @@
                     <button
                       class="btn media-pick"
                       type="button"
+                      onclick={() => openCatalog("videos", "depth")}
+                    >
+                      カタログ
+                    </button>
+                    <button
+                      class="btn media-pick"
+                      type="button"
                       onclick={() => controlFileInput?.click()}
                     >
                       動画を選ぶ
@@ -3428,6 +3552,45 @@
                     </button>
                   </div>
                 {/if}
+                {#if (draft.refVideos?.length ?? 0) > 0}
+                  <div class="ref-videos-strip" aria-label="参照動画">
+                    {#each draft.refVideos ?? [] as rv, idx (`${rv.source}-${rv.name}-${idx}`)}
+                      <div class="ref-video-chip">
+                        <span class="ref-video-tag"
+                          >&lt;Video {idx + 1}&gt;</span
+                        >
+                        <span class="media-name" title={rv.name}>{rv.name}</span
+                        >
+                        {#if rv.source !== "file" && rv.source !== "url" && rv.durationMs}
+                          <span class="ref-video-meta num"
+                            >{formatDurationMs(rv.durationMs)}</span
+                          >
+                        {/if}
+                        {#if rv.source === "file" || rv.source === "url" || rv.hasAudio}
+                          <label
+                            class="ref-video-audio"
+                            title="この参照動画の音声も <Audio> として渡す"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={rv.useAudio}
+                              onchange={() => toggleRefVideoAudio(idx)}
+                            />
+                            <span>音声</span>
+                          </label>
+                        {/if}
+                        <button
+                          class="icon-btn mini"
+                          type="button"
+                          aria-label={`参照動画 ${idx + 1} を外す`}
+                          onclick={() => removeRefVideo(idx)}
+                        >
+                          <Icon name="x" />
+                        </button>
+                      </div>
+                    {/each}
+                  </div>
+                {/if}
               {/if}
             </section>
 
@@ -3553,6 +3716,9 @@
                         : []),
                       ...((draft.loras?.length ?? 0) > 0
                         ? [`LoRA ${draft.loras!.length}`]
+                        : []),
+                      ...((draft.refVideos?.length ?? 0) > 0
+                        ? [`参照動画 ${draft.refVideos!.length}`]
                         : []),
                       ...(hasSpeech ? [formatSpeechBadge(draft)] : []),
                     ]}
@@ -3683,6 +3849,31 @@
                         {/each}
                       </fieldset>
                     {/if}
+                    <fieldset class="ref-videos-controls">
+                      <legend
+                        >参照動画（&lt;Video 1&gt;〜&lt;Video {info.max_ref_videos ??
+                          3}&gt;）</legend
+                      >
+                      <button
+                        class="all-models"
+                        type="button"
+                        disabled={(draft.refVideos?.length ?? 0) >=
+                          (info.max_ref_videos ?? 3)}
+                        onclick={() => openCatalog("videos", "reference")}
+                      >
+                        カタログから選ぶ
+                      </button>
+                      <button
+                        class="all-models"
+                        type="button"
+                        disabled={!info.ffmpeg ||
+                          (draft.refVideos?.length ?? 0) >=
+                            (info.max_ref_videos ?? 3)}
+                        onclick={() => refVideoFileInput?.click()}
+                      >
+                        動画ファイルを追加
+                      </button>
+                    </fieldset>
                     <fieldset class="speech-controls">
                       <legend>セリフ音声</legend>
                       {#if voiceStudioOffered}
@@ -3802,6 +3993,32 @@
         }
         if (controlFileInput) {
           controlFileInput.value = "";
+        }
+      }}
+    />
+    <input
+      class="file"
+      type="file"
+      accept="video/*"
+      aria-label="参照動画ファイル"
+      tabindex="-1"
+      bind:this={refVideoFileInput}
+      onchange={() => {
+        const picked = refVideoFileInput?.files?.[0] ?? null;
+        const maxVideos = info?.max_ref_videos ?? 3;
+        if (draft && picked && (draft.refVideos?.length ?? 0) < maxVideos) {
+          draft.refVideos = [
+            ...(draft.refVideos ?? []),
+            {
+              source: "file",
+              file: picked,
+              name: picked.name,
+              useAudio: false,
+            },
+          ];
+        }
+        if (refVideoFileInput) {
+          refVideoFileInput.value = "";
         }
       }}
     />
@@ -4098,6 +4315,30 @@
       <p class="problem move-problem" role="alert">{moveProblem}</p>
     {/if}
   </Modal>
+{/if}
+
+{#if showingCatalog}
+  <CatalogModal
+    initialTab={catalogTab}
+    initialRole={catalogRole}
+    controlnet={info?.controlnet ?? false}
+    ffmpeg={info?.ffmpeg ?? true}
+    selectedModels={draft ? draftModels(draft) : []}
+    activeRefmods={draft?.refmods ?? []}
+    refmods={shelf.refmodItems}
+    refmodsAvailable={shelf.refmodsAvailable}
+    onpickrefvideo={applyCatalogRefVideo}
+    onpickcontrolvideo={applyCatalogControlVideo}
+    onpickasset={applyCatalogAsset}
+    ontogglerefmod={toggleRefmodFromCatalog}
+    oncreaterefmod={() => {
+      closeCatalog();
+      openCreateRefmod();
+    }}
+    oneditrefmod={openInspectRefmod}
+    onrefmodupdated={(res) => applyRefmods(res)}
+    onclose={closeCatalog}
+  />
 {/if}
 
 {#if showingRefmodLibrary}
@@ -5011,4 +5252,41 @@
       color: var(--c-on-surface)
       font-size: var(--fs-md)
       font-family: inherit
+
+  .ref-videos-strip
+    display: flex
+    flex-wrap: wrap
+    gap: var(--sp-2)
+    margin-top: var(--sp-2)
+
+  .ref-video-chip
+    display: inline-flex
+    align-items: center
+    gap: 6px
+    max-width: 100%
+    padding: 4px 8px
+    background: var(--c-surface)
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-sm)
+    font-size: var(--fs-xs)
+
+  .ref-video-tag
+    font-weight: 600
+    color: var(--c-accent-ink)
+    flex-shrink: 0
+
+  .ref-video-meta
+    color: var(--c-muted)
+    flex-shrink: 0
+
+  .ref-video-audio
+    display: inline-flex
+    align-items: center
+    gap: 4px
+    color: var(--c-muted)
+    cursor: pointer
+    flex-shrink: 0
+
+  .num
+    font-variant-numeric: tabular-nums
 </style>

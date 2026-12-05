@@ -491,6 +491,7 @@ impl Desk {
             refmods: Vec::new(),
             loras: Vec::new(),
             control_video: None,
+            ref_videos: Vec::new(),
             bgm: None,
             speech: None,
             ripple: None,

@@ -3,6 +3,7 @@
   "body": {
     "assets": [
       {
+        "category": "pose",
         "created_unix": 1800000000,
         "file": "50497b2131787e42.png",
         "height": 32,
@@ -11,6 +12,9 @@
           "default"
         ],
         "name": "猫.png",
+        "tags": [
+          "立ち姿"
+        ],
         "width": 18
       }
     ]

@@ -263,6 +263,24 @@ impl RefImageSize {
 pub const MAX_REFMODS: usize = 8;
 /// Maximum images bundled into one `MiniMaxH3RefModExtract` call.
 pub const MAX_REFMOD_IMAGES: usize = 16;
+/// Maximum 24 fps reference videos accepted by `MiniMaxH3ReferenceToVideo` (`<Video 1>`..`<Video 3>`).
+pub const MAX_REF_VIDEOS: usize = 3;
+
+/// One 24 fps reference video wired into `MiniMaxH3ReferenceToVideo` via `LoadVideo` -> `GetVideoComponents`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefVideoInput {
+    /// Uploaded 24 fps MP4 filename inside ComfyUI's `input/` directory.
+    pub video: String,
+    /// Wire the clip's soundtrack to `ref_video_audio_N` (`<Audio j>`).
+    pub with_audio: bool,
+}
+
+/// Upload filename inside ComfyUI's `input/` directory for a job's reference video slot `index` (1-based).
+#[must_use]
+pub fn ref_video_upload_name(job_id: &str, take_n: u32, index: usize) -> String {
+    let stem = crate::job::stem(job_id, take_n);
+    format!("vd-refvid-{stem}-{index}.mp4")
+}
 
 /// Validates a `RefMod` name selected for video generation (relative path without traversal).
 #[must_use]
@@ -345,6 +363,8 @@ pub struct Shot<'a> {
     pub last: Option<&'a str>,
     /// Reference pictures; the prompt calls them `<Picture 1>`, `<Picture 2>`, ...
     pub refs: &'a [String],
+    /// Reference 24 fps videos; the prompt calls them `<Video 1>`, `<Video 2>`, `<Video 3>`.
+    pub ref_videos: &'a [RefVideoInput],
     /// Pre-encoded `RefMod` names loaded from `ComfyUI/models/refmods/` via `MiniMaxH3RefModsLoader`.
     pub refmods: &'a [String],
     /// Optional `LoRAs` chained onto the video model via `LoraLoaderModelOnly`.
@@ -710,7 +730,7 @@ fn take_with_length(
         "height": link(SIZE, 1),
         "length": length,
     });
-    if shot.refs.is_empty() {
+    if shot.refs.is_empty() && shot.ref_videos.is_empty() {
         if let Some(first) = first {
             take["first_frame"] = frame(g, "first", first);
         }
@@ -725,6 +745,28 @@ fn take_with_length(
         node(g, &load, "LoadImage", json!({"image": image}));
         // the node names its pictures from 0 (ref_image_0 is <Picture 1>)
         take[format!("ref_images.ref_image_{n}")] = link(&load, 0);
+    }
+    let mut needs_audio_vae = false;
+    for (n, rv) in shot.ref_videos.iter().take(MAX_REF_VIDEOS).enumerate() {
+        let index = n + 1;
+        let load = format!("load_refvid{index}");
+        let comp = format!("comp_refvid{index}");
+        node(g, &load, "LoadVideo", json!({"file": rv.video}));
+        node(
+            g,
+            &comp,
+            "GetVideoComponents",
+            json!({"video": link(&load, 0)}),
+        );
+        // the node names its videos from 0 (ref_video_0 is <Video 1>)
+        take[format!("ref_videos.ref_video_{n}")] = link(&comp, 0);
+        if rv.with_audio {
+            needs_audio_vae = true;
+            take[format!("ref_video_audios.ref_video_audio_{n}")] = link(&comp, 1);
+        }
+    }
+    if needs_audio_vae {
+        take["audio_vae"] = link(AUDIO_VAE, 0);
     }
     take["ref_image_size"] = json!(shot.ref_image_size.as_str());
     node(g, TAKE, "MiniMaxH3ReferenceToVideo", take);
@@ -1106,6 +1148,7 @@ mod tests {
             first,
             last,
             refs,
+            ref_videos: &[],
             refmods: &[],
             loras: &[],
             control: None,
@@ -1931,6 +1974,106 @@ mod tests {
         assert!(cg.get(VOLUME).is_none());
         for (from, input, to) in links(&cg) {
             assert!(cg.get(&to).is_some(), "{from}.{input} -> missing {to}");
+        }
+    }
+
+    #[test]
+    fn ref_videos_wire_load_video_and_components_into_reference_to_video() {
+        let m = model();
+        let ref_videos = [
+            RefVideoInput {
+                video: "vd-refvid-j1-t1-1.mp4".into(),
+                with_audio: false,
+            },
+            RefVideoInput {
+                video: "vd-refvid-j1-t1-2.mp4".into(),
+                with_audio: true,
+            },
+        ];
+        let refs = ["hero.png".to_owned()];
+        let mut s = shot(Some("first.png"), None, &refs);
+        s.ref_videos = &ref_videos;
+        let refmods = ["moca".to_owned()];
+        s.refmods = &refmods;
+        let g = super::graph(&m, &m.choices[0], &s);
+
+        assert_eq!(
+            g[TAKE]["class_type"], "MiniMaxH3ReferenceToVideo",
+            "ref_videos uses MiniMaxH3ReferenceToVideo"
+        );
+        assert_eq!(
+            g["load_refvid1"]["class_type"], "LoadVideo",
+            "loads first ref video"
+        );
+        assert_eq!(
+            g["load_refvid1"]["inputs"]["file"], "vd-refvid-j1-t1-1.mp4",
+            "first ref video file"
+        );
+        assert_eq!(
+            g["comp_refvid1"]["class_type"], "GetVideoComponents",
+            "splits first ref video components"
+        );
+        assert_eq!(
+            g[TAKE]["inputs"]["ref_videos.ref_video_0"],
+            json!(["comp_refvid1", 0]),
+            "video 1 frames wired"
+        );
+        assert!(
+            g[TAKE]["inputs"]
+                .get("ref_video_audios.ref_video_audio_0")
+                .is_none(),
+            "video 1 audio omitted when with_audio is false"
+        );
+        assert_eq!(
+            g[TAKE]["inputs"]["ref_videos.ref_video_1"],
+            json!(["comp_refvid2", 0]),
+            "video 2 frames wired"
+        );
+        assert_eq!(
+            g[TAKE]["inputs"]["ref_video_audios.ref_video_audio_1"],
+            json!(["comp_refvid2", 1]),
+            "video 2 audio wired when with_audio is true"
+        );
+        assert_eq!(
+            g[TAKE]["inputs"]["audio_vae"],
+            json!([AUDIO_VAE, 0]),
+            "audio_vae connected when any ref video uses audio"
+        );
+        assert_eq!(
+            g[TAKE]["inputs"]["ref_images.ref_image_0"],
+            json!(["load_ref1", 0]),
+            "coexists with reference images"
+        );
+        assert_eq!(
+            g["pin_first"]["class_type"], "MiniMaxH3AddGuide",
+            "first frame pinned via AddGuide"
+        );
+        assert_eq!(
+            g[REFMODS_APPLY]["class_type"], "MiniMaxH3RefModApply",
+            "coexists with RefMod"
+        );
+        for (from, input, to) in links(&g) {
+            assert!(g.get(&to).is_some(), "{from}.{input} -> missing {to}");
+        }
+
+        // Video-only (no reference images) still uses MiniMaxH3ReferenceToVideo without audio_vae
+        let vid_only = [RefVideoInput {
+            video: "vd-refvid-j1-t1-1.mp4".into(),
+            with_audio: false,
+        }];
+        let mut s_only = shot(None, None, &[]);
+        s_only.ref_videos = &vid_only;
+        let g_only = super::graph(&m, &m.choices[0], &s_only);
+        assert_eq!(
+            g_only[TAKE]["class_type"], "MiniMaxH3ReferenceToVideo",
+            "ref_videos without ref_images still uses ReferenceToVideo"
+        );
+        assert!(
+            g_only[TAKE]["inputs"].get("audio_vae").is_none(),
+            "audio_vae omitted when no ref video uses audio"
+        );
+        for (from, input, to) in links(&g_only) {
+            assert!(g_only.get(&to).is_some(), "{from}.{input} -> missing {to}");
         }
     }
 }

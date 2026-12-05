@@ -215,6 +215,10 @@ pub struct Entry {
     pub assets: Vec<String>,
     #[serde(default)]
     pub resolution: Option<u32>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub category: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     #[serde(default)]
     pub created_unix: u64,
     #[serde(default)]
@@ -251,6 +255,8 @@ impl Store {
             }
             trim_in_place(&mut entry.description);
             entry.assets.retain(|id| crate::assets::is_id(id));
+            entry.category = crate::catalog::clean_category(&entry.category).unwrap_or_default();
+            entry.tags = crate::catalog::clean_tags(&entry.tags);
             store.entries.push(entry);
         }
         for name in kept.hidden {
@@ -290,9 +296,48 @@ impl Store {
             if existing.created_unix > 0 {
                 entry.created_unix = existing.created_unix;
             }
+            if entry.category.is_empty() && !existing.category.is_empty() {
+                entry.category.clone_from(&existing.category);
+            }
+            if entry.tags.is_empty() && !existing.tags.is_empty() {
+                entry.tags.clone_from(&existing.tags);
+            }
             *existing = entry;
         } else {
             self.entries.push(entry);
+        }
+    }
+
+    pub fn set_catalog(
+        &mut self,
+        name: &str,
+        category: Option<String>,
+        tags: Option<Vec<String>>,
+        updated_unix: u64,
+    ) {
+        if let Some(existing) = self.entries.iter_mut().find(|e| e.name == name) {
+            if let Some(cat) = category {
+                existing.category = cat;
+            }
+            if let Some(t) = tags {
+                existing.tags = crate::catalog::clean_tags(&t);
+            }
+            if updated_unix > 0 {
+                existing.updated_unix = updated_unix;
+            }
+        } else {
+            self.entries.push(Entry {
+                name: name.to_owned(),
+                description: String::new(),
+                assets: Vec::new(),
+                resolution: None,
+                category: category.unwrap_or_default(),
+                tags: tags
+                    .map(|t| crate::catalog::clean_tags(&t))
+                    .unwrap_or_default(),
+                created_unix: updated_unix,
+                updated_unix,
+            });
         }
     }
 
@@ -309,6 +354,8 @@ impl Store {
                 description: trimmed,
                 assets: Vec::new(),
                 resolution: None,
+                category: String::new(),
+                tags: Vec::new(),
                 created_unix: updated_unix,
                 updated_unix,
             });
@@ -332,6 +379,8 @@ impl Store {
                 description: String::new(),
                 assets: valid,
                 resolution: None,
+                category: String::new(),
+                tags: Vec::new(),
                 created_unix: updated_unix,
                 updated_unix,
             });
@@ -359,6 +408,8 @@ impl Store {
                 description: src.description.clone(),
                 assets: src.assets.clone(),
                 resolution: src.resolution,
+                category: src.category.clone(),
+                tags: src.tags.clone(),
                 created_unix: now_unix,
                 updated_unix: now_unix,
             }
@@ -368,6 +419,8 @@ impl Store {
                 description: fallback_description.unwrap_or("").trim().to_owned(),
                 assets: Vec::new(),
                 resolution: None,
+                category: String::new(),
+                tags: Vec::new(),
                 created_unix: now_unix,
                 updated_unix: now_unix,
             }
@@ -593,6 +646,8 @@ mod tests {
             description: "  short dark hair  ".into(),
             assets: vec!["0123456789abcdef".into()],
             resolution: Some(1024),
+            category: String::new(),
+            tags: Vec::new(),
             created_unix: 100,
             updated_unix: 100,
         });
@@ -617,6 +672,8 @@ mod tests {
             description: "updated desc".into(),
             assets: vec!["fedcba9876543210".into()],
             resolution: Some(2048),
+            category: String::new(),
+            tags: Vec::new(),
             created_unix: 200,
             updated_unix: 250,
         });

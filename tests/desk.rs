@@ -1807,7 +1807,7 @@ async fn the_page_is_told_what_can_be_ordered() {
         info,
         json!({
             "seconds": [1, 3, 5, 8], "default_seconds": 5, "video_megapixels": 0.4,
-            "max_refs": 9, "fps": 24,
+            "max_refs": 9, "max_ref_videos": 3, "fps": 24,
             "ffmpeg": true, "upscale": false, "still_upscale": false, "still_background_removal": false,
             "upscale_presets": [], "default_rough_upscale": null, "default_cut_upscale": null,
             "video_loras": [],
@@ -9083,11 +9083,16 @@ mod samples {
     /// Every sample: a file that is not named here is one that no test compares.
     const NAMES: &[&str] = &[
         "asset-added",
+        "asset-patched",
         "asset-removed",
         "assets",
         "assets.label",
         "assets.none",
         "cancelled",
+        "catalog-video-added",
+        "catalog-video-patched",
+        "catalog-video-removed",
+        "catalog-videos",
         "chosen",
         "chosen.five-second",
         "chosen.five-third",
@@ -10383,6 +10388,15 @@ mod samples {
             .await;
         let asset_id = added["id"].as_str().unwrap().to_owned();
         samples
+            .ask(
+                &rig,
+                "asset-patched",
+                "PATCH",
+                &format!("/api/assets/{asset_id}"),
+                Sent::Json(json!({"category": "pose", "tags": ["立ち姿"]})),
+            )
+            .await;
+        samples
             .ask(&rig, "assets.label", "GET", path, Sent::Nothing)
             .await;
         samples
@@ -10391,6 +10405,64 @@ mod samples {
                 "asset-removed",
                 "DELETE",
                 &format!("/api/assets/{asset_id}"),
+                Sent::Nothing,
+            )
+            .await;
+        samples.compare();
+    }
+
+    #[tokio::test]
+    async fn the_answers_about_catalog_videos_are_the_samples() {
+        let rig = Rig::new().await;
+        let mut samples = Samples::default();
+        let mp4 = make_sample_mp4(&rig.path("sample_catalog.mp4"));
+        let upload = Sent::Form(
+            Form::new()
+                .part(
+                    "file",
+                    Part::bytes(mp4)
+                        .file_name("turn.mp4")
+                        .mime_str("video/mp4")
+                        .unwrap(),
+                )
+                .text("role", "reference")
+                .text("category", "dance")
+                .text("tags", "ターン"),
+        );
+        let added = samples
+            .ask(
+                &rig,
+                "catalog-video-added",
+                "POST",
+                "/api/catalog/videos",
+                upload,
+            )
+            .await;
+        let id = added["id"].as_str().unwrap().to_owned();
+        samples
+            .ask(
+                &rig,
+                "catalog-video-patched",
+                "PATCH",
+                &format!("/api/catalog/videos/{id}"),
+                Sent::Json(json!({"name": "360度ターン", "tags": ["ターン", "全身"]})),
+            )
+            .await;
+        samples
+            .ask(
+                &rig,
+                "catalog-videos",
+                "GET",
+                "/api/catalog/videos",
+                Sent::Nothing,
+            )
+            .await;
+        samples
+            .ask(
+                &rig,
+                "catalog-video-removed",
+                "DELETE",
+                &format!("/api/catalog/videos/{id}"),
                 Sent::Nothing,
             )
             .await;
@@ -15241,5 +15313,206 @@ async fn server_refuses_unknown_hosts_and_cross_site_mutations() {
         prog.status().as_u16(),
         200,
         "server/CLI request without Origin allowed"
+    );
+}
+
+fn make_sample_mp4(path: &std::path::Path) -> Vec<u8> {
+    let status = Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=320x180:r=30:d=1",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+        ])
+        .arg(path)
+        .status()
+        .expect("ffmpeg generates sample clip");
+    assert!(status.success(), "ffmpeg sample mp4 succeeded");
+    std::fs::read(path).expect("read sample mp4")
+}
+
+async fn upload_sample_catalog_video(rig: &Rig, client: &reqwest::Client) -> Value {
+    let mp4_bytes = make_sample_mp4(&rig.path("input_30fps.mp4"));
+    let upload = Form::new()
+        .part(
+            "file",
+            Part::bytes(mp4_bytes)
+                .file_name("turn_around.mp4")
+                .mime_str("video/mp4")
+                .expect("mime"),
+        )
+        .text("role", "reference")
+        .text("category", "dance")
+        .text("tags", "ターン, 全身")
+        .text("note", "全身画角推奨");
+    let resp = client
+        .post(rig.url("/api/catalog/videos"))
+        .multipart(upload)
+        .send()
+        .await
+        .expect("upload catalog video");
+    assert_eq!(resp.status().as_u16(), 201, "catalog video created");
+    resp.json().await.expect("catalog json")
+}
+
+#[tokio::test]
+async fn catalog_videos_and_asset_tags_filter_patch_and_delete() {
+    let rig = Rig::new().await;
+    let client = reqwest::Client::new();
+    let created = upload_sample_catalog_video(&rig, &client).await;
+    let cid = created["id"].as_str().expect("catalog id").to_owned();
+    assert_eq!(created["role"], "reference", "role saved");
+    assert_eq!(created["category"], "dance", "category saved");
+    assert_eq!(created["frame_count"], 24, "normalized from 30fps to 24fps");
+    assert_eq!(created["tags"], json!(["ターン", "全身"]), "tags saved");
+
+    let thumb = client
+        .get(rig.url(&format!("/api/catalog/videos/{cid}/thumb")))
+        .send()
+        .await
+        .expect("thumb");
+    assert_eq!(thumb.status().as_u16(), 200, "thumb served");
+    let media = client
+        .get(rig.url(&format!("/api/catalog/videos/{cid}")))
+        .send()
+        .await
+        .expect("video media");
+    assert_eq!(media.status().as_u16(), 200, "catalog mp4 served");
+
+    let (code, listed) = rig
+        .get("/api/catalog/videos?category=dance&tag=ターン")
+        .await;
+    assert_eq!(code, 200, "filtered catalog list");
+    assert_eq!(
+        listed["videos"].as_array().expect("videos").len(),
+        1,
+        "one matching catalog video"
+    );
+
+    let patched: Value = client
+        .patch(rig.url(&format!("/api/catalog/videos/{cid}")))
+        .json(&json!({"name": "360度ターン", "tags": ["ターン", "360度"]}))
+        .send()
+        .await
+        .expect("patch catalog video")
+        .json()
+        .await
+        .expect("patched json");
+    assert_eq!(patched["name"], "360度ターン", "name updated");
+
+    let img_form = Form::new().part(
+        "file",
+        Part::bytes(png(64, 64))
+            .file_name("hero.png")
+            .mime_str("image/png")
+            .expect("png mime"),
+    );
+    let asset: Value = client
+        .post(rig.url("/api/assets"))
+        .multipart(img_form)
+        .send()
+        .await
+        .expect("upload asset")
+        .json()
+        .await
+        .expect("asset json");
+    let aid = asset["id"].as_str().expect("asset id");
+    let asset_patch = client
+        .patch(rig.url(&format!("/api/assets/{aid}")))
+        .json(&json!({"category": "pose", "tags": ["立ち姿", "正面"]}))
+        .send()
+        .await
+        .expect("patch asset");
+    assert_eq!(asset_patch.status().as_u16(), 200, "asset patch ok");
+    let (code, filtered_assets) = rig.get("/api/assets?category=pose&tag=立ち姿").await;
+    assert_eq!(code, 200, "filtered assets");
+    assert_eq!(
+        filtered_assets["assets"].as_array().expect("assets").len(),
+        1,
+        "one matching asset"
+    );
+
+    let del = client
+        .delete(rig.url(&format!("/api/catalog/videos/{cid}")))
+        .send()
+        .await
+        .expect("delete catalog video");
+    assert_eq!(del.status().as_u16(), 204, "catalog video deleted");
+    let (code, after_del) = rig.get("/api/catalog/videos").await;
+    assert_eq!(code, 200, "empty catalog list");
+    assert!(
+        after_del["videos"].as_array().expect("videos").is_empty(),
+        "catalog empty after delete"
+    );
+}
+
+#[tokio::test]
+async fn catalog_videos_and_native_ref_videos_work_end_to_end() {
+    let rig = Rig::new().await;
+    let client = reqwest::Client::new();
+    let created = upload_sample_catalog_video(&rig, &client).await;
+    let cid = created["id"].as_str().expect("catalog id").to_owned();
+
+    let order = Form::new()
+        .text(
+            "instruction",
+            "<Video 1> の動きに合わせてキャラクターが回転する",
+        )
+        .text("raw", "true")
+        .text("seconds", "3")
+        .text("ref_video", format!("catalog:{cid}"));
+    let job = rig.ordered(order).await;
+    rig.reaches(&job, "done").await;
+
+    let (code, jobs_list) = rig.get("/api/jobs").await;
+    assert_eq!(code, 200, "jobs list");
+    let card = jobs_list["jobs"]
+        .as_array()
+        .expect("jobs array")
+        .iter()
+        .find(|j| j["id"] == job)
+        .expect("our job");
+    assert_eq!(
+        card["ref_videos"].as_array().expect("ref_videos").len(),
+        1,
+        "job records one ref_video"
+    );
+    assert_eq!(
+        card["ref_videos"][0]["catalog_id"],
+        json!(cid),
+        "job links back to catalog id"
+    );
+    let job_rv = client
+        .get(rig.url(&format!("/api/jobs/{job}/ref-videos/1")))
+        .send()
+        .await
+        .expect("job ref video");
+    assert_eq!(job_rv.status().as_u16(), 200, "job ref video served");
+
+    let graph = rig.graph();
+    assert_eq!(
+        graph["133"]["class_type"], "MiniMaxH3ReferenceToVideo",
+        "ComfyUI got MiniMaxH3ReferenceToVideo"
+    );
+    assert_eq!(
+        graph["load_refvid1"]["class_type"], "LoadVideo",
+        "LoadVideo node present"
+    );
+    assert_eq!(
+        graph["comp_refvid1"]["class_type"], "GetVideoComponents",
+        "GetVideoComponents node present"
+    );
+    assert_eq!(
+        graph["133"]["inputs"]["ref_videos.ref_video_0"],
+        json!(["comp_refvid1", 0]),
+        "ref_video_0 wired to GetVideoComponents frames"
     );
 }

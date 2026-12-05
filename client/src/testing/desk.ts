@@ -7,6 +7,8 @@
 import {
   PAGE_VERSION,
   type Asset,
+  type CatalogVideo,
+  type CatalogVideoRole,
   type DeskAlbumPicture,
   type DeskCharacter,
   type DeskFinal,
@@ -244,7 +246,12 @@ const ROUTES = [
   "GET /api/jobs/{}/takes/{}/midway/{}",
   "GET /api/assets",
   "POST /api/assets",
+  "PATCH /api/assets/{}",
   "DELETE /api/assets/{}",
+  "GET /api/catalog/videos",
+  "POST /api/catalog/videos",
+  "PATCH /api/catalog/videos/{}",
+  "DELETE /api/catalog/videos/{}",
   "GET /api/refmods",
   "POST /api/refmods",
   "PUT /api/refmods/{}",
@@ -390,6 +397,8 @@ export function fakeDesk(options: { info?: string } = {}) {
   const jobs: Job[] = [];
   const exports: Record<string, Export> = {};
   const assets: Asset[] = sample<{ assets: Asset[] }>("assets").body.assets;
+  const catalogVideos: CatalogVideo[] = [];
+  let nextCatalogSeq = 1;
   /** Per-label asset overrides when a test explicitly calls `stocks(id, list)`. */
   const stocked = new Map<string, Asset[]>();
   const asked: Asked[] = [];
@@ -425,7 +434,11 @@ export function fakeDesk(options: { info?: string } = {}) {
   function buildRefmodItem(name: string): RefmodItem {
     const existing = refmodItems.get(name);
     if (existing) {
-      return structuredClone(existing);
+      return {
+        category: "",
+        tags: [],
+        ...structuredClone(existing),
+      };
     }
     const slash = name.lastIndexOf("/");
     return {
@@ -437,6 +450,8 @@ export function fakeDesk(options: { info?: string } = {}) {
       resolution: 1024,
       description: "",
       assets: [],
+      category: "",
+      tags: [],
       can_manage: false,
       can_overwrite: false,
       can_decode: true,
@@ -1632,6 +1647,24 @@ export function fakeDesk(options: { info?: string } = {}) {
       assets.unshift(one);
       return answer(status("asset-added"), one);
     },
+    "PATCH /api/assets/{}": ({ parts, body }) => {
+      const id = decodeURIComponent(parts[3]);
+      const target = assets.find((a) => a.id === id);
+      if (!target) {
+        return answer(404, { error: "not_found", message: "no such asset" });
+      }
+      const patch = (body ?? {}) as {
+        name?: string;
+        category?: string;
+        tags?: string[];
+        note?: string;
+      };
+      if (patch.name !== undefined) target.name = patch.name;
+      if (patch.category !== undefined) target.category = patch.category;
+      if (patch.tags !== undefined) target.tags = [...patch.tags];
+      if (patch.note !== undefined) target.note = patch.note;
+      return answer(200, { ...target });
+    },
     "DELETE /api/assets/{}": ({ parts }) => {
       const id = decodeURIComponent(parts[3]);
       const at = assets.findIndex((a) => a.id === id);
@@ -1645,6 +1678,101 @@ export function fakeDesk(options: { info?: string } = {}) {
         );
       }
       return answer(status("asset-removed"));
+    },
+    "GET /api/catalog/videos": ({ query }) => {
+      const role = query.get("role")?.trim() ?? "";
+      const category = query.get("category")?.trim() ?? "";
+      const tag = query.get("tag")?.trim().toLowerCase() ?? "";
+      const q = query.get("q")?.trim().toLowerCase() ?? "";
+      const videos = catalogVideos.filter((v) => {
+        if (role && v.role !== role) return false;
+        if (category && (v.category ?? "") !== category) return false;
+        if (tag && !(v.tags ?? []).some((t) => t.toLowerCase() === tag)) {
+          return false;
+        }
+        if (
+          q &&
+          !v.name.toLowerCase().includes(q) &&
+          !(v.note ?? "").toLowerCase().includes(q) &&
+          !(v.tags ?? []).some((t) => t.toLowerCase().includes(q))
+        ) {
+          return false;
+        }
+        return true;
+      });
+      return answer(200, { videos });
+    },
+    "POST /api/catalog/videos": ({ body }) => {
+      const form = body as FormData;
+      const file = form.get("file") as File | null;
+      const url = form.get("url");
+      const rawName = String(form.get("name") ?? "").trim();
+      const role = (String(form.get("role") ?? "reference").trim() ||
+        "reference") as CatalogVideoRole;
+      const category = String(form.get("category") ?? "").trim();
+      const tagsRaw = String(form.get("tags") ?? "");
+      const tags = tagsRaw
+        .split(/[,、]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const note = String(form.get("note") ?? "").trim();
+      const id = (nextCatalogSeq++).toString(16).padStart(16, "0");
+      const one: CatalogVideo = {
+        id,
+        file: `${id}.mp4`,
+        thumb: `${id}.thumb.jpg`,
+        name:
+          rawName ||
+          file?.name ||
+          (typeof url === "string" && url.trim() ? url.trim() : `${id}.mp4`),
+        role,
+        ...(category ? { category } : {}),
+        ...(tags.length > 0 ? { tags } : {}),
+        ...(note ? { note } : {}),
+        width: 320,
+        height: 180,
+        frame_count: 24,
+        duration_ms: 1000,
+        has_audio: false,
+        created_unix: 1800000000,
+      };
+      catalogVideos.unshift(one);
+      return answer(201, one);
+    },
+    "PATCH /api/catalog/videos/{}": ({ parts, body }) => {
+      const id = decodeURIComponent(parts[4]);
+      const target = catalogVideos.find((v) => v.id === id);
+      if (!target) {
+        return answer(404, {
+          error: "not_found",
+          message: "no such catalog video",
+        });
+      }
+      const patch = (body ?? {}) as Partial<CatalogVideo>;
+      if (patch.name !== undefined) target.name = patch.name;
+      if (patch.role !== undefined) target.role = patch.role;
+      if (patch.category !== undefined) target.category = patch.category;
+      if (patch.tags !== undefined) target.tags = [...patch.tags];
+      if (patch.note !== undefined) target.note = patch.note;
+      if (patch.recommended_strength !== undefined) {
+        target.recommended_strength = patch.recommended_strength;
+      }
+      if (patch.avoid_models !== undefined) {
+        target.avoid_models = [...patch.avoid_models];
+      }
+      return answer(200, { ...target });
+    },
+    "DELETE /api/catalog/videos/{}": ({ parts }) => {
+      const id = decodeURIComponent(parts[4]);
+      const at = catalogVideos.findIndex((v) => v.id === id);
+      if (at === -1) {
+        return answer(404, {
+          error: "not_found",
+          message: "no such catalog video",
+        });
+      }
+      catalogVideos.splice(at, 1);
+      return answer(204);
     },
     "GET /api/refmods": () => {
       const list = refmodsList();
@@ -1721,6 +1849,8 @@ export function fakeDesk(options: { info?: string } = {}) {
             ? "2D anime girl with white hair and twin-cat choker."
             : ""),
         assets: createdAssets,
+        category: "",
+        tags: [],
         can_manage: false,
         can_overwrite: false,
         can_decode: true,

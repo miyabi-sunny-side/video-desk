@@ -1,9 +1,11 @@
 //! The desk: the jobs, the labels they are under, the local asset library, and the workers
 //! that make videos and stills through ComfyUI and an OpenAI-compatible LLM.
+mod catalog;
 mod export;
 mod holding;
 mod templates;
 
+pub use catalog::{NewCatalogVideo, RefVideoOrder};
 pub use export::{At, Export, Step, Stopped, Unstarted};
 pub use holding::Unheld;
 pub use templates::{Taking, Told};
@@ -130,6 +132,23 @@ fn upload_names(dir: &Path, job: &Job) -> Vec<String> {
                 names.push(shot::control_slice_upload_name(&job.id, take.n, k));
             }
         }
+        if !job.ref_videos.is_empty() && !take.is_post_pass() {
+            for idx in 1..=job.ref_videos.len().min(shot::MAX_REF_VIDEOS) {
+                names.push(shot::ref_video_upload_name(&job.id, take.n, idx));
+            }
+        }
+        if let Some(speech) = job.speech.as_ref()
+            && !take.is_post_pass()
+        {
+            let ext = speech.file.rsplit_once('.').map_or("wav", |(_, ext)| ext);
+            if clips > 1 {
+                for k in 1..=clips {
+                    names.push(shot::speech_upload_name(&job.id, take.n, Some(k), "wav"));
+                }
+            } else {
+                names.push(shot::speech_upload_name(&job.id, take.n, None, ext));
+            }
+        }
     }
     names
 }
@@ -248,13 +267,18 @@ pub enum MediaSource {
     Url(String),
     /// Copied from an existing job's kept media file (`job:<id>/<file>`).
     Job { id: String, file: String },
+    /// Reused from the local motion/pose/composition catalog (`catalog:<id>`).
+    Catalog(String),
 }
 
 impl MediaSource {
-    /// Parses a text reference (`job:<id>/<file>` or an `http://`/`https://` URL).
+    /// Parses a text reference (`catalog:<id>`, `job:<id>/<file>`, or an `http://`/`https://` URL).
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         let trimmed = text.trim();
+        if let Some(id) = trimmed.strip_prefix("catalog:") {
+            return assets::is_id(id).then(|| Self::Catalog(id.to_owned()));
+        }
         if let Some(rest) = trimmed.strip_prefix("job:") {
             let (id, file) = rest.split_once('/')?;
             if job::is_id(id)
@@ -390,6 +414,8 @@ pub struct Order {
     pub loras: Vec<String>,
     /// For a video, optional `ControlNet` motion-guide video (`MiniMaxH3FunControlNetApply`).
     pub control_video: Option<MediaSource>,
+    /// For a video, optional 24 fps reference videos (`MiniMaxH3ReferenceToVideo`, up to 3).
+    pub ref_videos: Vec<RefVideoOrder>,
     /// For a video with `control_video`, optional `ControlNet` strength (`0.0..=2.0`).
     pub control_strength: Option<f64>,
     /// For a video, optional BGM audio track muxed onto finished takes.
@@ -717,6 +743,10 @@ pub enum Refusal {
     ControlStrengthOutOfRange,
     /// `ControlNet` motion video could not be fetched or probed as a valid video.
     ControlVideoUnusable(String),
+    /// Too many 24 fps reference videos attached to one order.
+    TooManyRefVideos(usize),
+    /// Reference video or catalog video could not be fetched, normalized, or validated.
+    RefVideoUnusable(String),
     /// BGM audio could not be fetched or saved.
     BgmUnusable(String),
     /// BGM start offset is negative or non-finite.
@@ -772,6 +802,8 @@ pub struct RefmodItem {
     pub resolution: u32,
     pub description: String,
     pub assets: Vec<RefmodAsset>,
+    pub category: String,
+    pub tags: Vec<String>,
     pub can_manage: bool,
     pub can_overwrite: bool,
     pub can_decode: bool,
@@ -979,6 +1011,9 @@ pub struct Desk {
     /// Local reusable reference image library under `<state_dir>/assets/`.
     assets_dir: PathBuf,
     assets: Mutex<Library>,
+    /// Local 24 fps motion/pose/composition video catalog under `<state_dir>/catalog/`.
+    catalog_dir: PathBuf,
+    catalog: Mutex<crate::catalog::VideoLibrary>,
     /// Local `RefMod` metadata (appearance summaries, source assets, hidden built-ins).
     refmods_file: PathBuf,
     refmods: Mutex<refmod::Store>,
@@ -1187,10 +1222,49 @@ fn build_refmod_item(
         resolution,
         description,
         assets: item_assets,
+        category: store_entry.map_or_else(String::new, |e| e.category.clone()),
+        tags: store_entry.map_or_else(Vec::new, |e| e.tags.clone()),
         can_manage,
         can_overwrite,
         can_decode,
         updated_unix,
+    }
+}
+
+fn load_assets_library(assets_dir: &Path) -> std::io::Result<Library> {
+    match std::fs::read_to_string(assets_dir.join(assets::INDEX)) {
+        Ok(text) => Ok(Library::read(&text).unwrap_or_else(|e| {
+            warn!("unreadable asset index: {e}");
+            Library::new()
+        })),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Library::new()),
+        Err(e) => Err(e),
+    }
+}
+
+fn load_catalog_library(catalog_dir: &Path) -> std::io::Result<crate::catalog::VideoLibrary> {
+    match std::fs::read_to_string(catalog_dir.join(crate::catalog::INDEX)) {
+        Ok(text) => Ok(
+            crate::catalog::VideoLibrary::read(&text).unwrap_or_else(|e| {
+                warn!("unreadable video catalog index: {e}");
+                crate::catalog::VideoLibrary::new()
+            }),
+        ),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Ok(crate::catalog::VideoLibrary::new())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn load_refmods_store(refmods_file: &Path) -> std::io::Result<refmod::Store> {
+    match std::fs::read_to_string(refmods_file) {
+        Ok(text) => Ok(refmod::Store::read(&text).unwrap_or_else(|e| {
+            warn!("unreadable refmods store: {e}");
+            refmod::Store::new()
+        })),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(refmod::Store::new()),
+        Err(e) => Err(e),
     }
 }
 
@@ -1221,6 +1295,7 @@ impl Desk {
     pub fn open(config: Config, state: &Path) -> std::io::Result<Arc<Self>> {
         let jobs_dir = state.join("jobs");
         let assets_dir = state.join(assets::DIR);
+        let catalog_dir = state.join(crate::catalog::DIR);
         let refmods_file = state.join(refmod::STORE_FILE);
         let labels_file = state.join(LABELS);
         let holds_file = state.join(holding::HOLDS);
@@ -1242,22 +1317,9 @@ impl Desk {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Shelf::new(),
             Err(e) => return Err(e),
         };
-        let assets_lib = match std::fs::read_to_string(assets_dir.join(assets::INDEX)) {
-            Ok(text) => Library::read(&text).unwrap_or_else(|e| {
-                warn!("unreadable asset index: {e}");
-                Library::new()
-            }),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Library::new(),
-            Err(e) => return Err(e),
-        };
-        let refmods_store = match std::fs::read_to_string(&refmods_file) {
-            Ok(text) => refmod::Store::read(&text).unwrap_or_else(|e| {
-                warn!("unreadable refmods store: {e}");
-                refmod::Store::new()
-            }),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => refmod::Store::new(),
-            Err(e) => return Err(e),
-        };
+        let assets_lib = load_assets_library(&assets_dir)?;
+        let catalog_lib = load_catalog_library(&catalog_dir)?;
+        let refmods_store = load_refmods_store(&refmods_file)?;
         let mut jobs = kept(&jobs_dir)?;
         jobs.sort_by(|a, b| {
             (a.created_unix, a.created_micros, &a.id).cmp(&(
@@ -1286,6 +1348,8 @@ impl Desk {
             book: Mutex::new(Book { jobs, shelf }),
             assets_dir,
             assets: Mutex::new(assets_lib),
+            catalog_dir,
+            catalog: Mutex::new(catalog_lib),
             refmods_file,
             refmods: Mutex::new(refmods_store),
             traces: Mutex::new(Vec::new()),
@@ -2363,6 +2427,8 @@ impl Desk {
                 description: final_desc,
                 assets: asset_ids,
                 resolution: Some(resolution),
+                category: String::new(),
+                tags: Vec::new(),
                 created_unix: now_ts,
                 updated_unix: now_ts,
             });
@@ -2642,12 +2708,14 @@ impl Desk {
         Ok((name.to_owned(), items))
     }
 
-    /// Renames a managed `RefMod` file and/or updates its saved appearance summary.
+    /// Renames a managed `RefMod` file and/or updates its saved appearance summary and catalog metadata.
     pub async fn update_refmod(
         &self,
         name: &str,
         new_name: Option<&str>,
         description: Option<&str>,
+        category: Option<String>,
+        tags: Option<Vec<String>>,
     ) -> Result<(String, Vec<RefmodItem>), RefmodManageError> {
         if !shot::valid_refmod_name(name) {
             return Err(RefmodManageError::BadName);
@@ -2688,6 +2756,12 @@ impl Desk {
         if let Some(desc) = description {
             let mut store = self.refmods_lock();
             store.set_description(&current, desc, now());
+            self.keep_refmods(&store)
+                .map_err(|e| RefmodManageError::Storage(e.to_string()))?;
+        }
+        if category.is_some() || tags.is_some() {
+            let mut store = self.refmods_lock();
+            store.set_catalog(&current, category, tags, now());
             self.keep_refmods(&store)
                 .map_err(|e| RefmodManageError::Storage(e.to_string()))?;
         }
@@ -3001,6 +3075,12 @@ impl Desk {
                 if order.refs.len() > self.config.video.max_refs {
                     return Err(Refusal::TooManyRefs(self.config.video.max_refs));
                 }
+                if order.ref_videos.len() > shot::MAX_REF_VIDEOS {
+                    return Err(Refusal::TooManyRefVideos(shot::MAX_REF_VIDEOS));
+                }
+                if !order.ref_videos.is_empty() && !self.ffmpeg {
+                    return Err(Refusal::NoFfmpegForMedia);
+                }
                 if let Some(steps) = order.sample_steps
                     && !(1..=MAX_SAMPLE_STEPS).contains(&steps)
                 {
@@ -3040,6 +3120,7 @@ impl Desk {
                     || !order.refmods.is_empty()
                     || !order.loras.is_empty()
                     || order.control_video.is_some()
+                    || !order.ref_videos.is_empty()
                     || order.control_strength.is_some()
                     || order.bgm.is_some()
                     || order.bgm_start != 0.0
@@ -3168,6 +3249,7 @@ impl Desk {
                 }
                 None => None,
             };
+            let ref_videos = self.keep_ref_videos(&dir, order.ref_videos).await?;
             let bgm = match order.bgm {
                 Some(source) => Some(self.keep_bgm(&dir, source, order.bgm_start).await?),
                 None => None,
@@ -3179,10 +3261,10 @@ impl Desk {
                 ),
                 None => None,
             };
-            Ok::<_, Refusal>((pictures, steps, control_video, bgm, speech))
+            Ok::<_, Refusal>((pictures, steps, control_video, ref_videos, bgm, speech))
         }
         .await;
-        let (pictures, steps, control_video, bgm, speech) = match kept {
+        let (pictures, steps, control_video, ref_videos, bgm, speech) = match kept {
             Ok(kept) => kept,
             Err(refusal) => {
                 let _ = std::fs::remove_dir_all(&dir);
@@ -3265,6 +3347,7 @@ impl Desk {
             refmods,
             loras,
             control_video,
+            ref_videos,
             bgm,
             speech,
             ripple: None,
@@ -3318,6 +3401,19 @@ impl Desk {
                     Refusal::ControlVideoUnusable(format!("{}: {e}", src.display()))
                 })?;
                 (bytes, Some(file), None)
+            }
+            MediaSource::Catalog(id) => {
+                let (path, name) = {
+                    let lib = self.catalog_lock();
+                    let item = lib.get(&id).ok_or_else(|| {
+                        Refusal::ControlVideoUnusable("catalog video is gone".into())
+                    })?;
+                    (self.catalog_dir.join(&item.file), item.name.clone())
+                };
+                let bytes = std::fs::read(&path).map_err(|e| {
+                    Refusal::ControlVideoUnusable(format!("{}: {e}", path.display()))
+                })?;
+                (bytes, Some(name), None)
             }
         };
         let file = "control.mp4".to_owned();
@@ -3418,6 +3514,9 @@ impl Desk {
                     start_secs,
                 })
             }
+            MediaSource::Catalog(_) => Err(Refusal::BgmUnusable(
+                "catalog videos cannot be used as BGM".into(),
+            )),
         }
     }
 
@@ -3549,6 +3648,7 @@ impl Desk {
         let book = self.lock();
         let job = book.jobs.iter().find(|job| job.id == id)?;
         let allowed = job.control_video.as_ref().is_some_and(|c| c.file == file)
+            || job.ref_videos.iter().any(|r| r.file == file)
             || job.bgm.as_ref().is_some_and(|b| b.file == file)
             || job.speech.as_ref().is_some_and(|s| s.file == file);
         if !allowed {
@@ -3927,6 +4027,7 @@ impl Desk {
             refmods: Vec::new(),
             loras: Vec::new(),
             control_video: None,
+            ref_videos: Vec::new(),
             bgm: None,
             speech: None,
             ripple: Some(spec),
@@ -4842,44 +4943,7 @@ impl Desk {
     /// The names a job's pictures (and any uploaded source videos or portable motion-context
     /// latents) are uploaded to ComfyUI under.
     fn uploads_of(&self, job: &Job) -> Vec<String> {
-        let mut names = Vec::new();
-        for (_, kept) in job.every_picture() {
-            if let Ok(bytes) = self.read(&job.id, &kept.file) {
-                names.push(picture::upload_name(&bytes, picture::ext(&kept.file)));
-            }
-        }
-        let clips = job.chain_clips();
-        for take in &job.takes {
-            for midway in &take.midway {
-                if let Ok(bytes) = self.read(&job.id, midway) {
-                    let name = picture::upload_name(&bytes, picture::ext(midway));
-                    if !names.contains(&name) {
-                        names.push(name);
-                    }
-                }
-            }
-            if take.uses_upscale() {
-                names.push(upscale::upload_name(&job.id, take.n));
-            }
-            if clips > 1 && !take.is_post_pass() {
-                for k in 1..clips {
-                    names.push(shot::chain_latent_upload_name(&job.id, take.n, k));
-                }
-            }
-            if let Some(speech) = job.speech.as_ref()
-                && !take.is_post_pass()
-            {
-                let ext = speech.file.rsplit_once('.').map_or("wav", |(_, ext)| ext);
-                if clips > 1 {
-                    for k in 1..=clips {
-                        names.push(shot::speech_upload_name(&job.id, take.n, Some(k), "wav"));
-                    }
-                } else {
-                    names.push(shot::speech_upload_name(&job.id, take.n, None, ext));
-                }
-            }
-        }
-        names
+        upload_names(&self.dir(job), job)
     }
 
     /// The workers: one has the LLM write the prompts of the jobs, one at a time, as soon as
@@ -5536,6 +5600,7 @@ impl Desk {
                 missed: &[],
                 refmod_hints: ask.refmod_hints,
                 control_video: ask.control_video,
+                ref_video_count: ask.ref_video_count,
                 speech_hint: ask.speech_hint,
             };
             match self.write_up_to(&init_ask, 2).await {
@@ -5642,6 +5707,7 @@ impl Desk {
                 missed: &[],
                 refmod_hints: run.ask.refmod_hints,
                 control_video: run.ask.control_video,
+                ref_video_count: run.ask.ref_video_count,
                 speech_hint: run.ask.speech_hint,
             };
             match self.write_up_to(&init_ask, max_tries).await {
@@ -6000,6 +6066,7 @@ impl Desk {
                     missed: &[],
                     refmod_hints: &refmod_hints,
                     control_video: has_control,
+                    ref_video_count: job.ref_videos.len(),
                     speech_hint: speech_hint.as_deref(),
                 };
                 let written = self.write_video(&ask).await?;
@@ -7011,6 +7078,14 @@ impl Desk {
         } else {
             None
         };
+        let ref_video_uploads =
+            if matches!(&piece.with, With::Video(_)) && !job.ref_videos.is_empty() {
+                self.hand_over_ref_videos(job, take.n, ran)
+                    .await
+                    .map_err(&comfyui)?
+            } else {
+                Vec::new()
+            };
         Ok(self.graph(
             job,
             take,
@@ -7024,6 +7099,7 @@ impl Desk {
             speech_upload
                 .as_ref()
                 .map(|(name, start)| (name.as_str(), *start)),
+            &ref_video_uploads,
             piece,
         ))
     }
@@ -7152,6 +7228,7 @@ impl Desk {
         prev_latent: Option<&str>,
         control_slice: Option<(&str, u32)>,
         speech_upload: Option<(&str, f64)>,
+        ref_videos: &[shot::RefVideoInput],
         piece: &Piece,
         stem: &str,
     ) -> Value {
@@ -7188,6 +7265,7 @@ impl Desk {
                     first,
                     last,
                     refs,
+                    ref_videos,
                     refmods: &job.refmods,
                     loras: &loras,
                     control,
@@ -7228,6 +7306,7 @@ impl Desk {
                 first,
                 last,
                 refs,
+                ref_videos,
                 refmods: &job.refmods,
                 loras: &loras,
                 control,
@@ -7248,6 +7327,7 @@ impl Desk {
         handed_image: Option<&str>,
         control_slice: Option<(&str, u32)>,
         speech_upload: Option<(&str, f64)>,
+        ref_videos: &[shot::RefVideoInput],
         piece: &Piece,
     ) -> Value {
         let mut names = names.into_iter();
@@ -7275,6 +7355,7 @@ impl Desk {
                 prev_latent,
                 control_slice,
                 speech_upload,
+                ref_videos,
                 piece,
                 &stem,
             ),
@@ -7553,6 +7634,7 @@ fn imported_keyframe_job(
         refmods: Vec::new(),
         loras: Vec::new(),
         control_video: None,
+        ref_videos: Vec::new(),
         bgm: None,
         speech: None,
         ripple: None,

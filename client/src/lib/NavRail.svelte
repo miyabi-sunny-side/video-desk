@@ -6,12 +6,14 @@
   let {
     onselectview,
     oncreate,
+    oncatalog,
     onrefmods,
     ontheme,
     onsettings,
   }: {
     onselectview: (view: ListView) => void;
     oncreate: () => void;
+    oncatalog?: () => void;
     onrefmods?: () => void;
     ontheme: () => void;
     onsettings: () => void;
@@ -165,15 +167,25 @@
     {/if}
   </div>
 
-  {#if shelf.refmodsAvailable && onrefmods}
+  {#if oncatalog || (shelf.refmodsAvailable && onrefmods)}
     <hr class="rail-sep" />
     <div class="rail-group" role="group" aria-label="資産">
-      <button class="rail-item" type="button" onclick={onrefmods}>
-        <span class="rail-icon">
-          <Icon name="layers" />
-        </span>
-        <span class="rail-label">RefMod</span>
-      </button>
+      {#if oncatalog}
+        <button class="rail-item" type="button" onclick={oncatalog}>
+          <span class="rail-icon">
+            <Icon name="book" />
+          </span>
+          <span class="rail-label">カタログ</span>
+        </button>
+      {/if}
+      {#if shelf.refmodsAvailable && onrefmods}
+        <button class="rail-item" type="button" onclick={onrefmods}>
+          <span class="rail-icon">
+            <Icon name="layers" />
+          </span>
+          <span class="rail-label">RefMod</span>
+        </button>
+      {/if}
     </div>
   {/if}
 

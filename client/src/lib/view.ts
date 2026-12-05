@@ -78,6 +78,38 @@ export interface Wanted {
   name: string;
 }
 
+/** One 24 fps reference video selected in the video creation form (`<Video 1>`..`<Video 3>`). */
+export type RefVideoPick =
+  | {
+      source: "catalog";
+      id: string;
+      name: string;
+      durationMs?: number;
+      hasAudio?: boolean;
+      useAudio: boolean;
+    }
+  | {
+      source: "file";
+      file: File;
+      name: string;
+      useAudio: boolean;
+    }
+  | {
+      source: "url";
+      url: string;
+      name: string;
+      useAudio: boolean;
+    }
+  | {
+      source: "job";
+      jobId: string;
+      file: string;
+      name: string;
+      durationMs?: number;
+      hasAudio?: boolean;
+      useAudio: boolean;
+    };
+
 /** What the form holds. */
 export interface Draft {
   /** What is ordered: a video, or a still. */
@@ -118,6 +150,8 @@ export interface Draft {
   controlVideoUrl?: string;
   /** Optional ControlNet strength override (`0.0..=2.0`) as entered text. */
   controlStrength?: string;
+  /** Native 24 fps reference videos (`<Video 1>`..`<Video 3>`) for `MiniMaxH3ReferenceToVideo`. */
+  refVideos?: RefVideoPick[];
   /** Uploaded BGM audio file. */
   bgmFile?: File | null;
   /** Remote HTTP(S)/YouTube URL or `job:<id>/<file>` reference for BGM audio. */
@@ -258,6 +292,7 @@ export function untouched(draft: Draft): boolean {
     draft.refs.length > 0 ||
     (draft.refmods?.length ?? 0) > 0 ||
     (draft.loras?.length ?? 0) > 0 ||
+    (draft.refVideos?.length ?? 0) > 0 ||
     Boolean(draft.controlVideo) ||
     Boolean(draft.bgmFile) ||
     Boolean(draft.speechFile);
@@ -433,6 +468,19 @@ export function draftFrom(
           controlStrength: String(job.control_video.strength),
         }
       : {}),
+    ...(job.kind === "video" && job.ref_videos && job.ref_videos.length > 0
+      ? {
+          refVideos: job.ref_videos.map((rv) => ({
+            source: "job" as const,
+            jobId: job.id,
+            file: rv.file,
+            name: rv.name ?? rv.file,
+            durationMs: rv.duration_ms,
+            hasAudio: Boolean(rv.has_audio),
+            useAudio: Boolean(rv.use_audio),
+          })),
+        }
+      : {}),
     ...(job.kind === "video" && job.bgm
       ? {
           bgmFile: null,
@@ -488,6 +536,7 @@ export function followFrom(
     controlVideo: _controlVideo,
     controlVideoUrl: _controlVideoUrl,
     controlStrength: _controlStrength,
+    refVideos: _refVideos,
     bgmFile: _bgmFile,
     bgmUrl: _bgmUrl,
     bgmStart: _bgmStart,
@@ -940,6 +989,18 @@ function ordered(
     for (const name of draft.loras ?? []) {
       fields.push(["lora", name]);
     }
+    for (const rv of draft.refVideos ?? []) {
+      if (rv.source === "file") {
+        fields.push(["ref_video", rv.file]);
+      } else if (rv.source === "catalog") {
+        fields.push(["ref_video", `catalog:${rv.id}`]);
+      } else if (rv.source === "job") {
+        fields.push(["ref_video", `job:${rv.jobId}/${rv.file}`]);
+      } else {
+        fields.push(["ref_video_url", rv.url]);
+      }
+      fields.push(["ref_video_audio", rv.useAudio ? "true" : "false"]);
+    }
     if (draft.mode === "dance") {
       if (draft.controlVideo) {
         fields.push(["control_video", draft.controlVideo]);
@@ -1386,6 +1447,12 @@ export function refusalText(
       return message
         ? `セリフ音声を読めません（${message}）`
         : "セリフ音声を読めません（WAV・MP3・FLAC・OGG・M4A を選んでください）";
+    case "too_many_ref_videos":
+      return "参照動画は最大 3 本までです";
+    case "ref_video_unusable":
+      return message
+        ? `参照動画を読めません（${message}）`
+        : "参照動画を読めません（MP4 等の動画ファイルを選んでください）";
     case "speech_start_out_of_range":
       return "セリフ音声の開始秒は 0 以上の数値で入力してください";
     case "voice_studio_not_offered":

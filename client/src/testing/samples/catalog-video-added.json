@@ -1,0 +1,22 @@
+{
+  "asked": "POST /api/catalog/videos",
+  "body": {
+    "category": "dance",
+    "created_unix": 1800000000,
+    "duration_ms": 1000,
+    "file": "b956807e3b9d320f.mp4",
+    "frame_count": 24,
+    "has_audio": false,
+    "height": 180,
+    "id": "b956807e3b9d320f",
+    "name": "turn.mp4",
+    "role": "reference",
+    "tags": [
+      "ターン"
+    ],
+    "thumb": "b956807e3b9d320f.thumb.jpg",
+    "width": 320
+  },
+  "status": 201,
+  "type": "application/json"
+}

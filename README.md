@@ -355,10 +355,13 @@ The server has no login, so it checks where each request comes from instead:
 | Endpoint | Purpose |
 | --- | --- |
 | `GET /api/info` | Server configuration summary: offered models, durations, `ffmpeg`, `upscale`, `voice_studio`, `image_desk`, `version` |
-| `GET /api/assets` | List local assets (`?label=<id>` to filter by label) |
-| `POST /api/assets` | Upload an image (`multipart/form-data`: `file`, optional `label`) into the local asset library |
-| `DELETE /api/assets/{id}` | Remove an asset and its thumbnail from the library |
+| `GET /api/assets` | List local assets (`?label=<id>&category=&tag=&q=` to filter) |
+| `POST /api/assets` | Upload an image (`multipart/form-data`: `file` or `url`, optional `label`) into the local asset library |
+| `PATCH /api/assets/{id}`, `DELETE /api/assets/{id}` | Update asset catalog metadata (`name`, `category`, `tags`, `note`) or delete an asset |
 | `GET /api/assets/{id}/thumb` | Asset thumbnail JPEG |
+| `GET /api/catalog/videos`, `POST /api/catalog/videos` | List (`?role=&category=&tag=&q=`) or register a 24 fps reference/control video (`file` or `url`, `role`, `category`, `tags`, `note`, `recommended_strength`, `avoid_models`) |
+| `GET /api/catalog/videos/{id}`, `.../thumb` | Serve a catalog video MP4 or its JPEG thumbnail |
+| `PATCH /api/catalog/videos/{id}`, `DELETE /api/catalog/videos/{id}` | Update catalog video metadata or delete a catalog video |
 | `GET /api/labels`, `POST /api/labels` | List labels or create a label (`{"name": "..."}`) |
 | `PATCH /api/labels/{id}`, `DELETE /api/labels/{id}` | Rename a label or delete an empty label |
 | `PUT /api/labels/order` | Reorder label tabs (`{"labels": ["id", ...]}`) |
@@ -375,6 +378,7 @@ The server has no login, so it checks where each request comes from instead:
 | `GET /api/jobs/{id}/video`, `GET /api/jobs/{id}/still` | Serve the adopted take's video (with range support) or PNG (`?download`) |
 | `GET /api/jobs/{id}/takes/{n}/video`, `.../still`, `.../midway/{k}` | Serve a specific take's media or intermediate step/clip |
 | `GET /api/jobs/{id}/pictures/{file}` | Serve an input image or its thumbnail (`first.thumb.jpg`) |
+| `GET /api/jobs/{id}/ref-videos/{n}` | Serve the job's 1-based 24 fps reference video slot (`<Video n>`) |
 | `GET /api/jobs/{id}/speech` | Serve the locked lip-sync speech audio attached to a video job |
 | `GET /api/voice/voices`, `GET /api/voice/voices/{id}/audio` | Proxy registered speakers and sample WAVs from the configured voice studio |
 | `GET /api/voice/generations`, `GET /api/voice/generations/{id}/audio` | Proxy saved speech history and WAVs from the configured voice studio |
@@ -390,7 +394,7 @@ The server has no login, so it checks where each request comes from instead:
 | `POST /mcp` | Streamable HTTP MCP endpoint (`queue_status`, `queue_hold`, `queue_resume`) |
 | `GET /healthz`, `GET /api/health` | Liveness probe |
 
-Image fields on `POST /api/jobs` (`first`, `last`, `base`, repeatable `ref`) accept uploaded files as well as server-side references: `asset:<16-hex-id>`, `job:<id>/<file>`, `still:<id>`, or `still:<id>/<n>`. The optional `speech` field accepts an uploaded audio file, `voice_gen:<id>` (when `voice.url` is set), or `job:<id>/<file>`, alongside optional `speech_start`, `speech_text`, `speech_character`, and `speech_voice_id`.
+Image fields on `POST /api/jobs` (`first`, `last`, `base`, repeatable `ref`) accept uploaded files as well as server-side references: `asset:<16-hex-id>`, `job:<id>/<file>`, `still:<id>`, or `still:<id>/<n>`. Repeatable `ref_video` / `ref_video_url` (up to 3, with optional `ref_video_audio` boolean flags) accept uploaded videos, HTTP(S) URLs, `catalog:<id>`, or `job:<id>/<file>` and wire 24 fps frames into `MiniMaxH3ReferenceToVideo` (`<Video 1>`..`<Video 3>`). `control_video` also accepts `catalog:<id>` for `Depth`/`DWPose` catalog clips. The optional `speech` field accepts an uploaded audio file, `voice_gen:<id>` (when `voice.url` is set), or `job:<id>/<file>`, alongside optional `speech_start`, `speech_text`, `speech_character`, and `speech_voice_id`.
 
 ## Limits
 

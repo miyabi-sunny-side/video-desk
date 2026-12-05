@@ -109,6 +109,7 @@
         "vae": "image-q-vae.safetensors"
       }
     ],
+    "max_ref_videos": 3,
     "max_refs": 9,
     "max_steps": 8,
     "max_still_pictures": 8,
