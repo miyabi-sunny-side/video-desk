@@ -125,7 +125,7 @@ it("pictures are chosen from files and from the library, and go with the order",
   expect(screen.getAllByRole("group", { name: "設定画" })).toHaveLength(2);
 
   await fireEvent.click(screen.getByText("8 秒", { exact: true }));
-  await fireEvent.click(screen.getByText("縦", { exact: true }));
+  await fireEvent.click(screen.getByText("縦 9:16", { exact: true }));
   const job = await send(desk);
   // the order carries its pictures, its length and its shape: what the LLM and ComfyUI are
   // given of them is the desk's
@@ -249,10 +249,10 @@ it("several reference pictures go in at once, from the library and from files", 
 
 it("a frame of a finished video is sent to Keyframe creation mode (last frame by default, or scrubbed frame)", async () => {
   await ready(desk);
-  await fireEvent.click(screen.getByText("縦", { exact: true }));
+  await fireEvent.click(screen.getByText("縦 9:16", { exact: true }));
   const first = await order(desk, "一本目");
   await made(desk, first.id);
-  await fireEvent.click(screen.getByText("横", { exact: true }));
+  await fireEvent.click(screen.getByText("横 16:9", { exact: true }));
 
   const card = cardOf("一本目");
   const panel = await unfold(card);
@@ -670,7 +670,8 @@ it("the form is worked with the keyboard alone", async () => {
   expect(checkedModels()).toEqual(["本体 B"]);
   await press("Tab"); // 本体 B
   await press("Tab"); // すべて
-  await press("Tab"); // primary submit
+  await press("Tab"); // 詳しい設定 summary
+  await press("Tab"); // primary submit in footer
   expect(document.activeElement).toBe(make());
   await press("Enter");
   await waitFor(() => expect(desk.jobs).toHaveLength(1));

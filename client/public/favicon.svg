@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1b2126"/>
+      <stop offset="100%" stop-color="#111518"/>
+    </linearGradient>
+    <linearGradient id="hit" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#3bc9ae"/>
+      <stop offset="100%" stop-color="#229982"/>
+    </linearGradient>
+  </defs>
+  <!-- App tile -->
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#bg)" stroke="#2e3840" stroke-width="2"/>
+  <!-- Main playback screen -->
+  <rect x="11" y="11" width="42" height="27" rx="5.5" fill="url(#hit)"/>
+  <!-- Optical-centered rounded play triangle -->
+  <path d="M27.4 17.8 C27.4 16.9 28.4 16.4 29.2 16.9 L39.8 23.6 C40.5 24.0 40.5 25.0 39.8 25.4 L29.2 32.1 C28.4 32.6 27.4 32.1 27.4 31.2 Z" fill="#0d1d1a"/>
+  <!-- Bottom storyboard timeline frames (3 equal slots across 11..53) -->
+  <rect x="11" y="42" width="12" height="11" rx="3" fill="#273038" stroke="#3c4954" stroke-width="1.5"/>
+  <rect x="26" y="42" width="12" height="11" rx="3" fill="#273038" stroke="#3c4954" stroke-width="1.5"/>
+  <rect x="41" y="42" width="12" height="11" rx="3" fill="#273038" stroke="#3c4954" stroke-width="1.5"/>
+</svg>

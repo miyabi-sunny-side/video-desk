@@ -112,10 +112,10 @@ fn close(a: f64, b: f64, what: &str) {
     assert!((a - b).abs() < 0.5, "{what}: {a} for {b}");
 }
 
-/// The list and the form (or the stage) are the two halves of the whole window, inside its
-/// padding.
+/// The persistent 68px icon rail sits at the left, and the shelf + stage fill the rest of the window.
 async fn halves(page: &Page, at: &str) {
     let found = columns(page).await;
+    let rail = box_of(page, "document.querySelector('aside.rail')", Value::Null).await;
     let tracks: Vec<f64> = found["tracks"]
         .as_array()
         .unwrap()
@@ -124,27 +124,35 @@ async fn halves(page: &Page, at: &str) {
         .collect();
     let window = number(&found["window"]);
     let padding = [number(&found["padding"][0]), number(&found["padding"][1])];
+    close(rail[0], 0.0, &format!("{at}: rail x"));
+    close(rail[2], 68.0, &format!("{at}: rail width"));
     assert_eq!(tracks.len(), 2, "{at}: two columns {found}");
-    assert!((tracks[0] - tracks[1]).abs() <= 1.0, "{at}: halves {found}");
     assert!(
-        number(&found["desk"]["x"]).abs() < f64::EPSILON,
-        "{at}: {found}"
+        tracks[0] >= 275.0 && tracks[0] <= 433.0,
+        "{at}: shelf column width {tracks:?}"
     );
-    assert!(
-        (number(&found["desk"]["width"]) - window).abs() < f64::EPSILON,
-        "{at}: {found}"
+    assert!(tracks[1] >= 390.0, "{at}: stage column width {tracks:?}");
+    close(
+        number(&found["desk"]["x"]),
+        rail[2],
+        &format!("{at}: desk x"),
     );
-    close(number(&found["shelf"]["x"]), padding[0], at);
+    close(
+        number(&found["desk"]["width"]),
+        window - rail[2],
+        &format!("{at}: desk width"),
+    );
+    close(number(&found["shelf"]["x"]), rail[2] + padding[0], at);
     close(number(&found["shelf"]["width"]), tracks[0], at);
     close(
-        padding[0] + tracks[0] + number(&found["gap"]) + tracks[1],
+        rail[2] + padding[0] + tracks[0] + number(&found["gap"]) + tracks[1],
         window - padding[1],
         at,
     );
-    // the form, or the stage, is the right half
+    // the form, or the stage, sits to the right of the shelf
     assert!(
         number(&found["right"]["x"]) + number(&found["right"]["width"]) / 2.0 > window / 2.0,
-        "{at}: the right half {found}"
+        "{at}: the right stage {found}"
     );
     nothing_spills(page, at).await;
 }

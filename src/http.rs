@@ -3688,4 +3688,25 @@ mod tests {
         assert!(field(&mut empty, "speech", "../etc/passwd").is_err());
         assert!(field(&mut empty, "speech_start", "nan?").is_err());
     }
+
+    #[tokio::test]
+    async fn embedded_ui_serves_svg_and_png_favicons_with_expected_content_types() {
+        let svg = ui("/favicon.svg".parse().expect("svg uri")).await;
+        assert_eq!(svg.status(), StatusCode::OK);
+        assert_eq!(
+            svg.headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("image/svg+xml")
+        );
+
+        let png = ui("/favicon.png".parse().expect("png uri")).await;
+        assert_eq!(png.status(), StatusCode::OK);
+        assert_eq!(
+            png.headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("image/png")
+        );
+    }
 }

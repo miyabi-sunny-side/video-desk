@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from "svelte";
+  import { tick, type Snippet } from "svelte";
 
   import {
     jobSpeechUrl,
@@ -92,6 +92,7 @@
     usual,
     fps,
     wide = false,
+    stageTabs,
     hasPrev = false,
     hasNext = false,
     sourceJob = null,
@@ -133,6 +134,8 @@
     fps: number;
     /** Wide theater mode when the left column is collapsed. */
     wide?: boolean;
+    /** Optional stage-switch tabs rendered in the top bar for a single unified header row. */
+    stageTabs?: Snippet;
     hasPrev?: boolean;
     hasNext?: boolean;
     /** Source video job referenced by `job.source`, if still present. */
@@ -465,6 +468,7 @@
       : null;
   });
   const anyMade = $derived(job.takes.some(hasMade));
+  const doneCount = $derived(job.takes.filter((take) => hasMade(take)).length);
   const canStop = $derived(stoppable(job));
   let stopper = $state<HTMLButtonElement>();
   let detailEl = $state<HTMLElement | undefined>();
@@ -633,6 +637,13 @@
           ? "本編カット指定を外す"
           : "本編カットとして絵コンテに載せる",
         onselect: toggleMilestone,
+      });
+    }
+    if (settlable) {
+      items.push({
+        text: "本採用（他を消す）",
+        danger: true,
+        onselect: () => onsettle(at.n),
       });
     }
     if (onarchive && !milestone) {
@@ -913,7 +924,7 @@
     directError = null;
     directOpen = true;
     await tick();
-    directBox?.scrollIntoView?.({ block: "nearest" });
+    directBox?.scrollIntoView?.({ block: "center" });
     directInput?.focus({ preventScroll: true });
   }
 
@@ -1170,6 +1181,17 @@
   bind:this={detailEl}
 >
   <div class="detail-head">
+    {#if stageTabs}
+      <div class="detail-stage-tabs">
+        {@render stageTabs()}
+      </div>
+    {/if}
+    <span class="role-chip" class:primary={keyframe || cutVideo}
+      >{jobRoleLabel(job)}</span
+    >
+    {#if archived}
+      <span class="role-chip archive-chip">保管庫</span>
+    {/if}
     <span class="meta">
       {when(job.created_unix, new Date(now * 1000))}・{still
         ? "静止画"
@@ -1179,12 +1201,6 @@
             : "おまかせ（選定中）"
           : `${job.seconds} 秒`}
     </span>
-    <span class="role-chip" class:primary={keyframe || cutVideo}
-      >{jobRoleLabel(job)}</span
-    >
-    {#if archived}
-      <span class="role-chip archive-chip">保管庫</span>
-    {/if}
     <span class="nav-btns">
       {#if canStop}
         <button
@@ -1198,7 +1214,7 @@
         </button>
       {/if}
       <button
-        class="icon-btn"
+        class="icon-btn head-btn"
         type="button"
         aria-label="前の仕事"
         title="前の仕事"
@@ -1208,7 +1224,7 @@
         <Icon name="chevron-left" />
       </button>
       <button
-        class="icon-btn"
+        class="icon-btn head-btn"
         type="button"
         aria-label="次の仕事"
         title="次の仕事"
@@ -1218,7 +1234,7 @@
         <Icon name="chevron-right" />
       </button>
       <button
-        class="icon-btn"
+        class="icon-btn head-btn"
         type="button"
         aria-label="この仕事のメニュー"
         title="この仕事のメニュー"
@@ -1230,7 +1246,7 @@
         <Icon name="more-horizontal" />
       </button>
       <button
-        class="icon-btn close-btn"
+        class="icon-btn head-btn close-btn"
         type="button"
         aria-label="作成窓口へ戻る"
         title="作成窓口へ戻る"
@@ -1241,398 +1257,204 @@
     </span>
   </div>
 
-  <div class="prompt-head">
-    {#if standing.text}
-      <div
-        class="state-line"
-        class:danger={standing.tone === "danger"}
-        class:busy={standing.tone === "busy"}
-        role="status"
-      >
-        {#if standing.tone === "busy"}
-          <span class="spinner" aria-hidden="true"></span>
-        {:else if standing.tone === "danger"}
-          <Icon name="alert-triangle" />
-        {/if}
-        <span>{standing.text}</span>
-      </div>
-    {/if}
-    {#if steps.length === 1 && job.setting}
-      <p class="words"><span class="part">設定</span>{job.setting}</p>
-      {#if job.instruction}
-        <p class="words">
-          <span class="part">タイムライン</span>{job.instruction}
-        </p>
-      {/if}
-    {:else if steps.length === 1}
-      <p class="words">
-        {job.instruction ||
-          job.setting ||
-          (isImportedKeyframe ? "画像から追加したキーフレーム" : "")}
-      </p>
-    {:else}
-      <ol class="words steps">
-        {#each steps as step, k (k)}
-          <li>{step.instruction || "（設定画だけ）"}</li>
-        {/each}
-      </ol>
-    {/if}
-  </div>
-
   <div class="detail-main">
-    <div class="media-pane">
-      {#if grid}
-        <div class="frames-wrap">
-          <div class="frames-bar">
-            <span class="frames-title"
-              >最後のコマ一覧（{frames.length} 件）</span
-            >
-            <button
-              class="btn quiet frames-close"
-              type="button"
-              onclick={toggleFrames}
-            >
-              <Icon name="x" />
-              <span>動画に戻る</span>
-            </button>
-          </div>
-          <div
-            class={["frames", job.shape]}
-            role="group"
-            aria-label="最後のコマ"
-          >
-            {#each frames as take (take.n)}
-              {@const name = nameOf(take)}
-              {@const model = modelName(take)}
-              <label
-                class="tile"
-                title={`${name}（${takeHint(take, offered(take))}）`}
-                ondblclick={() => pressedTwice(take)}
-                use:menuOpener={(pick) => openMenu(take.n, pick)}
-              >
-                <input
-                  type="radio"
-                  name={`frame-${job.id}`}
-                  value={take.n}
-                  checked={take.n === at.n}
-                  aria-label={`最後のコマ・${name}`}
-                  onchange={() => void turn(take.n)}
-                  onkeydown={(event) => {
-                    if (event.key === "Enter") {
-                      event.preventDefault();
-                      pressedTwice(take);
-                    }
-                  }}
-                />
-                <video
-                  class={job.shape}
-                  src={takeFile(job, take.n)}
-                  preload="metadata"
-                  muted
-                  playsinline
-                  bind:this={tiles[take.n]}
-                  onloadedmetadata={(event) => toEnd(event.currentTarget)}
-                  ondurationchange={(event) => toEnd(event.currentTarget)}
-                ></video>
-                <span class="tag" aria-hidden="true">
-                  <span class="n" class:adopted={take.n === job.using}
-                    >{take.n}</span
-                  >
-                  {#if model}
-                    <span class="model">{model}</span>
-                  {/if}
-                </span>
-              </label>
-            {/each}
-          </div>
-        </div>
-      {:else if atMade && still}
-        <a
-          class="still"
-          class:cutout={at.cutout_from !== undefined}
-          href={made}
-          target="_blank"
-          rel="noreferrer"
-        >
-          <img
-            src={made}
-            alt="出来た静止画（別の窓で開く）"
-            onload={(event) => {
-              const { naturalWidth, naturalHeight } =
-                event.currentTarget as HTMLImageElement;
-              stillShape =
-                naturalHeight > 0 ? naturalWidth / naturalHeight : null;
-            }}
-          />
-        </a>
-      {:else if atMade}
-        <!-- svelte-ignore a11y_media_has_caption -->
-        <video
-          class={job.shape}
-          src={made}
-          controls
-          playsinline
-          preload="metadata"
-          bind:this={video}
-          ontimeupdate={() => {
-            syncDirectTime(false);
-            syncRippleTime(false);
-          }}
-          onseeked={() => {
-            syncDirectTime(true);
-            syncRippleTime(true);
-          }}
-        ></video>
-      {:else if aside || (anyMade && several)}
-        <div
-          class={[
-            "aside",
-            anyMade && several && (still ? "room" : ["room", job.shape]),
-          ]}
-          style:aspect-ratio={anyMade && several && still && stillShape !== null
-            ? `${stillShape}`
-            : undefined}
-        >
-          {#if aside?.text && aside.text.text !== standing.text}
-            <p
-              class="state-line"
-              class:danger={aside.text.tone === "danger"}
-              class:busy={aside.text.tone === "busy"}
-              role="status"
-            >
-              {#if aside.text.tone === "busy"}
-                <span class="spinner" aria-hidden="true"></span>
-              {:else if aside.text.tone === "danger"}
-                <Icon name="alert-triangle" />
+    <div class="media-col">
+      <div class="media-pane">
+        {#if !grid && atMade}
+          {@const activeModel = takeModel(job, at)?.name ?? null}
+          {@const activeBadges = takeBadges(at)}
+          <div class="media-overlay">
+            <span class="media-chip">
+              <span class="media-dot" aria-hidden="true"></span>
+              <span>テイク {at.n}</span>
+              {#if activeModel}
+                <span class="media-sep">·</span>
+                <span class="media-model">{activeModel}</span>
               {/if}
-              <span>{aside.text.text}</span>
-            </p>
-          {/if}
-          {#if aside?.reason}
-            <details>
-              <summary>理由</summary>
-              <p class="reason">{aside.reason}</p>
-            </details>
-          {/if}
-        </div>
-      {/if}
-    </div>
-
-    <div class="body">
-      <!-- 1. Extra-take strip (anchored right under media so spam-clicking never shifts vertically) -->
-      {#if !isImportedKeyframe && !templated}
-        <div class="reroll-bar" role="group" aria-label="追加テイク">
-          <span class="reroll-label">
-            <span>追加テイク</span>
-            {#if rerollQualityText}
-              <span class="reroll-quality">{rerollQualityText}</span>
+              {#each activeBadges as badge (badge)}
+                <span class="media-sep">·</span>
+                <span>{badge}</span>
+              {/each}
+            </span>
+          </div>
+        {/if}
+        {#if !still && (!isImportedKeyframe || several)}
+          <button
+            class="overlay-btn frames-on"
+            class:in-grid={grid}
+            type="button"
+            aria-label="最後のコマを並べる"
+            title={comparable
+              ? "最後のコマを並べる"
+              : "最後のコマを並べる（出来たテイクが 2 件で使えます）"}
+            aria-pressed={comparable && shelf.lastFrames}
+            disabled={!comparable}
+            onclick={toggleFrames}
+          >
+            <Icon name="layout-grid" />
+            <span>最後のコマ一覧</span>
+          </button>
+        {/if}
+        {#if grid}
+          <div class="frames-wrap">
+            <div class="frames-bar">
+              <span class="frames-title"
+                >最後のコマ一覧（{frames.length} 件）</span
+              >
+              <button
+                class="btn quiet frames-close"
+                type="button"
+                onclick={toggleFrames}
+              >
+                <Icon name="x" />
+                <span>動画に戻る</span>
+              </button>
+            </div>
+            <div
+              class={["frames", job.shape]}
+              role="group"
+              aria-label="最後のコマ"
+            >
+              {#each frames as take (take.n)}
+                {@const name = nameOf(take)}
+                {@const model = modelName(take)}
+                <label
+                  class="tile"
+                  title={`${name}（${takeHint(take, offered(take))}）`}
+                  ondblclick={() => pressedTwice(take)}
+                  use:menuOpener={(pick) => openMenu(take.n, pick)}
+                >
+                  <input
+                    type="radio"
+                    name={`frame-${job.id}`}
+                    value={take.n}
+                    checked={take.n === at.n}
+                    aria-label={`最後のコマ・${name}`}
+                    onchange={() => void turn(take.n)}
+                    onkeydown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        pressedTwice(take);
+                      }
+                    }}
+                  />
+                  <video
+                    class={job.shape}
+                    src={takeFile(job, take.n)}
+                    preload="metadata"
+                    muted
+                    playsinline
+                    bind:this={tiles[take.n]}
+                    onloadedmetadata={(event) => toEnd(event.currentTarget)}
+                    ondurationchange={(event) => toEnd(event.currentTarget)}
+                  ></video>
+                  <span class="tag" aria-hidden="true">
+                    <span class="n" class:adopted={take.n === job.using}
+                      >{take.n}</span
+                    >
+                    {#if model}
+                      <span class="model">{model}</span>
+                    {/if}
+                  </span>
+                </label>
+              {/each}
+            </div>
+          </div>
+        {:else if atMade && still}
+          <a
+            class="still"
+            class:cutout={at.cutout_from !== undefined}
+            href={made}
+            target="_blank"
+            rel="noreferrer"
+          >
+            <img
+              src={made}
+              alt="出来た静止画（別の窓で開く）"
+              onload={(event) => {
+                const { naturalWidth, naturalHeight } =
+                  event.currentTarget as HTMLImageElement;
+                stillShape =
+                  naturalHeight > 0 ? naturalWidth / naturalHeight : null;
+              }}
+            />
+          </a>
+        {:else if atMade}
+          <!-- svelte-ignore a11y_media_has_caption -->
+          <video
+            class={job.shape}
+            src={made}
+            controls
+            playsinline
+            preload="metadata"
+            bind:this={video}
+            ontimeupdate={() => {
+              syncDirectTime(false);
+              syncRippleTime(false);
+            }}
+            onseeked={() => {
+              syncDirectTime(true);
+              syncRippleTime(true);
+            }}
+          ></video>
+        {:else if aside || (anyMade && several)}
+          <div
+            class={[
+              "aside",
+              anyMade && several && (still ? "room" : ["room", job.shape]),
+            ]}
+            style:aspect-ratio={anyMade &&
+            several &&
+            still &&
+            stillShape !== null
+              ? `${stillShape}`
+              : undefined}
+          >
+            {#if aside?.text && aside.text.text !== standing.text}
+              <p
+                class="state-line"
+                class:danger={aside.text.tone === "danger"}
+                class:busy={aside.text.tone === "busy"}
+                role="status"
+              >
+                {#if aside.text.tone === "busy"}
+                  <span class="spinner" aria-hidden="true"></span>
+                {:else if aside.text.tone === "danger"}
+                  <Icon name="alert-triangle" />
+                {/if}
+                <span>{aside.text.text}</span>
+              </p>
             {/if}
-          </span>
-          <button
-            class="reroll-btn"
-            type="button"
-            disabled={!atOffered}
-            title={atOffered
-              ? "同じモデル・同じ品質でもう 1 テイク撮る"
-              : `追加テイク（${UNOFFERED}）`}
-            onclick={() =>
-              onagain(
-                takeModel(job, at)?.name ?? null,
-                takeQualityOpts(job, at, 1),
-              )}
-          >
-            ＋1
-          </button>
-          <button
-            class="reroll-btn"
-            type="button"
-            disabled={!atOffered}
-            title={atOffered
-              ? "同じモデル・同じ品質で 3 テイクまとめて撮る"
-              : `追加テイク（${UNOFFERED}）`}
-            onclick={() =>
-              onagain(
-                takeModel(job, at)?.name ?? null,
-                takeQualityOpts(job, at, 3),
-              )}
-          >
-            ＋3
-          </button>
-          {#if others.length > 1}
-            <button
-              class="reroll-btn"
-              type="button"
-              title="全モデルで 1 巡ずつ（同じ品質のまま）追加する"
-              onclick={() => onwith(others, takeQualityOpts(job, at, 1))}
-            >
-              全モデル ＋1 巡
-            </button>
-            <button
-              class="reroll-btn"
-              type="button"
-              aria-haspopup="menu"
-              aria-expanded={models !== null}
-              bind:this={another}
-              onclick={toggleModels}
-            >
-              <Icon name="layers" />
-              <span>別モデル</span>
-            </button>
-          {/if}
-        </div>
-      {/if}
+            {#if aside?.reason}
+              <details>
+                <summary>理由</summary>
+                <p class="reason">{aside.reason}</p>
+              </details>
+            {/if}
+          </div>
+        {/if}
+      </div>
 
-      <!-- 2. Take-level actions (only for the currently displayed take) -->
       {#if anyMade}
-        <div class="next-bar" role="group" aria-label="このテイクへの操作">
+        <div class="frame-strip" role="group" aria-label="コマと書き出し操作">
           {#if !still}
             <button
-              class="act-btn adopt-btn"
-              class:active={adoptedAt && atMade}
+              class="btn strip-btn"
               type="button"
-              disabled={!atMade || adoptedAt}
-              title={atMade ? undefined : "出来たテイクで使えます"}
-              onclick={() => onchoose(at.n)}
+              disabled={!atMade || grid || creatingKf}
+              title={!atMade
+                ? "出来たテイクで使えます"
+                : grid
+                  ? "動画表示に戻すと今のコマを切り出せます"
+                  : "再生位置のコマをそのまま作業場へ KF候補として追加する"}
+              onclick={() => void captureForKeyframe("current")}
             >
-              <Icon name="check" />
-              <span>{adoptedAt && atMade ? "採用中" : "採用"}</span>
+              <Icon name="scissors" />
+              <span>今のコマで KF候補作成</span>
             </button>
-            {#if settlable}
-              <button
-                class="act-btn"
-                type="button"
-                title="このテイクを本採用し、ほかのテイクを消す"
-                onclick={() => onsettle(at.n)}
-              >
-                <span>本採用（他を消す）</span>
-              </button>
-            {/if}
-            <button
-              class="act-btn"
-              type="button"
-              title="プロンプトや条件を作成窓口へ読み込み直してリテイクする"
-              onclick={onedit}
-            >
-              <Icon name="pencil" />
-              <span>リテイク</span>
-            </button>
-            {#if finish1mpable && onfinish1mp}
-              <button
-                class="act-btn"
-                type="button"
-                title={at.sample_steps === undefined
-                  ? `${shelf.roughUpscale ?? "SeedVR2"} で 1MP 動画へ高解像度化する`
-                  : `同じ seed で標準ステップ清書し、続けて ${shelf.roughUpscale ?? "SeedVR2"} で 1MP 化する`}
-                onclick={() => onfinish1mp(at.n)}
-              >
-                <Icon name="sparkles" />
-                <span
-                  >{at.sample_steps === undefined
-                    ? "1MP 化"
-                    : "清書して 1MP 化"}</span
-                >
-              </button>
-            {:else if chainable}
-              <button
-                class="act-btn"
-                type="button"
-                title="標準ステップ清書・解像度 2 倍化を選んでキューに入れる"
-                onclick={() => (refining = at.n)}
-              >
-                <Icon name="sparkles" />
-                <span>清書</span>
-              </button>
-            {:else}
-              {#if refinable}
-                <button
-                  class="act-btn"
-                  type="button"
-                  title="同じ seed・モデル・解像度のまま標準ステップ数で清書する"
-                  onclick={() => onrefine(at.n)}
-                >
-                  <Icon name="sparkles" />
-                  <span>清書</span>
-                </button>
-              {/if}
-              {#if upscalable}
-                <button
-                  class="act-btn"
-                  type="button"
-                  title={`${(isRoughVideo(job) ? shelf.roughUpscale : shelf.cutUpscale) ?? "SeedVR2"} で解像度を 2 倍に高解像度化する`}
-                  onclick={() => onupscale(at.n)}
-                >
-                  <Icon name="maximize-2" />
-                  <span>2 倍化</span>
-                </button>
-              {/if}
-            {/if}
             {#if cutVideo}
               <button
-                class="act-btn"
-                class:active={milestone}
-                type="button"
-                aria-pressed={milestone}
-                title="この本動画カットを仕上げ完了にし、通し再生・書き出しの本命にする"
-                onclick={toggleMilestone}
-              >
-                <Icon name={milestone ? "star-filled" : "star"} />
-                <span>{milestone ? "カット OK 済み" : "カット OK"}</span>
-              </button>
-            {/if}
-            {#if canDirect}
-              <button
-                class="act-btn"
-                class:active={directOpen}
-                type="button"
-                aria-expanded={directOpen}
-                disabled={!atMade || grid}
-                title={!atMade
-                  ? "出来たテイクで使えます"
-                  : grid
-                    ? "動画表示に戻すと演技指導できます"
-                    : "停止コマの時刻に日本語の演技指導を差し込んでリテイクする"}
-                onclick={() => void toggleDirect()}
-              >
-                <Icon name="megaphone" />
-                <span>演技指導</span>
-              </button>
-            {/if}
-            {#if canRipple}
-              <button
-                class="act-btn"
-                class:active={rippleOpen}
-                type="button"
-                aria-expanded={rippleOpen}
-                disabled={!atMade || grid}
-                title={!atMade
-                  ? "出来たテイクで使えます"
-                  : grid
-                    ? "動画表示に戻すとコマ編集できます"
-                    : "編集済み静止画をアンカーにして動画全体へ伝播リテイクする"}
-                onclick={() => void toggleRipple()}
-              >
-                <Icon name="wand" />
-                <span>コマ編集</span>
-              </button>
-            {/if}
-            <span class="kf-actions">
-              <button
-                class="act-btn"
-                type="button"
-                disabled={!atMade || grid || creatingKf}
-                title={!atMade
-                  ? "出来たテイクで使えます"
-                  : grid
-                    ? "動画表示に戻すと今のコマを切り出せます"
-                    : "再生位置のコマをそのまま作業場へ KF候補として追加する"}
-                onclick={() => void captureForKeyframe("current")}
-              >
-                <Icon name="scissors" />
-                <span>今のコマで KF候補作成</span>
-              </button>
-              <button
-                class="act-btn"
-                class:focus-cta={!cutVideo}
+                class="btn strip-btn"
                 type="button"
                 disabled={!atMade || creatingKf}
                 title={atMade
@@ -1643,11 +1465,12 @@
                 <Icon name="image-plus" />
                 <span>最終コマで KF候補作成</span>
               </button>
-            </span>
+            {/if}
             {#if info.image_desk}
               <button
-                class="act-btn"
+                class="btn quiet strip-btn strip-right"
                 type="button"
+                aria-label="今のコマを image-desk へ預ける"
                 disabled={!atMade || grid || creatingKf}
                 title={!atMade
                   ? "出来たテイクで使えます"
@@ -1657,107 +1480,13 @@
                 onclick={() => void depositFrame()}
               >
                 <Icon name="corner-up-right" />
-                <span>今のコマを image-desk へ預ける</span>
+                <span>image-desk へ預ける</span>
               </button>
             {/if}
           {:else}
-            <button
-              class="act-btn"
-              class:active={milestone}
-              type="button"
-              aria-pressed={milestone}
-              title="この静止画を絵コンテの KF（キーフレーム）に採用する"
-              onclick={toggleMilestone}
-            >
-              <Icon name={milestone ? "star-filled" : "star"} />
-              <span>{milestone ? "KF 採用済み" : "KF に採用"}</span>
-            </button>
-            {#if several}
-              <button
-                class="act-btn adopt-btn"
-                class:active={adoptedAt && atMade}
-                type="button"
-                disabled={!atMade || adoptedAt}
-                title={atMade ? undefined : "出来たテイクで使えます"}
-                onclick={() => onchoose(at.n)}
-              >
-                <Icon name="check" />
-                <span>{adoptedAt && atMade ? "採用中" : "採用"}</span>
-              </button>
-            {/if}
-            {#if settlable}
-              <button
-                class="act-btn"
-                type="button"
-                title="このテイクを本採用し、ほかのテイクを消す"
-                onclick={() => onsettle(at.n)}
-              >
-                <span>本採用（他を消す）</span>
-              </button>
-            {/if}
-            {#if upscalable}
-              <button
-                class="act-btn"
-                type="button"
-                title="Kandinsky ImageSR 2.0 で静止画の解像度を 2 倍に高解像度化する"
-                onclick={() => onupscale(at.n)}
-              >
-                <Icon name="maximize-2" />
-                <span>2 倍化</span>
-              </button>
-            {/if}
-            {#if removableBackground && onremoveBackground}
-              <button
-                class="act-btn"
-                type="button"
-                title="BEN3 で静止画の背景を切り抜いて透過 PNG にする"
-                onclick={() => onremoveBackground(at.n)}
-              >
-                <Icon name="scissors" />
-                <span>背景除去</span>
-              </button>
-            {/if}
-            <button
-              class="act-btn"
-              type="button"
-              disabled={!atMade}
-              title={atMade
-                ? "この静止画を元画像にして、もう 1 段階補正する"
-                : "出来たテイクで使えます"}
-              onclick={() => onrefineStill(at.n)}
-            >
-              <Icon name="image-plus" />
-              <span>もう 1 段補正</span>
-            </button>
-            <button
-              class="act-btn"
-              type="button"
-              disabled={!atMade}
-              title={atMade
-                ? "この静止画を開始画にしてラフ動画を撮る"
-                : "出来たテイクで使えます"}
-              onclick={() => ongachaFromStill(at.n)}
-            >
-              <Icon name="sparkles" />
-              <span>ここからラフ動画</span>
-            </button>
-            {#if onorbitFromStill && info.video_loras?.some((lora) => lora.orbit)}
-              <button
-                class="act-btn"
-                type="button"
-                disabled={!atMade}
-                title={atMade
-                  ? "この静止画の周囲をカメラが 360° 回転するターンテーブル動画の条件をセットする"
-                  : "出来たテイクで使えます"}
-                onclick={() => onorbitFromStill(at.n)}
-              >
-                <Icon name="refresh-cw" />
-                <span>360° 回転</span>
-              </button>
-            {/if}
             {#if info.image_desk}
               <button
-                class="act-btn"
+                class="btn quiet strip-btn"
                 type="button"
                 disabled={!atMade}
                 title={atMade
@@ -1776,7 +1505,7 @@
             {/if}
             {#if atMade}
               <a
-                class="act-btn"
+                class="btn strip-btn strip-right"
                 href={saved.href}
                 download={saved.name}
                 title="この静止画を PNG で保存する"
@@ -1785,6 +1514,278 @@
                 <span>保存</span>
               </a>
             {/if}
+          {/if}
+        </div>
+      {/if}
+    </div>
+
+    <div class="body">
+      <!-- 1. Decision & finishing card (single Primary CTA + secondary editing actions) -->
+      {#if anyMade}
+        <div
+          class="detail-card decision-card"
+          role="group"
+          aria-label="このテイクへの操作"
+        >
+          <div class="card-head">
+            <h3 class="card-title">
+              {!still && !cutVideo ? "次のステップ" : "判定と仕上げ"}
+            </h3>
+            {#if (!still || several) && atMade}
+              {#if adoptedAt}
+                <span class="adopted-chip" role="status">
+                  <Icon name="check" />
+                  <span>採用中（テイク {at.n}）</span>
+                </span>
+              {:else}
+                <button
+                  class="btn compact adopt-btn"
+                  type="button"
+                  onclick={() => onchoose(at.n)}
+                >
+                  <Icon name="check" />
+                  <span>採用</span>
+                </button>
+              {/if}
+            {/if}
+          </div>
+
+          {#if !still}
+            <div class="decision-primary">
+              {#if cutVideo}
+                <button
+                  class="btn primary cta-main"
+                  class:confirmed={milestone}
+                  type="button"
+                  aria-pressed={milestone}
+                  title="この本動画カットを仕上げ完了にし、通し再生・書き出しの本命にする"
+                  onclick={toggleMilestone}
+                >
+                  <Icon name={milestone ? "star-filled" : "star"} />
+                  <span>{milestone ? "カット OK 済み" : "カット OK"}</span>
+                </button>
+                {#if chainable}
+                  <button
+                    class="btn cta-side"
+                    type="button"
+                    title="標準ステップ清書・解像度 2 倍化を選んでキューに入れる"
+                    onclick={() => (refining = at.n)}
+                  >
+                    <Icon name="sparkles" />
+                    <span>清書</span>
+                  </button>
+                {:else if refinable}
+                  <button
+                    class="btn cta-side"
+                    type="button"
+                    title="同じ seed・モデル・解像度のまま標準ステップ数で清書する"
+                    onclick={() => onrefine(at.n)}
+                  >
+                    <Icon name="sparkles" />
+                    <span>清書</span>
+                  </button>
+                {:else if upscalable}
+                  <button
+                    class="btn cta-side"
+                    type="button"
+                    title={`${shelf.cutUpscale ?? "SeedVR2"} で解像度を 2 倍に高解像度化する`}
+                    onclick={() => onupscale(at.n)}
+                  >
+                    <Icon name="maximize-2" />
+                    <span>2 倍化</span>
+                  </button>
+                {/if}
+              {:else}
+                <button
+                  class="btn primary cta-main"
+                  type="button"
+                  disabled={!atMade || creatingKf}
+                  title={atMade
+                    ? "最終コマをそのまま作業場へ KF候補として追加する"
+                    : "出来たテイクで使えます"}
+                  onclick={() => void captureForKeyframe("last")}
+                >
+                  <Icon name="image-plus" />
+                  <span>最終コマで KF候補作成</span>
+                </button>
+              {/if}
+            </div>
+
+            <div class="decision-secondary">
+              {#if !cutVideo}
+                {#if finish1mpable && onfinish1mp}
+                  <button
+                    class="act-btn"
+                    type="button"
+                    title={at.sample_steps === undefined
+                      ? `${shelf.roughUpscale ?? "SeedVR2"} で 1MP 動画へ高解像度化する`
+                      : `同じ seed で標準ステップ清書し、続けて ${shelf.roughUpscale ?? "SeedVR2"} で 1MP 化する`}
+                    onclick={() => onfinish1mp(at.n)}
+                  >
+                    <Icon name="sparkles" />
+                    <span
+                      >{at.sample_steps === undefined
+                        ? "1MP 化"
+                        : "清書して 1MP 化"}</span
+                    >
+                  </button>
+                {:else if chainable}
+                  <button
+                    class="act-btn"
+                    type="button"
+                    title="標準ステップ清書・解像度 2 倍化を選んでキューに入れる"
+                    onclick={() => (refining = at.n)}
+                  >
+                    <Icon name="sparkles" />
+                    <span>清書</span>
+                  </button>
+                {:else}
+                  {#if refinable}
+                    <button
+                      class="act-btn"
+                      type="button"
+                      title="同じ seed・モデル・解像度のまま標準ステップ数で清書する"
+                      onclick={() => onrefine(at.n)}
+                    >
+                      <Icon name="sparkles" />
+                      <span>清書</span>
+                    </button>
+                  {/if}
+                  {#if upscalable}
+                    <button
+                      class="act-btn"
+                      type="button"
+                      title={`${shelf.roughUpscale ?? "SeedVR2"} で解像度を 2 倍に高解像度化する`}
+                      onclick={() => onupscale(at.n)}
+                    >
+                      <Icon name="maximize-2" />
+                      <span>2 倍化</span>
+                    </button>
+                  {/if}
+                {/if}
+              {/if}
+              <button
+                class="act-btn"
+                type="button"
+                title="プロンプトや条件を作成窓口へ読み込み直してリテイクする"
+                onclick={onedit}
+              >
+                <Icon name="pencil" />
+                <span>リテイク</span>
+              </button>
+              {#if canDirect}
+                <button
+                  class="act-btn"
+                  class:active={directOpen}
+                  type="button"
+                  aria-expanded={directOpen}
+                  disabled={!atMade || grid}
+                  title={!atMade
+                    ? "出来たテイクで使えます"
+                    : grid
+                      ? "動画表示に戻すと演技指導できます"
+                      : "停止コマの時刻に日本語の演技指導を差し込んでリテイクする"}
+                  onclick={() => void toggleDirect()}
+                >
+                  <Icon name="megaphone" />
+                  <span>演技指導</span>
+                </button>
+              {/if}
+              {#if canRipple}
+                <button
+                  class="act-btn"
+                  class:active={rippleOpen}
+                  type="button"
+                  aria-expanded={rippleOpen}
+                  disabled={!atMade || grid}
+                  title={!atMade
+                    ? "出来たテイクで使えます"
+                    : grid
+                      ? "動画表示に戻すとコマ編集できます"
+                      : "編集済み静止画をアンカーにして動画全体へ伝播リテイクする"}
+                  onclick={() => void toggleRipple()}
+                >
+                  <Icon name="wand" />
+                  <span>コマ編集</span>
+                </button>
+              {/if}
+            </div>
+          {:else}
+            <div class="decision-primary">
+              <button
+                class="btn primary cta-main"
+                class:confirmed={milestone}
+                type="button"
+                aria-pressed={milestone}
+                title="この静止画を絵コンテの KF（キーフレーム）に採用する"
+                onclick={toggleMilestone}
+              >
+                <Icon name={milestone ? "star-filled" : "star"} />
+                <span>{milestone ? "KF 採用済み" : "KF に採用"}</span>
+              </button>
+            </div>
+            <div class="decision-secondary">
+              {#if upscalable}
+                <button
+                  class="act-btn"
+                  type="button"
+                  title="Kandinsky ImageSR 2.0 で静止画の解像度を 2 倍に高解像度化する"
+                  onclick={() => onupscale(at.n)}
+                >
+                  <Icon name="maximize-2" />
+                  <span>2 倍化</span>
+                </button>
+              {/if}
+              {#if removableBackground && onremoveBackground}
+                <button
+                  class="act-btn"
+                  type="button"
+                  title="BEN3 で静止画の背景を切り抜いて透過 PNG にする"
+                  onclick={() => onremoveBackground(at.n)}
+                >
+                  <Icon name="scissors" />
+                  <span>背景除去</span>
+                </button>
+              {/if}
+              <button
+                class="act-btn"
+                type="button"
+                disabled={!atMade}
+                title={atMade
+                  ? "この静止画を元画像にして、もう 1 段階補正する"
+                  : "出来たテイクで使えます"}
+                onclick={() => onrefineStill(at.n)}
+              >
+                <Icon name="image-plus" />
+                <span>もう 1 段補正</span>
+              </button>
+              <button
+                class="act-btn"
+                type="button"
+                disabled={!atMade}
+                title={atMade
+                  ? "この静止画を開始画にしてラフ動画を撮る"
+                  : "出来たテイクで使えます"}
+                onclick={() => ongachaFromStill(at.n)}
+              >
+                <Icon name="sparkles" />
+                <span>ここからラフ動画</span>
+              </button>
+              {#if onorbitFromStill && info.video_loras?.some((lora) => lora.orbit)}
+                <button
+                  class="act-btn"
+                  type="button"
+                  disabled={!atMade}
+                  title={atMade
+                    ? "この静止画の周囲をカメラが 360° 回転するターンテーブル動画の条件をセットする"
+                    : "出来たテイクで使えます"}
+                  onclick={() => onorbitFromStill(at.n)}
+                >
+                  <Icon name="refresh-cw" />
+                  <span>360° 回転</span>
+                </button>
+              {/if}
+            </div>
           {/if}
         </div>
       {/if}
@@ -2247,168 +2248,270 @@
         </label>
       {/snippet}
 
-      <!-- 3. Takes strip + last-frames comparison grid toggle -->
+      <!-- 2. Takes & extra-take card -->
       {#if !isImportedKeyframe || several}
-        <div class="takes-row">
-          <div class="takes grouped" role="group" aria-label="テイク">
-            {#each groups as group (group.key)}
-              {@const [first, ...rest] = group.takes}
-              <span class="group">
-                <span class="lead">
-                  <span class="model" title={group.name} aria-hidden="true"
-                    >{group.name}</span
-                  >
-                  {@render pick(first)}
-                </span>
-                {#each rest as take (take.n)}
-                  {@render pick(take)}
-                {/each}
-              </span>
-            {/each}
+        <section class="detail-card takes-card" aria-label="テイク一覧">
+          <div class="card-head">
+            <h3 class="card-title">テイク一覧</h3>
+            <span class="card-meta">
+              完了 {doneCount} / 全 {job.takes.length} テイク
+            </span>
           </div>
-          {#if !still}
-            <button
-              class="icon-btn frames-on"
-              type="button"
-              aria-label="最後のコマを並べる"
-              title={comparable
-                ? "最後のコマを並べる"
-                : "最後のコマを並べる（出来たテイクが 2 件で使えます）"}
-              aria-pressed={comparable && shelf.lastFrames}
-              disabled={!comparable}
-              onclick={toggleFrames}
-            >
-              <Icon name="layout-grid" />
-            </button>
+          <div class="takes-row">
+            <div class="takes grouped" role="group" aria-label="テイク">
+              {#each groups as group (group.key)}
+                {@const [first, ...rest] = group.takes}
+                <span class="group">
+                  <span class="lead">
+                    <span class="model" title={group.name} aria-hidden="true"
+                      >{group.name}</span
+                    >
+                    {@render pick(first)}
+                  </span>
+                  {#each rest as take (take.n)}
+                    {@render pick(take)}
+                  {/each}
+                </span>
+              {/each}
+            </div>
+          </div>
+
+          {#if !isImportedKeyframe && !templated}
+            <div class="reroll-bar" role="group" aria-label="追加テイク">
+              <span class="reroll-label">
+                <span>追加撮影</span>
+                {#if rerollQualityText}
+                  <span class="reroll-quality">{rerollQualityText}</span>
+                {/if}
+              </span>
+              <button
+                class="reroll-btn"
+                type="button"
+                disabled={!atOffered}
+                title={atOffered
+                  ? "同じモデル・同じ品質でもう 1 テイク撮る"
+                  : `追加テイク（${UNOFFERED}）`}
+                onclick={() =>
+                  onagain(
+                    takeModel(job, at)?.name ?? null,
+                    takeQualityOpts(job, at, 1),
+                  )}
+              >
+                ＋1
+              </button>
+              <button
+                class="reroll-btn"
+                type="button"
+                disabled={!atOffered}
+                title={atOffered
+                  ? "同じモデル・同じ品質で 3 テイクまとめて撮る"
+                  : `追加テイク（${UNOFFERED}）`}
+                onclick={() =>
+                  onagain(
+                    takeModel(job, at)?.name ?? null,
+                    takeQualityOpts(job, at, 3),
+                  )}
+              >
+                ＋3
+              </button>
+              {#if others.length > 1}
+                <button
+                  class="reroll-btn"
+                  type="button"
+                  title="全モデルで 1 巡ずつ（同じ品質のまま）追加する"
+                  onclick={() => onwith(others, takeQualityOpts(job, at, 1))}
+                >
+                  全モデル ＋1 巡
+                </button>
+                <button
+                  class="reroll-btn"
+                  type="button"
+                  aria-haspopup="menu"
+                  aria-expanded={models !== null}
+                  bind:this={another}
+                  onclick={toggleModels}
+                >
+                  <Icon name="layers" />
+                  <span>別モデル</span>
+                </button>
+              {/if}
+            </div>
           {/if}
-        </div>
+        </section>
       {/if}
 
-      <!-- 4. Technical details & reference pictures (collapsed by default) -->
-      {#if pictures.length > 0 || (job.ripple?.anchors.length ?? 0) > 0 || job.failure || job.prompt || (job.clip_prompts?.length ?? 0) > 0 || (job.refmods?.length ?? 0) > 0 || (job.loras?.length ?? 0) > 0 || job.control_video || job.bgm || job.speech || with_ || several}
-        <details>
-          <summary>詳しく</summary>
-          {#if pictures.length > 0 || (job.ripple?.anchors.length ?? 0) > 0}
-            <div class="used-row">
-              {#each pictures as picture (picture.file)}
-                <figure class="used-item">
-                  <img
-                    class="used"
-                    src={`/api/jobs/${job.id}/pictures/${thumbName(picture.file)}`}
-                    alt={picture.label}
-                    title={picture.label}
-                  />
-                  <figcaption>{picture.label}</figcaption>
-                </figure>
-              {/each}
-              {#each job.ripple?.anchors ?? [] as anchor, k (anchor.file)}
-                {@const label = `アンカー ${k + 1}（${anchor.time_secs.toFixed(1)}秒・${anchor.frame}f）`}
-                <figure class="used-item">
-                  <img
-                    class="used"
-                    src={`/api/jobs/${job.id}/pictures/${thumbName(anchor.file)}`}
-                    alt={label}
-                    title={label}
-                  />
-                  <figcaption>{label}</figcaption>
-                </figure>
-              {/each}
-            </div>
-          {/if}
-          {#if job.failure && !several}
-            <p class="reason">{job.failure.message}</p>
-          {/if}
-          {#if steps.length > 1}
-            {#each steps as step, k (k)}
-              <p class="said">
-                {k + 1} 行目{stepModels[k] ? `（${stepModels[k]}）` : ""}
+      <!-- 3. Prompt, composition & technical details card -->
+      <section class="detail-card prompt-card" aria-label="撮影指示・構成">
+        <div class="card-head">
+          <h3 class="card-title">撮影指示・構成</h3>
+          <span class="card-meta">seed {at.seed}</span>
+        </div>
+
+        {#if standing.text}
+          <div
+            class="state-line"
+            class:danger={standing.tone === "danger"}
+            class:busy={standing.tone === "busy"}
+            role="status"
+          >
+            {#if standing.tone === "busy"}
+              <span class="spinner" aria-hidden="true"></span>
+            {:else if standing.tone === "danger"}
+              <Icon name="alert-triangle" />
+            {/if}
+            <span>{standing.text}</span>
+          </div>
+        {/if}
+
+        <div class="prompt-body">
+          {#if steps.length === 1 && job.setting}
+            <p class="words"><span class="part">設定</span>{job.setting}</p>
+            {#if job.instruction}
+              <p class="words">
+                <span class="part">タイムライン</span>{job.instruction}
               </p>
-              {#if step.prompt}
-                <pre>{step.prompt}</pre>
-              {/if}
+            {/if}
+          {:else if steps.length === 1}
+            <p class="words">
+              {job.instruction ||
+                job.setting ||
+                (isImportedKeyframe ? "画像から追加したキーフレーム" : "")}
+            </p>
+          {:else}
+            <ol class="words steps">
+              {#each steps as step, k (k)}
+                <li>{step.instruction || "（設定画だけ）"}</li>
+              {/each}
+            </ol>
+          {/if}
+        </div>
+
+        {#if pictures.length > 0 || (job.ripple?.anchors.length ?? 0) > 0}
+          <div class="used-row">
+            {#each pictures as picture (picture.file)}
+              <figure class="used-item">
+                <img
+                  class="used"
+                  src={`/api/jobs/${job.id}/pictures/${thumbName(picture.file)}`}
+                  alt={picture.label}
+                  title={picture.label}
+                />
+                <figcaption>{picture.label}</figcaption>
+              </figure>
             {/each}
-            {#if still && midway.length > 0}
-              <div class="midway">
-                {#each midway as url, k (url)}
-                  <a href={url} target="_blank" rel="noopener">
-                    <img src={url} alt={`${k + 1} 行目で出来た絵`} />
-                  </a>
+            {#each job.ripple?.anchors ?? [] as anchor, k (anchor.file)}
+              {@const label = `アンカー ${k + 1}（${anchor.time_secs.toFixed(1)}秒・${anchor.frame}f）`}
+              <figure class="used-item">
+                <img
+                  class="used"
+                  src={`/api/jobs/${job.id}/pictures/${thumbName(anchor.file)}`}
+                  alt={label}
+                  title={label}
+                />
+                <figcaption>{label}</figcaption>
+              </figure>
+            {/each}
+          </div>
+        {/if}
+
+        {#if job.failure || job.prompt || (job.clip_prompts?.length ?? 0) > 0 || (job.refmods?.length ?? 0) > 0 || (job.loras?.length ?? 0) > 0 || job.control_video || job.bgm || job.speech || with_ || several}
+          <details class="tech-details">
+            <summary>詳しく</summary>
+            {#if job.failure && !several}
+              <p class="reason">{job.failure.message}</p>
+            {/if}
+            {#if steps.length > 1}
+              {#each steps as step, k (k)}
+                <p class="said">
+                  {k + 1} 行目{stepModels[k] ? `（${stepModels[k]}）` : ""}
+                </p>
+                {#if step.prompt}
+                  <pre>{step.prompt}</pre>
+                {/if}
+              {/each}
+              {#if still && midway.length > 0}
+                <div class="midway">
+                  {#each midway as url, k (url)}
+                    <a href={url} target="_blank" rel="noopener">
+                      <img src={url} alt={`${k + 1} 行目で出来た絵`} />
+                    </a>
+                  {/each}
+                </div>
+              {/if}
+            {:else if !still && job.clip_prompts && job.clip_prompts.length > 1}
+              {#each job.clip_prompts as clipPrompt, k (k)}
+                <p class="said">クリップ {k + 1}</p>
+                <pre>{clipPrompt}</pre>
+              {/each}
+            {:else}
+              {#if job.prompt}
+                <pre>{job.prompt}</pre>
+              {/if}
+            {/if}
+            {#if several}
+              <div class="lines">
+                {#each job.takes as take (take.n)}
+                  <p class="meta">{takeLine(take, modelName(take))}</p>
                 {/each}
               </div>
+            {:else if tookLine(at)}
+              <p class="lines meta">{tookLine(at)}</p>
             {/if}
-          {:else if !still && job.clip_prompts && job.clip_prompts.length > 1}
-            {#each job.clip_prompts as clipPrompt, k (k)}
-              <p class="said">クリップ {k + 1}</p>
-              <pre>{clipPrompt}</pre>
-            {/each}
-          {:else}
-            {#if job.prompt}
-              <pre>{job.prompt}</pre>
+            {#if job.background && job.background !== "scene"}
+              <p class="lines meta">背景：{backgroundLabel(job.background)}</p>
             {/if}
-          {/if}
-          {#if several}
-            <div class="lines">
-              {#each job.takes as take (take.n)}
-                <p class="meta">{takeLine(take, modelName(take))}</p>
-              {/each}
-            </div>
-          {:else if tookLine(at)}
-            <p class="lines meta">{tookLine(at)}</p>
-          {/if}
-          {#if job.background && job.background !== "scene"}
-            <p class="lines meta">背景：{backgroundLabel(job.background)}</p>
-          {/if}
-          {#if job.refmods && job.refmods.length > 0}
-            <p class="lines meta">RefMod：{job.refmods.join("・")}</p>
-          {/if}
-          {#if job.loras && job.loras.length > 0}
-            <p class="lines meta">LoRA：{job.loras.join("・")}</p>
-          {/if}
-          {#if job.control_video}
-            <p class="lines meta">
-              お手本動画：<a
-                href={`/api/jobs/${job.id}/control`}
-                target="_blank"
-                rel="noopener"
-                >{job.control_video.name ?? job.control_video.file}</a
-              >（{job.control_video.frames}f・強度 {job.control_video
-                .strength}）
-            </p>
-          {/if}
-          {#if job.bgm}
-            <p class="lines meta">
-              BGM：<a
-                href={`/api/jobs/${job.id}/bgm`}
-                target="_blank"
-                rel="noopener">{job.bgm.name ?? job.bgm.file}</a
-              >{job.bgm.start_secs && job.bgm.start_secs > 0
-                ? `（開始 ${job.bgm.start_secs} 秒）`
-                : ""}
-            </p>
-          {/if}
-          {#if job.speech}
-            <div class="lines speech-detail">
-              <p class="meta speech-meta">
-                セリフ音声：<a
-                  href={jobSpeechUrl(job.id)}
+            {#if job.refmods && job.refmods.length > 0}
+              <p class="lines meta">RefMod：{job.refmods.join("・")}</p>
+            {/if}
+            {#if job.loras && job.loras.length > 0}
+              <p class="lines meta">LoRA：{job.loras.join("・")}</p>
+            {/if}
+            {#if job.control_video}
+              <p class="lines meta">
+                お手本動画：<a
+                  href={`/api/jobs/${job.id}/control`}
                   target="_blank"
-                  rel="noopener">{formatSpeechLabel(job.speech)}</a
-                >
+                  rel="noopener"
+                  >{job.control_video.name ?? job.control_video.file}</a
+                >（{job.control_video.frames}f・強度 {job.control_video
+                  .strength}）
               </p>
-              <!-- svelte-ignore a11y_media_has_caption -->
-              <audio
-                class="speech-audio"
-                controls
-                preload="none"
-                src={jobSpeechUrl(job.id)}
-              ></audio>
-            </div>
-          {/if}
-          {#if with_}
-            <p class="lines meta made">{with_}</p>
-          {/if}
-        </details>
-      {/if}
+            {/if}
+            {#if job.bgm}
+              <p class="lines meta">
+                BGM：<a
+                  href={`/api/jobs/${job.id}/bgm`}
+                  target="_blank"
+                  rel="noopener">{job.bgm.name ?? job.bgm.file}</a
+                >{job.bgm.start_secs && job.bgm.start_secs > 0
+                  ? `（開始 ${job.bgm.start_secs} 秒）`
+                  : ""}
+              </p>
+            {/if}
+            {#if job.speech}
+              <div class="lines speech-detail">
+                <p class="meta speech-meta">
+                  セリフ音声：<a
+                    href={jobSpeechUrl(job.id)}
+                    target="_blank"
+                    rel="noopener">{formatSpeechLabel(job.speech)}</a
+                  >
+                </p>
+                <!-- svelte-ignore a11y_media_has_caption -->
+                <audio
+                  class="speech-audio"
+                  controls
+                  preload="none"
+                  src={jobSpeechUrl(job.id)}
+                ></audio>
+              </div>
+            {/if}
+            {#if with_}
+              <p class="lines meta made">{with_}</p>
+            {/if}
+          </details>
+        {/if}
+      </section>
     </div>
   </div>
 
@@ -2474,19 +2577,16 @@
     display: flex
     flex-direction: column
     flex-shrink: 0
-    border: 1px solid var(--c-border)
-    border-radius: var(--radius-md)
-    background: var(--c-surface-raised)
+    gap: var(--sp-3)
+    min-width: 0
 
   .detail-head
     display: flex
     align-items: center
-    gap: var(--sp-1)
+    gap: var(--sp-2)
     min-height: 40px
-    padding: var(--sp-1) var(--sp-2) var(--sp-1) var(--sp-3)
-    border-bottom: 1px solid var(--c-border)
-    border-radius: calc(var(--radius-md) - 1px) calc(var(--radius-md) - 1px) 0 0
-    background: var(--c-wash-raised)
+    padding: 0 0 var(--sp-2)
+    border-bottom: 1px solid var(--c-border-subtle)
 
     .meta
       min-width: 0
@@ -2494,19 +2594,26 @@
       text-overflow: ellipsis
       white-space: nowrap
 
+  .detail-stage-tabs
+    display: inline-flex
+    flex-shrink: 0
+    align-items: center
+
   .role-chip
     flex-shrink: 0
-    padding: 1px 7px
+    padding: 2px 9px
+    border: 1px solid var(--c-border)
     border-radius: var(--radius-full)
-    background: var(--c-wash-base)
+    background: var(--c-surface-raised)
     color: var(--c-muted)
     font-size: var(--fs-xs)
     font-weight: 600
     white-space: nowrap
 
     &.primary
+      border-color: var(--c-accent)
       background: var(--c-accent-subtle)
-      color: var(--c-accent)
+      color: var(--c-accent-ink)
 
     &.archive-chip
       border: 1px solid var(--c-border)
@@ -2517,35 +2624,44 @@
     display: flex
     flex-shrink: 0
     align-items: center
-    gap: 2px
+    gap: 4px
     margin-left: auto
 
-    .icon-btn:disabled
-      opacity: 0.4
-      cursor: default
+    .head-btn
+      width: 30px
+      height: 30px
+      border: 1px solid var(--c-border)
+      background: var(--c-surface-raised)
+      color: var(--c-muted)
 
-      &:hover
-        background: transparent
+      &:hover:not(:disabled)
+        color: var(--c-on-surface)
+        background: var(--c-hover-1)
 
-  .prompt-head
-    display: flex
-    flex-direction: column
-    gap: var(--sp-1)
-    padding: var(--sp-2) var(--sp-3)
-    border-bottom: 1px solid var(--c-border)
+      &:disabled
+        opacity: 0.4
+        cursor: default
 
   p
     margin: 0
 
   .words
     overflow-wrap: anywhere
-    font-size: var(--fs-md)
-    line-height: 1.5
+    font-size: var(--fs-sm)
+    line-height: 1.55
 
   .part
-    margin-right: var(--sp-2)
+    display: inline-block
+    margin-right: 6px
+    padding: 0 6px
+    border: 1px solid var(--c-border)
+    border-radius: 4px
+    background: var(--c-surface)
     color: var(--c-muted)
-    font-size: var(--fs-sm)
+    font-size: 11px
+    font-weight: 600
+    line-height: 1.55
+    vertical-align: baseline
 
   .steps
     margin: 0
@@ -2564,7 +2680,7 @@
       margin-right: 0
 
     &.busy
-      color: var(--c-on-surface)
+      color: var(--c-accent-ink)
 
     &.danger
       color: var(--c-danger)
@@ -2574,7 +2690,7 @@
     flex-shrink: 0
     align-items: center
     gap: var(--sp-1)
-    min-height: 28px
+    min-height: 30px
     padding: 2px var(--sp-2)
     margin-right: var(--sp-1)
     font-size: var(--fs-xs)
@@ -2584,41 +2700,161 @@
   .detail-main
     display: flex
     flex-direction: column
+    gap: var(--sp-3)
+    min-width: 0
+
+  .media-col
+    display: flex
+    flex-direction: column
+    gap: var(--sp-2)
     min-width: 0
 
   .media-pane
+    position: relative
     min-width: 0
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-lg)
+    overflow: hidden
+    background: #0b0e10
+
+  .media-overlay
+    position: absolute
+    top: 10px
+    left: 10px
+    right: 150px
+    z-index: 2
+    display: flex
+    align-items: center
+    gap: var(--sp-2)
+    pointer-events: none
+
+  .media-chip
+    display: inline-flex
+    align-items: center
+    gap: 5px
+    max-width: 100%
+    padding: 3px 10px
+    border: 1px solid rgba(255, 255, 255, 0.14)
+    border-radius: var(--radius-full)
+    background: rgba(11, 14, 16, 0.78)
+    color: #e8eef2
+    font-size: var(--fs-xs)
+    font-weight: 500
+    font-variant-numeric: tabular-nums
+    white-space: nowrap
+    overflow: hidden
+    text-overflow: ellipsis
+
+  .media-dot
+    width: 6px
+    height: 6px
+    border-radius: var(--radius-full)
+    background: var(--c-accent)
+    flex-shrink: 0
+
+  .media-sep
+    opacity: 0.5
+
+  .media-model
+    overflow: hidden
+    text-overflow: ellipsis
+
+  .overlay-btn
+    position: absolute
+    top: 10px
+    right: 10px
+    z-index: 3
+    display: inline-flex
+    align-items: center
+    gap: 5px
+    height: 28px
+    padding: 0 10px
+    border: 1px solid rgba(255, 255, 255, 0.18)
+    border-radius: var(--radius-sm)
+    background: rgba(11, 14, 16, 0.8)
+    color: #e8eef2
+    font-family: inherit
+    font-size: var(--fs-xs)
+    font-weight: 500
+    cursor: pointer
+    white-space: nowrap
+
+    &:hover:not(:disabled)
+      background: rgba(29, 34, 39, 0.92)
+      border-color: var(--c-accent)
+
+    &:disabled
+      background: rgba(11, 14, 16, 0.72)
+      border-color: rgba(255, 255, 255, 0.14)
+      color: rgba(232, 238, 242, 0.55)
+      cursor: default
+
+    &[aria-pressed="true"]
+      border-color: var(--c-accent)
+      color: #67d9c2
+
+    &.in-grid
+      top: 5px
+      right: 112px
+      background: var(--c-surface-raised)
+      border-color: var(--c-accent)
+      color: var(--c-accent-ink)
+      color: var(--c-accent-ink)
+
+  .frame-strip
+    display: flex
+    flex-wrap: wrap
+    align-items: center
+    gap: 6px
+    padding: 8px 10px
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-md)
+    background: var(--c-surface-raised)
+
+  .strip-btn
+    min-height: 32px
+    padding: 4px 10px
+    font-size: var(--fs-xs)
+    white-space: nowrap
+
+  .strip-right
+    margin-left: auto
 
   .detail.wide
     height: 100%
     min-height: 0
+    gap: var(--sp-2)
     overflow: hidden
 
     .detail-head
       flex-shrink: 0
-
-    .prompt-head
-      flex-shrink: 0
-      max-height: 16dvh
-      overflow-y: auto
+      padding-bottom: var(--sp-2)
 
     .detail-main
       display: grid
-      grid-template-columns: minmax(0, 1fr) clamp(320px, 32vw, 440px)
+      grid-template-columns: minmax(0, 1fr) clamp(340px, 32vw, 432px)
       grid-template-rows: minmax(0, 1fr)
       flex: 1 1 0
       min-height: 0
       align-items: stretch
+      gap: var(--sp-3)
+      overflow: hidden
+
+    .media-col
+      display: flex
+      flex-direction: column
+      min-height: 0
+      height: 100%
       overflow: hidden
 
     .media-pane
       display: flex
       flex-direction: column
       justify-content: center
+      flex: 1 1 0
       min-height: 0
-      height: 100%
       overflow: hidden
-      background: #000
+      background: #0b0e10
 
     .media-pane > video
       width: 100%
@@ -2626,6 +2862,9 @@
       max-height: 100%
       aspect-ratio: auto
       object-fit: contain
+
+    .frame-strip
+      flex-shrink: 0
 
     .still
       display: flex
@@ -2670,15 +2909,15 @@
       min-height: 0
       height: 100%
       max-height: none
+      padding: 0 2px var(--sp-2) 0
       overflow-y: auto
       overscroll-behavior: contain
-      border-left: 1px solid var(--c-border)
 
   video
     display: block
     width: 100%
-    max-height: 42vh
-    background: #000
+    max-height: 44vh
+    background: #0b0e10
 
     &.wide
       aspect-ratio: 16 / 9
@@ -2691,7 +2930,7 @@
 
   .still
     display: block
-    background: #000
+    background: #0b0e10
 
     &.cutout
       background: repeating-conic-gradient(var(--c-surface) 0% 25%, var(--c-border) 0% 50%) 50% / 16px 16px
@@ -2699,7 +2938,7 @@
     img
       display: block
       width: 100%
-      max-height: 42vh
+      max-height: 44vh
       object-fit: contain
 
     &:focus-visible
@@ -2715,7 +2954,7 @@
     justify-content: center
     align-items: center
     width: 100%
-    max-height: 42vh
+    max-height: 44vh
     background: var(--c-surface)
 
     &.wide
@@ -2730,7 +2969,6 @@
   .frames-wrap
     display: flex
     flex-direction: column
-    border-bottom: 1px solid var(--c-border)
     background: var(--c-surface)
 
   .frames-bar
@@ -2830,32 +3068,102 @@
     display: flex
     flex-direction: column
     gap: var(--sp-3)
-    padding: var(--sp-3)
+    min-width: 0
 
-  .next-bar
+  .detail-card
+    display: flex
+    flex-direction: column
+    gap: var(--sp-2)
+    padding: var(--sp-3)
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-lg)
+    background: var(--c-surface-raised)
+    min-width: 0
+
+  .card-head
+    display: flex
+    align-items: center
+    justify-content: space-between
+    gap: var(--sp-2)
+    min-height: 28px
+    min-width: 0
+
+  .card-title
+    margin: 0
+    color: var(--c-on-surface)
+    font-size: var(--fs-sm)
+    font-weight: 600
+    line-height: 1.3
+
+  .card-meta
+    color: var(--c-muted)
+    font-size: var(--fs-xs)
+    font-variant-numeric: tabular-nums
+    white-space: nowrap
+
+  .adopted-chip
+    display: inline-flex
+    align-items: center
+    gap: 4px
+    height: 28px
+    padding: 0 9px
+    border: 1px solid var(--c-accent)
+    border-radius: var(--radius-full)
+    background: var(--c-accent-subtle)
+    color: var(--c-accent-ink)
+    font-size: var(--fs-xs)
+    font-weight: 600
+    font-variant-numeric: tabular-nums
+    line-height: 1
+    white-space: nowrap
+
+  .compact
+    height: 28px
+    min-height: 28px
+    padding: 0 10px
+    font-size: var(--fs-xs)
+    line-height: 1
+
+  .decision-primary
+    display: flex
+    flex-wrap: wrap
+    align-items: stretch
+    gap: var(--sp-2)
+
+  .cta-main
+    flex: 1 1 180px
+    min-height: 40px
+    padding: 8px 16px
+    font-size: var(--fs-sm)
+    white-space: nowrap
+
+  .cta-side
+    flex: 0 0 auto
+    min-height: 40px
+    padding: 8px 14px
+    font-size: var(--fs-sm)
+    white-space: nowrap
+
+  .decision-secondary
     display: flex
     flex-wrap: wrap
     align-items: center
     gap: 6px
-
-  .kf-actions
-    display: inline-flex
-    flex-wrap: wrap
-    align-items: center
-    gap: 6px
-    max-width: 100%
+    padding-top: var(--sp-1)
+    border-top: 1px solid var(--c-border-subtle)
 
   .act-btn
     display: inline-flex
     align-items: center
-    gap: var(--sp-1)
-    min-height: 34px
-    padding: var(--sp-1) 10px
+    gap: 5px
+    min-height: 32px
+    padding: 4px 10px
     border: 1px solid var(--c-border)
     border-radius: var(--radius-sm)
     background: var(--c-surface)
     color: var(--c-on-surface)
-    font-size: 13px
+    font-family: inherit
+    font-size: var(--fs-xs)
     font-weight: 500
     text-decoration: none
     cursor: pointer
@@ -2871,15 +3179,16 @@
     &.active
       border-color: var(--c-accent)
       background: var(--c-accent-subtle)
-      color: var(--c-accent)
+      color: var(--c-accent-ink)
 
-    &.focus-cta
-      border-color: var(--c-accent)
-      color: var(--c-accent)
+  .prompt-body
+    display: flex
+    flex-direction: column
+    gap: 6px
 
-    &.adopt-btn
-      min-width: 86px
-      justify-content: center
+  .tech-details
+    padding-top: var(--sp-2)
+    border-top: 1px solid var(--c-border-subtle)
 
   .direct-box
     display: flex
@@ -3047,13 +3356,12 @@
 
   .direct-go
     border-color: var(--c-accent)
-    background: var(--c-accent)
-    color: var(--c-surface)
+    background: var(--c-accent-subtle)
+    color: var(--c-accent-ink)
     font-weight: 600
 
     &:hover:not(:disabled)
-      background: var(--c-accent)
-      filter: brightness(1.08)
+      background: var(--c-hover-2)
 
     .spinner
       width: 12px
@@ -3315,10 +3623,8 @@
     flex-wrap: wrap
     align-items: center
     gap: 6px
-    padding: var(--sp-2)
-    border: 1px solid var(--c-border)
-    border-radius: var(--radius-sm)
-    background: var(--c-surface)
+    padding-top: var(--sp-2)
+    border-top: 1px solid var(--c-border-subtle)
 
   .reroll-label
     display: inline-flex
@@ -3334,7 +3640,7 @@
     padding: 1px 6px
     border-radius: var(--radius-full)
     background: var(--c-accent-subtle)
-    color: var(--c-accent)
+    color: var(--c-accent-ink)
     font-size: 11px
     font-weight: 600
 
@@ -3342,21 +3648,23 @@
     display: inline-flex
     align-items: center
     gap: var(--sp-1)
-    min-height: 30px
+    min-height: 28px
     padding: 2px 10px
     border: 1px solid var(--c-border)
-    border-radius: var(--radius-full)
-    background: var(--c-surface-raised)
+    border-radius: var(--radius-sm)
+    background: var(--c-surface)
     color: var(--c-on-surface)
+    font-family: inherit
     font-size: var(--fs-xs)
     font-weight: 500
+    font-variant-numeric: tabular-nums
     cursor: pointer
     white-space: nowrap
 
     &:hover:not(:disabled)
       border-color: var(--c-accent)
       background: var(--c-accent-subtle)
-      color: var(--c-accent)
+      color: var(--c-accent-ink)
 
     &:disabled
       opacity: 0.45
@@ -3370,15 +3678,6 @@
     .takes
       flex: 1
       min-width: 0
-
-  .frames-on
-    flex-shrink: 0
-    margin-top: -2px
-    color: var(--c-muted)
-
-    &[aria-pressed="true"]
-      background: var(--c-accent-subtle)
-      color: var(--c-accent)
 
   .takes
     display: flex
@@ -3445,11 +3744,12 @@
     align-items: center
     justify-content: center
     gap: var(--sp-1)
-    min-width: 36px
-    height: 32px
-    padding: 0 var(--sp-2)
+    min-width: 34px
+    height: 30px
+    padding: 0 9px
     border: 1px solid var(--c-border)
-    border-radius: var(--radius-full)
+    border-radius: var(--radius-sm)
+    background: var(--c-surface)
     font-size: var(--fs-sm)
     font-variant-numeric: tabular-nums
 

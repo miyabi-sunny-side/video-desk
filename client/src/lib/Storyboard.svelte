@@ -443,19 +443,6 @@
       </div>
     </div>
   {:else}
-    <div class="board-head">
-      <button class="btn compact" type="button" onclick={onimport}>
-        <Icon name="image-plus" />
-        <span>KF を追加</span>
-      </button>
-      {#if board.cutCount > 0 && !previewing}
-        <button class="btn compact primary-soft" type="button" onclick={onplay}>
-          <Icon name="play" />
-          <span>通し再生（{board.cutCount} カット）</span>
-        </button>
-      {/if}
-    </div>
-
     <ol class="timeline" aria-label="絵コンテの並び" bind:this={timelineEl}>
       {#each board.entries as entry (entry.keyframe.id)}
         {@const kf = entry.keyframe}
@@ -517,12 +504,16 @@
               onclick={() => onselect(kf)}
               use:menuOpener={(node, at) => openKfMenu(kf.id, node, at)}
             >
-              <span class="kf-badge">KF {entry.index}</span>
               {#if kfSrc}
                 <img class="kf-thumb" src={kfSrc} alt="" loading="lazy" />
               {/if}
               <span class="kf-text">
-                <span class="kf-title">{kf.instruction || "キーフレーム"}</span>
+                <span class="kf-title-row">
+                  <span class="kf-badge">KF {entry.index}</span>
+                  <span class="kf-title"
+                    >{kf.instruction || "キーフレーム"}</span
+                  >
+                </span>
                 <span class="kf-sub">キーフレーム静止画</span>
               </span>
             </button>
@@ -530,11 +521,12 @@
             <button
               class="btn quiet kf-gacha"
               type="button"
+              aria-label={`KF ${entry.index} からラフ動画`}
               title={`KF ${entry.index} を開始画にしてラフ動画を撮る`}
               onclick={() => ongacha(kf)}
             >
               <Icon name="sparkles" />
-              <span>ラフ動画</span>
+              <span>ラフ</span>
             </button>
           </div>
 
@@ -593,8 +585,9 @@
                             <Icon name="clock" />
                           </span>
                         {:else if info.confirmed}
-                          <span class="cut-star" title="カット OK">
+                          <span class="cut-ok-chip" title="カット OK">
                             <Icon name="star-filled" />
+                            <span>カット OK</span>
                           </span>
                         {:else if info.activity === "done"}
                           <span
@@ -652,13 +645,9 @@
 
     {#if lastEntry}
       <div class="board-foot">
-        <button
-          class="btn quiet foot-btn"
-          type="button"
-          onclick={() => ongacha(lastEntry.keyframe)}
-        >
-          <Icon name="sparkles" />
-          <span>KF {lastEntry.index} から次のラフ動画を撮る</span>
+        <button class="foot-btn" type="button" onclick={onimport}>
+          <Icon name="image-plus" />
+          <span>次の KF を画像・素材ライブラリから追加</span>
         </button>
       </div>
     {/if}
@@ -805,21 +794,7 @@
   .primary-soft
     border-color: var(--c-accent)
     background: var(--c-accent-subtle)
-    color: var(--c-accent)
-
-  .board-head
-    display: flex
-    flex-wrap: wrap
-    align-items: center
-    gap: var(--sp-2)
-
-  .compact
-    display: inline-flex
-    align-items: center
-    gap: var(--sp-1)
-    min-height: 34px
-    padding: var(--sp-1) var(--sp-3)
-    font-size: var(--fs-xs)
+    color: var(--c-accent-ink)
 
   .timeline
     display: flex
@@ -836,7 +811,7 @@
     display: flex
     align-items: center
     gap: var(--sp-2)
-    padding: var(--sp-2)
+    padding: 8px 10px
     border: 1px solid var(--c-border)
     border-radius: var(--radius-md)
     background: var(--c-surface-raised)
@@ -876,7 +851,7 @@
     display: flex
     flex: 1
     align-items: center
-    gap: var(--sp-2)
+    gap: 10px
     min-width: 0
     padding: 0
     border: none
@@ -885,20 +860,27 @@
     text-align: left
     cursor: pointer
 
+  .kf-title-row
+    display: flex
+    align-items: center
+    gap: 6px
+    min-width: 0
+
   .kf-badge
     flex-shrink: 0
-    padding: 2px 7px
-    border-radius: var(--radius-sm)
+    padding: 1px 6px
+    border-radius: 4px
     background: var(--c-accent-subtle)
-    color: var(--c-accent)
-    font-size: var(--fs-xs)
+    color: var(--c-accent-ink)
+    font-size: 11px
     font-weight: 700
     font-variant-numeric: tabular-nums
+    line-height: 1.4
 
   .kf-thumb
     flex-shrink: 0
-    width: 72px
-    height: 44px
+    width: 66px
+    height: 40px
     border-radius: var(--radius-sm)
     background: #000
     object-fit: cover
@@ -907,19 +889,22 @@
     display: flex
     flex: 1
     flex-direction: column
+    gap: 2px
     min-width: 0
 
   .kf-title
     overflow: hidden
     font-size: var(--fs-sm)
-    font-weight: 500
+    font-weight: 600
+    line-height: 1.3
     text-overflow: ellipsis
     white-space: nowrap
 
   .kf-sub
     overflow: hidden
     color: var(--c-muted)
-    font-size: var(--fs-xs)
+    font-size: 11.5px
+    line-height: 1.3
     text-overflow: ellipsis
     white-space: nowrap
 
@@ -927,8 +912,8 @@
     display: inline-flex
     flex-shrink: 0
     align-items: center
-    gap: var(--sp-1)
-    padding: var(--sp-1) var(--sp-2)
+    gap: 4px
+    padding: 5px 8px
     font-size: var(--fs-xs)
     white-space: nowrap
 
@@ -939,7 +924,7 @@
     padding-left: var(--sp-4)
 
   .stem
-    width: 2px
+    width: 1px
     height: 10px
     margin-left: 16px
     background: var(--c-border)
@@ -949,13 +934,13 @@
     align-items: center
     justify-content: center
     gap: var(--sp-1)
-    min-height: 38px
+    min-height: 36px
     padding: var(--sp-1) var(--sp-3)
     border: 1px dashed var(--c-accent)
     border-radius: var(--radius-md)
     background: var(--c-accent-subtle)
-    color: var(--c-accent)
-    font-size: var(--fs-sm)
+    color: var(--c-accent-ink)
+    font-size: var(--fs-xs)
     font-weight: 500
     cursor: pointer
 
@@ -968,10 +953,10 @@
     gap: var(--sp-1)
     border: 1px solid var(--c-border)
     border-radius: var(--radius-md)
-    background: var(--c-surface)
+    background: var(--c-surface-raised)
 
     &.confirmed
-      border-color: var(--c-accent)
+      border-color: var(--c-border)
 
     &.selected
       border-color: var(--c-accent)
@@ -984,9 +969,9 @@
     display: flex
     flex: 1
     align-items: center
-    gap: var(--sp-2)
+    gap: 10px
     min-width: 0
-    padding: var(--sp-2)
+    padding: 8px 10px
     border: none
     background: transparent
     color: inherit
@@ -995,8 +980,8 @@
 
   .cut-thumb
     flex-shrink: 0
-    width: 64px
-    height: 38px
+    width: 60px
+    height: 36px
     border-radius: var(--radius-sm)
     background: #000
     object-fit: cover
@@ -1006,30 +991,44 @@
     flex-shrink: 0
     align-items: center
     justify-content: center
-    width: 36px
-    height: 36px
+    width: 34px
+    height: 34px
     color: var(--c-muted)
 
   .cut-text
     display: flex
     flex: 1
     flex-direction: column
-    gap: 2px
+    gap: 3px
     min-width: 0
 
   .cut-head
     display: flex
+    flex-wrap: wrap
     align-items: center
-    gap: var(--sp-1)
-    font-size: var(--fs-xs)
+    gap: 5px
+    font-size: 11.5px
 
   .cut-tag
-    color: var(--c-muted)
+    color: var(--c-on-surface)
     font-weight: 600
+    font-variant-numeric: tabular-nums
+
+  .cut-ok-chip
+    display: inline-flex
+    align-items: center
+    gap: 3px
+    padding: 0 6px
+    border-radius: var(--radius-full)
+    background: var(--c-accent-subtle)
+    color: var(--c-accent-ink)
+    font-size: 11px
+    font-weight: 600
+    line-height: 1.5
 
   .cut-star
     display: inline-flex
-    color: var(--c-accent)
+    color: var(--c-accent-ink)
 
   .cut-spinner
     width: 10px
@@ -1049,7 +1048,7 @@
     background: var(--c-accent)
 
   .cut-badge, .cut-count
-    padding: 0 5px
+    padding: 0 6px
     border: 1px solid var(--c-border)
     border-radius: var(--radius-full)
     color: var(--c-muted)
@@ -1058,12 +1057,13 @@
 
   .cut-line
     overflow: hidden
-    font-size: var(--fs-sm)
+    color: var(--c-muted)
+    font-size: var(--fs-xs)
     text-overflow: ellipsis
     white-space: nowrap
 
     &.busy
-      color: var(--c-accent)
+      color: var(--c-accent-ink)
 
     &.danger
       color: var(--c-danger)
@@ -1084,10 +1084,24 @@
   .foot-btn
     display: inline-flex
     align-items: center
-    gap: var(--sp-1)
-    width: 100%
     justify-content: center
-    font-size: var(--fs-sm)
+    gap: 6px
+    width: 100%
+    min-height: 40px
+    padding: var(--sp-2) var(--sp-3)
+    border: 1px dashed var(--c-border)
+    border-radius: var(--radius-md)
+    background: transparent
+    color: var(--c-muted)
+    font-family: inherit
+    font-size: var(--fs-xs)
+    font-weight: 500
+    cursor: pointer
+
+    &:hover
+      border-color: var(--c-accent)
+      background: var(--c-hover-1)
+      color: var(--c-on-surface)
 
   .standalone
     display: flex

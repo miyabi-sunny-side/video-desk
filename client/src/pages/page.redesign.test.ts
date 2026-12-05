@@ -249,10 +249,8 @@ it("builds a Storyboard by importing 2 keyframes directly and bridging KF 1 -> K
   expect(await within(sb()).findByText("KF 1")).toBeTruthy();
   expect(desk.jobs).toHaveLength(1);
 
-  // Import KF 2 from asset library
-  await fireEvent.click(
-    within(sb()).getByRole("button", { name: "KF を追加" }),
-  );
+  // Import KF 2 from asset library via the 1-row shelf header button
+  await fireEvent.click(screen.getByRole("button", { name: "KF を追加" }));
   picker = dialog("キーフレームにする画像を選ぶ");
   await fireEvent.click(
     await within(picker).findByRole("button", { name: "office.png" }),
@@ -374,7 +372,7 @@ it("sends a finished still to もう 1 段補正 or ここからラフ動画, is
 
   await pickMode("本動画カット");
   await fill(words(), "テスト");
-  await fireEvent.click(screen.getByRole("button", { name: "クリア" }));
+  await fireEvent.click(screen.getByRole("button", { name: "下書きをクリア" }));
   expect((words() as HTMLTextAreaElement).value).toBe("");
   expect(shown("開始画")).toBeNull();
 
@@ -812,10 +810,9 @@ it("selects separate rough and cut upscale presets from the top-right 清書設�
 
   await ready(desk);
 
-  // Open top-right menu -> 清書設定 and pick distinct presets for rough & cut
-  await fireEvent.click(screen.getByRole("button", { name: "メニュー" }));
-  await fireEvent.click(screen.getByRole("button", { name: "清書設定" }));
-  const settings = dialog("清書設定");
+  // Open left rail -> 設定 and pick distinct presets for rough & cut
+  await fireEvent.click(screen.getByRole("button", { name: "設定" }));
+  const settings = dialog("設定");
   await fireEvent.change(
     within(settings).getByLabelText("ラフ動画（1MP 化）"),
     { target: { value: "SPAN 2x" } },
@@ -828,7 +825,7 @@ it("selects separate rough and cut upscale presets from the top-right 清書設�
     within(settings).getByRole("button", { name: "閉じる" }),
   );
   await waitFor(() =>
-    expect(screen.queryByRole("dialog", { name: "清書設定" })).toBeNull(),
+    expect(screen.queryByRole("dialog", { name: "設定" })).toBeNull(),
   );
 
   // 1. Rough 2step video uses the chosen rough preset ("SPAN 2x") and 1MP finish (never cut preset!)
@@ -1095,11 +1092,8 @@ it("opens RefMod 管理 from header menu, drafts & refines with Gemma 4 before c
   });
   await ready(desk);
 
-  // 1. Open RefMod 管理 from top-right menu -> clone existing_char instantly -> open 新規作成 directly without filling 設定画 first.
-  await fireEvent.click(screen.getByRole("button", { name: "メニュー" }));
-  await fireEvent.click(
-    await screen.findByRole("button", { name: "RefMod 管理" }),
-  );
+  // 1. Open RefMod 管理 directly from the left icon rail -> clone existing_char instantly -> open 新規作成.
+  await fireEvent.click(await screen.findByRole("button", { name: "RefMod" }));
   const libModal = dialog("RefMod 管理");
   expect(libModal.textContent).toContain("existing_char");
   await fireEvent.click(within(libModal).getByRole("button", { name: "複製" }));

@@ -82,15 +82,12 @@ async fn the_player_lies_beside_or_above_the_list(page: &Page, theme: &str, widt
     let stage = box_of(page, "desk.player()", Value::Null).await;
     let videos = box_of(page, "desk.one('list', '作った動画')", Value::Null).await;
     if width >= 800 {
-        // the list on the left, the stage beside it, as wide as the list
+        // the list sits in the left shelf and the player uses the wider right stage without overlap
         assert!(
             videos[0] + videos[2] <= stage[0],
             "{at}: {videos:?} {stage:?}"
         );
-        assert!(
-            (stage[2] - videos[2]).abs() <= 1.0,
-            "{at}: {videos:?} {stage:?}"
-        );
+        assert!(stage[2] >= videos[2], "{at}: {videos:?} {stage:?}");
         // the stage stays in sight while the list scrolls
         page.js(
             "window.scrollTo(0, document.body.scrollHeight);",

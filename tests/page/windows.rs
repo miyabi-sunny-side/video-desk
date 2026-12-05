@@ -40,6 +40,7 @@ async fn every_other_window_opens_in_front_of_the_videos(page: Arc<Page>, desk: 
         "動画を消す",
         "テイク 2 を本採用",
         "テーマ設定",
+        "設定",
         "キーボード操作",
     ] {
         match name {
@@ -96,15 +97,17 @@ async fn every_other_window_opens_in_front_of_the_videos(page: Arc<Page>, desk: 
                 )
                 .await;
             }
+            "設定" => {
+                unfold(&page, 1).await;
+                click(&page, "desk.one('button', '設定')", Value::Null).await;
+            }
             "キーボード操作" => {
                 unfold(&page, 1).await;
-                click(&page, "desk.one('button', 'メニュー')", Value::Null).await;
-                click(&page, "desk.one('button', 'キーボード操作')", Value::Null).await;
+                page.key("?").await;
             }
             _ => {
                 unfold(&page, 1).await;
-                click(&page, "desk.one('button', 'メニュー')", Value::Null).await;
-                click(&page, "desk.one('button', 'テーマ設定')", Value::Null).await;
+                click(&page, "desk.one('button', 'テーマ')", Value::Null).await;
             }
         }
         let dialog = format!("desk.dialog('{name}')");
@@ -457,9 +460,8 @@ async fn a_picture_the_library_no_longer_has_is_said_in_its_slot(page: Arc<Page>
 }
 
 async fn pick_cut_upscale_preset(page: &Page, preset: &str) {
-    click(page, "desk.one('button', 'メニュー')", Value::Null).await;
-    click(page, "desk.one('button', '清書設定')", Value::Null).await;
-    let settings = "desk.dialog('清書設定')";
+    click(page, "desk.one('button', '設定')", Value::Null).await;
+    let settings = "desk.dialog('設定')";
     shows(page, settings, Value::Null).await;
     for theme in ["dark", "light"] {
         let at = format!("refine-settings {theme}");
@@ -515,15 +517,15 @@ async fn rough_04mp_uses_rough_1mp_finish_not_cut_modal(page: Arc<Page>, desk: A
     );
     assert_eq!(
         page.js(
-            "const buttons = [...desk.detail().querySelectorAll('.next-bar button')].map((b) => b.textContent.trim()); \
-             const retake = buttons.indexOf('リテイク'); \
-             const refine = buttons.indexOf('清書して 1MP 化'); \
-             return retake > 0 && refine === retake + 1;",
+            "const card = desk.detail().querySelector('.decision-card'); \
+             const primaries = [...card.querySelectorAll('button.btn.primary')].map((b) => b.textContent.trim()); \
+             const secondary = [...card.querySelectorAll('.decision-secondary button')].map((b) => b.textContent.trim()); \
+             return [primaries, secondary.includes('清書して 1MP 化'), secondary.includes('リテイク')];",
             Value::Null
         )
         .await,
-        json!(true),
-        "リテイク sits immediately before 清書して 1MP 化"
+        json!([["最終コマで KF候補作成"], true, true]),
+        "rough video card keeps one Primary CTA and groups 清書して 1MP 化 with リテイク in secondary row"
     );
     click(
         &page,
@@ -748,8 +750,7 @@ fn seed_external_refmod_bundle(desk: &Rig, name: &str, members: usize) {
 }
 
 async fn check_refmod_library_and_create_modal(page: &Page) {
-    click(page, "desk.one('button', 'メニュー')", Value::Null).await;
-    let manage = "desk.one('button', 'RefMod 管理')";
+    let manage = "desk.one('button', 'RefMod')";
     shows(page, manage, Value::Null).await;
     click(page, manage, Value::Null).await;
     let lib = "desk.dialog('RefMod 管理')";

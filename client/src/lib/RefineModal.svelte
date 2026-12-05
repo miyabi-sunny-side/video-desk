@@ -60,7 +60,12 @@
     </div>
     <div class="actions">
       <button class="btn" type="button" onclick={onclose}>やめる</button>
-      <button class="btn" type="submit" data-autofocus disabled={!runnable}>
+      <button
+        class="btn primary"
+        type="submit"
+        data-autofocus
+        disabled={!runnable}
+      >
         実行
       </button>
     </div>

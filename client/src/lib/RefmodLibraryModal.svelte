@@ -184,12 +184,12 @@
   .btn.primary
     border-color: var(--c-accent)
     background: var(--c-accent)
-    color: var(--c-surface)
+    color: var(--c-on-accent)
     font-weight: 600
 
     &:hover:not(:disabled)
       background: var(--c-accent)
-      filter: brightness(1.1)
+      filter: brightness(1.08)
 
   .library-list
     display: flex

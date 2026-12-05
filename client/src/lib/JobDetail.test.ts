@@ -646,8 +646,10 @@ describe("JobDetail (Director selection stage)", () => {
     expect(video.currentTime).toBe(0);
   });
 
-  it("places リテイク between 本採用（他を消す） and 清書 on video takes and calls onedit", async () => {
+  it("enforces one Primary CTA, renders static 採用中 chip instead of disabled adopt button, and keeps 本採用（他を消す） in ⋯ menu", async () => {
     const onedit = vi.fn();
+    const onchoose = vi.fn();
+    const onsettle = vi.fn();
     const roughMulti = job(
       "video",
       "思い通りに動かないラフ",
@@ -655,24 +657,48 @@ describe("JobDetail (Director selection stage)", () => {
         take(1, "done", { model: MODEL, sample_steps: 2, megapixels: 0.2 }),
         take(2, "done", { model: MODEL, sample_steps: 2, megapixels: 0.2 }),
       ],
-      { model: MODEL },
+      { model: MODEL, chosen: 1, using: 1 },
     );
-    const { unmount } = renderDetail(roughMulti, INFO, { onedit });
-    const bar = screen.getByRole("group", { name: "このテイクへの操作" });
-    const labels = within(bar)
-      .getAllByRole("button")
-      .map((btn) => btn.textContent?.trim());
-    expect(labels.indexOf("本採用（他を消す）")).toBeGreaterThan(-1);
-    expect(labels.indexOf("リテイク")).toBe(
-      labels.indexOf("本採用（他を消す）") + 1,
+    const { container, unmount } = renderDetail(roughMulti, INFO, {
+      onedit,
+      onchoose,
+      onsettle,
+    });
+    expect(container.querySelectorAll("button.btn.primary")).toHaveLength(1);
+    expect(
+      container.querySelector("button.btn.primary")?.textContent?.trim(),
+    ).toBe("最終コマで KF候補作成");
+    // Adopted take renders as static status chip, never as a disabled button.
+    const card = screen.getByRole("group", { name: "このテイクへの操作" });
+    expect(within(card).queryByRole("button", { name: /採用/ })).toBeNull();
+    expect(card.querySelector(".adopted-chip")?.textContent).toContain(
+      "採用中",
     );
-    expect(labels.indexOf("清書して 1MP 化")).toBe(
-      labels.indexOf("リテイク") + 1,
-    );
+    expect(
+      within(card).queryByRole("button", { name: "本採用（他を消す）" }),
+    ).toBeNull();
+
+    // Switching to unadopted take 2 shows an enabled 採用 button.
+    await fireEvent.click(screen.getByRole("radio", { name: /^テイク 2/ }));
+    const adoptBtn = within(card).getByRole("button", { name: "採用" });
+    expect((adoptBtn as HTMLButtonElement).disabled).toBe(false);
+    await fireEvent.click(adoptBtn);
+    expect(onchoose).toHaveBeenCalledWith(2);
+
+    // Editing actions stay grouped in secondary row and リテイク calls onedit.
     await fireEvent.click(
-      within(bar).getByRole("button", { name: "リテイク" }),
+      within(card).getByRole("button", { name: "リテイク" }),
     );
     expect(onedit).toHaveBeenCalledOnce();
+
+    // Destructive 本採用（他を消す） is tucked inside the ⋯ job menu.
+    await fireEvent.click(
+      screen.getByRole("button", { name: "この仕事のメニュー" }),
+    );
+    await fireEvent.click(
+      screen.getByRole("menuitem", { name: "本採用（他を消す）" }),
+    );
+    expect(onsettle).toHaveBeenCalledWith(2);
     unmount();
 
     const cutMulti = job(
@@ -684,15 +710,18 @@ describe("JobDetail (Director selection stage)", () => {
       ],
       { model: MODEL, cut: true },
     );
-    renderDetail(cutMulti, INFO, { onedit });
-    const cutBar = screen.getByRole("group", { name: "このテイクへの操作" });
-    const cutLabels = within(cutBar)
-      .getAllByRole("button")
-      .map((btn) => btn.textContent?.trim());
-    expect(cutLabels.indexOf("リテイク")).toBe(
-      cutLabels.indexOf("本採用（他を消す）") + 1,
-    );
-    expect(cutLabels.indexOf("清書")).toBe(cutLabels.indexOf("リテイク") + 1);
+    const { container: cutContainer } = renderDetail(cutMulti, INFO, {
+      onedit,
+    });
+    expect(cutContainer.querySelectorAll("button.btn.primary")).toHaveLength(1);
+    expect(
+      cutContainer.querySelector("button.btn.primary")?.textContent?.trim(),
+    ).toBe("カット OK");
+    const cutCard = screen.getByRole("group", { name: "このテイクへの操作" });
+    expect(within(cutCard).getByRole("button", { name: "清書" })).toBeTruthy();
+    expect(
+      within(cutCard).getByRole("button", { name: "リテイク" }),
+    ).toBeTruthy();
   });
 
   it("renders only setting and timeline without any redundant gist paragraph while generating or in details", () => {
@@ -709,7 +738,7 @@ describe("JobDetail (Director selection stage)", () => {
     const { container, unmount } = renderDetail(generating, INFO);
     expect(container.querySelector(".gist")).toBeNull();
     const headWords = Array.from(
-      container.querySelectorAll(".prompt-head .words"),
+      container.querySelectorAll(".prompt-body .words"),
     ).map((el) => el.textContent?.trim());
     expect(headWords).toEqual([
       "設定晴れた日の窓辺",
@@ -986,7 +1015,7 @@ describe("JobDetail (Director selection stage)", () => {
     unmount();
   });
 
-  it("shows ripple anchor thumbnails inside 詳しく for a rippled video job", () => {
+  it("shows ripple anchor thumbnails in the prompt card for a rippled video job", () => {
     const rippled = job(
       "video",
       "元動画 [コマ編集] 赤ジャケット",
@@ -1007,13 +1036,13 @@ describe("JobDetail (Director selection stage)", () => {
       ...INFO,
       ripple: true,
     });
-    const details = container.querySelector("details");
-    expect(details).not.toBeNull();
-    const img = details!.querySelector<HTMLImageElement>("img.used");
+    const promptCard = container.querySelector(".prompt-card");
+    expect(promptCard).not.toBeNull();
+    const img = promptCard!.querySelector<HTMLImageElement>("img.used");
     expect(img?.getAttribute("src")).toBe(
       "/api/jobs/rip1/pictures/ripple_anchor_1.thumb.jpg",
     );
-    expect(details!.textContent).toContain("アンカー 1（2.1秒・50f）");
+    expect(promptCard!.textContent).toContain("アンカー 1（2.1秒・50f）");
     unmount();
   });
 

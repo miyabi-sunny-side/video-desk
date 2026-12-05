@@ -672,7 +672,7 @@
       <span class="note">{blocked}</span>
     {/if}
     <button
-      class="btn"
+      class="btn primary"
       type="button"
       disabled={blocked !== null}
       onclick={onexport}
@@ -812,22 +812,22 @@
 
     &::-webkit-slider-thumb
       appearance: none
-      width: 4px
-      height: 20px
-      margin-top: 8px
-      border-radius: 2px
-      background: var(--c-on-surface)
+      width: 6px
+      height: 18px
+      margin-top: 9px
+      border-radius: 3px
+      background: var(--c-accent)
 
     &::-moz-range-track
       height: 100%
       background: transparent
 
     &::-moz-range-thumb
-      width: 4px
-      height: 20px
+      width: 6px
+      height: 18px
       border: none
-      border-radius: 2px
-      background: var(--c-on-surface)
+      border-radius: 3px
+      background: var(--c-accent)
 
   .at
     flex-shrink: 0
@@ -842,7 +842,8 @@
     align-items: center
     justify-content: flex-end
     gap: var(--sp-1) var(--sp-2)
-    padding: var(--sp-1)
+    padding: var(--sp-2) var(--sp-3)
+    border-top: 1px solid var(--c-border-subtle)
 
   .note
     min-width: 0

@@ -12,12 +12,29 @@ import {
 import { currentLabel, DEFAULT_LABEL } from "./labels";
 import { navigate, router, syncRoute } from "./router.svelte";
 import { routePath, type AppRoute } from "./routes";
+import { loadShelfCollapsed, saveShelfCollapsed } from "./shell";
 import {
   loadUpscaleSelection,
   resolveUpscaleSelection,
   saveUpscaleSelection,
   type UpscaleSelection,
 } from "./upscaleSettings";
+import type { ListView, StageMode } from "./workbench";
+
+export interface NavCounts {
+  storyboard: number;
+  inbox: number;
+  all: number;
+  archive: number;
+}
+
+export interface NavSnapshot {
+  view: ListView;
+  counts: NavCounts;
+  stageMode: StageMode;
+  canPreview: boolean;
+  makingCount: number;
+}
 
 interface ShelfState {
   labels: Label[] | null;
@@ -27,6 +44,10 @@ interface ShelfState {
   hold: Holding | null;
   /** An open card of a video shows the last frames of its takes side by side in the place of its player, where two or more were made. The page keeps it until it is read anew. */
   lastFrames: boolean;
+  /** Whether the left shelf column is collapsed (persisted in localStorage). */
+  shelfCollapsed: boolean;
+  /** Navigation state reported by Home for the persistent icon rail and top context bar. */
+  nav: NavSnapshot;
   /** User-selected upscaling preset names for rough (1MP) and cut (2x) refinement. */
   upscale: UpscaleSelection;
   /** Whether ComfyUI has `ComfyUI-MiniMaxH3Mod` (`MiniMaxH3RefModsLoader`) installed. */
@@ -44,6 +65,14 @@ function unread(): ShelfState {
     info: null,
     hold: null,
     lastFrames: false,
+    shelfCollapsed: loadShelfCollapsed(),
+    nav: {
+      view: "storyboard",
+      counts: { storyboard: 0, inbox: 0, all: 0, archive: 0 },
+      stageMode: "create",
+      canPreview: false,
+      makingCount: 0,
+    },
     upscale: loadUpscaleSelection(),
     refmodsAvailable: false,
     refmods: [],
@@ -87,6 +116,19 @@ export const shelf = {
   },
   set lastFrames(value: boolean) {
     state.lastFrames = value;
+  },
+  get shelfCollapsed(): boolean {
+    return state.shelfCollapsed;
+  },
+  set shelfCollapsed(value: boolean) {
+    state.shelfCollapsed = value;
+    saveShelfCollapsed(value);
+  },
+  get nav(): NavSnapshot {
+    return state.nav;
+  },
+  set nav(value: NavSnapshot) {
+    state.nav = value;
   },
   /** Active upscaling preset name for rough videos (`1MP 化`), resolved against `info`. */
   get roughUpscale(): string | null {

@@ -87,6 +87,7 @@
     rememberRoute,
     shelf,
   } from "../lib/shelf.svelte";
+  import { activeMakingCount } from "../lib/shell";
   import {
     createShortcutDispatcher,
     SHORTCUTS,
@@ -195,10 +196,17 @@
   } = $props();
 
   const SHAPES: { value: Shape; label: string }[] = [
-    { value: "wide", label: "横" },
-    { value: "tall", label: "縦" },
+    { value: "wide", label: "横 16:9" },
+    { value: "tall", label: "縦 9:16" },
     { value: "square", label: "正方形" },
   ];
+
+  const VIEW_TITLES: Record<ListView, string> = {
+    storyboard: "絵コンテ",
+    inbox: "選別待ち",
+    all: "作業場",
+    archive: "保管庫",
+  };
 
   type PickTarget = Target | "keyframe";
 
@@ -331,6 +339,33 @@
   const hasDraftInput = $derived(
     draft !== null && (!untouched(draft) || draft.between != null),
   );
+  const viewTitle = $derived(VIEW_TITLES[listView]);
+  const viewCountSummary = $derived(
+    listView === "storyboard"
+      ? `${board.keyframeCount} KF・${board.cutCount} カット`
+      : `${visibleJobs.length} 件`,
+  );
+  const footerSummary = $derived.by(() => {
+    if (!draft) {
+      return "";
+    }
+    const rounds = draft.count ?? 1;
+    const modelCount = Math.max(1, checkedModels.length);
+    const total = modelCount * rounds;
+    const firstModel = checkedModels[0] ?? "";
+    const modelText =
+      modelCount > 1 ? `${firstModel} 他 ${modelCount - 1} モデル` : firstModel;
+    const unit = still ? "枚" : "テイク";
+    const qualityText = still
+      ? "1.0MP"
+      : qualityLabel(activeQuality, draft.ref_image_size);
+    return `${modelText} × ${rounds} ${still ? "枚" : "回"}（計 ${total} ${unit}・${qualityText}）`;
+  });
+  const defaultConditionNote = $derived(
+    still
+      ? "既定: 1.0MP 静止画"
+      : `既定: ${info?.video_megapixels ?? 0.4}MP・${qualityLabel(activeQuality, draft?.ref_image_size)}`,
+  );
 
   interface LabelWorkspace {
     draft: Draft;
@@ -345,7 +380,7 @@
 
   let otherKindDraft: Draft | null = null;
   const workspaces = new Map<string, LabelWorkspace>();
-  let shelfCollapsed = $state(false);
+  const shelfCollapsed = $derived(shelf.shelfCollapsed);
   let activeLabel = shelf.current;
   let loadedLabel: string | null = null;
   let reading = 0;
@@ -503,6 +538,28 @@
     if (ws.otherKindDraft) {
       releaseAll(ws.otherKindDraft);
     }
+  }
+
+  $effect(() => {
+    shelf.nav = {
+      view: listView,
+      counts,
+      stageMode,
+      canPreview: played.length > 0,
+      makingCount: activeMakingCount(jobs, shelf.hold?.making ?? 0),
+    };
+  });
+
+  export function selectViewFromRail(view: ListView) {
+    shelf.shelfCollapsed = false;
+    switchListView(view);
+  }
+
+  export function openCreateFromRail() {
+    if (previewing) {
+      leavePreview();
+    }
+    openCreate();
   }
 
   // Keep selectedId and URL consistent if a job disappears on another client or after deletion.
@@ -1716,19 +1773,30 @@
     if (!stageBox || !words) {
       return;
     }
-    stageBox.scrollTop = 0;
+    const scroller =
+      stageBox.querySelector<HTMLElement>(".order-body") ?? stageBox;
+    scroller.scrollTop = 0;
     const header = document.querySelector("header")?.getBoundingClientRect();
-    const top = (header?.bottom ?? 0) + 16;
+    const scrollerBox = scroller.getBoundingClientRect();
+    const top = Math.max((header?.bottom ?? 0) + 8, scrollerBox.top + 8);
+    const bottom = Math.min(window.innerHeight - 8, scrollerBox.bottom - 8);
     const box = () => {
       const timeline = words!.getBoundingClientRect();
       const above = setting?.getBoundingClientRect() ?? timeline;
-      return { top: above.top, bottom: timeline.bottom };
+      const combined = { top: above.top, bottom: timeline.bottom };
+      return combined.bottom - combined.top <= bottom - top
+        ? combined
+        : { top: timeline.top, bottom: timeline.bottom };
     };
-    const within = scrollToShow(box(), top, window.innerHeight);
-    if (within !== 0 && stageBox.scrollHeight > stageBox.clientHeight) {
-      stageBox.scrollTop += within;
+    const within = scrollToShow(box(), top, bottom);
+    if (within !== 0 && scroller.scrollHeight > scroller.clientHeight) {
+      scroller.scrollTop += within;
     }
-    const by = scrollToShow(box(), top, window.innerHeight);
+    const by = scrollToShow(
+      box(),
+      (header?.bottom ?? 0) + 8,
+      window.innerHeight,
+    );
     if (by !== 0) {
       window.scrollBy({ top: by, behavior: "smooth" });
     }
@@ -2893,20 +2961,6 @@
   {:else}
     <div class="stage" bind:this={stageBox}>
       {#if previewing}
-        {#if shelfCollapsed}
-          <div class="stage-tabs" role="group" aria-label="作業エリア">
-            <button
-              class="btn quiet expand-btn"
-              type="button"
-              aria-label="左カラムを開く"
-              title="左カラムを開く"
-              onclick={() => (shelfCollapsed = false)}
-            >
-              <Icon name="panel-left-open" />
-              <span>一覧を開く</span>
-            </button>
-          </div>
-        {/if}
         <div class="screen" bind:this={screen}>
           <Preview
             bind:this={player}
@@ -2919,21 +2973,9 @@
           />
         </div>
       {:else}
-        {#if selectedJob || shelfCollapsed}
-          <div class="stage-tabs" role="group" aria-label="作業エリア">
-            {#if shelfCollapsed}
-              <button
-                class="btn quiet expand-btn"
-                type="button"
-                aria-label="左カラムを開く"
-                title="左カラムを開く"
-                onclick={() => (shelfCollapsed = false)}
-              >
-                <Icon name="panel-left-open" />
-                <span>一覧を開く</span>
-              </button>
-            {/if}
-            {#if selectedJob}
+        {#snippet stageTabs()}
+          {#if selectedJob}
+            <div class="stage-seg" role="group" aria-label="作業エリア">
               <button
                 class="stage-tab"
                 type="button"
@@ -2950,9 +2992,9 @@
               >
                 選別・詳細
               </button>
-            {/if}
-          </div>
-        {/if}
+            </div>
+          {/if}
+        {/snippet}
 
         {#if showingDetail && selectedJob}
           {@const sourceJob = selectedJob.source
@@ -2970,6 +3012,7 @@
             {now}
             fps={info.fps}
             wide={shelfCollapsed}
+            {stageTabs}
             {sourceJob}
             {derivedJobs}
             {stillCandidates}
@@ -3070,610 +3113,667 @@
             </div>
           {/snippet}
 
-          <div class="order-top">
-            <fieldset class="kind">
-              <legend>作成モード</legend>
-              <label>
-                <input
-                  type="radio"
-                  name="create-mode"
-                  value="gacha"
-                  checked={createMode === "gacha"}
-                  onchange={() => switchCreateMode("gacha")}
-                />
-                <span>ラフ動画</span>
-              </label>
-              {#if stills}
-                <label>
-                  <input
-                    type="radio"
-                    name="create-mode"
-                    value="keyframe"
-                    checked={createMode === "keyframe"}
-                    onchange={() => switchCreateMode("keyframe")}
-                  />
-                  <span>KF候補</span>
-                </label>
-              {/if}
-              <label>
-                <input
-                  type="radio"
-                  name="create-mode"
-                  value="cut"
-                  checked={createMode === "cut"}
-                  onchange={() => switchCreateMode("cut")}
-                />
-                <span>本動画カット</span>
-              </label>
-              {#if controlnetOffered}
-                <label>
-                  <input
-                    type="radio"
-                    name="create-mode"
-                    value="dance"
-                    checked={createMode === "dance"}
-                    onchange={() => switchCreateMode("dance")}
-                  />
-                  <span>ダンス</span>
-                </label>
-              {/if}
-            </fieldset>
+          <div class="create-bar">
+            {#if selectedJob}
+              {@render stageTabs()}
+            {:else}
+              <h2 class="create-heading">作成窓口</h2>
+            {/if}
             {#if hasDraftInput}
-              <button class="btn clear-btn" type="button" onclick={clearDraft}>
-                クリア
+              <button
+                class="btn quiet clear-btn"
+                type="button"
+                onclick={clearDraft}
+              >
+                下書きをクリア
               </button>
             {/if}
           </div>
 
-          {#if bridgeLabels}
-            <div class="bridge-banner" role="status">
-              <Icon name="film" />
-              <span
-                >絵コンテ：{bridgeLabels.from} → {bridgeLabels.to} の本動画カット</span
-              >
-              <button
-                class="icon-btn mini"
-                type="button"
-                aria-label="絵コンテ紐づけを外す"
-                title="絵コンテ紐づけを外す"
-                onclick={() => {
-                  if (draft) {
-                    draft.between = null;
-                  }
-                }}
-              >
-                <Icon name="x" />
-              </button>
-            </div>
-          {/if}
-
-          {@render slotsOf(draft, info)}
-
-          {#if danceMode}
-            <div class="dance-media">
-              {#if shelf.refmodsAvailable || shelf.refmods.length > 0}
-                <fieldset class="refmods">
-                  <legend>RefMod</legend>
-                  {#each shelf.refmods as name (name)}
-                    {@const item = findRefmodItem(name)}
-                    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-                    <label
-                      title={refmodChipTitle(name, item)}
-                      oncontextmenu={(event) => openRefmodMenu(event, name)}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={draft.refmods?.includes(name) ?? false}
-                        onchange={() => toggleRefmod(name)}
-                        onkeydown={(event) =>
-                          openRefmodMenuFromKey(event, name)}
-                      />
-                      <span>{name}</span>
-                    </label>
-                  {/each}
-                </fieldset>
-              {/if}
-              <div class="media-row">
-                <span class="media-label">お手本</span>
-                {#if draft.controlVideo}
-                  <span class="media-chip" title={draft.controlVideo.name}>
-                    <span class="media-name">{draft.controlVideo.name}</span>
-                    <button
-                      class="icon-btn mini"
-                      type="button"
-                      aria-label="お手本動画を外す"
-                      onclick={() => {
-                        if (draft) {
-                          draft.controlVideo = null;
-                        }
-                      }}
-                    >
-                      <Icon name="x" />
-                    </button>
-                  </span>
-                {:else}
-                  <input
-                    class="media-input"
-                    type="text"
-                    aria-label="お手本動画 URL"
-                    placeholder="お手本動画 URL（depot 等）またはファイルを選択"
-                    bind:value={draft.controlVideoUrl}
-                  />
-                {/if}
-                <button
-                  class="btn media-pick"
-                  type="button"
-                  onclick={() => controlFileInput?.click()}
+          <div class="order-body">
+            {#if bridgeLabels}
+              <div class="bridge-banner" role="status">
+                <Icon name="storyboard" />
+                <span
+                  >絵コンテ：{bridgeLabels.from} → {bridgeLabels.to} の本動画カット</span
                 >
-                  動画を選ぶ
-                </button>
-              </div>
-              <div class="media-row">
-                <span class="media-label">BGM</span>
-                {#if draft.bgmFile}
-                  <span class="media-chip" title={draft.bgmFile.name}>
-                    <span class="media-name">{draft.bgmFile.name}</span>
-                    <button
-                      class="icon-btn mini"
-                      type="button"
-                      aria-label="BGM を外す"
-                      onclick={() => {
-                        if (draft) {
-                          draft.bgmFile = null;
-                        }
-                      }}
-                    >
-                      <Icon name="x" />
-                    </button>
-                  </span>
-                {:else}
-                  <input
-                    class="media-input"
-                    type="text"
-                    aria-label="BGM URL"
-                    placeholder="YouTube / 音声 URL（任意）"
-                    bind:value={draft.bgmUrl}
-                  />
-                {/if}
-                <input
-                  class="media-offset"
-                  type="text"
-                  inputmode="decimal"
-                  aria-label="BGM 開始秒"
-                  title="BGM の開始位置（秒・無音カット用）"
-                  placeholder="開始秒"
-                  bind:value={draft.bgmStart}
-                />
-                <button
-                  class="btn media-pick"
-                  type="button"
-                  onclick={() => bgmFileInput?.click()}
-                >
-                  音声を選ぶ
-                </button>
-              </div>
-            </div>
-          {/if}
-
-          {#if problem}
-            <p class="problem" role="alert">{problem}</p>
-          {/if}
-
-          {#if still}
-            <Steps
-              bind:draft
-              {info}
-              bind:first={words}
-              onchoose={(row) =>
-                choose({ ref: refsOf(draft!, row).length, row })}
-              onfiles={(row, files) =>
-                void change({ ref: 0, row }, () =>
-                  addMany(files.map(fromFile), row),
-                )}
-              onurls={(row, urls) => void putUrls({ ref: 0, row }, urls, true)}
-              onclear={(row, n) => put({ ref: n, row }, null)}
-              {onkeydown}
-            />
-          {:else}
-            {#if !draft.raw}
-              <textarea
-                bind:this={setting}
-                bind:value={draft.setting}
-                rows="2"
-                aria-label="設定"
-                placeholder="設定：場所・見た目・カメラなど（省略可）"
-                {onkeydown}></textarea>
-            {/if}
-            <textarea
-              bind:this={words}
-              bind:value={draft.instruction}
-              rows={draft.raw ? 5 : 3}
-              aria-label="タイムライン"
-              placeholder={draft.raw
-                ? "英語プロンプトをそのまま入力（クリップ別に分けるときは --- の行で区切る）"
-                : "タイムライン：起きる事を順に（動き・セリフ。日本語で書けます）"}
-              {onkeydown}></textarea>
-            {#if hasSpeech}
-              <div class="speech-bar" role="region" aria-label="セリフ音声">
-                {#if draft.speechAudioUrl}
-                  <button
-                    class="icon-btn mini"
-                    type="button"
-                    aria-label={speechPlaying
-                      ? "セリフ音声を停止"
-                      : "セリフ音声を試聴"}
-                    title={speechPlaying ? "停止" : "試聴"}
-                    onclick={toggleSpeechPreview}
-                  >
-                    <Icon name={speechPlaying ? "square" : "play"} />
-                  </button>
-                {/if}
-                <span class="speech-icon" aria-hidden="true">
-                  <Icon name="mic" />
-                </span>
-                <span class="speech-summary" title={speechSummary}>
-                  {speechSummary}
-                </span>
-                <input
-                  class="media-offset"
-                  type="text"
-                  inputmode="decimal"
-                  aria-label="セリフ開始秒"
-                  title="音声の開始位置（秒・空欄で 0 秒）"
-                  placeholder="開始秒"
-                  bind:value={draft.speechStart}
-                />
-                {#if voiceStudioOffered}
-                  <button
-                    class="btn media-pick"
-                    type="button"
-                    onclick={() => (speechModalOpen = true)}
-                  >
-                    変更
-                  </button>
-                {/if}
                 <button
                   class="icon-btn mini"
                   type="button"
-                  aria-label="セリフ音声を外す"
-                  title="セリフ音声を外す"
-                  onclick={clearSpeech}
+                  aria-label="絵コンテ紐づけを外す"
+                  title="絵コンテ紐づけを外す"
+                  onclick={() => {
+                    if (draft) {
+                      draft.between = null;
+                    }
+                  }}
                 >
                   <Icon name="x" />
                 </button>
               </div>
             {/if}
-          {/if}
 
-          <div class="options">
-            {#if !still}
-              <fieldset>
-                <legend>長さ</legend>
-                <label
-                  title={danceMode
-                    ? "お手本動画の長さに合わせて自動連結します"
-                    : hasSpeech
-                      ? "セリフ音声の長さに合わせて最適な長さを自動で選びます"
-                      : draft.raw
-                        ? "プロンプトをそのまま送る場合は長さを明示してください"
-                        : "AI がプロンプト作成時に動きに合う最適な長さを自動で選びます"}
-                >
-                  <input
-                    type="radio"
-                    name="seconds"
-                    value="auto"
-                    disabled={Boolean(draft.raw) && !danceMode && !hasSpeech}
-                    bind:group={draft.seconds}
-                  />
-                  <span>おまかせ</span>
-                </label>
-                {#each info.seconds as seconds (seconds)}
+            {#if problem}
+              <p class="problem" role="alert">{problem}</p>
+            {/if}
+
+            <!-- Card 1: Mode & visual materials -->
+            <section class="form-card" aria-label="撮影モードと素材">
+              <div class="form-card-head">
+                <h3 class="form-card-title">撮影モードと素材</h3>
+                <fieldset class="kind">
+                  <legend>作成モード</legend>
                   <label>
                     <input
                       type="radio"
-                      name="seconds"
-                      value={seconds}
-                      bind:group={draft.seconds}
+                      name="create-mode"
+                      value="gacha"
+                      checked={createMode === "gacha"}
+                      onchange={() => switchCreateMode("gacha")}
                     />
-                    <span>{seconds} 秒</span>
+                    <span>ラフ動画</span>
                   </label>
-                {/each}
-              </fieldset>
-            {/if}
-            {#if !(still && draft.first)}
-              <fieldset>
-                <legend>向き</legend>
-                {#each SHAPES as shape (shape.value)}
+                  {#if stills}
+                    <label>
+                      <input
+                        type="radio"
+                        name="create-mode"
+                        value="keyframe"
+                        checked={createMode === "keyframe"}
+                        onchange={() => switchCreateMode("keyframe")}
+                      />
+                      <span>KF候補</span>
+                    </label>
+                  {/if}
                   <label>
                     <input
                       type="radio"
-                      name="shape"
-                      value={shape.value}
-                      bind:group={draft.shape}
+                      name="create-mode"
+                      value="cut"
+                      checked={createMode === "cut"}
+                      onchange={() => switchCreateMode("cut")}
                     />
-                    <span>{shape.label}</span>
+                    <span>本動画カット</span>
                   </label>
-                {/each}
-              </fieldset>
-            {/if}
-            <fieldset class="rounds">
-              <legend>回数</legend>
-              {#each ROUNDS_OPTIONS as n (n)}
-                <label>
-                  <input
-                    type="radio"
-                    name="rounds"
-                    value={n}
-                    checked={(draft.count ?? 1) === n}
-                    onchange={() => {
-                      if (draft) {
-                        draft.count = n;
-                      }
-                    }}
-                  />
-                  <span>{n} {still ? "枚" : "回"}</span>
-                </label>
-              {/each}
-            </fieldset>
-          </div>
+                  {#if controlnetOffered}
+                    <label>
+                      <input
+                        type="radio"
+                        name="create-mode"
+                        value="dance"
+                        checked={createMode === "dance"}
+                        onchange={() => switchCreateMode("dance")}
+                      />
+                      <span>ダンス</span>
+                    </label>
+                  {/if}
+                </fieldset>
+              </div>
 
-          <div class="submit-row">
-            {#if offered.length > 1}
-              <fieldset class="models">
-                <legend>モデル</legend>
-                {#each offered as name (name)}
-                  <label>
+              {@render slotsOf(draft, info)}
+
+              {#if danceMode}
+                <div class="dance-media">
+                  {#if shelf.refmodsAvailable || shelf.refmods.length > 0}
+                    <fieldset class="refmods">
+                      <legend>RefMod</legend>
+                      {#each shelf.refmods as name (name)}
+                        {@const item = findRefmodItem(name)}
+                        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+                        <label
+                          title={refmodChipTitle(name, item)}
+                          oncontextmenu={(event) => openRefmodMenu(event, name)}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={draft.refmods?.includes(name) ?? false}
+                            onchange={() => toggleRefmod(name)}
+                            onkeydown={(event) =>
+                              openRefmodMenuFromKey(event, name)}
+                          />
+                          <span>{name}</span>
+                        </label>
+                      {/each}
+                    </fieldset>
+                  {/if}
+                  <div class="media-row">
+                    <span class="media-label">お手本</span>
+                    {#if draft.controlVideo}
+                      <span class="media-chip" title={draft.controlVideo.name}>
+                        <span class="media-name">{draft.controlVideo.name}</span
+                        >
+                        <button
+                          class="icon-btn mini"
+                          type="button"
+                          aria-label="お手本動画を外す"
+                          onclick={() => {
+                            if (draft) {
+                              draft.controlVideo = null;
+                            }
+                          }}
+                        >
+                          <Icon name="x" />
+                        </button>
+                      </span>
+                    {:else}
+                      <input
+                        class="media-input"
+                        type="text"
+                        aria-label="お手本動画 URL"
+                        placeholder="お手本動画 URL（depot 等）またはファイルを選択"
+                        bind:value={draft.controlVideoUrl}
+                      />
+                    {/if}
+                    <button
+                      class="btn media-pick"
+                      type="button"
+                      onclick={() => controlFileInput?.click()}
+                    >
+                      動画を選ぶ
+                    </button>
+                  </div>
+                  <div class="media-row">
+                    <span class="media-label">BGM</span>
+                    {#if draft.bgmFile}
+                      <span class="media-chip" title={draft.bgmFile.name}>
+                        <span class="media-name">{draft.bgmFile.name}</span>
+                        <button
+                          class="icon-btn mini"
+                          type="button"
+                          aria-label="BGM を外す"
+                          onclick={() => {
+                            if (draft) {
+                              draft.bgmFile = null;
+                            }
+                          }}
+                        >
+                          <Icon name="x" />
+                        </button>
+                      </span>
+                    {:else}
+                      <input
+                        class="media-input"
+                        type="text"
+                        aria-label="BGM URL"
+                        placeholder="YouTube / 音声 URL（任意）"
+                        bind:value={draft.bgmUrl}
+                      />
+                    {/if}
                     <input
-                      type="checkbox"
-                      checked={checkedModels.includes(name)}
-                      onchange={() => onToggleModel(name)}
+                      class="media-offset"
+                      type="text"
+                      inputmode="decimal"
+                      aria-label="BGM 開始秒"
+                      title="BGM の開始位置（秒・無音カット用）"
+                      placeholder="開始秒"
+                      bind:value={draft.bgmStart}
                     />
-                    <span>{name}</span>
-                  </label>
-                {/each}
-                <button
-                  class="all-models"
-                  type="button"
-                  aria-pressed={allChecked}
-                  onclick={onToggleAllModels}
-                >
-                  すべて
-                </button>
-              </fieldset>
-            {/if}
-            <div class="go">
-              <button class="btn primary" type="submit">
-                {submitLabel(
-                  checkedModels.length,
-                  createMode,
-                  draft.count ?? 1,
-                )}
-              </button>
-            </div>
-          </div>
-
-          <details class="more">
-            <summary>
-              {#if still}
-                {draft.background && draft.background !== "scene"
-                  ? `詳しい設定（${backgroundLabel(draft.background)}）`
-                  : "詳しい設定"}
-              {:else}
-                {@const parts = [
-                  `品質：${qualityLabel(activeQuality, draft.ref_image_size)}`,
-                  ...(draft.background && draft.background !== "scene"
-                    ? [backgroundLabel(draft.background)]
-                    : []),
-                  ...((draft.refmods?.length ?? 0) > 0
-                    ? [`RefMod ${draft.refmods!.length}`]
-                    : []),
-                  ...((draft.loras?.length ?? 0) > 0
-                    ? [`LoRA ${draft.loras!.length}`]
-                    : []),
-                  ...(hasSpeech ? [formatSpeechBadge(draft)] : []),
-                ]}
-                {`詳しい設定（${parts.join("・")}）`}
+                    <button
+                      class="btn media-pick"
+                      type="button"
+                      onclick={() => bgmFileInput?.click()}
+                    >
+                      音声を選ぶ
+                    </button>
+                  </div>
+                </div>
               {/if}
-            </summary>
-            <div class="more-body">
-              <fieldset class="bg-mode">
-                <legend>背景</legend>
-                {#each BACKGROUND_OPTIONS as option (option.value)}
-                  <label title={option.hint}>
-                    <input
-                      type="radio"
-                      name="background"
-                      value={option.value}
-                      checked={(draft.background ?? "scene") === option.value}
-                      onchange={() => {
-                        if (draft) {
-                          draft.background =
-                            option.value === "scene" ? undefined : option.value;
-                        }
-                      }}
-                    />
-                    <span>{option.label}</span>
+            </section>
+
+            <!-- Card 2: Shooting directions & dialogue -->
+            <section class="form-card" aria-label="撮影指示">
+              <div class="form-card-head">
+                <h3 class="form-card-title">撮影指示</h3>
+                <span class="form-card-note"
+                  >日本語で入力・Ctrl+Enter で撮影</span
+                >
+              </div>
+
+              {#if still}
+                <Steps
+                  bind:draft
+                  {info}
+                  bind:first={words}
+                  onchoose={(row) =>
+                    choose({ ref: refsOf(draft!, row).length, row })}
+                  onfiles={(row, files) =>
+                    void change({ ref: 0, row }, () =>
+                      addMany(files.map(fromFile), row),
+                    )}
+                  onurls={(row, urls) =>
+                    void putUrls({ ref: 0, row }, urls, true)}
+                  onclear={(row, n) => put({ ref: n, row }, null)}
+                  {onkeydown}
+                />
+              {:else}
+                {#if !draft.raw}
+                  <label class="field-group">
+                    <span class="field-label">
+                      設定
+                      <span class="field-sub">（場所・見た目・カメラ）</span>
+                    </span>
+                    <textarea
+                      bind:this={setting}
+                      bind:value={draft.setting}
+                      rows="2"
+                      aria-label="設定"
+                      placeholder="場所・見た目・カメラなど（省略可）"
+                      {onkeydown}></textarea>
                   </label>
-                {/each}
-              </fieldset>
-              {#if !still}
-                <fieldset class="ref-image-size">
-                  <legend>設定画サイズ</legend>
-                  {#each REF_IMAGE_SIZE_OPTIONS as option (option.value)}
-                    <label title={option.hint}>
-                      <input
-                        type="radio"
-                        name="ref-image-size"
-                        value={option.value}
-                        checked={(draft.ref_image_size ?? "match") ===
-                          option.value}
-                        onchange={() => {
-                          if (draft) {
-                            draft.ref_image_size =
-                              option.value === "match"
-                                ? undefined
-                                : option.value;
-                          }
-                        }}
-                      />
-                      <span>{option.label}</span>
-                    </label>
-                  {/each}
-                </fieldset>
-                <fieldset class="quality-steps">
-                  <legend>ステップ</legend>
-                  {#each STEPS_OPTIONS as option (option.value)}
-                    <label title={option.hint}>
-                      <input
-                        type="radio"
-                        name="quality-steps"
-                        value={option.value}
-                        checked={activeQuality === option.value}
-                        onchange={() => {
-                          if (draft) {
-                            draft.quality = option.value;
-                          }
-                        }}
-                      />
-                      <span>{option.label}</span>
-                    </label>
-                  {/each}
-                </fieldset>
-                {#if !danceMode && (shelf.refmodsAvailable || shelf.refmods.length > 0)}
-                  <fieldset class="refmods">
-                    <legend>RefMod</legend>
-                    {#each shelf.refmods as name (name)}
-                      {@const item = findRefmodItem(name)}
-                      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-                      <label
-                        title={refmodChipTitle(name, item)}
-                        oncontextmenu={(event) => openRefmodMenu(event, name)}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={draft.refmods?.includes(name) ?? false}
-                          onchange={() => toggleRefmod(name)}
-                          onkeydown={(event) =>
-                            openRefmodMenuFromKey(event, name)}
-                        />
-                        <span>{name}</span>
-                      </label>
-                    {/each}
-                    {#if shelf.refmodsAvailable}
+                {/if}
+                <label class="field-group">
+                  <span class="field-label">
+                    {draft.raw ? "英語プロンプト" : "タイムライン"}
+                    {#if !draft.raw}
+                      <span class="field-sub">（動き・セリフ）</span>
+                    {/if}
+                  </span>
+                  <textarea
+                    bind:this={words}
+                    bind:value={draft.instruction}
+                    rows={draft.raw ? 5 : 3}
+                    aria-label="タイムライン"
+                    placeholder={draft.raw
+                      ? "英語プロンプトをそのまま入力（クリップ別に分けるときは --- の行で区切る）"
+                      : "起きる事を順に書く（動き・セリフ。日本語で書けます）"}
+                    {onkeydown}></textarea>
+                </label>
+                {#if hasSpeech}
+                  <div class="speech-bar" role="region" aria-label="セリフ音声">
+                    {#if draft.speechAudioUrl}
                       <button
-                        class="all-models"
+                        class="icon-btn mini"
                         type="button"
-                        title="RefMod スタジオを開いて新しい RefMod を作成する"
-                        onclick={openCreateRefmod}
+                        aria-label={speechPlaying
+                          ? "セリフ音声を停止"
+                          : "セリフ音声を試聴"}
+                        title={speechPlaying ? "停止" : "試聴"}
+                        onclick={toggleSpeechPreview}
                       >
-                        + 新規作成
-                      </button>
-                      <button
-                        class="all-models"
-                        type="button"
-                        title="RefMod 一覧・複製・編集を開く"
-                        onclick={openRefmodLibrary}
-                      >
-                        管理
+                        <Icon name={speechPlaying ? "square" : "play"} />
                       </button>
                     {/if}
-                  </fieldset>
+                    <span class="speech-icon" aria-hidden="true">
+                      <Icon name="mic" />
+                    </span>
+                    <span class="speech-summary" title={speechSummary}>
+                      {speechSummary}
+                    </span>
+                    <input
+                      class="media-offset"
+                      type="text"
+                      inputmode="decimal"
+                      aria-label="セリフ開始秒"
+                      title="音声の開始位置（秒・空欄で 0 秒）"
+                      placeholder="開始秒"
+                      bind:value={draft.speechStart}
+                    />
+                    {#if voiceStudioOffered}
+                      <button
+                        class="btn media-pick"
+                        type="button"
+                        onclick={() => (speechModalOpen = true)}
+                      >
+                        変更
+                      </button>
+                    {/if}
+                    <button
+                      class="icon-btn mini"
+                      type="button"
+                      aria-label="セリフ音声を外す"
+                      title="セリフ音声を外す"
+                      onclick={clearSpeech}
+                    >
+                      <Icon name="x" />
+                    </button>
+                  </div>
                 {/if}
-                {#if (info.video_loras?.length ?? 0) > 0}
-                  <fieldset class="video-loras">
-                    <legend>LoRA</legend>
-                    {#each info.video_loras ?? [] as lora (lora.name)}
-                      <label title={`動画 LoRA「${lora.name}」を適用する`}>
+              {/if}
+            </section>
+
+            <!-- Card 3: Generation conditions & advanced details -->
+            <section class="form-card" aria-label="生成条件">
+              <div class="form-card-head">
+                <h3 class="form-card-title">生成条件</h3>
+                <span class="form-card-note">{defaultConditionNote}</span>
+              </div>
+
+              <div class="options">
+                {#if !still}
+                  <fieldset>
+                    <legend>長さ</legend>
+                    <label
+                      title={danceMode
+                        ? "お手本動画の長さに合わせて自動連結します"
+                        : hasSpeech
+                          ? "セリフ音声の長さに合わせて最適な長さを自動で選びます"
+                          : draft.raw
+                            ? "プロンプトをそのまま送る場合は長さを明示してください"
+                            : "AI がプロンプト作成時に動きに合う最適な長さを自動で選びます"}
+                    >
+                      <input
+                        type="radio"
+                        name="seconds"
+                        value="auto"
+                        disabled={Boolean(draft.raw) &&
+                          !danceMode &&
+                          !hasSpeech}
+                        bind:group={draft.seconds}
+                      />
+                      <span>おまかせ</span>
+                    </label>
+                    {#each info.seconds as seconds (seconds)}
+                      <label>
                         <input
-                          type="checkbox"
-                          checked={draft.loras?.includes(lora.name) ?? false}
-                          onchange={() => toggleVideoLora(lora.name)}
+                          type="radio"
+                          name="seconds"
+                          value={seconds}
+                          bind:group={draft.seconds}
                         />
-                        <span>{lora.name}</span>
+                        <span>{seconds} 秒</span>
                       </label>
                     {/each}
                   </fieldset>
                 {/if}
-                <fieldset class="speech-controls">
-                  <legend>セリフ音声</legend>
-                  {#if voiceStudioOffered}
-                    <button
-                      class="all-models"
-                      type="button"
-                      title="声工房（irodori-server）でセリフ音声を作成・選択する"
-                      onclick={() => (speechModalOpen = true)}
-                    >
-                      声工房から選ぶ
-                    </button>
-                  {/if}
+                {#if !(still && draft.first)}
+                  <fieldset>
+                    <legend>向き</legend>
+                    {#each SHAPES as shape (shape.value)}
+                      <label>
+                        <input
+                          type="radio"
+                          name="shape"
+                          value={shape.value}
+                          bind:group={draft.shape}
+                        />
+                        <span>{shape.label}</span>
+                      </label>
+                    {/each}
+                  </fieldset>
+                {/if}
+                <fieldset class="rounds">
+                  <legend>回数</legend>
+                  {#each ROUNDS_OPTIONS as n (n)}
+                    <label>
+                      <input
+                        type="radio"
+                        name="rounds"
+                        value={n}
+                        checked={(draft.count ?? 1) === n}
+                        onchange={() => {
+                          if (draft) {
+                            draft.count = n;
+                          }
+                        }}
+                      />
+                      <span>{n} {still ? "枚" : "回"}</span>
+                    </label>
+                  {/each}
+                </fieldset>
+              </div>
+
+              {#if offered.length > 1}
+                <fieldset class="models">
+                  <legend>モデル</legend>
+                  {#each offered as name (name)}
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={checkedModels.includes(name)}
+                        onchange={() => onToggleModel(name)}
+                      />
+                      <span>{name}</span>
+                    </label>
+                  {/each}
                   <button
                     class="all-models"
                     type="button"
-                    title="手元の音声ファイル（WAV 等）をリップシンク用に指定する"
-                    onclick={() => speechFileInput?.click()}
+                    aria-pressed={allChecked}
+                    onclick={onToggleAllModels}
                   >
-                    音声ファイルを選ぶ
+                    すべて
                   </button>
-                  {#if hasSpeech}
-                    <button
-                      class="all-models"
-                      type="button"
-                      onclick={clearSpeech}
-                    >
-                      外す
-                    </button>
-                  {/if}
                 </fieldset>
               {/if}
-              {#if danceMode}
-                <label class="seed">
-                  ControlNet 強度
-                  <input
-                    type="text"
-                    inputmode="decimal"
-                    placeholder={String(info.default_control_strength ?? 1.2)}
-                    bind:value={draft.controlStrength}
-                  />
-                </label>
-              {/if}
-              <label class="seed">
-                seed
-                <input
-                  type="text"
-                  inputmode="numeric"
-                  pattern="[0-9]*"
-                  placeholder="毎回変える"
-                  bind:value={draft.seed}
-                />
-              </label>
-              {#if !still}
-                <label class="direct">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(draft.raw)}
-                    onchange={(event) => {
-                      if (draft) {
-                        draft.raw = event.currentTarget.checked;
-                        if (
-                          draft.raw &&
-                          !danceMode &&
-                          !hasSpeech &&
-                          draft.seconds === "auto" &&
-                          info
-                        ) {
-                          draft.seconds = info.default_seconds;
-                        }
-                      }
-                    }}
-                  />
-                  <span
-                    >LLM を使わずプロンプトをそのまま送る（---
-                    行でクリップ分割）</span
-                  >
-                </label>
-              {/if}
-            </div>
-          </details>
+
+              <details class="more">
+                <summary>
+                  {#if still}
+                    {draft.background && draft.background !== "scene"
+                      ? `詳しい設定（${backgroundLabel(draft.background)}）`
+                      : "詳しい設定"}
+                  {:else}
+                    {@const parts = [
+                      `品質：${qualityLabel(activeQuality, draft.ref_image_size)}`,
+                      ...(draft.background && draft.background !== "scene"
+                        ? [backgroundLabel(draft.background)]
+                        : []),
+                      ...((draft.refmods?.length ?? 0) > 0
+                        ? [`RefMod ${draft.refmods!.length}`]
+                        : []),
+                      ...((draft.loras?.length ?? 0) > 0
+                        ? [`LoRA ${draft.loras!.length}`]
+                        : []),
+                      ...(hasSpeech ? [formatSpeechBadge(draft)] : []),
+                    ]}
+                    {`詳しい設定（${parts.join("・")}）`}
+                  {/if}
+                </summary>
+                <div class="more-body">
+                  <fieldset class="bg-mode">
+                    <legend>背景</legend>
+                    {#each BACKGROUND_OPTIONS as option (option.value)}
+                      <label title={option.hint}>
+                        <input
+                          type="radio"
+                          name="background"
+                          value={option.value}
+                          checked={(draft.background ?? "scene") ===
+                            option.value}
+                          onchange={() => {
+                            if (draft) {
+                              draft.background =
+                                option.value === "scene"
+                                  ? undefined
+                                  : option.value;
+                            }
+                          }}
+                        />
+                        <span>{option.label}</span>
+                      </label>
+                    {/each}
+                  </fieldset>
+                  {#if !still}
+                    <fieldset class="ref-image-size">
+                      <legend>設定画サイズ</legend>
+                      {#each REF_IMAGE_SIZE_OPTIONS as option (option.value)}
+                        <label title={option.hint}>
+                          <input
+                            type="radio"
+                            name="ref-image-size"
+                            value={option.value}
+                            checked={(draft.ref_image_size ?? "match") ===
+                              option.value}
+                            onchange={() => {
+                              if (draft) {
+                                draft.ref_image_size =
+                                  option.value === "match"
+                                    ? undefined
+                                    : option.value;
+                              }
+                            }}
+                          />
+                          <span>{option.label}</span>
+                        </label>
+                      {/each}
+                    </fieldset>
+                    <fieldset class="quality-steps">
+                      <legend>ステップ</legend>
+                      {#each STEPS_OPTIONS as option (option.value)}
+                        <label title={option.hint}>
+                          <input
+                            type="radio"
+                            name="quality-steps"
+                            value={option.value}
+                            checked={activeQuality === option.value}
+                            onchange={() => {
+                              if (draft) {
+                                draft.quality = option.value;
+                              }
+                            }}
+                          />
+                          <span>{option.label}</span>
+                        </label>
+                      {/each}
+                    </fieldset>
+                    {#if !danceMode && (shelf.refmodsAvailable || shelf.refmods.length > 0)}
+                      <fieldset class="refmods">
+                        <legend>RefMod</legend>
+                        {#each shelf.refmods as name (name)}
+                          {@const item = findRefmodItem(name)}
+                          <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+                          <label
+                            title={refmodChipTitle(name, item)}
+                            oncontextmenu={(event) =>
+                              openRefmodMenu(event, name)}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={draft.refmods?.includes(name) ?? false}
+                              onchange={() => toggleRefmod(name)}
+                              onkeydown={(event) =>
+                                openRefmodMenuFromKey(event, name)}
+                            />
+                            <span>{name}</span>
+                          </label>
+                        {/each}
+                        {#if shelf.refmodsAvailable}
+                          <button
+                            class="all-models"
+                            type="button"
+                            title="RefMod スタジオを開いて新しい RefMod を作成する"
+                            onclick={openCreateRefmod}
+                          >
+                            + 新規作成
+                          </button>
+                          <button
+                            class="all-models"
+                            type="button"
+                            title="RefMod 一覧・複製・編集を開く"
+                            onclick={openRefmodLibrary}
+                          >
+                            管理
+                          </button>
+                        {/if}
+                      </fieldset>
+                    {/if}
+                    {#if (info.video_loras?.length ?? 0) > 0}
+                      <fieldset class="video-loras">
+                        <legend>LoRA</legend>
+                        {#each info.video_loras ?? [] as lora (lora.name)}
+                          <label title={`動画 LoRA「${lora.name}」を適用する`}>
+                            <input
+                              type="checkbox"
+                              checked={draft.loras?.includes(lora.name) ??
+                                false}
+                              onchange={() => toggleVideoLora(lora.name)}
+                            />
+                            <span>{lora.name}</span>
+                          </label>
+                        {/each}
+                      </fieldset>
+                    {/if}
+                    <fieldset class="speech-controls">
+                      <legend>セリフ音声</legend>
+                      {#if voiceStudioOffered}
+                        <button
+                          class="all-models"
+                          type="button"
+                          title="声工房（irodori-server）でセリフ音声を作成・選択する"
+                          onclick={() => (speechModalOpen = true)}
+                        >
+                          声工房から選ぶ
+                        </button>
+                      {/if}
+                      <button
+                        class="all-models"
+                        type="button"
+                        title="手元の音声ファイル（WAV 等）をリップシンク用に指定する"
+                        onclick={() => speechFileInput?.click()}
+                      >
+                        音声ファイルを選ぶ
+                      </button>
+                      {#if hasSpeech}
+                        <button
+                          class="all-models"
+                          type="button"
+                          onclick={clearSpeech}
+                        >
+                          外す
+                        </button>
+                      {/if}
+                    </fieldset>
+                  {/if}
+                  {#if danceMode}
+                    <label class="seed">
+                      ControlNet 強度
+                      <input
+                        type="text"
+                        inputmode="decimal"
+                        placeholder={String(
+                          info.default_control_strength ?? 1.2,
+                        )}
+                        bind:value={draft.controlStrength}
+                      />
+                    </label>
+                  {/if}
+                  <label class="seed">
+                    seed
+                    <input
+                      type="text"
+                      inputmode="numeric"
+                      pattern="[0-9]*"
+                      placeholder="毎回変える"
+                      bind:value={draft.seed}
+                    />
+                  </label>
+                  {#if !still}
+                    <label class="direct">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(draft.raw)}
+                        onchange={(event) => {
+                          if (draft) {
+                            draft.raw = event.currentTarget.checked;
+                            if (
+                              draft.raw &&
+                              !danceMode &&
+                              !hasSpeech &&
+                              draft.seconds === "auto" &&
+                              info
+                            ) {
+                              draft.seconds = info.default_seconds;
+                            }
+                          }
+                        }}
+                      />
+                      <span
+                        >LLM を使わずプロンプトをそのまま送る（---
+                        行でクリップ分割）</span
+                      >
+                    </label>
+                  {/if}
+                </div>
+              </details>
+            </section>
+          </div>
+
+          <div class="order-footer">
+            <span class="order-summary">{footerSummary}</span>
+            <button class="btn primary submit-btn" type="submit">
+              {submitLabel(checkedModels.length, createMode, draft.count ?? 1)}
+            </button>
+          </div>
         </form>
       {/if}
     </div>
@@ -3759,59 +3859,19 @@
         {/if}
 
         <div class="shelf-bar">
-          <div class="filters" role="group" aria-label="絞り込み">
-            <button
-              class="filter-btn"
-              type="button"
-              aria-pressed={listView === "storyboard"}
-              onclick={() => switchListView("storyboard")}
-            >
-              <Icon name="star-filled" />
-              <span>絵コンテ</span>
-              <span class="filter-count">{counts.storyboard}</span>
-            </button>
-            <button
-              class="filter-btn"
-              type="button"
-              aria-pressed={listView === "inbox"}
-              onclick={() => switchListView("inbox")}
-            >
-              <span>選別待ち</span>
-              {#if counts.inbox > 0}
-                <span class="filter-count accent">{counts.inbox}</span>
-              {:else}
-                <span class="filter-count">0</span>
-              {/if}
-            </button>
-            <button
-              class="filter-btn"
-              type="button"
-              aria-pressed={listView === "all"}
-              onclick={() => switchListView("all")}
-            >
-              <span>作業場</span>
-              <span class="filter-count">{counts.all}</span>
-            </button>
-            <button
-              class="filter-btn"
-              type="button"
-              aria-pressed={listView === "archive"}
-              onclick={() => switchListView("archive")}
-            >
-              <span>保管庫</span>
-              <span class="filter-count">{counts.archive}</span>
-            </button>
+          <div class="shelf-head-title">
+            <span class="shelf-title">{viewTitle}</span>
+            <span class="shelf-count">{viewCountSummary}</span>
           </div>
           <div class="shelf-tools">
-            {#if played.length > 0 && !previewing}
+            {#if listView === "storyboard" && (board.keyframeCount > 0 || board.standaloneCuts.length > 0)}
               <button
-                class="icon-btn"
+                class="btn shelf-add-kf"
                 type="button"
-                aria-label="つないで再生"
-                title="つないで再生"
-                onclick={() => askPreview(shelf.current)}
+                onclick={startKeyframeImport}
               >
-                <Icon name="play" />
+                <Icon name="image-plus" />
+                <span>KF を追加</span>
               </button>
             {/if}
             {#if canReorder || reordering}
@@ -3826,18 +3886,6 @@
                 <Icon name="arrow-up-down" />
               </button>
             {/if}
-            <button
-              class="icon-btn collapse-btn"
-              type="button"
-              aria-label="左カラムをたたむ"
-              title="左カラムをたたんで右を広く使う"
-              onclick={() => {
-                shelfCollapsed = true;
-                window.scrollTo(0, 0);
-              }}
-            >
-              <Icon name="panel-left-close" />
-            </button>
           </div>
         </div>
 
@@ -4215,10 +4263,15 @@
 
   .desk
     display: grid
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr)
-    align-items: start
-    gap: var(--sp-5)
+    grid-template-columns: clamp(336px, 32vw, 432px) minmax(0, 1fr)
+    align-items: stretch
+    gap: 0
     max-width: none
+    min-height: calc(100dvh - var(--header-h))
+    padding: 0
+
+    @media (max-width: 799px)
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr)
 
     > :global(.state), > :global(.state-wrap)
       grid-column: 1 / -1
@@ -4231,7 +4284,7 @@
       min-height: 0
       width: 100%
       height: 100%
-      padding: var(--sp-2) var(--sp-3) var(--sp-3)
+      padding: 0
       overflow: hidden
 
       .shelf
@@ -4242,35 +4295,25 @@
         top: auto
         flex: 1 1 0
         width: 100%
+        height: 100%
         min-height: 0
         max-height: none
-        gap: var(--sp-2)
-        margin: 0
-        padding: 0
+        padding: var(--sp-2) var(--sp-4) var(--sp-3)
         overflow: hidden
 
         > :global(.detail)
           flex: 1 1 0
           min-height: 0
 
-        .stage-tabs
-          position: static
-          flex-shrink: 0
-          margin: 0
-          padding: 0
-
         .order
           flex: 1 1 0
           min-height: 0
-          padding: 4px
-          overflow-y: auto
-          overscroll-behavior: contain
 
         .screen
           flex: 1 1 0
           min-height: 0
           overflow-y: auto
-          --room: max(160px, calc(100dvh - var(--header-h) - 200px))
+          --room: max(160px, calc(100dvh - var(--header-h) - 180px))
 
   .shelf
     display: flex
@@ -4279,6 +4322,9 @@
     grid-column: 1
     grid-row: 1
     min-width: 0
+    padding: 0 var(--sp-3) var(--sp-4)
+    border-right: 1px solid var(--c-border)
+    background: var(--c-surface)
 
   .stage
     display: flex
@@ -4287,118 +4333,113 @@
     grid-column: 2
     grid-row: 1
     position: sticky
-    top: calc(var(--header-h) + var(--sp-3))
-    max-height: calc(100dvh - var(--header-h) - var(--sp-3) - var(--sp-4))
+    top: var(--header-h)
+    height: calc(100dvh - var(--header-h))
     min-width: 0
-    margin: -4px
-    padding: 4px
+    padding: var(--sp-2) var(--sp-4) var(--sp-3)
     overflow-y: auto
     overscroll-behavior: contain
 
     > *
       flex-shrink: 0
 
-  .stage-tabs
-    position: sticky
-    top: -4px
-    z-index: 4
-    display: flex
-    align-items: center
-    gap: var(--sp-2)
-    margin: -4px -4px 0
-    padding: 4px 4px var(--sp-2)
-    background: var(--c-surface)
+    &:has(.order:not([hidden]))
+      padding-bottom: 0
+      overflow: hidden
 
-  .expand-btn
+  .stage-seg
     display: inline-flex
     align-items: center
-    gap: var(--sp-1)
-    padding: var(--sp-1) var(--sp-2)
-    font-size: var(--fs-xs)
+    gap: 2px
+    padding: 2px
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-sm)
+    background: var(--c-wash-base)
 
   .stage-tab
-    padding: var(--sp-1) var(--sp-3)
-    border: 1px solid var(--c-border)
-    border-radius: var(--radius-full)
-    background: var(--c-surface-raised)
+    height: 26px
+    padding: 0 11px
+    border: 1px solid transparent
+    border-radius: 4px
+    background: transparent
     color: var(--c-muted)
-    font-size: var(--fs-sm)
-    font-weight: 500
-    cursor: pointer
-
-    &:hover
-      background: var(--c-hover-1)
-
-    &[aria-pressed="true"]
-      border-color: var(--c-accent)
-      background: var(--c-accent-subtle)
-      color: var(--c-on-surface)
-
-  // Sticky subheader for list filters and actions so they stay reachable while scrolling
-  .shelf-bar
-    position: sticky
-    top: var(--header-h)
-    z-index: 6
-    display: flex
-    flex-wrap: wrap
-    align-items: center
-    gap: var(--sp-2)
-    min-height: var(--subheader-h)
-    padding: var(--sp-2) 0
-    border-bottom: 1px solid var(--c-border)
-    background: var(--c-surface)
-
-    &:first-child
-      margin-top: calc(-1 * var(--sp-5))
-      padding-top: var(--sp-3)
-
-  .filters
-    display: flex
-    flex-wrap: wrap
-    gap: var(--sp-1)
-    min-width: 0
-
-  .filter-btn
-    display: inline-flex
-    align-items: center
-    gap: var(--sp-1)
-    min-height: 32px
-    padding: var(--sp-1) var(--sp-2)
-    border: 1px solid var(--c-border)
-    border-radius: var(--radius-full)
-    background: var(--c-surface-raised)
-    color: var(--c-muted)
+    font-family: inherit
     font-size: var(--fs-xs)
     font-weight: 500
     cursor: pointer
     white-space: nowrap
 
     &:hover
+      color: var(--c-on-surface)
+
+    &[aria-pressed="true"]
+      border-color: var(--c-border)
+      background: var(--c-surface-raised)
+      color: var(--c-on-surface)
+      font-weight: 600
+
+  // Sticky 1-row shelf header directly below the context bar
+  .shelf-bar
+    position: sticky
+    top: var(--header-h)
+    z-index: 6
+    display: flex
+    align-items: center
+    justify-content: space-between
+    gap: var(--sp-2)
+    height: 44px
+    margin: 0 calc(-1 * var(--sp-3))
+    padding: 0 var(--sp-3)
+    border-bottom: 1px solid var(--c-border-subtle)
+    background: var(--c-surface)
+
+  .shelf-head-title
+    display: flex
+    align-items: baseline
+    gap: var(--sp-2)
+    min-width: 0
+
+  .shelf-title
+    color: var(--c-on-surface)
+    font-size: var(--fs-sm)
+    font-weight: 600
+    white-space: nowrap
+
+  .shelf-count
+    color: var(--c-muted)
+    font-size: var(--fs-xs)
+    font-variant-numeric: tabular-nums
+    white-space: nowrap
+    overflow: hidden
+    text-overflow: ellipsis
+
+  .shelf-tools
+    display: flex
+    align-items: center
+    gap: 6px
+    flex-shrink: 0
+
+  .shelf-add-kf
+    height: 28px
+    padding: 0 10px
+    font-size: var(--fs-xs)
+    white-space: nowrap
+
+  .reorder-btn
+    width: 28px
+    height: 28px
+    border: 1px solid var(--c-border)
+    background: var(--c-surface-raised)
+    color: var(--c-muted)
+
+    &:hover:not(:disabled)
+      color: var(--c-on-surface)
       background: var(--c-hover-1)
 
     &[aria-pressed="true"]
       border-color: var(--c-accent)
       background: var(--c-accent-subtle)
-      color: var(--c-on-surface)
-
-  .filter-count
-    font-variant-numeric: tabular-nums
-    color: var(--c-muted)
-
-    &.accent
-      color: var(--c-accent)
-      font-weight: 700
-
-  .shelf-tools
-    display: flex
-    align-items: center
-    gap: var(--sp-1)
-    margin-left: auto
-
-  .reorder-btn
-    &[aria-pressed="true"]
-      background: var(--c-accent-subtle)
-      color: var(--c-accent)
+      color: var(--c-accent-ink)
 
     &:disabled
       opacity: 0.4
@@ -4416,42 +4457,135 @@
   .order
     display: flex
     flex-direction: column
-    gap: var(--sp-2)
+    flex: 1 1 0
+    min-height: 0
     min-width: 0
-
-    > *
-      flex-shrink: 0
 
     &[hidden]
       display: none
 
-  .order-top
+  .create-bar
     display: flex
     align-items: center
+    justify-content: space-between
     gap: var(--sp-2)
+    min-height: 40px
+    padding-bottom: var(--sp-2)
+    border-bottom: 1px solid var(--c-border-subtle)
+    flex-shrink: 0
+
+  .create-heading
+    margin: 0
+    color: var(--c-on-surface)
+    font-size: var(--fs-sm)
+    font-weight: 600
 
   .clear-btn
-    margin-left: auto
-    padding: var(--sp-1) var(--sp-3)
+    height: 28px
+    padding: 0 10px
     font-size: var(--fs-xs)
+    white-space: nowrap
+
+  .order-body
+    display: flex
+    flex-direction: column
+    flex: 1 1 0
+    gap: var(--sp-3)
+    min-height: 0
+    padding: var(--sp-3) 2px var(--sp-4) 0
+    overflow-y: auto
+    overscroll-behavior: contain
+
+    > *
+      flex-shrink: 0
+
+  .form-card
+    display: flex
+    flex-direction: column
+    gap: var(--sp-3)
+    padding: var(--sp-3) var(--sp-4)
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-lg)
+    background: var(--c-surface-raised)
+    min-width: 0
+
+  .form-card-head
+    display: flex
+    flex-wrap: wrap
+    align-items: center
+    justify-content: space-between
+    gap: var(--sp-2)
+
+  .form-card-title
+    margin: 0
+    color: var(--c-on-surface)
+    font-size: var(--fs-sm)
+    font-weight: 600
+    line-height: 1.3
+
+  .form-card-note
     color: var(--c-muted)
+    font-size: var(--fs-xs)
+    font-variant-numeric: tabular-nums
+
+  .field-group
+    display: flex
+    flex-direction: column
+    gap: 5px
+
+  .field-label
+    color: var(--c-on-surface)
+    font-size: var(--fs-xs)
+    font-weight: 500
+    line-height: 1.3
+
+  .field-sub
+    color: var(--c-muted)
+    font-weight: 400
+
+  .order-footer
+    display: flex
+    align-items: center
+    justify-content: space-between
+    gap: var(--sp-3)
+    flex-shrink: 0
+    margin: 0 calc(-1 * var(--sp-4))
+    padding: 10px var(--sp-4)
+    border-top: 1px solid var(--c-border)
+    background: var(--c-wash-base)
+
+  .order-summary
+    min-width: 0
+    overflow: hidden
+    color: var(--c-muted)
+    font-size: var(--fs-xs)
+    font-variant-numeric: tabular-nums
+    text-overflow: ellipsis
+    white-space: nowrap
+
+  .submit-btn
+    flex-shrink: 0
+    min-height: 38px
+    padding: 8px 20px
+    font-size: var(--fs-sm)
+    white-space: nowrap
 
   .bridge-banner
     display: flex
     align-items: center
     gap: var(--sp-2)
-    padding: var(--sp-1) var(--sp-2) var(--sp-1) var(--sp-3)
+    padding: 6px var(--sp-2) 6px var(--sp-3)
     border: 1px solid var(--c-accent)
     border-radius: var(--radius-md)
     background: var(--c-accent-subtle)
-    color: var(--c-accent)
-    font-size: var(--fs-sm)
-    font-weight: 500
+    color: var(--c-accent-ink)
+    font-size: var(--fs-xs)
+    font-weight: 600
 
     .mini
       margin-left: auto
-      width: 28px
-      height: 28px
+      width: 26px
+      height: 26px
       color: inherit
 
   .screen
@@ -4463,12 +4597,12 @@
     width: 100%
     padding: var(--sp-2) var(--sp-3)
     border: 1px solid var(--c-border)
-    border-radius: var(--radius-md)
-    background: var(--c-surface-raised)
+    border-radius: var(--radius-sm)
+    background: var(--c-input)
     color: var(--c-on-surface)
     font: inherit
-    font-size: var(--fs-lg)
-    line-height: 1.5
+    font-size: var(--fs-sm)
+    line-height: 1.55
     resize: vertical
 
     &::placeholder
@@ -4476,7 +4610,7 @@
 
   .slots
     display: grid
-    grid-template-columns: repeat(auto-fill, minmax(132px, 1fr))
+    grid-template-columns: repeat(auto-fill, minmax(136px, 1fr))
     gap: var(--sp-2)
 
   .dance-media
@@ -4484,9 +4618,9 @@
     flex-direction: column
     gap: var(--sp-2)
     padding: var(--sp-2) var(--sp-3)
-    border: 1px solid var(--c-border)
+    border: 1px solid var(--c-border-subtle)
     border-radius: var(--radius-md)
-    background: var(--c-surface-raised)
+    background: var(--c-surface)
 
   .media-row
     display: flex
@@ -4497,7 +4631,7 @@
   .media-label
     flex: 0 0 3.5em
     color: var(--c-muted)
-    font-size: var(--fs-sm)
+    font-size: var(--fs-xs)
     white-space: nowrap
 
   .media-input
@@ -4506,7 +4640,7 @@
     padding: var(--sp-1) var(--sp-2)
     border: 1px solid var(--c-border)
     border-radius: var(--radius-sm)
-    background: var(--c-surface)
+    background: var(--c-input)
     color: var(--c-on-surface)
     font-size: var(--fs-sm)
 
@@ -4519,9 +4653,10 @@
     padding: var(--sp-1) var(--sp-2)
     border: 1px solid var(--c-border)
     border-radius: var(--radius-sm)
-    background: var(--c-surface)
+    background: var(--c-input)
     color: var(--c-on-surface)
-    font-size: var(--fs-sm)
+    font-size: var(--fs-xs)
+    font-variant-numeric: tabular-nums
 
     &::placeholder
       color: var(--c-muted)
@@ -4537,7 +4672,7 @@
     border-radius: var(--radius-sm)
     background: var(--c-accent-subtle)
     color: var(--c-on-surface)
-    font-size: var(--fs-sm)
+    font-size: var(--fs-xs)
 
   .media-name
     flex: 1 1 0
@@ -4548,7 +4683,7 @@
 
   .media-pick
     flex-shrink: 0
-    padding: var(--sp-1) var(--sp-2)
+    padding: 4px 10px
     font-size: var(--fs-xs)
     white-space: nowrap
 
@@ -4558,12 +4693,12 @@
     align-items: center
     gap: var(--sp-1) var(--sp-2)
     min-width: 0
-    padding: var(--sp-1) var(--sp-2)
-    border: 1px solid var(--c-accent)
+    padding: 6px var(--sp-2)
+    border: 1px solid var(--c-border)
     border-radius: var(--radius-md)
-    background: var(--c-accent-subtle)
+    background: var(--c-surface)
     color: var(--c-on-surface)
-    font-size: var(--fs-sm)
+    font-size: var(--fs-xs)
 
     .mini
       flex-shrink: 0
@@ -4573,7 +4708,7 @@
   .speech-icon
     display: inline-flex
     flex-shrink: 0
-    color: var(--c-accent)
+    color: var(--c-accent-ink)
 
   .speech-summary
     flex: 1 1 10em
@@ -4581,18 +4716,19 @@
     overflow: hidden
     text-overflow: ellipsis
     white-space: nowrap
+    font-variant-numeric: tabular-nums
 
   .options
     display: flex
     flex-wrap: wrap
     align-items: center
-    gap: var(--sp-2) var(--sp-3)
+    gap: var(--sp-2) var(--sp-4)
 
   fieldset
     display: flex
     flex-wrap: wrap
     align-items: center
-    gap: var(--sp-1)
+    gap: 5px
     min-width: 0
     margin: 0
     padding: 0
@@ -4603,10 +4739,18 @@
     margin-right: var(--sp-2)
     padding: 0
     color: var(--c-muted)
-    font-size: var(--fs-sm)
+    font-size: var(--fs-xs)
+    font-weight: 500
 
   .kind
-    align-self: flex-start
+    display: inline-flex
+    flex-wrap: wrap
+    align-items: center
+    gap: 2px
+    padding: 2px
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-sm)
+    background: var(--c-surface)
 
     legend
       position: absolute
@@ -4616,6 +4760,25 @@
       overflow: hidden
       clip-path: inset(50%)
       white-space: nowrap
+
+    label span
+      padding: 3px 10px
+      border: 1px solid transparent
+      border-radius: 4px
+      background: transparent
+      color: var(--c-muted)
+      font-size: var(--fs-xs)
+      font-weight: 500
+
+    label:hover span
+      background: var(--c-hover-1)
+      color: var(--c-on-surface)
+
+    label input:checked + span
+      border-color: var(--c-border)
+      background: var(--c-surface-raised)
+      color: var(--c-on-surface)
+      font-weight: 600
 
   fieldset label
     cursor: pointer
@@ -4627,32 +4790,31 @@
 
     span
       display: block
-      padding: 3px var(--sp-3)
+      padding: 3px 10px
       border: 1px solid var(--c-border)
-      border-radius: var(--radius-full)
-      font-size: var(--fs-sm)
+      border-radius: var(--radius-sm)
+      background: var(--c-surface)
+      color: var(--c-muted)
+      font-size: var(--fs-xs)
+      font-variant-numeric: tabular-nums
       line-height: 1.45
       white-space: nowrap
 
     &:hover span
       background: var(--c-hover-1)
+      color: var(--c-on-surface)
 
     input:checked + span
       border-color: var(--c-accent)
       background: var(--c-accent-subtle)
+      color: var(--c-accent-ink)
+      font-weight: 600
 
     input:focus-visible + span
       outline: 2px solid var(--c-accent)
       outline-offset: 2px
 
-  .submit-row
-    display: flex
-    flex-wrap: wrap
-    align-items: center
-    gap: var(--sp-3)
-
   .models
-    flex: 1 1 auto
     min-width: 0
 
     label span
@@ -4661,13 +4823,14 @@
       text-overflow: ellipsis
 
   .all-models
-    padding: var(--sp-1) var(--sp-3)
+    padding: 3px 10px
     border: 1px dashed var(--c-border)
-    border-radius: var(--radius-full)
+    border-radius: var(--radius-sm)
     background: transparent
     color: var(--c-muted)
-    font-size: var(--fs-sm)
-    line-height: 1.6
+    font-family: inherit
+    font-size: var(--fs-xs)
+    line-height: 1.45
     cursor: pointer
     white-space: nowrap
 
@@ -4679,34 +4842,19 @@
       border-style: solid
       border-color: var(--c-accent)
       background: var(--c-accent-subtle)
-      color: var(--c-accent)
-
-  .go
-    display: flex
-    align-items: center
-    gap: var(--sp-3)
-    margin-left: auto
-
-  .primary
-    flex-shrink: 0
-    padding: 10px var(--sp-5)
-    border-color: var(--c-accent)
-    background: var(--c-accent)
-    color: var(--c-surface)
-    font-size: var(--fs-lg)
-    font-weight: 600
-
-    &:hover:not(:disabled)
-      background: var(--c-accent)
-      filter: brightness(1.1)
+      color: var(--c-accent-ink)
+      font-weight: 600
 
   .more
+    padding-top: var(--sp-2)
+    border-top: 1px solid var(--c-border-subtle)
     color: var(--c-muted)
-    font-size: var(--fs-sm)
+    font-size: var(--fs-xs)
 
     summary
       width: fit-content
       cursor: pointer
+      font-variant-numeric: tabular-nums
 
   .more-body
     display: flex
@@ -4719,23 +4867,28 @@
       display: flex
       align-items: center
       gap: var(--sp-2)
+      font-size: var(--fs-xs)
 
       input
         width: 12em
         padding: var(--sp-1) var(--sp-2)
         border: 1px solid var(--c-border)
         border-radius: var(--radius-sm)
-        background: var(--c-surface-raised)
+        background: var(--c-input)
         color: var(--c-on-surface)
-        font-size: var(--fs-sm)
+        font-size: var(--fs-xs)
+        font-variant-numeric: tabular-nums
 
     .direct
       display: flex
       align-items: center
       gap: var(--sp-2)
       color: var(--c-muted)
-      font-size: var(--fs-sm)
+      font-size: var(--fs-xs)
       cursor: pointer
+
+      input
+        accent-color: var(--c-accent)
 
   .problem
     margin: 0

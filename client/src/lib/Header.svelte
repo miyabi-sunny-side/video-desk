@@ -2,34 +2,28 @@
   import { holders } from "./hold";
   import Icon from "./Icon.svelte";
   import LabelTabs from "./LabelTabs.svelte";
-  import RefineSettingsModal from "./RefineSettingsModal.svelte";
   import { shelf, toggleHold } from "./shelf.svelte";
-  import ShortcutsModal from "./ShortcutsModal.svelte";
-  import ThemeModal from "./ThemeModal.svelte";
 
-  let {
-    onshortcuts,
-    onrefmods,
-  }: { onshortcuts?: () => void; onrefmods?: () => void } = $props();
-
-  let menuOpen = $state(false);
-  let themeOpen = $state(false);
-  let refineSettingsOpen = $state(false);
-  let localShortcutsOpen = $state(false);
-  let menuButton = $state<HTMLButtonElement | undefined>();
   let holdButton = $state<HTMLButtonElement | undefined>();
-  const hasUpscalePresets = $derived(
-    (shelf.info?.upscale_presets?.length ?? 0) > 0,
-  );
   /** The queue is being held or let go: the answer has not come. */
   let toggling = $state(false);
   /** Why the queue was not held, or not let go. */
   let holdProblem = $state<string | null>(null);
   const held = $derived(shelf.hold?.held ?? false);
+  const collapsed = $derived(shelf.shelfCollapsed);
+  const makingCount = $derived(shelf.nav.makingCount);
   /** Who holds the queue, what for, and until when: read anew with each reading of where it stands. */
   const holding = $derived(
     shelf.hold ? holders(shelf.hold, Date.now() / 1000) : [],
   );
+
+  function toggleShelf() {
+    const next = !shelf.shelfCollapsed;
+    shelf.shelfCollapsed = next;
+    if (next) {
+      window.scrollTo(0, 0);
+    }
+  }
 
   /** Holds the queue, or lets it go. Answers whether that was done. */
   async function toggle(): Promise<boolean> {
@@ -57,111 +51,44 @@
       holdButton?.focus();
     }
   }
-
-  function closeMenu() {
-    menuOpen = false;
-    menuButton?.focus();
-  }
-
-  /** The menu closes first: the window of the theme gives the focus back to the menu button. */
-  function openTheme() {
-    closeMenu();
-    themeOpen = true;
-  }
-
-  function closeTheme() {
-    themeOpen = false;
-  }
-
-  function openRefineSettings() {
-    closeMenu();
-    refineSettingsOpen = true;
-  }
-
-  function closeRefineSettings() {
-    refineSettingsOpen = false;
-  }
-
-  function openShortcuts() {
-    closeMenu();
-    if (onshortcuts) {
-      onshortcuts();
-    } else {
-      localShortcutsOpen = true;
-    }
-  }
-
-  function openRefmods() {
-    closeMenu();
-    onrefmods?.();
-  }
-
-  function closeShortcuts() {
-    localShortcutsOpen = false;
-  }
-
-  function onkeydown(event: KeyboardEvent) {
-    if (menuOpen && event.key === "Escape") {
-      event.preventDefault();
-      closeMenu();
-    }
-  }
 </script>
 
-<svelte:window {onkeydown} />
-
 <header>
-  <a class="title" href="/">video-desk</a>
+  <button
+    class="icon-btn shelf-toggle"
+    class:active={collapsed}
+    type="button"
+    aria-expanded={!collapsed}
+    aria-label={collapsed ? "左カラムを開く" : "左カラムをたたむ"}
+    title={collapsed ? "左カラムを開く" : "左カラムをたたんで右を広く使う"}
+    onclick={toggleShelf}
+  >
+    <Icon name={collapsed ? "panel-left-open" : "panel-left-close"} />
+  </button>
+
+  <span class="bar-sep" aria-hidden="true"></span>
+
   <LabelTabs />
-  {#if shelf.hold}
-    <button
-      class="icon-btn hold-toggle"
-      type="button"
-      aria-label={held ? "再開" : "待たせる"}
-      title={held ? "列を再開する" : "列を待たせる"}
-      bind:this={holdButton}
-      onclick={toggle}
-    >
-      <Icon name={held ? "play" : "pause"} />
-    </button>
-  {/if}
-  <div class="menu-wrapper">
-    <button
-      class="icon-btn"
-      type="button"
-      aria-label="メニュー"
-      aria-expanded={menuOpen}
-      bind:this={menuButton}
-      onclick={() => (menuOpen = !menuOpen)}
-    >
-      <Icon name="menu" />
-    </button>
-    {#if menuOpen}
+
+  <div class="bar-right">
+    {#if makingCount > 0}
+      <span class="making-pill" role="status">
+        <span class="making-dot" aria-hidden="true"></span>
+        <span>生成中 {makingCount} 件</span>
+      </span>
+    {/if}
+    {#if shelf.hold}
       <button
-        class="menu-overlay"
+        class="icon-btn hold-toggle"
+        class:held
         type="button"
-        tabindex="-1"
-        aria-label="メニューを閉じる"
-        onclick={closeMenu}
-      ></button>
-      <nav class="menu">
-        {#if shelf.refmodsAvailable && onrefmods}
-          <button class="menu-item" type="button" onclick={openRefmods}>
-            RefMod 管理
-          </button>
-        {/if}
-        <button class="menu-item" type="button" onclick={openTheme}>
-          テーマ設定
-        </button>
-        {#if hasUpscalePresets}
-          <button class="menu-item" type="button" onclick={openRefineSettings}>
-            清書設定
-          </button>
-        {/if}
-        <button class="menu-item" type="button" onclick={openShortcuts}>
-          キーボード操作
-        </button>
-      </nav>
+        aria-label={held ? "再開" : "待たせる"}
+        title={held ? "列を再開する" : "列を待たせる"}
+        bind:this={holdButton}
+        onclick={toggle}
+      >
+        <Icon name={held ? "play" : "pause"} />
+      </button>
     {/if}
   </div>
 </header>
@@ -177,7 +104,9 @@
         <span class="hold-making">今の 1 本は最後まで作ります</span>
       {/if}
     </p>
-    <button class="btn" type="button" onclick={resumeHere}>再開</button>
+    <button class="btn primary resume-btn" type="button" onclick={resumeHere}>
+      再開
+    </button>
   </section>
 {/if}
 {#if holdProblem}
@@ -185,18 +114,6 @@
     <Icon name="alert-triangle" />
     <span class="hold-text">{holdProblem}</span>
   </p>
-{/if}
-
-{#if themeOpen}
-  <ThemeModal onclose={closeTheme} />
-{/if}
-
-{#if refineSettingsOpen}
-  <RefineSettingsModal onclose={closeRefineSettings} />
-{/if}
-
-{#if localShortcutsOpen}
-  <ShortcutsModal onclose={closeShortcuts} />
 {/if}
 
 <style lang="sass">
@@ -208,31 +125,77 @@
     align-items: center
     gap: var(--sp-2)
     height: var(--header-h)
-    padding: 0 var(--sp-3)
+    padding: 0 var(--sp-3) 0 var(--sp-2)
     background: var(--c-wash-base)
     border-bottom: 1px solid var(--c-border)
 
-  .title
+  .shelf-toggle
     flex-shrink: 0
-    font-size: var(--fs-md)
-    font-weight: 500
-    color: var(--c-on-surface)
-    text-decoration: none
+    width: 30px
+    height: 30px
+    border: 1px solid var(--c-border)
+    background: var(--c-surface-raised)
+    color: var(--c-muted)
 
-  .menu-wrapper
-    position: relative
+    &:hover:not(:disabled)
+      color: var(--c-on-surface)
+      background: var(--c-hover-1)
+
+    &.active
+      border-color: var(--c-accent)
+      background: var(--c-accent-subtle)
+      color: var(--c-accent-ink)
+
+  .bar-sep
+    width: 1px
+    height: 20px
+    background: var(--c-border)
     flex-shrink: 0
+
+  .bar-right
     display: flex
     align-items: center
-    align-self: stretch
+    gap: var(--sp-2)
+    flex-shrink: 0
+    margin-left: auto
 
-  .menu
-    position: absolute
-    top: 100%
-    right: 0
+  .making-pill
+    display: inline-flex
+    align-items: center
+    gap: 6px
+    height: 28px
+    padding: 0 10px
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-full)
+    background: var(--c-surface-raised)
+    color: var(--c-accent-ink)
+    font-size: var(--fs-xs)
+    font-weight: 500
+    font-variant-numeric: tabular-nums
+    white-space: nowrap
+
+  .making-dot
+    width: 7px
+    height: 7px
+    border-radius: var(--radius-full)
+    background: var(--c-accent)
 
   .hold-toggle
     flex-shrink: 0
+    width: 30px
+    height: 30px
+    border: 1px solid var(--c-border)
+    background: var(--c-surface-raised)
+    color: var(--c-muted)
+
+    &:hover:not(:disabled)
+      color: var(--c-on-surface)
+      background: var(--c-hover-1)
+
+    &.held
+      border-color: var(--c-accent)
+      background: var(--c-accent-subtle)
+      color: var(--c-accent-ink)
 
   // The queue is held: one line under the header, of its colour, whichever tab is open.
   .hold-notice
@@ -268,9 +231,10 @@
   .hold-making
     color: var(--c-muted)
 
-  .hold-notice > .btn
+  .resume-btn
     flex-shrink: 0
-    padding: 6px 14px
+    padding: 5px 12px
+    font-size: var(--fs-sm)
 
   .hold-problem
     color: var(--c-danger)

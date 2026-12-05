@@ -1253,9 +1253,10 @@
       padding: 0 var(--sp-1)
       border-radius: var(--radius-full)
       background: var(--c-accent)
-      color: var(--c-surface)
+      color: var(--c-on-accent)
       font-size: var(--fs-xs)
       font-weight: 600
+      font-variant-numeric: tabular-nums
       line-height: 20px
       text-align: center
 

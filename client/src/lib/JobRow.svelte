@@ -327,8 +327,8 @@
     grid-area: 1 / 1 / 2 / 2
     align-self: center
     width: auto
-    max-width: 82px
-    height: 46px
+    max-width: 64px
+    height: 44px
     margin-left: var(--sp-2)
     border-radius: var(--radius-sm)
     background: #000
@@ -354,7 +354,7 @@
     grid-area: 1 / 3 / 2 / 4
     align-self: center
     min-width: 0
-    padding: var(--sp-2) var(--sp-3)
+    padding: var(--sp-2) var(--sp-1) var(--sp-2) var(--sp-3)
 
   .reordering .line
     grid-column: 4 / 5
@@ -390,8 +390,9 @@
 
   .words
     overflow-wrap: anywhere
-    font-size: var(--fs-md)
-    line-height: 1.5
+    font-size: var(--fs-sm)
+    font-weight: 500
+    line-height: 1.45
 
   .words.stepped
     display: flex
@@ -450,12 +451,12 @@
     color: var(--c-muted)
 
     &[aria-current]
-      color: var(--c-accent)
+      color: var(--c-accent-ink)
 
   .star-mark
     display: inline-flex
     align-items: center
-    color: var(--c-accent)
+    color: var(--c-accent-ink)
     font-size: var(--fs-sm)
 
   .clock-mark

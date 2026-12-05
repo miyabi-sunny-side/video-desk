@@ -427,21 +427,21 @@ async fn rows_of_a_still_fit(page: Arc<Page>, desk: Arc<Rig>) {
         buttons_within(&page, "document.querySelector('.rows')", width, &at).await;
         page.shot(&format!("rows-{theme}-{width}"), true).await;
     }
-    // two columns: the right stage is taller than the window and scrolls in itself to its button
+    // two columns: the creation body scrolls in itself while the primary submit stays anchored in the footer
     page.look("dark", 1280, 640).await;
     let scrolls = page
         .js(
-            "const stage = document.querySelector('.desk > .stage'); return [stage.scrollHeight > stage.clientHeight + 1, getComputedStyle(stage).overflowY];",
+            "const body = document.querySelector('.desk > .stage .order-body'); return [body.scrollHeight > body.clientHeight + 1, getComputedStyle(body).overflowY];",
             Value::Null,
         )
         .await;
     assert_eq!(
         scrolls,
         json!([true, "auto"]),
-        "the stage scrolls in itself"
+        "the creation body scrolls in itself"
     );
     page.js(
-        "document.querySelector('.desk > .stage').scrollTop = 1e6;",
+        "document.querySelector('.desk > .stage .order-body').scrollTop = 1e6;",
         Value::Null,
     )
     .await;

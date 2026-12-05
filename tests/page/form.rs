@@ -454,7 +454,7 @@ async fn a_frame_becomes_a_picture_of_the_next_video(page: Arc<Page>, desk: Arc<
     page.look("light", 1280, 900).await;
     page.open(&desk.url("/")).await;
     fill(&page, "desk.words()", "一本目").await;
-    click(&page, "desk.text('縦')", Value::Null).await;
+    click(&page, "desk.text('縦 9:16')", Value::Null).await;
     click(&page, "desk.make()", Value::Null).await;
     cards_are(&page, 1, true).await;
     shows(&page, "desk.detail()", Value::Null).await;
@@ -612,7 +612,7 @@ async fn on_a_low_window_the_words_come_into_sight(page: Arc<Page>, desk: Arc<Ri
         bottom - top
     );
     page.js(
-        "const stage = document.querySelector('.desk > .stage'); stage.scrollTop = stage.scrollHeight;",
+        "const body = document.querySelector('.desk > .stage .order-body'); body.scrollTop = body.scrollHeight;",
         Value::Null,
     )
     .await;

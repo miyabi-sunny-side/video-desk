@@ -158,7 +158,10 @@ it("作る pressed again on the same form gives its job another take; a change m
   await waitFor(() => expect(cards()).toHaveLength(2));
   const changes: [string, () => Promise<unknown>][] = [
     ["長さ", () => fireEvent.click(screen.getByText("3 秒", { exact: true }))],
-    ["向き", () => fireEvent.click(screen.getByText("縦", { exact: true }))],
+    [
+      "向き",
+      () => fireEvent.click(screen.getByText("縦 9:16", { exact: true })),
+    ],
     ["絵", () => pictureInto("開始画", "開始画を選ぶ")],
     [
       "作る物",

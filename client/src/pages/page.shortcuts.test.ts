@@ -248,21 +248,22 @@ it("? opens and toggles the keybindings modal from any non-editable focus, block
   await closed("キーボード操作");
   await waitFor(() => expect(document.activeElement).toBe(pill2()));
 
-  // Header menu -> キーボード操作 opens the same modal and restores focus to the menu button
-  const menuBtn = screen.getByRole("button", { name: "メニュー" });
-  await click(menuBtn);
-  await click(screen.getByRole("button", { name: "キーボード操作" }));
-  expect(dialog("キーボード操作")).toBeTruthy();
+  // Left rail -> 設定 opens the unified settings modal (including shortcuts) and restores focus
+  const settingsBtn = screen.getByRole("button", { name: "設定" });
+  await click(settingsBtn);
+  expect(dialog("設定")).toBeTruthy();
+  expect(dialog("設定").textContent).toContain("キーボード操作");
   await press("Escape");
-  await closed("キーボード操作");
-  await waitFor(() => expect(document.activeElement).toBe(menuBtn));
+  await closed("設定");
+  await waitFor(() => expect(document.activeElement).toBe(settingsBtn));
 
   // When another modal (テーマ設定) is open, `?` does not open the shortcuts modal on top
-  await click(menuBtn);
-  await click(screen.getByRole("button", { name: "テーマ設定" }));
+  const themeBtn = screen.getByRole("button", { name: "テーマ" });
+  await click(themeBtn);
   expect(dialog("テーマ設定")).toBeTruthy();
   await press("?", { shiftKey: true });
   expect(screen.queryByRole("dialog", { name: "キーボード操作" })).toBeNull();
   await press("Escape");
   await closed("テーマ設定");
+  await waitFor(() => expect(document.activeElement).toBe(themeBtn));
 });

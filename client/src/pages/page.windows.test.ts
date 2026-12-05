@@ -94,7 +94,7 @@ it("every other window opens in front of the videos, and closes on Escape", asyn
 
   const first = () => within(slot("開始画")).getAllByRole("button")[0];
   const add = () => screen.getByRole("button", { name: "ラベルを足す" });
-  const menuButton = () => screen.getByRole("button", { name: "メニュー" });
+  const themeButton = () => screen.getByRole("button", { name: "テーマ" });
 
   // Workbench windows
   for (const { name, open, back } of [
@@ -102,11 +102,8 @@ it("every other window opens in front of the videos, and closes on Escape", asyn
     { name: "ラベルを足す", open: () => click(add()), back: add },
     {
       name: "テーマ設定",
-      open: async () => {
-        await click(menuButton());
-        await click(screen.getByRole("button", { name: "テーマ設定" }));
-      },
-      back: menuButton,
+      open: () => click(themeButton()),
+      back: themeButton,
     },
   ]) {
     await open();

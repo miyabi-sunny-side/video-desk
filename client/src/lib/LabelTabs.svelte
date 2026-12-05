@@ -465,7 +465,7 @@
         <p class="problem" role="alert">{problem}</p>
       {/if}
       <div class="actions">
-        <button class="btn" type="submit" disabled={busy}>足す</button>
+        <button class="btn primary" type="submit" disabled={busy}>足す</button>
       </div>
     </form>
   </Modal>
@@ -491,7 +491,8 @@
         <p class="problem" role="alert">{problem}</p>
       {/if}
       <div class="actions">
-        <button class="btn" type="submit" disabled={busy}>変える</button>
+        <button class="btn primary" type="submit" disabled={busy}>変える</button
+        >
       </div>
     </form>
   </Modal>
@@ -517,8 +518,10 @@
   // Only this row moves sideways when the tabs do not fit; the page never does.
   .strip
     display: flex
-    align-self: stretch
+    align-items: center
+    gap: 2px
     min-width: 0
+    height: 100%
     overflow-x: auto
     scrollbar-width: none
     // where tabs are out of sight the row fades out
@@ -534,16 +537,19 @@
 
   .tab
     position: relative
-    display: flex
+    display: inline-flex
     flex-shrink: 0
     align-items: center
-    gap: var(--sp-1)
+    gap: 6px
+    height: 30px
     max-width: 14em
-    padding: 0 var(--sp-3)
-    border: none
+    padding: 0 11px
+    border: 1px solid transparent
+    border-radius: var(--radius-sm)
     background: transparent
     color: var(--c-muted)
-    font-size: var(--fs-md)
+    font-family: inherit
+    font-size: var(--fs-sm)
     font-weight: 500
     white-space: nowrap
     cursor: pointer
@@ -552,10 +558,21 @@
 
     &:hover
       background: var(--c-hover-1)
+      color: var(--c-on-surface)
 
     &[aria-selected="true"]
+      border-color: var(--c-border)
+      background: var(--c-surface-raised)
       color: var(--c-on-surface)
-      box-shadow: inset 0 -2px 0 var(--c-accent)
+      font-weight: 600
+
+      &::before
+        content: ""
+        width: 6px
+        height: 6px
+        border-radius: var(--radius-full)
+        background: var(--c-accent)
+        flex-shrink: 0
 
     // the row clips what lies outside it
     &:focus-visible
@@ -571,6 +588,7 @@
       top: var(--sp-1)
       bottom: var(--sp-1)
       width: 2px
+      height: auto
       border-radius: var(--radius-full)
       background: var(--c-accent)
       pointer-events: none
@@ -587,6 +605,12 @@
 
   .add
     flex-shrink: 0
+    width: 30px
+    height: 30px
+    color: var(--c-muted)
+
+    &:hover
+      color: var(--c-on-surface)
 
   .label-form
     display: flex
@@ -597,8 +621,8 @@
     width: 100%
     padding: var(--sp-2)
     border: 1px solid var(--c-border)
-    border-radius: var(--radius-md)
-    background: var(--c-surface-raised)
+    border-radius: var(--radius-sm)
+    background: var(--c-input)
     color: var(--c-on-surface)
     font: inherit
 
