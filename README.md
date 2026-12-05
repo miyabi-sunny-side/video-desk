@@ -73,6 +73,7 @@ usage: video-desk <DESK.yaml> [--state DIR]
 | `DESK_CLEAN_COMFYUI` | `true` or `false`, in the place of `clean_comfyui` | `clean_comfyui` |
 | `DESK_REFMOD_DIRS`, `DESK_REFMOD_SAVE_DIR` | This instance's RefMod directories (comma-separated) and the one it saves to, in the place of `video.refmod_dirs` and `video.refmod_save_dir` | the settings |
 | `DESK_VIDEO_LORAS_FILE` | Path to a YAML list of extra `video.loras` entries appended for this instance alone | none |
+| `DESK_HOSTS` | Extra hostnames accepted in HTTP `Host` headers (comma-separated), appended to `hosts` | none |
 | `--state DIR` | Directory where jobs, media, local assets, and labels are stored | `$XDG_STATE_HOME/video-desk` or `~/.local/state/video-desk` |
 
 ## Configuration (`desk.yaml`)
@@ -84,6 +85,7 @@ comfyui: http://127.0.0.1:8188       # ComfyUI HTTP endpoint (or a ComfyUI rever
 manage_models: true                  # optional: call POST /free before swapping models (default: true)
 clean_comfyui: false                 # optional: delete ComfyUI prompt history & blank uploaded inputs after each take (default: false)
 parallel_upscale: false              # optional: allow standalone upscales to run in parallel with generation (default: false)
+hosts: []                            # optional: extra hostnames accepted in HTTP Host headers (e.g. desk.example.ts.net)
 
 llm:
   url: http://127.0.0.1:8000/v1      # OpenAI-compatible API root
@@ -339,6 +341,14 @@ Enable `clean_comfyui: true` in an instance's `desk.yaml` if you want video-desk
 All job records (`jobs/<id>/job.json`), input images, downloaded outputs (`video.mp4`, `video-2.mp4`, `still.png`, `still-2.png`, intermediate clips/steps), labels (`labels.json`), templates (`phrases/`), holds (`hold.json`), joined exports (`exports/`), and reusable assets (`assets/`) live under `--state`.
 
 If video-desk restarts while a take is running, it reconnects to ComfyUI by the saved `prompt_id`: completed outputs are fetched from ComfyUI `/view`, running prompts continue to be watched without re-queuing, and queued takes resume in priority order.
+
+### Names it answers
+
+The server has no login, so it checks where each request comes from instead:
+
+- It answers a request to an IP address (`127.0.0.1`, `192.168.1.10`, `[::1]`), to `localhost`, to the name of the machine it runs on and that name with `.local` (`agent-hub`, `agent-hub.local`), and to the names added in `hosts` (or `DESK_HOSTS`); the port is not looked at. A request to any other name (such as DNS rebinding) is refused with `403` and names `hosts`, logging each refused name once. A request without a `Host` is refused with `400`. `GET /healthz` answers whatever the name.
+- A request that changes state (any method other than `GET`, `HEAD`, and `OPTIONS`) is refused with `403` when its `Origin` names another host or port than `Host`, or when the browser marks it cross-site (`Sec-Fetch-Site: cross-site`). Requests without `Origin` (programs, other servers, MCP clients, updaters) go through.
+- Every response sets `X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'`.
 
 ## HTTP API
 

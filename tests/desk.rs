@@ -15159,3 +15159,87 @@ mod image_desk {
         rig.reaches(&job, "done").await;
     }
 }
+
+#[tokio::test]
+async fn server_refuses_unknown_hosts_and_cross_site_mutations() {
+    let rig = Rig::new().await;
+    let client = reqwest::Client::new();
+    let own = format!("127.0.0.1:{}", rig.port);
+    let rebound = format!("rebind.attacker.example:{}", rig.port);
+
+    // Allowed host passes and sets framing headers
+    let ok = client
+        .get(rig.url("/api/info"))
+        .header("host", &own)
+        .send()
+        .await
+        .expect("allowed host answers");
+    assert_eq!(ok.status().as_u16(), 200, "allowed host returns 200");
+    assert_eq!(
+        ok.headers()
+            .get("x-frame-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("DENY"),
+        "sets X-Frame-Options"
+    );
+
+    // DNS rebinding Host refused on API and MCP
+    for (method, path) in [
+        (reqwest::Method::GET, "/api/info"),
+        (reqwest::Method::POST, "/mcp"),
+    ] {
+        let res = client
+            .request(method, rig.url(path))
+            .header("host", &rebound)
+            .send()
+            .await
+            .expect("rebind host answers");
+        assert_eq!(res.status().as_u16(), 403, "refused unknown host on {path}");
+        let body = res.text().await.expect("error body");
+        assert!(
+            body.contains("hosts"),
+            "refusal mentions hosts setting: {body}"
+        );
+    }
+
+    // /healthz answers any host
+    let hz = client
+        .get(rig.url("/healthz"))
+        .header("host", &rebound)
+        .send()
+        .await
+        .expect("healthz answers");
+    assert_eq!(hz.status().as_u16(), 200, "healthz answers any host");
+
+    // Cross-site mutation refused; same-origin and program (no Origin) pass
+    let evil = client
+        .post(rig.url("/api/jobs/nonexistent/cancel"))
+        .header("host", &own)
+        .header("origin", "http://evil.example")
+        .header("sec-fetch-site", "cross-site")
+        .send()
+        .await
+        .expect("cross-site cancel answers");
+    assert_eq!(evil.status().as_u16(), 403, "cross-site POST refused");
+
+    let same = client
+        .delete(rig.url("/api/hold"))
+        .header("host", &own)
+        .header("origin", format!("http://{own}"))
+        .header("sec-fetch-site", "same-origin")
+        .send()
+        .await
+        .expect("same-origin delete hold answers");
+    assert_eq!(same.status().as_u16(), 200, "same-origin DELETE allowed");
+
+    let prog = client
+        .delete(rig.url("/api/hold"))
+        .send()
+        .await
+        .expect("program delete hold answers");
+    assert_eq!(
+        prog.status().as_u16(),
+        200,
+        "server/CLI request without Origin allowed"
+    );
+}

@@ -8,6 +8,7 @@ pub mod config;
 pub mod depict;
 pub mod desk;
 pub mod follow;
+pub mod guard;
 pub mod hold;
 pub mod http;
 pub mod image_desk;

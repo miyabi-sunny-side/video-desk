@@ -35,7 +35,26 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const VERSION_HEADER: &str = "x-desk-version";
 
 pub fn app(desk: Arc<Desk>) -> Router {
-    let api = Router::new()
+    let guard = crate::guard::Guard::new(crate::guard::Names::here(&desk.config.hosts));
+    Router::new()
+        .route("/healthz", get(healthz))
+        .route("/api", axum::routing::any(api_not_found))
+        .route("/api/", axum::routing::any(api_not_found))
+        .nest("/api", api_routes())
+        .merge(crate::mcp::endpoint(&desk))
+        .fallback_service(get(ui))
+        .layer(axum::middleware::from_fn_with_state(
+            guard,
+            crate::guard::guard,
+        ))
+        .layer(axum::middleware::map_response(versioned))
+        .layer(DefaultBodyLimit::max(BODY_LIMIT))
+        .layer(TraceLayer::new_for_http())
+        .with_state(desk)
+}
+
+fn api_routes() -> Router<Arc<Desk>> {
+    Router::new()
         .route("/health", get(api_health))
         .route("/info", get(info))
         .route("/labels", get(labels).post(add_label))
@@ -120,19 +139,7 @@ pub fn app(desk: Arc<Desk>) -> Router {
                 .delete(delete_refmod),
         )
         .route("/hold", get(standing).put(hold_queue).delete(resume_queue))
-        .fallback(api_not_found);
-
-    Router::new()
-        .route("/healthz", get(healthz))
-        .route("/api", axum::routing::any(api_not_found))
-        .route("/api/", axum::routing::any(api_not_found))
-        .nest("/api", api)
-        .merge(crate::mcp::endpoint(&desk))
-        .fallback_service(get(ui))
-        .layer(axum::middleware::map_response(versioned))
-        .layer(DefaultBodyLimit::max(BODY_LIMIT))
-        .layer(TraceLayer::new_for_http())
-        .with_state(desk)
+        .fallback(api_not_found)
 }
 
 /// Names the version that answers.
@@ -3701,12 +3708,176 @@ mod tests {
         );
 
         let png = ui("/favicon.png".parse().expect("png uri")).await;
-        assert_eq!(png.status(), StatusCode::OK);
+        assert_eq!(png.status(), StatusCode::OK, "png favicon served");
         assert_eq!(
             png.headers()
                 .get(header::CONTENT_TYPE)
                 .and_then(|v| v.to_str().ok()),
-            Some("image/png")
+            Some("image/png"),
+            "png content-type"
         );
+    }
+
+    async fn ask_app(
+        router: Router,
+        method: &str,
+        uri: &str,
+        headers: &[(&str, &str)],
+    ) -> Response {
+        let mut req = Request::builder().method(method).uri(uri);
+        for (name, value) in headers {
+            req = req.header(*name, *value);
+        }
+        router
+            .oneshot(req.body(axum::body::Body::empty()).expect("empty body"))
+            .await
+            .expect("router answers")
+    }
+
+    async fn response_text(response: Response) -> String {
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body bytes");
+        String::from_utf8(bytes.to_vec()).expect("utf8 body")
+    }
+
+    #[tokio::test]
+    async fn app_refuses_unknown_hosts_and_sets_framing_headers() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut cfg = crate::config::parse(crate::config::SAMPLE).expect("sample config");
+        cfg.hosts.push("desk.example.ts.net".to_owned());
+        let desk = Desk::open(cfg, dir.path()).expect("open desk");
+
+        for host in [
+            "127.0.0.1:5018",
+            "192.168.1.20:5018",
+            "[::1]:5018",
+            "localhost:5018",
+            "desk.example.ts.net",
+        ] {
+            let res = ask_app(app(desk.clone()), "GET", "/api/info", &[("host", host)]).await;
+            assert_eq!(res.status(), StatusCode::OK, "allowed host {host}");
+            assert_eq!(
+                res.headers()
+                    .get(header::X_FRAME_OPTIONS)
+                    .and_then(|v| v.to_str().ok()),
+                Some("DENY"),
+                "x-frame-options on {host}"
+            );
+            assert_eq!(
+                res.headers()
+                    .get(header::CONTENT_SECURITY_POLICY)
+                    .and_then(|v| v.to_str().ok()),
+                Some("frame-ancestors 'none'"),
+                "csp frame-ancestors on {host}"
+            );
+        }
+
+        for (method, path) in [
+            ("GET", "/api/info"),
+            ("GET", "/"),
+            ("POST", "/mcp"),
+            ("POST", "/api/jobs/nonexistent/cancel"),
+        ] {
+            let res = ask_app(
+                app(desk.clone()),
+                method,
+                path,
+                &[("host", "rebind.attacker.example:5018")],
+            )
+            .await;
+            assert_eq!(
+                res.status(),
+                StatusCode::FORBIDDEN,
+                "unknown host refused on {method} {path}"
+            );
+            let body = response_text(res).await;
+            assert!(
+                body.contains("rebind.attacker.example") && body.contains("hosts"),
+                "error explains hosts setting: {body}"
+            );
+        }
+
+        assert_eq!(
+            ask_app(app(desk.clone()), "GET", "/api/info", &[])
+                .await
+                .status(),
+            StatusCode::BAD_REQUEST,
+            "missing host"
+        );
+        assert_eq!(
+            ask_app(app(desk.clone()), "GET", "/api/info", &[("host", "a b")])
+                .await
+                .status(),
+            StatusCode::BAD_REQUEST,
+            "malformed host"
+        );
+
+        let hz = ask_app(
+            app(desk.clone()),
+            "GET",
+            "/healthz",
+            &[("host", "anything.example")],
+        )
+        .await;
+        assert_eq!(hz.status(), StatusCode::OK, "healthz answers any host");
+        assert_eq!(
+            hz.headers()
+                .get(header::X_FRAME_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
+            Some("DENY"),
+            "healthz still sets x-frame-options"
+        );
+    }
+
+    #[tokio::test]
+    async fn app_refuses_cross_site_mutations() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cfg = crate::config::parse(crate::config::SAMPLE).expect("sample config");
+        let desk = Desk::open(cfg, dir.path()).expect("open desk");
+
+        for (method, path, extra) in [
+            (
+                "POST",
+                "/api/jobs/nonexistent/cancel",
+                vec![("origin", "http://evil.example")],
+            ),
+            (
+                "PUT",
+                "/api/hold",
+                vec![("origin", "http://127.0.0.1:9999")],
+            ),
+            (
+                "DELETE",
+                "/api/hold",
+                vec![("sec-fetch-site", "cross-site")],
+            ),
+            ("POST", "/mcp", vec![("origin", "null")]),
+        ] {
+            let mut headers = vec![("host", "127.0.0.1:5018")];
+            headers.extend(extra);
+            let res = ask_app(app(desk.clone()), method, path, &headers).await;
+            assert_eq!(
+                res.status(),
+                StatusCode::FORBIDDEN,
+                "cross-site {method} {path} refused"
+            );
+        }
+
+        for headers in [
+            vec![
+                ("host", "127.0.0.1:5018"),
+                ("origin", "http://127.0.0.1:5018"),
+                ("sec-fetch-site", "same-origin"),
+            ],
+            vec![("host", "127.0.0.1:5018")],
+        ] {
+            let res = ask_app(app(desk.clone()), "DELETE", "/api/hold", &headers).await;
+            assert_eq!(
+                res.status(),
+                StatusCode::OK,
+                "legitimate mutation allowed: {headers:?}"
+            );
+        }
     }
 }

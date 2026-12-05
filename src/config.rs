@@ -38,6 +38,10 @@ pub struct Config {
     /// the picture slots offer.
     #[serde(default)]
     pub image_desk: Option<ImageDesk>,
+    /// Additional hostnames accepted in the HTTP `Host` header (besides IP addresses,
+    /// `localhost`, and this machine's hostname).
+    #[serde(default)]
+    pub hosts: Vec<String>,
 }
 
 /// Decoupled voice studio (`irodori-server`) HTTP endpoint.
@@ -1675,6 +1679,7 @@ pub fn parse(yaml: &str) -> Result<Config, String> {
     if let Some(image_desk) = &mut config.image_desk {
         url("image_desk.url", &mut image_desk.url)?;
     }
+    validate_hosts("hosts", &mut config.hosts)?;
     let video = &config.video;
     if !(0.1..=2.0).contains(&video.megapixels) {
         return Err(format!(
@@ -1905,6 +1910,31 @@ where
             merge_video_loras_yaml(config, &yaml)
                 .map_err(|e| format!("DESK_VIDEO_LORAS_FILE ({trimmed}): {e}"))?;
         }
+    }
+    if let Some(raw) = get("DESK_HOSTS") {
+        let mut extra: Vec<String> = raw
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        validate_hosts("DESK_HOSTS", &mut extra)?;
+        for host in extra {
+            if !config.hosts.contains(&host) {
+                config.hosts.push(host);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_hosts(field: &str, hosts: &mut [String]) -> Result<(), String> {
+    for host in hosts {
+        let trimmed = host.trim().to_owned();
+        if !crate::guard::is_valid_host_name(&trimmed) {
+            return Err(format!("{field}: {host:?} is no name of a host"));
+        }
+        *host = trimmed;
     }
     Ok(())
 }
@@ -3552,5 +3582,44 @@ mod tests {
             &format!("{SAMPLE}\nimage_desk:\n  url: http://127.0.0.1:5020\n  token: x\n"),
             "token",
         );
+    }
+
+    #[test]
+    fn hosts_are_optional_validated_and_extendable_via_env() {
+        let base = parse(SAMPLE).expect("sample parses");
+        assert!(base.hosts.is_empty(), "empty by default");
+
+        let with_hosts = format!("{SAMPLE}\nhosts:\n  - desk.example.ts.net\n  - my-pc\n");
+        let mut parsed = parse(&with_hosts).expect("hosts parse");
+        assert_eq!(
+            parsed.hosts,
+            ["desk.example.ts.net", "my-pc"],
+            "yaml hosts parsed"
+        );
+
+        for bad in [
+            "hosts: ['']",
+            "hosts: [http://desk.example]",
+            "hosts: ['desk:5018']",
+            "hosts: ['a b']",
+        ] {
+            refused(&format!("{SAMPLE}\n{bad}\n"), "hosts");
+        }
+
+        apply_env(&mut parsed, |k| {
+            (k == "DESK_HOSTS").then(|| "extra.example.ts.net, my-pc".to_owned())
+        })
+        .expect("valid DESK_HOSTS");
+        assert_eq!(
+            parsed.hosts,
+            ["desk.example.ts.net", "my-pc", "extra.example.ts.net"],
+            "env appends unique hosts"
+        );
+
+        let err = apply_env(&mut parsed, |k| {
+            (k == "DESK_HOSTS").then(|| "bad:5018".to_owned())
+        })
+        .expect_err("invalid DESK_HOSTS rejected");
+        assert!(err.contains("DESK_HOSTS"), "error names DESK_HOSTS: {err}");
     }
 }
