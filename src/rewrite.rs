@@ -12,7 +12,9 @@ use crate::{
 };
 use serde_json::{Value, json, value::RawValue};
 
+mod format;
 mod sections;
+pub use format::PromptSpec;
 pub use sections::*;
 
 /// What the LLM is told about its job.
@@ -27,7 +29,7 @@ pub const TRIES: u64 = 3;
 pub const NO_MUSIC: &str = "non_diegetic_music: N/A";
 
 /// The camera of a video whose user asked for none.
-const STILL_CAMERA: &str = "One continuous shot with a static camera.";
+const STILL_CAMERA: &str = "The camera holds a static shot.";
 
 /// The least a step weighs when the video's length is shared out, in the LLM's seconds. A step
 /// the LLM gave no time would otherwise get a line of no length.
@@ -281,7 +283,7 @@ Rules:\n\
 - Translate ONLY the directing cue (expression, gesture, action, pose, gaze, outfit/prop detail, \
 or camera nuance). Do NOT rewrite or summarize the whole scene.\n\
 - Match the subject/character pronoun or noun from \"Context:\" when provided.\n\
-- Keep any spoken words in their original language inside English double quotes (not 「」).\n\
+- Keep any spoken words verbatim in their original language inside MiniMax H3 dialogue tags (<d>[Language] ...</d>, e.g. <d>[Japanese] ありがとう！</d>) without surrounding quotation marks inside <d>; keep visible on-screen text in English double quotes.\n\
 - Write plain concrete visual facts; never add unasked mood, lighting, or timestamps.\n\
 Return JSON with:\n\
 - \"cue\": the single English sentence.\n\
@@ -555,82 +557,45 @@ pub struct Written {
 }
 
 impl Written {
-    /// Formats one prompt from a scene header and timeline lines with shared constraints.
-    fn render(&self, scene: String, timeline: &[String]) -> String {
-        let camera = if self.camera.is_empty() {
-            STILL_CAMERA
-        } else {
-            &self.camera
-        };
-        let constraints: Vec<String> = [
-            ("Camera", camera),
-            ("Consistency", self.keeps.as_str()),
-            ("Audio", self.sounds.as_str()),
-        ]
-        .iter()
-        .filter(|(_, text)| !text.is_empty())
-        .map(|(label, text)| format!("- {label}: {text}"))
-        .collect();
-        let blocks = [
-            scene,
-            format!("Timeline:\n{}", timeline.join("\n")),
-            format!("Style & Constraints:\n{}", constraints.join("\n")),
-            NO_MUSIC.to_owned(),
-        ];
-        let filled: Vec<&str> = blocks
-            .iter()
-            .map(String::as_str)
-            .filter(|block| !block.is_empty())
-            .collect();
-        filled.join("\n\n")
-    }
-
-    /// Formats one timeline entry for `step` spanning `start..end` (in tenths of a second).
-    fn timeline_line(step: &Step, start: u32, end: u32) -> String {
-        let line = format!(
-            "- [{}-{}] {}",
-            clock(start),
-            clock(end),
-            sentence(&step.does)
-        );
-        if step.how.is_empty() || is_redundant_detail(&step.does, &step.how) {
-            line
-        } else {
-            format!("{line} {}", step.how)
-        }
-    }
-
-    /// The prompt for a video of `seconds`: the scene, a timeline with a line for every step,
-    /// the constraints, and the line that rules background music out.
+    /// The prompt for a video of `duration_secs` formatted according to `MiniMax` H3's official
+    /// `base-en` (T2VA / I2VA / FL2VA / L2VA) or `ref-en` (`Ref2VA`) guide matching `spec`.
     #[must_use]
-    pub fn prompt(&self, seconds: u32) -> String {
+    pub fn prompt_for(&self, duration_secs: f64, spec: &PromptSpec) -> String {
+        let whole_tenths = duration_tenths(duration_secs);
         let times: Vec<f64> = self.steps.iter().map(|step| step.seconds).collect();
-        let timeline: Vec<String> = self
+        let scheduled: Vec<(&Step, u32, u32)> = self
             .steps
             .iter()
-            .zip(spans(&times, seconds))
-            .map(|(step, (start, end))| Self::timeline_line(step, start, end))
+            .zip(spans_in_tenths(&times, whole_tenths))
+            .map(|(step, (start, end))| (step, start, end))
             .collect();
-        self.render(self.scene.clone(), &timeline)
+        format::render_prompt(self, &self.scene, &scheduled, duration_secs, spec)
+    }
+
+    /// The prompt for a T2VA video of `seconds` in the official `MiniMax` H3 `base-en` format.
+    #[must_use]
+    pub fn prompt(&self, seconds: u32) -> String {
+        self.prompt_for(f64::from(seconds), &PromptSpec::default())
     }
 
     /// Splits the timeline across `clip_count` sequential `H3-Motion-Context` clips while keeping
-    /// the shared scene, camera, consistency and audio constraints on every clip.
+    /// the shared scene, camera, consistency, audio, and reference context on every clip.
     ///
-    /// Clip 1 maps its share onto `0s..5.9s` (141 frames); continuation clips (`2..=clip_count`)
-    /// open with a seamless handoff line and map their new action onto `0.9s..5.9s` (after the
-    /// 22-frame masked motion-context hold).
+    /// Clip 1 receives `spec.has_first` (I2VA in base mode), continuation clips omit keyframes
+    /// (T2VA in base mode), and the final clip receives `spec.has_last` (L2VA in base mode). In
+    /// `Ref2VA` mode (`spec.is_ref_mode()`), every clip stays in the 6-section `ref-en` format.
     #[must_use]
-    pub fn chain_prompts(
+    pub fn chain_prompts_for(
         &self,
         clip_count: usize,
         total_seconds: u32,
-        has_last_frame: bool,
+        spec: &PromptSpec,
     ) -> Vec<String> {
         const CLIP_TENTHS: u32 = 59; // 141 frames / 24 fps = 5.875s -> 5.9s
         const HOLD_TENTHS: u32 = 9; // 22 context frames / 24 fps = 0.917s -> 0.9s
+        const CLIP_SECS: f64 = 141.0 / 24.0;
         if clip_count <= 1 {
-            return vec![self.prompt(total_seconds)];
+            return vec![self.prompt_for(f64::from(total_seconds), spec)];
         }
         let times: Vec<f64> = self.steps.iter().map(|step| step.seconds).collect();
         let step_spans = spans(&times, total_seconds);
@@ -639,7 +604,7 @@ impl Written {
                 f64::from(crate::shot::chain_clip_effective_frames(
                     k,
                     clip_count,
-                    has_last_frame,
+                    spec.has_last,
                 ))
             })
             .collect();
@@ -670,10 +635,10 @@ impl Written {
             };
             let weights: Vec<f64> = active.iter().map(|&(_, w)| w).collect();
             let local = spans_in_tenths(&weights, win_len);
-            let timeline: Vec<String> = active
+            let scheduled: Vec<(&Step, u32, u32)> = active
                 .iter()
                 .zip(local)
-                .map(|(&(step, _), (s, e))| Self::timeline_line(step, win_start + s, win_start + e))
+                .map(|(&(step, _), (s, e))| (step, win_start + s, win_start + e))
                 .collect();
             let scene = if c == 0 {
                 self.scene.clone()
@@ -685,9 +650,37 @@ impl Written {
                     self.scene
                 )
             };
-            prompts.push(self.render(scene, &timeline));
+            let clip_spec = PromptSpec {
+                has_first: spec.has_first && c == 0,
+                has_last: spec.has_last && c + 1 == clip_count,
+                ref_images: spec.ref_images,
+                ref_videos: spec.ref_videos,
+                ref_video_audio_sources: spec.ref_video_audio_sources.clone(),
+            };
+            prompts.push(format::render_prompt(
+                self, &scene, &scheduled, CLIP_SECS, &clip_spec,
+            ));
         }
         prompts
+    }
+
+    /// Splits the timeline across `clip_count` sequential `H3-Motion-Context` clips for a base
+    /// video without reference images/videos.
+    #[must_use]
+    pub fn chain_prompts(
+        &self,
+        clip_count: usize,
+        total_seconds: u32,
+        has_last_frame: bool,
+    ) -> Vec<String> {
+        self.chain_prompts_for(
+            clip_count,
+            total_seconds,
+            &PromptSpec {
+                has_last: has_last_frame,
+                ..Default::default()
+            },
+        )
     }
 
     /// The parts of the user's `setting` and `timeline` this answer carries nowhere: of the
@@ -914,13 +907,14 @@ fn spans_in_tenths(seconds: &[f64], whole: u32) -> Vec<(u32, u32)> {
     spans
 }
 
-/// A time on the timeline: `0s`, `2.5s`.
-fn clock(tenths: u32) -> String {
-    if tenths.is_multiple_of(10) {
-        format!("{}s", tenths / 10)
-    } else {
-        format!("{}.{}s", tenths / 10, tenths % 10)
+/// Converts a positive duration in seconds into rounded tenths of a second (at least 10).
+fn duration_tenths(seconds: f64) -> u32 {
+    if !seconds.is_finite() || seconds <= 0.0 {
+        return 10;
     }
+    let scaled = (seconds * 10.0).round().clamp(10.0, f64::from(u32::MAX));
+    let text = format!("{scaled:.0}");
+    text.parse::<u32>().unwrap_or(10)
 }
 
 /// `text`, closed with a full stop when it ends in a letter or a digit.
@@ -1733,7 +1727,8 @@ mod tests {
             scene: "Anime style. A girl stands in an office.".into(),
             camera: "One continuous shot.".into(),
             keeps: "Her face and outfit.".into(),
-            sounds: "Footsteps. She says \"またね\".".into(),
+            sounds: "Footsteps.".into(),
+            quoted: vec!["「またね」と言う".into()],
             ..written(vec![
                 step(
                     "She walks three steps toward the camera.",
@@ -1750,20 +1745,15 @@ mod tests {
         };
         assert_eq!(
             written.prompt(8),
-            "Anime style. A girl stands in an office.\n\
+            "integrated_multimodal_description: [Shot 1] Anime style. A girl stands in an office. \
+             One continuous shot. She walks three steps toward the camera. Her arms swing. \
+             She (S1) says: <d>[Japanese] またね</d> She waves until the door has closed. \
+             Her hand swings. Preserving her face and outfit.\n\
              \n\
-             Timeline:\n\
-             - [0s-3s] She walks three steps toward the camera. Her arms swing.\n\
-             - [3s-4s] She says \"またね\"\n\
-             - [4s-8s] She waves until the door has closed. Her hand swings.\n\
-             \n\
-             Style & Constraints:\n\
-             - Camera: One continuous shot.\n\
-             - Consistency: Her face and outfit.\n\
-             - Audio: Footsteps. She says \"またね\".\n\
+             overall_soundscape: Footsteps.\n\
              \n\
              non_diegetic_music: N/A",
-            "every step in its own line, in the user's order, in the LLM's words"
+            "official base-en 3-section prompt in the user's order, with <d> dialogue and N/A music"
         );
     }
 
@@ -1799,12 +1789,9 @@ mod tests {
                 step("It looks up.", "", 0.6)
             ])
             .prompt(1),
-            "Timeline:\n\
-             - [0s-0.5s] It blinks.\n\
-             - [0.5s-1s] It looks up.\n\
+            "integrated_multimodal_description: [Shot 1] The camera holds a static shot. It blinks. It looks up.\n\
              \n\
-             Style & Constraints:\n\
-             - Camera: One continuous shot with a static camera.\n\
+             overall_soundscape: N/A\n\
              \n\
              non_diegetic_music: N/A"
         );
@@ -1814,11 +1801,9 @@ mod tests {
     fn parts_the_llm_left_empty_do_not_leave_empty_lines() {
         assert_eq!(
             written(vec![step("It rains.", "", 0.0)]).prompt(5),
-            "Timeline:\n\
-             - [0s-5s] It rains.\n\
+            "integrated_multimodal_description: [Shot 1] The camera holds a static shot. It rains.\n\
              \n\
-             Style & Constraints:\n\
-             - Camera: One continuous shot with a static camera.\n\
+             overall_soundscape: N/A\n\
              \n\
              non_diegetic_music: N/A"
         );
@@ -1915,22 +1900,27 @@ mod tests {
 
         let clips = written.chain_prompts(3, 15, true);
         assert_eq!(clips.len(), 3);
+        assert!(clips[0].starts_with("integrated_multimodal_description: [Shot 1] "));
         assert!(clips[0].contains("Anime girl standing in the office."));
-        assert!(clips[0].contains("[0s-"));
         assert!(clips[0].contains("She waves at the camera."));
         assert!(!clips[0].contains("Continuing seamlessly"));
         assert!(clips[0].contains("Static wide camera."));
-        assert!(clips[0].contains("Same outfit and room."));
+        assert!(clips[0].contains("same outfit and room."));
+        assert!(clips[0].contains("overall_soundscape: Crisp footsteps."));
         assert!(clips[0].contains(NO_MUSIC));
 
         assert!(clips[1].contains("Anime girl standing in the office."));
         assert!(clips[1].contains("Continuing seamlessly"));
-        assert!(clips[1].contains("[0.9s-"));
         assert!(clips[1].contains("She spins around quickly."));
 
+        assert!(
+            clips[2].starts_with(
+                "How the reference pictures align with the target video — <Picture 1> (from [Shot 1]) aligns with the 5.88-second mark of the target video."
+            ),
+            "final clip with last frame uses L2VA header:\n{}",
+            clips[2]
+        );
         assert!(clips[2].contains("Continuing seamlessly"));
-        assert!(clips[2].contains("[0.9s-"));
-        assert!(clips[2].contains("-5.9s]"));
         assert!(clips[2].contains("She strikes a finishing pose."));
     }
 
@@ -1967,11 +1957,12 @@ mod tests {
         ])
         .prompt(5);
         assert!(
-            prompt.contains("- [0s-2.5s] The white cat turns its head to look at the camera.\n"),
+            prompt
+                .contains("The white cat turns its head to look at the camera. It steps forward."),
             "redundant paraphrase should be dropped:\n{prompt}"
         );
         assert!(
-            prompt.contains("- [2.5s-5s] It steps forward. Its tail stays upright.\n"),
+            prompt.contains("It steps forward. Its tail stays upright."),
             "distinct physical detail should stay:\n{prompt}"
         );
     }

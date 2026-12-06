@@ -430,7 +430,7 @@ it("a job is put back into the form by its words, with its pictures", async () =
   const panel = await unfold(card());
   await fireEvent.click(within(panel).getByText("詳しく"));
   expect(panel.querySelector("pre")?.textContent).toMatch(
-    /^A video of: 猫が振り向く/,
+    /^integrated_multimodal_description: \[Shot 1\] A video of: 猫が振り向く/,
   );
   expect(within(panel).queryByRole("button", { name: /prompt/ })).toBeNull();
 });

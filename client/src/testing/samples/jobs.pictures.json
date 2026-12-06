@@ -42,7 +42,7 @@
           ]
         },
         "place": 1,
-        "prompt": "The thing 1 looks as shown in <Picture 1>.\n\nA video of: 猫が振り向く\n\nTimeline:\n- [0s-2s] It begins. Slowly.\n- [2s-5s] It happens.\n\nStyle & Constraints:\n- Camera: A static camera.\n- Consistency: Everything else.\n- Audio: A soft thud. No speech.\n\nnon_diegetic_music: N/A",
+        "prompt": "subject_definitions:\n<Subject 1> is the thing 1 in <Picture 1>.\n\nsummary:\n[reference generation] The target video uses <Subject 1> as a visual reference. A video of: 猫が振り向く\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1]): fully_preserved - the identity, appearance, and key visual details of the thing 1 from <Picture 1> are retained.\n\ndetailed_description:\nThe target video maintains the visual style of <Subject 1>.\n[Shot 1] <Subject 1> (the thing 1) appears in the scene. A video of: 猫が振り向く A static camera. It begins. Slowly. It happens. Preserving everything else.\n\noverall_soundscape: A soft thud. No speech.\n\nnon_diegetic_music: N/A",
         "prompt_id": "00000000-0000-0000-0000-000000000000",
         "raw": false,
         "seconds": 5,

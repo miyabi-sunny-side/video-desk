@@ -686,6 +686,11 @@ impl Background {
         if prompt.contains(directive) {
             return prompt.to_owned();
         }
+        if let Some(pos) = prompt.find("\n\noverall_soundscape:") {
+            let head = prompt[..pos].trim_end();
+            let tail = &prompt[pos..];
+            return format!("{head} {directive}{tail}");
+        }
         let no_music = crate::rewrite::NO_MUSIC;
         if let Some(prefix) = prompt.strip_suffix(no_music) {
             let trimmed = prefix.trim_end();
@@ -4335,6 +4340,23 @@ mod tests {
         assert!(green.contains("chroma-key bright green (#00FF00)"));
         assert!(green.ends_with("non_diegetic_music: N/A"));
         assert_eq!(Background::Green.apply_video(&green), green, "idempotent");
+
+        let official = "integrated_multimodal_description: [Shot 1] A girl waves.\n\noverall_soundscape: Soft footsteps.\n\nnon_diegetic_music: N/A";
+        let official_green = Background::Green.apply_video(official);
+        assert!(
+            official_green.contains("A girl waves. Keep the background a completely flat, solid uniform chroma-key bright green (#00FF00)"),
+            "directive placed inside description before overall_soundscape:\n{official_green}"
+        );
+        assert!(
+            official_green
+                .ends_with("\n\noverall_soundscape: Soft footsteps.\n\nnon_diegetic_music: N/A"),
+            "preserves official section order:\n{official_green}"
+        );
+        assert_eq!(
+            Background::Green.apply_video(&official_green),
+            official_green,
+            "idempotent on official format"
+        );
 
         let still = "Change the hat to red.";
         assert_eq!(Background::Scene.apply_still(still, true), still);

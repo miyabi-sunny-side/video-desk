@@ -129,6 +129,53 @@ describe("spliceCueIntoPrompt", () => {
       ].join("\n"),
     );
   });
+
+  it("splices cues into official MiniMax H3 base-en and ref-en prompts before overall_soundscape", () => {
+    const base = [
+      "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.",
+      "",
+      "integrated_multimodal_description: [Shot 1] Anime style. A girl stands on a stage. The camera holds a static shot. She dances energetically.",
+      "",
+      "overall_soundscape: Crisp footsteps. No speech.",
+      "",
+      "non_diegetic_music: N/A",
+    ].join("\n");
+    const out = spliceCueIntoPrompt(
+      base,
+      2.4,
+      "She (S1) smiles and says: <d>[Japanese] ありがとう！</d>",
+    );
+    expect(out).toContain(
+      "She dances energetically. At 2.4s, She (S1) smiles and says: <d>[Japanese] ありがとう！</d>\n\noverall_soundscape: Crisp footsteps.\n\nnon_diegetic_music: N/A",
+    );
+    expect(out).not.toContain("Timeline:");
+    expect(out).not.toContain("No speech.");
+
+    const refPrompt = [
+      "subject_definitions:",
+      "<Subject 1> is the girl in <Picture 1>.",
+      "",
+      "detailed_description:",
+      "Anime style.",
+      "[Shot 1] <Subject 1> stands on a stage.",
+      "",
+      "overall_soundscape: Quiet room tone.",
+      "",
+      "non_diegetic_music: N/A",
+    ].join("\n");
+    const refOut = spliceCueIntoPrompt(
+      refPrompt,
+      3.0,
+      "She waves to the camera.",
+    );
+    expect(refOut).toContain(
+      "[Shot 1] <Subject 1> stands on a stage. At 3s, She waves to the camera.\n\noverall_soundscape: Quiet room tone.",
+    );
+    expect(buildCueContext(base)).toContain(
+      "integrated_multimodal_description:",
+    );
+    expect(buildCueContext(base)).not.toContain("overall_soundscape:");
+  });
 });
 
 describe("applyCuesToJobPrompts & helpers", () => {

@@ -6082,12 +6082,26 @@ impl Desk {
                 };
                 let chosen = llm_auto_seconds.then_some(effective_seconds);
                 let refs = job.pictures.refs.len();
-                let clips = if let Some(target_frames) = job
+                let ref_video_audio_sources: Vec<usize> = job
+                    .ref_videos
+                    .iter()
+                    .take(shot::MAX_REF_VIDEOS)
+                    .enumerate()
+                    .filter_map(|(i, rv)| (rv.use_audio && rv.has_audio).then_some(i + 1))
+                    .collect();
+                let spec = rewrite::PromptSpec {
+                    has_first: job.pictures.first.is_some(),
+                    has_last: job.pictures.last.is_some(),
+                    ref_images: refs,
+                    ref_videos: job.ref_videos.len().min(shot::MAX_REF_VIDEOS),
+                    ref_video_audio_sources,
+                };
+                let target_frames = job
                     .control_target_frames()
-                    .or_else(|| job.speech_target_frames())
-                {
+                    .or_else(|| job.speech_target_frames());
+                let clips = if let Some(frames) = target_frames {
                     shot::chain_clips_for_frames(
-                        target_frames,
+                        frames,
                         job.pictures.last.is_some(),
                         job.clip_prompts.len(),
                     )
@@ -6099,11 +6113,7 @@ impl Desk {
                     )
                 };
                 if clips > 1 {
-                    let split = written.chain_prompts(
-                        clips,
-                        effective_seconds,
-                        job.pictures.last.is_some(),
-                    );
+                    let split = written.chain_prompts_for(clips, effective_seconds, &spec);
                     let prompts = split
                         .into_iter()
                         .map(|clip| {
@@ -6113,8 +6123,12 @@ impl Desk {
                         .collect();
                     Ok((prompts, chosen))
                 } else {
+                    let duration_secs = target_frames.map_or_else(
+                        || f64::from(effective_seconds),
+                        |frames| f64::from(frames) / 24.0,
+                    );
                     let tagged = rewrite::with_tags(
-                        &written.prompt(effective_seconds),
+                        &written.prompt_for(duration_secs, &spec),
                         refs,
                         &written.shows,
                     );

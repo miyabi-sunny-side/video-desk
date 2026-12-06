@@ -1131,6 +1131,7 @@ fn is_static_camera(text: &str) -> bool {
     let key = sentence_key(text);
     key.is_empty()
         || key == sentence_key(STILL_CAMERA)
+        || key == "one continuous shot with a static camera"
         || key == "a static camera"
         || key == "static camera"
 }
@@ -1168,7 +1169,7 @@ pub fn merge_camera(base: &str, added: &str) -> String {
 }
 
 fn has_speech_cue(sentence_text: &str) -> bool {
-    if sentence_text.contains('"') {
+    if sentence_text.contains('"') || sentence_text.contains("<d>") {
         return true;
     }
     let lower = sentence_text.to_ascii_lowercase();

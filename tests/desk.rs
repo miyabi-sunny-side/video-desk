@@ -836,19 +836,12 @@ async fn words_become_a_video() {
     );
     assert_eq!(
         job["prompt"],
-        "A video of: 猫が振り向く\n\
+        "integrated_multimodal_description: [Shot 1] A video of: 猫が振り向く A static camera. It begins. Slowly. It happens. Preserving everything else.\n\
          \n\
-         Timeline:\n\
-         - [0s-2s] It begins. Slowly.\n\
-         - [2s-5s] It happens.\n\
-         \n\
-         Style & Constraints:\n\
-         - Camera: A static camera.\n\
-         - Consistency: Everything else.\n\
-         - Audio: A soft thud. No speech.\n\
+         overall_soundscape: A soft thud. No speech.\n\
          \n\
          non_diegetic_music: N/A",
-        "put together from the LLM's parts, with background music ruled out"
+        "put together from the LLM's parts in official MiniMax H3 base-en format, with background music ruled out"
     );
     assert!(job.get("gist").is_none(), "no redundant gist field");
 
@@ -897,8 +890,10 @@ async fn a_video_of_one_second_is_asked_of_comfyui_as_22_frames() {
     );
     let prompt = job["prompt"].as_str().unwrap();
     assert!(
-        prompt.contains("- [0s-0.4s] It begins. Slowly.\n- [0.4s-1s] It happens.\n"),
-        "the steps share the one second: {prompt}"
+        prompt.starts_with("integrated_multimodal_description: [Shot 1] ")
+            && prompt.contains("It begins. Slowly. It happens.")
+            && prompt.ends_with("non_diegetic_music: N/A"),
+        "official base-en prompt for 1-second video: {prompt}"
     );
     assert_eq!(rig.graph()["133"]["inputs"]["length"], 22);
 }
@@ -977,13 +972,14 @@ async fn pictures_reach_the_llm_and_comfyui() {
             "data:image/jpeg;base64,"
         ])
     );
+    let ref_prompt = job["prompt"].as_str().unwrap();
     assert!(
-        job["prompt"]
-            .as_str()
-            .unwrap()
-            .starts_with("The thing 1 looks as shown in <Picture 1>.\n\n"),
-        "the tag the LLM forgot is added, by what it said the picture shows: {}",
-        job["prompt"]
+        ref_prompt.starts_with("subject_definitions:\n<Subject 1> is the thing 1 in <Picture 1>.\n\nsummary:\n[reference generation] "),
+        "Ref2VA prompt uses official ref-en 6-section format binding <Picture 1> to <Subject 1>: {ref_prompt}"
+    );
+    assert!(
+        !ref_prompt.contains("How the reference pictures align"),
+        "Ref2VA + MiniMaxH3AddGuide must never emit FL2VA keyframe alignment lines that collide with <Picture 1>: {ref_prompt}"
     );
 
     let uploads = rig.posts("comfyui", "/upload/image");
@@ -1166,7 +1162,10 @@ async fn a_prompt_that_comes_without_words_is_words_used_as_they_are() {
     assert_eq!(done["wording"], "written");
     assert_eq!(rig.posts("llm", "/v1/chat/completions").len(), 1);
     assert!(
-        done["prompt"].as_str().unwrap().contains("Timeline:"),
+        done["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("integrated_multimodal_description: [Shot 1]"),
         "{done}"
     );
 }

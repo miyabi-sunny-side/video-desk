@@ -136,6 +136,9 @@ function finishSentence(text: string): string {
   if (!clean) {
     return "";
   }
+  if (/<\/d>$/.test(clean)) {
+    return clean;
+  }
   const bare = clean.replace(/["')”’]+$/, "");
   if (/[.!?。！？]$/.test(bare)) {
     return clean;
@@ -144,15 +147,28 @@ function finishSentence(text: string): string {
 }
 
 function hasQuotedSpeech(text: string): boolean {
-  return /"[^"]+"/.test(text) || /「[^」]+」/.test(text);
+  return (
+    /"[^"]+"/.test(text) ||
+    /「[^」]+」/.test(text) ||
+    /<d>[\s\S]*?<\/d>/.test(text)
+  );
 }
 
 function enableSpeechInAudioLine(prompt: string): string {
-  return prompt.replace(
+  const legacyUpdated = prompt.replace(
     /^(- Audio:[^\n]*?)[ \t]*No speech\.?[ \t]*$/gm,
     (_, head: string) => {
       const trimmed = head.trimEnd();
       return trimmed === "- Audio:" ? "- Audio: Spoken voice." : trimmed;
+    },
+  );
+  return legacyUpdated.replace(
+    /^(overall_soundscape:[^\n]*?)[ \t]*No speech\.?[ \t]*$/gm,
+    (_, head: string) => {
+      const trimmed = head.trimEnd();
+      return trimmed === "overall_soundscape:"
+        ? "overall_soundscape: N/A"
+        : trimmed;
     },
   );
 }
@@ -178,8 +194,32 @@ export function spliceCueIntoPrompt(
     /^Timeline:\s*$/i.test(line.trim()),
   );
 
+  const officialDescIdx = lines.findIndex((line) =>
+    /^(integrated_multimodal_description:|detailed_description:)/i.test(
+      line.trim(),
+    ),
+  );
+
   let updated: string;
-  if (timelineIdx === -1) {
+  if (timelineIdx === -1 && officialDescIdx !== -1) {
+    const soundIdx = lines.findIndex(
+      (line, idx) =>
+        idx > officialDescIdx &&
+        /^(overall_soundscape:|non_diegetic_music:)/i.test(line.trim()),
+    );
+    const bodyEnd = soundIdx === -1 ? lines.length : soundIdx;
+    let lastContent = bodyEnd - 1;
+    while (lastContent >= officialDescIdx && lines[lastContent].trim() === "") {
+      lastContent -= 1;
+    }
+    const targetIdx = Math.max(officialDescIdx, lastContent);
+    const existing = lines[targetIdx].trimEnd();
+    const cueSentence = `At ${formatCueClock(t)}, ${cue}`;
+    lines[targetIdx] = existing
+      ? `${finishSentence(existing)} ${cueSentence}`
+      : cueSentence;
+    updated = lines.join("\n");
+  } else if (timelineIdx === -1) {
     const insertAt = lines.findIndex((line) =>
       /^(Style & Constraints:|non_diegetic_music:)/i.test(line.trim()),
     );
@@ -297,10 +337,15 @@ export function applyCuesToJobPrompts(
   };
 }
 
-/** Extracts the opening scene description before `Timeline:` as compact LLM translation context. */
+/** Extracts the opening scene description as compact LLM translation context. */
 export function buildCueContext(prompt: string): string {
-  const before = prompt.split(/\nTimeline:\s*\n/i, 1)[0]?.trim() ?? "";
-  return before.length > 400 ? before.slice(0, 400) : before;
+  if (/\nTimeline:\s*\n/i.test(prompt)) {
+    const before = prompt.split(/\nTimeline:\s*\n/i, 1)[0]?.trim() ?? "";
+    return before.length > 400 ? before.slice(0, 400) : before;
+  }
+  const beforeSound =
+    prompt.split(/\n\noverall_soundscape:/i, 1)[0]?.trim() ?? "";
+  return beforeSound.length > 400 ? beforeSound.slice(0, 400) : beforeSound;
 }
 
 /** Builds a concise, human-readable Japanese `instruction` summary for a directed retake job. */
