@@ -317,7 +317,13 @@ async fn info(State(desk): State<Arc<Desk>>) -> Json<Value> {
     let video_loras: Vec<Value> = video
         .loras
         .iter()
-        .map(|lora| json!({ "name": lora.name, "orbit": lora.orbit }))
+        .map(|lora| {
+            let mut obj = json!({ "name": lora.name, "orbit": lora.orbit });
+            if let Some(description) = &lora.description {
+                obj["description"] = json!(description);
+            }
+            obj
+        })
         .collect();
     Json(json!({
         "models": models,

@@ -3728,7 +3728,7 @@
                     <fieldset class="video-loras">
                       <legend>LoRA</legend>
                       {#each info.video_loras ?? [] as lora (lora.name)}
-                        <label title={`動画 LoRA「${lora.name}」を適用する`}>
+                        <label title={lora.description || undefined}>
                           <input
                             type="checkbox"
                             checked={draft.loras?.includes(lora.name) ?? false}

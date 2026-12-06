@@ -1275,6 +1275,12 @@ pub struct VideoLora {
     /// Marks this `LoRA` as the 360° orbit turnaround `LoRA` offered as a 1-tap preset on stills.
     #[serde(default)]
     pub orbit: bool,
+    /// Optional short description shown in the UI tooltip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Optional source repository ID or URL (e.g. Hugging Face `owner/repo` or URL).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 const fn default_one() -> f64 {
@@ -1824,6 +1830,16 @@ fn validate_video_loras(loras: &mut [VideoLora]) -> Result<(), String> {
                 STRENGTH.end()
             ));
         }
+        lora.description = lora
+            .description
+            .take()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        lora.source = lora
+            .source
+            .take()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
     }
     Ok(())
 }
@@ -3039,6 +3055,33 @@ mod tests {
         assert!(cfg.video.loras[0].orbit);
         assert!(!cfg.video.loras[1].orbit);
         assert!((cfg.video.loras[1].strength - 0.65).abs() < f64::EPSILON);
+        assert_eq!(cfg.video.loras[0].description, None);
+        assert_eq!(cfg.video.loras[0].source, None);
+
+        let with_meta = format!(
+            "{SAMPLE}video:
+  loras:
+    - name: 参照忠実度 LoRA
+      file: H3/H3_Image_Fidelity_E10.safetensors
+      description: \"  設定画の顔立ち・肌色の崩れを抑える  \"
+      source: \"  banyenbkk/H3_Image_Reference_Fidelity  \"
+    - name: Blank Meta
+      file: blank.safetensors
+      description: \"   \"
+      source: \"\"
+"
+        );
+        let meta_cfg = parse(&with_meta).expect("valid video.loras with description and source");
+        assert_eq!(
+            meta_cfg.video.loras[0].description.as_deref(),
+            Some("設定画の顔立ち・肌色の崩れを抑える")
+        );
+        assert_eq!(
+            meta_cfg.video.loras[0].source.as_deref(),
+            Some("banyenbkk/H3_Image_Reference_Fidelity")
+        );
+        assert_eq!(meta_cfg.video.loras[1].description, None);
+        assert_eq!(meta_cfg.video.loras[1].source, None);
 
         for bad in [
             format!("{SAMPLE}video:\n  loras:\n    - name: \"\"\n      file: a.safetensors\n"),

@@ -4,7 +4,7 @@ mod port;
 use std::{error::Error, future::IntoFuture, net::SocketAddr, time::Duration};
 use tokio::net::TcpListener;
 use tracing::info;
-use video_desk::{cli, config, desk::Desk, pace};
+use video_desk::{cli, config, desk::Desk, lora_fill, pace};
 
 /// How long requests in flight get to finish after a stop signal.
 const STOP_GRACE: Duration = Duration::from_secs(2);
@@ -31,6 +31,23 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 std::process::exit(1);
             }
         },
+        Ok(cli::Cli::FillLoras {
+            config,
+            loras,
+            loras_dir,
+            force,
+            dry_run,
+        }) => {
+            let options = lora_fill::Options {
+                config_path: config,
+                loras_path: loras,
+                loras_dir,
+                force,
+                dry_run,
+            };
+            run_fill_loras(&options).await;
+            return Ok(());
+        }
         Ok(cli::Cli::Version) => {
             println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
             return Ok(());
@@ -81,6 +98,53 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     info!("server stopped");
     Ok(())
+}
+
+async fn run_fill_loras(options: &lora_fill::Options) {
+    match lora_fill::fill_loras(options).await {
+        Ok(report) => {
+            let mut had_failure = false;
+            for item in &report.items {
+                match &item.status {
+                    lora_fill::ItemStatus::Skipped => println!("skip   {}", item.name),
+                    lora_fill::ItemStatus::Updated {
+                        description,
+                        source,
+                        origin,
+                    } => {
+                        let src_note = source
+                            .as_deref()
+                            .map(|s| format!(" [{s}]"))
+                            .unwrap_or_default();
+                        println!(
+                            "update {} ({}{src_note}): {description}",
+                            item.name,
+                            origin.label()
+                        );
+                    }
+                    lora_fill::ItemStatus::NoMetadata => {
+                        println!("miss   {} (no metadata found)", item.name);
+                    }
+                    lora_fill::ItemStatus::Failed(err) => {
+                        had_failure = true;
+                        eprintln!("error  {}: {err}", item.name);
+                    }
+                }
+            }
+            if report.wrote {
+                println!("wrote {}", report.target_path.display());
+            } else if options.dry_run {
+                println!("dry-run: {} not modified", report.target_path.display());
+            }
+            if had_failure {
+                std::process::exit(1);
+            }
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    }
 }
 
 async fn shutdown_signal() {

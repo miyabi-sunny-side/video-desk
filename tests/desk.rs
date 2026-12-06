@@ -235,7 +235,7 @@ impl Rig {
         let mut video_extra = String::new();
         if setup.video_loras {
             video_extra.push_str(
-                "  loras:\n    - name: 360° ターンテーブル\n      file: minimax_h3_flf2v_lora_v1.safetensors\n      strength: 1.0\n      orbit: true\n",
+                "  loras:\n    - name: 360° ターンテーブル\n      file: minimax_h3_flf2v_lora_v1.safetensors\n      strength: 1.0\n      orbit: true\n    - name: 参照忠実度 LoRA\n      file: H3/H3_Image_Fidelity_E10.safetensors\n      strength: 1.0\n      description: 設定画の肌色・顔立ちの崩れを抑える\n      source: banyenbkk/H3_Image_Reference_Fidelity\n",
             );
         }
         if setup.refmod_zoning {
@@ -10682,7 +10682,14 @@ model:
         assert_eq!(status, 200);
         assert_eq!(
             info["video_loras"],
-            json!([{"name": "360° ターンテーブル", "orbit": true}])
+            json!([
+                {"name": "360° ターンテーブル", "orbit": true},
+                {
+                    "name": "参照忠実度 LoRA",
+                    "orbit": false,
+                    "description": "設定画の肌色・顔立ちの崩れを抑える"
+                }
+            ])
         );
 
         let (status, job) = rig

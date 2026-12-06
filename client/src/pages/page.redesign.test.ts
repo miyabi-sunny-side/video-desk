@@ -1360,6 +1360,32 @@ it("offers 1-tap 360° 回転 preset from a finished still and sends the video L
   );
 });
 
+it("shows video LoRA description as tooltip and omits boilerplate title when absent", async () => {
+  desk.info.video_loras = [
+    {
+      name: "参照忠実度 LoRA",
+      orbit: false,
+      description: "設定画の肌色や顔立ちが照明変化で崩れにくくする",
+    },
+    { name: "説明なし LoRA", orbit: false },
+  ];
+  await ready(desk);
+  const more = document.querySelector<HTMLDetailsElement>("details.more")!;
+  more.open = true;
+
+  const described = screen
+    .getByRole("checkbox", { name: "参照忠実度 LoRA" })
+    .closest("label");
+  expect(described?.getAttribute("title")).toBe(
+    "設定画の肌色や顔立ちが照明変化で崩れにくくする",
+  );
+
+  const plain = screen
+    .getByRole("checkbox", { name: "説明なし LoRA" })
+    .closest("label");
+  expect(plain?.getAttribute("title")).toBeNull();
+});
+
 it("supports おまかせ (auto) video duration, disables it on raw prompt, and inherits source RefMod on 360° 回転", async () => {
   desk.info.video_loras = [{ name: "360° ターンテーブル", orbit: true }];
   desk.refmodsAvailable = true;

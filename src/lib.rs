@@ -16,6 +16,7 @@ pub mod image_desk;
 pub mod job;
 pub mod join;
 pub mod label;
+pub mod lora_fill;
 pub mod mcp;
 pub mod model;
 pub mod order;

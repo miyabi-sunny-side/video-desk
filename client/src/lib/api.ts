@@ -327,6 +327,7 @@ export interface UpscalePreset {
 export interface VideoLora {
   name: string;
   orbit: boolean;
+  description?: string;
 }
 
 export interface Info {
