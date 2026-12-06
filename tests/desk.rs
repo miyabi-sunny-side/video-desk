@@ -838,7 +838,7 @@ async fn words_become_a_video() {
         job["prompt"],
         "integrated_multimodal_description: [Shot 1] A video of: 猫が振り向く A static camera. It begins. Slowly. It happens. Preserving everything else.\n\
          \n\
-         overall_soundscape: A soft thud. No speech.\n\
+         overall_soundscape: A soft thud.\n\
          \n\
          non_diegetic_music: N/A",
         "put together from the LLM's parts in official MiniMax H3 base-en format, with background music ruled out"
