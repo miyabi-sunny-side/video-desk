@@ -379,7 +379,6 @@
 
   interface LabelWorkspace {
     draft: Draft;
-    otherKindDraft: Draft | null;
     last: Last | null;
     problem: string | null;
     listView: ListView;
@@ -388,7 +387,6 @@
     selectedId: string | null;
   }
 
-  let otherKindDraft: Draft | null = null;
   const workspaces = new Map<string, LabelWorkspace>();
   const shelfCollapsed = $derived(shelf.shelfCollapsed);
   let activeLabel = shelf.current;
@@ -530,7 +528,6 @@
     if (draft) {
       workspaces.set(labelId, {
         draft,
-        otherKindDraft,
         last,
         problem,
         listView,
@@ -552,9 +549,6 @@
 
   function releaseWorkspace(ws: LabelWorkspace) {
     releaseAll(ws.draft);
-    if (ws.otherKindDraft) {
-      releaseAll(ws.otherKindDraft);
-    }
   }
 
   $effect(() => {
@@ -644,9 +638,6 @@
       if (draft) {
         releaseAll(draft);
       }
-      if (otherKindDraft) {
-        releaseAll(otherKindDraft);
-      }
       for (const ws of workspaces.values()) {
         releaseWorkspace(ws);
       }
@@ -665,14 +656,12 @@
         const saved = workspaces.get(route.label);
         if (saved) {
           draft = saved.draft;
-          otherKindDraft = saved.otherKindDraft;
           last = saved.last;
           problem = saved.problem;
           listView = route.view ?? saved.listView;
           userPickedView = route.view !== null ? true : saved.userPickedView;
         } else {
           draft = info ? emptyDraft(info) : null;
-          otherKindDraft = null;
           last = null;
           problem = null;
           listView = route.view ?? "storyboard";
@@ -803,13 +792,10 @@
       '[role="dialog"], [role="menu"], .held',
     );
     const stashedTouched = [...workspaces.values()].some(
-      (ws) =>
-        !untouched(ws.draft) ||
-        (ws.otherKindDraft !== null && !untouched(ws.otherKindDraft)),
+      (ws) => !untouched(ws.draft),
     );
     return (
       (!draft || untouched(draft)) &&
-      (!otherKindDraft || untouched(otherKindDraft)) &&
       !stashedTouched &&
       !sending &&
       !previewing &&
@@ -912,7 +898,6 @@
 
   function releaseAll(form: Draft) {
     [form.first, form.last, ...form.refs].forEach(release);
-    form.steps.forEach((step) => step.refs.forEach(release));
     releaseSpeech(form);
   }
 
@@ -984,16 +969,6 @@
     problem = null;
   }
 
-  function refsOf(into: Draft, row = 0): Pick[] {
-    if (row === 0) {
-      return into.refs;
-    }
-    while (into.steps.length < row) {
-      into.steps.push({ instruction: "", refs: [] });
-    }
-    return into.steps[row - 1].refs;
-  }
-
   function put(target: Target, pick: Pick | null, into: Draft | null = draft) {
     if (!into) {
       return;
@@ -1003,7 +978,7 @@
       into[target] = pick;
       return;
     }
-    const refs = refsOf(into, target.row);
+    const refs = into.refs;
     if (pick === null) {
       release(refs[target.ref]);
       refs.splice(target.ref, 1);
@@ -1035,25 +1010,19 @@
     const holds =
       typeof target === "string"
         ? into[target] !== null
-        : target !== null &&
-          (target.row ?? 0) <= into.steps.length &&
-          target.ref < refsOf(into, target.row).length;
+        : target !== null && target.ref < into.refs.length;
     if (target !== null && holds) {
       put(target, { kind: "gone" }, into);
     }
   }
 
-  function addMany(picks: Pick[], row = 0) {
+  function addMany(picks: Pick[]) {
     if (!draft || !info || picks.length === 0) {
       return;
     }
     const most = refsRoom(info);
-    const { refs, left } = addRefs(refsOf(draft, row), picks, most);
-    if (row === 0) {
-      draft.refs = refs;
-    } else {
-      draft.steps[row - 1].refs = refs;
-    }
+    const { refs, left } = addRefs(draft.refs, picks, most);
+    draft.refs = refs;
     left.forEach(release);
     problem = left.length > 0 ? leftText(left.length, most) : null;
   }
@@ -1062,8 +1031,7 @@
     if (!draft || !info || target === null || typeof target === "string") {
       return 1;
     }
-    const row = target.row ?? 0;
-    const held = row <= draft.steps.length ? refsOf(draft, row).length : 0;
+    const held = draft.refs.length;
     return target.ref < held ? 1 : refsRoom(info) - held;
   }
 
@@ -1128,14 +1096,13 @@
     pickerOpen = false;
     pickerStock = undefined;
     if (draft && info && room(choosing) > 1 && typeof choosing === "object") {
-      const row = choosing?.row ?? 0;
-      addMany(marked, row);
-      const held = refsOf(draft, row).length;
+      addMany(marked);
+      const held = draft.refs.length;
       if (held >= refsRoom(info)) {
         choosing = null;
         return;
       }
-      choosing = { ref: held, row: choosing?.row };
+      choosing = { ref: held };
     }
     openFiles();
   }
@@ -1153,22 +1120,20 @@
       return;
     }
     if (target !== null && room(target) > 1) {
-      addMany(picks, typeof target === "object" ? (target.row ?? 0) : 0);
+      addMany(picks);
     } else if (target !== null && picks.length > 0) {
       put(target, picks[0]);
     }
   }
 
-  /** The reference pictures the window was opened for: their row, how many it holds and takes. */
+  /** The reference pictures the window was opened for: how many it holds and takes. */
   function refsOpen(
     target: PickTarget | null,
-  ): { row: number; held: number; most: number } | null {
+  ): { held: number; most: number } | null {
     if (!draft || !info || target === null || typeof target !== "object") {
       return null;
     }
-    const row = target.row ?? 0;
-    const held = row <= draft.steps.length ? refsOf(draft, row).length : 0;
-    return { row, held, most: refsRoom(info) };
+    return { held: draft.refs.length, most: refsRoom(info) };
   }
 
   /** A character of image-desk was chosen: its pictures go after the reference pictures there, or in their place. */
@@ -1181,17 +1146,8 @@
       picks.forEach(release);
       return;
     }
-    const placed = withCharacter(
-      refsOf(draft, open.row),
-      picks,
-      open.most,
-      replace,
-    );
-    if (open.row === 0) {
-      draft.refs = placed.refs;
-    } else {
-      draft.steps[open.row - 1].refs = placed.refs;
-    }
+    const placed = withCharacter(draft.refs, picks, open.most, replace);
+    draft.refs = placed.refs;
     placed.dropped.forEach(release);
     placed.left.forEach(release);
     const out = left + placed.left.length;
@@ -1214,13 +1170,6 @@
   function slotButton(target: PickTarget | null): HTMLElement | null {
     if (target === null || target === "keyframe" || !draft) {
       return null;
-    }
-    if (typeof target === "object" && target.row !== undefined) {
-      const add = document.getElementById(`row-${target.row}-add`);
-      const held = refsOf(draft, target.row).length;
-      return add && !(add as HTMLButtonElement).disabled
-        ? add
-        : document.getElementById(`row-${target.row}-ref-${held - 1}`);
     }
     return (
       document
@@ -1257,7 +1206,7 @@
       }
       await change(target, () => {
         if (many) {
-          addMany(picks, typeof target === "object" ? (target.row ?? 0) : 0);
+          addMany(picks);
         } else {
           put(target, picks[0]);
         }
@@ -1286,7 +1235,6 @@
     if (!ws) {
       ws = {
         draft: emptyDraft(currentInfo),
-        otherKindDraft: null,
         last: null,
         problem: null,
         listView: "storyboard",
@@ -1743,7 +1691,6 @@
       first: null,
       last: null,
       refs: [],
-      steps: [],
     };
     last = null;
     problem = null;
@@ -1984,7 +1931,7 @@
     }
     problem = null;
     if (to === "ref") {
-      addMany([pick], 0);
+      addMany([pick]);
     } else {
       put(to, pick);
       draft.shape = job.shape;
@@ -2424,15 +2371,12 @@
 
   async function copiesOf(job: Job): Promise<Pictures<Got>> {
     const wants = wanted(job);
-    const [first, last, refs, steps] = await Promise.all([
+    const [first, last, refs] = await Promise.all([
       wants.first && copyOf(wants.first),
       wants.last && copyOf(wants.last),
       Promise.all(wants.refs.map(copyOf)),
-      Promise.all(
-        (wants.steps ?? []).map((refs) => Promise.all(refs.map(copyOf))),
-      ),
     ]);
-    return { first, last, refs, steps };
+    return { first, last, refs };
   }
 
   function fillIn(
@@ -2449,22 +2393,13 @@
       putBack(next, again);
       return;
     }
-    next.kind = "video";
     if (!info) {
       releaseAll(next);
       return;
     }
     const ws = ensureWorkspace(targetLabel, info);
-    if (ws.draft.kind === next.kind) {
-      releaseAll(ws.draft);
-      ws.draft = next;
-    } else {
-      if (ws.otherKindDraft) {
-        releaseAll(ws.otherKindDraft);
-      }
-      ws.otherKindDraft = ws.draft;
-      ws.draft = next;
-    }
+    releaseAll(ws.draft);
+    ws.draft = next;
     ws.last =
       again && madeAs(again, next)
         ? { id: again.id, order: sameness(next, targetLabel) }
@@ -2490,21 +2425,14 @@
     const apply = (target: Draft) => {
       target.refs.forEach(release);
       target.refs = picks;
-      if (target.kind === "video") {
-        if (job.kind === "video") {
-          target.setting = job.setting ?? "";
-          target.refmods =
-            job.refmods && job.refmods.length > 0
-              ? [...job.refmods]
-              : undefined;
-          target.loras =
-            job.loras && job.loras.length > 0 ? [...job.loras] : undefined;
-        }
-        target.instruction = job.instruction;
-      } else {
-        target.instruction = job.instruction || job.setting || "";
-        target.steps = [];
+      if (job.kind === "video") {
+        target.setting = job.setting ?? "";
+        target.refmods =
+          job.refmods && job.refmods.length > 0 ? [...job.refmods] : undefined;
+        target.loras =
+          job.loras && job.loras.length > 0 ? [...job.loras] : undefined;
       }
+      target.instruction = job.instruction;
     };
     if (shelf.current !== targetLabel) {
       const ws = ensureWorkspace(targetLabel, info);
@@ -2586,7 +2514,6 @@
           first: slot(got.first),
           last: slot(got.last),
           refs: got.refs.map(held),
-          steps: [],
         },
         mine,
         targetLabel,
@@ -2659,10 +2586,6 @@
         first: slot(got.first),
         last: slot(got.last),
         refs: got.refs.map(held),
-        steps: next.steps.map((step, k) => ({
-          ...step,
-          refs: (got.steps?.[k] ?? []).map(held),
-        })),
       },
       mine,
       targetLabel,
@@ -2671,17 +2594,8 @@
   }
 
   function putBack(next: Draft, again: Job | null) {
-    next.kind = "video";
     if (draft) {
-      if (draft.kind !== next.kind) {
-        // Stash the other kind's draft instead of discarding it (e.g. loading a KF候補 won't wipe video prompts/refs).
-        if (otherKindDraft) {
-          releaseAll(otherKindDraft);
-        }
-        otherKindDraft = draft;
-      } else {
-        releaseAll(draft);
-      }
+      releaseAll(draft);
     }
     draft = next;
     last =

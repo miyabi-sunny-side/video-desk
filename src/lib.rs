@@ -2,11 +2,9 @@
 
 pub mod assets;
 pub mod catalog;
-pub mod check;
 pub mod cli;
 pub mod comfy;
 pub mod config;
-pub mod depict;
 pub mod desk;
 pub mod follow;
 pub mod guard;
@@ -26,7 +24,6 @@ pub mod refmod;
 pub mod rewrite;
 pub mod ripple;
 pub mod shot;
-pub mod still;
 pub mod tags;
 pub mod upscale;
 pub mod voice;

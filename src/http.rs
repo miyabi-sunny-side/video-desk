@@ -2,8 +2,8 @@
 use crate::{
     desk::{
         self, Desk, Export, MediaSource, Missing, NewCatalogVideo, NewSeed, NewTakes, Order,
-        OrderStep, RefVideoOrder, RefineUpscale, RefmodCreateError, RefmodManageError, Refusal,
-        Source, Unchanged, Unheld, Unstarted,
+        RefVideoOrder, RefineUpscale, RefmodCreateError, RefmodManageError, Refusal, Source,
+        Unchanged, Unheld, Unstarted,
     },
     hold,
     job::{self, Job, Kind},
@@ -225,11 +225,6 @@ fn missing(missing: Missing, named: bool) -> Response {
             "not_video",
             "only a video supports this option",
         ),
-        Missing::NotStill => problem(
-            StatusCode::BAD_REQUEST,
-            "not_still",
-            "only a still supports this option",
-        ),
         Missing::StillsMoved => problem(
             StatusCode::BAD_REQUEST,
             "stills_moved",
@@ -282,8 +277,6 @@ fn missing(missing: Missing, named: bool) -> Response {
 async fn info(State(desk): State<Arc<Desk>>) -> Json<Value> {
     let video = &desk.config.video;
     let (models, first) = desk.models();
-    // no image model: the desk makes videos only, and the page offers no stills
-    let stills = desk.image_models();
     // the volume of every model, 0 as well: what the settings were read as
     let models: Vec<Value> = models
         .iter()
@@ -328,8 +321,8 @@ async fn info(State(desk): State<Arc<Desk>>) -> Json<Value> {
     Json(json!({
         "models": models,
         "default_model": first.name,
-        "image_models": stills.map_or(&[][..], |(models, _)| models),
-        "default_image_model": stills.map(|(_, first)| &first.name),
+        "image_models": [],
+        "default_image_model": Value::Null,
         "seconds": video.seconds,
         "default_seconds": video.default_seconds,
         "video_megapixels": video.megapixels,
@@ -338,16 +331,8 @@ async fn info(State(desk): State<Arc<Desk>>) -> Json<Value> {
         "fps": crate::shot::FPS,
         "ffmpeg": desk.joins(),
         "upscale": desk.config.upscale.is_some(),
-        "still_upscale": desk
-            .config
-            .image
-            .as_ref()
-            .is_some_and(|image| image.upscale.is_some()),
-        "still_background_removal": desk
-            .config
-            .image
-            .as_ref()
-            .is_some_and(|image| image.background_removal.is_some()),
+        "still_upscale": false,
+        "still_background_removal": false,
         "upscale_presets": upscale_presets,
         "default_rough_upscale": default_rough_upscale,
         "default_cut_upscale": default_cut_upscale,
@@ -957,18 +942,12 @@ async fn upscale_take(
     }
 }
 
-/// Adds a background-removed cutout take from finished still take `n` (`PramaLLC/BEN3`).
-async fn remove_background_take(
-    State(desk): State<Arc<Desk>>,
-    Path((id, n)): Path<(String, String)>,
-) -> Response {
-    let Some(n) = take_in(&n) else {
+/// Legacy background-removal endpoint: stills are made in image-desk now.
+async fn remove_background_take(Path((_id, n)): Path<(String, String)>) -> Response {
+    if take_in(&n).is_none() {
         return no_such_take();
-    };
-    match desk.remove_background(&id, n) {
-        Ok(job) => (StatusCode::CREATED, card(&job)).into_response(),
-        Err(refused) => missing(refused, true),
     }
+    missing(Missing::StillsMoved, true)
 }
 
 /// What a multipart form has been read into so far.
@@ -994,12 +973,11 @@ struct Form {
     prompt: Option<String>,
     /// Per-clip prompts for a chained video: `clip_prompt` is repeated in clip order.
     clip_prompts: Vec<String>,
-    /// The steps of a still after the first: each `step` begins one with its words, and the
-    /// reference pictures after it are its own.
-    steps: Vec<OrderStep>,
-    /// The ids of the templates an order of templates is made of, in their order:
-    /// `templates` is repeated.
+    /// Number of extra `step` fields sent in the form.
+    extra_steps: usize,
+    /// Legacy template ids; non-empty orders are refused with `stills_moved`.
     templates: Vec<String>,
+    /// Legacy template take count; `Some` orders are refused with `stills_moved`.
     takes: Option<u32>,
     sample_steps: Option<u32>,
     megapixels: Option<f64>,
@@ -1021,16 +999,6 @@ struct Form {
     cut: bool,
     between_first: Option<String>,
     between_last: Option<String>,
-}
-
-impl Form {
-    /// The reference pictures of the step read last: those of the order before any `step`.
-    fn refs(&mut self) -> &mut Vec<Source> {
-        match self.steps.last_mut() {
-            Some(step) => &mut step.refs,
-            None => &mut self.refs,
-        }
-    }
 }
 
 /// Places one file of the order form, handed in as `handed`.
@@ -1074,7 +1042,7 @@ fn file_field(form: &mut Form, name: &str, bytes: Vec<u8>, handed: String) -> Re
         "first" => form.first = Some(upload),
         "last" => form.last = Some(upload),
         "base" => form.base = Some(upload),
-        "ref" => form.refs().push(upload),
+        "ref" => form.refs.push(upload),
         _ => return Err(format!("unknown file field {name:?}")),
     }
     Ok(())
@@ -1111,11 +1079,8 @@ fn field(form: &mut Form, name: &str, value: &str) -> Result<(), String> {
         "first" => form.first = Some(Source::parse(value).ok_or_else(bad)?),
         "last" => form.last = Some(Source::parse(value).ok_or_else(bad)?),
         "base" => form.base = Some(Source::parse(value).ok_or_else(bad)?),
-        "ref" => form.refs().push(Source::parse(value).ok_or_else(bad)?),
-        "step" => form.steps.push(OrderStep {
-            instruction: typed(),
-            refs: Vec::new(),
-        }),
+        "ref" => form.refs.push(Source::parse(value).ok_or_else(bad)?),
+        "step" => form.extra_steps += 1,
         "label" => form.label = Some(value.to_owned()),
         "model" => form.model = Some(value.to_owned()),
         "models" => form.models.get_or_insert_default().push(value.to_owned()),
@@ -1261,23 +1226,6 @@ fn refusal(refusal: Refusal) -> Response {
             "a video is ordered in one step".to_owned(),
             None,
         ),
-        Refusal::StepsWorded => (
-            "steps_worded",
-            "an order of steps has every step worded: it brings no prompt, nor words used as they are"
-                .to_owned(),
-            None,
-        ),
-        Refusal::TooManySteps(most) => ("too_many_steps", format!("at most {most} steps"), None),
-        Refusal::StepEmpty(step) => (
-            "step_empty",
-            format!("step {step} says nothing"),
-            None,
-        ),
-        Refusal::StepTooFull { step, most } => (
-            "too_many_refs",
-            format!("step {step}: at most {most} reference pictures"),
-            None,
-        ),
         Refusal::ImageDeskNotOffered => return image_desk_not_offered(),
         Refusal::ImageDesk(trouble) => return image_desk_trouble(trouble),
         Refusal::Storage(message) => {
@@ -1302,11 +1250,6 @@ fn refusal_option(refusal: &Refusal) -> (&'static str, String, Option<String>) {
         Refusal::MegapixelsOutOfRange => (
             "megapixels_out_of_range",
             "megapixels is outside 0.1 to 2.0".to_owned(),
-            None,
-        ),
-        Refusal::VideoOptionsNotOffered => (
-            "video_options_not_offered",
-            "steps, megapixels and between are offered for videos only".to_owned(),
             None,
         ),
         Refusal::CountOutOfRange(most) => (
@@ -1467,7 +1410,7 @@ async fn read_order(desk: &Desk, mut multipart: Multipart) -> Result<Order, Resp
         models,
         prompt: form.prompt,
         clip_prompts: form.clip_prompts,
-        steps: form.steps,
+        extra_steps: form.extra_steps,
         templates: form.templates,
         takes: form.takes,
         sample_steps: form.sample_steps,
@@ -3420,30 +3363,11 @@ mod tests {
     }
 
     #[test]
-    fn the_steps_of_a_still_are_placed_each_with_the_reference_pictures_after_it() {
+    fn extra_step_fields_are_flagged_on_the_form() {
         let mut form = Form::default();
-        let png = || b"a picture".to_vec();
-        for (name, value) in [
-            ("kind", "still"),
-            ("instruction", "猫を白くする"),
-            ("ref", "job:20261124-153012-2abc/ref1.png"),
-            ("step", "帽子を\r\nかぶせる"),
-            ("ref", "asset:0123456789abcdef"),
-        ] {
-            field(&mut form, name, value).expect(name);
-        }
-        file_field(&mut form, "ref", png(), "b.png".into()).expect("ref");
-        field(&mut form, "step", "背景を夜にする").expect("step");
-        assert_eq!(form.instruction, "猫を白くする");
-        assert_eq!(form.refs.len(), 1, "the first step's");
-        assert_eq!(form.steps.len(), 2);
-        assert_eq!(
-            form.steps[0].instruction, "帽子を\nかぶせる",
-            "as the user typed it"
-        );
-        assert_eq!(form.steps[0].refs.len(), 2);
-        assert_eq!(form.steps[1].instruction, "背景を夜にする");
-        assert!(form.steps[1].refs.is_empty());
+        assert_eq!(form.extra_steps, 0);
+        field(&mut form, "step", "帽子をかぶせる").expect("step");
+        assert_eq!(form.extra_steps, 1);
     }
 
     #[test]

@@ -9,7 +9,6 @@ import {
   draftFrom,
   emptyDraft,
   failureText,
-  formSlot,
   goneAt,
   imageUrls,
   images,
@@ -635,7 +634,6 @@ describe("drafts", () => {
     expect(
       untouched({
         ...empty,
-        kind: "still",
         seconds: 8,
         shape: "tall",
       }),
@@ -672,15 +670,12 @@ describe("drafts", () => {
       seed: "",
       model: "本体 B",
       models: ["本体 B"],
-      imageModel: "",
-      imageModels: [],
       quality: 2,
       count: 1,
       between: null,
       first: null,
       last: null,
       refs: [],
-      steps: [],
     });
   });
 
@@ -734,8 +729,6 @@ describe("drafts", () => {
       seed: "",
       model: "本体 A",
       models: ["本体 A"],
-      imageModel: "",
-      imageModels: [],
       quality: "full",
       count: 1,
       between: null,
@@ -743,7 +736,6 @@ describe("drafts", () => {
       first: null,
       last: null,
       refs: [],
-      steps: [],
     });
   });
 
@@ -830,12 +822,6 @@ describe("unready", () => {
       unready({ ...draft, first: there, last: gone, refs: [gone] }, INFO),
       "the first of them",
     ).toBe(said("終了画"));
-    const still: Draft = { ...draft, kind: "still" };
-    expect(unready({ ...still, first: gone }, INFO)).toBe(said("元画像"));
-    expect(
-      unready({ ...still, last: gone }, INFO),
-      "what a still does not send",
-    ).toBeNull();
   });
 });
 
@@ -876,8 +862,6 @@ describe("a video that goes on from where a job's video ends", () => {
       seed: "",
       model: "本体 B",
       models: ["本体 B"],
-      imageModel: "",
-      imageModels: [],
       quality: 2,
       count: 1,
       between: null,
@@ -886,7 +870,6 @@ describe("a video that goes on from where a job's video ends", () => {
       first: null,
       last: null,
       refs: [],
-      steps: [],
     });
   });
 
@@ -1031,7 +1014,6 @@ describe("sameness", () => {
     const changes: Partial<Draft>[] = [
       { instruction: "猫が振り向く。" },
       { setting: "夕方の海辺。" },
-      { kind: "still" },
       { seconds: 3 },
       { shape: "tall" },
       // the same file, chosen once more
@@ -1051,24 +1033,6 @@ describe("sameness", () => {
       ).not.toBe(same);
     }
     expect(sameness(draft, "other")).not.toBe(same);
-  });
-
-  it("leaves out what a still is not made with", () => {
-    const still: Draft = { ...draft, kind: "still" };
-    const one = sameness(still, "default");
-    expect(sameness({ ...still, seconds: 3 }, "default")).toBe(one);
-    expect(sameness({ ...still, model: "本体 A" }, "default")).toBe(one);
-    expect(
-      sameness(
-        { ...still, last: { kind: "file", file, url: "blob:c" } },
-        "default",
-      ),
-    ).toBe(one);
-    // it has the shape of the picture it changes
-    expect(sameness({ ...still, shape: "tall" }, "default")).toBe(one);
-    // its image model is the take's
-    expect(sameness({ ...still, imageModel: "画像 Q" }, "default")).toBe(one);
-    expect(sameness({ ...still, instruction: "猫" }, "default")).not.toBe(one);
   });
 });
 
@@ -1092,7 +1056,6 @@ describe("orderForm", () => {
   const sheet = new File(["z"], "b.png", { type: "image/png" });
   const draft: Draft = {
     kind: "video",
-    imageModel: "",
     setting: "",
     instruction: "猫が振り向く",
     seconds: 8,
@@ -1113,7 +1076,6 @@ describe("orderForm", () => {
         url: "blob:3",
       },
     ],
-    steps: [],
   };
   const fields = (form: FormData) =>
     [...form.entries()].map(([name, value]) => [
@@ -1135,7 +1097,7 @@ describe("orderForm", () => {
     expect(form.has("setting"), "none written").toBe(false);
   });
 
-  it("carries the setting of a video beside its timeline, or alone, and none of a still", () => {
+  it("carries the setting of a video beside its timeline, or alone", () => {
     const set = { ...draft, setting: "夕方の海辺。" };
     expect(orderForm(set, "default").get("setting")).toBe("夕方の海辺。");
     const alone = orderForm({ ...set, instruction: "" }, "default");
@@ -1143,8 +1105,6 @@ describe("orderForm", () => {
       "夕方の海辺。",
       "",
     ]);
-    const still = { ...set, kind: "still" as const, imageModel: "画像 B" };
-    expect(orderForm(still, "default").has("setting")).toBe(false);
   });
 
   it("sends files and asset references in their slots", () => {
@@ -1157,14 +1117,6 @@ describe("orderForm", () => {
       ["ref", "asset:0123456789abcdef"],
       ["ref", "file:b.png"],
     ]);
-    // a still sends the picture a video begins with as the one it changes
-    const changed = orderForm(
-      { ...draft, kind: "still", first: draft.last, imageModel: "画像 B" },
-      "default",
-    );
-    expect(
-      fields(changed).filter(([name]) => /^(base|last)/.test(name as string)),
-    ).toEqual([["base", "file:end.png"]]);
   });
 
   it("leaves out what was not given", () => {
@@ -1368,28 +1320,6 @@ describe("stills", () => {
     expect(form.has("base")).toBe(false);
     expect(form.get("model")).toBe("本体 B");
     expect(form.get("seconds")).toBe("5");
-  });
-
-  it("change the picture a video begins with: the form holds one picture for the two", () => {
-    const last: Pick = {
-      kind: "asset",
-      id: "0000000000000003",
-      name: "end.png",
-    };
-    const draft: Draft = {
-      ...emptyDraft(INFO),
-      instruction: "猫",
-      first: base,
-      last,
-    };
-    const video = fields(orderForm(draft, "default"));
-    expect(video).toContainEqual(["first", "file:frame.png"]);
-    expect(video).toContainEqual(["last", "asset:0000000000000003"]);
-    expect(video.map(([name]) => name)).not.toContain("base");
-    const still = fields(orderForm({ ...draft, kind: "still" }, "default"));
-    expect(still).toContainEqual(["base", "file:frame.png"]);
-    expect(still.map(([name]) => name)).not.toContain("first");
-    expect(still.map(([name]) => name)).not.toContain("last");
   });
 
   it("name the image model they were made with, and how it was sampled", () => {
@@ -1704,9 +1634,6 @@ describe("chained videos and direct prompts", () => {
       "miyamai_moka",
       "stage_light",
     ]);
-    expect(
-      orderForm({ ...withRefmods, kind: "still" }, "default").getAll("refmod"),
-    ).toEqual([]);
     const restored = draftFrom(
       job({ refmods: ["miyamai_moka"] }),
       INFO,
@@ -1730,9 +1657,6 @@ describe("chained videos and direct prompts", () => {
     expect(orderForm(withLora, "default").getAll("lora")).toEqual([
       "360° ターンテーブル",
     ]);
-    expect(
-      orderForm({ ...withLora, kind: "still" }, "default").getAll("lora"),
-    ).toEqual([]);
     const restored = draftFrom(
       job({ loras: ["360° ターンテーブル", "removed_lora"] }),
       infoWithLoras,

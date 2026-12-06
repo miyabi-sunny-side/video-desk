@@ -1,6 +1,6 @@
 //! One request for a video, or for a still, and where it stands.
 use crate::{
-    config::{Choice, Formerly, Image, ImageChoice, Model},
+    config::{Choice, Formerly, ImageChoice, Model},
     label,
     model::{self, Offer},
     shot::{RefImageSize, Shape},
@@ -503,25 +503,18 @@ impl Take {
         self.upscaled_from.is_some()
     }
 
-    /// Whether this take is a standalone background-removal cutout of a finished still take.
-    #[must_use]
-    pub fn is_cutout(&self) -> bool {
-        self.cutout_from.is_some()
-    }
-
     /// Whether this take runs a standalone post-processing pass on a finished take (no LLM prompt
-    /// needed; eligible for the parallel upscale/post lane).
+    /// needed; eligible for the parallel upscale lane).
     #[must_use]
     pub fn is_post_pass(&self) -> bool {
-        self.upscaled_from.is_some() || self.cutout_from.is_some()
+        self.upscaled_from.is_some()
     }
 
-    /// Whether this take is a refine, upscale, or cutout finish pass (preempts queued gachas).
+    /// Whether this take is a refine or upscale finish pass (preempts queued gachas).
     #[must_use]
     pub fn is_finish(&self) -> bool {
         self.refined_from.is_some()
             || self.upscaled_from.is_some()
-            || self.cutout_from.is_some()
             || self.upscale
             || self.upscale_megapixels.is_some()
     }
@@ -647,34 +640,6 @@ impl Background {
         }
     }
 
-    /// Extra constraint line passed to the still prompt rewriter when non-default.
-    #[must_use]
-    pub const fn still_hint(self, has_base: bool) -> Option<&'static str> {
-        match (self, has_base) {
-            (Self::Scene, _) => None,
-            (Self::Green, false) => Some(
-                "Background mode: completely flat, solid uniform chroma-key bright green \
-                 (#00FF00) studio backdrop with no background objects, no walls, and no cast \
-                 shadows. Do not invent room or scenery.",
-            ),
-            (Self::White, false) => Some(
-                "Background mode: completely flat, solid uniform pure white studio backdrop \
-                 with no background objects, no walls, and no floor lines. Do not invent room \
-                 or scenery.",
-            ),
-            (Self::Green, true) => Some(
-                "Note: the background will be replaced with a completely flat, solid uniform \
-                 chroma-key bright green (#00FF00) studio backdrop, so omit the old background, \
-                 room, and background lighting from \"keeps\".",
-            ),
-            (Self::White, true) => Some(
-                "Note: the background will be replaced with a completely flat, solid uniform \
-                 pure white studio backdrop, so omit the old background, room, and background \
-                 lighting from \"keeps\".",
-            ),
-        }
-    }
-
     /// Applies the background backdrop constraint to an assembled video prompt (idempotent).
     #[must_use]
     pub fn apply_video(self, prompt: &str) -> String {
@@ -699,40 +664,6 @@ impl Background {
             directive.to_owned()
         } else {
             format!("{}\n\n{directive}", prompt.trim_end())
-        }
-    }
-
-    /// Applies the background backdrop sentence to an assembled still prompt (idempotent).
-    #[must_use]
-    pub fn apply_still(self, prompt: &str, has_base: bool) -> String {
-        let sentence = match (self, has_base) {
-            (Self::Scene, _) => return prompt.to_owned(),
-            (Self::Green, true) => {
-                "Replace the background with a completely flat, solid uniform chroma-key bright \
-                 green (#00FF00) studio backdrop with no background objects, no walls, and no \
-                 cast shadows."
-            }
-            (Self::White, true) => {
-                "Replace the background with a completely flat, solid uniform pure white studio \
-                 backdrop with no background objects, no walls, and no floor lines."
-            }
-            (Self::Green, false) => {
-                "The background is a completely flat, solid uniform chroma-key bright green \
-                 (#00FF00) studio backdrop with no background objects, no walls, and no cast \
-                 shadows."
-            }
-            (Self::White, false) => {
-                "The background is a completely flat, solid uniform pure white studio backdrop \
-                 with no background objects, no walls, and no floor lines."
-            }
-        };
-        if prompt.contains(sentence) {
-            return prompt.to_owned();
-        }
-        if prompt.trim().is_empty() {
-            sentence.to_owned()
-        } else {
-            format!("{} {sentence}", prompt.trim_end())
         }
     }
 }
@@ -1381,54 +1312,30 @@ impl Job {
         )
     }
 
-    /// Whether its steps were made of templates ([`Self::templates`]).
-    #[must_use]
-    pub fn templated(&self) -> bool {
-        !self.templates.is_empty()
-    }
-
-    /// The image model each step of a still is made with, in their order: a step's own, or
-    /// where it has none, that of `take` ([`Self::made_with`]), or of the job without one.
-    #[must_use]
-    pub fn step_models<'a>(&'a self, take: Option<&'a Take>) -> Vec<Option<&'a ImageChoice>> {
-        let first = match take {
-            Some(take) => self.made_with(take).1,
-            None => self.image_model.as_ref(),
-        };
-        let after = self.steps.iter().map(|step| step.model.as_ref().or(first));
-        std::iter::once(first).chain(after).collect()
-    }
-
-    /// The parts `take` is made in, one graph each ([`parts`]): one for a regular video, `N`
-    /// sequential clips for a chained video (plus an optional final stage for two-stage
-    /// `SeedVR2` upscaling), one for a standalone upscale, and for a still a part for each run
-    /// of its steps of one image model.
+    /// The parts `take` is made in, one graph each: one for a regular video, `N` sequential clips
+    /// for a chained video (plus an optional final stage for two-stage `SeedVR2` upscaling), or
+    /// one for a standalone upscale.
     #[must_use]
     pub fn parts(&self, take: &Take) -> Vec<Part> {
-        if take.is_post_pass() {
+        if take.is_post_pass() || self.kind != Kind::Video {
             return vec![Part { from: 1, to: 1 }];
         }
-        match self.kind {
-            Kind::Video => {
-                let clips = self.chain_clips();
-                let mut parts: Vec<Part> = (1..=clips).map(|k| Part { from: k, to: k }).collect();
-                if take.two_stage_upscale() {
-                    let next = clips + 1;
-                    parts.push(Part {
-                        from: next,
-                        to: next,
-                    });
-                }
-                parts
-            }
-            Kind::Still => parts(&self.step_models(Some(take))),
+        let clips = self.chain_clips();
+        let mut parts: Vec<Part> = (1..=clips).map(|k| Part { from: k, to: k }).collect();
+        if take.two_stage_upscale() {
+            let next = clips + 1;
+            parts.push(Part {
+                from: next,
+                to: next,
+            });
         }
+        parts
     }
 
-    /// Calls the models it is made with by the names the settings have for them now, where they
-    /// had others before: the job's own and its takes', video models and image models. Nothing
-    /// else of them changes. Answers with each model that was renamed.
-    pub fn rename(&mut self, video: &Model, image: Option<&Image>) -> Vec<Renamed> {
+    /// Calls the video models it is made with by the names the settings have for them now, where
+    /// they had others before: the job's own and its takes'. Nothing else of them changes.
+    /// Answers with each model that was renamed.
+    pub fn rename(&mut self, video: &Model) -> Vec<Renamed> {
         let mut renamed = Vec::new();
         let videos = std::iter::once((&mut self.model, false))
             .chain(self.takes.iter_mut().map(|take| (&mut take.model, true)));
@@ -1436,21 +1343,6 @@ impl Job {
             if let Some(choice) = choice {
                 let offered = (&video.choices[..], &video.formerly);
                 call_by_name_now(offered, &mut choice.name, &choice.unet, take, &mut renamed);
-            }
-        }
-        if let Some(image) = image {
-            let images = std::iter::once((&mut self.image_model, false))
-                .chain(self.steps.iter_mut().map(|step| (&mut step.model, false)))
-                .chain(
-                    self.takes
-                        .iter_mut()
-                        .map(|take| (&mut take.image_model, true)),
-                );
-            for (choice, take) in images {
-                if let Some(choice) = choice {
-                    let offered = (&image.choices[..], &image.formerly);
-                    call_by_name_now(offered, &mut choice.name, &choice.unet, take, &mut renamed);
-                }
             }
         }
         renamed
@@ -1543,24 +1435,6 @@ impl Job {
 pub struct Part {
     pub from: usize,
     pub to: usize,
-}
-
-/// The parts steps made with `models`, in their order, fall into: each run of steps of the
-/// same model is one. ComfyUI holds one model at a time, so a step of another model begins a
-/// graph of its own, which changes the picture the step before it made.
-#[must_use]
-pub fn parts<T: PartialEq>(models: &[T]) -> Vec<Part> {
-    let mut parts: Vec<Part> = Vec::new();
-    for (k, model) in models.iter().enumerate() {
-        match parts.last_mut() {
-            Some(part) if models[part.to - 1] == *model => part.to = k + 1,
-            _ => parts.push(Part {
-                from: k + 1,
-                to: k + 1,
-            }),
-        }
-    }
-    parts
 }
 
 /// The largest seed and one: what the page can show and take back without losing digits.
@@ -1668,10 +1542,8 @@ impl Lane {
 
 /// Queue scheduling priority for a ready take (lower rank runs first; ties break FIFO):
 /// - `0`: rough or cut video finish (8-step refine, two-stage refine+upscale, or standalone upscale)
-/// - `1`: still repair / polish (still with a base image)
-/// - `2`: still generation from text (keyframe candidate without a base image)
-/// - `3`: rough video gacha
-/// - `4`: production cut video gacha
+/// - `1`: rough video gacha
+/// - `2`: production cut video gacha
 #[must_use]
 pub fn queue_priority(job: &Job, take: &Take) -> u8 {
     if take.is_finish() {
@@ -1683,12 +1555,7 @@ pub fn queue_priority(job: &Job, take: &Take) -> u8 {
 /// Queue scheduling priority for LLM prompt writing (lower rank runs first).
 #[must_use]
 fn wording_priority(job: &Job) -> u8 {
-    match job.kind {
-        Kind::Still if job.pictures.base.is_some() => 1,
-        Kind::Still => 2,
-        Kind::Video if job.is_rough_video() => 3,
-        Kind::Video => 4,
-    }
+    if job.is_rough_video() { 1 } else { 2 }
 }
 
 /// The take to make next, and its job: one the server was making when it stopped, which goes
@@ -3798,20 +3665,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn steps_of_one_model_are_one_part_and_another_model_begins_the_next() {
-        let part = |from, to| Part { from, to };
-        assert_eq!(parts(&["A"]), [part(1, 1)], "one step");
-        assert_eq!(parts(&["A", "A", "A"]), [part(1, 3)], "all of one model");
-        assert_eq!(parts(&["A", "A", "B"]), [part(1, 2), part(3, 3)]);
-        assert_eq!(
-            parts(&["A", "B", "A", "B"]),
-            [part(1, 1), part(2, 2), part(3, 3), part(4, 4)],
-            "turn and turn about"
-        );
-        assert!(parts::<&str>(&[]).is_empty());
-    }
-
     /// A still of three steps made from templates: each step has its model, the third
     /// another one than the first two.
     fn of_templates() -> serde_json::Value {
@@ -3828,24 +3681,9 @@ mod tests {
     fn a_still_of_templates_is_written_down_with_the_model_of_each_step_and_read_back_as_it_was() {
         let kept = of_templates();
         let job: Job = serde_json::from_value(kept.clone()).expect("readable");
-        assert!(job.templated());
-        let models = |n: u32| -> Vec<String> {
-            let take = job.take(n).expect("a take");
-            job.step_models(Some(take))
-                .iter()
-                .map(|model| model.expect("a model").name.clone())
-                .collect()
-        };
-        assert_eq!(models(1), ["画像 B", "画像 B", "画像 Q"]);
-        assert_eq!(job.parts(job.take(1).expect("a take")).len(), 2);
         assert_eq!(serde_json::to_value(&job).expect("a job is JSON"), kept);
 
-        // a still of steps from before has the model of its take in every step, in one part
         let before: Job = serde_json::from_value(of_three_steps()).expect("readable");
-        assert!(!before.templated());
-        let take = before.take(3).expect("a take");
-        assert_eq!(before.step_models(Some(take)).len(), 3);
-        assert_eq!(before.parts(take), [Part { from: 1, to: 3 }]);
         let written = serde_json::to_value(&before).expect("JSON");
         assert!(written.get("templates").is_none(), "{written}");
         assert!(written["steps"][0].get("model").is_none(), "{written}");
@@ -3924,20 +3762,10 @@ mod tests {
             "upscale takes do not wait for an LLM prompt"
         );
 
-        let mut cutout_job = sample("j3", Phase::Queued);
+        let mut cutout_job = sample("j3", Phase::Done);
         cutout_job.kind = Kind::Still;
         cutout_job.prompt = None;
         cutout_job.takes[0].cutout_from = Some(1);
-        assert!(cutout_job.ready_for(&cutout_job.takes[0]));
-        assert!(cutout_job.takes[0].is_cutout());
-        assert!(cutout_job.takes[0].is_post_pass());
-        assert!(cutout_job.takes[0].is_finish());
-        assert!(Lane::Upscale.accepts(&cutout_job.takes[0]));
-        assert!(!Lane::Generate.accepts(&cutout_job.takes[0]));
-        assert_eq!(
-            cutout_job.parts(&cutout_job.takes[0]),
-            vec![Part { from: 1, to: 1 }]
-        );
         let cutout_json = serde_json::to_value(&cutout_job).expect("json");
         assert_eq!(cutout_json["takes"][0]["cutout_from"], 1);
         let cutout_read: Job = serde_json::from_value(cutout_json).expect("roundtrip");
@@ -4101,7 +3929,7 @@ mod tests {
     }
 
     #[test]
-    fn queue_priority_puts_finishes_above_still_repair_above_rough_gacha_above_cut_gacha() {
+    fn queue_priority_puts_finishes_above_rough_gacha_above_cut_gacha() {
         let mut cut_gacha = sample("cut-gacha", Phase::Queued);
         cut_gacha.cut = true;
         cut_gacha.prompt = Some("cut gacha".into());
@@ -4114,23 +3942,6 @@ mod tests {
         let mut full_step_gacha = sample("rough-8step-gacha", Phase::Queued);
         full_step_gacha.prompt = Some("voice gacha".into());
         full_step_gacha.takes[0].asked_micros = 250;
-
-        let mut still_t2i = sample("still-t2i", Phase::Queued);
-        still_t2i.kind = Kind::Still;
-        still_t2i.prompt = Some("still t2i".into());
-        still_t2i.takes[0].asked_micros = 300;
-
-        let mut still_repair = sample("still-repair", Phase::Queued);
-        still_repair.kind = Kind::Still;
-        still_repair.pictures.base = Some(Picture {
-            file: "base.png".into(),
-            width: 864,
-            height: 480,
-            name: None,
-            asset: None,
-        });
-        still_repair.prompt = Some("still repair".into());
-        still_repair.takes[0].asked_micros = 400;
 
         let mut cut_upscale = sample("cut-upscale", Phase::Done);
         cut_upscale.cut = true;
@@ -4166,8 +3977,6 @@ mod tests {
             cut_gacha,
             rough_gacha,
             full_step_gacha,
-            still_t2i,
-            still_repair,
             cut_upscale,
             rough_refine,
             cut_refine,
@@ -4192,18 +4001,16 @@ mod tests {
                 ("cut-upscale".into(), 2),
                 ("rough-refine-8step".into(), 2),
                 ("cut-refine-2stage".into(), 2),
-                ("still-repair".into(), 1),
-                ("still-t2i".into(), 1),
                 ("rough-gacha".into(), 1),
                 ("rough-8step-gacha".into(), 1),
                 ("cut-gacha".into(), 1),
             ],
-            "rough & cut finishes share top priority (FIFO), followed by still repair, still t2i, rough gacha, and cut gacha"
+            "rough & cut finishes share top priority (FIFO), followed by rough gacha and cut gacha"
         );
     }
 
     #[test]
-    fn to_word_prioritizes_still_repair_over_rough_and_cut_video_gachas() {
+    fn to_word_prioritizes_rough_over_cut_video_gachas() {
         let mut cut_gacha = sample("cut-gacha", Phase::Queued);
         cut_gacha.cut = true;
         cut_gacha.takes[0].asked_micros = 100;
@@ -4211,22 +4018,7 @@ mod tests {
         let mut rough_gacha = sample("rough-gacha", Phase::Queued);
         rough_gacha.takes[0].asked_micros = 200;
 
-        let mut still_t2i = sample("still-t2i", Phase::Queued);
-        still_t2i.kind = Kind::Still;
-        still_t2i.takes[0].asked_micros = 300;
-
-        let mut still_repair = sample("still-repair", Phase::Queued);
-        still_repair.kind = Kind::Still;
-        still_repair.pictures.base = Some(Picture {
-            file: "base.png".into(),
-            width: 864,
-            height: 480,
-            name: None,
-            asset: None,
-        });
-        still_repair.takes[0].asked_micros = 400;
-
-        let mut jobs = [cut_gacha, rough_gacha, still_t2i, still_repair];
+        let mut jobs = [cut_gacha, rough_gacha];
         let mut order = Vec::new();
         while let Some(job) = to_word(&jobs) {
             let id = job.id.clone();
@@ -4235,30 +4027,17 @@ mod tests {
         }
         assert_eq!(
             order,
-            vec![
-                "still-repair".to_owned(),
-                "still-t2i".to_owned(),
-                "rough-gacha".to_owned(),
-                "cut-gacha".to_owned(),
-            ]
+            vec!["rough-gacha".to_owned(), "cut-gacha".to_owned(),]
         );
 
         // An interrupted Writing take still resumes ahead of higher-priority Queued jobs.
         let mut writing_cut = sample("writing-cut", Phase::Writing);
         writing_cut.cut = true;
         writing_cut.takes[0].asked_micros = 50;
-        let mut waiting_still = sample("waiting-still", Phase::Queued);
-        waiting_still.kind = Kind::Still;
-        waiting_still.pictures.base = Some(Picture {
-            file: "base.png".into(),
-            width: 864,
-            height: 480,
-            name: None,
-            asset: None,
-        });
-        waiting_still.takes[0].asked_micros = 500;
+        let mut waiting_rough = sample("waiting-rough", Phase::Queued);
+        waiting_rough.takes[0].asked_micros = 500;
         assert_eq!(
-            to_word(&[writing_cut, waiting_still]).map(|j| j.id.as_str()),
+            to_word(&[writing_cut, waiting_rough]).map(|j| j.id.as_str()),
             Some("writing-cut")
         );
     }
@@ -4357,20 +4136,6 @@ mod tests {
             official_green,
             "idempotent on official format"
         );
-
-        let still = "Change the hat to red.";
-        assert_eq!(Background::Scene.apply_still(still, true), still);
-        let white_edit = Background::White.apply_still(still, true);
-        assert!(
-            white_edit.contains(
-                "Replace the background with a completely flat, solid uniform pure white"
-            )
-        );
-        assert_eq!(Background::White.apply_still(&white_edit, true), white_edit);
-        let green_new = Background::Green.apply_still("A cat sits.", false);
-        assert!(green_new.contains(
-            "The background is a completely flat, solid uniform chroma-key bright green"
-        ));
     }
 
     #[test]

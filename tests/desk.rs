@@ -44,10 +44,6 @@ struct Setup {
     clean_comfyui: bool,
     /// Whether an optional 360° orbit video `LoRA` is configured under `video.loras`.
     video_loras: bool,
-    /// Whether `Kandinsky ImageSR 2.0` still upscaling is configured under `image.upscale`.
-    still_upscale: bool,
-    /// Whether `PramaLLC/BEN3` still background removal is configured under `image.background_removal`.
-    still_background_removal: bool,
     /// Whether multi-directory `RefMod` zoning (`["", "alt"]`, save to `"alt"`, managed `refmods_dir`) is enabled.
     refmod_zoning: bool,
     /// Whether `H3 Ripple` frame-edit propagation is configured under `video.ripple`.
@@ -84,8 +80,6 @@ impl Default for Setup {
             upscale: false,
             clean_comfyui: false,
             video_loras: false,
-            still_upscale: false,
-            still_background_removal: false,
             refmod_zoning: false,
             ripple: false,
             voice_studio: false,
@@ -256,16 +250,6 @@ impl Rig {
         } else {
             format!("video:\n{video_extra}")
         };
-        let still_upscale = if setup.still_upscale {
-            "  upscale:\n    model: kandinsky_imagesr_2.0.safetensors\n    vae: ae.safetensors\n"
-        } else {
-            ""
-        };
-        let still_bg_remove = if setup.still_background_removal || setup.offer == Offer::All {
-            "  background_removal:\n    model: ben3.pth\n"
-        } else {
-            ""
-        };
         let voice = if setup.voice_studio || setup.offer == Offer::All {
             format!("voice:\n  url: http://127.0.0.1:{}\n", rig.voice)
         } else {
@@ -277,7 +261,7 @@ impl Rig {
             String::new()
         };
         let yaml = format!(
-            "comfyui: http://127.0.0.1:{comfy}\n{clean}{voice}{image_desk}llm:\n  url: http://127.0.0.1:{llm}/v1\nmodel:\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n{video}{video_section}{stills}{still_upscale}{still_bg_remove}{upscale}",
+            "comfyui: http://127.0.0.1:{comfy}\n{clean}{voice}{image_desk}llm:\n  url: http://127.0.0.1:{llm}/v1\nmodel:\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n{video}{video_section}{stills}{upscale}",
             video = if matches!(setup.offer, Offer::Two | Offer::All) {
                 TWO
             } else {

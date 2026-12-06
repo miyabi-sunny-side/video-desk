@@ -7,10 +7,10 @@
 //! holds between a video model and an image model as it does between two of a kind.
 use crate::{
     comfy::Work,
-    config::{Choice, Formerly, ImageChoice},
+    config::{Choice, Formerly},
 };
 
-/// A model on offer: one of the video models, or one of the image models.
+/// A model on offer.
 pub trait Offer {
     /// What the page calls it.
     fn name(&self) -> &str;
@@ -19,16 +19,6 @@ pub trait Offer {
 }
 
 impl Offer for Choice {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn unet(&self) -> &str {
-        &self.unet
-    }
-}
-
-impl Offer for ImageChoice {
     fn name(&self) -> &str {
         &self.name
     }
@@ -208,64 +198,6 @@ mod tests {
         }
     }
 
-    fn image(name: &str, unet: &str) -> ImageChoice {
-        ImageChoice {
-            name: name.into(),
-            family: crate::config::Family::PH3Image,
-            unet: unet.into(),
-            text_encoder: "te.safetensors".into(),
-            vae: "vae.safetensors".into(),
-            sampler: "euler".into(),
-            steps: None,
-            scheduler: None,
-            sigmas: Some(vec![1.0, 0.5, 0.0]),
-            megapixels: 2.0,
-            cfg: None,
-            pixel_head: None,
-            loras: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn an_image_model_is_offered_and_asked_for_like_a_video_model() {
-        let choices = vec![
-            image("画像 A", "image-a.safetensors"),
-            image("画像 B", "image-b.safetensors"),
-        ];
-        assert_eq!(offered(&choices), Some(&choices[0]));
-        assert_eq!(asked(&choices, &Formerly::new(), None), Some(&choices[0]));
-        assert_eq!(
-            asked(&choices, &Formerly::new(), Some("画像 B")),
-            Some(&choices[1])
-        );
-        assert_eq!(
-            asked(&choices, &Formerly::new(), Some("本体 A")),
-            None,
-            "no image model"
-        );
-        let none: [ImageChoice; 0] = [];
-        assert_eq!(offered(&none), None, "no stills on offer");
-        assert_eq!(asked(&none, &Formerly::new(), None), None);
-    }
-
-    #[test]
-    fn a_video_model_makes_way_for_an_image_model_and_back() {
-        let held = Held::Unet("model-a.safetensors".into());
-        assert_eq!(before(&held, "image-a.safetensors"), Before::Swap);
-        let held = Held::Unet("image-a.safetensors".into());
-        assert_eq!(before(&held, "model-a.safetensors"), Before::Swap);
-        assert_eq!(before(&held, "image-b.safetensors"), Before::Swap);
-        assert_eq!(before(&held, "image-a.safetensors"), Before::AsItIs);
-        assert_eq!(
-            before(&Held::Unknown, "image-a.safetensors"),
-            Before::MakeSure
-        );
-        assert_eq!(
-            before(&Held::Nothing, "image-a.safetensors"),
-            Before::AsItIs
-        );
-    }
-
     fn work(newest: Option<&str>, queue: &[&str]) -> Work {
         Work {
             newest: newest.map(str::to_owned),
@@ -418,14 +350,6 @@ mod tests {
         assert_eq!(now("本体 A2", "model-a.safetensors"), None, "its name now");
         assert_eq!(now("本体 B", "model-b.safetensors"), None, "never renamed");
         assert_eq!(now("本体 C", "model-c.safetensors"), None, "gone");
-        let images = vec![image("画像 A2", "image-a.safetensors")];
-        let formerly = Formerly::from([("画像 A".to_owned(), "画像 A2".to_owned())]);
-        assert_eq!(asked(&images, &formerly, Some("画像 A")), Some(&images[0]));
-        let now = |name: &str, unet: &str| renamed(&images, &formerly, name, unet);
-        assert_eq!(now("画像 A", "image-a.safetensors"), Some("画像 A2"));
-        assert_eq!(now("画像 A", "image-b.safetensors"), None, "another file");
-        assert_eq!(now("画像 A2", "image-a.safetensors"), None, "its name now");
-        assert_eq!(now("画像 C", "image-c.safetensors"), None, "gone");
     }
 
     #[test]

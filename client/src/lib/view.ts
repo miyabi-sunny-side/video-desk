@@ -39,7 +39,6 @@ export function backgroundLabel(bg: Background | undefined): string {
   );
 }
 import { validateSpeechDraft } from "./speech";
-import { blank, rowsOf, says, sent, sentAt, type DraftStep } from "./steps";
 import {
   createModeFromJob,
   defaultQualityFor,
@@ -64,12 +63,11 @@ export type Pick =
 /** A picture that is there to be shown: one that is not gone. */
 export type Shown = Exclude<Pick, { kind: "gone" }>;
 
-/** What the slots of a form hold, or of a job: where the order begins, where a video ends, and the reference pictures; of a still of steps, also those of each step after the first. */
+/** What the slots of a form hold, or of a job: where the order begins, where a video ends, and the reference pictures. */
 export interface Pictures<T> {
   first: T | null;
   last: T | null;
   refs: T[];
-  steps?: T[][];
 }
 
 /** A picture of a job the form takes a copy of: where it is served and the name the copy has. */
@@ -112,11 +110,11 @@ export type RefVideoPick =
 
 /** What the form holds. */
 export interface Draft {
-  /** What is ordered: a video, or a still. */
-  kind: Kind;
-  /** Of a video, what stays the whole video: the place, how things look, the camera. A still neither shows nor sends it, and keeps it for the next video. */
+  /** What is ordered: always a video. */
+  kind: "video";
+  /** What stays the whole video: the place, how things look, the camera. */
   setting: string;
-  /** Of a video, its timeline: what happens, in its order. Of a still, its first row. */
+  /** The video's timeline: what happens, in its order. */
   instruction: string;
   /** Of a video, send prompt(s) directly without calling the LLM (`---` lines split per-clip prompts). */
   raw?: boolean;
@@ -130,10 +128,6 @@ export interface Draft {
   model: string;
   /** The checked video models in offered order. Falls back to `[model]` when omitted. */
   models?: string[];
-  /** The primary name of the image model a still is made with (first checked model). Empty where none is on offer. */
-  imageModel: string;
-  /** The checked image models in offered order. Falls back to `[imageModel]` when omitted. */
-  imageModels?: string[];
   /** Director's creation mode (`gacha`, `keyframe`, or `cut`). */
   mode?: CreateMode;
   /** Video sampling step preset (defaults to mode's default: `2` for gacha and cut). */
@@ -182,13 +176,11 @@ export interface Draft {
   count?: number;
   /** When creating a Storyboard video cut bridging two keyframes: `[start_kf_id, end_kf_id]`. */
   between?: [string, string] | null;
-  /** The picture the order begins from: the first frame of a video, and the picture a still changes. Both kinds share it. */
+  /** The first frame of a video. */
   first: Pick | null;
-  /** The last frame of a video. A still leaves it out. */
+  /** The last frame of a video. */
   last: Pick | null;
   refs: Pick[];
-  /** The rows of a still after its first, which is `instruction` and `refs`: a video leaves them out, and they stay for the next still. */
-  steps: DraftStep[];
 }
 
 /** A place of the form a picture is put in: where the order begins from, where a video ends, or among the reference pictures. */
@@ -199,8 +191,8 @@ export function quoted(parts: string[]): string {
   return parts.map((part) => `「${part}」`).join("");
 }
 
-/** A place a picture can go: where the order begins from (the first frame of a video, the picture a still changes), the last frame of a video, or reference picture `ref` (from 0), of row `row` of a still (from 0; the first row's are the form's own). */
-export type Target = "first" | "last" | { ref: number; row?: number };
+/** A place a picture can go: the first frame, the last frame, or reference picture `ref` (from 0). */
+export type Target = "first" | "last" | { ref: number };
 
 /** The id of the slot of the form that holds the picture of `target`, while the form holds `refs` reference pictures: one that is not there yet goes into the empty slot after them. */
 export function slotId(target: Target, refs: number): string {
@@ -250,7 +242,6 @@ export function destinations(kind: Kind): Place[] {
 }
 
 export function emptyDraft(info: Info): Draft {
-  const imageModel = "";
   return {
     mode: "gacha",
     kind: "video",
@@ -261,19 +252,16 @@ export function emptyDraft(info: Info): Draft {
     seed: "",
     model: info.default_model,
     models: [info.default_model],
-    imageModel,
-    imageModels: imageModel ? [imageModel] : [],
     quality: defaultQualityFor("gacha"),
     count: 1,
     between: null,
     first: null,
     last: null,
     refs: [],
-    steps: [],
   };
 }
 
-/** Whether a draft holds nothing the user wrote or picked: no words, seed or picture, in no row. */
+/** Whether a draft holds nothing the user wrote or picked: no words, seed or picture. */
 export function untouched(draft: Draft): boolean {
   const written = [
     draft.setting,
@@ -296,7 +284,7 @@ export function untouched(draft: Draft): boolean {
     Boolean(draft.controlVideo) ||
     Boolean(draft.bgmFile) ||
     Boolean(draft.speechFile);
-  return !written && !picked && draft.steps.every(blank);
+  return !written && !picked;
 }
 
 /** How many reference pictures the order of a video takes. */
@@ -407,8 +395,6 @@ export function draftFrom(job: Job, info: Info, model: string): Draft {
     seed: "",
     model: pickedModel,
     models: [pickedModel],
-    imageModel: "",
-    imageModels: [],
     quality:
       job.kind === "video"
         ? qualityPresetFrom({
@@ -481,7 +467,6 @@ export function draftFrom(job: Job, info: Info, model: string): Draft {
     first: null,
     last: null,
     refs: [],
-    steps: [],
   };
 }
 
@@ -520,7 +505,6 @@ export function followFrom(job: Job, info: Info, model: string): Draft {
     count: 1,
     between: null,
     instruction: "",
-    steps: [],
   };
 }
 
@@ -539,7 +523,6 @@ export function wanted(job: Job): Pictures<Wanted> {
     first: begun ? want(begun) : null,
     last: job.pictures.last ? want(job.pictures.last) : null,
     refs: job.pictures.refs.map(want),
-    steps: job.steps?.map((step) => step.refs.map(want)),
   };
 }
 
@@ -739,45 +722,32 @@ function directClipsOf(text: string): string[] {
 }
 
 /**
- * What the LLM is told of an order: the words, the seed and the pictures; of a video its
- * length and its shape as well, of a still its kind, and its shape where it has no picture
- * to change. An order that names no kind is a video.
+ * What the LLM is told of a video order: the words, the length, the shape, the seed, and the pictures.
  */
 function told(
   draft: Draft,
   value: (pick: Pick) => File | string = pickValue,
 ): [string, File | string][] {
-  const still = draft.kind === "still";
-  // a still sends its rows that say something, with their pictures: the first is the order's own
-  const [first, ...steps] = still
-    ? sent(draft)
-    : [{ instruction: draft.instruction, refs: draft.refs }];
   const fields: [string, File | string][] = [];
-  if (still) {
-    fields.push(["kind", "still"]);
-  }
-  const direct = !still && Boolean(draft.raw);
-  const directClips = direct ? directClipsOf(first.instruction) : [];
+  const direct = Boolean(draft.raw);
+  const directClips = direct ? directClipsOf(draft.instruction) : [];
   if (directClips.length >= 2) {
     for (const clip of directClips) {
       fields.push(["clip_prompt", clip]);
     }
   } else {
-    // a video's setting where one is written: a still or direct prompt keeps it unsent
-    if (!still && !direct && draft.setting.trim() !== "") {
+    if (!direct && draft.setting.trim() !== "") {
       fields.push(["setting", draft.setting]);
     }
     if (direct) {
       fields.push(["raw", "true"]);
     }
-    fields.push(["instruction", first.instruction]);
+    fields.push(["instruction", draft.instruction]);
   }
-  if (!still && directClips.length < 2) {
+  if (directClips.length < 2) {
     fields.push(["seconds", String(draft.seconds)]);
   }
-  if (!still || !draft.first) {
-    fields.push(["shape", draft.shape]);
-  }
+  fields.push(["shape", draft.shape]);
   if (draft.background && draft.background !== "scene") {
     fields.push(["background", draft.background]);
   }
@@ -788,21 +758,13 @@ function told(
     fields.push([field, value(pick)]);
   };
   for (const place of ["first", "last"] as const) {
-    const field = fieldOf(place, draft.kind);
     const pick = draft[place];
-    if (field && pick) {
-      picture(field, pick);
+    if (pick) {
+      picture(place, pick);
     }
   }
-  for (const pick of first.refs) {
+  for (const pick of draft.refs) {
     picture("ref", pick);
-  }
-  // each step after the first begins with its words, and its pictures follow it
-  for (const step of steps) {
-    fields.push(["step", step.instruction]);
-    for (const pick of step.refs) {
-      picture("ref", pick);
-    }
   }
   return fields;
 }
@@ -815,53 +777,24 @@ function formOf(fields: [string, File | string][]): FormData {
   return form;
 }
 
-/** The slot of the first picture of the form that is gone and would be sent, named as the server names slots but with the rows numbered as the form has them. `null` when none is. */
+/** The slot of the first picture of the form that is gone and would be sent. `null` when none is. */
 function goneSlot(draft: Draft): string | null {
   for (const place of ["first", "last"] as const) {
-    const field = fieldOf(place, draft.kind);
-    if (field && draft[place]?.kind === "gone") {
-      return field;
+    if (draft[place]?.kind === "gone") {
+      return place;
     }
   }
-  // a still sends the rows that say something; a video, its first alone
-  const rows = rowsOf(draft);
-  for (const n of draft.kind === "still" ? sentAt(draft) : [0]) {
-    const at = rows[n].refs.findIndex((pick) => pick.kind === "gone");
-    if (at >= 0) {
-      return n === 0 ? `ref${at + 1}` : `step${n + 1}-ref${at + 1}`;
-    }
-  }
-  return null;
+  const at = draft.refs.findIndex((pick) => pick.kind === "gone");
+  return at >= 0 ? `ref${at + 1}` : null;
 }
 
-/** The slot of the form that `slot`, as the server names it of an order of a still, stands for: the order numbers the rows it is sent, `at` (from {@link sentAt}) where they stand in the form. Another slot is as it is. */
-export function formSlot(slot: string | null, at: number[]): string | null {
-  const stepped = slot?.match(/^step([1-9]\d*)-ref([1-9]\d*)$/);
-  const first = slot?.match(/^ref([1-9]\d*)$/);
-  const [step, ref] = stepped
-    ? [Number(stepped[1]) - 1, stepped[2]]
-    : first
-      ? [0, first[1]]
-      : [-1, ""];
-  const row = at[step];
-  if (row === undefined) {
-    return slot;
-  }
-  return row === 0 ? `ref${ref}` : `step${row + 1}-ref${ref}`;
-}
-
-/** The place of the form that holds the picture of `slot`, as the server names it: a still sends the picture a video begins with as the one it changes. `null` for a slot the form does not have. */
+/** The place of the form that holds the picture of `slot`, as the server names it. `null` for a slot the form does not have. */
 export function goneAt(slot: string | null): Target | null {
   if (slot === "first" || slot === "base") {
     return "first";
   }
   if (slot === "last") {
     return "last";
-  }
-  const stepped = slot?.match(/^step([1-9]\d*)-ref([1-9]\d*)$/);
-  if (stepped) {
-    const [step, ref] = [Number(stepped[1]), Number(stepped[2])];
-    return step > 1 ? { row: step - 1, ref: ref - 1 } : null;
   }
   const number = Number(slot?.match(/^ref([1-9]\d*)$/)?.[1] ?? 0);
   return number > 0 ? { ref: number - 1 } : null;
@@ -873,38 +806,27 @@ export function unready(draft: Draft, info: Info): string | null {
   if (gone !== null) {
     return goneText(gone);
   }
-  // the reference pictures stay in the form when what is ordered is changed: more may be
-  // there than this order takes
   const room = refsRoom(info);
   const over = draft.refs.length - room;
   if (over > 0) {
     return `設定画は ${room} 枚までです（${over} 枚を外してください）`;
   }
   if (
-    draft.kind === "video" &&
     draft.mode === "dance" &&
     !draft.controlVideo &&
     !draft.controlVideoUrl?.trim()
   ) {
     return "お手本動画（ファイルまたは URL）を指定してください";
   }
-  if (draft.kind === "video") {
-    const speechProblem = validateSpeechDraft(draft);
-    if (speechProblem !== null) {
-      return speechProblem;
-    }
+  const speechProblem = validateSpeechDraft(draft);
+  if (speechProblem !== null) {
+    return speechProblem;
   }
   return null;
 }
 
-/** The checked models of `draft` for its current kind. */
+/** The checked video models of `draft`. */
 export function draftModels(draft: Draft): string[] {
-  if (draft.kind === "still") {
-    if (draft.imageModels && draft.imageModels.length > 0) {
-      return draft.imageModels;
-    }
-    return draft.imageModel ? [draft.imageModel] : [];
-  }
   if (draft.models && draft.models.length > 0) {
     return draft.models;
   }
@@ -929,77 +851,75 @@ function ordered(
   } else {
     fields.push(["model", models[0] ?? ""]);
   }
-  if (draft.kind === "video") {
-    const q = qualityParams(draft.quality ?? "full", draft.ref_image_size);
-    if (q.steps !== undefined) {
-      fields.push(["steps", String(q.steps)]);
+  const q = qualityParams(draft.quality ?? "full", draft.ref_image_size);
+  if (q.steps !== undefined) {
+    fields.push(["steps", String(q.steps)]);
+  }
+  if (q.ref_image_size === "max") {
+    fields.push(["ref_image_size", "max"]);
+  }
+  for (const name of draft.refmods ?? []) {
+    fields.push(["refmod", name]);
+  }
+  for (const name of draft.loras ?? []) {
+    fields.push(["lora", name]);
+  }
+  for (const rv of draft.refVideos ?? []) {
+    if (rv.source === "file") {
+      fields.push(["ref_video", rv.file]);
+    } else if (rv.source === "catalog") {
+      fields.push(["ref_video", `catalog:${rv.id}`]);
+    } else if (rv.source === "job") {
+      fields.push(["ref_video", `job:${rv.jobId}/${rv.file}`]);
+    } else {
+      fields.push(["ref_video_url", rv.url]);
     }
-    if (q.ref_image_size === "max") {
-      fields.push(["ref_image_size", "max"]);
+    fields.push(["ref_video_audio", rv.useAudio ? "true" : "false"]);
+  }
+  if (draft.mode === "dance") {
+    if (draft.controlVideo) {
+      fields.push(["control_video", draft.controlVideo]);
+    } else if (draft.controlVideoUrl?.trim()) {
+      fields.push(["control_video_url", draft.controlVideoUrl.trim()]);
     }
-    for (const name of draft.refmods ?? []) {
-      fields.push(["refmod", name]);
+    if (draft.controlStrength?.trim()) {
+      fields.push(["control_strength", draft.controlStrength.trim()]);
     }
-    for (const name of draft.loras ?? []) {
-      fields.push(["lora", name]);
+    if (draft.bgmFile) {
+      fields.push(["bgm", draft.bgmFile]);
+    } else if (draft.bgmUrl?.trim()) {
+      fields.push(["bgm_url", draft.bgmUrl.trim()]);
     }
-    for (const rv of draft.refVideos ?? []) {
-      if (rv.source === "file") {
-        fields.push(["ref_video", rv.file]);
-      } else if (rv.source === "catalog") {
-        fields.push(["ref_video", `catalog:${rv.id}`]);
-      } else if (rv.source === "job") {
-        fields.push(["ref_video", `job:${rv.jobId}/${rv.file}`]);
-      } else {
-        fields.push(["ref_video_url", rv.url]);
-      }
-      fields.push(["ref_video_audio", rv.useAudio ? "true" : "false"]);
+    if (draft.bgmStart?.trim()) {
+      fields.push(["bgm_start", draft.bgmStart.trim()]);
     }
-    if (draft.mode === "dance") {
-      if (draft.controlVideo) {
-        fields.push(["control_video", draft.controlVideo]);
-      } else if (draft.controlVideoUrl?.trim()) {
-        fields.push(["control_video_url", draft.controlVideoUrl.trim()]);
-      }
-      if (draft.controlStrength?.trim()) {
-        fields.push(["control_strength", draft.controlStrength.trim()]);
-      }
-      if (draft.bgmFile) {
-        fields.push(["bgm", draft.bgmFile]);
-      } else if (draft.bgmUrl?.trim()) {
-        fields.push(["bgm_url", draft.bgmUrl.trim()]);
-      }
-      if (draft.bgmStart?.trim()) {
-        fields.push(["bgm_start", draft.bgmStart.trim()]);
-      }
+  }
+  if (draft.speechFile) {
+    fields.push(["speech", draft.speechFile]);
+  } else if (draft.speechRef?.trim()) {
+    fields.push(["speech", draft.speechRef.trim()]);
+  }
+  if (draft.speechFile || draft.speechRef?.trim()) {
+    if (draft.speechStart?.trim()) {
+      fields.push(["speech_start", draft.speechStart.trim()]);
     }
-    if (draft.speechFile) {
-      fields.push(["speech", draft.speechFile]);
-    } else if (draft.speechRef?.trim()) {
-      fields.push(["speech", draft.speechRef.trim()]);
+    if (draft.speechText?.trim()) {
+      fields.push(["speech_text", draft.speechText.trim()]);
     }
-    if (draft.speechFile || draft.speechRef?.trim()) {
-      if (draft.speechStart?.trim()) {
-        fields.push(["speech_start", draft.speechStart.trim()]);
-      }
-      if (draft.speechText?.trim()) {
-        fields.push(["speech_text", draft.speechText.trim()]);
-      }
-      if (draft.speechCharacter?.trim()) {
-        fields.push(["speech_character", draft.speechCharacter.trim()]);
-      }
-      if (draft.speechVoiceId && draft.speechVoiceId > 0) {
-        fields.push(["speech_voice_id", String(draft.speechVoiceId)]);
-      }
+    if (draft.speechCharacter?.trim()) {
+      fields.push(["speech_character", draft.speechCharacter.trim()]);
+    }
+    if (draft.speechVoiceId && draft.speechVoiceId > 0) {
+      fields.push(["speech_voice_id", String(draft.speechVoiceId)]);
     }
   }
   if ((draft.count ?? 1) > 1) {
     fields.push(["count", String(draft.count)]);
   }
-  if (draft.kind === "video" && draft.mode === "cut") {
+  if (draft.mode === "cut") {
     fields.push(["cut", "true"]);
   }
-  if (draft.kind === "video" && draft.between) {
+  if (draft.between) {
     fields.push(["between_first", draft.between[0]]);
     fields.push(["between_last", draft.between[1]]);
   }

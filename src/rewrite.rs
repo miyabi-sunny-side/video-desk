@@ -4,12 +4,8 @@
 //! by one, the camera, the sounds) and [`Written::prompt`] puts them together, so a part cannot be
 //! lost between what the LLM understood and what the video model reads. With each step the LLM
 //! copies the user's own words it carries, and [`left_out`] finds the words it copied nowhere.
-use crate::{
-    depict::{Body, object},
-    job::Background,
-    shot::Shape,
-    tags::Tags,
-};
+use crate::{job::Background, shot::Shape, tags::Tags};
+use serde::Serialize;
 use serde_json::{Value, json, value::RawValue};
 
 mod format;
@@ -50,8 +46,6 @@ pub struct Sight {
 pub enum Role {
     First,
     Last,
-    /// The picture a still changes: the first of the pictures its prompt counts.
-    Base,
     /// The number the prompt calls the picture by, from 1.
     Reference(usize),
 }
@@ -64,18 +58,110 @@ pub fn tag(n: usize) -> String {
 
 impl Role {
     pub(crate) fn announce(self) -> String {
-        self.announce_in(Tags::Picture)
-    }
-
-    /// The line a picture is announced by, its tag in the form the model reads.
-    pub(crate) fn announce_in(self, tags: Tags) -> String {
         match self {
             Self::First => "First frame:".into(),
             Self::Last => "Last frame:".into(),
-            Self::Base => format!("The picture to change, {}:", tags.tag(1)),
-            Self::Reference(n) => format!("Reference image {}:", tags.tag(n)),
+            Self::Reference(n) => format!("Reference image {}:", tag(n)),
         }
     }
+}
+
+/// The body for `POST /chat/completions`.
+///
+/// It is its own type, and not a [`Value`], for the schema in it: the LLM writes the keys
+/// of its answer in the order the schema names them, and a `Value` would name them in the
+/// order of the alphabet.
+#[derive(Debug, Serialize)]
+pub struct Body {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+    messages: Value,
+    max_tokens: u32,
+    temperature: f64,
+    seed: u64,
+    chat_template_kwargs: Value,
+    response_format: Format,
+}
+
+#[derive(Debug, Serialize)]
+struct Format {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    json_schema: Named,
+}
+
+#[derive(Debug, Serialize)]
+struct Named {
+    name: &'static str,
+    strict: bool,
+    schema: Box<RawValue>,
+}
+
+/// Rounds `estimate` up to a 1024-token boundary and clamps it within `floor..=ceil`.
+#[must_use]
+pub(crate) fn token_budget(estimate: usize, floor: u32, ceil: u32) -> u32 {
+    let estimate = u32::try_from(estimate).unwrap_or(ceil);
+    let rounded = estimate.div_ceil(1024).saturating_mul(1024);
+    rounded.clamp(floor, ceil)
+}
+
+impl Body {
+    /// A request for an answer in JSON that follows `schema`, called `name`, given without
+    /// thinking first.
+    pub(crate) fn new(
+        model: Option<&str>,
+        messages: Value,
+        temperature: f64,
+        seed: u64,
+        name: &'static str,
+        schema: Box<RawValue>,
+        max_tokens: u32,
+    ) -> Self {
+        Self {
+            model: model.map(str::to_owned),
+            messages,
+            max_tokens,
+            temperature,
+            seed,
+            // llama.cpp hands this to the chat template: answer without thinking first
+            chat_template_kwargs: json!({"enable_thinking": false}),
+            response_format: Format {
+                kind: "json_schema",
+                json_schema: Named {
+                    name,
+                    strict: true,
+                    schema,
+                },
+            },
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn max_tokens(&self) -> u32 {
+        self.max_tokens
+    }
+
+    #[must_use]
+    pub(crate) const fn with_max_tokens(mut self, max_tokens: u32) -> Self {
+        self.max_tokens = max_tokens;
+        self
+    }
+}
+
+/// A JSON schema for an object with these properties, in this order, all of them required.
+/// `properties` are a name and the schema of its value, as JSON.
+pub(crate) fn object(properties: &[(&str, String)]) -> String {
+    let name = |name: &str| Value::from(name).to_string();
+    let named: Vec<String> = properties
+        .iter()
+        .map(|(key, schema)| format!("{}:{schema}", name(key)))
+        .collect();
+    let required: Vec<String> = properties.iter().map(|(key, _)| name(key)).collect();
+    format!(
+        r#"{{"type":"object","properties":{{{}}},"required":[{}],"additionalProperties":false}}"#,
+        named.join(","),
+        required.join(",")
+    )
 }
 
 /// What the user asked for, as the LLM is told it.
@@ -481,7 +567,7 @@ pub(crate) fn output_tokens(ask: &Ask) -> u32 {
         4096
     };
     let chars = ask.setting.chars().count() + ask.instruction.chars().count();
-    crate::depict::token_budget(2048 + chars.saturating_mul(4), floor, 16384)
+    token_budget(2048 + chars.saturating_mul(4), floor, 16384)
 }
 
 /// What the LLM answers with. The keys come in the order it has to think in, as the LLM writes

@@ -1256,12 +1256,12 @@ async fn summarize_with_llm(
         { "role": "system", "content": SYSTEM_PROMPT },
         { "role": "user", "content": user_msg }
     ]);
-    let schema = serde_json::value::RawValue::from_string(crate::depict::object(&[(
+    let schema = serde_json::value::RawValue::from_string(crate::rewrite::object(&[(
         "description",
         r#"{"type":"string"}"#.to_owned(),
     )]))
     .map_err(|e| format!("failed to build JSON schema: {e}"))?;
-    let body = crate::depict::Body::new(model, messages, 0.2, 1, "lora_description", schema, 512);
+    let body = crate::rewrite::Body::new(model, messages, 0.2, 1, "lora_description", schema, 512);
     let url = format!("{}/chat/completions", llm_url.trim_end_matches('/'));
     let resp = http
         .post(&url)

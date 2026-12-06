@@ -525,26 +525,14 @@ export function fakeDesk(options: { info?: string } = {}) {
    * names, in its slot (src/http.rs reads them so), under the name of its file in the job
    * (as the samples name them: first.png, ref1.png…).
    */
-  function picturesOf(form: FormData): Job["pictures"] & {
-    steps: NonNullable<Job["steps"]>;
-  } {
+  function picturesOf(form: FormData): Job["pictures"] {
     const pictures: Job["pictures"] = {
       first: null,
       last: null,
       base: null,
       refs: [],
     };
-    // a still's steps after the first: each `step` begins one, and the refs after it are its own
-    const steps: NonNullable<Job["steps"]> = [];
     for (const [field, value] of form.entries()) {
-      if (field === "step") {
-        steps.push({
-          instruction: String(value),
-          refs: [],
-          prompt: null,
-        });
-        continue;
-      }
       if (!SLOTS.includes(field)) {
         continue;
       }
@@ -557,7 +545,6 @@ export function fakeDesk(options: { info?: string } = {}) {
         strays.push(`a picture the stand-in cannot keep: ${field} ${value}`);
         continue;
       }
-      const step = field === "ref" ? steps.at(-1) : undefined;
       const foundAsset =
         asset !== null
           ? (assets.find((a) => a.id === asset) ??
@@ -565,9 +552,8 @@ export function fakeDesk(options: { info?: string } = {}) {
           : undefined;
       const one: Picture = {
         ...structuredClone(PICTURE),
-        file: step
-          ? `step${steps.length + 1}-ref${step.refs.length + 1}.png`
-          : field === "ref"
+        file:
+          field === "ref"
             ? `ref${pictures.refs.length + 1}.png`
             : `${field}.png`,
         name:
@@ -578,15 +564,13 @@ export function fakeDesk(options: { info?: string } = {}) {
       if (asset !== null) {
         one.asset = asset;
       }
-      if (step) {
-        step.refs.push(one);
-      } else if (field === "ref") {
+      if (field === "ref") {
         pictures.refs.push(one);
       } else {
         pictures[field as "first" | "last" | "base"] = one;
       }
     }
-    return { ...pictures, steps };
+    return pictures;
   }
 
   /** Adds a label after the others, as the real desk makes one. */
@@ -974,11 +958,7 @@ export function fakeDesk(options: { info?: string } = {}) {
           one.takes[0].seed = parsedSeed;
         }
       }
-      const { steps, ...pictures } = picturesOf(form);
-      one.pictures = pictures;
-      if (steps.length > 0) {
-        one.steps = steps;
-      }
+      one.pictures = picturesOf(form);
       jobs.push(one);
       return answer(status(ordered), one);
     },

@@ -1,15 +1,11 @@
 //! Splitting long Japanese video requests into manageable sections so the LLM translates one
 //! short clip-sized chunk at a time without discarding already-passing parts on retry.
 use super::{
-    Ask, LEAST_LEFT_OUT, Role, STILL_CAMERA, Sight, Step, Written, answer, brief, copies, english,
-    format_refmod_hints, left_out, quoted, says, sentence, shows, step, tag,
+    Ask, Body, LEAST_LEFT_OUT, Role, STILL_CAMERA, Sight, Step, Written, answer, brief, copies,
+    english, format_refmod_hints, left_out, object, quoted, says, sentence, shows, step, tag,
+    token_budget,
 };
-use crate::{
-    depict::{Body, object, token_budget},
-    job::Background,
-    shot::Shape,
-    tags::Tags,
-};
+use crate::{job::Background, shot::Shape, tags::Tags};
 use serde_json::{Value, json, value::RawValue};
 
 /// What the LLM is told when translating one chunk of a long Setting.

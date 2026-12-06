@@ -1,5 +1,5 @@
 //! The desk: the jobs, the labels they are under, the local asset library, and the workers
-//! that make videos and stills through ComfyUI and an OpenAI-compatible LLM.
+//! that make videos through ComfyUI and an OpenAI-compatible LLM.
 mod catalog;
 mod export;
 mod holding;
@@ -10,25 +10,18 @@ pub use holding::Unheld;
 
 use crate::{
     assets::{self, Asset, Library},
-    check,
     comfy::{Comfy, Progress, Unsent, Work},
-    config::{
-        Choice, Config, ImageChoice, ResolvedUpscale, STILL_PICTURES, STILL_STEPS,
-        StillBackgroundRemoval, StillUpscale,
-    },
-    depict,
+    config::{Choice, Config, ResolvedUpscale},
     follow::{self, Next},
     job::{
-        self, Failure, Job, Kind, Part, Phase, Picture, Pictures, Slot, Stage, Step as Stepped,
-        Take, Which, Wording, Words,
+        self, Failure, Job, Kind, Part, Phase, Picture, Pictures, Slot, Stage, Take, Which,
+        Wording, Words,
     },
     join,
     label::{self, Label, Shelf},
     model::{self, Before, Held, Mark, Since},
     order, picture, refmod, rewrite,
     shot::{self, RefImageSize, Shape, Shot},
-    still::{self, Still, Then},
-    tags::Tags,
     upscale,
 };
 use serde::{Deserialize, Serialize};
@@ -53,9 +46,6 @@ const COMFYUI: &str = "ComfyUI";
 const MISSES: u32 = 20;
 /// How long the LLM may take to write a prompt.
 const WRITING: Duration = Duration::from_mins(5);
-/// How long the LLM may take to read a prompt against the request ([`check`]): a prompt it
-/// does not read in time is used as it was written.
-const CHECKING: Duration = Duration::from_mins(1);
 /// The file, under the state directory, the labels are kept in.
 const LABELS: &str = "labels.json";
 /// The directory, under the state directory, that holds what deleted jobs still owe ComfyUI
@@ -392,13 +382,11 @@ pub struct Order {
     pub prompt: Option<String>,
     /// Per-clip prompts for a chained long video, to be used as they are without the LLM.
     pub clip_prompts: Vec<String>,
-    /// For a still, the steps after the first, in their order: the first is the order's own
-    /// words and reference pictures.
-    pub steps: Vec<OrderStep>,
-    /// The ids of templates of its label, in the order of the steps: a still made of them,
-    /// each step with its prompt, pictures and model, and nothing of the LLM.
+    /// Number of extra `step` fields sent (videos are ordered in one step).
+    pub extra_steps: usize,
+    /// Legacy template ids; non-empty orders are refused with [`Refusal::StillsMoved`].
     pub templates: Vec<String>,
-    /// How many takes an order of templates is made in: one when it does not say.
+    /// Legacy template take count; `Some` orders are refused with [`Refusal::StillsMoved`].
     pub takes: Option<u32>,
     /// For a video, custom sampling steps overriding each model's default.
     pub sample_steps: Option<u32>,
@@ -432,48 +420,6 @@ pub struct Order {
     pub cut: bool,
     /// For a Storyboard video cut bridging two keyframes: `[start_keyframe_id, end_keyframe_id]`.
     pub between: Option<[String; 2]>,
-}
-
-/// A step of a still after the first, as it is ordered.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct OrderStep {
-    pub instruction: String,
-    pub refs: Vec<Source>,
-}
-
-/// Whether the steps of an order of `kind` can be made: as many as a still may have, each of
-/// them saying something, with no more reference pictures than fit
-/// beside the picture each changes, from words worded by the LLM. An order of one step is
-/// not looked at.
-fn steps_offered(order: &Order) -> Result<(), Refusal> {
-    if order.steps.is_empty() {
-        return Ok(());
-    }
-    if order.kind != Kind::Still {
-        return Err(Refusal::StepsNotOffered);
-    }
-    if order.raw || order.prompt.is_some() {
-        return Err(Refusal::StepsWorded);
-    }
-    if 1 + order.steps.len() > STILL_STEPS {
-        return Err(Refusal::TooManySteps(STILL_STEPS));
-    }
-    for (k, step) in order.steps.iter().enumerate() {
-        let step_no = k + 2;
-        // a step of pictures alone says nothing either: the LLM would be given no words
-        if step.instruction.trim().is_empty() {
-            return Err(Refusal::StepEmpty(step_no));
-        }
-        // each changes the picture the one before made
-        let most = STILL_PICTURES - 1;
-        if step.refs.len() > most {
-            return Err(Refusal::StepTooFull {
-                step: step_no,
-                most,
-            });
-        }
-    }
-    Ok(())
 }
 
 /// Reads the number of a take as a path names it: a whole number from 1, written plainly.
@@ -596,12 +542,12 @@ impl Worded {
 }
 
 /// What a picture is to the LLM, by the slot it was handed in for.
-fn role(slot: Slot) -> rewrite::Role {
+fn role(slot: Slot) -> Option<rewrite::Role> {
     match slot {
-        Slot::First => rewrite::Role::First,
-        Slot::Last => rewrite::Role::Last,
-        Slot::Base => rewrite::Role::Base,
-        Slot::Reference(n) | Slot::StepReference(_, n) => rewrite::Role::Reference(n),
+        Slot::First => Some(rewrite::Role::First),
+        Slot::Last => Some(rewrite::Role::Last),
+        Slot::Base => None,
+        Slot::Reference(n) | Slot::StepReference(_, n) => Some(rewrite::Role::Reference(n)),
     }
 }
 
@@ -698,23 +644,10 @@ pub enum Refusal {
     Misplaced(&'static str),
     /// Steps were ordered for a video: a video is ordered in one.
     StepsNotOffered,
-    /// Steps were ordered with a prompt, or with words used as they are.
-    StepsWorded,
-    /// More steps were ordered than a still may have: this many at most.
-    TooManySteps(usize),
-    /// Step `n` (from 2) says nothing, whatever pictures it brings.
-    StepEmpty(usize),
-    /// A step brings more reference pictures than fit beside the picture it changes.
-    StepTooFull {
-        step: usize,
-        most: usize,
-    },
     /// Video sampling steps outside `1..=MAX_SAMPLE_STEPS`.
     SampleStepsOutOfRange(u32),
     /// Video megapixels outside 0.1..=2.0.
     MegapixelsOutOfRange,
-    /// Video-only options (`steps`, `megapixels`, `between`) passed on a still order.
-    VideoOptionsNotOffered,
     /// Rounds count outside `1..=MAX_ROUNDS`.
     CountOutOfRange(u32),
     /// Total batch takes (`models * count`) exceeds `MAX_BATCH_TAKES`.
@@ -837,8 +770,6 @@ pub enum Missing {
     NoSuchModel,
     /// An operation or option for videos alone was asked on a still.
     NotVideo,
-    /// An operation for stills alone was asked on a video.
-    NotStill,
     /// A still was to be made again, refined, upscaled or cut out: stills are made in
     /// image-desk now.
     StillsMoved,
@@ -1676,7 +1607,7 @@ impl Desk {
         let mut renamed = std::collections::BTreeMap::<(String, String), (usize, usize)>::new();
         for job in jobs.iter_mut() {
             let mut changed = false;
-            for model in job.rename(&self.config.model, self.config.image.as_ref()) {
+            for model in job.rename(&self.config.model) {
                 let (jobs, takes) = renamed.entry((model.before, model.now)).or_default();
                 *if model.take { takes } else { jobs } += 1;
                 changed = true;
@@ -1866,25 +1797,9 @@ impl Desk {
         (choices, first)
     }
 
-    /// The image models on offer, and the one among them that is offered first: the first
-    /// the settings name. `None` when the settings offer no stills.
-    #[must_use]
-    pub fn image_models(&self) -> Option<(&[ImageChoice], &ImageChoice)> {
-        let choices = &self.config.image.as_ref()?.choices;
-        let first = model::offered(choices)?;
-        Some((choices, first))
-    }
-
-    /// How many models the settings offer, video models, image models and upscaler together.
+    /// How many models the settings offer, video models and upscaler together.
     fn on_offer(&self) -> usize {
-        let images = self.config.image.as_ref();
-        self.config.model.choices.len()
-            + images.map_or(0, |image| {
-                image.choices.len()
-                    + usize::from(image.upscale.is_some())
-                    + usize::from(image.background_removal.is_some())
-            })
-            + usize::from(self.config.upscale.is_some())
+        self.config.model.choices.len() + usize::from(self.config.upscale.is_some())
     }
 
     /// Notes what the desk knows about the model in ComfyUI's memory.
@@ -3014,187 +2929,110 @@ impl Desk {
         Ok(picture)
     }
 
-    /// Keeps the reference pictures of the steps of a new still after its first in `dir`, as
-    /// [`Self::keep`] keeps the order's own, and answers with the steps.
-    async fn keep_steps(
-        &self,
-        dir: &Path,
-        ordered: Vec<OrderStep>,
-        label: &str,
-    ) -> Result<Vec<Stepped>, Refusal> {
-        let mut steps = Vec::with_capacity(ordered.len());
-        for (k, step) in ordered.into_iter().enumerate() {
-            let mut refs = Vec::with_capacity(step.refs.len());
-            for (n, source) in step.refs.into_iter().enumerate() {
-                let slot = Slot::StepReference(k + 2, n + 1);
-                refs.push(self.keep(dir, slot, source, Some(label)).await?);
-            }
-            steps.push(Stepped {
-                instruction: step.instruction.trim().to_owned(),
-                refs,
-                prompt: None,
-                model: None,
-            });
-        }
-        Ok(steps)
-    }
-
-    /// Whether what is ordered is on offer: a video of the order's length, with as many
-    /// reference pictures, or a still with as many pictures. Each takes the pictures of its
-    /// own slots only.
+    /// Whether a video order's length, reference pictures, and options are on offer.
     #[allow(clippy::too_many_lines)]
     fn offers(&self, order: &Order) -> Result<(), Refusal> {
-        match order.kind {
-            Kind::Video => {
-                if order.base.is_some() {
-                    return Err(Refusal::Misplaced("base"));
-                }
-                if order.auto_seconds
-                    && order.control_video.is_none()
-                    && order.speech.is_none()
-                    && (order.raw || order.prompt.is_some() || !order.clip_prompts.is_empty())
-                {
-                    return Err(Refusal::AutoSecondsNeedsLlm);
-                }
-                if order.control_video.is_some() {
-                    if self.config.video.controlnet.is_none() {
-                        return Err(Refusal::ControlNetNotOffered);
-                    }
-                    if !self.ffmpeg {
-                        return Err(Refusal::NoFfmpegForMedia);
-                    }
-                }
-                if let Some(strength) = order.control_strength
-                    && (!strength.is_finite() || !(0.0..=2.0).contains(&strength))
-                {
-                    return Err(Refusal::ControlStrengthOutOfRange);
-                }
-                if order.bgm.is_some() && !self.ffmpeg {
-                    return Err(Refusal::NoFfmpegForMedia);
-                }
-                if !order.bgm_start.is_finite() || order.bgm_start < 0.0 {
-                    return Err(Refusal::BgmStartOutOfRange);
-                }
-                if !order.speech_start.is_finite() || order.speech_start < 0.0 {
-                    return Err(Refusal::SpeechStartOutOfRange);
-                }
-                if matches!(order.speech, Some(SpeechSource::VoiceGeneration(_)))
-                    && self.voice.is_none()
-                {
-                    return Err(Refusal::VoiceStudioNotOffered);
-                }
-                let max_control_secs =
-                    shot::effective_chain_frames(shot::MAX_CHAIN_CLIPS, false) / shot::FPS;
-                let seconds_ok = if order.auto_seconds {
-                    true
-                } else if order.control_video.is_some() {
-                    (1..=max_control_secs).contains(&order.seconds)
-                } else if order.clip_prompts.len() >= 2 {
-                    (1..=crate::config::MAX_SECONDS).contains(&order.seconds)
-                } else {
-                    self.config.video.seconds.contains(&order.seconds)
-                };
-                if !seconds_ok {
-                    return Err(Refusal::SecondsNotOffered(order.seconds));
-                }
-                if order.refs.len() > self.config.video.max_refs {
-                    return Err(Refusal::TooManyRefs(self.config.video.max_refs));
-                }
-                if order.ref_videos.len() > shot::MAX_REF_VIDEOS {
-                    return Err(Refusal::TooManyRefVideos(shot::MAX_REF_VIDEOS));
-                }
-                if !order.ref_videos.is_empty() && !self.ffmpeg {
-                    return Err(Refusal::NoFfmpegForMedia);
-                }
-                if let Some(steps) = order.sample_steps
-                    && !(1..=MAX_SAMPLE_STEPS).contains(&steps)
-                {
-                    return Err(Refusal::SampleStepsOutOfRange(MAX_SAMPLE_STEPS));
-                }
-                if let Some(mp) = order.megapixels
-                    && (!mp.is_finite() || !VIDEO_MEGAPIXELS.contains(&mp))
-                {
-                    return Err(Refusal::MegapixelsOutOfRange);
-                }
-                if order.refmods.len() > shot::MAX_REFMODS {
-                    return Err(Refusal::TooManyRefmods(shot::MAX_REFMODS));
-                }
-                if order.refmods.iter().any(|r| {
-                    !shot::valid_refmod_name(r)
-                        || !refmod::allowed_in_dirs(r, &self.config.video.refmod_dirs)
-                }) {
-                    return Err(Refusal::InvalidRefmod);
-                }
-                for name in &order.loras {
-                    let trimmed = name.trim();
-                    if !self
-                        .config
-                        .video
-                        .loras
-                        .iter()
-                        .any(|lora| lora.name == trimmed)
-                    {
-                        return Err(Refusal::NoSuchLora(trimmed.to_owned()));
-                    }
-                }
+        if order.extra_steps > 0 {
+            return Err(Refusal::StepsNotOffered);
+        }
+        if order.base.is_some() {
+            return Err(Refusal::Misplaced("base"));
+        }
+        if order.auto_seconds
+            && order.control_video.is_none()
+            && order.speech.is_none()
+            && (order.raw || order.prompt.is_some() || !order.clip_prompts.is_empty())
+        {
+            return Err(Refusal::AutoSecondsNeedsLlm);
+        }
+        if order.control_video.is_some() {
+            if self.config.video.controlnet.is_none() {
+                return Err(Refusal::ControlNetNotOffered);
             }
-            Kind::Still => {
-                if order.sample_steps.is_some()
-                    || order.megapixels.is_some()
-                    || !order.ref_image_size.is_default()
-                    || !order.refmods.is_empty()
-                    || !order.loras.is_empty()
-                    || order.control_video.is_some()
-                    || !order.ref_videos.is_empty()
-                    || order.control_strength.is_some()
-                    || order.bgm.is_some()
-                    || order.bgm_start != 0.0
-                    || order.speech.is_some()
-                    || order.speech_start != 0.0
-                    || order.cut
-                    || order.between.is_some()
-                    || !order.clip_prompts.is_empty()
-                    || order.auto_seconds
-                {
-                    return Err(Refusal::VideoOptionsNotOffered);
-                }
-                if self.config.image.is_none() {
-                    return Err(Refusal::StillsMoved);
-                }
-                for (slot, given) in [("first", &order.first), ("last", &order.last)] {
-                    if given.is_some() {
-                        return Err(Refusal::Misplaced(slot));
-                    }
-                }
-                let room = STILL_PICTURES - usize::from(order.base.is_some());
-                if order.refs.len() > room {
-                    return Err(Refusal::TooManyRefs(room));
-                }
+            if !self.ffmpeg {
+                return Err(Refusal::NoFfmpegForMedia);
             }
         }
-        steps_offered(order)
+        if let Some(strength) = order.control_strength
+            && (!strength.is_finite() || !(0.0..=2.0).contains(&strength))
+        {
+            return Err(Refusal::ControlStrengthOutOfRange);
+        }
+        if order.bgm.is_some() && !self.ffmpeg {
+            return Err(Refusal::NoFfmpegForMedia);
+        }
+        if !order.bgm_start.is_finite() || order.bgm_start < 0.0 {
+            return Err(Refusal::BgmStartOutOfRange);
+        }
+        if !order.speech_start.is_finite() || order.speech_start < 0.0 {
+            return Err(Refusal::SpeechStartOutOfRange);
+        }
+        if matches!(order.speech, Some(SpeechSource::VoiceGeneration(_))) && self.voice.is_none() {
+            return Err(Refusal::VoiceStudioNotOffered);
+        }
+        let max_control_secs =
+            shot::effective_chain_frames(shot::MAX_CHAIN_CLIPS, false) / shot::FPS;
+        let seconds_ok = if order.auto_seconds {
+            true
+        } else if order.control_video.is_some() {
+            (1..=max_control_secs).contains(&order.seconds)
+        } else if order.clip_prompts.len() >= 2 {
+            (1..=crate::config::MAX_SECONDS).contains(&order.seconds)
+        } else {
+            self.config.video.seconds.contains(&order.seconds)
+        };
+        if !seconds_ok {
+            return Err(Refusal::SecondsNotOffered(order.seconds));
+        }
+        if order.refs.len() > self.config.video.max_refs {
+            return Err(Refusal::TooManyRefs(self.config.video.max_refs));
+        }
+        if order.ref_videos.len() > shot::MAX_REF_VIDEOS {
+            return Err(Refusal::TooManyRefVideos(shot::MAX_REF_VIDEOS));
+        }
+        if !order.ref_videos.is_empty() && !self.ffmpeg {
+            return Err(Refusal::NoFfmpegForMedia);
+        }
+        if let Some(steps) = order.sample_steps
+            && !(1..=MAX_SAMPLE_STEPS).contains(&steps)
+        {
+            return Err(Refusal::SampleStepsOutOfRange(MAX_SAMPLE_STEPS));
+        }
+        if let Some(mp) = order.megapixels
+            && (!mp.is_finite() || !VIDEO_MEGAPIXELS.contains(&mp))
+        {
+            return Err(Refusal::MegapixelsOutOfRange);
+        }
+        if order.refmods.len() > shot::MAX_REFMODS {
+            return Err(Refusal::TooManyRefmods(shot::MAX_REFMODS));
+        }
+        if order.refmods.iter().any(|r| {
+            !shot::valid_refmod_name(r)
+                || !refmod::allowed_in_dirs(r, &self.config.video.refmod_dirs)
+        }) {
+            return Err(Refusal::InvalidRefmod);
+        }
+        for name in &order.loras {
+            let trimmed = name.trim();
+            if !self
+                .config
+                .video
+                .loras
+                .iter()
+                .any(|lora| lora.name == trimmed)
+            {
+                return Err(Refusal::NoSuchLora(trimmed.to_owned()));
+            }
+        }
+        Ok(())
     }
 
-    /// The model an order is made with: a video model, or for a still an image model. The
-    /// one it names, or the one offered first when it names none.
-    fn chosen(
-        &self,
-        kind: Kind,
-        named: Option<&str>,
-    ) -> Result<(Option<Choice>, Option<ImageChoice>), Refusal> {
-        Ok(match kind {
-            Kind::Video => {
-                let models = &self.config.model;
-                let asked = model::asked(&models.choices, &models.formerly, named);
-                (Some(asked.ok_or(Refusal::NoSuchModel)?.clone()), None)
-            }
-            Kind::Still => {
-                let image = self.config.image.as_ref();
-                let image = image.ok_or(Refusal::StillsMoved)?;
-                let asked = model::asked(&image.choices, &image.formerly, named);
-                (None, Some(asked.ok_or(Refusal::NoSuchModel)?.clone()))
-            }
-        })
+    /// The video model an order is made with: the one it names, or the one offered first when
+    /// it names none.
+    fn chosen(&self, named: Option<&str>) -> Result<Choice, Refusal> {
+        let models = &self.config.model;
+        let asked = model::asked(&models.choices, &models.formerly, named);
+        Ok(asked.ok_or(Refusal::NoSuchModel)?.clone())
     }
 
     /// Takes an order: keeps its pictures and puts the job at the end of the queue.
@@ -3223,9 +3061,9 @@ impl Desk {
         if names.len().saturating_mul(rounds) > MAX_BATCH_TAKES {
             return Err(Refusal::TooManyBatchTakes(MAX_BATCH_TAKES));
         }
-        let base_chosen = names
+        let base_chosen: Vec<job::Chosen> = names
             .into_iter()
-            .map(|name| self.chosen(order.kind, name))
+            .map(|name| Ok((Some(self.chosen(name)?), None)))
             .collect::<Result<Vec<_>, _>>()?;
         let mut chosen: Vec<job::Chosen> = Vec::with_capacity(base_chosen.len() * rounds);
         for _ in 0..rounds {
@@ -3246,16 +3084,12 @@ impl Desk {
             if let Some(source) = order.last {
                 pictures.last = Some(self.keep(&dir, Slot::Last, source, None).await?);
             }
-            if let Some(source) = order.base {
-                pictures.base = Some(self.keep(&dir, Slot::Base, source, None).await?);
-            }
             for (n, source) in order.refs.into_iter().enumerate() {
                 let slot = Slot::Reference(n + 1);
                 pictures
                     .refs
                     .push(self.keep(&dir, slot, source, Some(&label)).await?);
             }
-            let steps = self.keep_steps(&dir, order.steps, &label).await?;
             let control_video = match order.control_video {
                 Some(source) => {
                     let default_strength = self
@@ -3281,26 +3115,25 @@ impl Desk {
                 ),
                 None => None,
             };
-            Ok::<_, Refusal>((pictures, steps, control_video, ref_videos, bgm, speech))
+            Ok::<_, Refusal>((pictures, control_video, ref_videos, bgm, speech))
         }
         .await;
-        let (pictures, steps, control_video, ref_videos, bgm, speech) = match kept {
+        let (pictures, control_video, ref_videos, bgm, speech) = match kept {
             Ok(kept) => kept,
             Err(refusal) => {
                 let _ = std::fs::remove_dir_all(&dir);
                 return Err(refusal);
             }
         };
-        // a still has no length, and the shape of the picture it changes; a control video or
-        // lip-sync speech track with `seconds=auto` locks to its probed length
-        let (seconds, shape) = match (order.kind, &pictures.base, &control_video, &speech) {
-            (Kind::Video, _, Some(ctrl), _) if order.auto_seconds => {
+        // a control video or lip-sync speech track with `seconds=auto` locks to its probed length
+        let (seconds, shape) = match (&control_video, &speech) {
+            (Some(ctrl), _) if order.auto_seconds => {
                 let max_secs =
                     shot::effective_chain_frames(shot::MAX_CHAIN_CLIPS, false) / shot::FPS;
                 let auto_secs = ((ctrl.frames + shot::FPS / 2) / shot::FPS).clamp(1, max_secs);
                 (auto_secs, Shape::of(ctrl.width, ctrl.height))
             }
-            (Kind::Video, _, None, Some(sp)) if order.auto_seconds => {
+            (None, Some(sp)) if order.auto_seconds => {
                 let max_secs =
                     shot::effective_chain_frames(shot::MAX_CHAIN_CLIPS, false) / shot::FPS;
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -3309,9 +3142,7 @@ impl Desk {
                     .clamp(1.0, f64::from(max_secs)) as u32;
                 (auto_secs, order.shape)
             }
-            (Kind::Video, _, _, _) => (order.seconds, order.shape),
-            (Kind::Still, None, _, _) => (0, order.shape),
-            (Kind::Still, Some(base), _, _) => (0, Shape::of(base.width, base.height)),
+            _ => (order.seconds, order.shape),
         };
         let mut refmods = Vec::with_capacity(order.refmods.len());
         for name in order.refmods {
@@ -3336,7 +3167,7 @@ impl Desk {
             setting: worded.setting,
             raw: worded.raw,
             seconds,
-            auto_seconds: order.kind == Kind::Video && order.auto_seconds,
+            auto_seconds: order.auto_seconds,
             shape,
             background: order.background,
             pictures,
@@ -3350,9 +3181,9 @@ impl Desk {
             label,
             place: 0,
             model,
-            kind: order.kind,
+            kind: Kind::Video,
             image_model,
-            steps,
+            steps: Vec::new(),
             takes: Vec::new(),
             chosen: None,
             last_take: 0,
@@ -3361,7 +3192,7 @@ impl Desk {
             templates: Vec::new(),
             milestone: false,
             archived: false,
-            cut: order.kind == Kind::Video && (order.cut || order.between.is_some()),
+            cut: order.cut || order.between.is_some(),
             between: order.between,
             source: None,
             refmods,
@@ -3375,15 +3206,13 @@ impl Desk {
         // the first take is made with the job's models, the others with their own
         let takes = std::iter::once((None, None)).chain(chosen).collect();
         let added = job.add_takes(takes, order.seed, fresh_seed, micros, now());
-        if order.kind == Kind::Video {
-            self.apply_video_options(
-                &mut job,
-                &added,
-                order.sample_steps,
-                order.megapixels,
-                order.ref_image_size,
-            );
-        }
+        self.apply_video_options(
+            &mut job,
+            &added,
+            order.sample_steps,
+            order.megapixels,
+            order.ref_image_size,
+        );
         self.admit(&mut job)?;
         self.words.notify_one();
         self.wake_workers();
@@ -3778,8 +3607,8 @@ impl Desk {
         } else {
             new.models
                 .iter()
-                .map(|name| self.chosen(job.kind, Some(name)))
-                .collect::<Result<_, _>>()
+                .map(|name| Ok((Some(self.chosen(Some(name))?), None)))
+                .collect::<Result<_, Refusal>>()
                 .map_err(|_| Missing::NoSuchModel)?
         };
         let rounds = usize::try_from(new.count).unwrap_or(1);
@@ -4701,12 +4530,8 @@ impl Desk {
         let source_steps = source.sample_steps;
         let source_model = source.model.clone();
         let model_name = job.made_with(source).0.map(|choice| choice.name.as_str());
-        let (resolved, _) = self
-            .chosen(Kind::Video, model_name)
-            .map_err(|_| Missing::NoSuchModel)?;
-        let default_steps = resolved
-            .as_ref()
-            .map_or(self.models().1.steps, |choice| choice.steps);
+        let resolved = self.chosen(model_name).map_err(|_| Missing::NoSuchModel)?;
+        let default_steps = resolved.steps;
         let target_steps = steps.filter(|&s| s != default_steps);
         let direct_upscale = target_steps == source_steps;
         if direct_upscale && upscale.is_none() {
@@ -4716,7 +4541,7 @@ impl Desk {
         let model = if direct_upscale {
             source_model
         } else {
-            resolved
+            Some(resolved)
         };
         let added = job.add_takes(
             vec![(model, None)],
@@ -4763,68 +4588,37 @@ impl Desk {
             .iter_mut()
             .find(|job| job.id == id)
             .ok_or(Missing::NoSuchJob)?;
-        let (resolved_preset, model, image_model, sample_steps, megapixels, ref_image_size, seed) =
-            match job.kind {
-                Kind::Video => {
-                    let Some(cfg) = self.config.upscale.as_ref() else {
-                        return Err(Missing::UpscaleNotOffered);
-                    };
-                    let explicit_preset = if upscale_preset.is_some() {
-                        cfg.validate_preset(upscale_preset, false)
-                            .map_err(|_| Missing::NoSuchUpscalePreset)?
-                    } else {
-                        None
-                    };
-                    let resolved_preset = explicit_preset
-                        .or_else(|| cfg.default_preset(job.is_rough_video()).map(str::to_owned));
-                    let source = job.take(n).ok_or(Missing::NoSuchTake)?;
-                    if source.phase != Phase::Done || source.video.is_none() {
-                        return Err(Missing::NotMade);
-                    }
-                    if source.uses_upscale() || source.is_cutout() {
-                        return Err(Missing::NotRefinable);
-                    }
-                    (
-                        resolved_preset,
-                        source.model.clone(),
-                        None,
-                        source.sample_steps,
-                        source.megapixels,
-                        source.ref_image_size,
-                        source.seed,
-                    )
-                }
-                Kind::Still => {
-                    if self
-                        .config
-                        .image
-                        .as_ref()
-                        .and_then(|img| img.upscale.as_ref())
-                        .is_none()
-                    {
-                        return Err(Missing::StillsMoved);
-                    }
-                    let source = job.take(n).ok_or(Missing::NoSuchTake)?;
-                    if source.phase != Phase::Done || source.video.is_none() {
-                        return Err(Missing::NotMade);
-                    }
-                    if source.uses_upscale() || source.is_cutout() {
-                        return Err(Missing::NotRefinable);
-                    }
-                    (
-                        None,
-                        None,
-                        source.image_model.clone(),
-                        None,
-                        None,
-                        RefImageSize::Match,
-                        source.seed,
-                    )
-                }
-            };
+        if job.kind == Kind::Still {
+            return Err(Missing::StillsMoved);
+        }
+        let Some(cfg) = self.config.upscale.as_ref() else {
+            return Err(Missing::UpscaleNotOffered);
+        };
+        let explicit_preset = if upscale_preset.is_some() {
+            cfg.validate_preset(upscale_preset, false)
+                .map_err(|_| Missing::NoSuchUpscalePreset)?
+        } else {
+            None
+        };
+        let resolved_preset =
+            explicit_preset.or_else(|| cfg.default_preset(job.is_rough_video()).map(str::to_owned));
+        let source = job.take(n).ok_or(Missing::NoSuchTake)?;
+        if source.phase != Phase::Done || source.video.is_none() {
+            return Err(Missing::NotMade);
+        }
+        if source.uses_upscale() {
+            return Err(Missing::NotRefinable);
+        }
+        let (model, sample_steps, megapixels, ref_image_size, seed) = (
+            source.model.clone(),
+            source.sample_steps,
+            source.megapixels,
+            source.ref_image_size,
+            source.seed,
+        );
         let before = job.clone();
         let added = job.add_takes(
-            vec![(model, image_model)],
+            vec![(model, None)],
             Some(seed),
             fresh_seed,
             now_micros(),
@@ -4838,58 +4632,6 @@ impl Desk {
             take.ref_image_size = ref_image_size;
             take.upscaled_from = Some(n);
             take.upscale_preset = resolved_preset;
-        }
-        if let Err(e) = self.record(job) {
-            *job = before;
-            return Err(Missing::Storage(e.to_string()));
-        }
-        let updated = job.clone();
-        drop(book);
-        self.wake_workers();
-        Ok(updated)
-    }
-
-    /// Adds a background-removed cutout take from finished still take `n` (`PramaLLC/BEN3`).
-    pub fn remove_background(&self, id: &str, n: u32) -> Result<Job, Missing> {
-        if self
-            .config
-            .image
-            .as_ref()
-            .and_then(|img| img.background_removal.as_ref())
-            .is_none()
-        {
-            return Err(Missing::StillsMoved);
-        }
-        let mut book = self.lock();
-        let job = book
-            .jobs
-            .iter_mut()
-            .find(|job| job.id == id)
-            .ok_or(Missing::NoSuchJob)?;
-        if job.kind != Kind::Still {
-            return Err(Missing::NotStill);
-        }
-        let source = job.take(n).ok_or(Missing::NoSuchTake)?;
-        if source.phase != Phase::Done || source.video.is_none() {
-            return Err(Missing::NotMade);
-        }
-        if source.is_cutout() {
-            return Err(Missing::NotRefinable);
-        }
-        let image_model = source.image_model.clone();
-        let seed = source.seed;
-        let before = job.clone();
-        let added = job.add_takes(
-            vec![(None, image_model)],
-            Some(seed),
-            fresh_seed,
-            now_micros(),
-            now(),
-        );
-        if let Some(&new_n) = added.first()
-            && let Some(take) = job.take_mut(new_n)
-        {
-            take.cutout_from = Some(n);
         }
         if let Err(e) = self.record(job) {
             *job = before;
@@ -5874,141 +5616,10 @@ impl Desk {
         Ok(())
     }
 
-    /// Asks the LLM for the parts of the prompt of a still, as [`Self::write`] does for a
-    /// video.
-    async fn depict(&self, ask: &depict::Ask<'_>) -> Result<depict::Written, String> {
-        let model = self.config.llm.model.as_deref();
-        let based = ask.based();
-        self.carried(
-            |attempt, missed| {
-                let again = depict::Ask {
-                    seed: ask.seed + attempt,
-                    missed,
-                    ..ask.clone()
-                };
-                depict::body(model, &again)
-            },
-            |reply| depict::read(reply, ask.tags).map(|written| written.pointed(ask.tags, based)),
-            |written| written.left_out(ask.instruction),
-        )
-        .await
-    }
-
-    /// Has the LLM write the parts of the prompt of a still ([`Self::depict`]) and, when
-    /// pictures come with it, read the prompt they make against the request ([`check`]).
-    /// While it differs, the LLM writes its answer again, told where, and the answer is read
-    /// again, up to [`check::TRIES`] readings. An answer that still differs is not used: the
-    /// error names where ([`check::unresolved`]), with why the last answer written again did
-    /// not come, when it did not. A first answer that cannot be read is used as it was written;
-    /// one written again that cannot be read leaves the differences found before standing.
-    /// `job` is the job it is written for, to name in the log.
-    async fn depicted(
-        &self,
-        ask: &depict::Ask<'_>,
-        job: Option<&str>,
-    ) -> Result<depict::Written, String> {
-        let mut written = self.depict(ask).await?;
-        if ask.pictures() == 0 {
-            return Ok(written);
-        }
-        let started = Instant::now();
-        let pictures = check::Pictures::of(ask);
-        let Some(mut found) = self.checked(ask, &written, pictures, job).await else {
-            return Ok(written);
-        };
-        let first = found.len();
-        let mut rewrites = 0;
-        // why the last answer written again did not come
-        let mut not_written = None;
-        while !found.is_empty() && rewrites + 1 < check::TRIES {
-            rewrites += 1;
-            let prompt = depict::tagged(&written.prompt(), pictures.count(), ask.tags);
-            let told = check::told(&prompt, &found, pictures);
-            // past the seeds the tries of the answer before used
-            let again = depict::Ask {
-                seed: ask.seed + rewrites * rewrite::TRIES,
-                told: Some(&told),
-                ..ask.clone()
-            };
-            let other = match self.depict(&again).await {
-                Ok(other) => other,
-                Err(e) => {
-                    not_written = Some(e);
-                    break;
-                }
-            };
-            // nothing tells the differences were put right: they stand
-            let Some(then) = self.checked(ask, &other, pictures, job).await else {
-                break;
-            };
-            (written, found) = (other, then);
-        }
-        // keep prompt text, instructions, and check differences out of logs
-        info!(
-            job = job.map(tracing::field::display),
-            found = first,
-            rewrites,
-            left = found.len(),
-            seconds = started.elapsed().as_secs_f64(),
-            "the prompt is checked"
-        );
-        if found.is_empty() {
-            return Ok(written);
-        }
-        let why = check::unresolved(&found, pictures);
-        Err(match not_written {
-            Some(e) => format!("{why}\n{e}"),
-            None => why,
-        })
-    }
-
-    /// Has the LLM read the prompt `written` makes against the request of `ask`, and answers
-    /// with where it differs; `None` when it could not be read.
-    async fn checked(
-        &self,
-        ask: &depict::Ask<'_>,
-        written: &depict::Written,
-        pictures: check::Pictures,
-        job: Option<&str>,
-    ) -> Option<Vec<check::Difference>> {
-        let laid = written.laid();
-        let text = check::text(pictures, ask.instruction, &laid);
-        let body = check::body(self.config.llm.model.as_deref(), &text, ask.seed);
-        let read = match self.chat(&body, CHECKING).await {
-            Ok(reply) => check::read(&reply, &laid, pictures),
-            Err(e) => Err(e),
-        };
-        // why is not told: the reply may quote the prompt
-        read.inspect_err(|_| {
-            warn!(
-                job = job.map(tracing::field::display),
-                "the prompt could not be checked"
-            );
-        })
-        .ok()
-    }
-
-    /// Has the LLM carry an instruction over, and asks again while its answer leaves words
-    /// out. `body` makes the request of an attempt, told what the last answer left out;
-    /// `read` reads a reply, and `left_out` finds what an answer left out. An answer that
-    /// leaves words out is never used: when the tries run out, the error names what the last
-    /// answer read left out ([`rewrite::unfinished`]), or, with none read, why not. An LLM
-    /// that does not answer ends the tries with its error.
-    async fn carried<W>(
-        &self,
-        body: impl Fn(u64, &[String]) -> depict::Body,
-        read: impl Fn(&Value) -> Result<W, String>,
-        left_out: impl Fn(&W) -> Vec<String>,
-    ) -> Result<W, String> {
-        self.carried_up_to(rewrite::TRIES, body, read, left_out)
-            .await
-            .map_err(CarriedError::into_message)
-    }
-
     async fn carried_up_to<W>(
         &self,
         max_tries: u64,
-        body: impl Fn(u64, &[String]) -> depict::Body,
+        body: impl Fn(u64, &[String]) -> rewrite::Body,
         read: impl Fn(&Value) -> Result<W, String>,
         left_out: impl Fn(&W) -> Vec<String>,
     ) -> Result<W, CarriedError> {
@@ -6049,215 +5660,117 @@ impl Desk {
         })
     }
 
-    /// Has the LLM write the prompt of a job, and answers with it and with what the user
-    /// reads to check it: for a still of steps, those of each step, in their order. `seed` is
-    /// the seed of the take that asked for it.
+    /// Has the LLM write the prompt of a video job. `seed` is the seed of the take that asked
+    /// for it.
     #[allow(clippy::too_many_lines)]
-    async fn worded(&self, job: &Job, words: Words, seed: u64) -> Result<WordedOutput, String> {
+    async fn worded(&self, job: &Job, _words: Words, seed: u64) -> Result<WordedOutput, String> {
         let seed = seed % 0xffff_ffff;
-        match job.kind {
-            Kind::Video => {
-                let pictures = job.pictures.all();
-                let pictures = pictures.into_iter().map(|(slot, kept)| (role(slot), kept));
-                let sights = self.sights(job, pictures.collect()).await?;
-                let refmod_hints = self.refmod_hints(&job.refmods).await;
-                let has_control = job.control_video.is_some();
-                let llm_auto_seconds = job.auto_seconds && !has_control && job.speech.is_none();
-                let allowed: &[u32] = if llm_auto_seconds {
-                    &self.config.video.seconds
-                } else {
-                    &[]
-                };
-                let speech_hint = job.speech.as_ref().map(|sp| {
-                    rewrite::format_speech_hint(
-                        sp.character.as_deref(),
-                        sp.text.as_deref(),
-                        sp.start_secs,
-                        sp.duration_secs,
-                    )
-                });
-                let ask = rewrite::Ask {
-                    setting: &job.setting,
-                    instruction: &job.instruction,
-                    seconds: job.seconds,
-                    allowed_seconds: allowed,
-                    shape: job.shape,
-                    background: job.background,
-                    sights: &sights,
-                    seed,
-                    missed: &[],
-                    refmod_hints: &refmod_hints,
-                    control_video: has_control,
-                    ref_video_count: job.ref_videos.len(),
-                    speech_hint: speech_hint.as_deref(),
-                };
-                let written = self.write_video(&ask).await?;
-                let effective_seconds = if llm_auto_seconds {
-                    rewrite::pick_auto_seconds(
-                        written.recommended_seconds,
-                        &written.steps,
-                        &self.config.video.seconds,
-                        job.seconds,
-                    )
-                } else {
-                    job.seconds
-                };
-                let chosen = llm_auto_seconds.then_some(effective_seconds);
-                let refs = job.pictures.refs.len();
-                let ref_video_audio_sources: Vec<usize> = job
-                    .ref_videos
-                    .iter()
-                    .take(shot::MAX_REF_VIDEOS)
-                    .enumerate()
-                    .filter_map(|(i, rv)| (rv.use_audio && rv.has_audio).then_some(i + 1))
-                    .collect();
-                let spec = rewrite::PromptSpec {
-                    has_first: job.pictures.first.is_some(),
-                    has_last: job.pictures.last.is_some(),
-                    ref_images: refs,
-                    ref_videos: job.ref_videos.len().min(shot::MAX_REF_VIDEOS),
-                    ref_video_audio_sources,
-                };
-                let target_frames = job
-                    .control_target_frames()
-                    .or_else(|| job.speech_target_frames());
-                let clips = if let Some(frames) = target_frames {
-                    shot::chain_clips_for_frames(
-                        frames,
-                        job.pictures.last.is_some(),
-                        job.clip_prompts.len(),
-                    )
-                } else {
-                    shot::chain_clips(
-                        effective_seconds,
-                        job.pictures.last.is_some(),
-                        job.clip_prompts.len(),
-                    )
-                };
-                if clips > 1 {
-                    let split = written.chain_prompts_for(clips, effective_seconds, &spec);
-                    let prompts = split
-                        .into_iter()
-                        .map(|clip| {
-                            let tagged = rewrite::with_tags(&clip, refs, &written.shows);
-                            job.background.apply_video(&tagged)
-                        })
-                        .collect();
-                    Ok((prompts, chosen))
-                } else {
-                    let duration_secs = target_frames.map_or_else(
-                        || f64::from(effective_seconds),
-                        |frames| f64::from(frames) / 24.0,
-                    );
-                    let tagged = rewrite::with_tags(
-                        &written.prompt_for(duration_secs, &spec),
-                        refs,
-                        &written.shows,
-                    );
-                    let prompt = job.background.apply_video(&tagged);
-                    Ok((vec![prompt], chosen))
-                }
-            }
-            Kind::Still => {
-                let count = 1 + job.steps.len();
-                let first = (job.instruction.as_str(), &job.pictures.refs);
-                let after = job
-                    .steps
-                    .iter()
-                    .map(|step| (step.instruction.as_str(), &step.refs));
-                let tags = match words {
-                    Words::Own => self.tags(job.kind, job.image_model.as_ref()),
-                    Words::In(tags) => tags,
-                };
-                let mut worded = Vec::with_capacity(count);
-                for (k, (instruction, refs)) in std::iter::once(first).chain(after).enumerate() {
-                    let written = self
-                        .depicted_step(job, k, instruction, refs, seed, tags)
-                        .await;
-                    // which step did not come out, where there are several
-                    worded.push(written.map_err(|e| {
-                        if count > 1 {
-                            format!("step {} of {count}: {e}", k + 1)
-                        } else {
-                            e
-                        }
-                    })?);
-                }
-                Ok((worded, None))
-            }
+        if job.kind != Kind::Video {
+            return Err(STILLS_MOVED.to_owned());
         }
-    }
-
-    /// Has the LLM write the prompt of step `k` (from 0) of a still, from its `instruction` and
-    /// reference pictures `refs`, and answers with it and with what the user reads to check
-    /// it. Written once for all the takes of models whose tags are of the form `tags`, by the
-    /// rules of that form.
-    ///
-    /// A step after the first changes the picture the one before it made, which is not there
-    /// yet: the LLM is told there is a picture to change and is shown the step's reference
-    /// pictures alone. Shown the job's picture to change in its place, it wrote what stays as
-    /// that picture has it, and undid the steps before ("the red ball" after the ball was made
-    /// blue, or a cat).
-    async fn depicted_step(
-        &self,
-        job: &Job,
-        k: usize,
-        instruction: &str,
-        refs: &[Picture],
-        seed: u64,
-        tags: Tags,
-    ) -> Result<String, String> {
-        let base = job.pictures.base.as_ref().filter(|_| k == 0);
-        let unseen = k > 0;
-        // the reference pictures are counted from the picture to change, shown or not
-        let mut roles = depict::roles(base.is_some() || unseen, refs.len());
-        if unseen {
-            roles.remove(0);
-        }
-        let pictures = base.into_iter().chain(refs);
-        let sights = self
-            .sights(job, roles.into_iter().zip(pictures).collect())
-            .await?;
-        let ask = depict::Ask {
-            instruction,
-            shape: (k == 0 && job.pictures.base.is_none()).then_some(job.shape),
-            background: if k == 0 {
-                job.background
-            } else {
-                crate::job::Background::Scene
-            },
+        let pictures: Vec<(rewrite::Role, &Picture)> = job
+            .pictures
+            .all()
+            .into_iter()
+            .filter_map(|(slot, kept)| role(slot).map(|r| (r, kept)))
+            .collect();
+        let sights = self.sights(job, pictures).await?;
+        let refmod_hints = self.refmod_hints(&job.refmods).await;
+        let has_control = job.control_video.is_some();
+        let llm_auto_seconds = job.auto_seconds && !has_control && job.speech.is_none();
+        let allowed: &[u32] = if llm_auto_seconds {
+            &self.config.video.seconds
+        } else {
+            &[]
+        };
+        let speech_hint = job.speech.as_ref().map(|sp| {
+            rewrite::format_speech_hint(
+                sp.character.as_deref(),
+                sp.text.as_deref(),
+                sp.start_secs,
+                sp.duration_secs,
+            )
+        });
+        let ask = rewrite::Ask {
+            setting: &job.setting,
+            instruction: &job.instruction,
+            seconds: job.seconds,
+            allowed_seconds: allowed,
+            shape: job.shape,
+            background: job.background,
             sights: &sights,
             seed,
             missed: &[],
-            tags,
-            told: None,
-            unseen,
+            refmod_hints: &refmod_hints,
+            control_video: has_control,
+            ref_video_count: job.ref_videos.len(),
+            speech_hint: speech_hint.as_deref(),
         };
-        let written = self.depicted(&ask, Some(&job.id)).await?;
-        let prompt = depict::with_tags(&written.prompt(), ask.pictures(), &written.shows, tags);
-        let prompt = if k == 0 {
-            job.background.apply_still(&prompt, base.is_some())
+        let written = self.write_video(&ask).await?;
+        let effective_seconds = if llm_auto_seconds {
+            rewrite::pick_auto_seconds(
+                written.recommended_seconds,
+                &written.steps,
+                &self.config.video.seconds,
+                job.seconds,
+            )
         } else {
-            prompt
+            job.seconds
         };
-        Ok(prompt)
-    }
-
-    /// The image model a still is made with: `chosen`, the one of its take or its job; a
-    /// record without one is made with the one offered first.
-    fn image_model(&self, chosen: Option<&ImageChoice>) -> Option<ImageChoice> {
-        let first = || self.image_models().map(|(_, first)| first.clone());
-        chosen.cloned().or_else(first)
-    }
-
-    /// The form of the tags the model of a job of `kind` reads its pictures under: for a still
-    /// `chosen`, the image model of a take or of its job ([`Self::image_model`]).
-    fn tags(&self, kind: Kind, chosen: Option<&ImageChoice>) -> Tags {
-        match kind {
-            Kind::Video => Tags::Picture,
-            Kind::Still => self
-                .image_model(chosen)
-                .map_or(Tags::Picture, |choice| choice.family.tags()),
+        let chosen = llm_auto_seconds.then_some(effective_seconds);
+        let refs = job.pictures.refs.len();
+        let ref_video_audio_sources: Vec<usize> = job
+            .ref_videos
+            .iter()
+            .take(shot::MAX_REF_VIDEOS)
+            .enumerate()
+            .filter_map(|(i, rv)| (rv.use_audio && rv.has_audio).then_some(i + 1))
+            .collect();
+        let spec = rewrite::PromptSpec {
+            has_first: job.pictures.first.is_some(),
+            has_last: job.pictures.last.is_some(),
+            ref_images: refs,
+            ref_videos: job.ref_videos.len().min(shot::MAX_REF_VIDEOS),
+            ref_video_audio_sources,
+        };
+        let target_frames = job
+            .control_target_frames()
+            .or_else(|| job.speech_target_frames());
+        let clips = if let Some(frames) = target_frames {
+            shot::chain_clips_for_frames(
+                frames,
+                job.pictures.last.is_some(),
+                job.clip_prompts.len(),
+            )
+        } else {
+            shot::chain_clips(
+                effective_seconds,
+                job.pictures.last.is_some(),
+                job.clip_prompts.len(),
+            )
+        };
+        if clips > 1 {
+            let split = written.chain_prompts_for(clips, effective_seconds, &spec);
+            let prompts = split
+                .into_iter()
+                .map(|clip| {
+                    let tagged = rewrite::with_tags(&clip, refs, &written.shows);
+                    job.background.apply_video(&tagged)
+                })
+                .collect();
+            Ok((prompts, chosen))
+        } else {
+            let duration_secs = target_frames.map_or_else(
+                || f64::from(effective_seconds),
+                |frames| f64::from(frames) / 24.0,
+            );
+            let tagged = rewrite::with_tags(
+                &written.prompt_for(duration_secs, &spec),
+                refs,
+                &written.shows,
+            );
+            let prompt = job.background.apply_video(&tagged);
+            Ok((vec![prompt], chosen))
         }
     }
 
@@ -6329,77 +5842,44 @@ impl Desk {
         self.comfy.upload(&name, bytes).await
     }
 
-    /// Makes one take, a video or a still, and answers with its file, relative to ComfyUI's
-    /// output directory. A take a stopped server left under way goes on from where its record
-    /// says it was: one that was queued is followed.
-    ///
-    /// A still whose steps are made with more than one model is made in parts, one graph for
-    /// each run of steps of one model ([`Job::parts`]), one after the other: each changes the
-    /// picture the part before it made, and ComfyUI lets go of one model before it loads the
-    /// next. The take asks for the GPU once. A part that is made leaves its pictures on the way
-    /// with the take, and its entry goes from ComfyUI's history, so a server that stops goes on
-    /// with the next part.
+    /// Makes one video take and answers with its file, relative to ComfyUI's output directory.
+    /// A take a stopped server left under way goes on from where its record says it was: one
+    /// that was queued is followed.
     #[allow(clippy::too_many_lines)] // one part after the other
     async fn make(&self, job: &Job, take: &Take, ran: &Mutex<Ran>) -> Result<Made, Failure> {
+        let comfyui = failure(Stage::Comfyui);
+        if job.kind != Kind::Video {
+            return Err(failure(Stage::Interrupted)(STILLS_MOVED.to_owned()));
+        }
         let pure_upscale = take.upscaled_from.is_some();
-        let pure_cutout = take.cutout_from.is_some();
-        let post_pass = pure_upscale || pure_cutout;
         let two_stage = take.two_stage_upscale();
-        let chain_clips = if post_pass { 1 } else { job.chain_clips() };
-        let is_chain = job.kind == Kind::Video && chain_clips > 1;
+        let chain_clips = if pure_upscale { 1 } else { job.chain_clips() };
+        let is_chain = chain_clips > 1;
         let (video, _) = job.made_with(take);
-        let models = job.step_models(Some(take));
-        let prompts: Vec<String> = if post_pass {
+        let prompts: Vec<String> = if pure_upscale {
             Vec::new()
         } else {
             let prompts = job.prompts_for(take);
             if prompts.is_empty() {
                 return Err(failure(Stage::Llm)("the job has no prompt".into()));
             }
-            // An image model sees a picture only under a tag of its own form. A take is sent the
-            // prompts written in its form, or the job's in the form of its: those say the same once
-            // their tags are where the LLM was told the same in either form. The job keeps its
-            // prompts in the form of its own model, each step in that of the model it has.
-            let (kept, prompts): (Vec<String>, Vec<String>) = match job.kind {
-                Kind::Video => (
-                    prompts.iter().map(|p| (*p).to_owned()).collect(),
-                    prompts.iter().map(|p| (*p).to_owned()).collect(),
-                ),
-                Kind::Still => {
-                    let form = |prompt: &str, model: Option<&&ImageChoice>| {
-                        self.tags(job.kind, model.copied()).rewritten(prompt)
-                    };
-                    let own = job.step_models(None);
-                    (
-                        (job.prompts().iter().enumerate())
-                            .map(|(k, p)| form(p, own.get(k).and_then(Option::as_ref)))
-                            .collect(),
-                        (prompts.iter().enumerate())
-                            .map(|(k, p)| form(p, models.get(k).and_then(Option::as_ref)))
-                            .collect(),
-                    )
-                }
-            };
-            if job.kind == Kind::Still || job.clip_prompts.is_empty() {
+            let prompts: Vec<String> = prompts.iter().map(|p| (*p).to_owned()).collect();
+            if job.clip_prompts.is_empty() {
+                let first = prompts.first().cloned();
                 self.update(&job.id, |job| {
-                    let mut kept = kept.into_iter();
-                    job.prompt = kept.next();
-                    for (step, prompt) in job.steps.iter_mut().zip(kept) {
-                        step.prompt = Some(prompt);
-                    }
+                    job.prompt = first;
                 });
             }
             prompts
         };
 
-        let comfyui = failure(Stage::Comfyui);
         if is_chain && !self.ffmpeg {
             return Err(comfyui(
                 "ffmpeg and ffprobe are required to join chained long videos".into(),
             ));
         }
         let parts = job.parts(take);
-        let count = if post_pass {
+        let count = if pure_upscale {
             1
         } else if is_chain {
             chain_clips + usize::from(two_stage)
@@ -6463,37 +5943,15 @@ impl Desk {
             } else {
                 (part.from.checked_sub(2)).and_then(|k| midway.get(k).cloned())
             };
-            let with = if pure_cutout {
-                let bg = self
+            let with = if stage_upscale {
+                let upscale = self
                     .config
-                    .image
+                    .upscale
                     .as_ref()
-                    .and_then(|img| img.background_removal.as_ref())
-                    .ok_or_else(|| comfyui("still background removal is not set".into()))?;
-                With::StillBackgroundRemoval(bg.clone())
-            } else if stage_upscale {
-                match job.kind {
-                    Kind::Video => {
-                        let upscale = self
-                            .config
-                            .upscale
-                            .as_ref()
-                            .ok_or_else(|| comfyui("video upscaling is not set".into()))?;
-                        With::Upscale(
-                            upscale
-                                .resolve(take.upscale_preset.as_deref(), take.upscale_megapixels),
-                        )
-                    }
-                    Kind::Still => {
-                        let upscale = self
-                            .config
-                            .image
-                            .as_ref()
-                            .and_then(|img| img.upscale.as_ref())
-                            .ok_or_else(|| comfyui("still upscaling is not set".into()))?;
-                        With::StillUpscale(upscale.clone())
-                    }
-                }
+                    .ok_or_else(|| comfyui("video upscaling is not set".into()))?;
+                With::Upscale(
+                    upscale.resolve(take.upscale_preset.as_deref(), take.upscale_megapixels),
+                )
             } else if job.ripple.is_some() {
                 let ripple_cfg = self
                     .config
@@ -6504,18 +5962,7 @@ impl Desk {
                 let fallback = video.cloned().unwrap_or_else(|| self.models().1.clone());
                 With::Ripple(ripple_cfg.clone(), fallback)
             } else {
-                match job.kind {
-                    Kind::Video => {
-                        With::Video(video.cloned().unwrap_or_else(|| self.models().1.clone()))
-                    }
-                    Kind::Still => {
-                        let model = models.get(part.from - 1).copied().flatten();
-                        let choice = self.image_model(model);
-                        With::Still(
-                            choice.ok_or_else(|| comfyui("no image model is on offer".into()))?,
-                        )
-                    }
-                }
+                With::Video(video.cloned().unwrap_or_else(|| self.models().1.clone()))
             };
             let piece = Piece {
                 part: *part,
@@ -6911,60 +6358,6 @@ impl Desk {
         }))
     }
 
-    async fn still_upscale_graph(
-        &self,
-        job: &Job,
-        take: &Take,
-        upscale: &StillUpscale,
-        ran: &Mutex<Ran>,
-    ) -> Result<Value, Failure> {
-        let comfyui = failure(Stage::Comfyui);
-        let src_n = take
-            .upscaled_from
-            .ok_or_else(|| comfyui("still upscale take has no source".into()))?;
-        let path = self
-            .made(&job.id, Some(src_n), Kind::Still)
-            .ok_or_else(|| comfyui(format!("source take {src_n} has no still")))?;
-        let file_name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| comfyui(format!("source take {src_n} has unusable filename")))?;
-        let uploaded = self
-            .hand_over_kept_image(job, file_name, ran)
-            .await
-            .map_err(&comfyui)?;
-        let stem = job::stem(&job.id, take.n);
-        let prefix = job::prefix(&stem);
-        Ok(still::upscale_graph(upscale, &uploaded, &prefix))
-    }
-
-    async fn still_background_removal_graph(
-        &self,
-        job: &Job,
-        take: &Take,
-        bg: &StillBackgroundRemoval,
-        ran: &Mutex<Ran>,
-    ) -> Result<Value, Failure> {
-        let comfyui = failure(Stage::Comfyui);
-        let src_n = take
-            .cutout_from
-            .ok_or_else(|| comfyui("still background removal take has no source".into()))?;
-        let path = self
-            .made(&job.id, Some(src_n), Kind::Still)
-            .ok_or_else(|| comfyui(format!("source take {src_n} has no still")))?;
-        let file_name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| comfyui(format!("source take {src_n} has unusable filename")))?;
-        let uploaded = self
-            .hand_over_kept_image(job, file_name, ran)
-            .await
-            .map_err(&comfyui)?;
-        let stem = job::stem(&job.id, take.n);
-        let prefix = job::prefix(&stem);
-        Ok(still::background_removal_graph(bg, &uploaded, &prefix))
-    }
-
     /// Slices clip `clip_idx` of `job`'s `ControlNet` motion video and uploads it to ComfyUI's
     /// `input/` directory for `LoadVideo` + `MiniMaxH3FunControlNetApply`.
     async fn hand_over_control_slice(
@@ -7088,16 +6481,7 @@ impl Desk {
             ),
             _ => None,
         };
-        let handed_image = match (&piece.with, piece.handed.as_deref()) {
-            (With::Still(_), Some(file)) => Some(
-                self.hand_over_kept_image(job, file, ran)
-                    .await
-                    .map_err(&comfyui)?,
-            ),
-            _ => None,
-        };
-        let control_slice = if matches!(&piece.with, With::Video(_)) && job.control_video.is_some()
-        {
+        let control_slice = if job.control_video.is_some() {
             let (clip_idx, total) = piece.chain.unwrap_or((1, 1));
             Some(
                 self.hand_over_control_slice(job, take.n, clip_idx, total, ran)
@@ -7107,28 +6491,26 @@ impl Desk {
         } else {
             None
         };
-        let speech_upload = if matches!(&piece.with, With::Video(_)) && job.speech.is_some() {
+        let speech_upload = if job.speech.is_some() {
             self.hand_over_speech(job, take.n, piece.chain, ran)
                 .await
                 .map_err(&comfyui)?
         } else {
             None
         };
-        let ref_video_uploads =
-            if matches!(&piece.with, With::Video(_)) && !job.ref_videos.is_empty() {
-                self.hand_over_ref_videos(job, take.n, ran)
-                    .await
-                    .map_err(&comfyui)?
-            } else {
-                Vec::new()
-            };
+        let ref_video_uploads = if job.ref_videos.is_empty() {
+            Vec::new()
+        } else {
+            self.hand_over_ref_videos(job, take.n, ran)
+                .await
+                .map_err(&comfyui)?
+        };
         Ok(self.graph(
             job,
             take,
             prompts,
             names,
             prev_latent.as_deref(),
-            handed_image.as_deref(),
             control_slice
                 .as_ref()
                 .map(|(name, frames)| (name.as_str(), *frames)),
@@ -7156,18 +6538,11 @@ impl Desk {
         let with = &piece.with;
         let graph = match with {
             With::Upscale(upscale) => self.upscale_graph(job, take, piece, upscale, ran).await?,
-            With::StillUpscale(upscale) => {
-                self.still_upscale_graph(job, take, upscale, ran).await?
-            }
-            With::StillBackgroundRemoval(bg) => {
-                self.still_background_removal_graph(job, take, bg, ran)
-                    .await?
-            }
             With::Ripple(ripple_cfg, fallback) => {
                 self.ripple_graph(job, take, ripple_cfg, fallback, ran)
                     .await?
             }
-            With::Video(_) | With::Still(_) => {
+            With::Video(_) => {
                 self.generation_graph(job, take, prompts, ran, piece)
                     .await?
             }
@@ -7360,7 +6735,6 @@ impl Desk {
         prompts: &[String],
         names: Vec<String>,
         prev_latent: Option<&str>,
-        handed_image: Option<&str>,
         control_slice: Option<(&str, u32)>,
         speech_upload: Option<(&str, f64)>,
         ref_videos: &[shot::RefVideoInput],
@@ -7369,16 +6743,9 @@ impl Desk {
         let mut names = names.into_iter();
         let first = job.pictures.first.as_ref().and_then(|_| names.next());
         let last = job.pictures.last.as_ref().and_then(|_| names.next());
-        let base = job.pictures.base.as_ref().and_then(|_| names.next());
+        let _base = job.pictures.base.as_ref().and_then(|_| names.next());
         let refs: Vec<String> = names.by_ref().take(job.pictures.refs.len()).collect();
-        let steps: Vec<Vec<String>> = job
-            .steps
-            .iter()
-            .map(|step| names.by_ref().take(step.refs.len()).collect())
-            .collect();
         let stem = job::stem(&job.id, take.n);
-        let prompt = prompts.first().map_or("", String::as_str);
-        let Part { from, to } = piece.part;
         match &piece.with {
             With::Video(choice) => self.video_graph(
                 job,
@@ -7395,51 +6762,8 @@ impl Desk {
                 piece,
                 &stem,
             ),
-            With::Still(choice) => {
-                let count = 1 + steps.len();
-                let prefixes: Vec<String> = (1..=count)
-                    .map(|k| {
-                        if k == count {
-                            job::prefix(&stem)
-                        } else {
-                            job::midway_prefix(&stem, k)
-                        }
-                    })
-                    .collect();
-                let prefix = &prefixes[from - 1];
-                let then: Vec<Then> = (from + 1..=to)
-                    .map(|k| Then {
-                        prompt: prompts.get(k - 1).map_or("", String::as_str),
-                        refs: &steps[k - 2],
-                        prefix: &prefixes[k - 1],
-                    })
-                    .collect();
-                let (prompt, base, refs) = if from == 1 {
-                    (prompt, base.as_deref(), &refs)
-                } else {
-                    let prompt = prompts.get(from - 1).map_or("", String::as_str);
-                    (prompt, handed_image, &steps[from - 2])
-                };
-                still::graph(
-                    choice,
-                    &Still {
-                        prompt,
-                        seed: still::step_seed(take.seed, from),
-                        shape: job.shape,
-                        base,
-                        refs,
-                        prefix,
-                        then: &then,
-                    },
-                )
-            }
-            With::Upscale(_)
-            | With::StillUpscale(_)
-            | With::StillBackgroundRemoval(_)
-            | With::Ripple(_, _) => {
-                unreachable!(
-                    "upscale, background removal, and ripple graphs are built in Desk::queue"
-                )
+            With::Upscale(_) | With::Ripple(_, _) => {
+                unreachable!("upscale and ripple graphs are built in Desk::queue")
             }
         }
     }
@@ -7704,10 +7028,7 @@ pub enum RippleRefusal {
 /// The model a job is made with.
 enum With {
     Video(Choice),
-    Still(ImageChoice),
     Upscale(ResolvedUpscale),
-    StillUpscale(StillUpscale),
-    StillBackgroundRemoval(StillBackgroundRemoval),
     Ripple(crate::config::Ripple, Choice),
 }
 
@@ -7716,10 +7037,7 @@ impl With {
     fn unet(&self) -> &str {
         match self {
             Self::Video(choice) => &choice.unet,
-            Self::Still(choice) => &choice.unet,
             Self::Upscale(upscale) => upscale.model_file(),
-            Self::StillUpscale(upscale) => &upscale.model,
-            Self::StillBackgroundRemoval(bg) => &bg.model,
             Self::Ripple(ripple, fallback) => crate::ripple::effective_unet(ripple, fallback),
         }
     }

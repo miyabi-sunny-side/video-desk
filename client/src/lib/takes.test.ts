@@ -692,17 +692,9 @@ describe("madeAs", () => {
     expect(madeAs(video, { ...draft, model: "本体 B" })).toBe(true);
     // from before there was a choice of models
     expect(madeAs({ ...video, model: null }, draft)).toBe(true);
-    const still = job([take(1, "done", { image_model: IMAGE_A })], {
-      kind: "still",
-      image_model: IMAGE_A,
-    });
-    expect(
-      madeAs(still, { ...draft, kind: "still", imageModel: "画像 B" }),
-    ).toBe(true);
   });
 
-  it("is not so for a job of the other kind", () => {
-    expect(madeAs(video, { ...draft, kind: "still" })).toBe(false);
+  it("is not so for a still job", () => {
     const still = job([take(1, "done")], { kind: "still" });
     expect(madeAs(still, draft)).toBe(false);
   });
