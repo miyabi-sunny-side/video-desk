@@ -46,7 +46,7 @@ STAGES = {
     # the browser of the page tests, fetched into the cache once
     "chrome": (["python3", "-B", "bin/browser"], [], BROWSER, False),
     # every Rust test (`--test` would leave out a file it does not name, and the doc tests), on
-    # past a failing one; the page tests among them, one after another in one browser
+    # past a failing one; the page tests among them, sharing one browser across parallel contexts
     "integration": (["cargo", "test", "--locked", "--no-fail-fast"], ["compile", "chrome"], CLIENT + RUST + BROWSER, False),
 }
 # What a stage that builds for the stages waiting for it does when none of them will run: the

@@ -425,7 +425,9 @@ export function tabStops(): HTMLElement[] {
     ),
   ].filter(
     (one) =>
-      one.tabIndex >= 0 &&
+      (one.tabIndex >= 0 ||
+        (one.matches("details > summary:first-of-type") &&
+          !one.hasAttribute("tabindex"))) &&
       !(one as HTMLButtonElement).disabled &&
       !(one instanceof HTMLInputElement && one.type === "hidden") &&
       !one.closest("[inert]") &&

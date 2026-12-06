@@ -1,27 +1,34 @@
 //! The page of the real binary in a real browser, for what only a browser's engine shows:
 //! where things lie and how big they are, what is over what, the colours the theme resolves
 //! to, decoded videos and pictures, the time they play for, scrolling, and the mouse and the
-//! finger dragged over the page. The rest of the page is tested in jsdom
+//! finger dragged over the page. The rest of the page is tested in happy-dom
 //! (client/src/pages/*.test.ts).
 //!
-//! One browser and one desk at a time: the tests run one after another, in the order they
-//! are written, in groups. A group starts a desk with stand-ins (tests/support/rig.rs), lays
-//! out what its tests begin with through the desk's API, and runs its tests; after a test that
-//! failed, the next one gets a desk of its own. The tests of each part of the page lie in
-//! tests/page/<part>.rs, with the groups they run in (`GROUPS`). `cargo test --test page --
+//! One browser shared across parallel groups (up to four concurrent `BrowserContext`s): each
+//! group starts a desk with stand-ins (tests/support/rig.rs), lays out what its tests begin
+//! with through the desk's API, and runs its tests in isolated `BrowserContext`s; after a test
+//! that failed, the next one in its group gets a desk of its own. Set `CHROME_CDP_URL=ws://...`
+//! to reuse an already running `chrome-headless-shell`. The tests of each part of the page lie
+//! in tests/page/<part>.rs, with the groups they run in (`GROUPS`). `cargo test --test page --
 //! <words>` runs the tests whose titles hold any of the words; `--skip <words>` leaves those
-//! out; SHOTS=<directory> saves the pictures the tests take for a person to look at.
+//! out; `SHOTS=<directory>` saves the pictures the tests take for a person to look at.
 #![allow(clippy::unwrap_used)] // helpers outside #[test] fns
 use serde_json::{Value, json};
 use std::{future::Future, pin::Pin, sync::Arc, time::Instant};
+use tokio::sync::Semaphore;
 
-use browser::Page;
+use browser::{Browser, Page};
 use rig::{Rig, photo_on_its_side, png};
 
 #[path = "support/browser.rs"]
 mod browser;
+#[path = "support/cdp.rs"]
+mod cdp;
 #[path = "support/rig.rs"]
 mod rig;
+
+/// Maximum number of concurrent `BrowserContext`s (and test desks) sharing the single browser.
+const CONCURRENCY: usize = 4;
 
 type Run = Pin<Box<dyn Future<Output = ()> + Send>>;
 /// A test: its title, and what it does on the page and the desk of its group.
@@ -851,6 +858,62 @@ fn said(panic: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_default()
 }
 
+/// Runs one test group against its own desk, giving each test an isolated `BrowserContext`.
+async fn run_group(
+    browser: Arc<Browser>,
+    tempo: Arc<String>,
+    set_up: SetUp,
+    tests: Vec<Test>,
+) -> Vec<&'static str> {
+    let mut ready: Option<Arc<Rig>> = None;
+    let mut failed = Vec::new();
+    for (title, test) in tests {
+        let desk = if let Some(desk) = &ready {
+            desk.clone()
+        } else {
+            // a desk that cannot be set up fails the test it was for
+            let started = tokio::spawn(async move {
+                let desk = Arc::new(start_desk().await);
+                set_up(desk.clone()).await;
+                desk
+            })
+            .await;
+            match started {
+                Ok(desk) => {
+                    ready = Some(desk.clone());
+                    desk
+                }
+                Err(error) => {
+                    println!(
+                        "test {title} ... FAILED (its desk: {})",
+                        said(&*error.into_panic())
+                    );
+                    failed.push(title);
+                    continue;
+                }
+            }
+        };
+        let page = Arc::new(browser.new_page(&[PAGE_JS, tempo.as_str()]).await);
+        // each test begins in an isolated BrowserContext on the desk's origin,
+        // in a window of 1280 by 720 in the light
+        page.open(&desk.url("/healthz")).await;
+        page.look("light", 1280, 720).await;
+        let started = Instant::now();
+        let ran = tokio::spawn(test(Arc::clone(&page), desk)).await;
+        let took = started.elapsed().as_secs_f64();
+        page.close().await;
+        match ran {
+            Ok(()) => println!("test {title} ... ok ({took:.2}s)"),
+            Err(error) => {
+                println!("test {title} ... FAILED: {}", said(&*error.into_panic()));
+                failed.push(title);
+                ready = None;
+            }
+        }
+    }
+    failed
+}
+
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -879,59 +942,34 @@ async fn main() -> std::process::ExitCode {
         return std::process::ExitCode::SUCCESS;
     }
     let began = Instant::now();
-    let page = Arc::new(Page::start(&[PAGE_JS, &tempo_js()]).await);
-    let mut failed = Vec::new();
-    for &(set_up, ref tests) in groups.iter().filter(|(_, tests)| !tests.is_empty()) {
-        let mut ready: Option<Arc<Rig>> = None;
-        for (title, test) in tests {
-            let desk = if let Some(desk) = &ready {
-                desk.clone()
-            } else {
-                // a desk that cannot be set up fails the test it was for
-                let started = tokio::spawn(async move {
-                    let desk = Arc::new(start_desk().await);
-                    set_up(desk.clone()).await;
-                    desk
-                })
-                .await;
-                match started {
-                    Ok(desk) => {
-                        ready = Some(desk.clone());
-                        desk
-                    }
-                    Err(error) => {
-                        println!(
-                            "test {title} ... FAILED (its desk: {})",
-                            said(&*error.into_panic())
-                        );
-                        failed.push(*title);
-                        continue;
-                    }
-                }
-            };
-            // each test begins on a page of no state, in a window of 1280 by 720 in the light,
-            // that takes no touches and whose requests all go through
-            page.open(&desk.url("/healthz")).await;
-            page.js("localStorage.clear(); sessionStorage.clear();", Value::Null)
-                .await;
-            page.look("light", 1280, 720).await;
-            page.touches(false).await;
-            page.block(&[]).await;
-            let began = Instant::now();
-            let ran = tokio::spawn(test(page.clone(), desk)).await;
-            let took = began.elapsed().as_secs_f64();
-            match ran {
-                Ok(()) => println!("test {title} ... ok ({took:.2}s)"),
-                Err(error) => {
-                    println!("test {title} ... FAILED: {}", said(&*error.into_panic()));
-                    failed.push(*title);
-                    ready = None;
-                }
-            }
-        }
+    let browser = Arc::new(Browser::start().await);
+    let tempo = Arc::new(tempo_js());
+    let limit = Arc::new(Semaphore::new(CONCURRENCY));
+
+    let mut scheduled: Vec<(SetUp, Vec<Test>)> = groups
+        .into_iter()
+        .filter(|(_, tests)| !tests.is_empty())
+        .map(|(set_up, tests)| (set_up, tests.into_iter().copied().collect()))
+        .collect();
+    // schedule larger groups first so concurrent workers stay evenly utilized
+    scheduled.sort_by_key(|group| std::cmp::Reverse(group.1.len()));
+
+    let mut handles = Vec::with_capacity(scheduled.len());
+    for (set_up, tests) in scheduled {
+        let browser = Arc::clone(&browser);
+        let tempo = Arc::clone(&tempo);
+        let limit = Arc::clone(&limit);
+        handles.push(tokio::spawn(async move {
+            let _permit = limit.acquire_owned().await.unwrap();
+            run_group(browser, tempo, set_up, tests).await
+        }));
     }
-    let page = Arc::try_unwrap(page).ok().unwrap();
-    page.close().await;
+
+    let mut failed = Vec::new();
+    for handle in handles {
+        failed.extend(handle.await.unwrap());
+    }
+    Arc::try_unwrap(browser).ok().unwrap().close().await;
     let seconds = began.elapsed().as_secs_f64();
     if failed.is_empty() {
         println!("\ntest result: ok. {count} passed; 0 failed; finished in {seconds:.2}s\n");

@@ -14,40 +14,7 @@ const PIXELS = Uint8Array.from(
   (letter) => letter.charCodeAt(0),
 );
 
-/** Whether `selectors` is a list of them: a comma outside parentheses, brackets and quotes. */
-function isList(selectors: string): boolean {
-  let [depth, quote] = [0, ""];
-  for (const one of selectors) {
-    if (quote !== "") {
-      quote = one === quote ? "" : quote;
-    } else if (one === '"' || one === "'") {
-      quote = one;
-    } else if (one === "(" || one === "[") {
-      depth += 1;
-    } else if (one === ")" || one === "]") {
-      depth -= 1;
-    } else if (one === "," && depth === 0) {
-      return true;
-    }
-  }
-  return false;
-}
-
-// jsdom answers querySelectorAll of a list of selectors on an element (`button:enabled,
-// textarea:enabled`) selector by selector, where a browser answers in the order of the
-// document, as the page (the round of Tab in a window) and the testing library count on: as
-// one selector (`:is(…)`) jsdom answers in that order.
-for (const kind of [Element, Document]) {
-  const all = kind.prototype.querySelectorAll;
-  kind.prototype.querySelectorAll = function (
-    this: Element | Document,
-    selectors: string,
-  ) {
-    return all.call(this, isList(selectors) ? `:is(${selectors})` : selectors);
-  } as typeof all;
-}
-
-/** Sets `name` of `element` to `value`, where jsdom keeps it unchangeable. */
+/** Sets `name` of `element` to `value`, where the DOM shim keeps it unchangeable. */
 function own(element: Element, name: string, value: unknown) {
   Object.defineProperty(element, name, {
     value,

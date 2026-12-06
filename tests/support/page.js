@@ -128,12 +128,13 @@ window.desk = (() => {
       ? wanted.test(name(element))
       : name(element) === wanted);
   /** Every element with `role` and `name` (a string, whole, or a RegExp) in `within`, that a reader of the screen is told of. */
-  function all(role_, wanted, within = document.body) {
-    if (!within) {
+  function all(role_, wanted, within) {
+    const scope = arguments.length < 3 ? document.body : within;
+    if (!scope) {
       return [];
     }
     const may = `[role~="${role_}"]${IMPLICIT[role_] ? `, ${IMPLICIT[role_]}` : ""}`;
-    return [within, ...within.querySelectorAll(may)].filter(
+    return [scope, ...scope.querySelectorAll(may)].filter(
       (element) =>
         element.matches(may) &&
         role(element) === role_ &&
@@ -143,7 +144,8 @@ window.desk = (() => {
   }
   /** The one element with `role` and `name` in `within`: null while there is none. */
   function one(role_, wanted, within) {
-    const found = all(role_, wanted, within);
+    const found =
+      arguments.length < 3 ? all(role_, wanted) : all(role_, wanted, within);
     if (found.length > 1) {
       throw new Error(`${found.length} elements are ${role_} ${wanted}`);
     }
@@ -151,11 +153,12 @@ window.desk = (() => {
   }
   const words = (element) => element.textContent.replace(/\s+/g, " ").trim();
   /** The innermost element in `within` whose text is `text`, whole: null while there is none. */
-  function text(text, within = document.body) {
-    if (!within) {
+  function text(text, within) {
+    const scope = arguments.length < 2 ? document.body : within;
+    if (!scope) {
       return null;
     }
-    const found = [...within.querySelectorAll("*")].filter(
+    const found = [...scope.querySelectorAll("*")].filter(
       (element) =>
         words(element) === text &&
         ![...element.children].some((child) => words(child) === text),

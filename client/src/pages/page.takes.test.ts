@@ -115,9 +115,12 @@ it("a job given three takes through the API shows one row and plays the take it 
 it("作る pressed again on the same form gives its job another take; a change makes another job", async () => {
   await ready(desk);
   await fill(words(), "同じ内容の動画");
-  await fireEvent.click(make());
-  await fireEvent.click(make());
-  await fireEvent.click(make());
+  const submit = make();
+  await Promise.all([
+    fireEvent.click(submit),
+    fireEvent.click(submit),
+    fireEvent.click(submit),
+  ]);
   await waitFor(() => expect(desk.jobs[0]?.takes).toHaveLength(3));
   const job = desk.jobs[0];
   desk.becomes(job.id, "three-takes");
