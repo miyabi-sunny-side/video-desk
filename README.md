@@ -105,15 +105,22 @@ model:                               # single video model, or use `choices:` bel
   volume_db: 0                       # optional: audio gain in dB (-100 to 100)
   sparse_attention:                  # optional: ComfyUI BlockSparseAttention (sol-attn)
     tau: 1.3                         # sigma threshold (0.0 to 4.0)
-    start_percent: 0.1               # keep step 0 dense to avoid frame-0 jumps
+    start_percent: 0.2               # keep early steps dense to avoid frame-0 jumps
     end_percent: 1.0
     min_tokens: 8192                 # sequences below this stay dense
     extra_tokens: 256                # 0 to 256, multiple of 64
     sink_conditioning: exact_kv_and_rows
+  context_windows:                   # optional: MiniMaxH3ContextWindows for videos > 8s
+    context_length: 124              # 17*n + 5 frames per window (22 to 362)
+    context_overlap: 39              # 17*n + 5 overlap frames
+    fuse_method: pyramid             # pyramid, relative, flat, or overlap-linear
+    sequential_steps: 6              # optional: warmup steps (default: steps - 2)
+    carry_frames: 5                  # 17*n + 5 frames carried from previous window
+    freenoise: false
 
 video:                               # optional defaults
   megapixels: 0.4                    # base frame size (0.4 is 864x480 in 16:9)
-  seconds: [1, 3, 5, 8]              # offered single-clip lengths (1 to 8)
+  seconds: [1, 3, 5, 8, 15, 30]      # offered lengths (1 to 60; > 8s uses context windows)
   default_seconds: 5
   max_refs: 9                        # reference images per video (up to 9)
 ```

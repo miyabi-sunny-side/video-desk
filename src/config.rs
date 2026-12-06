@@ -475,6 +475,87 @@ fn validate_sparse_attention(sa: &SparseAttention) -> Result<(), String> {
     Ok(())
 }
 
+/// Allowed `MiniMaxH3ContextWindows` fusion methods.
+const CONTEXT_FUSE_METHODS: [&str; 4] = ["pyramid", "relative", "flat", "overlap-linear"];
+
+/// ComfyUI `MiniMaxH3ContextWindows` settings applied automatically to videos longer than
+/// [`crate::shot::SINGLE_CLIP_MAX_SECONDS`] (`> 8s` / `> 192` frames).
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, default)]
+pub struct ContextWindows {
+    /// Window length in real frames (`17k + 5`, default `124` = ~5s).
+    pub context_length: u32,
+    /// Window overlap in real frames (`17k + 5`, default `39` = ~1.6s).
+    pub context_overlap: u32,
+    /// Overlap fusion method (`"pyramid"`, `"relative"`, `"flat"`, or `"overlap-linear"`).
+    pub fuse_method: String,
+    /// Optional explicit sequential warmup steps (`0..=steps`). When omitted, defaults to
+    /// `steps - 2` (leaving 2 joint finish steps, e.g. `6` + `2` on 8-step turbo models).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequential_steps: Option<u32>,
+    /// Frames carried fixed from the previous window during sequential warmup (`17k + 5`, default `5`).
+    pub carry_frames: u32,
+    /// `FreeNoise` noise shuffling (only active when `sequential_steps == 0`; default `false`).
+    pub freenoise: bool,
+}
+
+impl Default for ContextWindows {
+    fn default() -> Self {
+        Self {
+            context_length: 124,
+            context_overlap: 39,
+            fuse_method: "pyramid".into(),
+            sequential_steps: None,
+            carry_frames: 5,
+            freenoise: false,
+        }
+    }
+}
+
+impl ContextWindows {
+    /// Resolves `sequential_steps` for a model running `total_steps` sampling steps.
+    #[must_use]
+    pub fn resolved_sequential_steps(&self, total_steps: u32) -> u32 {
+        match self.sequential_steps {
+            Some(steps) => steps.min(total_steps),
+            None if total_steps > 2 => total_steps - 2,
+            None => total_steps,
+        }
+    }
+}
+
+fn on_h3_grid(frames: u32) -> bool {
+    frames >= 5 && (frames - 5).is_multiple_of(17)
+}
+
+fn validate_context_windows(cw: &ContextWindows) -> Result<(), String> {
+    if cw.context_length < 22 || cw.context_length > 362 || !on_h3_grid(cw.context_length) {
+        return Err(format!(
+            "model.context_windows.context_length: {} must be 17*n + 5 within 22 to 362",
+            cw.context_length
+        ));
+    }
+    if !on_h3_grid(cw.context_overlap) || cw.context_overlap + 17 > cw.context_length {
+        return Err(format!(
+            "model.context_windows.context_overlap: {} must be 17*n + 5 and at least 17 frames below context_length ({})",
+            cw.context_overlap, cw.context_length
+        ));
+    }
+    if !CONTEXT_FUSE_METHODS.contains(&cw.fuse_method.as_str()) {
+        return Err(format!(
+            "model.context_windows.fuse_method: {:?} is not one of pyramid, relative, flat, overlap-linear",
+            cw.fuse_method
+        ));
+    }
+    if !on_h3_grid(cw.carry_frames) || cw.carry_frames > cw.context_length {
+        return Err(format!(
+            "model.context_windows.carry_frames: {} must be 17*n + 5 within 5 to context_length ({})",
+            cw.carry_frames, cw.context_length
+        ));
+    }
+    Ok(())
+}
+
 /// The models a video is made with. The text encoder and the two VAEs are shared; the video
 /// model itself is one of `choices`.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -485,6 +566,8 @@ pub struct Model {
     pub audio_vae: String,
     /// Optional ComfyUI `BlockSparseAttention` (`sol-attn`) applied to every video model.
     pub sparse_attention: Option<SparseAttention>,
+    /// ComfyUI `MiniMaxH3ContextWindows` parameters for videos longer than 8 seconds.
+    pub context_windows: ContextWindows,
     /// The video models on offer, in the order they are written. At least one.
     pub choices: Vec<Choice>,
     /// The names video models on offer had before.
@@ -553,6 +636,8 @@ struct ModelFile {
     video_vae: String,
     audio_vae: String,
     sparse_attention: Option<SparseAttention>,
+    #[serde(default)]
+    context_windows: ContextWindows,
     unet: Option<String>,
     steps: Option<u32>,
     sampler: Option<String>,
@@ -685,11 +770,13 @@ impl TryFrom<ModelFile> for Model {
         if let Some(sa) = &file.sparse_attention {
             validate_sparse_attention(sa)?;
         }
+        validate_context_windows(&file.context_windows)?;
         Ok(Self {
             text_encoder: file.text_encoder,
             video_vae: file.video_vae,
             audio_vae: file.audio_vae,
             sparse_attention: file.sparse_attention,
+            context_windows: file.context_windows,
             choices,
             formerly,
         })
@@ -859,8 +946,8 @@ impl Default for Video {
     }
 }
 
-/// Maximum single-clip video length offered, in seconds.
-pub const MAX_SECONDS: u32 = crate::shot::SINGLE_CLIP_MAX_SECONDS;
+/// Maximum video length offered, in seconds (`MiniMaxH3ContextWindows` extends beyond 8s).
+pub const MAX_SECONDS: u32 = crate::shot::MAX_VIDEO_SECONDS;
 /// H3 takes up to nine reference pictures.
 pub const MAX_REFS: usize = 9;
 
@@ -1702,16 +1789,16 @@ mod tests {
     fn the_lengths_on_offer_are_checked() {
         let with = |video: &str| format!("{SAMPLE}video:\n{video}");
         refused(&with("  seconds: []\n"), "seconds is empty");
-        refused(&with("  seconds: [5, 9]\n"), "9 is outside");
+        refused(&with("  seconds: [5, 61]\n"), "61 is outside");
         refused(&with("  seconds: [0, 5]\n"), "0 is outside");
         refused(&with("  seconds: [3, 8]\n"), "default_seconds");
         refused(&with("  megapixels: 4\n"), "megapixels");
         refused(&with("  max_refs: 10\n"), "max_refs");
         let config = parse(&with(
-            "  seconds: [2, 4, 6, 8]\n  default_seconds: 6\n  max_refs: 2\n",
+            "  seconds: [2, 4, 6, 8, 15, 30, 60]\n  default_seconds: 6\n  max_refs: 2\n",
         ))
         .expect("valid lengths");
-        assert_eq!(config.video.seconds, vec![2, 4, 6, 8]);
+        assert_eq!(config.video.seconds, vec![2, 4, 6, 8, 15, 30, 60]);
         assert_eq!(config.video.max_refs, 2);
         let short = parse(&with("  seconds: [1, 8]\n  default_seconds: 1\n"))
             .expect("one second is a length");
@@ -2530,6 +2617,62 @@ mod tests {
             let yaml = SAMPLE.replace(
                 "  audio_vae: audio.safetensors\n",
                 &format!("  audio_vae: audio.safetensors\n  sparse_attention:\n{bad_block}"),
+            );
+            refused(&yaml, needle);
+        }
+    }
+
+    #[test]
+    fn model_context_windows_parses_defaults_and_validates() {
+        let base = parse(SAMPLE).expect("base config");
+        assert_eq!(base.model.context_windows, ContextWindows::default());
+        assert_eq!(base.model.context_windows.resolved_sequential_steps(8), 6);
+        assert_eq!(base.model.context_windows.resolved_sequential_steps(6), 4);
+        assert_eq!(base.model.context_windows.resolved_sequential_steps(2), 2);
+
+        let custom = parse(&SAMPLE.replace(
+            "  audio_vae: audio.safetensors\n",
+            "  audio_vae: audio.safetensors\n  context_windows:\n    context_length: 141\n    context_overlap: 22\n    fuse_method: overlap-linear\n    sequential_steps: 5\n    carry_frames: 22\n    freenoise: true\n",
+        ))
+        .expect("custom context windows");
+        assert_eq!(
+            custom.model.context_windows,
+            ContextWindows {
+                context_length: 141,
+                context_overlap: 22,
+                fuse_method: "overlap-linear".into(),
+                sequential_steps: Some(5),
+                carry_frames: 22,
+                freenoise: true,
+            }
+        );
+        assert_eq!(custom.model.context_windows.resolved_sequential_steps(8), 5);
+        assert_eq!(custom.model.context_windows.resolved_sequential_steps(4), 4);
+
+        for (bad_block, needle) in [
+            (
+                "    context_length: 120\n",
+                "context_windows.context_length",
+            ),
+            ("    context_length: 5\n", "context_windows.context_length"),
+            (
+                "    context_overlap: 40\n",
+                "context_windows.context_overlap",
+            ),
+            (
+                "    context_length: 39\n    context_overlap: 39\n",
+                "context_windows.context_overlap",
+            ),
+            ("    fuse_method: bogus\n", "context_windows.fuse_method"),
+            ("    carry_frames: 10\n", "context_windows.carry_frames"),
+            (
+                "    context_length: 39\n    context_overlap: 22\n    carry_frames: 56\n",
+                "context_windows.carry_frames",
+            ),
+        ] {
+            let yaml = SAMPLE.replace(
+                "  audio_vae: audio.safetensors\n",
+                &format!("  audio_vae: audio.safetensors\n  context_windows:\n{bad_block}"),
             );
             refused(&yaml, needle);
         }

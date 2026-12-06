@@ -653,6 +653,80 @@ impl Written {
         self.prompt_for(f64::from(seconds), &PromptSpec::default())
     }
 
+    /// Slices the scheduled timeline across `window_count` equal-duration regions matching
+    /// ComfyUI's `MiniMaxH3ContextWindows` `split_conds_to_windows` region index mapping
+    /// (`region = floor(center_ratio * N)`). Returns an empty list when a single prompt suffices
+    /// (`window_count <= 1`, only one step, or every region resolves to the same text).
+    #[must_use]
+    pub fn window_prompts_for(
+        &self,
+        duration_secs: f64,
+        spec: &PromptSpec,
+        window_count: usize,
+    ) -> Vec<String> {
+        if window_count <= 1 || self.steps.len() <= 1 {
+            return Vec::new();
+        }
+        let whole_tenths = duration_tenths(duration_secs);
+        let times: Vec<f64> = self.steps.iter().map(|step| step.seconds).collect();
+        let scheduled: Vec<(&Step, u32, u32)> = self
+            .steps
+            .iter()
+            .zip(spans_in_tenths(&times, whole_tenths))
+            .map(|(step, (start, end))| (step, start, end))
+            .collect();
+        let total = u64::from(whole_tenths);
+        let n = window_count as u64;
+        let mut prompts = Vec::with_capacity(window_count);
+        for k in 0..window_count {
+            let k_u64 = k as u64;
+            let r_start = u32::try_from((k_u64 * total) / n).unwrap_or(0);
+            let r_end = u32::try_from(((k_u64 + 1) * total) / n)
+                .unwrap_or(whole_tenths)
+                .max(r_start + 1);
+            let mut local: Vec<(&Step, u32, u32)> = scheduled
+                .iter()
+                .filter_map(|&(step, s, e)| {
+                    if s < r_end && e > r_start {
+                        let ls = s.saturating_sub(r_start);
+                        let le = e.min(r_end).saturating_sub(r_start).max(ls + 1);
+                        Some((step, ls, le))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            if local.is_empty() {
+                let mid = r_start.midpoint(r_end);
+                if let Some(&(step, _, _)) = scheduled
+                    .iter()
+                    .min_by_key(|&&(_, s, e)| s.midpoint(e).abs_diff(mid))
+                {
+                    local.push((step, 0, r_end - r_start));
+                }
+            }
+            let region_spec = PromptSpec {
+                has_first: spec.has_first && k == 0,
+                has_last: spec.has_last && k + 1 == window_count,
+                ref_images: spec.ref_images,
+                ref_videos: spec.ref_videos,
+                ref_video_audio_sources: spec.ref_video_audio_sources.clone(),
+            };
+            let local_secs = f64::from(r_end - r_start) / 10.0;
+            prompts.push(format::render_prompt(
+                self,
+                &self.scene,
+                &local,
+                local_secs,
+                &region_spec,
+            ));
+        }
+        if prompts.windows(2).all(|pair| pair[0] == pair[1]) {
+            return Vec::new();
+        }
+        prompts
+    }
+
     /// The parts of the user's `setting` and `timeline` this answer carries nowhere: of the
     /// setting, what is not in its copy of the setting (a setting copied into a step became a
     /// step); of the timeline, what is in no copy.
@@ -2071,5 +2145,59 @@ mod tests {
                 .iter()
                 .any(|p| p["text"].as_str().is_some_and(|t| t.contains("lip-sync")))
         );
+    }
+
+    #[test]
+    fn window_prompts_slice_multi_step_timeline_across_context_windows() {
+        let written = Written {
+            scene: "A sunlit cafe.".into(),
+            steps: vec![
+                Step {
+                    does: "She picks up a steaming coffee mug.".into(),
+                    how: "With both hands gently.".into(),
+                    seconds: 4.0,
+                },
+                Step {
+                    does: "She takes a slow sip by the window.".into(),
+                    how: "Closing her eyes warmly.".into(),
+                    seconds: 4.0,
+                },
+                Step {
+                    does: "She sets the mug down and waves outside.".into(),
+                    how: "Turning toward the street.".into(),
+                    seconds: 4.0,
+                },
+                Step {
+                    does: "She leans back and laughs softly.".into(),
+                    how: "Sunlight catches her hair.".into(),
+                    seconds: 3.0,
+                },
+            ],
+            camera: "Smooth tracking shot.".into(),
+            keeps: "Consistent warm morning light.".into(),
+            sounds: "Soft cafe murmur.".into(),
+            shows: Vec::new(),
+            setting: Vec::new(),
+            quoted: Vec::new(),
+            recommended_seconds: None,
+        };
+        let spec = PromptSpec::default();
+        assert!(written.window_prompts_for(15.0, &spec, 1).is_empty());
+
+        let windows = written.window_prompts_for(15.0, &spec, 4);
+        assert_eq!(windows.len(), 4);
+        assert!(windows[0].contains("picks up a steaming coffee mug"));
+        assert!(!windows[0].contains("laughs softly"));
+        assert!(windows[1].contains("takes a slow sip"));
+        assert!(windows[2].contains("waves outside"));
+        assert!(windows[3].contains("laughs softly"));
+        assert!(!windows[3].contains("picks up a steaming coffee mug"));
+
+        // Single-step timelines do not split into redundant identical conditionings
+        let single_step = Written {
+            steps: vec![written.steps[0].clone()],
+            ..written
+        };
+        assert!(single_step.window_prompts_for(15.0, &spec, 4).is_empty());
     }
 }

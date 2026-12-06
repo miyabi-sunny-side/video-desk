@@ -701,6 +701,10 @@ pub struct Job {
     /// Legacy per-clip prompts kept on saved historical jobs for read-only viewing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clip_prompts: Vec<String>,
+    /// Optional per-window prompts sliced from the LLM timeline for multi-window videos (`> 8s`)
+    /// using `MiniMaxH3ContextWindows` (`ConditioningCombine` + `split_conds_to_windows`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub window_prompts: Vec<String>,
     /// How the job comes by its prompt.
     pub wording: Wording,
     /// The label the job is under.
@@ -804,6 +808,8 @@ struct Record {
     prompt: Option<String>,
     #[serde(default)]
     clip_prompts: Vec<String>,
+    #[serde(default)]
+    window_prompts: Vec<String>,
     /// `Written` in the records from before an order could bring a prompt.
     #[serde(default)]
     wording: Wording,
@@ -930,6 +936,7 @@ impl TryFrom<Record> for Job {
             pictures: record.pictures,
             prompt: record.prompt,
             clip_prompts: record.clip_prompts,
+            window_prompts: record.window_prompts,
             wording: record.wording,
             label: record.label,
             place: record.place,
@@ -1021,11 +1028,11 @@ impl Job {
             return None;
         }
         let total_secs = (speech.start_secs.max(0.0) + speech.duration_secs.max(0.0)).max(0.1);
-        let single_max = crate::shot::frames(crate::shot::SINGLE_CLIP_MAX_SECONDS);
+        let max_frames = crate::shot::frames(crate::shot::MAX_VIDEO_SECONDS);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let raw_frames = (total_secs * f64::from(crate::shot::FPS)).ceil() as u32;
-        let clamped = raw_frames.clamp(22, single_max);
-        Some(crate::shot::single_clip_frames_covering(clamped))
+        let clamped = raw_frames.clamp(22, max_frames);
+        Some(crate::shot::frames_covering(clamped))
     }
 
     #[must_use]
@@ -1831,6 +1838,7 @@ pub(crate) fn sample(id: &str, phase: Phase) -> Job {
         pictures: Pictures::default(),
         prompt: None,
         clip_prompts: Vec::new(),
+        window_prompts: Vec::new(),
         wording: Wording::Written,
         label: label::DEFAULT.into(),
         place: 0,
@@ -4023,7 +4031,7 @@ mod tests {
     }
 
     #[test]
-    fn speech_target_frames_fit_auto_seconds_speech_audio_within_single_clip() {
+    fn speech_target_frames_fit_auto_seconds_speech_audio_with_context_windows() {
         let mut job = sample("j1", Phase::Queued);
         job.auto_seconds = true;
         job.speech = Some(Speech {
@@ -4042,9 +4050,16 @@ mod tests {
         job.auto_seconds = false;
         assert_eq!(job.speech_target_frames(), None);
 
-        // Long speech (> 8s) clamps to single-clip maximum (192 frames)
+        // Long speech (> 8s) extends via MiniMaxH3ContextWindows up to MAX_VIDEO_SECONDS
         job.auto_seconds = true;
         job.speech.as_mut().unwrap().duration_secs = 9.5;
-        assert_eq!(job.speech_target_frames(), Some(192));
+        assert_eq!(job.speech_target_frames(), Some(243));
+
+        // Speech longer than MAX_VIDEO_SECONDS clamps to frames(MAX_VIDEO_SECONDS)
+        job.speech.as_mut().unwrap().duration_secs = 90.0;
+        assert_eq!(
+            job.speech_target_frames(),
+            Some(crate::shot::frames(crate::shot::MAX_VIDEO_SECONDS))
+        );
     }
 }

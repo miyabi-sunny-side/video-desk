@@ -4,8 +4,20 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 pub const FPS: u32 = 24;
-/// Longest duration rendered in a single H3 clip, in seconds.
+/// Longest duration rendered in a single H3 clip without context windows, in seconds.
 pub const SINGLE_CLIP_MAX_SECONDS: u32 = 8;
+/// Longest duration supported with `MiniMaxH3ContextWindows`, in seconds.
+pub const MAX_VIDEO_SECONDS: u32 = 60;
+
+/// Shortest H3 frame length (`17k + 5`, clamped to `22..=frames(MAX_VIDEO_SECONDS)`) covering
+/// `target_frames`.
+#[must_use]
+pub fn frames_covering(target_frames: u32) -> u32 {
+    let max_frames = frames(MAX_VIDEO_SECONDS);
+    let clamped = target_frames.clamp(22, max_frames);
+    let covering = clamped.saturating_sub(5).div_ceil(17) * 17 + 5;
+    covering.clamp(22, max_frames)
+}
 
 /// Shortest single-clip H3 frame length (`17k + 5`, clamped to `22..=192`) covering `target_frames`.
 #[must_use]
@@ -14,6 +26,39 @@ pub fn single_clip_frames_covering(target_frames: u32) -> u32 {
     let clamped = target_frames.clamp(22, single_max);
     let covering = clamped.saturating_sub(5).div_ceil(17) * 17 + 5;
     covering.clamp(22, single_max)
+}
+
+/// Converts a real H3 frame count (`17k + 5`) into video latent temporal frames (`5k + 2`),
+/// matching ComfyUI's `MiniMaxH3ContextWindows` `video_latent_t`.
+#[must_use]
+pub const fn video_latent_t(real_frames: u32) -> u32 {
+    (real_frames.saturating_sub(5) / 17) * 5 + 2
+}
+
+/// Number of static context windows ComfyUI's `MiniMaxH3ContextWindows` schedules for
+/// `total_frames`. Returns `1` for single-clip durations (`<= 8s` / `192` frames).
+#[must_use]
+pub fn context_window_count(total_frames: u32, context_length: u32, context_overlap: u32) -> usize {
+    if total_frames <= frames(SINGLE_CLIP_MAX_SECONDS) {
+        return 1;
+    }
+    let num_latents = video_latent_t(total_frames);
+    let len_latents = video_latent_t(context_length);
+    let ov_latents = video_latent_t(context_overlap).min(len_latents.saturating_sub(5));
+    if num_latents <= len_latents {
+        return 1;
+    }
+    let delta = len_latents.saturating_sub(ov_latents).max(1);
+    let mut count = 0usize;
+    let mut start = 0u32;
+    while start < num_latents {
+        count += 1;
+        if start + len_latents >= num_latents {
+            break;
+        }
+        start += delta;
+    }
+    count.max(1)
 }
 
 /// Upload filename inside ComfyUI's `input/` directory for a take's `ControlNet` video slice.
@@ -211,9 +256,12 @@ pub struct SpeechAudio<'a> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Shot<'a> {
     pub prompt: &'a str,
+    /// Optional per-window prompts combined via `ConditioningCombine` and routed with
+    /// `MiniMaxH3ContextWindows.split_conds_to_windows = true` on multi-window videos (`> 8s`).
+    pub window_prompts: &'a [String],
     pub seed: u64,
     pub seconds: u32,
-    /// Explicit single-clip H3 frame count (`17k + 5`) overriding `frames(seconds)` when set.
+    /// Explicit H3 frame count (`17k + 5`) overriding `frames(seconds)` when set.
     pub length_frames: Option<u32>,
     pub shape: Shape,
     pub megapixels: f64,
@@ -250,6 +298,7 @@ const CTRL_VIDEO: &str = "ctrl_vid";
 const CTRL_COMP: &str = "ctrl_comp";
 const CTRL_APPLY: &str = "ctrl_apply";
 const SPARSE_ATTN: &str = "sparse_attn";
+const CTX_WINDOWS: &str = "ctx_windows";
 const LOAD_SPEECH: &str = "load_speech";
 const SPEECH_PAD: &str = "speech_pad";
 const SPEECH_CONCAT: &str = "speech_concat";
@@ -553,37 +602,51 @@ pub fn order_decoded_refmod_files(files: &[String], prefix_stem: &str) -> Vec<St
     matched.into_iter().map(|(_, file)| file).collect()
 }
 
-/// The prompt and the pictures. Answers with the conditioning the sampler is guided by.
-///
-/// Without reference pictures the first and last pictures go to `MiniMaxH3ImageToVideo`. With
-/// them `MiniMaxH3ReferenceToVideo` takes the references, and the first and last pictures are
-/// pinned to frame 0 and frame -1 with `MiniMaxH3AddGuide`.
-fn take(g: &mut Map<String, Value>, shot: &Shot) -> Value {
-    let length = shot.length_frames.unwrap_or_else(|| frames(shot.seconds));
-    let mut take = json!({
-        "clip": link(TEXT_ENCODER, 0),
-        "vae": link(VIDEO_VAE, 0),
-        "prompt": shot.prompt,
-        "width": link(SIZE, 0),
-        "height": link(SIZE, 1),
-        "length": length,
-    });
-    if shot.refs.is_empty() && shot.ref_videos.is_empty() {
-        if let Some(first) = shot.first {
-            take["first_frame"] = frame(g, "first", first);
-        }
-        if let Some(last) = shot.last {
-            take["last_frame"] = frame(g, "last", last);
-        }
-        node(g, TAKE, "MiniMaxH3ImageToVideo", take);
-        return attach_refmods(g, link(TAKE, 0), shot.refmods);
-    }
+/// Attaches ComfyUI `MiniMaxH3ContextWindows` (`sequential_steps` / `carry_frames`) onto
+/// `loaded` after `BlockSparseAttention` when generating videos longer than 8 seconds.
+fn apply_context_windows(
+    g: &mut Map<String, Value>,
+    loaded: &Value,
+    model: &Model,
+    choice: &Choice,
+    split_conds_to_windows: bool,
+) -> Value {
+    let cw = &model.context_windows;
+    let sequential_steps = cw.resolved_sequential_steps(choice.steps);
+    node(
+        g,
+        CTX_WINDOWS,
+        "MiniMaxH3ContextWindows",
+        json!({
+            "model": loaded,
+            "context_length": cw.context_length,
+            "context_overlap": cw.context_overlap,
+            "fuse_method": cw.fuse_method,
+            "sequential_steps": sequential_steps,
+            "carry_frames": cw.carry_frames,
+            "freenoise": cw.freenoise && sequential_steps == 0,
+            "split_conds_to_windows": split_conds_to_windows,
+        }),
+    );
+    link(CTX_WINDOWS, 0)
+}
+
+/// Loads reference images and reference videos once so multiple `MiniMaxH3ReferenceToVideo`
+/// window conditionings can share the loaded outputs without duplicate I/O.
+struct SharedRefs {
+    image_links: Vec<Value>,
+    video_links: Vec<(Value, Option<Value>)>,
+    needs_audio_vae: bool,
+}
+
+fn load_shared_refs(g: &mut Map<String, Value>, shot: &Shot) -> SharedRefs {
+    let mut image_links = Vec::with_capacity(shot.refs.len());
     for (n, image) in shot.refs.iter().enumerate() {
         let load = format!("load_ref{}", n + 1);
         node(g, &load, "LoadImage", json!({"image": image}));
-        // the node names its pictures from 0 (ref_image_0 is <Picture 1>)
-        take[format!("ref_images.ref_image_{n}")] = link(&load, 0);
+        image_links.push(link(&load, 0));
     }
+    let mut video_links = Vec::new();
     let mut needs_audio_vae = false;
     for (n, rv) in shot.ref_videos.iter().take(MAX_REF_VIDEOS).enumerate() {
         let index = n + 1;
@@ -596,20 +659,70 @@ fn take(g: &mut Map<String, Value>, shot: &Shot) -> Value {
             "GetVideoComponents",
             json!({"video": link(&load, 0)}),
         );
-        // the node names its videos from 0 (ref_video_0 is <Video 1>)
-        take[format!("ref_videos.ref_video_{n}")] = link(&comp, 0);
-        if rv.with_audio {
+        let audio = if rv.with_audio {
             needs_audio_vae = true;
-            take[format!("ref_video_audios.ref_video_audio_{n}")] = link(&comp, 1);
+            Some(link(&comp, 1))
+        } else {
+            None
+        };
+        video_links.push((link(&comp, 0), audio));
+    }
+    SharedRefs {
+        image_links,
+        video_links,
+        needs_audio_vae,
+    }
+}
+
+/// Emits one `MiniMaxH3ImageToVideo` or `MiniMaxH3ReferenceToVideo` conditioning node (with
+/// optional `first` / `last` keyframe pinning).
+fn emit_take_node(
+    g: &mut Map<String, Value>,
+    take_id: &str,
+    prompt: &str,
+    length: u32,
+    ref_image_size: RefImageSize,
+    ends: (Option<&str>, Option<&str>),
+    shared: &SharedRefs,
+) -> Value {
+    let (first, last) = ends;
+    let latent_source = link(TAKE, 1);
+    let mut take = json!({
+        "clip": link(TEXT_ENCODER, 0),
+        "vae": link(VIDEO_VAE, 0),
+        "prompt": prompt,
+        "width": link(SIZE, 0),
+        "height": link(SIZE, 1),
+        "length": length,
+    });
+    if shared.image_links.is_empty() && shared.video_links.is_empty() {
+        if let Some(first_img) = first {
+            take["first_frame"] = frame(g, "first", first_img);
+        }
+        if let Some(last_img) = last {
+            take["last_frame"] = frame(g, "last", last_img);
+        }
+        node(g, take_id, "MiniMaxH3ImageToVideo", take);
+        return link(take_id, 0);
+    }
+    for (n, img_link) in shared.image_links.iter().enumerate() {
+        // the node names its pictures from 0 (ref_image_0 is <Picture 1>)
+        take[format!("ref_images.ref_image_{n}")] = img_link.clone();
+    }
+    for (n, (vid_link, audio_link)) in shared.video_links.iter().enumerate() {
+        // the node names its videos from 0 (ref_video_0 is <Video 1>)
+        take[format!("ref_videos.ref_video_{n}")] = vid_link.clone();
+        if let Some(audio) = audio_link {
+            take[format!("ref_video_audios.ref_video_audio_{n}")] = audio.clone();
         }
     }
-    if needs_audio_vae {
+    if shared.needs_audio_vae {
         take["audio_vae"] = link(AUDIO_VAE, 0);
     }
-    take["ref_image_size"] = json!(shot.ref_image_size.as_str());
-    node(g, TAKE, "MiniMaxH3ReferenceToVideo", take);
-    let mut conditioning = link(TAKE, 0);
-    for (key, index, image) in [("first", 0, shot.first), ("last", -1, shot.last)] {
+    take["ref_image_size"] = json!(ref_image_size.as_str());
+    node(g, take_id, "MiniMaxH3ReferenceToVideo", take);
+    let mut conditioning = link(take_id, 0);
+    for (key, index, image) in [("first", 0, first), ("last", -1, last)] {
         let Some(image) = image else { continue };
         let picture = frame(g, key, image);
         let guide = format!("pin_{key}");
@@ -619,7 +732,7 @@ fn take(g: &mut Map<String, Value>, shot: &Shot) -> Value {
             "MiniMaxH3AddGuide",
             json!({
                 "positive": conditioning,
-                "latent": link(TAKE, 1),
+                "latent": latent_source,
                 "frame_idx": index,
                 "vae": link(VIDEO_VAE, 0),
                 "image": picture,
@@ -627,7 +740,65 @@ fn take(g: &mut Map<String, Value>, shot: &Shot) -> Value {
         );
         conditioning = link(&guide, 0);
     }
-    attach_refmods(g, conditioning, shot.refmods)
+    conditioning
+}
+
+/// The prompt(s) and the pictures. Answers with the conditioning the sampler is guided by.
+///
+/// Without reference pictures the first and last pictures go to `MiniMaxH3ImageToVideo`. With
+/// them `MiniMaxH3ReferenceToVideo` takes the references, and the first and last pictures are
+/// pinned to frame 0 and frame -1 with `MiniMaxH3AddGuide`. When `split_conds` is true, each
+/// prompt in `shot.window_prompts` is encoded and combined with `ConditioningCombine` in order.
+fn take(g: &mut Map<String, Value>, shot: &Shot, length: u32, split_conds: bool) -> Value {
+    let shared = load_shared_refs(g, shot);
+    if !split_conds {
+        let cond = emit_take_node(
+            g,
+            TAKE,
+            shot.prompt,
+            length,
+            shot.ref_image_size,
+            (shot.first, shot.last),
+            &shared,
+        );
+        return attach_refmods(g, cond, shot.refmods);
+    }
+    let last_idx = shot.window_prompts.len().saturating_sub(1);
+    let mut combined: Option<Value> = None;
+    for (i, prompt) in shot.window_prompts.iter().enumerate() {
+        let take_id = if i == 0 {
+            TAKE.to_owned()
+        } else {
+            format!("take_{}", i + 1)
+        };
+        let cond = emit_take_node(
+            g,
+            &take_id,
+            prompt,
+            length,
+            shot.ref_image_size,
+            (
+                (i == 0).then_some(shot.first).flatten(),
+                (i == last_idx).then_some(shot.last).flatten(),
+            ),
+            &shared,
+        );
+        combined = Some(match combined {
+            None => cond,
+            Some(prev) => {
+                let cid = format!("combine_{}", i + 1);
+                node(
+                    g,
+                    &cid,
+                    "ConditioningCombine",
+                    json!({"conditioning_1": prev, "conditioning_2": cond}),
+                );
+                link(&cid, 0)
+            }
+        });
+    }
+    let cond = combined.expect("split_conds requires at least two window prompts");
+    attach_refmods(g, cond, shot.refmods)
 }
 
 /// The sound `decoded` turned up or down by `volume_db`. At 0 it is left as it is, and the
@@ -798,9 +969,17 @@ fn attach_speech(
 #[must_use]
 pub fn graph(model: &Model, choice: &Choice, shot: &Shot) -> Value {
     let mut g = Map::new();
+    let length = shot.length_frames.unwrap_or_else(|| frames(shot.seconds));
+    let use_context_windows = shot.control.is_none() && length > frames(SINGLE_CLIP_MAX_SECONDS);
+    let split_conds = use_context_windows && shot.window_prompts.len() > 1;
     let loaded_model = loaders(&mut g, model, choice, shot);
     let loaded_model = apply_control(&mut g, loaded_model, shot.control);
-    let conditioning = take(&mut g, shot);
+    let loaded_model = if use_context_windows {
+        apply_context_windows(&mut g, &loaded_model, model, choice, split_conds)
+    } else {
+        loaded_model
+    };
+    let conditioning = take(&mut g, shot, length, split_conds);
     let latent_image = attach_speech(&mut g, link(TAKE, 1), shot.speech);
     sample_and_decode(
         &mut g,
@@ -851,6 +1030,7 @@ mod tests {
             video_vae: "vae.safetensors".into(),
             audio_vae: "audio.safetensors".into(),
             sparse_attention: None,
+            context_windows: crate::config::ContextWindows::default(),
             choices: vec![
                 choice("unet.safetensors", 8, "euler", "simple"),
                 choice("model-b.safetensors", 20, "lcm", "beta"),
@@ -862,6 +1042,7 @@ mod tests {
     fn shot<'a>(first: Option<&'a str>, last: Option<&'a str>, refs: &'a [String]) -> Shot<'a> {
         Shot {
             prompt: "a cat",
+            window_prompts: &[],
             seed: 7,
             seconds: 5,
             length_frames: None,
@@ -1582,5 +1763,140 @@ mod tests {
         for (from, input, to) in links(&g_only) {
             assert!(g_only.get(&to).is_some(), "{from}.{input} -> missing {to}");
         }
+    }
+
+    #[test]
+    fn context_window_count_matches_comfyui_static_standard() {
+        assert_eq!(video_latent_t(124), 37);
+        assert_eq!(video_latent_t(39), 12);
+        assert_eq!(video_latent_t(5), 2);
+        assert_eq!(context_window_count(frames(8), 124, 39), 1);
+        assert_eq!(context_window_count(frames(15), 124, 39), 4);
+        assert_eq!(context_window_count(frames(30), 124, 39), 9);
+        assert_eq!(context_window_count(frames(60), 124, 39), 17);
+        assert_eq!(frames_covering(300), 311);
+        assert_eq!(frames_covering(2000), frames(MAX_VIDEO_SECONDS));
+    }
+
+    #[test]
+    fn long_video_wires_context_windows_after_sparse_attention() {
+        let mut m = model();
+        m.sparse_attention = Some(crate::config::SparseAttention::default());
+
+        // <= 8s stays single-clip without MiniMaxH3ContextWindows
+        let mut short = shot(None, None, &[]);
+        short.seconds = 8;
+        let g_short = super::graph(&m, &m.choices[0], &short);
+        assert!(g_short.get(CTX_WINDOWS).is_none());
+
+        // 15s wires MiniMaxH3ContextWindows after BlockSparseAttention
+        let mut long = shot(None, None, &[]);
+        long.seconds = 15;
+        let g = super::graph(&m, &m.choices[0], &long);
+        assert_eq!(g[CTX_WINDOWS]["class_type"], "MiniMaxH3ContextWindows");
+        assert_eq!(g[CTX_WINDOWS]["inputs"]["model"], json!([SPARSE_ATTN, 0]));
+        assert_eq!(g[CTX_WINDOWS]["inputs"]["context_length"], 124);
+        assert_eq!(g[CTX_WINDOWS]["inputs"]["context_overlap"], 39);
+        assert_eq!(g[CTX_WINDOWS]["inputs"]["fuse_method"], "pyramid");
+        assert_eq!(g[CTX_WINDOWS]["inputs"]["sequential_steps"], 6);
+        assert_eq!(g[CTX_WINDOWS]["inputs"]["carry_frames"], 5);
+        assert_eq!(g[CTX_WINDOWS]["inputs"]["freenoise"], false);
+        assert_eq!(g[CTX_WINDOWS]["inputs"]["split_conds_to_windows"], false);
+        assert_eq!(g["130"]["inputs"]["model"], json!([CTX_WINDOWS, 0]));
+        assert_eq!(g["128"]["inputs"]["model"], json!([CTX_WINDOWS, 0]));
+        assert_eq!(g[TAKE]["inputs"]["length"], frames(15));
+        for (from, input, to) in links(&g) {
+            assert!(g.get(&to).is_some(), "{from}.{input} -> missing {to}");
+        }
+    }
+
+    #[test]
+    fn long_video_with_window_prompts_combines_conditionings_and_pins_ends() {
+        let m = model();
+        let refs = ["hero.png".to_owned()];
+        let refmods = ["moka".to_owned()];
+        let window_prompts = vec![
+            "Window 1 action.".to_owned(),
+            "Window 2 action.".to_owned(),
+            "Window 3 action.".to_owned(),
+            "Window 4 action.".to_owned(),
+        ];
+        let mut s = shot(Some("first.png"), Some("last.png"), &refs);
+        s.seconds = 15;
+        s.refmods = &refmods;
+        s.window_prompts = &window_prompts;
+        let g = super::graph(&m, &m.choices[0], &s);
+
+        assert_eq!(g[CTX_WINDOWS]["class_type"], "MiniMaxH3ContextWindows");
+        assert_eq!(g[CTX_WINDOWS]["inputs"]["split_conds_to_windows"], true);
+        assert_eq!(g[TAKE]["class_type"], "MiniMaxH3ReferenceToVideo");
+        assert_eq!(g[TAKE]["inputs"]["prompt"], "Window 1 action.");
+        assert_eq!(g["take_2"]["inputs"]["prompt"], "Window 2 action.");
+        assert_eq!(g["take_3"]["inputs"]["prompt"], "Window 3 action.");
+        assert_eq!(g["take_4"]["inputs"]["prompt"], "Window 4 action.");
+        // Shared LoadImage reused across all windows
+        assert_eq!(
+            g["take_4"]["inputs"]["ref_images.ref_image_0"],
+            json!(["load_ref1", 0])
+        );
+        // First frame pinned to first window, last frame pinned to last window
+        assert_eq!(g["pin_first"]["inputs"]["positive"], json!([TAKE, 0]));
+        assert_eq!(g["pin_last"]["inputs"]["positive"], json!(["take_4", 0]));
+        assert_eq!(g["combine_2"]["class_type"], "ConditioningCombine");
+        assert_eq!(
+            g["combine_2"]["inputs"]["conditioning_1"],
+            json!(["pin_first", 0])
+        );
+        assert_eq!(
+            g["combine_2"]["inputs"]["conditioning_2"],
+            json!(["take_2", 0])
+        );
+        assert_eq!(
+            g["combine_4"]["inputs"]["conditioning_2"],
+            json!(["pin_last", 0])
+        );
+        // RefMod applied once to the combined conditioning
+        assert_eq!(
+            g[REFMODS_APPLY]["inputs"]["conditioning"],
+            json!(["combine_4", 0])
+        );
+        assert_eq!(
+            g["130"]["inputs"]["conditioning"],
+            json!([REFMODS_APPLY, 0])
+        );
+        for (from, input, to) in links(&g) {
+            assert!(g.get(&to).is_some(), "{from}.{input} -> missing {to}");
+        }
+    }
+
+    #[test]
+    fn long_video_supports_audio_lock_and_bypasses_context_windows_for_controlnet() {
+        let m = model();
+        let mut with_speech = shot(None, None, &[]);
+        with_speech.seconds = 15;
+        with_speech.speech = Some(SpeechAudio {
+            audio: "vd-speech-long.wav",
+            start_secs: 0.0,
+        });
+        let g_speech = super::graph(&m, &m.choices[0], &with_speech);
+        assert_eq!(
+            g_speech[CTX_WINDOWS]["class_type"],
+            "MiniMaxH3ContextWindows"
+        );
+        assert_eq!(
+            g_speech["129"]["inputs"]["latent_image"],
+            json!([CONCAT_AV, 0])
+        );
+
+        // FunControlNet never attaches MiniMaxH3ContextWindows
+        let mut with_ctrl = shot(None, None, &[]);
+        with_ctrl.seconds = 15;
+        with_ctrl.control = Some(Control {
+            model_patch: "ctrl.safetensors",
+            video: "vd-ctrl-j1.mp4",
+            strength: 1.2,
+        });
+        let g_ctrl = super::graph(&m, &m.choices[0], &with_ctrl);
+        assert!(g_ctrl.get(CTX_WINDOWS).is_none());
     }
 }

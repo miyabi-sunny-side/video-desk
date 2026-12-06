@@ -3441,11 +3441,16 @@
                     <span>おまかせ</span>
                   </label>
                   {#each info.seconds as seconds (seconds)}
-                    <label>
+                    <label
+                      title={danceMode && seconds > 8
+                        ? "モーションお手本動画は最大 8 秒まで対応"
+                        : undefined}
+                    >
                       <input
                         type="radio"
                         name="seconds"
                         value={seconds}
+                        disabled={danceMode && seconds > 8}
                         bind:group={draft.seconds}
                       />
                       <span>{seconds} 秒</span>

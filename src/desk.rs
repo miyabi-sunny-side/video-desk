@@ -38,8 +38,13 @@ use tracing::{info, warn};
 /// How often ComfyUI is asked where a video stands.
 const POLL: Duration = Duration::from_secs(1);
 
-/// Prompts produced by the LLM, plus an optional auto-selected video duration.
-type WordedOutput = (Vec<String>, Option<u32>);
+/// Prompts produced by the LLM, optional per-window prompts for `MiniMaxH3ContextWindows`,
+/// and an optional auto-selected video duration.
+struct WordedOutput {
+    prompts: Vec<String>,
+    window_prompts: Vec<String>,
+    chosen_seconds: Option<u32>,
+}
 /// Who a take waits for while prompts of others are in ComfyUI's queue.
 const COMFYUI: &str = "ComfyUI";
 /// How many polls in a row ComfyUI may leave unanswered before the job is given up.
@@ -3060,7 +3065,7 @@ impl Desk {
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let auto_secs = (sp.start_secs + sp.duration_secs)
                     .round()
-                    .clamp(1.0, f64::from(shot::SINGLE_CLIP_MAX_SECONDS))
+                    .clamp(1.0, f64::from(shot::MAX_VIDEO_SECONDS))
                     as u32;
                 (auto_secs, order.shape)
             }
@@ -3100,6 +3105,7 @@ impl Desk {
             },
             prompt: worded.prompt,
             clip_prompts: Vec::new(),
+            window_prompts: Vec::new(),
             label,
             place: 0,
             model,
@@ -3775,6 +3781,7 @@ impl Desk {
             wording: Wording::Given,
             prompt: Some(crate::ripple::DEFAULT_PROMPT.to_owned()),
             clip_prompts: Vec::new(),
+            window_prompts: Vec::new(),
             label: source_job.label.clone(),
             place: 0,
             model,
@@ -4798,21 +4805,22 @@ impl Desk {
                 .map(|take| take.n)
                 .collect();
             match written {
-                Some(Ok((worded, chosen_seconds))) => {
-                    if let Some(chosen) = chosen_seconds {
+                Some(Ok(out)) => {
+                    if let Some(chosen) = out.chosen_seconds {
                         job.seconds = chosen;
                     }
-                    info!(job = %id, seconds, ?words, chosen_seconds, "the prompt is written");
+                    info!(job = %id, seconds, ?words, chosen_seconds = ?out.chosen_seconds, "the prompt is written");
                     if let Words::In(tags) = words {
                         job.others.retain(|other| other.tags != tags);
                         job.others.push(job::Worded {
                             tags,
-                            prompts: worded,
+                            prompts: out.prompts,
                         });
                     } else {
-                        let mut worded = worded.into_iter();
+                        let mut worded = out.prompts.into_iter();
                         let prompt = worded.next().unwrap_or_default();
                         job.prompt = Some(prompt);
+                        job.window_prompts = out.window_prompts;
                         // the prompts of the steps after the first, in the same breath
                         for (step, prompt) in job.steps.iter_mut().zip(worded) {
                             step.prompt = Some(prompt);
@@ -5657,7 +5665,26 @@ impl Desk {
             &written.shows,
         );
         let prompt = job.background.apply_video(&tagged);
-        Ok((vec![prompt], chosen))
+        let effective_frames = target_frames.unwrap_or_else(|| shot::frames(effective_seconds));
+        let cw = &self.config.model.context_windows;
+        let window_count = if has_control {
+            1
+        } else {
+            shot::context_window_count(effective_frames, cw.context_length, cw.context_overlap)
+        };
+        let window_prompts = written
+            .window_prompts_for(duration_secs, &spec, window_count)
+            .into_iter()
+            .map(|p| {
+                job.background
+                    .apply_video(&rewrite::with_tags(&p, refs, &written.shows))
+            })
+            .collect();
+        Ok(WordedOutput {
+            prompts: vec![prompt],
+            window_prompts,
+            chosen_seconds: chosen,
+        })
     }
 
     /// Uploads a job's pictures to ComfyUI and answers with the names to load them by.
@@ -6358,6 +6385,11 @@ impl Desk {
         let prompt = job
             .background
             .apply_video(prompts.first().map_or("", String::as_str));
+        let window_prompts: Vec<String> = job
+            .window_prompts
+            .iter()
+            .map(|p| job.background.apply_video(p))
+            .collect();
         let video_prefix = if piece.part.from == piece.of {
             job::prefix(stem)
         } else {
@@ -6371,6 +6403,7 @@ impl Desk {
             &effective,
             &Shot {
                 prompt: &prompt,
+                window_prompts: &window_prompts,
                 seed: take.seed,
                 seconds: job.seconds,
                 length_frames,
@@ -6623,6 +6656,7 @@ fn imported_keyframe_job(
         wording: Wording::Given,
         prompt: None,
         clip_prompts: Vec::new(),
+        window_prompts: Vec::new(),
         label,
         place: 0,
         model: None,

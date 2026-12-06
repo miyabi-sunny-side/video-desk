@@ -55,6 +55,8 @@ struct Setup {
     /// Whether the desk starts on the state a desk of before left with its stills
     /// (`tests/support/stills`, see [`stills`]).
     stills: bool,
+    /// Whether long multi-window video lengths (`[1, 3, 5, 8, 15, 30]`) are offered.
+    long_seconds: bool,
 }
 
 /// The models the desk under test offers.
@@ -85,6 +87,7 @@ impl Default for Setup {
             voice_studio: false,
             image_desk: false,
             stills: false,
+            long_seconds: false,
         }
     }
 }
@@ -244,6 +247,9 @@ impl Rig {
             video_extra.push_str(
                 "  ripple:\n    lora: H3/minimax_H3_Ripple-v1.safetensors\n    unet: minimax_h3_fl2va_pruned_fp8_Q4_0.gguf\n    pika_lora: H3/pika_h3_flex_fl2va_v1_bf16.safetensors\n    steps: 6\n    sampler: lcm\n    scheduler: simple\n",
             );
+        }
+        if setup.long_seconds {
+            video_extra.push_str("  seconds: [1, 3, 5, 8, 15, 30]\n  default_seconds: 5\n");
         }
         let video_section = if video_extra.is_empty() {
             String::new()
@@ -12307,6 +12313,84 @@ mod stills {
             rig.posts("comfyui", "/prompt").is_empty(),
             "ComfyUI is not asked to make it"
         );
+    }
+
+    #[tokio::test]
+    async fn long_video_uses_minimax_h3_context_windows_in_single_job() {
+        let rig = Rig::set_up(Setup {
+            long_seconds: true,
+            ..Setup::default()
+        })
+        .await;
+
+        // 1. Raw 15s single-prompt order -> single POST /prompt with MiniMaxH3ContextWindows
+        let raw_id = rig
+            .ordered(
+                Form::new()
+                    .text("instruction", "A continuous 15-second lakeside walk.")
+                    .text("raw", "true")
+                    .text("seconds", "15"),
+            )
+            .await;
+        let raw_job = rig.reaches(&raw_id, "done").await;
+        assert_eq!(raw_job["seconds"], 15);
+        let posts = rig.posts("comfyui", "/prompt");
+        assert_eq!(posts.len(), 1, "long video runs as a single ComfyUI prompt");
+        let graph = &posts[0]["prompt"];
+        assert_eq!(
+            graph["ctx_windows"]["class_type"],
+            "MiniMaxH3ContextWindows"
+        );
+        assert_eq!(graph["ctx_windows"]["inputs"]["context_length"], 124);
+        assert_eq!(graph["ctx_windows"]["inputs"]["context_overlap"], 39);
+        assert_eq!(graph["ctx_windows"]["inputs"]["sequential_steps"], 6);
+        assert_eq!(graph["ctx_windows"]["inputs"]["carry_frames"], 5);
+        assert_eq!(
+            graph["ctx_windows"]["inputs"]["split_conds_to_windows"],
+            false
+        );
+        assert_eq!(graph["133"]["inputs"]["length"], 362);
+
+        // 2. LLM-written multi-step 15s order -> ConditioningCombine + split_conds_to_windows
+        let llm_json = json!({
+            "pictures": {},
+            "setting": ["朝のカフェで"],
+            "scene": "A cozy sunlit cafe interior.",
+            "steps": [
+                {"words": "マグカップを持ち上げ", "does": "She lifts the steaming mug.", "how": "Gently with both hands.", "seconds": 4.0},
+                {"words": "ゆっくり一口飲み", "does": "She takes a gentle sip.", "how": "Smiling warmly.", "seconds": 4.0},
+                {"words": "窓の外に手を振り", "does": "She waves toward the window.", "how": "Turning cheerfully.", "seconds": 4.0},
+                {"words": "楽しそうに笑う", "does": "She leans back and laughs softly.", "how": "Golden light fills the room.", "seconds": 3.0}
+            ],
+            "camera": "Smooth continuous tracking shot.",
+            "keeps": "Warm morning sunlight.",
+            "sounds": "Soft cafe murmur."
+        });
+        std::fs::write(rig.path("llm_reply"), llm_json.to_string()).unwrap();
+        let written_id = rig
+            .ordered(
+                Form::new()
+                    .text("setting", "朝のカフェで")
+                    .text(
+                        "instruction",
+                        "マグカップを持ち上げ、ゆっくり一口飲み、窓の外に手を振り、楽しそうに笑う",
+                    )
+                    .text("seconds", "15"),
+            )
+            .await;
+        let written_job = rig.reaches(&written_id, "done").await;
+        assert_eq!(written_job["seconds"], 15);
+        let posts = rig.posts("comfyui", "/prompt");
+        assert_eq!(
+            posts.len(),
+            2,
+            "second long video also runs as one ComfyUI prompt"
+        );
+        let g2 = &posts[1]["prompt"];
+        assert_eq!(g2["ctx_windows"]["class_type"], "MiniMaxH3ContextWindows");
+        assert_eq!(g2["ctx_windows"]["inputs"]["split_conds_to_windows"], true);
+        assert_eq!(g2["combine_2"]["class_type"], "ConditioningCombine");
+        assert_eq!(g2["combine_4"]["class_type"], "ConditioningCombine");
     }
 
     /// The label job `id` is under.
