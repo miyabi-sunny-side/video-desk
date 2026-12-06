@@ -597,3 +597,51 @@ it("without image-desk, nothing offers to hand a picture in", async () => {
     within(window_).queryByRole("button", { name: /image-desk へ預ける/ }),
   ).toBeNull();
 });
+
+it("where the still mode was, image-desk is opened and its finished pictures become keyframes; without it nothing is there", async () => {
+  desk.info.image_desk_url = "http://127.0.0.1:5020";
+  await ready(desk);
+  const modes = screen.getByRole("group", { name: "作成モード" });
+  expect(
+    within(modes)
+      .getAllByRole("radio")
+      .map((one) => one.closest("label")?.textContent?.trim()),
+  ).toEqual(["ラフ動画", "本動画カット"]);
+  const stills = screen.getByRole("group", { name: "静止画" });
+  const page = within(stills).getByRole("link", { name: "image-desk で作る" });
+  expect(page.getAttribute("href")).toBe(
+    `http://${window.location.hostname}:5020/`,
+  );
+  expect(page.getAttribute("target")).toBe("_blank");
+
+  await fireEvent.click(
+    within(stills).getByRole("button", { name: "完成画像から KF" }),
+  );
+  const window_ = dialog("キーフレームにする画像を選ぶ");
+  expect(stockTab(window_, "完成画像").getAttribute("aria-selected")).toBe(
+    "true",
+  );
+  await fireEvent.click(
+    await within(window_).findByRole("button", {
+      name: "ガチャ anima-turbo #12",
+    }),
+  );
+  await closed("キーフレームにする画像を選ぶ");
+  expect(imports()).toEqual([{ pictures: [12], label: "default" }]);
+  await waitFor(() =>
+    expect(
+      desk.asked.some(
+        (one) => one.method === "POST" && one.path === "/api/jobs/keyframe",
+      ),
+    ).toBe(true),
+  );
+  const brought = desk.asked.find(
+    (one) => one.method === "POST" && one.path === "/api/jobs/keyframe",
+  )!.body as FormData;
+  expect(brought.get("picture")).toBe(`asset:${copyOf(12)}`);
+
+  cleanup();
+  desk.info.image_desk = false;
+  await ready(desk);
+  expect(screen.queryByRole("group", { name: "静止画" })).toBeNull();
+});

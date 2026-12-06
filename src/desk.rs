@@ -3,12 +3,10 @@
 mod catalog;
 mod export;
 mod holding;
-mod templates;
 
 pub use catalog::{NewCatalogVideo, RefVideoOrder};
 pub use export::{At, Export, Step, Stopped, Unstarted};
 pub use holding::Unheld;
-pub use templates::{Taking, Told};
 
 use crate::{
     assets::{self, Asset, Library},
@@ -694,8 +692,8 @@ pub enum Refusal {
     NoSuchLabel,
     /// No model of that name is on offer for what is ordered.
     NoSuchModel,
-    /// The settings name no image model: the desk makes videos only.
-    StillsNotOffered,
+    /// A still was ordered: stills are made in image-desk now, and the desk makes videos only.
+    StillsMoved,
     /// A picture was handed in for a slot that what is ordered does not have.
     Misplaced(&'static str),
     /// Steps were ordered for a video: a video is ordered in one.
@@ -711,8 +709,6 @@ pub enum Refusal {
         step: usize,
         most: usize,
     },
-    /// An order of templates that cannot be made.
-    Templates(Templated),
     /// Video sampling steps outside `1..=MAX_SAMPLE_STEPS`.
     SampleStepsOutOfRange(u32),
     /// Video megapixels outside 0.1..=2.0.
@@ -820,22 +816,13 @@ pub enum RefmodManageError {
     Storage(String),
 }
 
-/// Why an order of templates was not taken.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Templated {
-    /// It came with more than its picture, its label and how many takes.
-    Alone,
-    /// A number of takes came without templates.
-    TakesAlone,
-    /// It has no picture to change.
-    BaseMissing,
-    /// A template it names is not one of its label's.
-    NoSuchTemplate,
-    /// The model of the template of this name is not on offer.
-    NotOffered(String),
-    /// It asks for so many takes: from 1 to this many.
-    Takes(u32),
-}
+/// Where the versions that made stills kept the templates of each label: `<label>.json` and a
+/// directory of their pictures, `<label>/`.
+const PHRASES: &str = "phrases";
+
+/// Why a still that was under way when the desk stopped is not made: stills are made in
+/// image-desk now.
+pub const STILLS_MOVED: &str = "stills are made in image-desk now: this take was not made";
 
 /// Why a job or one of its takes was not deleted, chosen, added to or stopped.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -848,18 +835,17 @@ pub enum Missing {
     NotOver,
     /// A take is to be made with a model that is not on offer for its job.
     NoSuchModel,
-    /// A take is to be made with another model than the steps of a still of templates have.
-    ModelsOfTemplates,
     /// An operation or option for videos alone was asked on a still.
     NotVideo,
     /// An operation for stills alone was asked on a video.
     NotStill,
+    /// A still was to be made again, refined, upscaled or cut out: stills are made in
+    /// image-desk now.
+    StillsMoved,
     /// A take cannot be refined, upscaled, or have its background removed further.
     NotRefinable,
     /// Video upscaling is not enabled in the settings.
     UpscaleNotOffered,
-    /// Still background removal is not enabled in the settings.
-    BackgroundRemovalNotOffered,
     /// Named upscaling preset is not in `upscale.choices`.
     NoSuchUpscalePreset,
     /// Custom video sampling steps outside `1..=MAX_SAMPLE_STEPS`.
@@ -935,13 +921,6 @@ struct Gone {
 pub enum Unchanged {
     NoSuchJob,
     Label(label::Refusal),
-    Template(crate::template::Refusal),
-    /// A flow of templates that is not kept.
-    Flow(crate::template::Untaken),
-    /// The settings offer no image model by that name.
-    NoSuchModel,
-    /// A picture added to a template could not be used, as that of an order is not.
-    Picture(Refusal),
     Storage(String),
 }
 
@@ -1036,6 +1015,8 @@ pub struct Desk {
     voice: Option<crate::voice::VoiceClient>,
     /// Optional decoupled still desk (`image-desk`) HTTP client: its shelf of finished pictures.
     image_shelf: Option<crate::image_desk::Client>,
+    /// The sections of the settings that are there but no longer used.
+    unused_settings: Vec<&'static str>,
     /// The video model ComfyUI holds, as far as the desk knows.
     held: Mutex<Held>,
     /// What the desk saw of ComfyUI's work before it queued its last prompt: what others have
@@ -1292,7 +1273,16 @@ fn kept(dir: &Path) -> std::io::Result<Vec<Job>> {
 impl Desk {
     /// Reads the jobs kept under `state`. What a stopped server left under way goes on when
     /// the worker runs ([`Desk::run`]).
-    pub fn open(config: Config, state: &Path) -> std::io::Result<Arc<Self>> {
+    pub fn open(mut config: Config, state: &Path) -> std::io::Result<Arc<Self>> {
+        // stills are made in image-desk now: the image models of the settings are not used
+        let mut unused_settings = Vec::new();
+        if config.image.take().is_some() {
+            unused_settings.push("image");
+            warn!(
+                "the settings name image models (image), which are no longer used: stills are \
+                 made in image-desk, whose finished pictures image_desk.url offers"
+            );
+        }
         let jobs_dir = state.join("jobs");
         let assets_dir = state.join(assets::DIR);
         let catalog_dir = state.join(crate::catalog::DIR);
@@ -1341,6 +1331,7 @@ impl Desk {
             comfy: Comfy::new(http.clone(), &config.comfyui),
             voice,
             image_shelf,
+            unused_settings,
             config,
             state_dir: state.to_owned(),
             jobs_dir,
@@ -1442,6 +1433,32 @@ impl Desk {
         let (id, file, display, kind, bytes, small) = prepared;
         self.register_asset_prepared(id, file, display, kind, &bytes, &small, label)
             .map_err(|e| Refusal::Storage(e.to_string()))
+    }
+
+    /// The templates a label kept of its stills, from the versions that made them, go with the
+    /// label, and their pictures.
+    fn drop_phrases(&self, id: &str) {
+        let not_there = |e: std::io::Error| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                Ok(())
+            } else {
+                Err(e)
+            }
+        };
+        let phrases = self.state_dir.join(PHRASES);
+        let gone = std::fs::remove_file(phrases.join(format!("{id}.json")))
+            .or_else(not_there)
+            .and_then(|()| std::fs::remove_dir_all(phrases.join(id)))
+            .or_else(not_there);
+        if let Err(e) = gone {
+            warn!(label = %id, "the templates of a removed label are left: {e}");
+        }
+    }
+
+    /// The sections of the settings that are there but no longer used (`image`).
+    #[must_use]
+    pub fn unused_settings(&self) -> &[&'static str] {
+        &self.unused_settings
     }
 
     /// The decoupled still desk (`image_desk.url`), when it is configured.
@@ -1679,6 +1696,15 @@ impl Desk {
                     take.phase = Phase::Queued;
                 }
             }
+            // a still that was being made when the desk stopped is not made any more
+            if job.kind == Kind::Still {
+                for take in &mut job.takes {
+                    if !take.phase.finished() {
+                        take.fail(Stage::Interrupted, STILLS_MOVED, now());
+                        changed = true;
+                    }
+                }
+            }
             if job.pictures_left
                 || job
                     .takes
@@ -1697,7 +1723,6 @@ impl Desk {
         if *shelf != known {
             self.keep_shelf(shelf)?;
         }
-        self.tidy_templates(shelf);
         Ok(())
     }
 
@@ -1999,7 +2024,7 @@ impl Desk {
             return Err(Unchanged::Storage(e.to_string()));
         }
         self.drop_exports(id);
-        self.drop_templates(id);
+        self.drop_phrases(id);
         drop(book);
         let mut lib = self.assets_lock();
         if lib.drop_label(id)
@@ -3134,7 +3159,7 @@ impl Desk {
                     return Err(Refusal::VideoOptionsNotOffered);
                 }
                 if self.config.image.is_none() {
-                    return Err(Refusal::StillsNotOffered);
+                    return Err(Refusal::StillsMoved);
                 }
                 for (slot, given) in [("first", &order.first), ("last", &order.last)] {
                     if given.is_some() {
@@ -3165,7 +3190,7 @@ impl Desk {
             }
             Kind::Still => {
                 let image = self.config.image.as_ref();
-                let image = image.ok_or(Refusal::StillsNotOffered)?;
+                let image = image.ok_or(Refusal::StillsMoved)?;
                 let asked = model::asked(&image.choices, &image.formerly, named);
                 (None, Some(asked.ok_or(Refusal::NoSuchModel)?.clone()))
             }
@@ -3174,16 +3199,11 @@ impl Desk {
 
     /// Takes an order: keeps its pictures and puts the job at the end of the queue.
     pub async fn order(&self, order: Order) -> Result<Job, Refusal> {
-        // a still is ordered in its steps: a setting would be left out
-        if order.kind == Kind::Still && !order.setting.trim().is_empty() {
-            Err(Refusal::SettingNotTaken)
-        } else if !order.templates.is_empty() {
-            self.order_templates(order).await
-        } else if order.takes.is_some() {
-            Err(Refusal::Templates(Templated::TakesAlone))
-        } else {
-            self.order_words(order).await
+        // stills, of words or of templates, are made in image-desk now
+        if order.kind == Kind::Still || !order.templates.is_empty() || order.takes.is_some() {
+            return Err(Refusal::StillsMoved);
         }
+        self.order_words(order).await
     }
 
     /// Takes an order of words: keeps its pictures and puts the job at the end of the queue.
@@ -3725,6 +3745,9 @@ impl Desk {
             .iter_mut()
             .find(|job| job.id == id)
             .ok_or(Missing::NoSuchJob)?;
+        if job.kind == Kind::Still {
+            return Err(Missing::StillsMoved);
+        }
         if new.sample_steps.is_some()
             || new.megapixels.is_some()
             || !new.ref_image_size.is_default()
@@ -3747,10 +3770,6 @@ impl Desk {
             NewSeed::Fresh => None,
             NewSeed::Given(seed) => Some(seed),
         };
-        // each step of a still of templates is made with its template's model
-        if job.templated() && !new.models.is_empty() {
-            return Err(Missing::ModelsOfTemplates);
-        }
         if !(1..=MAX_ROUNDS).contains(&new.count) {
             return Err(Missing::CountOutOfRange(MAX_ROUNDS));
         }
@@ -3818,6 +3837,9 @@ impl Desk {
             .iter_mut()
             .find(|job| job.id == id)
             .ok_or(Missing::NoSuchJob)?;
+        if job.kind == Kind::Still {
+            return Err(Missing::StillsMoved);
+        }
         let before = job.clone();
         job.retake(n, now_micros(), now())?;
         // the LLM is writing for the job: the take waits for its prompts with the others
@@ -4780,7 +4802,7 @@ impl Desk {
                         .and_then(|img| img.upscale.as_ref())
                         .is_none()
                     {
-                        return Err(Missing::UpscaleNotOffered);
+                        return Err(Missing::StillsMoved);
                     }
                     let source = job.take(n).ok_or(Missing::NoSuchTake)?;
                     if source.phase != Phase::Done || source.video.is_none() {
@@ -4836,7 +4858,7 @@ impl Desk {
             .and_then(|img| img.background_removal.as_ref())
             .is_none()
         {
-            return Err(Missing::BackgroundRemovalNotOffered);
+            return Err(Missing::StillsMoved);
         }
         let mut book = self.lock();
         let job = book

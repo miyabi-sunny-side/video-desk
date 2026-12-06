@@ -40,7 +40,6 @@
     onplayfrom,
     onmovekf,
     onreorderkf,
-    onrefineStill,
     onrefine,
     onupscale,
     oncopystyle,
@@ -82,8 +81,6 @@
     onmovekf: (id: string, delta: -1 | 1) => void;
     /** Moves keyframe `fromId` directly onto the slot of `toId` via drag-and-drop. */
     onreorderkf?: (fromId: string, toId: string) => void;
-    /** Sends a keyframe still into もう 1 段補正 (still repair). */
-    onrefineStill?: (kf: Job, takeN: number) => void;
     /** Refines a draft video cut take (optionally chained with 2x upscale). */
     onrefine?: (cut: Job, takeN: number, opts?: { upscale?: boolean }) => void;
     /** 2x upscales a finished full-step video cut take. */
@@ -279,9 +276,6 @@
       case "gacha":
         ongacha(kf);
         break;
-      case "refine-still":
-        onrefineStill?.(kf, at.n);
-        break;
       case "bridge":
         if (entry.nextKeyframe) {
           onbridge(kf, entry.nextKeyframe);
@@ -381,8 +375,6 @@
         index: entry.index,
         total: board.entries.length,
         nextKf: entry.nextKeyframe,
-        stillsOffered:
-          (info?.image_models.length ?? 0) > 0 && Boolean(onrefineStill),
       }).map((item) =>
         "separator" in item
           ? item

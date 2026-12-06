@@ -38,11 +38,9 @@ describe("kfMenuEntries", () => {
       index: 2,
       total: 3,
       nextKf,
-      stillsOffered: true,
     });
     expect(actionsOf<KfMenuAction>(entries)).toEqual([
       "gacha",
-      "refine-still",
       "bridge",
       "copy-style",
       "save",
@@ -79,7 +77,6 @@ describe("kfMenuEntries", () => {
       index: 1,
       total: 1,
       nextKf: null,
-      stillsOffered: false,
     });
     expect(actionsOf<KfMenuAction>(single)).toEqual([
       "gacha",
@@ -101,7 +98,6 @@ describe("kfMenuEntries", () => {
       index: 1,
       total: 2,
       nextKf: jobFrom("jobs.still", { id: "kf2", milestone: true }),
-      stillsOffered: true,
     });
     const up = firstOfTwo.find(
       (e) => !("separator" in e) && e.action === "move-up",

@@ -250,7 +250,7 @@ export function destinations(kind: Kind): Place[] {
 }
 
 export function emptyDraft(info: Info): Draft {
-  const imageModel = info.default_image_model ?? "";
+  const imageModel = "";
   return {
     mode: "gacha",
     kind: "video",
@@ -299,17 +299,9 @@ export function untouched(draft: Draft): boolean {
   return !written && !picked && draft.steps.every(blank);
 }
 
-/** What the form orders for a draft of `kind`: a still only where the desk offers stills. A still can be put back into the form of a desk whose settings name no image model any more. */
-export function formKind(kind: Kind, info: Info): Kind {
-  return info.image_models.length > 0 ? kind : "video";
-}
-
-/** How many reference pictures the order of the draft takes, in its row `row` for a still: a still counts the picture each row changes among its pictures, the one the row before made for a row after the first. */
-export function refsRoom(draft: Draft, info: Info, row = 0): number {
-  if (draft.kind !== "still") {
-    return info.max_refs;
-  }
-  return info.max_still_pictures - (row > 0 || draft.first ? 1 : 0);
+/** How many reference pictures the order of a video takes. */
+export function refsRoom(info: Info): number {
+  return info.max_refs;
 }
 
 /**
@@ -332,23 +324,6 @@ export function modelFor(job: Job, info: Info, otherwise: string): string {
         model.scheduler === made.scheduler,
     ) ??
     sameFile[0];
-  return still ? still.name : otherwise;
-}
-
-/**
- * The name of the image model a still is made with once more: its own, as far as it is
- * still on offer, else `otherwise`. As for a video model, a model is its file.
- */
-export function imageModelFor(job: Job, info: Info, otherwise: string): string {
-  const made = job.image_model;
-  if (!made) {
-    return otherwise;
-  }
-  const sameFile = info.image_models.filter(
-    (model) => model.unet === made.unet,
-  );
-  const still =
-    sameFile.find((model) => model.name === made.name) ?? sameFile[0];
   return still ? still.name : otherwise;
 }
 
@@ -394,18 +369,12 @@ export function madeWith(job: Job, seed = true): string {
 /**
  * A new draft from a job: its words and settings. Its pictures come as copies the page
  * fetches ({@link wanted}). The words are the ones the job was ordered with, whatever
- * prompt it was made with: ordered, they have the LLM write a new one. `model` and
- * `imageModel`: the ones the form shows, for a job whose own is not on offer, or that is of
- * the other kind.
+ * prompt it was made with: ordered, they have the LLM write a new one. `model`: the one the
+ * form shows, for a job whose own is not on offer. A still, which image-desk makes now, comes
+ * back as a video that begins from the picture it changed.
  */
-export function draftFrom(
-  job: Job,
-  info: Info,
-  model: string,
-  imageModel: string = info.default_image_model ?? "",
-): Draft {
+export function draftFrom(job: Job, info: Info, model: string): Draft {
   const pickedModel = modelFor(job, info, model);
-  const pickedImageModel = imageModelFor(job, info, imageModel);
   const shownTake = job.takes.find((take) => take.n === job.take);
   const draftQuality = shownTake ? takeQualityOpts(job, shownTake) : {};
   const mode = createModeFromJob(job);
@@ -417,7 +386,7 @@ export function draftFrom(
       : null;
   return {
     mode,
-    kind: job.kind,
+    kind: "video",
     // a video from before the setting has all of its words in its timeline
     setting: directClips ? "" : (job.setting ?? ""),
     instruction: directClips ? directClips.join("\n---\n") : job.instruction,
@@ -438,8 +407,8 @@ export function draftFrom(
     seed: "",
     model: pickedModel,
     models: [pickedModel],
-    imageModel: pickedImageModel,
-    imageModels: pickedImageModel ? [pickedImageModel] : [],
+    imageModel: "",
+    imageModels: [],
     quality:
       job.kind === "video"
         ? qualityPresetFrom({
@@ -512,11 +481,7 @@ export function draftFrom(
     first: null,
     last: null,
     refs: [],
-    // the pictures of its steps come as copies, as its own do
-    steps: (job.steps ?? []).map((step) => ({
-      instruction: step.instruction,
-      refs: [],
-    })),
+    steps: [],
   };
 }
 
@@ -526,12 +491,7 @@ export function draftFrom(
  * with no timeline and a fresh seed. The last frame goes where it begins, and the reference pictures come as
  * copies ({@link wanted}): the page puts them in.
  */
-export function followFrom(
-  job: Job,
-  info: Info,
-  model: string,
-  imageModel?: string,
-): Draft {
+export function followFrom(job: Job, info: Info, model: string): Draft {
   const {
     controlVideo: _controlVideo,
     controlVideoUrl: _controlVideoUrl,
@@ -551,7 +511,7 @@ export function followFrom(
     speechVoiceId: _speechVoiceId,
     speechStart: _speechStart,
     ...rest
-  } = draftFrom(job, info, model, imageModel);
+  } = draftFrom(job, info, model);
   return {
     ...rest,
     mode: "gacha",
@@ -913,18 +873,12 @@ export function unready(draft: Draft, info: Info): string | null {
   if (gone !== null) {
     return goneText(gone);
   }
-  // the reference pictures stay in the form when what is ordered is changed, and a
-  // picture to change takes the place of one: more may be there than this order takes. A
-  // still's first row that says nothing is not sent, nor its pictures
-  const room = refsRoom(draft, info);
-  const held = draft.kind === "still" && !says(draft) ? 0 : draft.refs.length;
-  const over = held - room;
+  // the reference pictures stay in the form when what is ordered is changed: more may be
+  // there than this order takes
+  const room = refsRoom(info);
+  const over = draft.refs.length - room;
   if (over > 0) {
-    const based =
-      draft.kind === "still" && draft.first
-        ? `${placeName("first", "still")}が在る時、`
-        : "";
-    return `${based}設定画は ${room} 枚までです（${over} 枚を外してください）`;
+    return `設定画は ${room} 枚までです（${over} 枚を外してください）`;
   }
   if (
     draft.kind === "video" &&

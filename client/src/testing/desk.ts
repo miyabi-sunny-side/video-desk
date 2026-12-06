@@ -15,7 +15,6 @@ import {
   type DeskLabel,
   type Deposited,
   type Export,
-  type Flow,
   type Hold,
   type Holding,
   type ImageModel,
@@ -27,7 +26,6 @@ import {
   type RefmodItem,
   type Shape,
   type Take,
-  type Template,
 } from "../lib/api";
 
 /** An answer of the real desk: what was asked, and what came back (its body when it is JSON). */
@@ -217,16 +215,6 @@ const ROUTES = [
   "POST /api/labels/{}/export",
   "DELETE /api/labels/{}/export",
   "PUT /api/labels/{}/order",
-  "GET /api/labels/{}/templates",
-  "POST /api/labels/{}/templates",
-  "PUT /api/labels/{}/templates/order",
-  "PATCH /api/labels/{}/templates/{}",
-  "DELETE /api/labels/{}/templates/{}",
-  "POST /api/labels/{}/templates/{}/pictures",
-  "PUT /api/labels/{}/templates/{}/pictures/order",
-  "DELETE /api/labels/{}/templates/{}/pictures/{}",
-  "GET /api/labels/{}/flow",
-  "PUT /api/labels/{}/flow",
   "GET /api/jobs",
   "POST /api/jobs",
   "POST /api/jobs/keyframe",
@@ -239,7 +227,6 @@ const ROUTES = [
   "POST /api/jobs/{}/takes/{}/retake",
   "POST /api/jobs/{}/takes/{}/refine",
   "POST /api/jobs/{}/takes/{}/upscale",
-  "POST /api/jobs/{}/takes/{}/remove-background",
   "POST /api/jobs/{}/takes/{}/ripple",
   "GET /api/jobs/{}/pictures/{}",
   "GET /api/jobs/{}/takes/{}/still",
@@ -403,13 +390,6 @@ export function fakeDesk(options: { info?: string } = {}) {
   const stocked = new Map<string, Asset[]>();
   const asked: Asked[] = [];
   const strays: string[] = [];
-  /** The templates of each label, by its id. */
-  const templates = new Map<string, Template[]>();
-  /** The flow of templates each label keeps, by its id. */
-  const flows = new Map<string, Flow>();
-  let templatesMade = 0;
-  /** How many pictures were added to templates: each is named by its number. */
-  let picturesAdded = 0;
   let assetsMade = 0;
   /** Those who hold the queue, in the order they began to. */
   const holds: Hold[] = [];
@@ -529,9 +509,7 @@ export function fakeDesk(options: { info?: string } = {}) {
    */
   function modelNamed(one: Job, name: string): Model | ImageModel | undefined {
     if (one.kind === "still") {
-      return structuredClone(
-        info.image_models.find((model) => model.name === name),
-      );
+      return undefined;
     }
     const model = structuredClone(
       info.models.find((each) => each.name === name),
@@ -753,71 +731,6 @@ export function fakeDesk(options: { info?: string } = {}) {
       return then(one, call);
     };
   const labelOf = (call: Call) => decodeURIComponent(call.parts[3]);
-  /** The templates of the label the path names. */
-  const templatesOf = (call: Call) => {
-    const id = labelOf(call);
-    if (!templates.has(id)) {
-      templates.set(id, []);
-    }
-    return templates.get(id)!;
-  };
-  /** The templates of a label as the desk answers them after sample `name`. */
-  const templatesAnswer = (name: string, list: Template[]) =>
-    answer(status(name), { templates: structuredClone(list) });
-  /** Whether a template other than `id` among `list` has the name `name`, as the desk compares them. */
-  const takenBy = (list: Template[], name: string | undefined, id = "") =>
-    name !== undefined &&
-    list.some((one) => one.name === name.trim() && one.id !== id);
-  const templateTaken = () =>
-    answer(
-      status("refused.template-taken"),
-      sample("refused.template-taken").body,
-    );
-
-  /** A still ordered of a picture by templates of its label (`templates`, in their order), as the desk makes one: its steps are the templates, each with its model. */
-  function orderedOfTemplates(form: FormData): Response {
-    const label = String(form.get("label") ?? "default");
-    const list = templates.get(label) ?? [];
-    const chosen = form
-      .getAll("templates")
-      .map((id) => list.find((one) => one.id === id));
-    if (chosen.some((one) => one === undefined)) {
-      strays.push(`an order of templates the label does not keep: ${label}`);
-      return answer(404);
-    }
-    const [first, ...rest] = chosen as Template[];
-    const modelOf = (one: Template) =>
-      structuredClone(
-        info.image_models.find((model) => model.name === one.model),
-      );
-    const one = made(kept("ordered.templates"), first.name);
-    one.label = label;
-    one.templates = form.getAll("templates").map(String);
-    one.prompt = first.prompt;
-    one.image_model = modelOf(first) ?? one.image_model;
-    // copies of the templates' pictures, under the names of their slots in the job
-    const copies = (refs: Picture[], file: (n: number) => string) =>
-      refs.map((picture, n) => ({
-        ...structuredClone(picture),
-        file: file(n + 1),
-      }));
-    one.steps = rest.map((step, k) => ({
-      instruction: step.name,
-      refs: copies(step.refs, (n) => `step${k + 2}-ref${n}.png`),
-      prompt: step.prompt,
-      model: modelOf(step),
-    }));
-    const { base } = picturesOf(form);
-    one.pictures = {
-      first: null,
-      last: null,
-      base,
-      refs: copies(first.refs, (n) => `ref${n}.png`),
-    };
-    jobs.push(one);
-    return answer(status("ordered.templates"), one);
-  }
-
   const handlers: Record<(typeof ROUTES)[number], Handler> = {
     "GET /api/info": () => answer(status("info"), info),
     "GET /api/labels": () =>
@@ -887,140 +800,6 @@ export function fakeDesk(options: { info?: string } = {}) {
         videos: listed(order),
       });
     },
-    "GET /api/labels/{}/templates": (call) =>
-      templatesAnswer("templates", templatesOf(call)),
-    "POST /api/labels/{}/templates": (call) => {
-      const list = templatesOf(call);
-      const asked = call.body as {
-        job: string;
-        take: number;
-        name: string;
-        prompt?: string;
-        model?: string;
-      };
-      if (takenBy(list, asked.name)) {
-        return templateTaken();
-      }
-      const from = job(asked.job);
-      const take = from?.takes.find((one) => one.n === asked.take);
-      templatesMade += 1;
-      const one: Template = {
-        id: `template-${templatesMade}`,
-        name: asked.name.trim(),
-        prompt: (asked.prompt ?? take?.prompt ?? "").trim(),
-        model: asked.model ?? take?.image_model?.name ?? null,
-        offered: true,
-        refs: structuredClone(from?.pictures.refs ?? []),
-      };
-      list.push(one);
-      return answer(status("template-added"), {
-        template: one.id,
-        templates: structuredClone(list),
-      });
-    },
-    "PUT /api/labels/{}/templates/order": (call) => {
-      const list = templatesOf(call);
-      const { templates: ids } = call.body as { templates: string[] };
-      const named = ids
-        .map((id) => list.find((one) => one.id === id))
-        .filter((one) => one !== undefined);
-      const order = [...named, ...list.filter((one) => !named.includes(one))];
-      list.splice(0, list.length, ...order);
-      return templatesAnswer("templates-arranged", list);
-    },
-    "PATCH /api/labels/{}/templates/{}": (call) => {
-      const list = templatesOf(call);
-      const one = list.find((each) => each.id === call.parts[5]);
-      const change = call.body as {
-        name?: string;
-        prompt?: string;
-        model?: string;
-      };
-      if (takenBy(list, change.name, one?.id)) {
-        return templateTaken();
-      }
-      Object.assign(one ?? {}, {
-        ...(change.name === undefined ? {} : { name: change.name.trim() }),
-        ...(change.prompt === undefined
-          ? {}
-          : { prompt: change.prompt.trim() }),
-        ...(change.model === undefined
-          ? {}
-          : { model: change.model, offered: true }),
-      });
-      return templatesAnswer("template-changed", list);
-    },
-    "DELETE /api/labels/{}/templates/{}": (call) => {
-      const list = templatesOf(call);
-      list.splice(
-        list.findIndex((each) => each.id === call.parts[5]),
-        1,
-      );
-      return templatesAnswer("template-removed", list);
-    },
-    "POST /api/labels/{}/templates/{}/pictures": (call) => {
-      const list = templatesOf(call);
-      const one = list.find((each) => each.id === call.parts[5]);
-      if (!one) {
-        strays.push(`no template ${call.parts[5]}`);
-        return answer(404);
-      }
-      for (const given of (call.body as FormData).getAll("ref")) {
-        picturesAdded += 1;
-        const tail = typeof given === "string" ? given.split("/").pop() : null;
-        one.refs.push({
-          file: `ref-${picturesAdded}.png`,
-          width: 80,
-          height: 40,
-          name: typeof given === "string" ? (tail ?? given) : given.name,
-        });
-      }
-      return templatesAnswer("template-pictures-added", list);
-    },
-    "PUT /api/labels/{}/templates/{}/pictures/order": (call) => {
-      const list = templatesOf(call);
-      const one = list.find((each) => each.id === call.parts[5]);
-      const { refs: files } = call.body as { refs: string[] };
-      if (one) {
-        const named = files
-          .map((file) => one.refs.find((each) => each.file === file))
-          .filter((each) => each !== undefined);
-        one.refs = [
-          ...named,
-          ...one.refs.filter((each) => !named.includes(each)),
-        ];
-      }
-      return templatesAnswer("template-pictures-arranged", list);
-    },
-    "DELETE /api/labels/{}/templates/{}/pictures/{}": (call) => {
-      const list = templatesOf(call);
-      const one = list.find((each) => each.id === call.parts[5]);
-      const file = decodeURIComponent(call.parts[7]);
-      if (one) {
-        one.refs = one.refs.filter((each) => each.file !== file);
-      }
-      return templatesAnswer("template-picture-removed", list);
-    },
-    "GET /api/labels/{}/flow": (call) => {
-      const list = templatesOf(call);
-      const kept = flows.get(labelOf(call)) ?? sample<Flow>("flow").body;
-      const templates = kept.templates.filter((id) =>
-        list.some((one) => one.id === id),
-      );
-      return answer(status("flow"), { ...kept, templates });
-    },
-    "PUT /api/labels/{}/flow": (call) => {
-      const list = templatesOf(call);
-      const asked = call.body as Flow;
-      const kept = {
-        templates: asked.templates.filter((id) =>
-          list.some((one) => one.id === id),
-        ),
-        takes: asked.takes,
-      };
-      flows.set(labelOf(call), kept);
-      return answer(status("flow-kept"), kept);
-    },
     "GET /api/jobs": ({ query }) => {
       const under = jobs.filter(
         (one) => one.label === (query.get("label") ?? "default"),
@@ -1033,15 +812,19 @@ export function fakeDesk(options: { info?: string } = {}) {
     },
     "POST /api/jobs": ({ body }) => {
       const form = body as FormData;
-      if (form.has("templates")) {
-        return orderedOfTemplates(form);
+      // a still is made in image-desk now: the desk takes no order for one
+      if (
+        form.get("kind") === "still" ||
+        form.has("templates") ||
+        form.has("takes")
+      ) {
+        return answer(status("refused.still"), sample("refused.still").body);
       }
-      const still = form.get("kind") === "still";
       const instruction = String(form.get("instruction") ?? "");
       const prompt = String(form.get("prompt") ?? "");
       // a video ordered with a prompt and no words: its words are the prompt
-      const raw = !still && instruction.trim() === "" && prompt.trim() !== "";
-      const ordered = still ? "ordered.still" : raw ? "ordered.raw" : "ordered";
+      const raw = instruction.trim() === "" && prompt.trim() !== "";
+      const ordered = raw ? "ordered.raw" : "ordered";
       const one = made(kept(ordered), raw ? prompt : instruction);
       one.label = String(form.get("label") ?? "default");
       if (form.has("setting")) {
@@ -1063,29 +846,22 @@ export function fakeDesk(options: { info?: string } = {}) {
       const multiModels = form.getAll("models").map(String);
       const firstModelName =
         multiModels[0] ?? (form.get("model") as string | null);
-      if (still) {
-        one.image_model =
-          info.image_models.find((model) => model.name === firstModelName) ??
-          one.image_model;
-      } else {
-        one.model =
-          info.models.find((model) => model.name === firstModelName) ??
-          one.model;
-      }
+      one.model =
+        info.models.find((model) => model.name === firstModelName) ?? one.model;
       ownModels(one.takes, template, one);
       const stepsStr = form.get("steps");
       const mpStr = form.get("megapixels");
       const refSizeStr = form.get("ref_image_size");
       const sampleSteps =
-        !still && typeof stepsStr === "string" && stepsStr.trim() !== ""
+        typeof stepsStr === "string" && stepsStr.trim() !== ""
           ? Number(stepsStr)
           : undefined;
       const megapixels =
-        !still && typeof mpStr === "string" && mpStr.trim() !== ""
+        typeof mpStr === "string" && mpStr.trim() !== ""
           ? Number(mpStr)
           : undefined;
       const refImageSize =
-        !still && typeof refSizeStr === "string" && refSizeStr.trim() === "max"
+        typeof refSizeStr === "string" && refSizeStr.trim() === "max"
           ? ("max" as const)
           : undefined;
       if (sampleSteps !== undefined) {
@@ -1105,20 +881,19 @@ export function fakeDesk(options: { info?: string } = {}) {
         .getAll("refmod")
         .map((v) => String(v).trim())
         .filter((v) => v !== "");
-      if (!still && refmodNames.length > 0) {
+      if (refmodNames.length > 0) {
         one.refmods = [...new Set(refmodNames)];
       }
       const loraNames = form
         .getAll("lora")
         .map((v) => String(v).trim())
         .filter((v) => v !== "");
-      if (!still && loraNames.length > 0) {
+      if (loraNames.length > 0) {
         one.loras = [...new Set(loraNames)];
       }
       const betweenFirst = form.get("between_first");
       const betweenLast = form.get("between_last");
       if (
-        !still &&
         typeof betweenFirst === "string" &&
         betweenFirst.trim() !== "" &&
         typeof betweenLast === "string" &&
@@ -1128,10 +903,9 @@ export function fakeDesk(options: { info?: string } = {}) {
       }
       const cutFlag = form.get("cut");
       if (
-        !still &&
-        (one.between !== undefined ||
-          (typeof cutFlag === "string" &&
-            ["true", "1", "on"].includes(cutFlag.trim().toLowerCase())))
+        one.between !== undefined ||
+        (typeof cutFlag === "string" &&
+          ["true", "1", "on"].includes(cutFlag.trim().toLowerCase()))
       ) {
         one.cut = true;
       }
@@ -1143,10 +917,7 @@ export function fakeDesk(options: { info?: string } = {}) {
       const baseModels =
         multiModels.length > 0
           ? multiModels
-          : [
-              firstModelName ??
-                (still ? (info.default_image_model ?? "") : info.default_model),
-            ];
+          : [firstModelName ?? info.default_model];
       const extraModels: string[] = [];
       for (let r = 0; r < rounds; r += 1) {
         for (let m = 0; m < baseModels.length; m += 1) {
@@ -1166,9 +937,7 @@ export function fakeDesk(options: { info?: string } = {}) {
             model: one.model,
             image_model: one.image_model,
           });
-          if (model && still) {
-            take.image_model = model as ImageModel;
-          } else if (model) {
+          if (model) {
             take.model = model as Model;
           }
           if (sampleSteps !== undefined) {
@@ -1189,7 +958,7 @@ export function fakeDesk(options: { info?: string } = {}) {
         .getAll("clip_prompt")
         .map((v) => String(v).trim())
         .filter((v) => v !== "");
-      if (clipPrompts.length > 0 && !still) {
+      if (clipPrompts.length > 0) {
         one.prompt = clipPrompts[0];
         one.clip_prompts = clipPrompts;
         one.wording = "given";
@@ -1510,26 +1279,6 @@ export function fakeDesk(options: { info?: string } = {}) {
       one.last_take = take.n;
       return answer(status("upscaled"), one);
     }),
-    "POST /api/jobs/{}/takes/{}/remove-background": withJob(
-      (one, { parts }) => {
-        const source = one.takes.find((take) => take.n === Number(parts[5]));
-        if (!source) {
-          return answer(404);
-        }
-        const added = kept("cutout").takes.at(-1)!;
-        const take: Take = stamped({
-          ...added,
-          n: one.last_take + 1,
-          seed: source.seed,
-          model: source.model,
-          image_model: source.image_model,
-          cutout_from: source.n,
-        });
-        one.takes.push(take);
-        one.last_take = take.n;
-        return answer(status("cutout"), one);
-      },
-    ),
     "POST /api/jobs/{}/takes/{}/ripple": withJob((one, { parts, body }) => {
       const n = Number(parts[5]);
       const source = one.takes.find((take) => take.n === n);
@@ -2383,24 +2132,6 @@ export function fakeDesk(options: { info?: string } = {}) {
       become(one, kept(`jobs.${state}`));
     },
     label,
-    /** The templates of each label, by its id: as a test puts them, and as the page changed them. */
-    templates,
-    /** Has label `id` keep templates, each of a name and what else a test gives it, after those it keeps. */
-    keeps(id: string, ...kept: (Partial<Template> & { name: string })[]) {
-      const list = templates.get(id) ?? [];
-      for (const one of kept) {
-        templatesMade += 1;
-        list.push({
-          id: `template-${templatesMade}`,
-          prompt: `Make <image1> look like ${one.name}.`,
-          model: info.image_models[0]?.name ?? null,
-          offered: true,
-          refs: [],
-          ...one,
-        });
-      }
-      templates.set(id, list);
-    },
     /** Holds the queue for `by`, as an agent does with the desk's API: for `minutes`, or with `null` until it is lifted. */
     holdBy(by: string, reason: string, minutes: number | null = 30): Hold {
       return put("hold.agent", by, reason, minutes);

@@ -1,0 +1,79 @@
+{
+  "id": "20261204-144940-c7e3",
+  "created_unix": 1796363380,
+  "created_micros": 1796363380499873,
+  "instruction": "猫が振り向く",
+  "raw": false,
+  "seconds": 0,
+  "shape": "wide",
+  "pictures": {
+    "first": null,
+    "last": null,
+    "base": null,
+    "refs": []
+  },
+  "prompt": "Make it: 猫が振り向く. Keep the light. A plain photograph.",
+  "wording": "written",
+  "label": "20261204-144940-ebbd",
+  "place": 1,
+  "model": null,
+  "kind": "still",
+  "image_model": {
+    "name": "画像 A",
+    "family": "minimax-h3-image",
+    "unet": "image-a.safetensors",
+    "text_encoder": "te.safetensors",
+    "vae": "image-a-vae.safetensors",
+    "sampler": "euler",
+    "steps": 6,
+    "scheduler": "simple",
+    "sigmas": null,
+    "megapixels": 2.0
+  },
+  "steps": [
+    {
+      "instruction": "帽子をかぶせる",
+      "refs": [
+        {
+          "file": "step2-ref1.png",
+          "width": 18,
+          "height": 32,
+          "name": "hat.png",
+          "asset": "50497b2131787e42"
+        }
+      ],
+      "prompt": "<Picture 1> shows the thing 1. <Picture 2> shows the thing 2. Make it: 帽子をかぶせる. It looks new. Keep the light. Everything else stays."
+    },
+    {
+      "instruction": "背景を夜にする",
+      "refs": [],
+      "prompt": "<Picture 1> shows the thing 1. Make it: 背景を夜にする. It looks new. Keep the light. Everything else stays."
+    }
+  ],
+  "takes": [
+    {
+      "n": 1,
+      "asked_micros": 1796363380499873,
+      "seed": 4977014442748017,
+      "phase": "done",
+      "phase_since_unix": 1796363380,
+      "waiting_for": [],
+      "failure": null,
+      "video": "still.png",
+      "took": {
+        "writing": 0.006770385,
+        "waiting": null,
+        "swapping": null,
+        "generating": 0.005496906
+      },
+      "prompt_id": "2e539643-519e-8dac-b58d-0f365a282bd7",
+      "sends": 1,
+      "midway": [
+        "still-step1.png",
+        "still-step2.png"
+      ]
+    }
+  ],
+  "chosen": null,
+  "last_take": 1
+}

@@ -111,45 +111,6 @@ video:
     steps: 6
     sampler: lcm
     scheduler: simple
-image:
-  megapixels: 2
-  choices:
-    - name: 画像 A
-      family: minimax-h3-image
-      unet: image-a.safetensors
-      text_encoder: te.safetensors
-      vae: image-a-vae.safetensors
-      steps: 6
-      sampler: euler
-      scheduler: simple
-    - name: 画像 B（名前の長い、もう 1 つの系統のもの）
-      family: p-h3-image
-      unet: image-b.safetensors
-      text_encoder: image-b-te.safetensors
-      vae: image-b-vae.safetensors
-      sampler: euler
-      sigmas: [1.0, 0.9, 0.5, 0.0]
-    - name: 画像 Q
-      family: qwen-image-2.1
-      unet: image-q.safetensors
-      text_encoder: image-q-te.safetensors
-      vae: image-q-vae.safetensors
-      sampler: euler
-      sigmas: [1.0, 0.9, 0.5, 0.0]
-      pixel_head: head.safetensors
-    - name: 画像 Q 35（多い step で丁寧に作る、名前の長いもの）
-      family: qwen-image-2.1
-      unet: image-q-full.safetensors
-      text_encoder: image-q-te.safetensors
-      vae: image-q-vae.safetensors
-      sampler: er_sde
-      steps: 35
-      scheduler: simple
-      cfg: 5
-      megapixels: 1
-      loras:
-        - file: look.safetensors
-          strength: 0.8
 upscale:
   unet: seedvr2_7b_int8_convrot.safetensors
   draft_unet: seedvr2_3b_int8_convrot.safetensors
@@ -171,12 +132,6 @@ upscale:
 const MODEL_B: &str = "本体 B（丁寧に作る・名前の長いもの）";
 /// The third video model: its name is 27 letters, digits, dots and hyphens.
 const MODEL_C: &str = "model-c-2.1-long-name-quant";
-/// The second of the image models: its name is a long one.
-const IMAGE_B: &str = "画像 B（名前の長い、もう 1 つの系統のもの）";
-/// The models of the third family: the one reads its pictures under `<image1>`, as does the
-/// other, whose name is a long one.
-const IMAGE_Q: &str = "画像 Q";
-const IMAGE_Q_FULL: &str = "画像 Q 35（多い step で丁寧に作る、名前の長いもの）";
 
 /// Starts a desk for the page tests, with two local assets and ffmpeg.
 async fn start_desk() -> Rig {
@@ -241,9 +196,8 @@ async fn add_asset(desk: &Rig, name: &str, label_id: Option<&str>, bytes: Vec<u8
 
 // ---- the desk's API: what a group begins with ----
 
-/// Orders a video (or with `("kind", "still")`, a still) with these fields, under the label
-/// they name or the default one, and waits until it is made, or has failed. Answers with the
-/// job's id.
+/// Orders a video with these fields, under the label they name or the default one, and waits
+/// until it is made, or has failed. Answers with the job's id.
 async fn made(desk: &Rig, fields: &[(&str, &str)]) -> String {
     let id = ordered(desk, fields).await;
     let label = fields
@@ -266,6 +220,31 @@ async fn made(desk: &Rig, fields: &[(&str, &str)]) -> String {
         assert!(Instant::now() < deadline, "{fields:?}: {phase:?}");
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
+}
+
+/// Brings a picture in as a still under the default label, as a frame of a video comes in: a
+/// candidate, not yet a keyframe, called `title`. Stills are made in image-desk now. Answers
+/// with its id.
+async fn still(desk: &Rig, title: &str) -> String {
+    let part = reqwest::multipart::Part::bytes(png(32, 18))
+        .file_name("still.png")
+        .mime_str("image/png")
+        .unwrap();
+    let form = reqwest::multipart::Form::new()
+        .text("label", "default")
+        .text("title", title.to_owned())
+        .text("milestone", "false")
+        .part("picture", part);
+    let answer = desk
+        .http
+        .post(desk.url("/api/jobs/keyframe"))
+        .multipart(form)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status(), 201, "the still {title}");
+    let job: Value = answer.json().await.unwrap();
+    job["id"].as_str().unwrap().to_owned()
 }
 
 /// Orders with these fields, as another page would, and answers with the job's id at once.

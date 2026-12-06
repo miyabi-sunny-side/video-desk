@@ -78,7 +78,6 @@ import jobsStillAgain from "./samples/jobs.still-again.json";
 import jobsStillFailed from "./samples/jobs.still-failed.json";
 import jobsStillSteps from "./samples/jobs.still-steps.json";
 import jobsStillTakes from "./samples/jobs.still-takes.json";
-import jobsStillTakesMaking from "./samples/jobs.still-takes-making.json";
 import jobsStillTakesStopped from "./samples/jobs.still-takes-stopped.json";
 import jobsThreeTakes from "./samples/jobs.three-takes.json";
 import jobsThreeTakesChosen from "./samples/jobs.three-takes-chosen.json";
@@ -94,7 +93,6 @@ import moved from "./samples/moved.json";
 import order from "./samples/order.json";
 import ordered from "./samples/ordered.json";
 import orderedRaw from "./samples/ordered.raw.json";
-import orderedStill from "./samples/ordered.still.json";
 import refused from "./samples/refused.json";
 import refusedGone from "./samples/refused.gone.json";
 import refusedGoneFirst from "./samples/refused.gone-first.json";
@@ -152,7 +150,6 @@ export const checked = [
     slot: string | null;
   }>,
   ordered.body satisfies Read<Job>,
-  orderedStill.body satisfies Read<Job>,
   orderedRaw.body satisfies Read<Job>,
   takeAdded.body satisfies Read<Job>,
   cancelled.body satisfies Read<Job>,
@@ -201,7 +198,6 @@ export const checked = [
   jobsPictures.body satisfies Read<Listing>,
   jobsStill.body satisfies Read<Listing>,
   jobsStillTakes.body satisfies Read<Listing>,
-  jobsStillTakesMaking.body satisfies Read<Listing>,
   jobsStillTakesStopped.body satisfies Read<Listing>,
   jobsThreeTakes.body satisfies Read<Listing>,
   jobsThreeTakesChosen.body satisfies Read<Listing>,

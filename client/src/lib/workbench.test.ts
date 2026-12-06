@@ -12,7 +12,6 @@ import {
   canCopyStyleFrom,
   canFinish1mp,
   canRefine,
-  canRemoveBackground,
   canSettle,
   canUpscale,
   createModeFromJob,
@@ -58,7 +57,6 @@ describe("quality presets and director modes", () => {
     expect(STEPS_OPTIONS.map((s) => s.value)).toEqual([2, 4, "full"]);
     expect(defaultQualityFor("gacha")).toBe(2);
     expect(defaultQualityFor("cut")).toBe(2);
-    expect(defaultQualityFor("keyframe")).toBe("full");
     expect(qualityLabel(2)).toBe("2step");
     expect(qualityLabel(4)).toBe("4step");
     expect(qualityLabel("full")).toBe("標準");
@@ -102,7 +100,7 @@ describe("quality presets and director modes", () => {
     const still = jobFrom("jobs.still");
     expect(createModeFromJob(gacha)).toBe("gacha");
     expect(createModeFromJob(cut)).toBe("cut");
-    expect(createModeFromJob(still)).toBe("keyframe");
+    expect(createModeFromJob(still)).toBe("gacha");
   });
 
   it("preserves draft quality and ref_image_size when re-rolling gacha takes, even while viewing a refined or upscaled take", () => {
@@ -308,7 +306,7 @@ describe("refine, upscale, settle eligibility and labels", () => {
     );
   });
 
-  it("allows upscale only on finished non-upscaled video takes when info.upscale is true", () => {
+  it("allows upscale only on finished non-upscaled video takes when info.upscale is true: a still is made in image-desk now", () => {
     const video = jobFrom("jobs.done");
     const still = jobFrom("jobs.still");
     const take = video.takes[0];
@@ -328,54 +326,6 @@ describe("refine, upscale, settle eligibility and labels", () => {
     expect(canUpscale(still, still.takes[0], { ...INFO, upscale: true })).toBe(
       false,
     );
-    expect(
-      canUpscale(still, still.takes[0], {
-        ...INFO,
-        upscale: false,
-        still_upscale: true,
-      }),
-    ).toBe(true);
-    expect(
-      canUpscale(
-        still,
-        { ...still.takes[0], upscaled_from: 1 },
-        { ...INFO, still_upscale: true },
-      ),
-    ).toBe(false);
-    expect(
-      canUpscale(
-        still,
-        { ...still.takes[0], cutout_from: 1 },
-        { ...INFO, still_upscale: true },
-      ),
-    ).toBe(false);
-    expect(
-      canRemoveBackground(still, still.takes[0], {
-        still_background_removal: true,
-      }),
-    ).toBe(true);
-    expect(
-      canRemoveBackground(
-        still,
-        { ...still.takes[0], upscaled_from: 1 },
-        { still_background_removal: true },
-      ),
-    ).toBe(true);
-    expect(
-      canRemoveBackground(
-        still,
-        { ...still.takes[0], cutout_from: 1 },
-        { still_background_removal: true },
-      ),
-    ).toBe(false);
-    expect(
-      canRemoveBackground(video, take, { still_background_removal: true }),
-    ).toBe(false);
-    expect(
-      canRemoveBackground(still, still.takes[0], {
-        still_background_removal: false,
-      }),
-    ).toBe(false);
   });
 
   it("separates manually archived jobs from 作業場 / 選別待ち and links derived KFs by provenance", () => {
@@ -515,8 +465,6 @@ describe("multi-model checkbox selection and submit labels", () => {
     expect(submitLabel(2, "gacha", 3)).toBe("ラフ動画を 6 テイク撮る");
     expect(submitLabel(1, "cut", 1)).toBe("本動画カットを撮る");
     expect(submitLabel(2, "cut", 3)).toBe("本動画カットを 6 テイク撮る");
-    expect(submitLabel(1, "keyframe", 1)).toBe("KF候補を作る");
-    expect(submitLabel(1, "keyframe", 3)).toBe("KF候補を 3 枚作る");
   });
 });
 

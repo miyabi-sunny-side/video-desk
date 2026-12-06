@@ -5,6 +5,7 @@ import { Refused, type DeskFinal, type Label } from "./api";
 import {
   assetsQuery,
   characterFit,
+  deskPage,
   deskTrouble,
   finalName,
   madeName,
@@ -183,5 +184,27 @@ describe("deskTrouble", () => {
       text: "video-desk に接続できません",
       detail: "Failed to fetch",
     });
+  });
+});
+
+describe("deskPage", () => {
+  const here = { protocol: "http:", hostname: "agent-hub.example" };
+
+  it("opens image-desk where the settings say, from another machine as well", () => {
+    expect(deskPage("http://127.0.0.1:5020", here)).toBe(
+      "http://agent-hub.example:5020/",
+    );
+    expect(deskPage("http://localhost:5020/", here)).toBe(
+      "http://agent-hub.example:5020/",
+    );
+    expect(deskPage("http://images.example:8080", here)).toBe(
+      "http://images.example:8080/",
+    );
+  });
+
+  it("is nowhere without an address, or with one that is none", () => {
+    expect(deskPage(null, here)).toBeNull();
+    expect(deskPage(undefined, here)).toBeNull();
+    expect(deskPage("not a url", here)).toBeNull();
   });
 });

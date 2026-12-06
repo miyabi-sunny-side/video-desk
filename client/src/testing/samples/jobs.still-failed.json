@@ -1,5 +1,5 @@
 {
-  "asked": "GET /api/jobs?label=id-1",
+  "asked": "GET /api/jobs?label=id-7",
   "body": {
     "jobs": [
       {
@@ -10,7 +10,7 @@
           "at": "comfyui",
           "message": "Node 'QwenImage21PixelDecode' not found. The custom node may not be installed."
         },
-        "id": "id-2",
+        "id": "id-8",
         "image_model": {
           "family": "qwen-image-2.1",
           "megapixels": 2.0,
@@ -31,7 +31,7 @@
         },
         "instruction": "猫が振り向く",
         "kind": "still",
-        "label": "id-1",
+        "label": "id-7",
         "last_take": 1,
         "model": null,
         "phase": "failed",
@@ -86,7 +86,7 @@
             "sends": 1,
             "took": {
               "generating": null,
-              "swapping": null,
+              "swapping": 60,
               "waiting": null,
               "writing": 60
             },
@@ -96,7 +96,7 @@
         ],
         "took": {
           "generating": null,
-          "swapping": null,
+          "swapping": 60,
           "waiting": null,
           "writing": 60
         },

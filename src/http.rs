@@ -3,13 +3,12 @@ use crate::{
     desk::{
         self, Desk, Export, MediaSource, Missing, NewCatalogVideo, NewSeed, NewTakes, Order,
         OrderStep, RefVideoOrder, RefineUpscale, RefmodCreateError, RefmodManageError, Refusal,
-        Source, Taking, Templated, Told, Unchanged, Unheld, Unstarted,
+        Source, Unchanged, Unheld, Unstarted,
     },
     hold,
     job::{self, Job, Kind},
     label::{self, Label},
     shot::{RefImageSize, Shape},
-    template,
 };
 use axum::{
     Json, Router,
@@ -66,25 +65,6 @@ fn api_routes() -> Router<Arc<Desk>> {
         )
         .route("/labels/{id}/export/video", get(export_video))
         .route("/labels/{id}/order", get(arranged).put(rearrange))
-        .route("/labels/{id}/templates", get(templates).post(add_template))
-        .route("/labels/{id}/templates/order", put(arrange_templates))
-        .route("/labels/{id}/flow", get(flow).put(set_flow))
-        .route(
-            "/labels/{id}/templates/{template}",
-            patch(change_template).delete(remove_template),
-        )
-        .route(
-            "/labels/{id}/templates/{template}/pictures",
-            post(add_template_pictures),
-        )
-        .route(
-            "/labels/{id}/templates/{template}/pictures/order",
-            put(arrange_template_pictures),
-        )
-        .route(
-            "/labels/{id}/templates/{template}/pictures/{file}",
-            get(template_picture).delete(remove_template_picture),
-        )
         .route("/jobs", get(jobs).post(order))
         .route("/jobs/keyframe", post(import_keyframe))
         .route("/jobs/{id}", patch(change_job).delete(delete))
@@ -240,11 +220,6 @@ fn missing(missing: Missing, named: bool) -> Response {
             "no_such_model",
             "no model of that name is on offer",
         ),
-        Missing::ModelsOfTemplates => problem(
-            StatusCode::CONFLICT,
-            "models_of_templates",
-            "each step of a still of templates is made with the model of its template",
-        ),
         Missing::NotVideo => problem(
             StatusCode::BAD_REQUEST,
             "not_video",
@@ -255,6 +230,11 @@ fn missing(missing: Missing, named: bool) -> Response {
             "not_still",
             "only a still supports this option",
         ),
+        Missing::StillsMoved => problem(
+            StatusCode::BAD_REQUEST,
+            "stills_moved",
+            "stills are made in image-desk now: choose its finished pictures where pictures go",
+        ),
         Missing::NotRefinable => problem(
             StatusCode::CONFLICT,
             "not_refinable",
@@ -264,11 +244,6 @@ fn missing(missing: Missing, named: bool) -> Response {
             StatusCode::BAD_REQUEST,
             "upscale_not_offered",
             "video upscaling is not set in the settings",
-        ),
-        Missing::BackgroundRemovalNotOffered => problem(
-            StatusCode::BAD_REQUEST,
-            "background_removal_not_offered",
-            "still background removal is not set in the settings",
         ),
         Missing::NoSuchUpscalePreset => problem(
             StatusCode::BAD_REQUEST,
@@ -349,9 +324,6 @@ async fn info(State(desk): State<Arc<Desk>>) -> Json<Value> {
         "default_model": first.name,
         "image_models": stills.map_or(&[][..], |(models, _)| models),
         "default_image_model": stills.map(|(_, first)| &first.name),
-        "max_still_pictures": crate::config::STILL_PICTURES,
-        "max_steps": crate::config::STILL_STEPS,
-        "max_takes": template::TAKES,
         "seconds": video.seconds,
         "default_seconds": video.default_seconds,
         "video_megapixels": video.megapixels,
@@ -379,6 +351,8 @@ async fn info(State(desk): State<Arc<Desk>>) -> Json<Value> {
         "ripple": video.ripple.is_some(),
         "voice_studio": desk.voice_studio(),
         "image_desk": desk.image_desk().is_some(),
+        "image_desk_url": desk.image_desk().map(crate::image_desk::Client::base),
+        "unused_settings": desk.unused_settings(),
         "version": VERSION,
     }))
 }
@@ -400,16 +374,6 @@ fn unchanged(unchanged: Unchanged, named: bool) -> Response {
     use label::Refusal as R;
     let (status, error, message) = match unchanged {
         Unchanged::NoSuchJob => return not_found(),
-        Unchanged::Template(refusal) => return untemplated(refusal),
-        Unchanged::Picture(refused) => return refusal(refused),
-        Unchanged::Flow(untaken) => return unflowed(&untaken),
-        Unchanged::NoSuchModel => {
-            return problem(
-                StatusCode::BAD_REQUEST,
-                "no_such_model",
-                "no image model of that name is on offer",
-            );
-        }
         Unchanged::Storage(message) => {
             return problem(StatusCode::INTERNAL_SERVER_ERROR, "storage", message);
         }
@@ -444,305 +408,6 @@ fn unchanged(unchanged: Unchanged, named: bool) -> Response {
         ),
     };
     problem(status, error, message)
-}
-
-/// The answer to a change to a label's templates that was not made.
-fn untemplated(refusal: template::Refusal) -> Response {
-    use template::Refusal as R;
-    let (status, error, message) = match refusal {
-        R::NameEmpty => (
-            StatusCode::BAD_REQUEST,
-            "name_empty",
-            "give the template a name".to_owned(),
-        ),
-        R::NameTooLong => (
-            StatusCode::BAD_REQUEST,
-            "name_too_long",
-            format!("the name is at most {} characters", template::NAME_MAX),
-        ),
-        R::NameTaken => (
-            StatusCode::CONFLICT,
-            "template_taken",
-            "another template of the label has that name".to_owned(),
-        ),
-        R::PromptEmpty => (
-            StatusCode::BAD_REQUEST,
-            "prompt_empty",
-            "give the template its prompt".to_owned(),
-        ),
-        R::PromptTooLong => (
-            StatusCode::BAD_REQUEST,
-            "prompt_too_long",
-            format!("the prompt is at most {} characters", template::PROMPT_MAX),
-        ),
-        R::Full => (
-            StatusCode::CONFLICT,
-            "templates_full",
-            format!("a label keeps at most {} templates", template::MOST),
-        ),
-        R::NoSuchTemplate => (
-            StatusCode::NOT_FOUND,
-            "no_such_template",
-            "no such template".to_owned(),
-        ),
-        R::NoSuchJob => (
-            StatusCode::BAD_REQUEST,
-            "no_such_job",
-            "no job of that id is under the label".to_owned(),
-        ),
-        R::NotOneStep => (
-            StatusCode::CONFLICT,
-            "not_one_step",
-            "a template is taken from a still of one step with a picture to change".to_owned(),
-        ),
-        R::NotMade => (
-            StatusCode::CONFLICT,
-            "not_made",
-            "a template is taken from a take that made its still".to_owned(),
-        ),
-        R::TooManyRefs(most) => (
-            StatusCode::BAD_REQUEST,
-            "too_many_refs",
-            format!("at most {most} reference pictures"),
-        ),
-        R::NoSuchPicture => (
-            StatusCode::NOT_FOUND,
-            "no_such_picture",
-            "the template has no such picture".to_owned(),
-        ),
-    };
-    problem(status, error, message)
-}
-
-/// The answer to a flow of templates that was not kept.
-fn unflowed(untaken: &template::Untaken) -> Response {
-    use template::Untaken as U;
-    let (error, message) = match untaken {
-        U::TooMany(most) => ("too_many_steps", format!("at most {most} steps")),
-        U::Takes(most) => ("takes_out_of_range", format!("from 1 to {most} takes")),
-        U::None | U::NoSuchTemplate | U::NotOffered(_) => {
-            ("no_such_template", "no such template".to_owned())
-        }
-    };
-    problem(StatusCode::BAD_REQUEST, error, message)
-}
-
-async fn flow(State(desk): State<Arc<Desk>>, Path(id): Path<String>) -> Response {
-    match desk.flow(&id) {
-        Ok(flow) => Json(flow).into_response(),
-        Err(refused) => unchanged(refused, true),
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct NewFlow {
-    templates: Vec<String>,
-    takes: u32,
-}
-
-async fn set_flow(
-    State(desk): State<Arc<Desk>>,
-    Path(id): Path<String>,
-    Json(new): Json<NewFlow>,
-) -> Response {
-    let flow = template::Flow {
-        templates: new.templates,
-        takes: new.takes,
-    };
-    match desk.set_flow(&id, flow) {
-        Ok(flow) => Json(flow).into_response(),
-        Err(refused) => unchanged(refused, true),
-    }
-}
-
-/// The templates of a label as the API shows them, in their order: each with the name of the
-/// image model it is made with, and whether that is on offer now.
-fn shown_templates(templates: &[Told]) -> Value {
-    let shown: Vec<Value> = templates
-        .iter()
-        .map(|told| {
-            let one = &told.template;
-            json!({
-                "id": one.id, "name": one.name, "prompt": one.text,
-                "model": told.model, "offered": told.offered, "refs": one.refs,
-            })
-        })
-        .collect();
-    json!({"templates": shown})
-}
-
-async fn templates(State(desk): State<Arc<Desk>>, Path(id): Path<String>) -> Response {
-    match desk.templates(&id) {
-        Ok(templates) => Json(shown_templates(&templates)).into_response(),
-        Err(refused) => unchanged(refused, true),
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct NewTemplate {
-    /// The job and its take it is taken from.
-    job: String,
-    take: u32,
-    name: String,
-    prompt: Option<String>,
-    model: Option<String>,
-}
-
-async fn add_template(
-    State(desk): State<Arc<Desk>>,
-    Path(id): Path<String>,
-    Json(new): Json<NewTemplate>,
-) -> Response {
-    let taking = Taking {
-        job: &new.job,
-        take: new.take,
-        name: &new.name,
-        prompt: new.prompt.as_deref(),
-        model: new.model.as_deref(),
-    };
-    match desk.add_template(&id, &taking) {
-        Ok((added, templates)) => {
-            let mut shown = shown_templates(&templates);
-            shown["template"] = added.into();
-            (StatusCode::CREATED, Json(shown)).into_response()
-        }
-        Err(refused) => unchanged(refused, true),
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TemplateChange {
-    name: Option<String>,
-    prompt: Option<String>,
-    model: Option<String>,
-}
-
-async fn change_template(
-    State(desk): State<Arc<Desk>>,
-    Path((id, one)): Path<(String, String)>,
-    Json(change): Json<TemplateChange>,
-) -> Response {
-    let changed = desk.change_template(
-        &id,
-        &one,
-        change.name.as_deref(),
-        change.prompt.as_deref(),
-        change.model.as_deref(),
-    );
-    match changed {
-        Ok(templates) => Json(shown_templates(&templates)).into_response(),
-        Err(refused) => unchanged(refused, true),
-    }
-}
-
-async fn remove_template(
-    State(desk): State<Arc<Desk>>,
-    Path((id, one)): Path<(String, String)>,
-) -> Response {
-    match desk.remove_template(&id, &one) {
-        Ok(templates) => Json(shown_templates(&templates)).into_response(),
-        Err(refused) => unchanged(refused, true),
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TemplateOrder {
-    templates: Vec<String>,
-}
-
-async fn arrange_templates(
-    State(desk): State<Arc<Desk>>,
-    Path(id): Path<String>,
-    Json(new): Json<TemplateOrder>,
-) -> Response {
-    match desk.arrange_templates(&id, &new.templates) {
-        Ok(templates) => Json(shown_templates(&templates)).into_response(),
-        Err(refused) => unchanged(refused, true),
-    }
-}
-
-/// Adds reference pictures to a template: the `ref` parts of a form, each a file or a picture
-/// named as an order names it.
-async fn add_template_pictures(
-    State(desk): State<Arc<Desk>>,
-    Path((id, one)): Path<(String, String)>,
-    mut multipart: Multipart,
-) -> Response {
-    let invalid = |message: String| problem(StatusCode::BAD_REQUEST, "invalid", message);
-    let mut form = Form::default();
-    loop {
-        let part = match multipart.next_field().await {
-            Ok(Some(part)) => part,
-            Ok(None) => break,
-            Err(e) => return invalid(e.to_string()),
-        };
-        let name = part.name().unwrap_or("").to_owned();
-        if name != "ref" {
-            return invalid(format!("unknown field {name:?}: a template is given ref"));
-        }
-        let read = match part.file_name().map(str::to_owned) {
-            Some(handed) => match part.bytes().await {
-                Ok(bytes) => file_field(&mut form, &name, bytes.to_vec(), handed),
-                Err(e) => Err(e.to_string()),
-            },
-            None => match part.text().await {
-                Ok(value) => field(&mut form, &name, &value),
-                Err(e) => Err(e.to_string()),
-            },
-        };
-        if let Err(message) = read {
-            return invalid(message);
-        }
-    }
-    if form.refs.is_empty() {
-        return invalid("no ref: give the template a picture".to_owned());
-    }
-    match desk.add_template_pictures(&id, &one, form.refs).await {
-        Ok(templates) => (StatusCode::CREATED, Json(shown_templates(&templates))).into_response(),
-        Err(refused) => unchanged(refused, true),
-    }
-}
-
-async fn remove_template_picture(
-    State(desk): State<Arc<Desk>>,
-    Path((id, one, file)): Path<(String, String, String)>,
-) -> Response {
-    match desk.remove_template_picture(&id, &one, &file) {
-        Ok(templates) => Json(shown_templates(&templates)).into_response(),
-        Err(refused) => unchanged(refused, true),
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PictureOrder {
-    refs: Vec<String>,
-}
-
-async fn arrange_template_pictures(
-    State(desk): State<Arc<Desk>>,
-    Path((id, one)): Path<(String, String)>,
-    Json(new): Json<PictureOrder>,
-) -> Response {
-    match desk.arrange_template_pictures(&id, &one, &new.refs) {
-        Ok(templates) => Json(shown_templates(&templates)).into_response(),
-        Err(refused) => unchanged(refused, true),
-    }
-}
-
-async fn template_picture(
-    State(desk): State<Arc<Desk>>,
-    Path((id, one, file)): Path<(String, String, String)>,
-    request: Request,
-) -> Response {
-    match desk.template_picture(&id, &one, &file) {
-        Some(path) => serve(path, request).await,
-        None => not_found(),
-    }
 }
 
 async fn labels(State(desk): State<Arc<Desk>>) -> Json<Value> {
@@ -1574,9 +1239,10 @@ fn refusal(refusal: Refusal) -> Response {
             "no model of that name is on offer".to_owned(),
             None,
         ),
-        Refusal::StillsNotOffered => (
-            "stills_not_offered",
-            "the settings name no image model: this desk makes videos only".to_owned(),
+        Refusal::StillsMoved => (
+            "stills_moved",
+            "stills are made in image-desk now: choose its finished pictures where pictures go"
+                .to_owned(),
             None,
         ),
         Refusal::Misplaced(slot) => (
@@ -1606,7 +1272,6 @@ fn refusal(refusal: Refusal) -> Response {
             format!("step {step}: at most {most} reference pictures"),
             None,
         ),
-        Refusal::Templates(why) => return untemplated_order(why),
         Refusal::ImageDeskNotOffered => return image_desk_not_offered(),
         Refusal::ImageDesk(trouble) => return image_desk_trouble(trouble),
         Refusal::Storage(message) => {
@@ -1738,45 +1403,6 @@ fn refusal_media(refusal: &Refusal) -> (&'static str, String, Option<String>) {
         ),
         _ => unreachable!("handled in refusal"),
     }
-}
-
-/// The answer to an order of templates that was not taken.
-fn untemplated_order(why: Templated) -> Response {
-    let (status, error, message) = match why {
-        Templated::Alone => (
-            StatusCode::BAD_REQUEST,
-            "templates_alone",
-            "an order of templates is a still that brings its picture, its label and how many \
-             takes, and nothing else"
-                .to_owned(),
-        ),
-        Templated::TakesAlone => (
-            StatusCode::BAD_REQUEST,
-            "takes_without_templates",
-            "how many takes is told for an order of templates alone".to_owned(),
-        ),
-        Templated::BaseMissing => (
-            StatusCode::BAD_REQUEST,
-            "base_missing",
-            "an order of templates changes a picture: hand it in as base".to_owned(),
-        ),
-        Templated::NoSuchTemplate => (
-            StatusCode::NOT_FOUND,
-            "no_such_template",
-            "no template of that id is under the label".to_owned(),
-        ),
-        Templated::NotOffered(name) => (
-            StatusCode::BAD_REQUEST,
-            "template_not_offered",
-            format!("the model of the template {name:?} is not on offer"),
-        ),
-        Templated::Takes(most) => (
-            StatusCode::BAD_REQUEST,
-            "takes_out_of_range",
-            format!("from 1 to {most} takes"),
-        ),
-    };
-    problem(status, error, message)
 }
 
 /// Reads the form an order comes in.

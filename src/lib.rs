@@ -27,7 +27,6 @@ pub mod ripple;
 pub mod shot;
 pub mod still;
 pub mod tags;
-pub mod template;
 pub mod upscale;
 pub mod voice;
 

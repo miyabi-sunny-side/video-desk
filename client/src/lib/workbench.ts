@@ -11,7 +11,7 @@ export type ListView = "storyboard" | "inbox" | "all" | "archive";
 export type StageMode = "create" | "detail";
 
 /** Director's purpose-driven creation mode in the workbench (replaces low-level TV-remote knobs). */
-export type CreateMode = "gacha" | "keyframe" | "cut" | "dance";
+export type CreateMode = "gacha" | "cut" | "dance";
 
 /** Video sampling step tier (2step / 4step drafts, or model default full steps). */
 export type VideoSteps = 2 | 4 | "full";
@@ -93,7 +93,6 @@ export function defaultQualityFor(mode: CreateMode): QualityPreset {
     case "gacha":
     case "cut":
       return 2;
-    case "keyframe":
     case "dance":
       return "full";
   }
@@ -110,9 +109,6 @@ export function qualityLabel(
 
 /** Infers the appropriate creation mode when loading an existing job back into the workbench. */
 export function createModeFromJob(job: Job): CreateMode {
-  if (job.kind === "still") {
-    return "keyframe";
-  }
   if (job.control_video) {
     return "dance";
   }
@@ -481,28 +477,10 @@ export function canRefine(job: Job, take: Take): boolean {
   );
 }
 
-/** Whether a finished video or still take can be AI-upscaled. */
+/** Whether a finished video take can be AI-upscaled: a still is made in image-desk now. */
 export function canUpscale(job: Job, take: Take, info: Info): boolean {
-  if (!made(take) || isUpscaledTake(take)) {
-    return false;
-  }
-  if (job.kind === "still") {
-    return Boolean(info.still_upscale) && take.cutout_from === undefined;
-  }
-  return info.upscale;
-}
-
-/** Whether a finished still take can have its background removed with BEN3. */
-export function canRemoveBackground(
-  job: Job,
-  take: Take,
-  info: Pick<Info, "still_background_removal">,
-): boolean {
   return (
-    Boolean(info.still_background_removal) &&
-    job.kind === "still" &&
-    made(take) &&
-    take.cutout_from === undefined
+    job.kind === "video" && made(take) && !isUpscaledTake(take) && info.upscale
   );
 }
 
@@ -606,9 +584,6 @@ export function submitLabel(
   rounds = 1,
 ): string {
   const total = Math.max(1, selectedCount) * Math.max(1, rounds);
-  if (mode === "keyframe") {
-    return total > 1 ? `KF候補を ${total} 枚作る` : "KF候補を作る";
-  }
   if (mode === "cut") {
     return total > 1
       ? `本動画カットを ${total} テイク撮る`

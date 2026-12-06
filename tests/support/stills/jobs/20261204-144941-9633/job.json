@@ -1,0 +1,145 @@
+{
+  "id": "20261204-144941-9633",
+  "created_unix": 1796363381,
+  "created_micros": 1796363381596467,
+  "instruction": "猫が振り向く",
+  "raw": false,
+  "seconds": 0,
+  "shape": "wide",
+  "pictures": {
+    "first": null,
+    "last": null,
+    "base": null,
+    "refs": []
+  },
+  "prompt": "Make it: 猫が振り向く. Keep the light. A plain photograph.",
+  "wording": "written",
+  "label": "20261204-144941-6063",
+  "place": 1,
+  "model": null,
+  "kind": "still",
+  "image_model": {
+    "name": "画像 A",
+    "family": "minimax-h3-image",
+    "unet": "image-a.safetensors",
+    "text_encoder": "te.safetensors",
+    "vae": "image-a-vae.safetensors",
+    "sampler": "euler",
+    "steps": 6,
+    "scheduler": "simple",
+    "sigmas": null,
+    "megapixels": 2.0
+  },
+  "takes": [
+    {
+      "n": 1,
+      "asked_micros": 1796363381596467,
+      "seed": 2223364474793810,
+      "phase": "done",
+      "phase_since_unix": 1796363381,
+      "waiting_for": [],
+      "failure": null,
+      "video": "still.png",
+      "took": {
+        "writing": 0.001192005,
+        "waiting": null,
+        "swapping": null,
+        "generating": 0.00274982
+      },
+      "prompt_id": "ff4253a5-1c9f-84cd-a80c-f136fb378cab",
+      "sends": 1
+    },
+    {
+      "n": 2,
+      "asked_micros": 1796363381710248,
+      "seed": 8564147871033719,
+      "phase": "done",
+      "phase_since_unix": 1796363381,
+      "waiting_for": [],
+      "failure": null,
+      "video": "still-2.png",
+      "took": {
+        "writing": null,
+        "waiting": null,
+        "swapping": null,
+        "generating": 0.003046312
+      },
+      "prompt_id": "81e6139f-c40a-8c74-989a-f06611418c7c",
+      "sends": 1
+    },
+    {
+      "n": 3,
+      "asked_micros": 1796363381716931,
+      "seed": 8600385036412191,
+      "phase": "done",
+      "phase_since_unix": 1796363381,
+      "waiting_for": [],
+      "failure": null,
+      "video": "still-3.png",
+      "took": {
+        "writing": null,
+        "waiting": null,
+        "swapping": null,
+        "generating": 0.003420449
+      },
+      "prompt_id": "4fa06307-79af-8275-91be-88e03b23c54a",
+      "sends": 1
+    },
+    {
+      "n": 4,
+      "asked_micros": 1796363381724175,
+      "seed": 3996380600518459,
+      "phase": "done",
+      "phase_since_unix": 1796363381,
+      "waiting_for": [],
+      "failure": null,
+      "video": "still-4.png",
+      "took": {
+        "writing": null,
+        "waiting": null,
+        "swapping": null,
+        "generating": 0.002998791
+      },
+      "prompt_id": "0bea217e-eec7-84b9-b1dc-e8175d968a3f",
+      "sends": 1
+    },
+    {
+      "n": 5,
+      "asked_micros": 1796363381732213,
+      "seed": 2657865585271421,
+      "phase": "cancelled",
+      "phase_since_unix": 1796363381,
+      "waiting_for": [],
+      "failure": null,
+      "video": null,
+      "took": {
+        "writing": null,
+        "waiting": null,
+        "swapping": null,
+        "generating": null
+      },
+      "prompt_id": "d15d9adb-33e3-8ddb-b382-fdda7c15825c",
+      "sends": 1
+    },
+    {
+      "n": 6,
+      "asked_micros": 1796363381739462,
+      "seed": 1031972200317573,
+      "phase": "cancelled",
+      "phase_since_unix": 1796363381,
+      "waiting_for": [],
+      "failure": null,
+      "video": null,
+      "took": {
+        "writing": null,
+        "waiting": null,
+        "swapping": null,
+        "generating": null
+      },
+      "prompt_id": null,
+      "sends": 0
+    }
+  ],
+  "chosen": null,
+  "last_take": 6
+}

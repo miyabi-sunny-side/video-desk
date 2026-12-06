@@ -11,12 +11,10 @@
     "ffmpeg": true,
     "fps": 24,
     "image_desk": false,
+    "image_desk_url": null,
     "image_models": [],
     "max_ref_videos": 3,
     "max_refs": 9,
-    "max_steps": 8,
-    "max_still_pictures": 8,
-    "max_takes": 8,
     "models": [
       {
         "name": "unet",
@@ -36,6 +34,7 @@
     ],
     "still_background_removal": false,
     "still_upscale": false,
+    "unused_settings": [],
     "upscale": false,
     "upscale_presets": [],
     "version": "0.0.0",

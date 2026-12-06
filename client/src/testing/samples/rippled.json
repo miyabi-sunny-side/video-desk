@@ -1,11 +1,11 @@
 {
-  "asked": "POST /api/jobs/id-6/takes/1/ripple",
+  "asked": "POST /api/jobs/id-2/takes/1/ripple",
   "body": {
     "chosen": null,
     "created_micros": 1800000000000000,
     "created_unix": 1800000000,
     "failure": null,
-    "id": "id-8",
+    "id": "id-4",
     "image_model": null,
     "instruction": "猫が振り向く（コマ編集: 赤ジャケット）",
     "kind": "video",
@@ -49,7 +49,7 @@
     "sends": 0,
     "shape": "wide",
     "source": {
-      "job_id": "id-6",
+      "job_id": "id-2",
       "take": 1,
       "time_secs": 0.5
     },

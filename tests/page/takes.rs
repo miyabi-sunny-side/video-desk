@@ -5,7 +5,7 @@ use std::sync::Arc;
 use super::{
     CARD_COLOUR, Group, Instant, LOOKS, LOOKS_AT_800, Page, Rig, add_take, aim, another_take,
     box_of, cards_are, click, click_at, film, gone, job, made, nothing_spills, number, ordered,
-    pictured, png, press, sent, shows, takes_over, to_list, to_workbench, unfold, until_is, within,
+    pictured, press, sent, shows, takes_over, to_list, to_workbench, unfold, until_is, within,
 };
 
 /// The focused detail stage.
@@ -422,27 +422,8 @@ async fn the_takes_of_a_card_are_turned_through_and_adopted(page: Arc<Page>, des
     page.key("Escape").await;
 }
 
-async fn the_take_of_a_still_turned_to_shows_its_picture(page: Arc<Page>, desk: Arc<Rig>) {
-    page.open(&desk.url("/")).await;
-    cards_are(&page, 1, false).await;
-    unfold(&page, 0).await;
-    pictures_read(&page, DETAIL).await;
-    click(&page, &format!("desk.pick({DETAIL}, 2)"), Value::Null).await;
-    until_is(
-        &page,
-        "the picture of the second take shows",
-        &format!(
-            "const img = desk.one('img', /^出来た静止画/, {DETAIL}); \
-             return img && [img.naturalWidth, img.naturalHeight];"
-        ),
-        Value::Null,
-        json!([18, 32]),
-    )
-    .await;
-}
-
 /// The words of a video and of a still, each given three takes, of which the second is adopted.
-const ADOPTING: [&str; 2] = ["三本の候補の動画", "三本の候補の静止画"];
+const ADOPTING: [&str; 2] = ["三本の候補の動画", "三本の候補のもう一本"];
 
 /// The colour and the weight of the number of each of the three takes in the open detail stage.
 const NUMBERS: &str = "const panel = desk.detail(); \
@@ -965,13 +946,9 @@ async fn stays(page: &Page, first: &Value, what: &str) {
 }
 
 async fn the_operations_of_the_foot_stay_where_they_are(page: Arc<Page>, desk: Arc<Rig>) {
-    for (kind, width) in [("video", 1280), ("video", 800), ("still", 1280)] {
-        let words = format!("{kind}-{width}");
-        let mut fields = vec![("instruction", words.as_str())];
-        if kind == "still" {
-            fields.push(("kind", kind));
-        }
-        made(&desk, &fields).await;
+    for width in [1280, 800] {
+        let words = format!("video-{width}");
+        made(&desk, &[("instruction", words.as_str())]).await;
         page.look("light", width, 800).await;
         page.open(&desk.url("/")).await;
         to_list(&page).await;
@@ -1430,29 +1407,9 @@ pub(super) const GROUPS: &[Group] = &[
     ),
     (
         set_up!(|desk| {
-            std::fs::write(desk.path("wide.png"), png(32, 18)).unwrap();
-            std::fs::write(desk.path("tall.png"), png(18, 32)).unwrap();
-            desk.set("sample_still", "wide.png");
-            made(
-                &desk,
-                &[("instruction", "りんごの静止画"), ("kind", "still")],
-            )
-            .await;
-            desk.set("sample_still", "tall.png");
-            add_take(&desk, "りんごの静止画", None).await;
-        }),
-        &[test!(
-            "stills have takes as videos do: a press turns, a double click adopts; what is used next and what is saved is the take on show",
-            the_take_of_a_still_turned_to_shows_its_picture
-        )],
-    ),
-    (
-        set_up!(|desk| {
-            let [video, still] = ADOPTING;
-            made(&desk, &[("instruction", video)]).await;
-            std::fs::write(desk.path("wide.png"), png(32, 18)).unwrap();
-            desk.set("sample_still", "wide.png");
-            made(&desk, &[("instruction", still), ("kind", "still")]).await;
+            for words in ADOPTING {
+                made(&desk, &[("instruction", words)]).await;
+            }
             for words in ADOPTING {
                 add_take(&desk, words, None).await;
                 add_take(&desk, words, None).await;
@@ -1462,7 +1419,7 @@ pub(super) const GROUPS: &[Group] = &[
             }
         }),
         &[test!(
-            "the number of the adopted take is bold and in the accent colour, on the cards of a video and of a still, whichever take is on show; adopted anew by a double click, the mark goes with it and no pill moves",
+            "the number of the adopted take is bold and in the accent colour, on the card of each video, whichever take is on show; adopted anew by a double click, the mark goes with it and no pill moves",
             the_adopted_number_is_in_the_accent_colour
         )],
     ),

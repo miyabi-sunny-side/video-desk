@@ -109,3 +109,26 @@ export function deskTrouble(error: unknown): { text: string; detail: string } {
     detail: error.message,
   };
 }
+
+/** The hosts that name the machine video-desk runs on, from its own side. */
+const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]", "0.0.0.0"]);
+
+/** Where the browser opens image-desk's page: the address of the settings, with a host that names video-desk's own machine put as the host the page was opened on. `null` without one. */
+export function deskPage(
+  url: string | null | undefined,
+  here: { protocol: string; hostname: string },
+): string | null {
+  if (!url) {
+    return null;
+  }
+  let page: URL;
+  try {
+    page = new URL(url);
+  } catch {
+    return null;
+  }
+  if (LOOPBACK.has(page.hostname)) {
+    page.hostname = here.hostname;
+  }
+  return page.href;
+}

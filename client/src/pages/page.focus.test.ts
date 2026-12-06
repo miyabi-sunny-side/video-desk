@@ -325,7 +325,7 @@ it("pictures pasted while the window of a slot is open go in as files chosen fro
   await ready(desk);
   const room = desk.info.max_refs;
 
-  // the picture a video begins with, and the one a still changes
+  // the picture a video begins with
   await click(button(slot("開始画")));
   await focusOn(() => filesOf("開始画を選ぶ"));
   expect(paste([png("wide.png")], filesOf("開始画を選ぶ"))).toBe(true);
@@ -333,12 +333,6 @@ it("pictures pasted while the window of a slot is open go in as files chosen fro
   expect(shown("開始画")).toMatch(/^blob:/);
   await focusOn(() => button(slot("開始画"), "開始画を替える"));
 
-  await pickKind("静止画");
-  await click(button(slot("元画像")));
-  paste([tallPng()], filesOf("元画像を選ぶ"));
-  await closed("元画像を選ぶ");
-  expect(fileIn("元画像")).toBe("tall.png");
-  await focusOn(() => button(slot("元画像"), "元画像を替える"));
   await pickMode("本動画カット");
 
   // reference pictures: those marked go in first, then the one pasted

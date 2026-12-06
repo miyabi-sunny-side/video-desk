@@ -19,6 +19,7 @@ import {
   cards,
   chooseModel,
   detail,
+  doubleClick,
   dropTake,
   fill,
   jobMenuAct,
@@ -163,13 +164,6 @@ it("作る pressed again on the same form gives its job another take; a change m
       () => fireEvent.click(screen.getByText("縦 9:16", { exact: true })),
     ],
     ["絵", () => pictureInto("開始画", "開始画を選ぶ")],
-    [
-      "作る物",
-      async () => {
-        await pickKind("静止画");
-        await fill(stillWords(), "同じ内容の静止画。");
-      },
-    ],
   ];
   for (const [n, [name, change]] of changes.entries()) {
     await toWorkbench();
@@ -179,12 +173,9 @@ it("作る pressed again on the same form gives its job another take; a change m
   }
   await toWorkbench();
   await fireEvent.click(make());
-  await waitFor(() => expect(takesOfEach()).toEqual([5, 1, 1, 1, 1, 2]));
-  expect(cards()).toHaveLength(6);
-  expect(orders(desk)).toHaveLength(6);
-  expect(orders(desk)[5].get("kind")).toBe("still");
-  expect(orders(desk)[5].get("instruction")).toBe("同じ内容の静止画。");
-  expect(takesAsked(desk.jobs[5].id)).toEqual([{ model: "画像 A" }]);
+  await waitFor(() => expect(takesOfEach()).toEqual([5, 1, 1, 1, 2]));
+  expect(cards()).toHaveLength(5);
+  expect(orders(desk)).toHaveLength(5);
 
   await addLabel("別のラベル");
   await fireEvent.click(tab("別のラベル"));
@@ -194,7 +185,7 @@ it("作る pressed again on the same form gives its job another take; a change m
   await waitFor(() => expect(cards()).toHaveLength(1));
   expect(tallied(cards()[0])).toBeNull();
   expect(orders(desk).at(-1)!.get("label")).toBe(desk.labels.at(-1)!.id);
-  expect(takesOfEach()).toHaveLength(6);
+  expect(takesOfEach()).toHaveLength(5);
 });
 
 it("同じ内容でもう一度作る adds takes as fast as it is pressed, and the LLM writes the prompt once", async () => {
@@ -280,144 +271,32 @@ it("a job put back into the form, ordered unchanged, gets another take; a job th
   expect(document.querySelectorAll(".problem")).toHaveLength(0);
 });
 
-it("stills have takes as videos do: a press turns, a double click adopts; what is used next and what is saved is the take on show", async () => {
+it("a still of before shows its takes as a video does: a press turns, a double click adopts, and no take is added", async () => {
+  const job = desk.has("りんごの静止画", "still-takes");
   await ready(desk);
-  await pickKind("静止画");
-  await fill(stillWords(), "りんごの静止画");
-  await fireEvent.click(make());
-  await fireEvent.click(make());
-  await waitFor(() => expect(desk.jobs[0]?.takes).toHaveLength(2));
-  const job = desk.jobs[0];
-  desk.becomes(job.id, "still-again");
-  await after(() => expect(tallied(cardOf("りんごの静止画"))).toBe("2/2"));
-  expect(cards()).toHaveLength(1);
-  expect(orders(desk)).toHaveLength(1);
-  await toWorkbench();
-  await fireEvent.click(screen.getByText("詳しい設定"));
-  await fill(seedBox(), "77");
-  await fireEvent.click(make());
-  await waitFor(() => expect(takesAsked(job.id)).toHaveLength(2));
-  desk.becomes(job.id, "still-takes");
-  await after(() => expect(tallied(cardOf("りんごの静止画"))).toBe("3/3"));
-  await toWorkbench();
-  await fill(seedBox(), "");
-  const card = () => cardOf("りんごの静止画");
-  await unfold(card());
-  expect(takePill(detail(), 1).getAttribute("aria-label")).toBe(
-    "テイク 1・出来た・採用",
-  );
-  await fireEvent.click(againOf(detail()));
-  await waitFor(() => expect(takesAsked(job.id)).toHaveLength(3));
-  expect(cards()).toHaveLength(1);
-  expect(orders(desk)).toHaveLength(1);
-  expect(takesAsked(job.id)).toEqual([
-    { model: "画像 A" },
-    { seed: 77, model: "画像 A" },
-    { model: "画像 A" },
-  ]);
-
-  await fireEvent.click(againOf(detail()));
-  await fireEvent.click(againOf(detail()));
-  await waitFor(() => expect(takesAsked(job.id)).toHaveLength(5));
-  desk.becomes(job.id, "still-takes-making");
-  await after(() => expect(radios(detail())).toHaveLength(6));
-  await fireEvent.click(pickOf(detail(), 2));
+  await waitFor(() => expect(cards()).toHaveLength(1));
+  const card = cardOf("りんごの静止画");
+  expect(tallied(card)).toBe("3/3");
+  const panel = await unfold(card);
+  await fireEvent.click(pickOf(panel, 2));
   await waitFor(() =>
-    expect((takePill(detail(), 2) as HTMLInputElement).checked).toBe(true),
+    expect((takePill(panel, 2) as HTMLInputElement).checked).toBe(true),
   );
-  expect(takePill(detail(), 5).getAttribute("aria-label")).toMatch(
-    /^テイク 5・(生成中|GPU)/,
-  );
-  desk.leads("POST /api/jobs/{}/cancel", "jobs.still-takes-stopped");
-  await fireEvent.click(stopper(detail())!);
-  await waitFor(() =>
-    expect(takePill(detail(), 6).getAttribute("aria-label")).toBe(
-      "テイク 6・止めました",
-    ),
-  );
-  expect(takePill(detail(), 5).getAttribute("aria-label")).toBe(
-    "テイク 5・止めました",
-  );
-  expect(stopper(detail())).toBeNull();
-  expect(
-    desk.asked.filter((one) => one.path === `/api/jobs/${job.id}/cancel`),
-  ).toHaveLength(1);
-  expect((takePill(detail(), 2) as HTMLInputElement).checked).toBe(true);
-  expect(still(detail()).getAttribute("src")).toBe(
+  expect(still(panel).getAttribute("src")).toBe(
     `/api/jobs/${job.id}/takes/2/still`,
   );
-  await menuOf(detail(), 5);
-  expect(
-    within(takeMenu()!)
-      .getAllByRole("menuitem")
-      .map((one) => one.textContent?.trim()),
-  ).toEqual([
-    expect.stringMatching(/^採用/),
-    expect.stringMatching(/^本採用/),
-    expect.stringMatching(/^作り直す/),
-    expect.stringMatching(/^削除/),
-  ]);
-  await press("Escape");
-  await waitFor(() => expect(takeMenu()).toBeNull());
-  for (const n of [5, 6]) {
-    await dropTake(detail(), n);
-    await waitFor(() =>
-      expect(
-        within(detail()).queryByRole("radio", {
-          name: new RegExp(`^テイク ${n}・`),
-        }),
-      ).toBeNull(),
-    );
-  }
-
-  await fireEvent.click(pickOf(detail(), 4));
+  await doubleClick(panel, 2);
   await waitFor(() =>
-    expect(still(detail()).getAttribute("src")).toBe(
-      `/api/jobs/${job.id}/takes/4/still`,
-    ),
+    expect(
+      desk.asked.some(
+        (one) => one.method === "PATCH" && one.path === `/api/jobs/${job.id}`,
+      ),
+    ).toBe(true),
   );
-  desk.leads("PATCH /api/jobs/{}", "chosen.still-fourth");
-  await fireEvent.dblClick(pickOf(detail(), 4));
-  await waitFor(() =>
-    expect(takePill(detail(), 4).getAttribute("aria-label")).toMatch(/・採用$/),
-  );
-  expect(
-    desk.asked.filter((one) => one.method === "PATCH").map((one) => one.body),
-  ).toEqual([{ chosen: 4 }]);
-  const save = within(detail()).getByRole("link", { name: "保存" });
-  expect(save.getAttribute("href")).toBe(
-    `/api/jobs/${job.id}/takes/4/still?download`,
-  );
-  expect(save.getAttribute("download")).toBe(`${job.id}-4.png`);
-  await fireEvent.click(pickOf(detail(), 1));
-  await fireEvent.click(
-    within(detail()).getByRole("button", { name: "もう 1 段補正" }),
-  );
-  await waitFor(() => expect(shown("元画像")).toMatch(/^blob:/));
-  expect(
-    desk.asked.filter(
-      (one) => one.path === `/api/jobs/${job.id}/takes/1/still`,
-    ),
-  ).toHaveLength(1);
-  await fill(stillWords(), "りんごを二つにする");
-  await fireEvent.click(make());
-  await waitFor(() => expect(cards()).toHaveLength(2));
-  expect(orders(desk)).toHaveLength(2);
-  expect(orders(desk)[1].get("base")).toBeInstanceOf(File);
-  expect(kept("りんごを二つにする").pictures.base).not.toBeNull();
-  await unfold(card());
-  await dropTake(detail(), 2);
-  expect(asking()).toBeNull();
-  await waitFor(() => expect(radios(detail())).toHaveLength(3));
-  expect(
-    desk.asked.filter((one) => one.method === "DELETE").map((one) => one.path),
-  ).toEqual([
-    `/api/jobs/${job.id}/takes/5`,
-    `/api/jobs/${job.id}/takes/6`,
-    `/api/jobs/${job.id}/takes/2`,
-  ]);
+  // a still is made in image-desk now: none is added to it
+  expect(within(panel).queryByRole("button", { name: "＋1" })).toBeNull();
+  expect(takesAsked(job.id)).toEqual([]);
 });
-
 it("a frame is cut out of the take on show", async () => {
   await ready(desk);
   const job = await order(desk, "コマを切る動画");

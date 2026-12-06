@@ -42,6 +42,7 @@
     labels = [],
     current = "",
     imageDesk = false,
+    firstStock,
     refsHeld = 0,
     refsMost = room,
     instead,
@@ -61,6 +62,8 @@
     current?: string;
     /** Whether image-desk is configured: its finished pictures are offered in a tab of their own, and its characters where `oncharacter` takes them. */
     imageDesk?: boolean;
+    /** The tab the window opens on, where it has one; else the first. */
+    firstStock?: Stock;
     /** How many reference pictures the slots hold now, and how many they take: where a character goes. */
     refsHeld?: number;
     refsMost?: number;
@@ -87,7 +90,8 @@
   /** The tab that was opened; the first one until one is. */
   let opened = $state<Stock | null>(null);
   const stock = $derived<Stock>(
-    TABS.find((tab) => tab.id === opened)?.id ?? (stocks ? "same" : "all"),
+    TABS.find((tab) => tab.id === (opened ?? firstStock))?.id ??
+      (stocks ? "same" : "all"),
   );
   /** Whether the open tab lists the local asset library: the others list image-desk's. */
   const library = $derived(stock !== "finals" && stock !== "characters");
