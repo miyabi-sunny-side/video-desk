@@ -11,13 +11,7 @@
     type Take,
     type TakeOptions,
   } from "./api";
-  import {
-    formatCueClock,
-    formatCueLocation,
-    mapTimeToClip,
-    roundTenths,
-    type DirectedCue,
-  } from "./cue";
+  import { formatCueLocation, roundTenths, type DirectedCue } from "./cue";
   import Deposit from "./Deposit.svelte";
   import Icon from "./Icon.svelte";
   import Menu, { type MenuEntry } from "./Menu.svelte";
@@ -348,15 +342,12 @@
   const others = $derived(choices(job.kind, info));
   const finished = $derived(!unfinished([job]));
   const still = $derived(job.kind === "still");
-  const directClipCount = $derived(
-    job.clip_prompts && job.clip_prompts.length > 0
-      ? job.clip_prompts.length
-      : job.prompt && job.prompt.trim() !== ""
-        ? 1
-        : 0,
-  );
+  const legacyMultiClip = $derived((job.clip_prompts?.length ?? 0) > 1);
   const canDirect = $derived(
-    !still && Boolean(ondirect) && directClipCount > 0,
+    !still &&
+      Boolean(ondirect) &&
+      !legacyMultiClip &&
+      Boolean(job.prompt && job.prompt.trim() !== ""),
   );
   const directMaxSecs = $derived.by(() => {
     const d = video?.duration;
@@ -372,14 +363,6 @@
     }
     return Math.min(directMaxSecs, roundTenths(parsed));
   });
-  const directTarget = $derived(
-    mapTimeToClip(
-      directTimeSecs,
-      Math.max(1, job.seconds),
-      Math.max(1, directClipCount),
-      job.pictures.last !== null,
-    ),
-  );
   const canSubmitDirect = $derived(
     directText.trim() !== "" || directQueue.length > 0,
   );
@@ -448,11 +431,7 @@
     if (atMade) {
       return null;
     }
-    const said = status(
-      { ...at, kind: job.kind, chain_clips: job.chain_clips },
-      now,
-      usual(at),
-    );
+    const said = status({ ...at, kind: job.kind }, now, usual(at));
     const reason = at.failure?.message ?? null;
     return said.text || reason
       ? { text: said.text ? said : null, reason }
@@ -483,11 +462,7 @@
   });
 
   function nameOf(take: Take): string {
-    const said = status(
-      { ...take, kind: job.kind, chain_clips: job.chain_clips },
-      now,
-      usual(take),
-    ).text;
+    const said = status({ ...take, kind: job.kind }, now, usual(take)).text;
     return takeName(
       take,
       said || "出来た",
@@ -1770,15 +1745,7 @@
                   directTimeText = event.currentTarget.value;
                 }}
               />
-              <span class="direct-loc">
-                {#if directTarget.clipCount > 1}
-                  秒・クリップ {directTarget.clipIndex + 1}（{formatCueClock(
-                    directTarget.localSecs,
-                  )}）
-                {:else}
-                  秒
-                {/if}
-              </span>
+              <span class="direct-loc">秒</span>
             </label>
             <button
               class="icon-btn direct-close"
@@ -1794,15 +1761,9 @@
           {#if directQueue.length > 0}
             <ul class="direct-queue" aria-label="追加済みの演技指導">
               {#each directQueue as item, k (k)}
-                {@const itemTarget = mapTimeToClip(
-                  item.timeSecs,
-                  Math.max(1, job.seconds),
-                  Math.max(1, directClipCount),
-                  job.pictures.last !== null,
-                )}
                 <li class="direct-chip">
                   <span class="direct-chip-at"
-                    >{formatCueLocation(itemTarget, item.timeSecs)}</span
+                    >{formatCueLocation(item.timeSecs)}</span
                   >
                   <span class="direct-chip-text">{item.text}</span>
                   <button

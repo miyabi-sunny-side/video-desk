@@ -938,15 +938,7 @@ export function fakeDesk(options: { info?: string } = {}) {
         }
       }
       // an empty prompt is none: the LLM writes one
-      const clipPrompts = form
-        .getAll("clip_prompt")
-        .map((v) => String(v).trim())
-        .filter((v) => v !== "");
-      if (clipPrompts.length > 0) {
-        one.prompt = clipPrompts[0];
-        one.clip_prompts = clipPrompts;
-        one.wording = "given";
-      } else if (prompt.trim() !== "" && !raw) {
+      if (prompt.trim() !== "" && !raw) {
         one.prompt = prompt;
         one.wording = "given";
       }

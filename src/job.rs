@@ -698,8 +698,7 @@ pub struct Job {
     /// What the model is given, the same for every take. A job that came with its prompt has
     /// it from the start; the LLM writes the others once.
     pub prompt: Option<String>,
-    /// Per-clip prompts for a multi-clip chained video (`H3-Motion-Context`). Empty for single-clip
-    /// videos and stills.
+    /// Legacy per-clip prompts kept on saved historical jobs for read-only viewing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clip_prompts: Vec<String>,
     /// How the job comes by its prompt.
@@ -1001,11 +1000,16 @@ impl Job {
         if self.kind != Kind::Video {
             return None;
         }
+        let single_max = crate::shot::frames(crate::shot::SINGLE_CLIP_MAX_SECONDS);
         let rounded_ctrl_secs = ((ctrl.frames + crate::shot::FPS / 2) / crate::shot::FPS).max(1);
         if self.auto_seconds || self.seconds == rounded_ctrl_secs {
-            Some(ctrl.frames.max(22))
+            Some(ctrl.frames.clamp(22, single_max))
         } else {
-            Some(self.seconds.saturating_mul(crate::shot::FPS).max(22))
+            Some(
+                self.seconds
+                    .saturating_mul(crate::shot::FPS)
+                    .clamp(22, single_max),
+            )
         }
     }
 
@@ -1017,40 +1021,11 @@ impl Job {
             return None;
         }
         let total_secs = (speech.start_secs.max(0.0) + speech.duration_secs.max(0.0)).max(0.1);
-        let max_frames = crate::shot::effective_chain_frames(crate::shot::MAX_CHAIN_CLIPS, false);
+        let single_max = crate::shot::frames(crate::shot::SINGLE_CLIP_MAX_SECONDS);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let raw_frames = (total_secs * f64::from(crate::shot::FPS)).ceil() as u32;
-        let clamped = raw_frames.clamp(22, max_frames);
-        let single_max = crate::shot::frames(crate::shot::SINGLE_CLIP_MAX_SECONDS);
-        if clamped <= single_max {
-            Some(crate::shot::single_clip_frames_covering(clamped))
-        } else {
-            Some(clamped)
-        }
-    }
-
-    /// Number of sequential `H3-Motion-Context` clips for this video job (`1` for a standard
-    /// single-clip video or a still).
-    #[must_use]
-    pub fn chain_clips(&self) -> usize {
-        if self.kind != Kind::Video || self.ripple.is_some() {
-            return 1;
-        }
-        if let Some(target_frames) = self
-            .control_target_frames()
-            .or_else(|| self.speech_target_frames())
-        {
-            return crate::shot::chain_clips_for_frames(
-                target_frames,
-                self.pictures.last.is_some(),
-                self.clip_prompts.len(),
-            );
-        }
-        crate::shot::chain_clips(
-            self.seconds,
-            self.pictures.last.is_some(),
-            self.clip_prompts.len(),
-        )
+        let clamped = raw_frames.clamp(22, single_max);
+        Some(crate::shot::single_clip_frames_covering(clamped))
     }
 
     #[must_use]
@@ -1066,16 +1041,12 @@ impl Job {
             .then_some(first)
     }
 
-    /// The prompts of every step (or every clip of a chained video), in their order, once the
-    /// job is [`Self::ready`]: none before.
+    /// The prompts of every step, in their order, once the job is [`Self::ready`]: none before.
     #[must_use]
     pub fn prompts(&self) -> Vec<&str> {
         let Some(first) = self.ready() else {
             return Vec::new();
         };
-        if self.kind == Kind::Video && !self.clip_prompts.is_empty() {
-            return self.clip_prompts.iter().map(String::as_str).collect();
-        }
         let after = self.steps.iter().filter_map(|step| step.prompt.as_deref());
         std::iter::once(first).chain(after).collect()
     }
@@ -1312,24 +1283,14 @@ impl Job {
         )
     }
 
-    /// The parts `take` is made in, one graph each: one for a regular video, `N` sequential clips
-    /// for a chained video (plus an optional final stage for two-stage `SeedVR2` upscaling), or
-    /// one for a standalone upscale.
+    /// The parts `take` is made in, one graph each: one for a regular video or standalone
+    /// upscale, or two for a two-stage `SeedVR2` refine+upscale take.
     #[must_use]
     pub fn parts(&self, take: &Take) -> Vec<Part> {
-        if take.is_post_pass() || self.kind != Kind::Video {
+        if take.is_post_pass() || self.kind != Kind::Video || !take.two_stage_upscale() {
             return vec![Part { from: 1, to: 1 }];
         }
-        let clips = self.chain_clips();
-        let mut parts: Vec<Part> = (1..=clips).map(|k| Part { from: k, to: k }).collect();
-        if take.two_stage_upscale() {
-            let next = clips + 1;
-            parts.push(Part {
-                from: next,
-                to: next,
-            });
-        }
-        parts
+        vec![Part { from: 1, to: 1 }, Part { from: 2, to: 2 }]
     }
 
     /// Calls the video models it is made with by the names the settings have for them now, where
@@ -1655,10 +1616,6 @@ pub fn card(job: &Job) -> serde_json::Value {
         }
     }
     fields.insert("using".into(), job.using().map(|take| take.n).into());
-    let chain_clips = job.chain_clips();
-    if chain_clips > 1 {
-        fields.insert("chain_clips".into(), chain_clips.into());
-    }
     if let Some(shown) = job.shown() {
         if let Ok(serde_json::Value::Object(take)) = serde_json::to_value(shown) {
             for (key, value) in take {
@@ -1698,45 +1655,11 @@ pub fn card(job: &Job) -> serde_json::Value {
 
 /// Hidden ComfyUI output subfolder for completed videos and stills before fetching via `GET /view`.
 pub const OUTPUT_DIR: &str = ".video-desk";
-/// Hidden ComfyUI output subfolder for intermediate clips of chained videos.
-pub const CHAIN_CLIPS_DIR: &str = ".video-desk-clips";
-/// Hidden ComfyUI output subfolder for portable `H3-Motion-Context` latents.
-pub const CHAIN_LATENTS_DIR: &str = ".video-desk-latents";
 
 /// The ComfyUI output subfolders this desk writes into (or previously wrote into) before fetching
 /// via `GET /view`. `SAVED_IN[0]` is used for all new outputs; legacy `"video-desk"` remains
 /// recognized so prompts queued before an upgrade still complete cleanly.
-pub const SAVED_IN: [&str; 3] = [OUTPUT_DIR, CHAIN_CLIPS_DIR, "video-desk"];
-
-/// Output `filename_prefix` for clip `k` (from 1) of a chained video take with [`stem`].
-#[must_use]
-pub fn chain_clip_prefix(stem: &str, k: usize) -> String {
-    format!("{CHAIN_CLIPS_DIR}/{stem}{MIDWAY}{k}")
-}
-
-/// Output `filename_prefix` for `MiniMaxH3MotionContextSaveLatent` of a chained video take.
-#[must_use]
-pub fn chain_latent_prefix(stem: &str) -> String {
-    format!("{CHAIN_LATENTS_DIR}/{stem}")
-}
-
-/// Whether `file` (relative to ComfyUI's output directory) is a portable motion-context latent
-/// saved under [`CHAIN_LATENTS_DIR`].
-#[must_use]
-pub fn is_chain_latent(file: &str) -> bool {
-    let Some(name) = file
-        .strip_prefix(CHAIN_LATENTS_DIR)
-        .and_then(|rest| rest.strip_prefix('/'))
-    else {
-        return false;
-    };
-    !name.is_empty()
-        && !name.contains('/')
-        && !name.contains('\\')
-        && name != "."
-        && name != ".."
-        && name.ends_with(".safetensors")
-}
+pub const SAVED_IN: [&str; 2] = [OUTPUT_DIR, "video-desk"];
 
 /// Where ComfyUI saves what a take makes, without the counter and the extension: `stem` is
 /// the take's [`stem`]. A still is saved beside the videos.
@@ -1789,31 +1712,25 @@ fn is_kept(name: &str) -> bool {
 /// Whether `name` is a safe kept output filename belonging inside a job's directory.
 #[must_use]
 pub fn is_kept_output(name: &str) -> bool {
-    is_kept(name) || is_kept_midway(name) || is_kept_chain(name)
+    is_kept(name) || is_kept_midway(name) || is_kept_stage_video(name) || is_kept_legacy_chain(name)
 }
 
-/// Local filename inside the job directory for clip `k` (from 1) of chained take `n`.
+/// Local filename inside the job directory for the intermediate Stage 1 video of two-stage
+/// refine+upscale take `n`.
 #[must_use]
-pub fn kept_chain_clip(n: u32, k: usize) -> String {
-    format!("chain-t{n}-c{k}.mp4")
+pub fn kept_stage_video(n: u32) -> String {
+    format!("stage-t{n}.mp4")
 }
 
-/// Local filename inside the job directory for the portable motion-context latent saved by
-/// clip `k` (from 1) of chained take `n`.
-#[must_use]
-pub fn kept_chain_latent(n: u32, k: usize) -> String {
-    format!("chain-t{n}-c{k}.safetensors")
+fn is_kept_stage_video(name: &str) -> bool {
+    name.strip_prefix("stage-t")
+        .and_then(|rest| rest.strip_suffix(".mp4"))
+        .is_some_and(|n| n.parse::<u64>().is_ok_and(|v| v >= 1 && v.to_string() == n))
 }
 
-/// Local filename inside the job directory for the concatenated chained video fed into Stage 2
-/// upscaling of take `n`.
-#[must_use]
-pub fn kept_chain_joined(n: u32) -> String {
-    format!("chain-t{n}-joined.mp4")
-}
-
-/// Whether `name` is one of [`kept_chain_clip`], [`kept_chain_latent`], or [`kept_chain_joined`].
-fn is_kept_chain(name: &str) -> bool {
+/// Recognizes legacy intermediate files left in historical job directories so deletion still cleans
+/// them safely.
+fn is_kept_legacy_chain(name: &str) -> bool {
     let plain = |text: &str| {
         text.parse::<u64>()
             .is_ok_and(|v| v >= 1 && v.to_string() == text)
@@ -2895,7 +2812,6 @@ mod tests {
         for own in [
             ".video-desk/j1_00001_.mp4",
             ".video-desk/j1_00001_.png",
-            ".video-desk-clips/j1_step1_00001_.mp4",
             "video-desk/j1_00001_.mp4",
             "video-desk/j1_00001_.png",
         ] {
@@ -4043,66 +3959,34 @@ mod tests {
     }
 
     #[test]
-    fn chained_video_parts_prompts_and_files_follow_clip_count_and_two_stage_upscale() {
-        let mut job = sample("long1", Phase::Queued);
+    fn legacy_long_job_with_clip_prompts_deserializes_and_renders_read_only_card() {
+        let mut job = sample("long1", Phase::Done);
         job.seconds = 22;
         job.wording = Wording::Given;
         job.prompt = Some("Clip 1 prompt".into());
-        job.clip_prompts = vec![
-            "Clip 1 prompt".into(),
-            "Clip 2 prompt".into(),
-            "Clip 3 prompt".into(),
-            "Clip 4 prompt".into(),
-            "Clip 5 prompt".into(),
-        ];
-        assert_eq!(job.chain_clips(), 5);
-        assert_eq!(job.ready(), Some("Clip 1 prompt"));
-        assert!(!job.unworded());
-        assert_eq!(job.prompts().len(), 5);
-        assert_eq!(job.prompts()[4], "Clip 5 prompt");
+        job.clip_prompts = vec!["Clip 1 prompt".into(), "Clip 2 prompt".into()];
+        let json = serde_json::to_string(&job).expect("serialize");
+        let parsed: Job = serde_json::from_str(&json).expect("deserialize legacy job");
+        assert_eq!(parsed.seconds, 22);
+        assert_eq!(parsed.clip_prompts, vec!["Clip 1 prompt", "Clip 2 prompt"]);
+        assert_eq!(parsed.ready(), Some("Clip 1 prompt"));
+        assert_eq!(parsed.prompts(), vec!["Clip 1 prompt"]);
         assert_eq!(
-            job.parts(&job.takes[0]),
-            vec![
-                Part { from: 1, to: 1 },
-                Part { from: 2, to: 2 },
-                Part { from: 3, to: 3 },
-                Part { from: 4, to: 4 },
-                Part { from: 5, to: 5 },
-            ]
+            parsed.parts(&parsed.takes[0]),
+            vec![Part { from: 1, to: 1 }]
         );
-        let mut upscaled = job.takes[0].clone();
-        upscaled.upscale = true;
-        assert_eq!(job.parts(&upscaled).len(), 6);
-        assert_eq!(job.parts(&upscaled)[5], Part { from: 6, to: 6 });
 
-        let mut pure = job.takes[0].clone();
-        pure.upscaled_from = Some(1);
-        assert_eq!(job.parts(&pure), vec![Part { from: 1, to: 1 }]);
+        let shown = card(&parsed);
+        assert!(shown.get("chain_clips").is_none());
+        assert_eq!(shown["seconds"], 22);
+        assert_eq!(shown["clip_prompts"].as_array().map(Vec::len), Some(2));
 
-        let shown = card(&job);
-        assert_eq!(shown["chain_clips"], 5);
-        assert_eq!(shown["clip_prompts"].as_array().map(Vec::len), Some(5));
-
-        assert_eq!(
-            chain_clip_prefix("long1", 2),
-            ".video-desk-clips/long1_step2"
-        );
-        assert_eq!(chain_latent_prefix("long1"), ".video-desk-latents/long1");
-        assert!(owns(".video-desk-clips/long1_step2_00001_.mp4"));
-        assert_eq!(
-            midway_step("long1", ".video-desk-clips/long1_step2_00001_.mp4"),
-            Some(2)
-        );
-        assert!(is_chain_latent(
-            ".video-desk-latents/long1_00002.safetensors"
-        ));
-        assert!(!is_chain_latent(".video-desk-latents/../x.safetensors"));
-        assert!(!owns(".video-desk-latents/long1_00002.safetensors"));
-        assert!(is_kept_output(&kept_chain_clip(1, 3)));
-        assert!(is_kept_output(&kept_chain_latent(2, 1)));
-        assert!(is_kept_output(&kept_chain_joined(1)));
+        assert!(is_kept_output(&kept_stage_video(2)));
+        assert!(!is_kept_output("stage-t0.mp4"));
+        assert!(is_kept_output("chain-t1-c3.mp4"));
+        assert!(is_kept_output("chain-t2-c1.safetensors"));
+        assert!(is_kept_output("chain-t1-joined.mp4"));
         assert!(!is_kept_output("chain-t0-c1.mp4"));
-        assert!(!is_kept_output("chain-t1-c0.mp4"));
     }
 
     #[test]
@@ -4139,7 +4023,7 @@ mod tests {
     }
 
     #[test]
-    fn speech_target_frames_and_chain_clips_fit_auto_seconds_speech_audio() {
+    fn speech_target_frames_fit_auto_seconds_speech_audio_within_single_clip() {
         let mut job = sample("j1", Phase::Queued);
         job.auto_seconds = true;
         job.speech = Some(Speech {
@@ -4153,16 +4037,14 @@ mod tests {
             start_secs: 0.0,
         });
         assert_eq!(job.speech_target_frames(), Some(90));
-        assert_eq!(job.chain_clips(), 1);
 
         // Explicit seconds overrides auto frame fitting
         job.auto_seconds = false;
         assert_eq!(job.speech_target_frames(), None);
 
-        // Long speech (> 8s) with auto_seconds triggers chaining
+        // Long speech (> 8s) clamps to single-clip maximum (192 frames)
         job.auto_seconds = true;
         job.speech.as_mut().unwrap().duration_secs = 9.5;
-        assert_eq!(job.speech_target_frames(), Some(228));
-        assert_eq!(job.chain_clips(), 3);
+        assert_eq!(job.speech_target_frames(), Some(192));
     }
 }

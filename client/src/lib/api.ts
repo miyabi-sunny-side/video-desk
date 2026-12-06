@@ -222,11 +222,9 @@ export interface Job {
   sends?: number;
   /** The prompt every take is made from, once it is written. */
   prompt: string | null;
-  /** Per-clip prompts for a chained long video (`H3-Motion-Context`). Absent for single-clip videos and stills. */
+  /** Legacy per-clip prompts kept on saved historical jobs for read-only viewing. */
   clip_prompts?: string[];
-  /** Number of sequential Motion Context clips when this video chains more than one clip. */
-  chain_clips?: number;
-  /** Completed intermediate clip files while a chained take is generating (or step pictures of a still). */
+  /** Completed intermediate files while a multi-stage take is generating (or step pictures of a still). */
   midway?: string[];
   /** How it comes by its prompt: `given` when the prompt came with the order, beside the instruction. */
   wording: "written" | "given";

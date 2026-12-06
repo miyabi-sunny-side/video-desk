@@ -234,29 +234,6 @@ pub(crate) async fn probe_audio_duration(file: &Path) -> Result<f64, String> {
     join::audio_duration(&serde_json::from_slice(&told).map_err(|e| e.to_string())?)
 }
 
-/// Slices a speech track segment into a 32 kHz stereo PCM WAV for one chained clip.
-pub(crate) async fn slice_speech_audio(
-    src: &Path,
-    src_start: f64,
-    duration: f64,
-    pad_lead: f64,
-    out: &Path,
-) -> Result<(), String> {
-    let mut tmp_name = out.file_name().unwrap_or_default().to_owned();
-    tmp_name.push(".part");
-    let tmp = out.with_file_name(tmp_name);
-    let args = join::speech_slice_args(src, src_start, duration, pad_lead, &tmp);
-    let ran = run_tool("ffmpeg", args, Duration::from_mins(2)).await;
-    if let Err(e) = ran {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
-    std::fs::rename(&tmp, out).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("{}: {e}", out.display())
-    })
-}
-
 /// Replaces the locked speech window of `video` with the lossless original speech audio while
 /// copying the video stream without re-encoding.
 pub(crate) async fn mux_speech(
@@ -282,30 +259,22 @@ pub(crate) async fn mux_speech(
     })
 }
 
-/// Concatenates 1 or more clips into `out`, optionally trimming the video track to exact
-/// `target_frames` and/or muxing `bgm` cleanly in one single `ffmpeg` pass.
-pub(crate) async fn concat_chain_with(
-    clips: &[PathBuf],
+/// Finalizes a single video clip into `out`, optionally trimming the video track to exact
+/// `target_frames` and/or muxing `bgm` cleanly in one `ffmpeg` pass.
+pub(crate) async fn finalize_video_with(
+    clip: &Path,
     target_frames: Option<u32>,
     bgm: Option<join::BgmSpec<'_>>,
     out: &Path,
 ) -> Result<(), String> {
-    if clips.is_empty() {
-        return Err("no clips to join".into());
-    }
-    let mut probed = Vec::with_capacity(clips.len());
-    for file in clips {
-        let facts = probe(file)
-            .await
-            .map_err(|e| format!("{}: {e}", file.display()))?;
-        probed.push((file.clone(), facts));
-    }
-    let all_facts: Vec<Facts> = probed.iter().map(|(_, facts)| facts.clone()).collect();
-    let frame = join::fit_frame(&all_facts).ok_or("no clips to join")?;
+    let facts = probe(clip)
+        .await
+        .map_err(|e| format!("{}: {e}", clip.display()))?;
+    let frame = join::fit_frame(std::slice::from_ref(&facts)).ok_or("empty clip")?;
     let mut tmp_name = out.file_name().unwrap_or_default().to_owned();
     tmp_name.push(".part");
     let tmp = out.with_file_name(tmp_name);
-    let args = join::chain_finalize_args(&probed, &frame, target_frames, bgm, &tmp);
+    let args = join::finalize_video_args(clip, &facts, &frame, target_frames, bgm, &tmp);
     let ran = run_tool("ffmpeg", args, JOINING).await;
     if let Err(e) = ran {
         let _ = std::fs::remove_file(&tmp);

@@ -4,74 +4,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 pub const FPS: u32 = 24;
-/// Longest duration rendered in a single unchained H3 clip, in seconds.
+/// Longest duration rendered in a single H3 clip, in seconds.
 pub const SINGLE_CLIP_MAX_SECONDS: u32 = 8;
-/// Raw frame count per clip in an `H3-Motion-Context` chain (`17 * 8 + 5 = 141` frames = 5.875 s;
-/// divisible by 3 for zero audio grid rounding error and aligned for `hold="masked"` +
-/// `context_length="22"` + `geiru_drop=true`).
-pub const CHAIN_CLIP_FRAMES: u32 = 141;
-/// Context overlap frames trimmed from the head of each continuation clip (`index >= 2`).
-pub const CHAIN_CONTEXT_FRAMES: u32 = 22;
-/// Tail frames dropped by Geiru drop from each clip whose end is not pinned to a keyframe.
-pub const CHAIN_GEIRU_DROP_FRAMES: u32 = 17;
-/// Net new frames advanced per continuation clip (`141 - 22 - 17 = 102`), which also equals
-/// Clip 1's kept frames minus the 22-frame context overlap (`124 - 22 = 102`).
-pub const CHAIN_STEP_FRAMES: u32 =
-    CHAIN_CLIP_FRAMES - CHAIN_CONTEXT_FRAMES - CHAIN_GEIRU_DROP_FRAMES;
-/// Maximum clips allowed in one `H3-Motion-Context` chain (~69 s).
-pub const MAX_CHAIN_CLIPS: usize = 16;
-
-/// Effective output frame count of a single clip at 1-based `index` in a `total`-clip chain.
-#[must_use]
-pub const fn chain_clip_effective_frames(index: usize, total: usize, has_last_frame: bool) -> u32 {
-    let head = if index <= 1 { 0 } else { CHAIN_CONTEXT_FRAMES };
-    let tail = if has_last_frame && index == total {
-        0
-    } else {
-        CHAIN_GEIRU_DROP_FRAMES
-    };
-    CHAIN_CLIP_FRAMES - head - tail
-}
-
-/// Total output frames produced by concatenating `clips` chained clips (`clips >= 2`).
-#[must_use]
-pub const fn effective_chain_frames(clips: usize, has_last_frame: bool) -> u32 {
-    if clips <= 1 {
-        return CHAIN_CLIP_FRAMES - CHAIN_GEIRU_DROP_FRAMES;
-    }
-    let first = CHAIN_CLIP_FRAMES - CHAIN_GEIRU_DROP_FRAMES;
-    let step = CHAIN_CLIP_FRAMES - CHAIN_CONTEXT_FRAMES - CHAIN_GEIRU_DROP_FRAMES;
-    let extra = if has_last_frame {
-        CHAIN_GEIRU_DROP_FRAMES
-    } else {
-        0
-    };
-    #[allow(clippy::cast_possible_truncation)]
-    let rest = (clips - 1) as u32;
-    first + rest * step + extra
-}
-
-/// Number of `H3-Motion-Context` clips required to cover an exact target frame count `total_frames`
-/// (e.g. from a `ControlNet` motion video at 24 fps): `1` when `total_frames <= 192` (`<= 8s` single
-/// clip), otherwise the smallest clip count `2..=MAX_CHAIN_CLIPS` whose effective trimmed length
-/// (`124 + (n - 1) * 102`, plus `17` when `has_last_frame`) is `>= total_frames`.
-#[must_use]
-pub fn chain_clips_for_frames(
-    total_frames: u32,
-    has_last_frame: bool,
-    explicit_clips: usize,
-) -> usize {
-    if explicit_clips >= 2 {
-        return explicit_clips.min(MAX_CHAIN_CLIPS);
-    }
-    let single_max = frames(SINGLE_CLIP_MAX_SECONDS);
-    if total_frames <= single_max {
-        return 1;
-    }
-    (2..=MAX_CHAIN_CLIPS)
-        .find(|&n| effective_chain_frames(n, has_last_frame) >= total_frames)
-        .unwrap_or(MAX_CHAIN_CLIPS)
-}
 
 /// Shortest single-clip H3 frame length (`17k + 5`, clamped to `22..=192`) covering `target_frames`.
 #[must_use]
@@ -82,77 +16,10 @@ pub fn single_clip_frames_covering(target_frames: u32) -> u32 {
     covering.clamp(22, single_max)
 }
 
-/// Exact `(start_frame, frame_count)` slice of a 24 fps `ControlNet` motion video to feed into
-/// clip `index` (1-based) of a `total`-clip run targeting `target_frames`.
-///
-/// For chained runs (`total >= 2`):
-/// - Clip 1 receives `[0 .. 141)`: `[0..124)` kept + `[124..141)` Geiru-drop lookahead.
-/// - Clip `k >= 2` receives `[(k - 1) * 102 .. (k - 1) * 102 + 141)`: its first 22 frames match
-///   Clip `k - 1`'s trailing 22 held context frames, its middle 102 frames generate the new action,
-///   and its final 17 frames provide the Geiru-drop lookahead for Clip `k + 1`.
+/// Upload filename inside ComfyUI's `input/` directory for a take's `ControlNet` video slice.
 #[must_use]
-pub fn control_clip_window(index: usize, total: usize, target_frames: u32) -> (u32, u32) {
-    if total <= 1 {
-        return (0, single_clip_frames_covering(target_frames));
-    }
-    let step_idx = u32::try_from(index.saturating_sub(1)).unwrap_or(0);
-    (
-        step_idx.saturating_mul(CHAIN_STEP_FRAMES),
-        CHAIN_CLIP_FRAMES,
-    )
-}
-
-/// Upload filename inside ComfyUI's `input/` directory for clip `clip_index`'s `ControlNet` slice.
-#[must_use]
-pub fn control_slice_upload_name(job_id: &str, take_n: u32, clip_index: usize) -> String {
-    format!(
-        "vd-ctrl-{}-c{clip_index}.mp4",
-        crate::job::stem(job_id, take_n)
-    )
-}
-
-/// Number of `H3-Motion-Context` clips required for a video of `seconds`: `1` for a standard
-/// single-clip video (`seconds <= 8` without multiple explicit clip prompts), otherwise the
-/// smallest clip count `>= 2` whose effective trimmed length covers `seconds` (or `explicit_clips`
-/// when `>= 2`), capped at [`MAX_CHAIN_CLIPS`].
-#[must_use]
-pub fn chain_clips(seconds: u32, has_last_frame: bool, explicit_clips: usize) -> usize {
-    if explicit_clips >= 2 {
-        return explicit_clips.min(MAX_CHAIN_CLIPS);
-    }
-    if seconds <= SINGLE_CLIP_MAX_SECONDS {
-        return 1;
-    }
-    let target = seconds.saturating_mul(FPS);
-    (2..=MAX_CHAIN_CLIPS)
-        .find(|&n| effective_chain_frames(n, has_last_frame) >= target)
-        .unwrap_or(MAX_CHAIN_CLIPS)
-}
-
-/// Approximate duration in whole seconds produced by `clips` chained clips (`clips >= 2`),
-/// clamped to `1..=config::MAX_SECONDS`.
-#[must_use]
-pub fn chain_seconds(clips: usize, has_last_frame: bool) -> u32 {
-    let frames = effective_chain_frames(clips.clamp(2, MAX_CHAIN_CLIPS), has_last_frame);
-    let rounded = (frames + FPS / 2) / FPS;
-    rounded.clamp(1, crate::config::MAX_SECONDS)
-}
-
-/// Deterministic seed for clip `clip_index` (from 1) in a chained take starting from `base`.
-#[must_use]
-pub fn chain_seed(base: u64, clip_index: usize) -> u64 {
-    let offset = u64::try_from(clip_index.saturating_sub(1)).unwrap_or(0);
-    base.wrapping_add(offset) % crate::job::SEEDS
-}
-
-/// The name the portable motion-context latent of clip `clip_index` (from 1) of take `take_n`
-/// of job `job_id` is uploaded to ComfyUI's `input/` directory under.
-#[must_use]
-pub fn chain_latent_upload_name(job_id: &str, take_n: u32, clip_index: usize) -> String {
-    format!(
-        "vd-lat-{}-c{clip_index}.safetensors",
-        crate::job::stem(job_id, take_n)
-    )
+pub fn control_slice_upload_name(job_id: &str, take_n: u32) -> String {
+    format!("vd-ctrl-{}.mp4", crate::job::stem(job_id, take_n))
 }
 
 /// The number of frames for `seconds`. H3 takes lengths of 17k + 5 frames; this is the shortest
@@ -325,17 +192,9 @@ pub struct Control<'a> {
 
 /// Upload filename inside ComfyUI's `input/` directory for a job's lip-sync speech audio.
 #[must_use]
-pub fn speech_upload_name(
-    job_id: &str,
-    take_n: u32,
-    clip_index: Option<usize>,
-    ext: &str,
-) -> String {
+pub fn speech_upload_name(job_id: &str, take_n: u32, ext: &str) -> String {
     let stem = crate::job::stem(job_id, take_n);
-    match clip_index {
-        Some(index) => format!("vd-speech-{stem}-c{index}.{ext}"),
-        None => format!("vd-speech-{stem}.{ext}"),
-    }
+    format!("vd-speech-{stem}.{ext}")
 }
 
 /// Optional locked lip-sync speech audio anchored onto the `MiniMax` H3 audio stream via
@@ -377,22 +236,6 @@ pub struct Shot<'a> {
     pub prefix: &'a str,
 }
 
-/// Position and portable latent wiring for one clip of an `H3-Motion-Context` chain.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ChainClip<'a> {
-    /// 1-based clip index (`1..=total`).
-    pub index: usize,
-    /// Total clips in the chain (`>= 2`).
-    pub total: usize,
-    /// Uploaded filename of the previous clip's `.safetensors` latent in ComfyUI's `input/`
-    /// folder (`None` for clip 1).
-    pub prev_latent: Option<&'a str>,
-    /// Output filename prefix for `MiniMaxH3MotionContextSaveLatent` (`None` on the final clip).
-    pub save_latent_prefix: Option<&'a str>,
-    /// Keep the tail 17 frames on the final clip so a pinned `last_frame` lands intact.
-    pub keep_tail: bool,
-}
-
 const UNET: &str = "136";
 const TEXT_ENCODER: &str = "137";
 const AUDIO_VAE: &str = "124";
@@ -400,10 +243,6 @@ const SIZE: &str = "115";
 const TAKE: &str = "133";
 const VIDEO_VAE: &str = "123";
 const VOLUME: &str = "volume";
-const LOAD_LATENT: &str = "load_lat";
-const MOTION_CONTEXT: &str = "mc";
-const SAVE_LATENT: &str = "save_lat";
-const TRIM: &str = "trim";
 const REFMODS_LOAD: &str = "refmods_load";
 const REFMODS_APPLY: &str = "refmods_apply";
 const CTRL_PATCH: &str = "ctrl_patch";
@@ -411,7 +250,6 @@ const CTRL_VIDEO: &str = "ctrl_vid";
 const CTRL_COMP: &str = "ctrl_comp";
 const CTRL_APPLY: &str = "ctrl_apply";
 const SPARSE_ATTN: &str = "sparse_attn";
-const SPARSE_HOLD: &str = "sparse_hold";
 const LOAD_SPEECH: &str = "load_speech";
 const SPEECH_PAD: &str = "speech_pad";
 const SPEECH_CONCAT: &str = "speech_concat";
@@ -454,7 +292,7 @@ fn frame(graph: &mut Map<String, Value>, key: &str, image: &str) -> Value {
 
 /// The models and the size of the frame. Returns the link to the loaded model output
 /// (`UNET`, tailed by any `LoraLoaderModelOnly` and `BlockSparseAttention` nodes, before
-/// optional `MiniMaxH3SparseHold` and `MiniMaxH3FunControlNetApply` patching).
+/// optional `MiniMaxH3FunControlNetApply` patching).
 fn loaders(g: &mut Map<String, Value>, model: &Model, choice: &Choice, shot: &Shot) -> Value {
     node(
         g,
@@ -520,7 +358,7 @@ fn loaders(g: &mut Map<String, Value>, model: &Model, choice: &Choice, shot: &Sh
     loaded
 }
 
-/// Attaches `MiniMaxH3FunControlNetApply` after any `BlockSparseAttention` / `MiniMaxH3SparseHold`
+/// Attaches `MiniMaxH3FunControlNetApply` after any `BlockSparseAttention`
 /// patches so `FunControlNet` chains onto the sparse attention block patches instead of being
 /// overwritten by `BlockSparseAttention`.
 fn apply_control(
@@ -715,13 +553,13 @@ pub fn order_decoded_refmod_files(files: &[String], prefix_stem: &str) -> Vec<St
     matched.into_iter().map(|(_, file)| file).collect()
 }
 
-fn take_with_length(
-    g: &mut Map<String, Value>,
-    shot: &Shot,
-    length: u32,
-    first: Option<&str>,
-    last: Option<&str>,
-) -> Value {
+/// The prompt and the pictures. Answers with the conditioning the sampler is guided by.
+///
+/// Without reference pictures the first and last pictures go to `MiniMaxH3ImageToVideo`. With
+/// them `MiniMaxH3ReferenceToVideo` takes the references, and the first and last pictures are
+/// pinned to frame 0 and frame -1 with `MiniMaxH3AddGuide`.
+fn take(g: &mut Map<String, Value>, shot: &Shot) -> Value {
+    let length = shot.length_frames.unwrap_or_else(|| frames(shot.seconds));
     let mut take = json!({
         "clip": link(TEXT_ENCODER, 0),
         "vae": link(VIDEO_VAE, 0),
@@ -731,10 +569,10 @@ fn take_with_length(
         "length": length,
     });
     if shot.refs.is_empty() && shot.ref_videos.is_empty() {
-        if let Some(first) = first {
+        if let Some(first) = shot.first {
             take["first_frame"] = frame(g, "first", first);
         }
-        if let Some(last) = last {
+        if let Some(last) = shot.last {
             take["last_frame"] = frame(g, "last", last);
         }
         node(g, TAKE, "MiniMaxH3ImageToVideo", take);
@@ -771,7 +609,7 @@ fn take_with_length(
     take["ref_image_size"] = json!(shot.ref_image_size.as_str());
     node(g, TAKE, "MiniMaxH3ReferenceToVideo", take);
     let mut conditioning = link(TAKE, 0);
-    for (key, index, image) in [("first", 0, first), ("last", -1, last)] {
+    for (key, index, image) in [("first", 0, shot.first), ("last", -1, shot.last)] {
         let Some(image) = image else { continue };
         let picture = frame(g, key, image);
         let guide = format!("pin_{key}");
@@ -790,16 +628,6 @@ fn take_with_length(
         conditioning = link(&guide, 0);
     }
     attach_refmods(g, conditioning, shot.refmods)
-}
-
-/// The prompt and the pictures. Answers with the conditioning the sampler is guided by.
-///
-/// Without reference pictures the first and last pictures go to `MiniMaxH3ImageToVideo`. With
-/// them `MiniMaxH3ReferenceToVideo` takes the references, and the first and last pictures are
-/// pinned to frame 0 and frame -1 with `MiniMaxH3AddGuide`.
-fn take(g: &mut Map<String, Value>, shot: &Shot) -> Value {
-    let length = shot.length_frames.unwrap_or_else(|| frames(shot.seconds));
-    take_with_length(g, shot, length, shot.first, shot.last)
 }
 
 /// The sound `decoded` turned up or down by `volume_db`. At 0 it is left as it is, and the
@@ -897,7 +725,7 @@ fn save_video(
 
 /// Replaces the audio stream of `av_latent` with the locked speech audio latent (`noise_mask = 0`)
 /// using stock ComfyUI nodes (`LoadAudio`, `VAEEncodeAudio`, `SolidMask`, `SetLatentNoiseMask`,
-/// `LTXVConcatAVLatent`). Preserves any existing video `noise_mask` (such as Motion Context hold).
+/// `LTXVConcatAVLatent`).
 fn attach_speech(
     g: &mut Map<String, Value>,
     av_latent: Value,
@@ -992,111 +820,6 @@ pub fn graph(model: &Model, choice: &Choice, shot: &Shot) -> Value {
         volume_db,
         &link("126", 0),
         link("125", 0),
-        shot.prefix,
-    );
-    Value::Object(g)
-}
-
-/// The graph for one clip of an `H3-Motion-Context` v0.8 chain (`hold="masked"`,
-/// `context_length="22"`, `geiru_drop=true`, `sound_release=12`, portable `input/` latent).
-///
-/// `shot.first` is applied only on clip 1 (`clip.index == 1`), and `shot.last` only on the
-/// final clip (`clip.index == clip.total`). When `clip.keep_tail` is true (e.g. a pinned final
-/// keyframe), `MiniMaxH3MotionContextTrim` omits `geiru_drop` so the last 17 frames stay intact
-/// while `MiniMaxH3MotionContext` keeps `geiru_drop: true` to match the previous clip's trim.
-#[must_use]
-pub fn chain_graph(model: &Model, choice: &Choice, shot: &Shot, clip: &ChainClip<'_>) -> Value {
-    let mut g = Map::new();
-    let mut loaded_model = loaders(&mut g, model, choice, shot);
-    let first = (clip.index == 1).then_some(shot.first).flatten();
-    let last = (clip.index == clip.total).then_some(shot.last).flatten();
-    let conditioning = take_with_length(&mut g, shot, CHAIN_CLIP_FRAMES, first, last);
-    node(
-        &mut g,
-        LOAD_LATENT,
-        "MiniMaxH3MotionContextLoadLatent",
-        json!({
-            "latent_path": clip.prev_latent.unwrap_or(""),
-            "clip_index": clip.index.saturating_sub(1),
-            "stock_format": false,
-            "folder": "input",
-        }),
-    );
-    node(
-        &mut g,
-        MOTION_CONTEXT,
-        "MiniMaxH3MotionContext",
-        json!({
-            "conditioning": conditioning,
-            "vae": link(VIDEO_VAE, 0),
-            "latent": link(TAKE, 1),
-            "context_length": "22",
-            "audio_context_length": 18,
-            "hold": "masked",
-            "geiru_drop": true,
-            "sound_release": 12,
-            "context_latent": link(LOAD_LATENT, 0),
-        }),
-    );
-    if let Some(sa) = &model.sparse_attention {
-        node(
-            &mut g,
-            SPARSE_HOLD,
-            "MiniMaxH3SparseHold",
-            json!({
-                "model": loaded_model,
-                "hold_frames": link(MOTION_CONTEXT, 1),
-                "dense_after": sa.dense_after,
-            }),
-        );
-        loaded_model = link(SPARSE_HOLD, 0);
-    }
-    loaded_model = apply_control(&mut g, loaded_model, shot.control);
-    let latent_image = attach_speech(&mut g, link(MOTION_CONTEXT, 2), shot.speech);
-    sample_and_decode(
-        &mut g,
-        choice,
-        &loaded_model,
-        shot.seed,
-        &link(MOTION_CONTEXT, 0),
-        &latent_image,
-    );
-    if let Some(save_prefix) = clip.save_latent_prefix {
-        node(
-            &mut g,
-            SAVE_LATENT,
-            "MiniMaxH3MotionContextSaveLatent",
-            json!({
-                "latent": link("129", 0),
-                "filename_prefix": save_prefix,
-                "clip_index": clip.index,
-                "pin_frames": link(MOTION_CONTEXT, 1),
-                "geiru_drop": link(MOTION_CONTEXT, 3),
-            }),
-        );
-    }
-    let mut trim_inputs = json!({
-        "images": link("126", 0),
-        "trim_frames": link(MOTION_CONTEXT, 1),
-        "audio": link("125", 0),
-        "fps": f64::from(FPS),
-        "level_first_frame": false,
-        "match_tail": true,
-    });
-    if !clip.keep_tail {
-        trim_inputs["geiru_drop"] = link(MOTION_CONTEXT, 3);
-    }
-    node(&mut g, TRIM, "MiniMaxH3MotionContextTrim", trim_inputs);
-    let volume_db = if shot.speech.is_some() {
-        0
-    } else {
-        choice.volume_db
-    };
-    save_video(
-        &mut g,
-        volume_db,
-        &link(TRIM, 0),
-        link(TRIM, 1),
         shot.prefix,
     );
     Value::Object(g)
@@ -1440,164 +1163,6 @@ mod tests {
     }
 
     #[test]
-    fn chain_clips_uses_single_clip_up_to_eight_seconds_and_chains_above() {
-        for seconds in 1..=8 {
-            assert_eq!(chain_clips(seconds, false, 0), 1, "{seconds}s single");
-            assert_eq!(chain_clips(seconds, true, 0), 1, "{seconds}s kf single");
-            assert_eq!(chain_clips(seconds, false, 1), 1, "{seconds}s 1 explicit");
-        }
-        // Without last_frame: clip1=124f, each next=102f
-        // n=2 -> 226f (9.42s), n=3 -> 328f (13.67s), n=4 -> 430f (17.92s), n=5 -> 532f (22.17s)
-        assert_eq!(chain_clips(9, false, 0), 2);
-        assert_eq!(chain_clips(12, false, 0), 3);
-        assert_eq!(chain_clips(15, false, 0), 4);
-        assert_eq!(chain_clips(22, false, 0), 5);
-        assert_eq!(chain_clips(30, false, 0), 7);
-        assert_eq!(chain_clips(60, false, 0), 14);
-        // With last_frame: final clip keeps 17f tail (119f instead of 102f)
-        // n=2 -> 243f (10.125s), n=3 -> 345f (14.375s), n=4 -> 447f (18.625s)
-        assert_eq!(chain_clips(10, true, 0), 2);
-        assert_eq!(chain_clips(14, true, 0), 3);
-        assert_eq!(chain_clips(15, true, 0), 4);
-        // Explicit multi-clip prompts override duration count, capped at MAX_CHAIN_CLIPS
-        assert_eq!(chain_clips(5, false, 3), 3);
-        assert_eq!(chain_clips(22, false, 5), 5);
-        assert_eq!(chain_clips(22, false, 99), MAX_CHAIN_CLIPS);
-    }
-
-    #[test]
-    fn chain_seconds_reports_rounded_duration_of_clips() {
-        assert_eq!(chain_seconds(2, false), 9);
-        assert_eq!(chain_seconds(2, true), 10);
-        assert_eq!(chain_seconds(5, false), 22);
-        assert_eq!(chain_seconds(5, true), 23);
-    }
-
-    #[test]
-    fn chain_graph_wires_motion_context_masked_hold_on_opening_and_middle_clips() {
-        let model = model();
-        let mut choice = model.choices[1].clone();
-        choice.volume_db = -4;
-        let refs = ["sheet.png".to_owned(), "office.png".to_owned()];
-        let base = shot(Some("kf1.png"), Some("kf2.png"), &refs);
-
-        let g1 = chain_graph(
-            &model,
-            &choice,
-            &base,
-            &ChainClip {
-                index: 1,
-                total: 3,
-                prev_latent: None,
-                save_latent_prefix: Some(".video-desk-latents/j1"),
-                keep_tail: false,
-            },
-        );
-        assert_eq!(g1[TAKE]["inputs"]["length"], CHAIN_CLIP_FRAMES);
-        assert!(g1.get("pin_first").is_some(), "clip 1 pins first frame");
-        assert!(
-            g1.get("pin_last").is_none(),
-            "clip 1 must not pin last frame"
-        );
-        assert_eq!(
-            g1["load_lat"]["class_type"],
-            "MiniMaxH3MotionContextLoadLatent"
-        );
-        assert_eq!(g1["load_lat"]["inputs"]["clip_index"], 0);
-        assert_eq!(g1["load_lat"]["inputs"]["folder"], "input");
-        assert_eq!(g1["mc"]["class_type"], "MiniMaxH3MotionContext");
-        assert_eq!(g1["mc"]["inputs"]["hold"], "masked");
-        assert_eq!(g1["mc"]["inputs"]["context_length"], "22");
-        assert_eq!(g1["mc"]["inputs"]["geiru_drop"], true);
-        assert_eq!(g1["mc"]["inputs"]["sound_release"], 12);
-        assert_eq!(g1["mc"]["inputs"]["conditioning"], json!(["pin_first", 0]));
-        assert_eq!(g1["mc"]["inputs"]["context_latent"], json!(["load_lat", 0]));
-        assert_eq!(g1["130"]["inputs"]["conditioning"], json!(["mc", 0]));
-        assert_eq!(g1["129"]["inputs"]["latent_image"], json!(["mc", 2]));
-        assert_eq!(
-            g1["save_lat"]["class_type"],
-            "MiniMaxH3MotionContextSaveLatent"
-        );
-        assert_eq!(
-            g1["save_lat"]["inputs"]["filename_prefix"],
-            ".video-desk-latents/j1"
-        );
-        assert_eq!(g1["save_lat"]["inputs"]["clip_index"], 1);
-        assert_eq!(g1["save_lat"]["inputs"]["pin_frames"], json!(["mc", 1]));
-        assert_eq!(g1["save_lat"]["inputs"]["geiru_drop"], json!(["mc", 3]));
-        assert_eq!(g1["trim"]["class_type"], "MiniMaxH3MotionContextTrim");
-        assert_eq!(g1["trim"]["inputs"]["geiru_drop"], json!(["mc", 3]));
-        assert_eq!(g1["trim"]["inputs"]["level_first_frame"], false);
-        assert_eq!(g1["trim"]["inputs"]["match_tail"], true);
-        assert_eq!(g1[VOLUME]["inputs"]["audio"], json!(["trim", 1]));
-        assert_eq!(g1[VOLUME]["inputs"]["volume"], -4);
-        assert_eq!(g1["132"]["inputs"]["images"], json!(["trim", 0]));
-        assert_eq!(g1["132"]["inputs"]["audio"], json!([VOLUME, 0]));
-
-        let g2 = chain_graph(
-            &model,
-            &choice,
-            &base,
-            &ChainClip {
-                index: 2,
-                total: 3,
-                prev_latent: Some("vd-lat-j1-c1.safetensors"),
-                save_latent_prefix: Some(".video-desk-latents/j1"),
-                keep_tail: false,
-            },
-        );
-        assert!(g2.get("pin_first").is_none() && g2.get("pin_last").is_none());
-        assert_eq!(g2["load_lat"]["inputs"]["clip_index"], 1);
-        assert_eq!(
-            g2["load_lat"]["inputs"]["latent_path"],
-            "vd-lat-j1-c1.safetensors"
-        );
-        assert_eq!(g2["load_lat"]["inputs"]["folder"], "input");
-        assert_eq!(g2["mc"]["inputs"]["conditioning"], json!([TAKE, 0]));
-        assert_eq!(g2["save_lat"]["inputs"]["clip_index"], 2);
-        for g in [&g1, &g2] {
-            for (from, input, to) in links(g) {
-                assert!(g.get(&to).is_some(), "{from}.{input} -> missing {to}");
-            }
-        }
-    }
-
-    #[test]
-    fn chain_graph_final_clip_pins_last_frame_omits_save_and_keeps_tail_when_requested() {
-        let model = model();
-        let choice = &model.choices[1];
-        let refs = ["sheet.png".to_owned()];
-        let base = shot(Some("kf1.png"), Some("kf2.png"), &refs);
-        let g3 = chain_graph(
-            &model,
-            choice,
-            &base,
-            &ChainClip {
-                index: 3,
-                total: 3,
-                prev_latent: Some("vd-lat-j1-c2.safetensors"),
-                save_latent_prefix: None,
-                keep_tail: true,
-            },
-        );
-        assert!(g3.get("pin_first").is_none());
-        assert!(g3.get("pin_last").is_some(), "final clip pins last frame");
-        assert_eq!(g3["mc"]["inputs"]["conditioning"], json!(["pin_last", 0]));
-        assert_eq!(
-            g3["mc"]["inputs"]["geiru_drop"], true,
-            "previous clip still dropped its 17f tail"
-        );
-        assert!(g3.get("save_lat").is_none(), "final clip saves no latent");
-        assert!(
-            g3["trim"]["inputs"].get("geiru_drop").is_none(),
-            "keep_tail preserves final 17f so last_frame lands accurately"
-        );
-        for (from, input, to) in links(&g3) {
-            assert!(g3.get(&to).is_some(), "{from}.{input} -> missing {to}");
-        }
-    }
-
-    #[test]
     fn refmods_inject_loader_and_apply_nodes_for_both_i2v_and_ref2v_and_extract_graph_wires_images()
     {
         let mods = ["miyamai_moka".to_owned(), "style/anime".to_owned()];
@@ -1772,26 +1337,12 @@ mod tests {
     }
 
     #[test]
-    fn control_clip_windows_account_for_geiru_drop_and_motion_context_overlap() {
-        // 41.0s at 24fps = 984 frames -> 10 chained clips (124 + 9 * 102 = 1042 >= 984; 9 clips = 940 < 984)
-        assert_eq!(chain_clips_for_frames(984, false, 0), 10);
-        assert_eq!(effective_chain_frames(9, false), 940);
-        assert_eq!(effective_chain_frames(10, false), 1042);
-
-        // Single-clip <= 192 frames
-        assert_eq!(chain_clips_for_frames(124, false, 0), 1);
-        assert_eq!(chain_clips_for_frames(192, false, 0), 1);
-        assert_eq!(chain_clips_for_frames(196, false, 0), 2);
-        assert_eq!(control_clip_window(1, 1, 120), (0, 124));
-        assert_eq!(control_clip_window(1, 1, 190), (0, 192));
-
-        // Multi-clip windows: Clip 1 starts at 0 (keeps 0..124, drops 124..141),
-        // Clip 2 starts at 102 (holds 102..124, generates 124..226, drops 226..243),
-        // Clip 10 starts at 918 (holds 918..940, generates 940..1042 -> trimmed to 984).
-        assert_eq!(control_clip_window(1, 10, 984), (0, 141));
-        assert_eq!(control_clip_window(2, 10, 984), (102, 141));
-        assert_eq!(control_clip_window(3, 10, 984), (204, 141));
-        assert_eq!(control_clip_window(10, 10, 984), (918, 141));
+    fn single_clip_frames_covering_snaps_to_h3_grid_within_eight_seconds() {
+        assert_eq!(single_clip_frames_covering(10), 22);
+        assert_eq!(single_clip_frames_covering(22), 22);
+        assert_eq!(single_clip_frames_covering(120), 124);
+        assert_eq!(single_clip_frames_covering(190), 192);
+        assert_eq!(single_clip_frames_covering(500), 192);
     }
 
     #[test]
@@ -1799,7 +1350,7 @@ mod tests {
         let mut s = shot(None, None, &[]);
         s.control = Some(Control {
             model_patch: "minimax_h3_fun_controlnet_union_2.0_pruned_int8_convrot.safetensors",
-            video: "vd-ctrl-j1-t1-c1.mp4",
+            video: "vd-ctrl-j1-t1.mp4",
             strength: 0.9,
         });
         let g = graph(&s);
@@ -1809,7 +1360,7 @@ mod tests {
             "minimax_h3_fun_controlnet_union_2.0_pruned_int8_convrot.safetensors"
         );
         assert_eq!(g[CTRL_VIDEO]["class_type"], "LoadVideo");
-        assert_eq!(g[CTRL_VIDEO]["inputs"]["file"], "vd-ctrl-j1-t1-c1.mp4");
+        assert_eq!(g[CTRL_VIDEO]["inputs"]["file"], "vd-ctrl-j1-t1.mp4");
         assert_eq!(g[CTRL_COMP]["class_type"], "GetVideoComponents");
         assert_eq!(g[CTRL_APPLY]["class_type"], "MiniMaxH3FunControlNetApply");
         assert_eq!(g[CTRL_APPLY]["inputs"]["model"], json!([UNET, 0]));
@@ -1831,7 +1382,7 @@ mod tests {
     }
 
     #[test]
-    fn sparse_attention_wires_before_controlnet_and_chains_sparse_hold() {
+    fn sparse_attention_wires_before_controlnet() {
         let mut m = model();
         m.sparse_attention = Some(crate::config::SparseAttention::default());
 
@@ -1860,36 +1411,11 @@ mod tests {
             g[SPARSE_ATTN]["inputs"]["sink_conditioning"],
             "exact_kv_and_rows"
         );
-        assert!(g.get(SPARSE_HOLD).is_none());
         assert_eq!(g[CTRL_APPLY]["inputs"]["model"], json!([SPARSE_ATTN, 0]));
         assert_eq!(g["130"]["inputs"]["model"], json!([CTRL_APPLY, 0]));
         assert_eq!(g["128"]["inputs"]["model"], json!([CTRL_APPLY, 0]));
         for (from, input, to) in links(&g) {
             assert!(g.get(&to).is_some(), "{from}.{input} -> missing {to}");
-        }
-
-        // Chained clip with ControlNet: UNET -> lora_1 -> sparse_attn -> sparse_hold -> ctrl_apply
-        let clip = ChainClip {
-            index: 2,
-            total: 3,
-            prev_latent: Some("vd-lat-j1-t1-c1.safetensors"),
-            save_latent_prefix: Some("vd-lat-j1-t1-c2"),
-            keep_tail: false,
-        };
-        let cg = super::chain_graph(&m, &m.choices[0], &s, &clip);
-        assert_eq!(cg[SPARSE_ATTN]["inputs"]["model"], json!(["lora_1", 0]));
-        assert_eq!(cg[SPARSE_HOLD]["class_type"], "MiniMaxH3SparseHold");
-        assert_eq!(cg[SPARSE_HOLD]["inputs"]["model"], json!([SPARSE_ATTN, 0]));
-        assert_eq!(
-            cg[SPARSE_HOLD]["inputs"]["hold_frames"],
-            json!([MOTION_CONTEXT, 1])
-        );
-        assert_eq!(cg[SPARSE_HOLD]["inputs"]["dense_after"], 24);
-        assert_eq!(cg[CTRL_APPLY]["inputs"]["model"], json!([SPARSE_HOLD, 0]));
-        assert_eq!(cg["130"]["inputs"]["model"], json!([CTRL_APPLY, 0]));
-        assert_eq!(cg["128"]["inputs"]["model"], json!([CTRL_APPLY, 0]));
-        for (from, input, to) in links(&cg) {
-            assert!(cg.get(&to).is_some(), "{from}.{input} -> missing {to}");
         }
     }
 
@@ -1955,25 +1481,6 @@ mod tests {
         );
         for (from, input, to) in links(&g_off) {
             assert!(g_off.get(&to).is_some(), "{from}.{input} -> missing {to}");
-        }
-
-        // Chained clip preserves MotionContext video latent mask via LTXVConcatAVLatent
-        let clip = ChainClip {
-            index: 2,
-            total: 2,
-            prev_latent: Some("vd-lat-j1-t1-c1.safetensors"),
-            save_latent_prefix: None,
-            keep_tail: false,
-        };
-        let cg = super::chain_graph(&m, &m.choices[0], &s, &clip);
-        assert_eq!(
-            cg[CONCAT_AV]["inputs"]["video_latent"],
-            json!([MOTION_CONTEXT, 2])
-        );
-        assert_eq!(cg["129"]["inputs"]["latent_image"], json!([CONCAT_AV, 0]));
-        assert!(cg.get(VOLUME).is_none());
-        for (from, input, to) in links(&cg) {
-            assert!(cg.get(&to).is_some(), "{from}.{input} -> missing {to}");
         }
     }
 

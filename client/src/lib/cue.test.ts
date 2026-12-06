@@ -2,53 +2,22 @@ import { describe, expect, it } from "vitest";
 
 import type { Job, Take } from "./api";
 import {
-  applyCuesToJobPrompts,
+  applyCuesToPrompt,
   buildCueContext,
   buildDirectedInstruction,
+  clampCueTime,
   directedOrderForm,
   formatCueClock,
   formatCueLocation,
-  mapTimeToClip,
   spliceCueIntoPrompt,
 } from "./cue";
 
-describe("mapTimeToClip", () => {
-  it("maps single-clip timestamps within totalSeconds", () => {
-    expect(mapTimeToClip(2.36, 5, 1, false)).toEqual({
-      clipIndex: 0,
-      localSecs: 2.4,
-      clipStartSecs: 0,
-      clipEndSecs: 5,
-      clipCount: 1,
-    });
-    expect(mapTimeToClip(-1, 5, 1, false).localSecs).toBe(0);
-    expect(mapTimeToClip(9.2, 5, 1, false).localSecs).toBe(5);
-  });
-
-  it("maps chained H3-Motion-Context timestamps to exact clip index and local window", () => {
-    // Clip 0: frames [0..124) = 0..5.17s -> local [0.0..5.9s]
-    const c0 = mapTimeToClip(3.0, 15, 4, false);
-    expect(c0.clipIndex).toBe(0);
-    expect(c0.localSecs).toBe(3.0);
-    expect(formatCueLocation(c0, 3.0)).toBe("3.0 秒（クリップ 1 / 3s）");
-
-    // Clip 1: frames [124..226) = 5.17..9.42s -> local [0.9..5.2s]
-    const c1 = mapTimeToClip(6.0, 15, 4, false);
-    expect(c1.clipIndex).toBe(1);
-    // frame 144 - 124 = 20 -> 22 + 20 = 42 frames / 24 = 1.75 -> 1.8s
-    expect(c1.localSecs).toBe(1.8);
-
-    // Clip 2: frames [226..328) = 9.42..13.67s -> 12.4s = frame 298 -> offset 72 -> local 94/24 = 3.9s
-    const c2 = mapTimeToClip(12.4, 15, 4, false);
-    expect(c2.clipIndex).toBe(2);
-    expect(c2.localSecs).toBe(3.9);
-    expect(formatCueLocation(c2, 12.4)).toBe("12.4 秒（クリップ 3 / 3.9s）");
-
-    // Past end clamps to last clip
-    const last = mapTimeToClip(25.0, 15, 4, false);
-    expect(last.clipIndex).toBe(3);
-    expect(last.localSecs).toBeLessThanOrEqual(5.9);
-    expect(last.localSecs).toBeGreaterThanOrEqual(0.9);
+describe("clampCueTime", () => {
+  it("clamps single-clip timestamps within totalSeconds", () => {
+    expect(clampCueTime(2.36, 5)).toBe(2.4);
+    expect(clampCueTime(-1, 5)).toBe(0);
+    expect(clampCueTime(9.2, 5)).toBe(5);
+    expect(formatCueLocation(2.36)).toBe("2.4 秒");
   });
 });
 
@@ -178,28 +147,22 @@ describe("spliceCueIntoPrompt", () => {
   });
 });
 
-describe("applyCuesToJobPrompts & helpers", () => {
-  it("applies multiple cues across clips in chronological order", () => {
-    const clip0 =
-      "Scene 0.\n\nTimeline:\n- [0s-5.9s] She enters the room.\n\nnon_diegetic_music: N/A";
-    const clip1 =
-      "Scene 1.\n\nTimeline:\n- [0.9s-5.9s] She walks forward.\n\nnon_diegetic_music: N/A";
-    const clip2 =
-      "Scene 2.\n\nTimeline:\n- [0.9s-5.9s] She spins around.\n\nnon_diegetic_music: N/A";
-    const res = applyCuesToJobPrompts(
-      [clip0, clip1, clip2],
+describe("applyCuesToPrompt & helpers", () => {
+  it("applies multiple cues in chronological order onto a single-clip prompt", () => {
+    const base =
+      "Scene 0.\n\nTimeline:\n- [0s-8s] She dances across the stage.\n\nnon_diegetic_music: N/A";
+    const updated = applyCuesToPrompt(
+      base,
       [
-        { timeSecs: 12.0, englishCue: "She smiles brightly." },
+        { timeSecs: 6.0, englishCue: "She smiles brightly." },
         { timeSecs: 2.0, englishCue: "She waves her right hand." },
       ],
-      15,
-      false,
+      8,
     );
-    expect(res.affectedClips).toEqual([0, 2]);
-    expect(res.prompts[0]).toContain("[2s-5.9s]");
-    expect(res.prompts[0]).toContain("She waves her right hand.");
-    expect(res.prompts[1]).toBe(clip1);
-    expect(res.prompts[2]).toContain("She smiles brightly.");
+    expect(updated).toContain("[2s-6s]");
+    expect(updated).toContain("She waves her right hand.");
+    expect(updated).toContain("[6s-8s]");
+    expect(updated).toContain("She smiles brightly.");
   });
 
   it("extracts scene context before Timeline and builds concise Japanese retake instruction", () => {
@@ -212,12 +175,12 @@ describe("applyCuesToJobPrompts & helpers", () => {
     ).toBe("Anime girl in white hoodie.");
     expect(
       buildDirectedInstruction("踊る少女", "明るいステージ", [
-        { timeSecs: 12.4, text: "カメラを見て微笑む" },
+        { timeSecs: 3.4, text: "カメラを見て微笑む" },
       ]),
-    ).toBe("踊る少女\n[12.4秒 演技指導] カメラを見て微笑む");
+    ).toBe("踊る少女\n[3.4秒 演技指導] カメラを見て微笑む");
   });
 
-  it("builds a complete retake FormData preserving seed, prompts, control_video, bgm, refmods, and quality", () => {
+  it("builds a complete retake FormData preserving seed, prompt, control_video, bgm, refmods, and quality", () => {
     const take: Take = {
       n: 2,
       seed: 123456,
@@ -245,7 +208,7 @@ describe("applyCuesToJobPrompts & helpers", () => {
       instruction: "ステージで踊る",
       setting: "明るい照明",
       raw: false,
-      seconds: 15,
+      seconds: 8,
       shape: "wide",
       background: "green",
       seed: 123456,
@@ -254,8 +217,7 @@ describe("applyCuesToJobPrompts & helpers", () => {
       phase_since_unix: 1000,
       waiting_for: [],
       failure: null,
-      prompt: "Clip 1",
-      clip_prompts: ["Clip 1", "Clip 2", "Clip 3"],
+      prompt: "Scene 0.",
       wording: "written",
       video: "video.mp4",
       took: take.took,
@@ -272,8 +234,8 @@ describe("applyCuesToJobPrompts & helpers", () => {
       loras: ["360° 回転 LoRA"],
       control_video: {
         file: "control.mp4",
-        frames: 328,
-        seconds: 15,
+        frames: 192,
+        seconds: 8,
         width: 864,
         height: 480,
         strength: 1.2,
@@ -293,13 +255,13 @@ describe("applyCuesToJobPrompts & helpers", () => {
     const form = directedOrderForm(
       job,
       take,
-      [{ timeSecs: 12.4, text: "微笑む" }],
-      ["Clip 1", "Clip 2", "Clip 3 updated"],
+      [{ timeSecs: 3.4, text: "微笑む" }],
+      "Scene 0 updated",
       { keepSeed: true, label: "moca" },
     );
     expect(form.get("kind")).toBe("video");
     expect(form.get("label")).toBe("moca");
-    expect(form.get("seconds")).toBe("15");
+    expect(form.get("seconds")).toBe("8");
     expect(form.get("seed")).toBe("123456");
     expect(form.get("model")).toBe("Tri-PRISM");
     expect(form.get("steps")).toBe("2");
@@ -309,12 +271,8 @@ describe("applyCuesToJobPrompts & helpers", () => {
     expect(form.get("cut")).toBe("true");
     expect(form.get("between_first")).toBe("kf-a");
     expect(form.get("between_last")).toBe("kf-b");
-    expect(form.getAll("clip_prompt")).toEqual([
-      "Clip 1",
-      "Clip 2",
-      "Clip 3 updated",
-    ]);
-    expect(form.get("prompt")).toBeNull();
+    expect(form.get("prompt")).toBe("Scene 0 updated");
+    expect(form.getAll("clip_prompt")).toEqual([]);
     expect(form.getAll("refmod")).toEqual(["moca_v1"]);
     expect(form.getAll("lora")).toEqual(["360° 回転 LoRA"]);
     expect(form.get("control_video_url")).toBe("job:j-dance/control.mp4");

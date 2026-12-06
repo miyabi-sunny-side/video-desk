@@ -413,15 +413,10 @@ it("an open page that holds words and a picture offers to read itself anew and k
 
 it("directs a paused video at a timestamp via 演技指導, splices only the translated cue, and retakes or loads into workbench", async () => {
   const source = desk.has("ステージで踊る", "done", {
-    seconds: 15,
+    seconds: 8,
     seed: 987654,
     prompt:
-      "Stage scene 0.\n\nTimeline:\n- [0s-5.9s] She enters.\n\nnon_diegetic_music: N/A",
-    clip_prompts: [
-      "Stage scene 0.\n\nTimeline:\n- [0s-5.9s] She enters.\n\nnon_diegetic_music: N/A",
-      "Stage scene 1.\n\nTimeline:\n- [0.9s-5.9s] She spins.\n\nnon_diegetic_music: N/A",
-      "Stage scene 2.\n\nTimeline:\n- [0.9s-5.9s] She dances on stage.\n\nnon_diegetic_music: N/A",
-    ],
+      "Stage scene 0.\n\nTimeline:\n- [0s-8s] She dances on stage.\n\nnon_diegetic_music: N/A",
   });
   source.takes[0].seed = 987654;
   await ready(desk);
@@ -431,7 +426,7 @@ it("directs a paused video at a timestamp via 演技指導, splices only the tra
   await fireEvent.click(within(d).getByRole("button", { name: "演技指導" }));
   const box = within(d).getByRole("region", { name: "演技指導" });
   await fireEvent.input(within(box).getByLabelText("指導する時刻（秒）"), {
-    target: { value: "12.4" },
+    target: { value: "5.4" },
   });
   await fireEvent.input(within(box).getByLabelText("演技指導の内容"), {
     target: { value: "カメラを見て微笑む" },
@@ -453,7 +448,7 @@ it("directs a paused video at a timestamp via 演技指導, splices only the tra
   );
   expect(translateReq?.body).toEqual({
     text: "カメラを見て微笑む",
-    context: "Stage scene 2.",
+    context: "Stage scene 0.",
   });
 
   const jobReq = desk.asked.find(
@@ -461,16 +456,14 @@ it("directs a paused video at a timestamp via 演技指導, splices only the tra
   );
   const form = jobReq!.body as FormData;
   expect(form.get("seed")).toBe("987654");
-  expect(form.get("seconds")).toBe("15");
+  expect(form.get("seconds")).toBe("8");
   expect(form.get("instruction")).toContain(
-    "[12.4秒 演技指導] カメラを見て微笑む",
+    "[5.4秒 演技指導] カメラを見て微笑む",
   );
-  const clips = form.getAll("clip_prompt").map(String);
-  expect(clips).toHaveLength(3);
-  expect(clips[0]).toContain("She enters.");
-  expect(clips[1]).toContain("She spins.");
-  expect(clips[2]).toContain("[3.9s-5.9s]");
-  expect(clips[2]).toContain("Directing cue: カメラを見て微笑む.");
+  expect(form.getAll("clip_prompt")).toEqual([]);
+  const prompt = String(form.get("prompt"));
+  expect(prompt).toContain("[5.4s-8s]");
+  expect(prompt).toContain("Directing cue: カメラを見て微笑む.");
 
   // Secondary path: 窓口で編集 opens creation workbench in direct-prompt mode with spliced text + seed
   await unfold(cardOf("ステージで踊る"));
@@ -492,7 +485,7 @@ it("directs a paused video at a timestamp via 演技指導, splices only the tra
       "Directing cue: 右手を振る.",
     ),
   );
-  expect((words() as HTMLTextAreaElement).value).toContain("\n---\n");
+  expect((words() as HTMLTextAreaElement).value).not.toContain("\n---\n");
 });
 
 it("propagates an edited still onto a finished video via コマ編集 and opens the rippled video with provenance", async () => {

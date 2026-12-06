@@ -456,39 +456,6 @@ pub struct SpeechMux<'a> {
     pub duration_secs: f64,
 }
 
-/// What `ffmpeg` is told to slice a speech audio window `[src_start .. src_start + duration)`
-/// into a 32 kHz stereo PCM WAV with optional `pad_lead` seconds of leading silence.
-#[must_use]
-pub fn speech_slice_args(
-    src: &Path,
-    src_start: f64,
-    duration: f64,
-    pad_lead: f64,
-    out: &Path,
-) -> Vec<OsString> {
-    let mut args = words(&["-nostdin", "-v", "error", "-y"]);
-    if src_start > 1e-4 {
-        args.push("-ss".into());
-        args.push(format!("{src_start:.6}").into());
-    }
-    args.push("-i".into());
-    args.push(src.into());
-    let mut filter = format!(
-        "aresample=32000,aformat=sample_fmts=s16:channel_layouts=stereo,atrim=duration={duration:.6},asetpts=PTS-STARTPTS"
-    );
-    if pad_lead > 1e-3 {
-        use std::fmt::Write as _;
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let delay_ms = (pad_lead * 1000.0).round() as u64;
-        let _ = write!(filter, ",adelay={delay_ms}|{delay_ms}");
-    }
-    args.push("-af".into());
-    args.push(filter.into());
-    args.extend(words(&["-c:a", "pcm_s16le", "-f", "wav"]));
-    args.push(out.into());
-    args
-}
-
 /// What `ffmpeg` is told to replace the locked `[start_secs .. start_secs + duration_secs)` window
 /// of `video`'s audio track with the lossless original `speech` WAV while copying the video stream
 /// unchanged and keeping any H3-generated ambience outside the speech window.
@@ -731,25 +698,20 @@ pub fn ripple_splice_args(
     args
 }
 
-/// What `ffmpeg` is told to concatenate `clips` (1 or more), optionally trim the video to exact
-/// `target_frames`, and optionally replace the soundtrack with `bgm` cleanly trimmed/padded to
-/// the exact video length.
+/// What `ffmpeg` is told to finalize a single generated video clip by optionally trimming to exact
+/// `target_frames` and/or replacing its soundtrack with `bgm` cleanly trimmed/padded to the exact
+/// video length.
 #[must_use]
-pub fn chain_finalize_args(
-    clips: &[(PathBuf, Facts)],
+pub fn finalize_video_args(
+    clip: &Path,
+    facts: &Facts,
     frame: &Frame,
     target_frames: Option<u32>,
     bgm: Option<BgmSpec<'_>>,
     out: &Path,
 ) -> Vec<OsString> {
-    if target_frames.is_none() && bgm.is_none() {
-        return fit_args(clips, frame, out);
-    }
-    let mut args = words(&["-nostdin", "-v", "error", "-y"]);
-    for (file, _) in clips {
-        args.push("-i".into());
-        args.push(file.into());
-    }
+    let mut args = words(&["-nostdin", "-v", "error", "-y", "-i"]);
+    args.push(clip.into());
     if let Some(bgm) = bgm {
         if bgm.start_secs > 0.0 {
             args.push("-ss".into());
@@ -759,9 +721,8 @@ pub fn chain_finalize_args(
         args.push(bgm.path.into());
     }
 
-    let facts_list: Vec<Facts> = clips.iter().map(|(_, facts)| facts.clone()).collect();
     let total_secs = target_frames.map_or_else(
-        || facts_list.iter().map(|f| f.seconds).sum::<f64>().max(0.04),
+        || facts.seconds.max(0.04),
         |frames| f64::from(frames) / f64::from(crate::shot::FPS),
     );
 
@@ -772,57 +733,36 @@ pub fn chain_finalize_args(
         sound,
     } = frame;
     let mut chains = Vec::new();
-    let mut joined = Vec::new();
     let keep_clip_audio = bgm.is_none() && sound.is_some();
-    for (n, facts) in facts_list.iter().enumerate() {
-        chains.push(format!(
-            "[{n}:v:0]scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={rate}:round=down:eof_action=pass,format=yuv420p[v{n}]"
-        ));
-        joined.push(format!("[v{n}]"));
-        if keep_clip_audio && let Some((sample_rate, layout)) = sound {
-            chains.push(if facts.sound.is_some() {
-                format!(
-                    "[{n}:a:0]aresample={sample_rate},aformat=sample_fmts=fltp:channel_layouts={layout}[a{n}]"
-                )
-            } else {
-                let seconds = facts.seconds;
-                format!("anullsrc=r={sample_rate}:cl={layout},atrim=duration={seconds:.6}[a{n}]")
-            });
-            joined.push(format!("[a{n}]"));
-        }
-    }
-
-    let (v_raw, a_raw) = if clips.len() == 1 {
-        ("[v0]", keep_clip_audio.then_some("[a0]"))
-    } else if keep_clip_audio {
-        chains.push(format!(
-            "{}concat=n={}:v=1:a=1[v_cat][a_cat]",
-            joined.concat(),
-            clips.len()
-        ));
-        ("[v_cat]", Some("[a_cat]"))
+    chains.push(format!(
+        "[0:v:0]scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={rate}:round=down:eof_action=pass,format=yuv420p[v0]"
+    ));
+    let a_raw = if keep_clip_audio && let Some((sample_rate, layout)) = sound {
+        chains.push(if facts.sound.is_some() {
+            format!(
+                "[0:a:0]aresample={sample_rate},aformat=sample_fmts=fltp:channel_layouts={layout}[a0]"
+            )
+        } else {
+            let seconds = facts.seconds;
+            format!("anullsrc=r={sample_rate}:cl={layout},atrim=duration={seconds:.6}[a0]")
+        });
+        Some("[a0]")
     } else {
-        chains.push(format!(
-            "{}concat=n={}:v=1:a=0[v_cat]",
-            joined.concat(),
-            clips.len()
-        ));
-        ("[v_cat]", None)
+        None
     };
 
     let v_out = if let Some(frames) = target_frames {
         chains.push(format!(
-            "{v_raw}trim=end_frame={frames},setpts=PTS-STARTPTS[v]"
+            "[v0]trim=end_frame={frames},setpts=PTS-STARTPTS[v]"
         ));
         "[v]"
     } else {
-        v_raw
+        "[v0]"
     };
 
     let a_out = if bgm.is_some() {
-        let bgm_idx = clips.len();
         chains.push(format!(
-            "[{bgm_idx}:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=duration={total_secs:.6},asetpts=PTS-STARTPTS[a]"
+            "[1:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=duration={total_secs:.6},asetpts=PTS-STARTPTS[a]"
         ));
         Some("[a]")
     } else if let (Some(a_in), Some(_)) = (a_raw, target_frames) {
@@ -1252,7 +1192,7 @@ mod tests {
     }
 
     #[test]
-    fn chain_finalize_args_trims_to_target_frames_and_muxes_bgm_with_offset() {
+    fn finalize_video_args_trims_to_target_frames_and_muxes_bgm_with_offset() {
         let clip_facts = Facts {
             frames: Frames {
                 codec: "h264".into(),
@@ -1273,15 +1213,12 @@ mod tests {
             frame_count: Some(124),
             tracks: vec!["video".into(), "audio".into()],
         };
-        let clips = vec![
-            (PathBuf::from("/tmp/c1.mp4"), clip_facts.clone()),
-            (PathBuf::from("/tmp/c2.mp4"), clip_facts.clone()),
-        ];
-        let frame = fit_frame(&[clip_facts]).expect("frame");
-        let args = chain_finalize_args(
-            &clips,
+        let frame = fit_frame(std::slice::from_ref(&clip_facts)).expect("frame");
+        let args = finalize_video_args(
+            Path::new("/tmp/c1.mp4"),
+            &clip_facts,
             &frame,
-            Some(984),
+            Some(120),
             Some(BgmSpec {
                 path: Path::new("/tmp/bgm.m4a"),
                 start_secs: 0.47,
@@ -1301,10 +1238,9 @@ mod tests {
             .position(|a| a == "-filter_complex")
             .expect("fc");
         let fc = &text[fc_idx + 1];
-        assert!(fc.contains("concat=n=2:v=1:a=0[v_cat]"));
-        assert!(fc.contains("trim=end_frame=984"));
-        assert!(fc.contains("[2:a:0]aresample=48000"));
-        assert!(fc.contains("apad,atrim=duration=41.000000"));
+        assert!(fc.contains("trim=end_frame=120"));
+        assert!(fc.contains("[1:a:0]aresample=48000"));
+        assert!(fc.contains("apad,atrim=duration=5.000000"));
     }
 
     #[test]
@@ -1335,36 +1271,13 @@ mod tests {
     }
 
     #[test]
-    fn speech_audio_probe_slice_and_mux_args() {
+    fn speech_audio_probe_and_mux_args() {
         let probe = serde_json::json!({
             "streams": [{"codec_type": "audio", "duration": "3.720000"}],
             "format": {"duration": "3.720000"}
         });
         assert!((audio_duration(&probe).unwrap() - 3.72).abs() < 1e-6);
         assert!(audio_duration(&serde_json::json!({"streams": []})).is_err());
-
-        let slice = speech_slice_args(
-            Path::new("/tmp/speech.wav"),
-            1.25,
-            3.5,
-            0.5,
-            Path::new("/tmp/slice.wav"),
-        );
-        let slice_txt: Vec<String> = slice
-            .iter()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        assert!(
-            slice_txt
-                .windows(2)
-                .any(|w| w[0] == "-ss" && w[1] == "1.250000")
-        );
-        assert!(
-            slice_txt
-                .iter()
-                .any(|s| s.contains("atrim=duration=3.500000"))
-        );
-        assert!(slice_txt.iter().any(|s| s.contains("adelay=500|500")));
 
         // Full coverage: direct audio track replacement with -c:v copy
         let full = speech_mux_args(

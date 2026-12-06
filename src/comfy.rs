@@ -68,7 +68,7 @@ pub fn progress(history: &Value, id: &str) -> Progress {
 fn saved(outputs: &Value) -> Vec<String> {
     let mut files = Vec::new();
     for output in outputs.as_object().into_iter().flat_map(|o| o.values()) {
-        for key in ["video", "videos", "images", "gifs", "latents"] {
+        for key in ["video", "videos", "images", "gifs"] {
             for file in output[key].as_array().into_iter().flatten() {
                 let Some(name) = file["filename"].as_str() else {
                     continue;
@@ -743,31 +743,6 @@ mod tests {
         };
         files.sort();
         assert_eq!(files, ["flat.png", "video/desk/j1_00001_.mp4"]);
-    }
-
-    #[test]
-    fn a_finished_prompt_also_names_saved_motion_context_latents() {
-        let history = json!({"p1": {
-            "status": {"status_str": "success", "completed": true, "messages": []},
-            "outputs": {
-                "92": {"images": [{"filename": "j1_step1_00001_.mp4", "subfolder": ".video-desk-clips", "type": "output"}], "animated": [true]},
-                "save_lat": {"latents": [
-                    {"filename": "j1_00001.safetensors", "subfolder": ".video-desk-latents", "type": "output"},
-                    {"filename": "ignored.safetensors", "subfolder": "", "type": "temp"}
-                ]},
-            },
-        }});
-        let Progress::Done(mut files) = progress(&history, "p1") else {
-            panic!("not done");
-        };
-        files.sort();
-        assert_eq!(
-            files,
-            [
-                ".video-desk-clips/j1_step1_00001_.mp4",
-                ".video-desk-latents/j1_00001.safetensors",
-            ]
-        );
     }
 
     #[test]

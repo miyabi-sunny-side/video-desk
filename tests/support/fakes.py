@@ -496,17 +496,6 @@ class Comfy(Base):
             if not flag("remote_only"):
                 shutil.copyfile(sample, path(os.path.join("output", folder, name + "_00001_.mp4")))
             outputs = {"92": {"images": [{"filename": name + "_00001_.mp4", "subfolder": folder, "type": "output"}], "animated": [True]}}
-            for node_id, node in graph.items():
-                if node.get("class_type") == "MiniMaxH3MotionContextSaveLatent":
-                    lat_prefix = node["inputs"]["filename_prefix"]
-                    clip_idx = int(node["inputs"].get("clip_index", 1))
-                    lat_folder, lat_stem = os.path.split(lat_prefix)
-                    lat_name = f"{lat_stem}_{clip_idx:05d}.safetensors"
-                    if not flag("remote_only"):
-                        os.makedirs(path(os.path.join("output", lat_folder)), exist_ok=True)
-                        with open(path(os.path.join("output", lat_folder, lat_name)), "wb") as f:
-                            f.write(f"FAKE_H3_LATENT:{lat_name}".encode())
-                    outputs[node_id] = {"latents": [{"filename": lat_name, "subfolder": lat_folder, "type": "output"}]}
             return self.answer({pid: {"status": {"status_str": "success", "completed": True, "messages": []}, "outputs": outputs}})
         if self.path == "/queue":
             # what has not ended: everything while held, and a stopped prompt until it has left

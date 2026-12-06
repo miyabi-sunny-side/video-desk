@@ -1,9 +1,8 @@
 /**
  * Pure helpers for timestamped directing cues ("演技指導"):
- * maps a paused playback timestamp to the exact clip & local timeline window
- * (matching `src/shot.rs` and `src/rewrite.rs`), splices translated English
- * cues into the existing `Timeline:` prompt text, and constructs the retake
- * multipart order preserving the original job's assets, seed, and quality.
+ * clamps a paused playback timestamp to the single-clip timeline window,
+ * splices translated English cues into the existing prompt text, and constructs
+ * the retake multipart order preserving the original job's assets, seed, and quality.
  */
 import type { Job, Take } from "./api";
 import { takeModel } from "./takes";
@@ -19,29 +18,6 @@ export interface TranslatedCue {
   englishCue: string;
 }
 
-export interface ClipTarget {
-  /** 0-based clip index in `clip_prompts` (0 for single-clip videos). */
-  clipIndex: number;
-  /** Local timestamp in seconds within the target clip's prompt window. */
-  localSecs: number;
-  /** Global start second of this clip's effective portion. */
-  clipStartSecs: number;
-  /** Global end second of this clip's effective portion. */
-  clipEndSecs: number;
-  /** Total clips in the video. */
-  clipCount: number;
-}
-
-const FPS = 24;
-const CHAIN_CLIP_FRAMES = 141;
-const CHAIN_CONTEXT_FRAMES = 22;
-const CHAIN_GEIRU_DROP_FRAMES = 17;
-const CHAIN_FIRST_EFFECTIVE = CHAIN_CLIP_FRAMES - CHAIN_GEIRU_DROP_FRAMES; // 124
-const CHAIN_STEP_FRAMES =
-  CHAIN_CLIP_FRAMES - CHAIN_CONTEXT_FRAMES - CHAIN_GEIRU_DROP_FRAMES; // 102
-const CHAIN_HOLD_SECS = 0.9;
-const CHAIN_CLIP_SECS = 5.9;
-
 export function roundTenths(secs: number): number {
   if (!Number.isFinite(secs) || secs <= 0) {
     return 0;
@@ -55,80 +31,16 @@ export function formatCueClock(secs: number): string {
   return Number.isInteger(rounded) ? `${rounded}s` : `${rounded.toFixed(1)}s`;
 }
 
-/**
- * Maps a global playback timestamp `timeSecs` onto the target clip index and
- * clip-local prompt timestamp (in tenths of a second).
- */
-export function mapTimeToClip(
-  timeSecs: number,
-  totalSeconds: number,
-  clipCount: number,
-  hasLastFrame: boolean,
-): ClipTarget {
+/** Clamps a playback timestamp onto `[0, totalSeconds]` rounded to tenths of a second. */
+export function clampCueTime(timeSecs: number, totalSeconds: number): number {
   const safeTime = Number.isFinite(timeSecs) ? Math.max(0, timeSecs) : 0;
   const safeTotal = Math.max(1, totalSeconds || 1);
-  if (clipCount <= 1) {
-    return {
-      clipIndex: 0,
-      localSecs: Math.min(safeTotal, roundTenths(safeTime)),
-      clipStartSecs: 0,
-      clipEndSecs: safeTotal,
-      clipCount: 1,
-    };
-  }
-
-  const globalFrame = Math.round(safeTime * FPS);
-  let startFrame = 0;
-  for (let i = 0; i < clipCount; i++) {
-    const isLast = i === clipCount - 1;
-    const effFrames =
-      i === 0
-        ? CHAIN_FIRST_EFFECTIVE
-        : CHAIN_STEP_FRAMES +
-          (isLast && hasLastFrame ? CHAIN_GEIRU_DROP_FRAMES : 0);
-    const endFrame = startFrame + effFrames;
-    if (globalFrame < endFrame || isLast) {
-      const offsetFrames = Math.max(
-        0,
-        Math.min(effFrames, globalFrame - startFrame),
-      );
-      const localFrames =
-        i === 0 ? offsetFrames : CHAIN_CONTEXT_FRAMES + offsetFrames;
-      const minLocal = i === 0 ? 0 : CHAIN_HOLD_SECS;
-      const localSecs = Math.max(
-        minLocal,
-        Math.min(CHAIN_CLIP_SECS, roundTenths(localFrames / FPS)),
-      );
-      return {
-        clipIndex: i,
-        localSecs,
-        clipStartSecs: roundTenths(startFrame / FPS),
-        clipEndSecs: roundTenths(endFrame / FPS),
-        clipCount,
-      };
-    }
-    startFrame = endFrame;
-  }
-
-  return {
-    clipIndex: clipCount - 1,
-    localSecs: CHAIN_CLIP_SECS,
-    clipStartSecs: 0,
-    clipEndSecs: safeTotal,
-    clipCount,
-  };
+  return Math.min(safeTotal, roundTenths(safeTime));
 }
 
-/** Human-readable Japanese label for the captured timestamp and target clip. */
-export function formatCueLocation(
-  target: ClipTarget,
-  globalSecs: number,
-): string {
-  const t = roundTenths(globalSecs).toFixed(1);
-  if (target.clipCount <= 1) {
-    return `${t} 秒`;
-  }
-  return `${t} 秒（クリップ ${target.clipIndex + 1} / ${formatCueClock(target.localSecs)}）`;
+/** Human-readable Japanese label for the captured timestamp. */
+export function formatCueLocation(secs: number): string {
+  return `${roundTenths(secs).toFixed(1)} 秒`;
 }
 
 function finishSentence(text: string): string {
@@ -304,37 +216,22 @@ export function spliceCueIntoPrompt(
   return hasQuotedSpeech(cue) ? enableSpeechInAudioLine(updated) : updated;
 }
 
-/**
- * Applies one or more chronologically sorted cues onto a job's prompt(s),
- * returning the updated prompt array and the 0-based indices of affected clips.
- */
-export function applyCuesToJobPrompts(
-  basePrompts: string[],
+/** Applies one or more chronologically sorted cues onto a job's single-clip prompt. */
+export function applyCuesToPrompt(
+  basePrompt: string,
   cues: TranslatedCue[],
   totalSeconds: number,
-  hasLastFrame: boolean,
-): { prompts: string[]; affectedClips: number[] } {
-  const prompts = [...basePrompts];
-  const affected = new Set<number>();
+): string {
+  let prompt = basePrompt;
   const ordered = [...cues].sort((a, b) => a.timeSecs - b.timeSecs);
   for (const item of ordered) {
-    const target = mapTimeToClip(
-      item.timeSecs,
-      totalSeconds,
-      prompts.length,
-      hasLastFrame,
-    );
-    prompts[target.clipIndex] = spliceCueIntoPrompt(
-      prompts[target.clipIndex] ?? "",
-      target.localSecs,
+    prompt = spliceCueIntoPrompt(
+      prompt,
+      clampCueTime(item.timeSecs, totalSeconds),
       item.englishCue,
     );
-    affected.add(target.clipIndex);
   }
-  return {
-    prompts,
-    affectedClips: Array.from(affected).sort((a, b) => a - b),
-  };
+  return prompt;
 }
 
 /** Extracts the opening scene description as compact LLM translation context. */
@@ -371,14 +268,14 @@ export function buildDirectedInstruction(
 /**
  * Builds the `POST /api/jobs` multipart payload for a directed retake,
  * preserving the watched take's seed, model, quality, pictures, RefMods,
- * LoRAs, ControlNet video, BGM, and spliced per-clip prompts without
+ * LoRAs, ControlNet video, BGM, and spliced prompt without
  * re-invoking full-video LLM rewriting.
  */
 export function directedOrderForm(
   job: Job,
   shownTake: Take,
   cues: DirectedCue[],
-  splicedPrompts: string[],
+  splicedPrompt: string,
   opts: {
     keepSeed: boolean;
     label: string;
@@ -398,12 +295,8 @@ export function directedOrderForm(
     "instruction",
     buildDirectedInstruction(job.instruction, job.setting, cues),
   );
-  if (splicedPrompts.length > 1) {
-    for (const clip of splicedPrompts) {
-      form.append("clip_prompt", clip);
-    }
-  } else if (splicedPrompts[0]) {
-    form.set("prompt", splicedPrompts[0]);
+  if (splicedPrompt) {
+    form.set("prompt", splicedPrompt);
   }
   if (opts.keepSeed) {
     form.set("seed", String(shownTake.seed));

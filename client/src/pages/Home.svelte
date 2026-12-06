@@ -50,10 +50,9 @@
   import { formatDurationMs, type CatalogTab } from "../lib/catalog";
   import CatalogModal from "../lib/CatalogModal.svelte";
   import {
-    applyCuesToJobPrompts,
+    applyCuesToPrompt,
     buildCueContext,
     directedOrderForm,
-    mapTimeToClip,
     type DirectedCue,
   } from "../lib/cue";
   import {
@@ -2463,35 +2462,18 @@
     if (!info || !draft || cues.length === 0) {
       return;
     }
-    const basePrompts =
-      job.clip_prompts && job.clip_prompts.length > 0
-        ? [...job.clip_prompts]
-        : job.prompt && job.prompt.trim() !== ""
-          ? [job.prompt]
-          : [];
-    if (basePrompts.length === 0) {
+    const basePrompt = job.prompt && job.prompt.trim() !== "" ? job.prompt : "";
+    if (basePrompt === "") {
       throw new Error("この仕事には元プロンプトがありません");
     }
-    const hasLastFrame = job.pictures.last !== null;
+    const context = buildCueContext(basePrompt);
     const translated = await Promise.all(
       cues.map(async (cue) => {
-        const target = mapTimeToClip(
-          cue.timeSecs,
-          job.seconds,
-          basePrompts.length,
-          hasLastFrame,
-        );
-        const context = buildCueContext(basePrompts[target.clipIndex] ?? "");
         const res = await translateCue(cue.text, context);
         return { timeSecs: cue.timeSecs, englishCue: res.cue };
       }),
     );
-    const { prompts: spliced } = applyCuesToJobPrompts(
-      basePrompts,
-      translated,
-      job.seconds,
-      hasLastFrame,
-    );
+    const spliced = applyCuesToPrompt(basePrompt, translated, job.seconds);
     const got = await copiesOf(job);
 
     if (opts.mode === "edit") {
@@ -2507,8 +2489,7 @@
           ...next,
           raw: true,
           setting: "",
-          instruction:
-            spliced.length > 1 ? spliced.join("\n---\n") : (spliced[0] ?? ""),
+          instruction: spliced,
           seconds: directSeconds,
           seed: opts.keepSeed ? String(shownTake.seed) : "",
           first: slot(got.first),
@@ -3339,7 +3320,7 @@
                   rows={draft.raw ? 5 : 3}
                   aria-label="タイムライン"
                   placeholder={draft.raw
-                    ? "英語プロンプトをそのまま入力（クリップ別に分けるときは --- の行で区切る）"
+                    ? "英語プロンプトをそのまま入力"
                     : "起きる事を順に書く（動き・セリフ。日本語で書けます）"}
                   {onkeydown}></textarea>
               </label>
@@ -3443,7 +3424,7 @@
                   <legend>長さ</legend>
                   <label
                     title={danceMode
-                      ? "お手本動画の長さに合わせて自動連結します"
+                      ? "お手本動画の長さに合わせて自動で設定します（最大 8 秒）"
                       : hasSpeech
                         ? "セリフ音声の長さに合わせて最適な長さを自動で選びます"
                         : draft.raw
@@ -3750,10 +3731,7 @@
                         }
                       }}
                     />
-                    <span
-                      >LLM を使わずプロンプトをそのまま送る（---
-                      行でクリップ分割）</span
-                    >
+                    <span>LLM を使わずプロンプトをそのまま送る</span>
                   </label>
                 </div>
               </details>

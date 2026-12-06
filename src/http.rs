@@ -971,8 +971,6 @@ struct Form {
     /// The models of the takes it is ordered with, one for each: `models` is repeated.
     models: Option<Vec<String>>,
     prompt: Option<String>,
-    /// Per-clip prompts for a chained video: `clip_prompt` is repeated in clip order.
-    clip_prompts: Vec<String>,
     /// Number of extra `step` fields sent in the form.
     extra_steps: usize,
     /// Legacy template ids; non-empty orders are refused with `stills_moved`.
@@ -1085,7 +1083,6 @@ fn field(form: &mut Form, name: &str, value: &str) -> Result<(), String> {
         "model" => form.model = Some(value.to_owned()),
         "models" => form.models.get_or_insert_default().push(value.to_owned()),
         "prompt" => form.prompt = Some(typed()),
-        "clip_prompt" => form.clip_prompts.push(typed()),
         "templates" => form.templates.push(value.to_owned()),
         "takes" => form.takes = Some(value.trim().parse().map_err(|_| bad())?),
         "steps" => form.sample_steps = Some(value.trim().parse().map_err(|_| bad())?),
@@ -1262,21 +1259,6 @@ fn refusal_option(refusal: &Refusal) -> (&'static str, String, Option<String>) {
             format!("at most {most} takes can be queued at once"),
             None,
         ),
-        Refusal::ClipPromptEmpty(clip) => (
-            "clip_prompt_empty",
-            format!("clip {clip} prompt is empty"),
-            None,
-        ),
-        Refusal::TooManyClips(most) => (
-            "too_many_clips",
-            format!("at most {most} clip prompts per video"),
-            None,
-        ),
-        Refusal::ClipPromptsConflict => (
-            "clip_prompts_conflict",
-            "give either prompt or clip_prompt, not both".to_owned(),
-            None,
-        ),
         Refusal::TooManyRefmods(most) => (
             "too_many_refmods",
             format!("at most {most} RefMods per video"),
@@ -1385,13 +1367,7 @@ async fn read_order(desk: &Desk, mut multipart: Multipart) -> Result<Order, Resp
     };
     let auto_seconds = form.auto_seconds
         || (form.seconds.is_none() && (form.control_video.is_some() || form.speech.is_some()));
-    let seconds = match form.seconds {
-        Some(seconds) => seconds,
-        None if form.clip_prompts.len() >= 2 => {
-            crate::shot::chain_seconds(form.clip_prompts.len(), form.last.is_some())
-        }
-        None => desk.config.video.default_seconds,
-    };
+    let seconds = form.seconds.unwrap_or(desk.config.video.default_seconds);
     Ok(Order {
         kind: form.kind,
         instruction: form.instruction,
@@ -1409,7 +1385,6 @@ async fn read_order(desk: &Desk, mut multipart: Multipart) -> Result<Order, Resp
         label: form.label,
         models,
         prompt: form.prompt,
-        clip_prompts: form.clip_prompts,
         extra_steps: form.extra_steps,
         templates: form.templates,
         takes: form.takes,

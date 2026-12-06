@@ -360,8 +360,7 @@ pub struct Llm {
     pub model: Option<String>,
 }
 
-/// ComfyUI `BlockSparseAttention` (`sol-attn`) settings applied to `MiniMax` H3 video models,
-/// paired with `MiniMaxH3SparseHold` on chained clips to keep the seam dense.
+/// ComfyUI `BlockSparseAttention` (`sol-attn`) settings applied to `MiniMax` H3 video models.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SparseAttention {
@@ -387,9 +386,6 @@ pub struct SparseAttention {
     /// Transformer block indices kept dense (e.g. `"0, 1, 48-49"`, default `""`).
     #[serde(default)]
     pub dense_blocks: String,
-    /// Frames past a chained clip's held head kept dense by `MiniMaxH3SparseHold` (`0..=120`, default `24`).
-    #[serde(default = "default_sparse_dense_after")]
-    pub dense_after: u32,
 }
 
 impl Default for SparseAttention {
@@ -402,7 +398,6 @@ impl Default for SparseAttention {
             extra_tokens: default_sparse_extra_tokens(),
             sink_conditioning: default_sparse_sink_conditioning(),
             dense_blocks: String::new(),
-            dense_after: default_sparse_dense_after(),
         }
     }
 }
@@ -429,10 +424,6 @@ const fn default_sparse_extra_tokens() -> u32 {
 
 fn default_sparse_sink_conditioning() -> String {
     "exact_kv_and_rows".to_owned()
-}
-
-const fn default_sparse_dense_after() -> u32 {
-    24
 }
 
 const SPARSE_SINK_MODES: [&str; 3] = ["exact_kv", "exact_kv_and_rows", "off"];
@@ -479,12 +470,6 @@ fn validate_sparse_attention(sa: &SparseAttention) -> Result<(), String> {
         return Err(format!(
             "model.sparse_attention.sink_conditioning: {:?} is not one of exact_kv, exact_kv_and_rows, off",
             sa.sink_conditioning
-        ));
-    }
-    if sa.dense_after > 120 {
-        return Err(format!(
-            "model.sparse_attention.dense_after: {} is outside 0 to 120",
-            sa.dense_after
         ));
     }
     Ok(())
@@ -874,9 +859,8 @@ impl Default for Video {
     }
 }
 
-/// Maximum video length offered, in seconds (lengths over 8 seconds are chained with
-/// `ComfyUI-H3-Motion-Context`).
-pub const MAX_SECONDS: u32 = 60;
+/// Maximum single-clip video length offered, in seconds.
+pub const MAX_SECONDS: u32 = crate::shot::SINGLE_CLIP_MAX_SECONDS;
 /// H3 takes up to nine reference pictures.
 pub const MAX_REFS: usize = 9;
 
@@ -1718,18 +1702,18 @@ mod tests {
     fn the_lengths_on_offer_are_checked() {
         let with = |video: &str| format!("{SAMPLE}video:\n{video}");
         refused(&with("  seconds: []\n"), "seconds is empty");
-        refused(&with("  seconds: [5, 61]\n"), "61 is outside");
+        refused(&with("  seconds: [5, 9]\n"), "9 is outside");
         refused(&with("  seconds: [0, 5]\n"), "0 is outside");
         refused(&with("  seconds: [3, 8]\n"), "default_seconds");
         refused(&with("  megapixels: 4\n"), "megapixels");
         refused(&with("  max_refs: 10\n"), "max_refs");
         let config = parse(&with(
-            "  seconds: [4, 10, 22, 60]\n  default_seconds: 10\n  max_refs: 2\n",
+            "  seconds: [2, 4, 6, 8]\n  default_seconds: 6\n  max_refs: 2\n",
         ))
         .expect("valid lengths");
-        assert_eq!(config.video.seconds, vec![4, 10, 22, 60]);
+        assert_eq!(config.video.seconds, vec![2, 4, 6, 8]);
         assert_eq!(config.video.max_refs, 2);
-        let short = parse(&with("  seconds: [1, 15]\n  default_seconds: 1\n"))
+        let short = parse(&with("  seconds: [1, 8]\n  default_seconds: 1\n"))
             .expect("one second is a length");
         assert_eq!(short.video.default_seconds, 1);
     }
@@ -2507,13 +2491,12 @@ mod tests {
                 extra_tokens: 256,
                 sink_conditioning: "exact_kv_and_rows".into(),
                 dense_blocks: String::new(),
-                dense_after: 24,
             })
         );
 
         let custom = parse(&SAMPLE.replace(
             "  audio_vae: audio.safetensors\n",
-            "  audio_vae: audio.safetensors\n  sparse_attention:\n    tau: 1.5\n    start_percent: 0.2\n    end_percent: 0.9\n    min_tokens: 12288\n    extra_tokens: 128\n    sink_conditioning: exact_kv\n    dense_blocks: \"0, 1, 48-49\"\n    dense_after: 32\n",
+            "  audio_vae: audio.safetensors\n  sparse_attention:\n    tau: 1.5\n    start_percent: 0.2\n    end_percent: 0.9\n    min_tokens: 12288\n    extra_tokens: 128\n    sink_conditioning: exact_kv\n    dense_blocks: \"0, 1, 48-49\"\n",
         ))
         .expect("custom sparse attention");
         assert_eq!(
@@ -2526,7 +2509,6 @@ mod tests {
                 extra_tokens: 128,
                 sink_conditioning: "exact_kv".into(),
                 dense_blocks: "0, 1, 48-49".into(),
-                dense_after: 32,
             })
         );
 
@@ -2543,10 +2525,6 @@ mod tests {
             (
                 "    sink_conditioning: bogus\n",
                 "model.sparse_attention.sink_conditioning",
-            ),
-            (
-                "    dense_after: 121\n",
-                "model.sparse_attention.dense_after",
             ),
         ] {
             let yaml = SAMPLE.replace(

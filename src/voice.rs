@@ -248,37 +248,6 @@ pub fn valid_audio_ext(filename: Option<&str>, bytes: &[u8]) -> Result<&'static 
     Err("unsupported speech audio format (use wav, mp3, flac, ogg, m4a, aac, opus, or webm)".into())
 }
 
-/// Computes `(src_trim_start, src_trim_dur, pad_lead_secs)` for slicing a speech track onto one
-/// clip window `[clip_start_secs, clip_start_secs + clip_dur_secs)`, or `None` when disjoint.
-#[must_use]
-pub fn speech_clip_window(
-    clip_start_secs: f64,
-    clip_dur_secs: f64,
-    speech_start_secs: f64,
-    speech_dur_secs: f64,
-) -> Option<(f64, f64, f64)> {
-    if !(clip_start_secs.is_finite()
-        && clip_dur_secs.is_finite()
-        && speech_start_secs.is_finite()
-        && speech_dur_secs.is_finite())
-        || clip_dur_secs <= 0.0
-        || speech_dur_secs <= 0.0
-    {
-        return None;
-    }
-    let clip_end = clip_start_secs + clip_dur_secs;
-    let speech_end = speech_start_secs + speech_dur_secs;
-    let overlap_start = clip_start_secs.max(speech_start_secs);
-    let overlap_end = clip_end.min(speech_end);
-    let overlap_dur = overlap_end - overlap_start;
-    if overlap_dur <= 1e-3 {
-        return None;
-    }
-    let src_trim_start = (overlap_start - speech_start_secs).max(0.0);
-    let pad_lead = (overlap_start - clip_start_secs).max(0.0);
-    Some((src_trim_start, overlap_dur, pad_lead))
-}
-
 /// Minimal valid silent RIFF/WAVE file used to overwrite uploaded ComfyUI audio inputs when
 /// `clean_comfyui` is enabled.
 #[must_use]
@@ -547,19 +516,5 @@ mod tests {
         assert_eq!(valid_audio_ext(None, &wav).unwrap(), "wav");
         assert!(valid_audio_ext(Some("empty.wav"), &[]).is_err());
         assert!(valid_audio_ext(Some("bad.txt"), b"hello world").is_err());
-    }
-
-    #[test]
-    fn computes_clip_window_overlap_for_chained_videos() {
-        // Clip 1: [0.0, 5.875), speech: [1.0, 4.0) -> trim_start=0.0, dur=3.0, lead_pad=1.0
-        assert_eq!(
-            speech_clip_window(0.0, 5.875, 1.0, 3.0),
-            Some((0.0, 3.0, 1.0))
-        );
-        // Clip 2: [4.25, 10.125), speech: [1.0, 7.0) -> overlap [4.25, 7.0) => src_start=3.25, dur=2.75, pad=0.0
-        let (s, d, p) = speech_clip_window(4.25, 5.875, 1.0, 6.0).expect("overlap");
-        assert!((s - 3.25).abs() < 1e-6 && (d - 2.75).abs() < 1e-6 && p.abs() < 1e-6);
-        // Disjoint: Clip 2 starts after speech ends
-        assert_eq!(speech_clip_window(4.25, 5.875, 0.0, 3.0), None);
     }
 }

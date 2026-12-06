@@ -1468,37 +1468,14 @@ describe("destinations", () => {
   });
 });
 
-describe("chained videos and direct prompts", () => {
-  it("shows clip progress while generating a chained video", () => {
-    expect(
-      status(
-        {
-          phase: "generating",
-          phase_since_unix: 100,
-          waiting_for: [],
-          failure: null,
-          took: {
-            writing: null,
-            waiting: null,
-            swapping: null,
-            generating: null,
-          },
-          kind: "video",
-          chain_clips: 5,
-          midway: ["chain-t1-c1.mp4", "chain-t1-c2.mp4"],
-        },
-        175,
-        null,
-      ),
-    ).toEqual({ text: "生成中（3/5） 1:15", tone: "busy" });
-  });
-
-  it("sends raw single prompt or multiple clip_prompt fields separated by --- without setting", () => {
+describe("direct prompts and legacy saved jobs", () => {
+  it("sends raw single prompt without setting and never emits clip_prompt", () => {
     const base = emptyDraft(INFO);
     const single = orderForm(
       {
         ...base,
         raw: true,
+        seconds: 5,
         setting: "無視される設定",
         instruction: "A girl dances energetically.",
       },
@@ -1506,29 +1483,12 @@ describe("chained videos and direct prompts", () => {
     );
     expect(single.get("raw")).toBe("true");
     expect(single.get("instruction")).toBe("A girl dances energetically.");
+    expect(single.get("seconds")).toBe("5");
     expect(single.get("setting")).toBeNull();
     expect(single.getAll("clip_prompt")).toEqual([]);
-
-    const multi = orderForm(
-      {
-        ...base,
-        raw: true,
-        seconds: 5,
-        instruction: "Clip 1 move.\n---\nClip 2 spin.\n---\nClip 3 pose.",
-      },
-      "default",
-    );
-    expect(multi.get("raw")).toBeNull();
-    expect(multi.get("setting")).toBeNull();
-    expect(multi.get("seconds")).toBeNull();
-    expect(multi.getAll("clip_prompt")).toEqual([
-      "Clip 1 move.",
-      "Clip 2 spin.",
-      "Clip 3 pose.",
-    ]);
   });
 
-  it("restores direct clip_prompts into a retake draft separated by ---", () => {
+  it("falls back to default_seconds when restoring a legacy long job into a draft", () => {
     const restored = draftFrom(
       {
         id: "20261130-030000-1111",
@@ -1545,7 +1505,6 @@ describe("chained videos and direct prompts", () => {
         failure: null,
         prompt: "Clip 1.",
         clip_prompts: ["Clip 1.", "Clip 2.", "Clip 3."],
-        chain_clips: 3,
         wording: "given",
         video: "video.mp4",
         took: {
@@ -1567,10 +1526,8 @@ describe("chained videos and direct prompts", () => {
       INFO,
       INFO.default_model,
     );
-    expect(restored.raw).toBe(true);
-    expect(restored.setting).toBe("");
     expect(restored.seconds).toBe(INFO.default_seconds);
-    expect(restored.instruction).toBe("Clip 1.\n---\nClip 2.\n---\nClip 3.");
+    expect(restored.instruction).toBe("モカのダンス");
   });
 
   it("sends and restores non-default background mode without changing default scene orders", () => {

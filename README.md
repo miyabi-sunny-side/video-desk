@@ -2,7 +2,7 @@
 
 video-desk is a self-hosted web studio for generating short videos with [ComfyUI](https://github.com/comfyanonymous/ComfyUI) and an OpenAI-compatible vision LLM. You write what a shot should look like in your own language, attach optional start, end, and reference images, and iterate through takes in a film-production storyboard workflow.
 
-1. Prompt writing: An OpenAI-compatible vision LLM reads your instruction and images and converts them into a structured English prompt for the video model (or you can bypass the LLM with raw or multi-clip prompts).
+1. Prompt writing: An OpenAI-compatible vision LLM reads your instruction and images and converts them into a structured English prompt for the video model (or you can bypass the LLM with a raw prompt).
 2. ComfyUI generation: video-desk uploads input images to ComfyUI over HTTP, manages model swaps via `POST /free` when multiple models are configured, queues the workflow, and downloads the finished media via `GET /view` into its own state directory.
 3. Storyboard and selection: Organize work into labels, generate rough drafts (`ラフ動画`), extract lossless PNG frames into keyframe candidates (`KF候補`), bridge adjacent keyframes with production cuts (`本動画カット`), compare multiple takes side by side, refine or 2× upscale, preview the sequence in-browser, and export a joined MP4 download.
 
@@ -17,7 +17,7 @@ video-desk has no built-in authentication. Run it on a trusted local network or 
 - Optional (stills and keyframes): an [image-desk](https://github.com/miyabi-sunny-side/image-desk) instance (`image_desk.url` in `desk.yaml`) for generating and editing still images, importing finished pictures or characters into slots, and handing frames into its inbox.
 - Optional (upscaling): ComfyUI's native SeedVR2 nodes or an image upscale model (`upscale` block in `desk.yaml`).
 - Optional (locked character lip-sync speech): an external voice studio HTTP service (such as `irodori-server`, configured via `voice.url` in `desk.yaml`) or uploaded local WAV/audio files. Uses ComfyUI's built-in MiniMax H3 audio-latent locking (`LoadAudio`, `VAEEncodeAudio`, `SolidMask`, `SetLatentNoiseMask`, `LTXVConcatAVLatent`) with no extra custom nodes.
-- Optional (joined MP4 export): `ffmpeg` and `ffprobe` on `PATH` with `libx264` and `aac` encoders (also used to mux original lossless speech WAV onto finished takes and slice audio for multi-clip chains).
+- Optional (joined MP4 export): `ffmpeg` and `ffprobe` on `PATH` with `libx264` and `aac` encoders (also used to mux original lossless speech WAV onto finished takes).
 - To build from source: Rust (version pinned in `rust-toolchain.toml`) and Node.js 24.
 
 ## Quick start
@@ -103,18 +103,17 @@ model:                               # single video model, or use `choices:` bel
   sampler: euler
   scheduler: simple
   volume_db: 0                       # optional: audio gain in dB (-100 to 100)
-  sparse_attention:                  # optional: ComfyUI BlockSparseAttention (sol-attn) + MiniMaxH3SparseHold on chains
+  sparse_attention:                  # optional: ComfyUI BlockSparseAttention (sol-attn)
     tau: 1.3                         # sigma threshold (0.0 to 4.0)
     start_percent: 0.1               # keep step 0 dense to avoid frame-0 jumps
     end_percent: 1.0
     min_tokens: 8192                 # sequences below this stay dense
     extra_tokens: 256                # 0 to 256, multiple of 64
     sink_conditioning: exact_kv_and_rows
-    dense_after: 24                  # frames past chained-clip joins kept dense
 
 video:                               # optional defaults
   megapixels: 0.4                    # base frame size (0.4 is 864x480 in 16:9)
-  seconds: [1, 3, 5, 8]              # offered clip lengths (1 to 60; >15s uses motion-context chaining)
+  seconds: [1, 3, 5, 8]              # offered single-clip lengths (1 to 8)
   default_seconds: 5
   max_refs: 9                        # reference images per video (up to 9)
 ```
@@ -141,7 +140,6 @@ model:
       sampler: euler
       scheduler: simple
       volume_db: -6
-      max_seconds: 15                # optional: cap maximum duration selectable for this model
 ```
 
 When multiple video models are configured and `manage_models: true`, video-desk tracks which model file ComfyUI currently holds, waits for external ComfyUI queue items to finish, and calls `POST /free` (`unload_models`, `free_memory`) before queuing a job for a different model. Set `manage_models: false` if an upstream proxy already handles model lifecycle.
@@ -251,7 +249,7 @@ Attach a fixed character speech track under **詳しい設定 → セリフ音�
 
 - **Voice studio integration (`voice.url`)**: Opens a modal to synthesize new lines with registered speakers or pick from saved history on an external `irodori-server` instance over HTTP + WAV (no shared database).
 - **Local audio upload**: Works even without `voice.url` configured by selecting a local audio file (`.wav`, `.mp3`, `.flac`, `.ogg`, `.m4a`).
-- **Timing & lossless mux**: Specify an optional start offset (`開始秒`), let **おまかせ** fit the clip length (or multi-clip chain) to cover the speech, and let `ffmpeg` mux the original lossless WAV back onto finished takes while preserving H3 ambience outside the speech window.
+- **Timing & lossless mux**: Specify an optional start offset (`開始秒`), let **おまかせ** fit the clip length (up to 8s) to cover the speech, and let `ffmpeg` mux the original lossless WAV back onto finished takes while preserving H3 ambience outside the speech window.
 
 ### In-browser preview and MP4 download
 
@@ -354,7 +352,7 @@ Image fields on `POST /api/jobs` (`first`, `last`, repeatable `ref`) accept uplo
 
 ## Limits
 
-- **Video length quantization**: MiniMax H3 generates at 24 fps in `17k + 5` frame increments (`1s` is 22 frames / 0.92s; `3s` is 73 frames / 3.04s; `5s` is 124 frames / 5.17s; `8s` is 192 frames / 8.00s). Lengths above 15s (up to 60s) chain clips via `H3-Motion-Context`.
+- **Video length quantization**: MiniMax H3 generates single clips up to 8s at 24 fps in `17k + 5` frame increments (`1s` is 22 frames / 0.92s; `3s` is 73 frames / 3.04s; `5s` is 124 frames / 5.17s; `8s` is 192 frames / 8.00s).
 - **UNET loader**: Video models are loaded through ComfyUI's `UNETLoader` (`.safetensors`); GGUF loaders are not supported.
 - **ComfyUI cleanup (`clean_comfyui: true`)**: Cleanup operates through ComfyUI's HTTP API (`/history` deletion and overwriting uploaded input filenames with a 1×1 blank PNG). ComfyUI's own server logs and disk caches are outside video-desk's control.
 - **Browser compatibility**: Layout, video preview, frame capture, and clipboard paste are verified in Chromium.

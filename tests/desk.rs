@@ -1447,10 +1447,10 @@ async fn words_the_llm_left_out_are_asked_for_again_and_fail_the_take_when_they_
 }
 
 #[tokio::test]
-async fn a_long_30s_japanese_prompt_splits_into_sections_and_completes_all_clips() {
+async fn a_long_japanese_prompt_splits_into_sections_and_completes_single_clip() {
     let mut rig = Rig::stand_ins();
     let yaml = format!(
-        "comfyui: http://127.0.0.1:{}\nllm:\n  url: http://127.0.0.1:{}/v1\nmodel:\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n{ONE}video:\n  seconds: [1, 3, 5, 8, 15, 22, 30]\n  default_seconds: 5\n",
+        "comfyui: http://127.0.0.1:{}\nllm:\n  url: http://127.0.0.1:{}/v1\nmodel:\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n{ONE}video:\n  seconds: [1, 3, 5, 8]\n  default_seconds: 5\n",
         rig.comfy, rig.llm,
     );
     rig.start(&yaml).await;
@@ -1461,19 +1461,13 @@ async fn a_long_30s_japanese_prompt_splits_into_sections_and_completes_all_clips
             reqwest::multipart::Form::new()
                 .text("setting", setting)
                 .text("instruction", instruction)
-                .text("seconds", "30"),
+                .text("seconds", "8"),
         )
         .await;
     let job = rig.reaches(&id, "done").await;
-    assert_eq!(
-        job["chain_clips"], 7,
-        "30s video chains into 7 clips: {job}"
-    );
-    assert_eq!(
-        job["clip_prompts"].as_array().map(Vec::len),
-        Some(7),
-        "all 7 clip prompts were produced: {job}"
-    );
+    assert_eq!(job["seconds"], 8);
+    assert!(job.get("chain_clips").is_none());
+    assert!(job.get("clip_prompts").is_none());
     let asked = rig.posts("llm", "/v1/chat/completions");
     let setting_calls: Vec<_> = asked
         .iter()
@@ -1504,14 +1498,14 @@ async fn long_video_retries_only_the_section_that_missed_words_and_bisects_when_
 {
     let mut rig = Rig::stand_ins();
     let yaml = format!(
-        "comfyui: http://127.0.0.1:{}\nllm:\n  url: http://127.0.0.1:{}/v1\nmodel:\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n{ONE}video:\n  seconds: [1, 3, 5, 8, 15, 22, 30]\n  default_seconds: 5\n",
+        "comfyui: http://127.0.0.1:{}\nllm:\n  url: http://127.0.0.1:{}/v1\nmodel:\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n{ONE}video:\n  seconds: [1, 3, 5, 8]\n  default_seconds: 5\n",
         rig.comfy, rig.llm,
     );
     rig.start(&yaml).await;
 
-    let sec1 = "【0〜10秒】白い床の上で彼女が両手を腰に当てて立ち、リズムに合わせて肩を左右に揺らす。右足を一歩前に踏み出してカメラへ笑顔を向ける。左手を軽く振って合図を送り、その場で小さくステップを踏む。";
-    let sec2 = "【10〜20秒】右手を高く掲げながら左へ3歩サイドステップし、その場で大きくジャンプする。着地と同時に両腕を水平に広げて胸を張り、素早く右回りに一回転ターンを決める。ツインテールが大きく横に広がる。";
-    let sec3 = "【20〜30秒】カメラへ向かって明るく叫びながら2歩駆け寄り、両手でハートを作ってウインクする。後ろへ軽やかにステップバックし、最後に右手を斜め上に突き上げて決めポーズを保つ。";
+    let sec1 = "【0〜3秒】白い床の上で彼女が両手を腰に当てて立ち、リズムに合わせて肩を左右に揺らす。右足を一歩前に踏み出してカメラへ笑顔を向ける。左手を軽く振って合図を送り、その場で小さくステップを踏む。";
+    let sec2 = "【3〜6秒】右手を高く掲げながら左へ3歩サイドステップし、その場で大きくジャンプする。着地と同時に両腕を水平に広げて胸を張り、素早く右回りに一回転ターンを決める。ツインテールが大きく横に広がる。";
+    let sec3 = "【6〜8秒】カメラへ向かって明るく叫びながら2歩駆け寄り、両手でハートを作ってウインクする。後ろへ軽やかにステップバックし、最後に右手を斜め上に突き上げて決めポーズを保つ。";
     let timeline = format!("{sec1}\n\n{sec2}\n\n{sec3}");
 
     // Case 1: Only section 2 misses a phrase on its first try -> sections 1 and 3 are never retried.
@@ -1520,11 +1514,12 @@ async fn long_video_retries_only_the_section_that_missed_words_and_bisects_when_
         .ordered(
             reqwest::multipart::Form::new()
                 .text("instruction", timeline.clone())
-                .text("seconds", "30"),
+                .text("seconds", "8"),
         )
         .await;
     let job = rig.reaches(&id, "done").await;
-    assert_eq!(job["chain_clips"], 7, "chained into 7 clips: {job}");
+    assert_eq!(job["seconds"], 8);
+    assert!(job.get("chain_clips").is_none());
     let asked = rig.posts("llm", "/v1/chat/completions");
     assert_eq!(
         asked.len(),
@@ -1549,14 +1544,11 @@ async fn long_video_retries_only_the_section_that_missed_words_and_bisects_when_
         .ordered(
             reqwest::multipart::Form::new()
                 .text("instruction", timeline)
-                .text("seconds", "30"),
+                .text("seconds", "8"),
         )
         .await;
     let job2 = rig.reaches(&id2, "done").await;
-    assert_eq!(
-        job2["chain_clips"], 7,
-        "completed after adaptive bisection: {job2}"
-    );
+    assert_eq!(job2["seconds"], 8);
     let asked_all = rig.posts("llm", "/v1/chat/completions");
     let run2 = &asked_all[4..];
     let sec1_calls = run2
@@ -1577,16 +1569,16 @@ async fn long_video_retries_only_the_section_that_missed_words_and_bisects_when_
 async fn long_setting_sends_first_and_refs_once_and_last_frame_only_to_final_section() {
     let mut rig = Rig::stand_ins();
     let yaml = format!(
-        "comfyui: http://127.0.0.1:{}\nllm:\n  url: http://127.0.0.1:{}/v1\nmodel:\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n{ONE}video:\n  seconds: [1, 3, 5, 8, 15, 22, 30]\n  default_seconds: 5\n",
+        "comfyui: http://127.0.0.1:{}\nllm:\n  url: http://127.0.0.1:{}/v1\nmodel:\n  text_encoder: te.safetensors\n  video_vae: vae.safetensors\n  audio_vae: audio.safetensors\n{ONE}video:\n  seconds: [1, 3, 5, 8]\n  default_seconds: 5\n",
         rig.comfy, rig.llm,
     );
     rig.start(&yaml).await;
 
     let setting = "明るい白いタイルのダンススタジオ。設定画のキャラクターが白いパーカーを着ている。天井から均一な照明が差し込み、壁一面には大きな鏡が張られている。床には反射が映り、後ろのスピーカーから音楽が鳴っている。".repeat(3);
     let timeline = [
-        "【0〜10秒】カメラの前で右手を高く上げてリズムを取り、左足を一歩前に踏み出して明るい笑顔を向ける。腰を軽く左右に揺らしながら肩を弾ませ、左手を腰に添えて軽快にステップを踏み続け、視線を正面に保つ。",
-        "【10〜20秒】その場で素早く右回りに一回転ターンを決め、着地と同時に両腕を大きく水平に広げて前へ二歩ステップする。髪とパーカーの裾が動きに合わせて大きく揺れ、視線をカメラに戻しながら胸を張る。",
-        "【20〜30秒】最後に後ろへ軽やかに二歩下がりながらカメラへ明るくウインクし、右手を斜め上に力強く掲げて胸を張る。左手を腰に当てたまま、満面の笑顔でその決めポーズを最後までしっかりと保つ。",
+        "【0〜3秒】カメラの前で右手を高く上げてリズムを取り、左足を一歩前に踏み出して明るい笑顔を向ける。腰を軽く左右に揺らしながら肩を弾ませ、左手を腰に添えて軽快にステップを踏み続け、視線を正面に保つ。",
+        "【3〜6秒】その場で素早く右回りに一回転ターンを決め、着地と同時に両腕を大きく水平に広げて前へ二歩ステップする。髪とパーカーの裾が動きに合わせて大きく揺れ、視線をカメラに戻しながら胸を張る。",
+        "【6〜8秒】最後に後ろへ軽やかに二歩下がりながらカメラへ明るくウインクし、右手を斜め上に力強く掲げて胸を張る。左手を腰に当てたまま、満面の笑顔でその決めポーズを最後までしっかりと保つ。",
     ]
     .join("\n\n");
 
@@ -1596,17 +1588,15 @@ async fn long_setting_sends_first_and_refs_once_and_last_frame_only_to_final_sec
             reqwest::multipart::Form::new()
                 .text("setting", setting)
                 .text("instruction", timeline)
-                .text("seconds", "30")
+                .text("seconds", "8")
                 .part("first", file(img.clone(), "first.png"))
                 .part("last", file(img.clone(), "last.png"))
                 .part("ref", file(img, "ref.png")),
         )
         .await;
     let job = rig.reaches(&id, "done").await;
-    assert_eq!(
-        job["chain_clips"], 7,
-        "30s video chains into 7 clips: {job}"
-    );
+    assert_eq!(job["seconds"], 8);
+    assert!(job.get("chain_clips").is_none());
     let asked = rig.posts("llm", "/v1/chat/completions");
     let setting_calls: Vec<_> = asked
         .iter()
@@ -9093,8 +9083,7 @@ mod redesign {
         );
         // Intermediate Stage 1 file was deleted from the job directory.
         assert!(
-            !rig.path(&format!("state/jobs/{id}/chain-t2-c1.mp4"))
-                .exists(),
+            !rig.path(&format!("state/jobs/{id}/stage-t2.mp4")).exists(),
             "intermediate 0.2MP file should be removed after Stage 2"
         );
 
@@ -9252,8 +9241,7 @@ mod redesign {
             "video model unloaded before SeedVR2 loaded"
         );
         assert!(
-            !rig.path(&format!("state/jobs/{id}/chain-t2-c1.mp4"))
-                .exists(),
+            !rig.path(&format!("state/jobs/{id}/stage-t2.mp4")).exists(),
             "intermediate Stage 1 file removed after Stage 2"
         );
 
@@ -9788,204 +9776,96 @@ model:
     }
 
     #[tokio::test]
-    async fn chained_clip_prompts_runs_without_llm_transfers_portable_latents_and_joins_video() {
-        let rig = Rig::set_up(Setup::default()).await;
-        rig.set("llm_down", "");
-        let id = rig
-            .ordered(
-                words("シャーレ執務室で踊る（3クリップ）")
-                    .text("clip_prompt", "Clip 1 opening dance move.")
-                    .text("clip_prompt", "Clip 2 spinning jump.")
-                    .text("clip_prompt", "Clip 3 finishing pose.")
-                    .part("first", file(png(64, 36), "kf1.png"))
-                    .part("last", file(png(64, 36), "kf2.png"))
-                    .part("ref", file(png(64, 36), "sheet.png")),
-            )
-            .await;
-
-        let job = rig.reaches(&id, "done").await;
-        assert_eq!(job["wording"], "given");
-        assert_eq!(job["chain_clips"], 3);
-        assert_eq!(job["clip_prompts"].as_array().map(Vec::len), Some(3));
-        assert!(job["takes"][0].get("midway").is_none());
-        assert!(rig.calls("llm").is_empty(), "offline LLM never contacted");
-
-        let prompts = rig.posts("comfyui", "/prompt");
-        assert_eq!(prompts.len(), 3, "ran 3 sequential Motion Context clips");
-        let (g1, g2, g3) = (
-            &prompts[0]["prompt"],
-            &prompts[1]["prompt"],
-            &prompts[2]["prompt"],
-        );
-        assert_eq!(g1["133"]["inputs"]["prompt"], "Clip 1 opening dance move.");
-        assert_eq!(g1["133"]["inputs"]["length"], 141);
-        assert!(g1.get("pin_first").is_some() && g1.get("pin_last").is_none());
-        assert_eq!(g1["load_lat"]["inputs"]["clip_index"], 0);
-        assert_eq!(g1["mc"]["inputs"]["hold"], "masked");
-        assert_eq!(g1["mc"]["inputs"]["geiru_drop"], true);
-        assert_eq!(
-            g1["save_lat"]["inputs"]["filename_prefix"],
-            format!(".video-desk-latents/{id}")
-        );
-        assert!(g1["trim"]["inputs"].get("geiru_drop").is_some());
-
-        assert_eq!(g2["133"]["inputs"]["prompt"], "Clip 2 spinning jump.");
-        assert!(g2.get("pin_first").is_none() && g2.get("pin_last").is_none());
-        assert_eq!(g2["load_lat"]["inputs"]["clip_index"], 1);
-        assert_eq!(g2["load_lat"]["inputs"]["folder"], "input");
-        assert_eq!(
-            g2["load_lat"]["inputs"]["latent_path"],
-            format!("vd-lat-{id}-c1.safetensors")
-        );
-        assert!(g2.get("save_lat").is_some());
-
-        assert_eq!(g3["133"]["inputs"]["prompt"], "Clip 3 finishing pose.");
-        assert!(g3.get("pin_first").is_none() && g3.get("pin_last").is_some());
-        assert_eq!(g3["load_lat"]["inputs"]["clip_index"], 2);
-        assert_eq!(
-            g3["load_lat"]["inputs"]["latent_path"],
-            format!("vd-lat-{id}-c2.safetensors")
-        );
-        assert!(g3.get("save_lat").is_none());
-        assert!(g3["trim"]["inputs"].get("geiru_drop").is_none());
-
-        let uploads: Vec<String> = rig
-            .posts("comfyui", "/upload/image")
-            .into_iter()
-            .filter_map(|body| body["filename"].as_str().map(str::to_owned))
-            .collect();
-        assert!(uploads.contains(&format!("vd-lat-{id}-c1.safetensors")));
-        assert!(uploads.contains(&format!("vd-lat-{id}-c2.safetensors")));
-
-        let (status, bytes) = rig.bytes(&format!("/api/jobs/{id}/video")).await;
-        assert_eq!(status, 200);
-        assert!(video_desk::follow::whole("video.mp4", &bytes));
-        let job_files: Vec<String> = std::fs::read_dir(rig.path(&format!("state/jobs/{id}")))
-            .expect("job dir")
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .collect();
-        assert!(job_files.iter().all(|name| !name.starts_with("chain-t")));
-    }
-
-    #[tokio::test]
-    async fn chained_video_works_with_remote_only_comfyui_via_get_view() {
+    async fn legacy_long_job_with_clip_prompts_loads_plays_and_deletes_while_new_chain_orders_are_refused()
+     {
         let mut rig = Rig::stand_ins();
-        let yaml = format!(
-            "{}parallel_upscale: false\nmanage_models: false\n",
-            upscale_presets_yaml(&rig)
-        );
-        rig.start(&yaml).await;
-        rig.set("llm_down", "");
+        let legacy_id = "20261201-120000-abcd";
+        let job_dir = rig.path(&format!("state/jobs/{legacy_id}"));
+        std::fs::create_dir_all(&job_dir).expect("create legacy job dir");
+        std::fs::copy("tests/support/sample.mp4", job_dir.join("video.mp4"))
+            .expect("copy sample video");
+        let legacy_record = json!({
+            "id": legacy_id,
+            "created_unix": 1_764_590_400_u64,
+            "created_micros": 1_764_590_400_000_000_u64,
+            "instruction": "過去の長尺ダンス",
+            "setting": "",
+            "raw": false,
+            "seconds": 15,
+            "shape": "wide",
+            "pictures": { "first": null, "last": null, "base": null, "refs": [] },
+            "prompt": "Legacy clip 1.",
+            "clip_prompts": ["Legacy clip 1.", "Legacy clip 2.", "Legacy clip 3."],
+            "wording": "given",
+            "label": "default",
+            "place": 1000,
+            "model": {
+                "name": "fast",
+                "unet": "fast.safetensors",
+                "steps": 8,
+                "sampler": "euler",
+                "scheduler": "simple"
+            },
+            "kind": "video",
+            "image_model": null,
+            "takes": [{
+                "n": 1,
+                "asked_micros": 1_764_590_400_000_000_u64,
+                "seed": 42,
+                "phase": "done",
+                "phase_since_unix": 1_764_590_410_u64,
+                "waiting_for": [],
+                "failure": null,
+                "video": "video.mp4",
+                "took": { "writing": null, "waiting": 0.1, "swapping": null, "generating": 12.0 }
+            }],
+            "chosen": 1,
+            "last_take": 1
+        });
+        std::fs::write(
+            job_dir.join("job.json"),
+            serde_json::to_vec_pretty(&legacy_record).expect("serialize legacy record"),
+        )
+        .expect("write legacy job.json");
 
-        let id = rig
-            .ordered(
-                words("リモート長尺")
-                    .text("clip_prompt", "Remote clip 1.")
-                    .text("clip_prompt", "Remote clip 2."),
+        rig.start(&upscale_presets_yaml(&rig)).await;
+
+        // 1. Legacy record loads cleanly and remains viewable & playable.
+        let listed = rig.job(legacy_id).await;
+        assert_eq!(listed["seconds"], 15);
+        assert_eq!(
+            listed["clip_prompts"].as_array().map(Vec::len),
+            Some(3),
+            "legacy clip_prompts preserved read-only: {listed}"
+        );
+        assert!(listed.get("chain_clips").is_none());
+
+        let (video_status, bytes) = rig.bytes(&format!("/api/jobs/{legacy_id}/video")).await;
+        assert_eq!(video_status, 200);
+        assert!(video_desk::follow::whole("video.mp4", &bytes));
+
+        // 2. New orders above 8s or using clip_prompt are refused.
+        let (too_long_status, too_long) =
+            rig.order(words("長すぎる動画").text("seconds", "15")).await;
+        assert_eq!(too_long_status, 400, "{too_long}");
+        assert_eq!(too_long["error"], "seconds_not_offered");
+
+        let (clip_status, clip_err) = rig
+            .order(
+                words("分割注文")
+                    .text("clip_prompt", "Clip 1.")
+                    .text("clip_prompt", "Clip 2."),
             )
             .await;
-        rig.reaches(&id, "done").await;
+        assert_eq!(clip_status, 400, "{clip_err}");
+        assert_eq!(clip_err["error"], "invalid");
 
-        let view_paths: Vec<String> = rig
-            .calls("comfyui")
-            .into_iter()
-            .filter(|c| c["method"] == "GET")
-            .filter_map(|c| c["path"].as_str().map(str::to_owned))
-            .filter(|p| p.starts_with("/view?"))
-            .collect();
-        assert!(
-            view_paths.iter().any(|p| p.contains(".mp4")),
-            "fetched clips via GET /view: {view_paths:?}"
-        );
-        assert!(
-            view_paths.iter().any(|p| p.contains(".safetensors")),
-            "fetched portable latent via GET /view: {view_paths:?}"
-        );
-        let (status, bytes) = rig.bytes(&format!("/api/jobs/{id}/video")).await;
-        assert_eq!(status, 200);
-        assert!(video_desk::follow::whole("video.mp4", &bytes));
-    }
-
-    #[tokio::test]
-    async fn chained_video_resumes_from_next_clip_after_server_restart() {
-        let mut rig = Rig::set_up(Setup::default()).await;
-        rig.set("llm_down", "");
-        // Let clip 1 finish cleanly, then hold clip 2 in ComfyUI so we can stop the server mid-chain.
-        rig.set("hold_from", "2");
-
-        let id = rig
-            .ordered(
-                words("再起動テスト")
-                    .text("clip_prompt", "Resume clip 1.")
-                    .text("clip_prompt", "Resume clip 2."),
-            )
+        // 3. Legacy job deletes cleanly.
+        let (del_status, _) = rig
+            .send(Method::DELETE, &format!("/api/jobs/{legacy_id}"), json!({}))
             .await;
-
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-        loop {
-            let job = rig.job(&id).await;
-            let midway = job["takes"][0]["midway"].as_array().map_or(0, Vec::len);
-            if midway == 1 && rig.posts("comfyui", "/prompt").len() == 2 {
-                break;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "timed out waiting for clip 2 to be held: {job}"
-            );
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-        }
-
-        // Abruptly restart both video-desk and ComfyUI while clip 2 is running.
-        rig.stop_server();
-        rig.set("comfy_restarted", "");
-        rig.clear("hold_from");
-        rig.start_server().await;
-
-        rig.reaches(&id, "done").await;
-        let prompts = rig.posts("comfyui", "/prompt");
-        let clip1_calls = prompts
-            .iter()
-            .filter(|body| body["prompt"]["133"]["inputs"]["prompt"] == "Resume clip 1.")
-            .count();
-        let clip2_calls = prompts
-            .iter()
-            .filter(|body| body["prompt"]["133"]["inputs"]["prompt"] == "Resume clip 2.")
-            .count();
-        assert_eq!(clip1_calls, 1, "clip 1 was never regenerated after restart");
-        assert_eq!(
-            clip2_calls, 2,
-            "clip 2 was resent cleanly after ComfyUI restart"
-        );
-        let (status, bytes) = rig.bytes(&format!("/api/jobs/{id}/video")).await;
-        assert_eq!(status, 200);
-        assert!(video_desk::follow::whole("video.mp4", &bytes));
-    }
-
-    #[tokio::test]
-    async fn long_video_over_8s_splits_llm_timeline_into_chained_clips() {
-        let mut rig = Rig::stand_ins();
-        let yaml = format!(
-            "{}video:\n  seconds: [1, 3, 5, 8, 15, 22]\n  default_seconds: 5\n",
-            upscale_presets_yaml(&rig)
-        );
-        rig.start(&yaml).await;
-
-        let id = rig
-            .ordered(words("猫が廊下を歩いて振り向き、窓の外を見て笑う").text("seconds", "15"))
-            .await;
-        let job = rig.reaches(&id, "done").await;
-        assert_eq!(job["seconds"], 15);
-        assert_eq!(job["chain_clips"], 4, "15s without last frame uses 4 clips");
-        assert_eq!(
-            job["clip_prompts"].as_array().map(Vec::len),
-            Some(4),
-            "LLM timeline split into 4 clip prompts"
-        );
-        assert_eq!(rig.posts("comfyui", "/prompt").len(), 4);
-        let (status, bytes) = rig.bytes(&format!("/api/jobs/{id}/video")).await;
-        assert_eq!(status, 200);
-        assert!(video_desk::follow::whole("video.mp4", &bytes));
+        assert_eq!(del_status, 204);
+        assert!(!job_dir.exists());
     }
 
     #[tokio::test]

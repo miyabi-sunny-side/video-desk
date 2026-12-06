@@ -745,32 +745,27 @@ describe("JobDetail (Director selection stage)", () => {
 
   it("opens the 演技指導 drawer from the paused timestamp, queues multiple cues, and invokes ondirect", async () => {
     const ondirect = vi.fn().mockResolvedValue(undefined);
-    const chained = job(
+    const single = job(
       "video",
       "ステージで踊る",
       [take(1, "done", { seed: 4242, model: MODEL })],
       {
-        seconds: 15,
-        prompt: "Scene 0.\n\nTimeline:\n- [0s-5.9s] She dances.",
-        clip_prompts: [
-          "Scene 0.\n\nTimeline:\n- [0s-5.9s] She enters.",
-          "Scene 1.\n\nTimeline:\n- [0.9s-5.9s] She spins.",
-          "Scene 2.\n\nTimeline:\n- [0.9s-5.9s] She bows.",
-        ],
+        seconds: 8,
+        prompt: "Scene 0.\n\nTimeline:\n- [0s-8s] She dances.",
         model: MODEL,
       },
     );
-    const { container, unmount } = renderDetail(chained, INFO, { ondirect });
+    const { container, unmount } = renderDetail(single, INFO, { ondirect });
 
     const videoEl = container.querySelector("video") as HTMLVideoElement;
     const pauseSpy = vi
       .spyOn(videoEl, "pause")
       .mockImplementation(() => undefined);
     Object.defineProperty(videoEl, "duration", {
-      value: 15,
+      value: 8,
       configurable: true,
     });
-    videoEl.currentTime = 12.4;
+    videoEl.currentTime = 5.4;
 
     const btn = screen.getByRole("button", { name: "演技指導" });
     await fireEvent.click(btn);
@@ -780,8 +775,8 @@ describe("JobDetail (Director selection stage)", () => {
     const timeInput = within(box).getByLabelText(
       "指導する時刻（秒）",
     ) as HTMLInputElement;
-    expect(timeInput.value).toBe("12.4");
-    expect(box.textContent).toContain("クリップ 3（3.9s）");
+    expect(timeInput.value).toBe("5.4");
+    expect(box.textContent).not.toContain("クリップ");
 
     // Queue first cue, then scrub video to second timestamp and submit both
     const cueInput = within(box).getByLabelText(
@@ -793,7 +788,7 @@ describe("JobDetail (Director selection stage)", () => {
     await fireEvent.click(
       within(box).getByRole("button", { name: "＋ 別時刻" }),
     );
-    expect(box.textContent).toContain("12.4 秒（クリップ 3 / 3.9s）");
+    expect(box.textContent).toContain("5.4 秒");
 
     videoEl.currentTime = 2.0;
     await fireEvent.seeked(videoEl);
@@ -806,15 +801,37 @@ describe("JobDetail (Director selection stage)", () => {
 
     expect(ondirect).toHaveBeenCalledTimes(1);
     expect(ondirect).toHaveBeenCalledWith(
-      chained.takes[0],
+      single.takes[0],
       [
-        { timeSecs: 12.4, text: "カメラを見て微笑む" },
+        { timeSecs: 5.4, text: "カメラを見て微笑む" },
         { timeSecs: 2.0, text: "右手を振る" },
       ],
       { keepSeed: true, mode: "submit" },
     );
     // Drawer closes cleanly after successful submission
     expect(screen.queryByRole("region", { name: "演技指導" })).toBeNull();
+    unmount();
+  });
+
+  it("displays legacy saved multi-clip jobs read-only without 演技指導", () => {
+    const ondirect = vi.fn().mockResolvedValue(undefined);
+    const legacy = job(
+      "video",
+      "過去の長尺動画",
+      [take(1, "done", { seed: 4242, model: MODEL })],
+      {
+        seconds: 15,
+        prompt: "Legacy clip 1.",
+        clip_prompts: ["Legacy clip 1.", "Legacy clip 2."],
+        model: MODEL,
+      },
+    );
+    const { container, unmount } = renderDetail(legacy, INFO, { ondirect });
+    expect(container.querySelector("video")).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "演技指導" })).toBeNull();
+    const details = container.querySelector("details.tech-details");
+    expect(details?.textContent).toContain("Legacy clip 1.");
+    expect(details?.textContent).toContain("Legacy clip 2.");
     unmount();
   });
 

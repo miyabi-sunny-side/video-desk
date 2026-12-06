@@ -116,7 +116,7 @@ export interface Draft {
   setting: string;
   /** The video's timeline: what happens, in its order. */
   instruction: string;
-  /** Of a video, send prompt(s) directly without calling the LLM (`---` lines split per-clip prompts). */
+  /** Of a video, send prompt directly without calling the LLM. */
   raw?: boolean;
   seconds: number | "auto";
   shape: Shape;
@@ -366,24 +366,17 @@ export function draftFrom(job: Job, info: Info, model: string): Draft {
   const shownTake = job.takes.find((take) => take.n === job.take);
   const draftQuality = shownTake ? takeQualityOpts(job, shownTake) : {};
   const mode = createModeFromJob(job);
-  const directClips =
-    job.kind === "video" &&
-    job.wording === "given" &&
-    (job.clip_prompts?.length ?? 0) > 1
-      ? job.clip_prompts
-      : null;
   return {
     mode,
     kind: "video",
     // a video from before the setting has all of its words in its timeline
-    setting: directClips ? "" : (job.setting ?? ""),
-    instruction: directClips ? directClips.join("\n---\n") : job.instruction,
-    ...(directClips ? { raw: true } : {}),
-    // a still or unoffered chained length falls back to an offered radio value
+    setting: job.setting ?? "",
+    instruction: job.instruction,
+    // a still or unoffered length falls back to an offered radio value
     seconds:
       job.kind === "still"
         ? info.default_seconds
-        : job.auto_seconds && !directClips
+        : job.auto_seconds
           ? "auto"
           : !info.seconds.includes(job.seconds)
             ? info.default_seconds
@@ -713,14 +706,6 @@ function pickValue(pick: Pick): File | string {
   }
 }
 
-/** Splits direct-prompt text on standalone `---` separator lines into per-clip prompts when 2+ clips are given. */
-function directClipsOf(text: string): string[] {
-  const parts = text.split(/^\s*---\s*$/m).map((part) => part.trim());
-  return parts.length >= 2 && parts.every((part) => part.length > 0)
-    ? parts
-    : [];
-}
-
 /**
  * What the LLM is told of a video order: the words, the length, the shape, the seed, and the pictures.
  */
@@ -730,23 +715,14 @@ function told(
 ): [string, File | string][] {
   const fields: [string, File | string][] = [];
   const direct = Boolean(draft.raw);
-  const directClips = direct ? directClipsOf(draft.instruction) : [];
-  if (directClips.length >= 2) {
-    for (const clip of directClips) {
-      fields.push(["clip_prompt", clip]);
-    }
-  } else {
-    if (!direct && draft.setting.trim() !== "") {
-      fields.push(["setting", draft.setting]);
-    }
-    if (direct) {
-      fields.push(["raw", "true"]);
-    }
-    fields.push(["instruction", draft.instruction]);
+  if (!direct && draft.setting.trim() !== "") {
+    fields.push(["setting", draft.setting]);
   }
-  if (directClips.length < 2) {
-    fields.push(["seconds", String(draft.seconds)]);
+  if (direct) {
+    fields.push(["raw", "true"]);
   }
+  fields.push(["instruction", draft.instruction]);
+  fields.push(["seconds", String(draft.seconds)]);
   fields.push(["shape", draft.shape]);
   if (draft.background && draft.background !== "scene") {
     fields.push(["background", draft.background]);
@@ -1139,10 +1115,6 @@ export interface Standing {
   cutout_from?: number;
   /** Target megapixels of a SeedVR2 upscale take (e.g. `1.0`). */
   upscale_megapixels?: number;
-  /** Number of chained clips when a video runs via `H3-Motion-Context`. */
-  chain_clips?: number;
-  /** Completed intermediate clips so far while generating a chained video. */
-  midway?: string[];
   kind: Kind;
 }
 
@@ -1199,13 +1171,8 @@ export function status(
             ? ""
             : `（およそ ${clock(usualSeconds)}）`;
       const again = (job.sends ?? 0) > 1 ? "送り直して" : "";
-      const clips = job.kind === "video" ? (job.chain_clips ?? 1) : 1;
-      const clipTag =
-        clips > 1
-          ? `（${Math.min((job.midway?.length ?? 0) + 1, clips)}/${clips}）`
-          : "";
       return {
-        text: `${again}生成中${clipTag} ${elapsed}${usually}`,
+        text: `${again}生成中 ${elapsed}${usually}`,
         tone: "busy",
       };
     }
@@ -1288,12 +1255,6 @@ export function refusalText(
       return "この候補は 2 倍高解像度化できません";
     case "milestone_archived":
       return "絵コンテ採用済みの仕事は保管庫へ送れません";
-    case "clip_prompt_empty":
-      return "空のクリッププロンプトがあります";
-    case "too_many_clips":
-      return "クリップ数が多すぎます";
-    case "clip_prompts_conflict":
-      return "単一プロンプトとクリップ別プロンプトは同時に指定できません";
     case "too_many_refmods":
       return "RefMod は 8 個まで選べます";
     case "invalid_refmod":

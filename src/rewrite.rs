@@ -550,24 +550,13 @@ pub fn body(model: Option<&str>, ask: &Ask) -> Body {
     )
 }
 
-/// Output token cap for video prompt writing: chained long videos (> 8 s) and long prompts need
-/// more than 2048 tokens because the structured JSON carries verbatim quotes, English translations,
-/// and Japanese back-translations for every step.
+/// Output token cap for video prompt writing: long prompts need more than 2048 tokens because
+/// the structured JSON carries verbatim quotes, English translations, and Japanese
+/// back-translations for every step.
 #[must_use]
 pub(crate) fn output_tokens(ask: &Ask) -> u32 {
-    let max_seconds = ask
-        .allowed_seconds
-        .iter()
-        .copied()
-        .max()
-        .unwrap_or(ask.seconds);
-    let floor = if max_seconds > crate::shot::SINGLE_CLIP_MAX_SECONDS {
-        8192
-    } else {
-        4096
-    };
     let chars = ask.setting.chars().count() + ask.instruction.chars().count();
-    token_budget(2048 + chars.saturating_mul(4), floor, 16384)
+    token_budget(2048 + chars.saturating_mul(4), 4096, 16384)
 }
 
 /// What the LLM answers with. The keys come in the order it has to think in, as the LLM writes
@@ -662,111 +651,6 @@ impl Written {
     #[must_use]
     pub fn prompt(&self, seconds: u32) -> String {
         self.prompt_for(f64::from(seconds), &PromptSpec::default())
-    }
-
-    /// Splits the timeline across `clip_count` sequential `H3-Motion-Context` clips while keeping
-    /// the shared scene, camera, consistency, audio, and reference context on every clip.
-    ///
-    /// Clip 1 receives `spec.has_first` (I2VA in base mode), continuation clips omit keyframes
-    /// (T2VA in base mode), and the final clip receives `spec.has_last` (L2VA in base mode). In
-    /// `Ref2VA` mode (`spec.is_ref_mode()`), every clip stays in the 6-section `ref-en` format.
-    #[must_use]
-    pub fn chain_prompts_for(
-        &self,
-        clip_count: usize,
-        total_seconds: u32,
-        spec: &PromptSpec,
-    ) -> Vec<String> {
-        const CLIP_TENTHS: u32 = 59; // 141 frames / 24 fps = 5.875s -> 5.9s
-        const HOLD_TENTHS: u32 = 9; // 22 context frames / 24 fps = 0.917s -> 0.9s
-        const CLIP_SECS: f64 = 141.0 / 24.0;
-        if clip_count <= 1 {
-            return vec![self.prompt_for(f64::from(total_seconds), spec)];
-        }
-        let times: Vec<f64> = self.steps.iter().map(|step| step.seconds).collect();
-        let step_spans = spans(&times, total_seconds);
-        let clip_weights: Vec<f64> = (1..=clip_count)
-            .map(|k| {
-                f64::from(crate::shot::chain_clip_effective_frames(
-                    k,
-                    clip_count,
-                    spec.has_last,
-                ))
-            })
-            .collect();
-        let clip_spans = spans(&clip_weights, total_seconds);
-        let mut prompts = Vec::with_capacity(clip_count);
-        for (c, (c_start, c_end)) in clip_spans.into_iter().enumerate() {
-            let mut active: Vec<(&Step, f64)> = self
-                .steps
-                .iter()
-                .zip(&step_spans)
-                .filter_map(|(step, &(s_start, s_end))| {
-                    let lo = s_start.max(c_start);
-                    let hi = s_end.min(c_end);
-                    hi.checked_sub(lo)
-                        .filter(|&span| span > 0)
-                        .map(|span| (step, f64::from(span)))
-                })
-                .collect();
-            if active.is_empty()
-                && let Some(fallback) = self.steps.last()
-            {
-                active.push((fallback, 1.0));
-            }
-            let (win_start, win_len) = if c == 0 {
-                (0_u32, CLIP_TENTHS)
-            } else {
-                (HOLD_TENTHS, CLIP_TENTHS - HOLD_TENTHS)
-            };
-            let weights: Vec<f64> = active.iter().map(|&(_, w)| w).collect();
-            let local = spans_in_tenths(&weights, win_len);
-            let scheduled: Vec<(&Step, u32, u32)> = active
-                .iter()
-                .zip(local)
-                .map(|(&(step, _), (s, e))| (step, win_start + s, win_start + e))
-                .collect();
-            let scene = if c == 0 {
-                self.scene.clone()
-            } else if self.scene.is_empty() {
-                "Continuing seamlessly in the same shot from the previous motion.".to_owned()
-            } else {
-                format!(
-                    "{} Continuing seamlessly in the same shot from the previous motion.",
-                    self.scene
-                )
-            };
-            let clip_spec = PromptSpec {
-                has_first: spec.has_first && c == 0,
-                has_last: spec.has_last && c + 1 == clip_count,
-                ref_images: spec.ref_images,
-                ref_videos: spec.ref_videos,
-                ref_video_audio_sources: spec.ref_video_audio_sources.clone(),
-            };
-            prompts.push(format::render_prompt(
-                self, &scene, &scheduled, CLIP_SECS, &clip_spec,
-            ));
-        }
-        prompts
-    }
-
-    /// Splits the timeline across `clip_count` sequential `H3-Motion-Context` clips for a base
-    /// video without reference images/videos.
-    #[must_use]
-    pub fn chain_prompts(
-        &self,
-        clip_count: usize,
-        total_seconds: u32,
-        has_last_frame: bool,
-    ) -> Vec<String> {
-        self.chain_prompts_for(
-            clip_count,
-            total_seconds,
-            &PromptSpec {
-                has_last: has_last_frame,
-                ..Default::default()
-            },
-        )
     }
 
     /// The parts of the user's `setting` and `timeline` this answer carries nowhere: of the
@@ -1687,18 +1571,9 @@ mod tests {
     }
 
     #[test]
-    fn output_token_budget_scales_with_duration_and_prompt_length() {
+    fn output_token_budget_scales_with_prompt_length() {
         let short = sent(None, &ask(&[]));
         assert_eq!(short["max_tokens"], 4096);
-
-        let chained = sent(
-            None,
-            &Ask {
-                seconds: 30,
-                ..ask(&[])
-            },
-        );
-        assert_eq!(chained["max_tokens"], 8192);
 
         let long_setting = "あ".repeat(500);
         let long_instruction = "あ".repeat(2000);
@@ -1707,7 +1582,7 @@ mod tests {
             &Ask {
                 setting: &long_setting,
                 instruction: &long_instruction,
-                seconds: 60,
+                seconds: 8,
                 ..ask(&[])
             },
         );
@@ -1951,63 +1826,6 @@ mod tests {
              The look of the subject follows <Picture 3>.\n\nA cat.",
             "a picture the LLM did not describe"
         );
-    }
-
-    #[test]
-    fn chain_prompts_splits_steps_across_clips_with_shared_scene_and_handoff() {
-        let written = Written {
-            scene: "Anime girl standing in the office.".into(),
-            steps: vec![
-                Step {
-                    does: "She waves at the camera".into(),
-                    how: "with a bright smile.".into(),
-                    seconds: 5.0,
-                },
-                Step {
-                    does: "She spins around quickly".into(),
-                    how: "her pleated skirt flaring.".into(),
-                    seconds: 5.0,
-                },
-                Step {
-                    does: "She strikes a finishing pose".into(),
-                    how: "raising her right hand.".into(),
-                    seconds: 5.0,
-                },
-            ],
-            camera: "Static wide camera.".into(),
-            keeps: "Same outfit and room.".into(),
-            sounds: "Crisp footsteps.".into(),
-            shows: vec!["the girl".into()],
-            setting: Vec::new(),
-            quoted: Vec::new(),
-            recommended_seconds: None,
-        };
-        assert_eq!(written.chain_prompts(1, 5, false), vec![written.prompt(5)]);
-
-        let clips = written.chain_prompts(3, 15, true);
-        assert_eq!(clips.len(), 3);
-        assert!(clips[0].starts_with("integrated_multimodal_description: [Shot 1] "));
-        assert!(clips[0].contains("Anime girl standing in the office."));
-        assert!(clips[0].contains("She waves at the camera."));
-        assert!(!clips[0].contains("Continuing seamlessly"));
-        assert!(clips[0].contains("Static wide camera."));
-        assert!(clips[0].contains("same outfit and room."));
-        assert!(clips[0].contains("overall_soundscape: Crisp footsteps."));
-        assert!(clips[0].contains(NO_MUSIC));
-
-        assert!(clips[1].contains("Anime girl standing in the office."));
-        assert!(clips[1].contains("Continuing seamlessly"));
-        assert!(clips[1].contains("She spins around quickly."));
-
-        assert!(
-            clips[2].starts_with(
-                "How the reference pictures align with the target video — <Picture 1> (from [Shot 1]) aligns with the 5.88-second mark of the target video."
-            ),
-            "final clip with last frame uses L2VA header:\n{}",
-            clips[2]
-        );
-        assert!(clips[2].contains("Continuing seamlessly"));
-        assert!(clips[2].contains("She strikes a finishing pose."));
     }
 
     #[test]

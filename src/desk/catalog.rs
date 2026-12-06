@@ -230,12 +230,10 @@ impl Desk {
             .resolve_video_source(req.source)
             .await
             .map_err(Refusal::RefVideoUnusable)?;
-        // Depth/Pose control clips may span chained lengths; native reference clips cap at 15s.
+        // Depth/Pose control clips cap at single-clip length (8s); native reference clips cap at 15s.
         let max_frames = match req.role {
             VideoRole::Reference => catalog::MAX_REF_VIDEO_FRAMES,
-            VideoRole::Depth | VideoRole::Pose => {
-                shot::effective_chain_frames(shot::MAX_CHAIN_CLIPS, false)
-            }
+            VideoRole::Depth | VideoRole::Pose => shot::frames(shot::SINGLE_CLIP_MAX_SECONDS),
         };
         let (mp4_bytes, thumb_bytes, facts) = self
             .normalize_video_clip(&raw_bytes, max_frames, true)
