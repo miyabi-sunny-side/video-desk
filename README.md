@@ -67,7 +67,7 @@ usage: video-desk <DESK.yaml> [--state DIR]
 | `LOG_LEVEL` | `off`, `error`, `warn`, `info`, `debug`, or `trace` | `info` |
 | `DESK_IMAGE_DESK_URL` | This instance's image-desk, in the place of `image_desk.url`; empty links it to none | `image_desk.url` |
 | `DESK_VOICE_URL` | This instance's voice studio, in the place of `voice.url`; empty links it to none | `voice.url` |
-| `DESK_CLEAN_COMFYUI` | `true` or `false`, in the place of `clean_comfyui` | `clean_comfyui` |
+| `DESK_CLEAN_COMFYUI` | `true` or `false` — do not keep ComfyUI history (and blank uploaded inputs), in the place of `clean_comfyui` | `clean_comfyui` |
 | `DESK_REFMOD_DIRS`, `DESK_REFMOD_SAVE_DIR` | This instance's RefMod directories (comma-separated) and the one it saves to, in the place of `video.refmod_dirs` and `video.refmod_save_dir` | the settings |
 | `DESK_VIDEO_LORAS_FILE` | Path to a YAML list of extra `video.loras` entries appended for this instance alone | none |
 | `DESK_HOSTS` | Extra hostnames accepted in HTTP `Host` headers (comma-separated), appended to `hosts` | none |
@@ -80,7 +80,7 @@ Unknown keys are rejected at startup. The file is read once on launch; restart v
 ```yaml
 comfyui: http://127.0.0.1:8188       # ComfyUI HTTP endpoint (or a ComfyUI reverse proxy)
 manage_models: true                  # optional: call POST /free before swapping models (default: true)
-clean_comfyui: false                 # optional: delete ComfyUI prompt history & blank uploaded inputs after each take (default: false)
+clean_comfyui: false                 # optional: do not keep ComfyUI history (deletes /history & blanks uploaded inputs after each take; default: false)
 parallel_upscale: false              # optional: allow standalone upscales to run in parallel with generation (default: false)
 hosts: []                            # optional: extra hostnames accepted in HTTP Host headers (e.g. desk.example.ts.net)
 
@@ -295,7 +295,7 @@ PORT=5019 DESK_IMAGE_DESK_URL=http://127.0.0.1:5021 DESK_VOICE_URL=http://127.0.
   video-desk ~/.config/video-desk/desk.yaml --state ~/.local/state/video-desk-2
 ```
 
-Enable `clean_comfyui: true` in an instance's `desk.yaml` if you want video-desk to delete its ComfyUI prompt history entries and overwrite uploaded input images with a blank 1×1 PNG after each take completes. When multiple instances share one ComfyUI backend, each detects the other's queued prompts via ComfyUI's `/queue` and `/history` APIs.
+Enable `clean_comfyui: true` (or `DESK_CLEAN_COMFYUI=true`) when you do not want an instance's runs kept in ComfyUI history: video-desk deletes each completed take's `/history` entry and overwrites uploaded input files with blank placeholders. When multiple instances share one ComfyUI backend, each detects the other's queued prompts via ComfyUI's `/queue` and `/history` APIs.
 
 ### Crash recovery and storage layout
 
@@ -361,7 +361,7 @@ Image fields on `POST /api/jobs` (`first`, `last`, repeatable `ref`) accept uplo
 
 - **Video length quantization**: MiniMax H3 generates single clips up to 8s at 24 fps in `17k + 5` frame increments (`1s` is 22 frames / 0.92s; `3s` is 73 frames / 3.04s; `5s` is 124 frames / 5.17s; `8s` is 192 frames / 8.00s).
 - **UNET loader**: Video models are loaded through ComfyUI's `UNETLoader` (`.safetensors`); GGUF loaders are not supported.
-- **ComfyUI cleanup (`clean_comfyui: true`)**: Cleanup operates through ComfyUI's HTTP API (`/history` deletion and overwriting uploaded input filenames with a 1×1 blank PNG). ComfyUI's own server logs and disk caches are outside video-desk's control.
+- **Do not keep ComfyUI history (`clean_comfyui: true` / `DESK_CLEAN_COMFYUI=true`)**: Operates through ComfyUI's HTTP API (`/history` deletion and overwriting uploaded input filenames with blank placeholders). ComfyUI's own server logs and disk caches are outside video-desk's control.
 - **Browser compatibility**: Layout, video preview, frame capture, and clipboard paste are verified in Chromium.
 
 ## Verify changes
