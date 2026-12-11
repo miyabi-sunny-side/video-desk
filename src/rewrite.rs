@@ -290,8 +290,11 @@ pub fn describe_refmod_body(model: Option<&str>, name: &str, sights: &[Sight]) -
 const TRANSLATE_REFMOD_SYSTEM: &str = "\
 You write or revise a concise, objective English visual description (1-3 sentences, max 320 characters) \
 for a video generation RefMod based on Japanese notes or revision instructions.\n\
-When a current English description is provided, apply the user's Japanese revision instructions \
-while keeping all unmentioned visual attributes intact.\n\
+When a current English description is provided:\n\
+- Apply EVERY part of the user's Japanese revision instructions (additions, replacements, and removals).\n\
+- If the instruction asks to remove, delete, or omit something (e.g. background, setting, pose, or an accessory), \
+delete every phrase or clause describing it completely — do NOT leave remnants behind.\n\
+- Keep all other unmentioned visual attributes intact.\n\
 Return JSON with:\n\
 - \"description\": the resulting English visual description (no commentary, no filenames).\n\
 - \"ja\": a natural Japanese translation of \"description\" so the user can verify the exact meaning.\n\
