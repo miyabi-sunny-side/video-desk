@@ -1041,7 +1041,7 @@ it("opens a thoughtful right-click context menu on Storyboard KF and cut items",
   await press("Escape");
 });
 
-it("opens RefMod 管理 from header menu, drafts & refines with Gemma 4 before creating, and attaches to video orders", async () => {
+it("opens RefMod 管理 from header menu, drafts & refines with the local LLM before creating, and attaches to video orders", async () => {
   desk.refmodsAvailable = true;
   desk.refmods.push("existing_char");
   desk.refmodItems.set("existing_char", {
@@ -1081,7 +1081,7 @@ it("opens RefMod 管理 from header menu, drafts & refines with Gemma 4 before c
     within(libModal).getByRole("button", { name: "新規作成" }),
   );
 
-  // 2. Inside unified studio create mode: pick asset, draft via Gemma 4, revise in Japanese, undo, then bake.
+  // 2. Inside unified studio create mode: pick asset, draft via local LLM, revise in Japanese, undo, then bake.
   const modal = dialog("新しい RefMod を作成");
   await fireEvent.click(
     within(modal).getByRole("button", { name: "ライブラリ" }),
@@ -1104,6 +1104,8 @@ it("opens RefMod 管理 from header menu, drafts & refines with Gemma 4 before c
   await waitFor(() => {
     expect(descArea.value).toContain("white hair");
     expect(modal.textContent).toContain("確認訳：");
+    expect(modal.textContent).toContain("ローカル LLM の下書き");
+    expect(modal.textContent).not.toContain("Gemma");
   });
   const firstDraft = descArea.value;
 

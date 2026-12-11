@@ -1506,8 +1506,8 @@ mod tests {
                 data_url: "data:d".into(),
             },
         ];
-        let body = sent(Some("gemma"), &ask(&sights));
-        assert_eq!(body["model"], "gemma");
+        let body = sent(Some("qwen4"), &ask(&sights));
+        assert_eq!(body["model"], "qwen4");
         let content = body["messages"][1]["content"].as_array().expect("parts");
         let texts: Vec<&str> = content.iter().filter_map(|p| p["text"].as_str()).collect();
         assert_eq!(
@@ -1977,7 +1977,7 @@ mod tests {
             data_url: "data:image/jpeg;base64,abc".into(),
         }];
         let desc_body =
-            serde_json::to_value(describe_refmod_body(Some("gemma"), "miyamai_moka", &sights))
+            serde_json::to_value(describe_refmod_body(Some("qwen4"), "miyamai_moka", &sights))
                 .expect("json");
         assert_eq!(
             desc_body["response_format"]["json_schema"]["name"],
@@ -1991,7 +1991,7 @@ mod tests {
             "Anime girl with dark jacket and twin-cat choker."
         );
         let tr_body = serde_json::to_value(translate_refmod_description_body(
-            Some("gemma"),
+            Some("qwen4"),
             "銀髪ボブ、青い目、黒いジャケット",
             None,
             Some("miyamai_moka"),
@@ -2007,7 +2007,7 @@ mod tests {
 
         // Iterative refinement includes both current English summary and Japanese revision note.
         let refine_body = serde_json::to_value(translate_refmod_description_body(
-            Some("gemma"),
+            Some("qwen4"),
             "背景の描写を消して、銀髪ボブに統一して",
             Some("2D anime girl with white hair standing in a forest."),
             Some("miyamai_moka"),
@@ -2037,7 +2037,7 @@ mod tests {
             allowed_seconds: &allowed,
             ..ask(&[])
         };
-        let raw = serde_json::to_string(&body(Some("gemma"), &req)).expect("json");
+        let raw = serde_json::to_string(&body(Some("qwen4"), &req)).expect("json");
         let val: Value = serde_json::from_str(&raw).expect("value");
         assert!(
             val["messages"][1]["content"][0]["text"]
@@ -2107,13 +2107,10 @@ mod tests {
         assert!(user_msg.contains("A silver-haired girl dances on stage."));
         assert!(user_msg.contains("カメラを見てニコッと微笑む"));
 
-        let no_ctx = serde_json::to_value(translate_cue_body(
-            Some("bonsai"),
-            "右手を振る",
-            Some("   "),
-        ))
-        .expect("JSON");
-        assert_eq!(no_ctx["model"], "bonsai");
+        let no_ctx =
+            serde_json::to_value(translate_cue_body(Some("qwen4"), "右手を振る", Some("   ")))
+                .expect("JSON");
+        assert_eq!(no_ctx["model"], "qwen4");
         let user_no_ctx = no_ctx["messages"][1]["content"].as_str().expect("str");
         assert!(!user_no_ctx.contains("Context:"));
         assert!(user_no_ctx.contains("右手を振る"));
@@ -2199,5 +2196,79 @@ mod tests {
             ..written
         };
         assert!(single_step.window_prompts_for(15.0, &spec, 4).is_empty());
+    }
+
+    #[test]
+    fn all_llm_request_bodies_disable_thinking_without_conflicting_reasoning_effort() {
+        let sights = [Sight {
+            role: Role::Reference(1),
+            data_url: "data:image/jpeg;base64,abc".into(),
+        }];
+        let setting_req = SettingAsk {
+            setting: "明るいスタジオ。",
+            opening: "少女が立つ。",
+            seconds: 5,
+            auto_seconds: false,
+            shape: Shape::Wide,
+            background: Background::Scene,
+            sights: &sights,
+            prior: None,
+            seed: 1,
+            missed: &[],
+            refmod_hints: &[],
+        };
+        let section_ctx = SectionContext::default();
+        let section_req = SectionAsk {
+            instruction: "少女が手を振る。",
+            section_index: 1,
+            section_total: 1,
+            section_timing: SectionTiming {
+                seconds: 5,
+                explicit: false,
+            },
+            total_seconds: 5,
+            auto_seconds: false,
+            shape: Shape::Wide,
+            background: Background::Scene,
+            last_frame: None,
+            context: &section_ctx,
+            seed: 1,
+            missed: &[],
+        };
+        let bodies = [
+            ("video_prompt", body(Some("qwen4"), &ask(&sights))),
+            ("video_setting", setting_body(Some("qwen4"), &setting_req)),
+            ("video_section", section_body(Some("qwen4"), &section_req)),
+            (
+                "refmod_description",
+                describe_refmod_body(Some("qwen4"), "moka", &sights),
+            ),
+            (
+                "refmod_translation",
+                translate_refmod_description_body(Some("qwen4"), "銀髪ボブ", None, Some("moka")),
+            ),
+            (
+                "timeline_cue",
+                translate_cue_body(Some("qwen4"), "右手を振る", None),
+            ),
+        ];
+        for (name, req) in bodies {
+            let val = serde_json::to_value(req).expect("JSON");
+            assert_eq!(
+                val["chat_template_kwargs"]["enable_thinking"],
+                json!(false),
+                "{name} must disable thinking via chat_template_kwargs"
+            );
+            assert!(
+                val.get("reasoning_effort").is_none(),
+                "{name} must not emit reasoning_effort alongside enable_thinking"
+            );
+            assert!(
+                val["chat_template_kwargs"]
+                    .get("reasoning_effort")
+                    .is_none(),
+                "{name} must not mix reasoning_effort into chat_template_kwargs"
+            );
+        }
     }
 }

@@ -1427,7 +1427,7 @@ mod tests {
             missed: &[],
             refmod_hints: &[],
         };
-        let raw = serde_json::to_string(&setting_body(Some("gemma"), &first_ask)).expect("JSON");
+        let raw = serde_json::to_string(&setting_body(Some("qwen4"), &first_ask)).expect("JSON");
         let val: Value = serde_json::from_str(&raw).expect("Value");
         assert_eq!(
             val["response_format"]["json_schema"]["name"],
@@ -1543,7 +1543,7 @@ mod tests {
             seed: 99,
             missed: &[],
         };
-        let raw = serde_json::to_string(&section_body(Some("gemma"), &ask)).expect("JSON");
+        let raw = serde_json::to_string(&section_body(Some("qwen4"), &ask)).expect("JSON");
         let val: Value = serde_json::from_str(&raw).expect("Value");
         assert_eq!(
             val["response_format"]["json_schema"]["name"],

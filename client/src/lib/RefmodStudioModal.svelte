@@ -446,7 +446,7 @@
       description = res.description;
       jaPreview = res.ja;
       notice =
-        "画像から Gemma 4 の下書きを作成しました（確認・修正後にベイクできます）";
+        "画像からローカル LLM の下書きを作成しました（確認・修正後にベイクできます）";
     } catch (err) {
       error = errorMessage(err, "画像からの AI 下書き作成に失敗しました");
     } finally {
@@ -996,7 +996,7 @@
             class="btn small"
             type="button"
             disabled={busy !== null || pictures.length === 0}
-            title="ベイクを実行せず、並んでいる元画像を Gemma 4 に見せて英語要約と日本語確認訳を下書きする"
+            title="ベイクを実行せず、並んでいる元画像をローカル LLM に見せて英語要約と日本語確認訳を下書きする"
             onclick={() => void draftFromPictures()}
           >
             <Icon name="wand" />

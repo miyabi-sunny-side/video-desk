@@ -94,6 +94,15 @@ const SPEECH_VERBS: &[&str] = &[
     "mumbles",
     "mumble",
     "mumbling",
+    "moans",
+    "moan",
+    "moaning",
+    "pants",
+    "pant",
+    "panting",
+    "gasps",
+    "gasp",
+    "gasping",
 ];
 
 /// Surface nouns indicating visible on-screen text (never converted into `<d>` dialogue).
@@ -188,11 +197,83 @@ pub(crate) fn detect_dialogue_language(text: &str, prefer_japanese_cjk: bool) ->
     "English"
 }
 
-fn has_speaker_id(text: &str) -> bool {
+/// Finds the first speaker ID token `(S<n>)` (positive integer `n`) in `text`.
+fn find_speaker_id_span(text: &str) -> Option<(usize, usize)> {
     let bytes = text.as_bytes();
-    bytes
-        .windows(3)
-        .any(|w| w[0] == b'(' && w[1] == b'S' && w[2].is_ascii_digit() && w[2] != b'0')
+    let mut i = 0;
+    while i + 3 < bytes.len() {
+        if bytes[i] == b'('
+            && bytes[i + 1] == b'S'
+            && bytes[i + 2].is_ascii_digit()
+            && bytes[i + 2] != b'0'
+        {
+            let mut end = i + 3;
+            while end < bytes.len() && bytes[end].is_ascii_digit() {
+                end += 1;
+            }
+            if end < bytes.len() && bytes[end] == b')' {
+                return Some((i, end + 1));
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn has_speaker_id(text: &str) -> bool {
+    find_speaker_id_span(text).is_some()
+}
+
+/// Removes one speaker ID span `(start, end)` cleanly without leaving double spaces.
+/// Returns `(cleaned_string, bytes_removed_before_end)`.
+fn remove_speaker_id_span(text: &str, start: usize, end: usize) -> (String, usize) {
+    let before = &text[..start];
+    let after = &text[end..];
+    let (cut_start, cut_end) = if before.ends_with(' ')
+        && (after.is_empty() || after.starts_with([' ', ',', '.', ';', ':', '!', '?']))
+    {
+        (start - 1, end)
+    } else if before.is_empty() && after.starts_with(' ') {
+        (start, end + 1)
+    } else {
+        (start, end)
+    };
+    let mut out = String::with_capacity(text.len() - (cut_end - cut_start));
+    out.push_str(&text[..cut_start]);
+    out.push_str(&text[cut_end..]);
+    (out, cut_end - cut_start)
+}
+
+/// Removes any stray speaker ID tokens `(S1)`, `(S2)`, ... from a silent step sentence.
+fn strip_speaker_ids(text: &str) -> String {
+    let mut cur = text.to_owned();
+    while let Some((start, end)) = find_speaker_id_span(&cur) {
+        let (next, _) = remove_speaker_id_span(&cur, start, end);
+        cur = next;
+    }
+    cur
+}
+
+/// Whether a speaker ID placed immediately after `before` sits after a conjunction, predicate
+/// adverb, infinitive `to`, or clause punctuation instead of a speaker subject phrase.
+fn is_misplaced_speaker_id(before: &str) -> bool {
+    let trimmed = before.trim_end();
+    if trimmed.is_empty() || trimmed.ends_with([',', ';', ':']) {
+        return true;
+    }
+    if !trimmed
+        .chars()
+        .next_back()
+        .is_some_and(|c| c.is_ascii_alphabetic())
+    {
+        return false;
+    }
+    let word = trimmed
+        .rsplit(|c: char| !c.is_ascii_alphabetic())
+        .next()
+        .unwrap_or("");
+    let lower = word.to_ascii_lowercase();
+    is_clause_conjunction(&lower) || is_predicate_adverb(&lower) || lower == "to"
 }
 
 fn trim_outer_quotes(text: &str) -> &str {
@@ -944,11 +1025,29 @@ fn find_subject_span(sentence: &str, verb_start: usize) -> Option<(usize, usize)
 }
 
 /// Inserts `(S1)` right after the speaker's subject phrase in `sentence` (before `verb_start`)
-/// when no speaker ID is present in `sentence` yet. Never places `(S1)` after a conjunction,
-/// adverb, or infinitive `to`.
+/// when no speaker ID is present in `sentence` yet, or relocates an existing speaker ID that the
+/// LLM misplaced after a conjunction, predicate adverb, or infinitive `to`. Never places a speaker
+/// ID after a conjunction, adverb, or infinitive `to`.
 fn ensure_speaker_id(sentence: &str, verb_start: usize) -> String {
-    if has_speaker_id(sentence) {
-        return sentence.to_owned();
+    if let Some((id_start, id_end)) = find_speaker_id_span(sentence) {
+        if !is_misplaced_speaker_id(&sentence[..id_start]) {
+            return sentence.to_owned();
+        }
+        let id = &sentence[id_start..id_end];
+        let (cleaned, removed) = remove_speaker_id_span(sentence, id_start, id_end);
+        let adj_verb_start = if id_end <= verb_start {
+            verb_start.saturating_sub(removed)
+        } else {
+            verb_start.min(cleaned.len())
+        };
+        let Some((_, subject_end)) = find_subject_span(&cleaned, adj_verb_start) else {
+            return sentence.to_owned();
+        };
+        return format!(
+            "{} {id}{}",
+            &cleaned[..subject_end],
+            &cleaned[subject_end..]
+        );
     }
     let Some((_, subject_end)) = find_subject_span(sentence, verb_start) else {
         return sentence.to_owned();
@@ -976,11 +1075,14 @@ fn is_surface_text_subject(sentence: &str, local_from: usize, verb_start: usize)
     }
 }
 
-/// Ensures the current sentence at the tail of `out` has a speaker ID `(S1)` placed after its
-/// subject phrase whenever a speech verb precedes the dialogue tag.
+/// Ensures the current sentence at the tail of `out` has a speaker ID placed after its
+/// subject phrase whenever a speech verb precedes the dialogue tag, relocating misplaced IDs.
 fn apply_speaker_id_to_tail(out: &mut String, search_from: usize) {
     let sentence_start = last_sentence_start(out);
-    if has_speaker_id(&out[sentence_start..]) {
+    let tail = &out[sentence_start..];
+    if let Some((id_start, _)) = find_speaker_id_span(tail)
+        && !is_misplaced_speaker_id(&tail[..id_start])
+    {
         return;
     }
     let effective_from = sentence_start.max(search_from);
@@ -1108,6 +1210,9 @@ pub(crate) fn normalize_dialogue(text: &str, prefer_japanese_cjk: bool) -> Strin
     }
 
     out.push_str(&text[pos..]);
+    if !out.contains("<d>") && has_speaker_id(&out) {
+        return strip_speaker_ids(&out);
+    }
     out
 }
 
@@ -2402,6 +2507,89 @@ mod tests {
             !explicit_prompt
                 .contains("Toward the end of the shot, the motion and framing converge"),
             "L2VA must not duplicate convergence anchor when final shot already cites <Picture 1>:\n{explicit_prompt}"
+        );
+    }
+
+    #[test]
+    fn stray_speaker_id_on_silent_step_is_removed() {
+        assert_eq!(
+            normalize_dialogue(
+                "The girl (S1) slowly takes one step toward the camera, smiles lightly, and gives a small wave with her right hand.",
+                true
+            ),
+            "The girl slowly takes one step toward the camera, smiles lightly, and gives a small wave with her right hand.",
+            "silent action step must not carry a stray speaker ID"
+        );
+        assert_eq!(
+            normalize_dialogue("<Subject 1> (S2) turns around and smiles.", true),
+            "<Subject 1> turns around and smiles.",
+            "silent Ref2VA step must not carry a stray speaker ID"
+        );
+        assert_eq!(
+            normalize_dialogue("She wears a jacket (S-size) and walks.", true),
+            "She wears a jacket (S-size) and walks.",
+            "non-speaker parentheticals must remain untouched"
+        );
+    }
+
+    #[test]
+    fn misplaced_speaker_id_after_conjunction_adverb_or_to_is_relocated_to_subject() {
+        assert_eq!(
+            normalize_dialogue(
+                "The man steadily steers the small boat through the waves while watching the horizon, and the woman laughs, grips the wooden rail tightly, leans forward, and (S2) cries out with a gasp: <d>[Japanese] あっ、見て、イルカが跳ねたよ！</d>",
+                true
+            ),
+            "The man steadily steers the small boat through the waves while watching the horizon, and the woman (S2) laughs, grips the wooden rail tightly, leans forward, and cries out with a gasp: <d>[Japanese] あっ、見て、イルカが跳ねたよ！</d>",
+            "speaker ID placed after conjunction must relocate to the clause subject"
+        );
+        assert_eq!(
+            normalize_dialogue(
+                "The girl steps forward and softly (S1) says: <d>[Japanese] おはよう</d>",
+                true
+            ),
+            "The girl (S1) steps forward and softly says: <d>[Japanese] おはよう</d>",
+            "speaker ID placed after adverb must relocate to the subject"
+        );
+        assert_eq!(
+            normalize_dialogue(
+                "She opens her mouth to (S1) say: <d>[Japanese] 待って</d>",
+                true
+            ),
+            "She (S1) opens her mouth to say: <d>[Japanese] 待って</d>",
+            "speaker ID placed after infinitive to must relocate to the subject"
+        );
+        assert_eq!(
+            normalize_dialogue(
+                "The woman (S2) turns around and cries out: <d>[Japanese] 待って</d>",
+                true
+            ),
+            "The woman (S2) turns around and cries out: <d>[Japanese] 待って</d>",
+            "valid subject-attached speaker ID must stay untouched"
+        );
+    }
+
+    #[test]
+    fn panting_moaning_and_gasping_verbs_attach_speaker_id() {
+        assert_eq!(
+            normalize_dialogue(
+                "The runner stops by the bench and pants: <d>[Japanese] はぁ、やっと着いた！</d>",
+                true
+            ),
+            "The runner (S1) stops by the bench and pants: <d>[Japanese] はぁ、やっと着いた！</d>",
+            "panting dialogue must attach speaker ID"
+        );
+        assert_eq!(
+            normalize_dialogue(
+                "She stretches her shoulders and moans \"うーん、疲れた…\"",
+                true
+            ),
+            "She (S1) stretches her shoulders and moans: <d>[Japanese] うーん、疲れた…</d>",
+            "moaning dialogue must convert quotes to <d> and attach speaker ID"
+        );
+        assert_eq!(
+            normalize_dialogue("He looks up at the fireworks and gasps \"すごい！\"", true),
+            "He (S1) looks up at the fireworks and gasps: <d>[Japanese] すごい！</d>",
+            "gasping dialogue must convert quotes to <d> and attach speaker ID"
         );
     }
 }

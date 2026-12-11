@@ -852,7 +852,7 @@ async fn check_refmod_studio_layout(page: &Page, studio: &str) {
     }
 }
 
-async fn check_refmod_studio_gemma_and_rebake(page: &Page, studio: &str) {
+async fn check_refmod_studio_llm_and_rebake(page: &Page, studio: &str) {
     page.look("dark", 1280, 800).await;
     click(
         page,
@@ -879,7 +879,7 @@ async fn check_refmod_studio_gemma_and_rebake(page: &Page, studio: &str) {
         json!([]),
         "studio with ja preview and notice: under"
     );
-    page.shot("refmod-studio-gemma-dark-1280", false).await;
+    page.shot("refmod-studio-llm-dark-1280", false).await;
 
     fill(
         page,
@@ -1000,7 +1000,7 @@ async fn refmod_studio_edits_translates_rebakes_and_decodes_in_both_themes(
     .await;
 
     check_refmod_studio_layout(&page, studio).await;
-    check_refmod_studio_gemma_and_rebake(&page, studio).await;
+    check_refmod_studio_llm_and_rebake(&page, studio).await;
 
     page.key("Escape").await;
     page.until(

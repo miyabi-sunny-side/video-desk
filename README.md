@@ -13,7 +13,7 @@ video-desk has no built-in authentication. Run it on a trusted local network or 
 ## Requirements
 
 - ComfyUI reachable over HTTP (`comfyui` URL in `desk.yaml`), with the MiniMax H3 video nodes (`MiniMaxH3ImageToVideo`, `MiniMaxH3ReferenceToVideo`, `MiniMaxH3AddGuide`) and model weights (`diffusion_models`, `text_encoders`, `vae`; see [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3)). No shared filesystem with ComfyUI is required: all outputs are fetched over ComfyUI's `/view` API.
-- An OpenAI-compatible vision LLM API that accepts `image_url` content parts and JSON Schema `response_format` (for example, `llama-server` running Gemma 4).
+- An OpenAI-compatible vision LLM API that accepts `image_url` content parts and JSON Schema `response_format` (for example, `llama-server` running Qwen4).
 - Optional (stills and keyframes): an [image-desk](https://github.com/miyabi-sunny-side/image-desk) instance (`image_desk.url` in `desk.yaml`) for generating and editing still images, importing finished pictures or characters into slots, and handing frames into its inbox.
 - Optional (upscaling): ComfyUI's native SeedVR2 nodes or an image upscale model (`upscale` block in `desk.yaml`).
 - Optional (locked character lip-sync speech): an external voice studio HTTP service (such as `irodori-server`, configured via `voice.url` in `desk.yaml`) or uploaded local WAV/audio files. Uses ComfyUI's built-in MiniMax H3 audio-latent locking (`LoadAudio`, `VAEEncodeAudio`, `SolidMask`, `SetLatentNoiseMask`, `LTXVConcatAVLatent`) with no extra custom nodes.
@@ -86,7 +86,7 @@ hosts: []                            # optional: extra hostnames accepted in HTT
 
 llm:
   url: http://127.0.0.1:8000/v1      # OpenAI-compatible API root
-  model: gemma                       # optional: model name when the LLM server exposes several
+  model: qwen4                       # optional: model name when the LLM server exposes several
 
 voice:                               # optional: decoupled voice studio (irodori-server) for locked lip-sync speech
   url: http://127.0.0.1:7860

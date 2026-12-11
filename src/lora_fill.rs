@@ -1599,6 +1599,10 @@ video:
                         json!(false),
                         "thinking must be disabled for local-llm"
                     );
+                    assert!(
+                        body.get("reasoning_effort").is_none(),
+                        "reasoning_effort must not be mixed with enable_thinking"
+                    );
                     let prompt = body["messages"][1]["content"].as_str().unwrap_or("");
                     let reply = if prompt.contains("Preserves face and colors") {
                         "照明変化でも設定画の肌色と顔立ちを崩れにくくする"

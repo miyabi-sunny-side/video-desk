@@ -2080,7 +2080,7 @@ impl Desk {
             return String::new();
         }
         let body = rewrite::describe_refmod_body(self.config.llm.model.as_deref(), name, sights);
-        match self.chat(&body, Duration::from_secs(45)).await {
+        match self.chat(&body, Duration::from_mins(1)).await {
             Ok(reply) => match rewrite::read_refmod_description(&reply) {
                 Ok(desc) => desc,
                 Err(err) => {
